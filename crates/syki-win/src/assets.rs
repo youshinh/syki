@@ -396,6 +396,84 @@ mod tests {
             .expect("/vendor/xterm/xterm.js must be bundled");
         assert_eq!(xterm.mime, "application/javascript; charset=utf-8");
         assert!(!decode_asset(xterm).is_empty());
+
+        let worker = resolve_static_asset("/js/plugin_worker.js")
+            .expect("/js/plugin_worker.js must be bundled");
+        assert_eq!(worker.mime, "application/javascript; charset=utf-8");
+        assert!(!decode_asset(worker).is_empty());
+
+        let codec = resolve_static_asset("/js/plugin_rpc_codec.js")
+            .expect("/js/plugin_rpc_codec.js must be bundled");
+        assert_eq!(codec.mime, "application/javascript; charset=utf-8");
+        assert!(!decode_asset(codec).is_empty());
+    }
+
+    #[test]
+    fn embedded_assets_match_manifest_and_exclude_orphans_and_non_runtime_files() {
+        use std::collections::BTreeSet;
+
+        assert!(
+            resolve_static_asset("/js/speech_stream.js").is_none(),
+            "orphaned speech_stream.js must not be bundled"
+        );
+        assert!(
+            resolve_static_asset("/js/speech_stream_worklet.js").is_none(),
+            "orphaned speech_stream_worklet.js must not be bundled"
+        );
+        assert!(
+            resolve_static_asset("/asset_manifest.json").is_none(),
+            "asset_manifest.json itself must not be bundled"
+        );
+        assert!(
+            resolve_static_asset("/resources/syki/SKILL.md").is_none(),
+            "non-runtime skill docs must not be bundled"
+        );
+        assert!(
+            resolve_static_asset("/vendor/xterm/LICENSE").is_none(),
+            "vendor LICENSE text must not be bundled"
+        );
+
+        let manifest_src = include_str!("../../../frontend/asset_manifest.json");
+        let manifest: serde_json::Value =
+            serde_json::from_str(manifest_src).expect("valid asset_manifest.json");
+        assert_eq!(manifest["version"].as_u64(), Some(1));
+        let manifest_assets = manifest["assets"]
+            .as_array()
+            .expect("manifest assets must be an array");
+        assert!(
+            !manifest_assets.is_empty(),
+            "manifest assets must not be empty"
+        );
+
+        let mut expected: BTreeSet<String> = [
+            "/index.html",
+            "/__boot_head.js",
+            "/__boot_bundle.js",
+            "/__boot_deferred.css",
+            "/js/backend_proxy.js",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+
+        for item in manifest_assets {
+            let rel = item.as_str().expect("manifest asset entry must be string");
+            let url = format!("/{rel}");
+            assert!(
+                resolve_static_asset(&url).is_some(),
+                "manifest asset {url} must resolve via resolve_static_asset"
+            );
+            expected.insert(url);
+        }
+
+        let actual: BTreeSet<String> = EMBEDDED_ASSETS
+            .iter()
+            .map(|(url, _, _, _)| (*url).to_string())
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "EMBEDDED_ASSETS must contain exactly the boot bundles and manifest-declared assets"
+        );
     }
 
     #[test]

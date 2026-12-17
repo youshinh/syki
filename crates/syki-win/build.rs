@@ -28,10 +28,6 @@ fn mime_for_path(path: &Path) -> &'static str {
     }
 }
 
-fn should_skip(name: &str) -> bool {
-    name.ends_with("_test.js") || name == ".DS_Store" || name == "Thumbs.db"
-}
-
 fn should_minify_standalone_js(url_path: &str) -> bool {
     let lower = url_path.to_ascii_lowercase();
     (lower.ends_with(".js") || lower.ends_with(".mjs"))
@@ -156,9 +152,188 @@ fn fnv1a_hex(bytes: &[u8]) -> String {
     format!("{h:016x}")
 }
 
-fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
+const ASSET_MANIFEST_FILE: &str = "asset_manifest.json";
+
+fn clean_abs_path(path: &Path) -> String {
+    let abs = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let abs_str = abs.to_string_lossy();
+    abs_str
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&abs_str)
+        .to_string()
+}
+
+fn parse_json_string(bytes: &[u8], idx: &mut usize) -> Result<String, String> {
+    if bytes.get(*idx) != Some(&b'"') {
+        return Err(format!("expected '\"' at byte {}", *idx));
+    }
+    *idx += 1;
+    let mut out = String::new();
+    while *idx < bytes.len() {
+        let b = bytes[*idx];
+        *idx += 1;
+        match b {
+            b'"' => return Ok(out),
+            b'\\' => {
+                if *idx >= bytes.len() {
+                    return Err("unterminated escape sequence in JSON string".to_string());
+                }
+                let esc = bytes[*idx];
+                *idx += 1;
+                match esc {
+                    b'"' => out.push('"'),
+                    b'\\' => out.push('\\'),
+                    b'/' => out.push('/'),
+                    b'n' => out.push('\n'),
+                    b'r' => out.push('\r'),
+                    b't' => out.push('\t'),
+                    other => {
+                        return Err(format!(
+                            "unsupported JSON string escape '\\{}'",
+                            other as char
+                        ));
+                    }
+                }
+            }
+            c if c < 0x20 => {
+                return Err(format!("unescaped control byte 0x{c:02x} in JSON string"));
+            }
+            c => out.push(c as char),
+        }
+    }
+    Err("unterminated JSON string".to_string())
+}
+
+fn skip_ws(bytes: &[u8], idx: &mut usize) {
+    while *idx < bytes.len() && matches!(bytes[*idx], b' ' | b'\t' | b'\r' | b'\n') {
+        *idx += 1;
+    }
+}
+
+fn validate_manifest_asset_path(rel: &str) -> Result<(), String> {
+    if rel.is_empty() {
+        return Err("manifest asset path must not be empty".to_string());
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains('"') {
+        return Err(format!("invalid manifest asset path: {rel:?}"));
+    }
+    if rel
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!("invalid path segment in manifest asset: {rel:?}"));
+    }
+    if rel.ends_with("_test.js") {
+        return Err(format!("test file must not be listed in manifest: {rel:?}"));
+    }
+    Ok(())
+}
+
+fn parse_asset_manifest(src: &str) -> Result<Vec<String>, String> {
+    let bytes = src.as_bytes();
+    let mut idx = 0usize;
+    skip_ws(bytes, &mut idx);
+    if bytes.get(idx) != Some(&b'{') {
+        return Err("manifest root must be a JSON object".to_string());
+    }
+    idx += 1;
+
+    let mut version: Option<u32> = None;
+    let mut assets: Option<Vec<String>> = None;
+
+    loop {
+        skip_ws(bytes, &mut idx);
+        if bytes.get(idx) == Some(&b'}') {
+            idx += 1;
+            break;
+        }
+        let key = parse_json_string(bytes, &mut idx)?;
+        skip_ws(bytes, &mut idx);
+        if bytes.get(idx) != Some(&b':') {
+            return Err(format!("expected ':' after key {key:?}"));
+        }
+        idx += 1;
+        skip_ws(bytes, &mut idx);
+
+        match key.as_str() {
+            "version" => {
+                let start = idx;
+                while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+                    idx += 1;
+                }
+                if idx == start {
+                    return Err("manifest 'version' must be an unsigned integer".to_string());
+                }
+                let raw = std::str::from_utf8(&bytes[start..idx]).map_err(|e| e.to_string())?;
+                version = Some(raw.parse::<u32>().map_err(|e| e.to_string())?);
+            }
+            "assets" => {
+                if bytes.get(idx) != Some(&b'[') {
+                    return Err("manifest 'assets' must be a JSON array".to_string());
+                }
+                idx += 1;
+                let mut list = Vec::new();
+                let mut seen = HashSet::new();
+                loop {
+                    skip_ws(bytes, &mut idx);
+                    if bytes.get(idx) == Some(&b']') {
+                        idx += 1;
+                        break;
+                    }
+                    let rel = parse_json_string(bytes, &mut idx)?;
+                    validate_manifest_asset_path(&rel)?;
+                    if !seen.insert(rel.clone()) {
+                        return Err(format!("duplicate asset in manifest: {rel:?}"));
+                    }
+                    list.push(rel);
+                    skip_ws(bytes, &mut idx);
+                    match bytes.get(idx) {
+                        Some(&b',') => idx += 1,
+                        Some(&b']') => {
+                            idx += 1;
+                            break;
+                        }
+                        _ => {
+                            return Err("expected ',' or ']' in manifest 'assets' array".to_string())
+                        }
+                    }
+                }
+                assets = Some(list);
+            }
+            other => {
+                return Err(format!("unexpected top-level key in manifest: {other:?}"));
+            }
+        }
+
+        skip_ws(bytes, &mut idx);
+        match bytes.get(idx) {
+            Some(&b',') => idx += 1,
+            Some(&b'}') => {
+                idx += 1;
+                break;
+            }
+            _ => return Err("expected ',' or '}' in manifest object".to_string()),
+        }
+    }
+
+    skip_ws(bytes, &mut idx);
+    if idx != bytes.len() {
+        return Err(format!("trailing content in manifest at byte {idx}"));
+    }
+    match version {
+        Some(1) => {}
+        Some(v) => return Err(format!("unsupported manifest version: {v} (expected 1)")),
+        None => return Err("manifest missing required 'version' field".to_string()),
+    }
+    assets.ok_or_else(|| "manifest missing required 'assets' field".to_string())
+}
+
+fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let index_path = frontend_root.join("index.html");
-    let raw_html = fs::read_to_string(&index_path).ok()?;
+    println!("cargo:rerun-if-changed={}", index_path.display());
+    let raw_html = fs::read_to_string(&index_path).unwrap_or_else(|err| {
+        panic!("failed to read {}: {err}", index_path.display());
+    });
 
     let mut bundled_css = String::with_capacity(64 * 1024);
     let mut deferred_css = String::with_capacity(32 * 1024);
@@ -181,60 +356,72 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
         if trimmed.starts_with("<link ") && trimmed.contains("rel=\"stylesheet\"") {
             if let Some(rel) = extract_attr_href_or_src(trimmed, "href") {
                 if rel.starts_with("css/") {
-                    if let Ok(css) = fs::read_to_string(frontend_root.join(&rel)) {
-                        inlined_urls.insert(format!("/{rel}"));
-                        if trimmed.contains("media=\"print\"") {
-                            deferred_css.push_str("@media print {\n");
-                            deferred_css.push_str(&minify_css(&css));
-                            deferred_css.push_str("}\n");
-                            continue;
-                        }
-                        if DEFERRED_BOOT_CSS.contains(&rel.as_str()) {
-                            deferred_css.push_str(&minify_css(&css));
-                            continue;
-                        }
-                        bundled_css.push_str(&minify_css(&css));
-                        if !css_slot_inserted {
-                            out_html.push_str("  <!--SYKI_BUNDLED_CSS-->\n");
-                            css_slot_inserted = true;
-                        }
+                    let asset_path = frontend_root.join(&rel);
+                    println!("cargo:rerun-if-changed={}", asset_path.display());
+                    let css = fs::read_to_string(&asset_path).unwrap_or_else(|err| {
+                        panic!(
+                            "frontend/index.html references missing stylesheet {rel} ({}): {err}",
+                            asset_path.display()
+                        );
+                    });
+                    inlined_urls.insert(format!("/{rel}"));
+                    if trimmed.contains("media=\"print\"") {
+                        deferred_css.push_str("@media print {\n");
+                        deferred_css.push_str(&minify_css(&css));
+                        deferred_css.push_str("}\n");
                         continue;
                     }
+                    if DEFERRED_BOOT_CSS.contains(&rel.as_str()) {
+                        deferred_css.push_str(&minify_css(&css));
+                        continue;
+                    }
+                    bundled_css.push_str(&minify_css(&css));
+                    if !css_slot_inserted {
+                        out_html.push_str("  <!--SYKI_BUNDLED_CSS-->\n");
+                        css_slot_inserted = true;
+                    }
+                    continue;
                 }
             }
         }
 
         if trimmed.starts_with("<script src=\"js/") && trimmed.ends_with("</script>") {
             if let Some(rel) = extract_attr_href_or_src(trimmed, "src") {
-                if let Ok(js) = fs::read_to_string(frontend_root.join(&rel)) {
-                    if in_head {
-                        // Bundle <head> scripts into an external synchronous /__boot_head.js asset
-                        // so strict CSP (no 'unsafe-inline') allows them without extra round-trips.
-                        inlined_urls.insert(format!("/{rel}"));
-                        boot_head_js.push_str(&minify_js_safe(&js));
-                        boot_head_js.push_str(";\n");
-                        if !head_js_slot_inserted {
-                            out_html.push_str("  <!--SYKI_BUNDLED_HEAD_JS-->\n");
-                            head_js_slot_inserted = true;
-                        }
-                        continue;
-                    }
-                    if SYNC_BODY_BOOT_JS.contains(&rel.as_str()) {
-                        let hash = fnv1a_hex(js.as_bytes());
-                        let url = format!("/{rel}?v={hash}");
-                        boot_look_tag_url = Some(url.clone());
-                        out_html.push_str(&format!("<script src=\"{url}\"></script>\n"));
-                        continue;
-                    }
+                let asset_path = frontend_root.join(&rel);
+                println!("cargo:rerun-if-changed={}", asset_path.display());
+                let js = fs::read_to_string(&asset_path).unwrap_or_else(|err| {
+                    panic!(
+                        "frontend/index.html references missing script {rel} ({}): {err}",
+                        asset_path.display()
+                    );
+                });
+                if in_head {
+                    // Bundle <head> scripts into an external synchronous /__boot_head.js asset
+                    // so strict CSP (no 'unsafe-inline') allows them without extra round-trips.
                     inlined_urls.insert(format!("/{rel}"));
-                    bundled_js.push_str(&minify_js_safe(&js));
-                    bundled_js.push_str(";\n");
-                    if !js_slot_inserted {
-                        out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
-                        js_slot_inserted = true;
+                    boot_head_js.push_str(&minify_js_safe(&js));
+                    boot_head_js.push_str(";\n");
+                    if !head_js_slot_inserted {
+                        out_html.push_str("  <!--SYKI_BUNDLED_HEAD_JS-->\n");
+                        head_js_slot_inserted = true;
                     }
                     continue;
                 }
+                if SYNC_BODY_BOOT_JS.contains(&rel.as_str()) {
+                    let hash = fnv1a_hex(js.as_bytes());
+                    let url = format!("/{rel}?v={hash}");
+                    boot_look_tag_url = Some(url.clone());
+                    out_html.push_str(&format!("<script src=\"{url}\"></script>\n"));
+                    continue;
+                }
+                inlined_urls.insert(format!("/{rel}"));
+                bundled_js.push_str(&minify_js_safe(&js));
+                bundled_js.push_str(";\n");
+                if !js_slot_inserted {
+                    out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
+                    js_slot_inserted = true;
+                }
+                continue;
             }
         }
 
@@ -289,81 +476,106 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
         .replace("  <!--SYKI_BUNDLED_CSS-->\n", &style_tag)
         .replace("  <!--SYKI_BUNDLED_HEAD_JS-->\n", &head_script_tag)
         .replace("  <!--SYKI_BUNDLED_JS-->\n", "");
-    Some(BundledAssets {
+    BundledAssets {
         index_html: final_html.into_bytes(),
         boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
         inlined_urls,
-    })
+    }
 }
 
-fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, &'static str, String)>) {
-    let entries = match fs::read_dir(dir) {
-        Ok(rd) => rd,
-        Err(err) => panic!("failed to read frontend dir {}: {err}", dir.display()),
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let file_name = entry.file_name().to_string_lossy().into_owned();
-        if should_skip(&file_name) {
-            continue;
+fn collect_manifest_assets(
+    frontend_root: &Path,
+    inlined_urls: &HashSet<String>,
+) -> Vec<(String, &'static str, String)> {
+    let manifest_path = frontend_root.join(ASSET_MANIFEST_FILE);
+    println!("cargo:rerun-if-changed={}", manifest_path.display());
+    let manifest_src = fs::read_to_string(&manifest_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read frontend/{ASSET_MANIFEST_FILE} ({}): {err}",
+            manifest_path.display()
+        );
+    });
+    let manifest_assets = parse_asset_manifest(&manifest_src).unwrap_or_else(|err| {
+        panic!("invalid frontend/{ASSET_MANIFEST_FILE}: {err}");
+    });
+
+    let mut out = Vec::with_capacity(manifest_assets.len() + KEEP_STANDALONE_BUNDLED_URLS.len());
+    let mut seen_urls = HashSet::new();
+
+    for rel in manifest_assets {
+        let url_path = format!("/{rel}");
+        if inlined_urls.contains(&url_path)
+            && !KEEP_STANDALONE_BUNDLED_URLS.contains(&url_path.as_str())
+        {
+            panic!(
+                "frontend/{ASSET_MANIFEST_FILE} lists already-inlined asset {rel:?}; remove it from the manifest"
+            );
         }
-        if path.is_dir() {
-            collect_files(root, &path, out);
-            continue;
-        }
+        let path = frontend_root.join(&rel);
         if !path.is_file() {
-            continue;
+            panic!(
+                "frontend/{ASSET_MANIFEST_FILE} references missing asset: {rel} (expected at {})",
+                path.display()
+            );
         }
         println!("cargo:rerun-if-changed={}", path.display());
-        let rel = path
-            .strip_prefix(root)
-            .expect("asset inside frontend root")
-            .to_string_lossy()
-            .replace('\\', "/");
-        let url_path = format!("/{rel}");
-        let abs = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let abs_str = abs.to_string_lossy();
-        let clean_abs = abs_str
-            .strip_prefix(r"\\?\")
-            .unwrap_or(&abs_str)
-            .to_string();
-        out.push((url_path, mime_for_path(&path), clean_abs));
+        if seen_urls.insert(url_path.clone()) {
+            out.push((url_path, mime_for_path(&path), clean_abs_path(&path)));
+        }
     }
+
+    for &url in KEEP_STANDALONE_BUNDLED_URLS {
+        if seen_urls.insert(url.to_string()) {
+            let rel = url.trim_start_matches('/');
+            let path = frontend_root.join(rel);
+            if !path.is_file() {
+                panic!(
+                    "KEEP_STANDALONE_BUNDLED_URLS references missing asset: {url} (expected at {})",
+                    path.display()
+                );
+            }
+            println!("cargo:rerun-if-changed={}", path.display());
+            out.push((url.to_string(), mime_for_path(&path), clean_abs_path(&path)));
+        }
+    }
+
+    out
 }
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
     let raw_frontend = manifest_dir.join("../../frontend");
     let frontend_root = fs::canonicalize(&raw_frontend).unwrap_or(raw_frontend);
-    println!("cargo:rerun-if-changed={}", frontend_root.display());
 
-    let mut entries = Vec::new();
-    collect_files(&frontend_root, &frontend_root, &mut entries);
     let bundled = build_bundled_assets(&frontend_root);
-    if let Some(ref b) = bundled {
-        if !b.boot_head_js.is_empty() {
-            entries.push((
-                "/__boot_head.js".to_string(),
-                "application/javascript; charset=utf-8",
-                String::new(),
-            ));
-        }
-        if !b.boot_bundle_js.is_empty() {
-            entries.push((
-                "/__boot_bundle.js".to_string(),
-                "application/javascript; charset=utf-8",
-                String::new(),
-            ));
-        }
-        if !b.deferred_css.is_empty() {
-            entries.push((
-                "/__boot_deferred.css".to_string(),
-                "text/css; charset=utf-8",
-                String::new(),
-            ));
-        }
+    let mut entries = collect_manifest_assets(&frontend_root, &bundled.inlined_urls);
+    entries.push((
+        "/index.html".to_string(),
+        "text/html; charset=utf-8",
+        String::new(),
+    ));
+    if !bundled.boot_head_js.is_empty() {
+        entries.push((
+            "/__boot_head.js".to_string(),
+            "application/javascript; charset=utf-8",
+            String::new(),
+        ));
+    }
+    if !bundled.boot_bundle_js.is_empty() {
+        entries.push((
+            "/__boot_bundle.js".to_string(),
+            "application/javascript; charset=utf-8",
+            String::new(),
+        ));
+    }
+    if !bundled.deferred_css.is_empty() {
+        entries.push((
+            "/__boot_deferred.css".to_string(),
+            "text/css; charset=utf-8",
+            String::new(),
+        ));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -410,39 +622,24 @@ fn main() {
             "unexpected quote in path: {abs_path}"
         );
         if url_path == "/index.html" {
-            if let Some(ref b) = bundled {
-                emit_asset(next_idx, &url_path, mime, &b.index_html, None);
-                next_idx += 1;
-                continue;
-            }
+            emit_asset(next_idx, &url_path, mime, &bundled.index_html, None);
+            next_idx += 1;
+            continue;
         }
         if url_path == "/__boot_head.js" {
-            if let Some(ref b) = bundled {
-                emit_asset(next_idx, &url_path, mime, &b.boot_head_js, None);
-                next_idx += 1;
-                continue;
-            }
+            emit_asset(next_idx, &url_path, mime, &bundled.boot_head_js, None);
+            next_idx += 1;
+            continue;
         }
         if url_path == "/__boot_bundle.js" {
-            if let Some(ref b) = bundled {
-                emit_asset(next_idx, &url_path, mime, &b.boot_bundle_js, None);
-                next_idx += 1;
-                continue;
-            }
+            emit_asset(next_idx, &url_path, mime, &bundled.boot_bundle_js, None);
+            next_idx += 1;
+            continue;
         }
         if url_path == "/__boot_deferred.css" {
-            if let Some(ref b) = bundled {
-                emit_asset(next_idx, &url_path, mime, &b.deferred_css, None);
-                next_idx += 1;
-                continue;
-            }
-        }
-        if let Some(ref b) = bundled {
-            if b.inlined_urls.contains(&url_path)
-                && !KEEP_STANDALONE_BUNDLED_URLS.contains(&url_path.as_str())
-            {
-                continue;
-            }
+            emit_asset(next_idx, &url_path, mime, &bundled.deferred_css, None);
+            next_idx += 1;
+            continue;
         }
         let raw_bytes = fs::read(&abs_path).expect("read asset bytes");
         if should_minify_standalone_js(&url_path) {

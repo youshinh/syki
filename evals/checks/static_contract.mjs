@@ -858,6 +858,214 @@ export function checkFrontendJsReferences(repoRoot) {
   };
 }
 
+const SYNC_BODY_BOOT_JS = new Set(['js/boot_look.js']);
+
+function stripRustCfgTest(src) {
+  const idx = src.search(/^[ \t]*#\[cfg\(test\)\]/m);
+  return idx >= 0 ? src.slice(0, idx) : src;
+}
+
+function collectInlinedHtmlAssets(html) {
+  const inlined = new Set();
+  const linkRe = /<link\b[^>]*rel=["']stylesheet["'][^>]*href=["']([^"']+)["'][^>]*>/gi;
+  let m;
+  while ((m = linkRe.exec(html))) {
+    const rel = m[1].split(/[?#]/)[0];
+    if (rel.startsWith('css/')) inlined.add(rel);
+  }
+  const scriptRe = /<script\b[^>]*src=["'](js\/[^"']+)["'][^>]*>\s*<\/script>/gi;
+  while ((m = scriptRe.exec(html))) {
+    const rel = m[1].split(/[?#]/)[0];
+    if (!SYNC_BODY_BOOT_JS.has(rel)) inlined.add(rel);
+  }
+  return inlined;
+}
+
+export function checkFrontendAssetManifest(repoRoot) {
+  const frontendDir = path.join(repoRoot, 'frontend');
+  const manifestPath = path.join(frontendDir, 'asset_manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    return { ok: false, status: 'fail', detail: 'frontend/asset_manifest.json missing' };
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  } catch (err) {
+    return { ok: false, status: 'fail', detail: `invalid frontend/asset_manifest.json: ${err.message}` };
+  }
+
+  const issues = [];
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, status: 'fail', detail: 'frontend/asset_manifest.json root must be an object' };
+  }
+  if (parsed.version !== 1) {
+    issues.push(`unsupported manifest version: ${JSON.stringify(parsed.version)} (expected 1)`);
+  }
+  if (!Array.isArray(parsed.assets)) {
+    return { ok: false, status: 'fail', detail: 'frontend/asset_manifest.json missing assets array' };
+  }
+
+  const manifestEntries = [];
+  const manifestSet = new Set();
+  const invalidEntries = [];
+  const duplicateEntries = [];
+  const missingOnDisk = [];
+
+  for (const item of parsed.assets) {
+    if (typeof item !== 'string' || item.length === 0) {
+      invalidEntries.push(String(item));
+      continue;
+    }
+    if (
+      item.startsWith('/') ||
+      item.includes('\\') ||
+      item.includes('"') ||
+      item.split('/').some((seg) => !seg || seg === '.' || seg === '..') ||
+      item.endsWith('_test.js')
+    ) {
+      invalidEntries.push(item);
+      continue;
+    }
+    if (manifestSet.has(item)) {
+      duplicateEntries.push(item);
+      continue;
+    }
+    manifestSet.add(item);
+    manifestEntries.push(item);
+    const fullPath = path.join(frontendDir, item);
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      missingOnDisk.push(item);
+    }
+  }
+
+  if (invalidEntries.length > 0) {
+    issues.push(`invalid manifest path(s) (${invalidEntries.length}): ${invalidEntries.slice(0, 8).join(', ')}`);
+  }
+  if (duplicateEntries.length > 0) {
+    issues.push(`duplicate manifest path(s) (${duplicateEntries.length}): ${duplicateEntries.slice(0, 8).join(', ')}`);
+  }
+  if (missingOnDisk.length > 0) {
+    issues.push(`missing on disk (${missingOnDisk.length}): ${missingOnDisk.slice(0, 8).join(', ')}`);
+  }
+
+  const sortedEntries = [...manifestEntries].sort();
+  if (manifestEntries.some((entry, idx) => entry !== sortedEntries[idx])) {
+    issues.push('manifest assets array must be sorted lexicographically');
+  }
+
+  const indexHtmlPath = path.join(frontendDir, 'index.html');
+  const indexHtml = fs.existsSync(indexHtmlPath) ? fs.readFileSync(indexHtmlPath, 'utf8') : '';
+  const inlinedAssets = collectInlinedHtmlAssets(indexHtml);
+
+  const alreadyInlined = manifestEntries.filter((rel) => inlinedAssets.has(rel));
+  if (alreadyInlined.length > 0) {
+    issues.push(`already inlined by index.html (${alreadyInlined.length}): ${alreadyInlined.slice(0, 8).join(', ')}`);
+  }
+
+  // Collect all candidate non-test files on disk under frontend/
+  const allFrontendFiles = walkFiles(
+    frontendDir,
+    (name) => !name.endsWith('_test.js') && !IGNORED_FRONTEND_JS_FILES.has(name),
+    new Set(['node_modules', '.git']),
+  )
+    .map((abs) => path.relative(frontendDir, abs).replace(/\\/g, '/'))
+    .filter((rel) => rel !== 'index.html' && rel !== 'asset_manifest.json' && !rel.startsWith('resources/'))
+    .sort();
+
+  const candidateSet = new Set(allFrontendFiles);
+  const candidatePatterns = new Map(
+    allFrontendFiles.map((rel) => {
+      const token = rel.startsWith('js/') && !rel.slice(3).includes('/') ? rel.slice(3) : rel;
+      return [rel, new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegExp(token)}(?![A-Za-z0-9_.-])`)];
+    })
+  );
+
+  const visited = new Set();
+  const queue = [];
+  const reachableStandalone = new Set();
+
+  const markReachable = (rel) => {
+    if (!candidateSet.has(rel)) return;
+    if (!inlinedAssets.has(rel)) {
+      reachableStandalone.add(rel);
+    }
+    if (!visited.has(rel)) {
+      visited.add(rel);
+      queue.push(rel);
+    }
+  };
+
+  const scanText = (text, selfRel = null) => {
+    for (const rel of allFrontendFiles) {
+      if (rel === selfRel || visited.has(rel)) continue;
+      if (candidatePatterns.get(rel).test(text)) {
+        markReachable(rel);
+      }
+    }
+  };
+
+  const scanCssUrls = (cssText, cssRel) => {
+    const baseDir = path.posix.dirname(cssRel);
+    const urlRe = /url\(\s*['"]?([^'")]+)['"]?\s*\)/gi;
+    let m;
+    while ((m = urlRe.exec(cssText))) {
+      const raw = m[1].trim();
+      if (!raw || /^(?:data:|https?:|#)/i.test(raw)) continue;
+      const clean = raw.split(/[?#]/)[0];
+      const resolved = path.posix.normalize(path.posix.join(baseDir, clean));
+      markReachable(resolved);
+    }
+  };
+
+  if (indexHtml) {
+    scanText(indexHtml);
+  }
+
+  const cratesDir = path.join(repoRoot, 'crates');
+  if (fs.existsSync(cratesDir)) {
+    const rsFiles = walkFiles(cratesDir, (n) => n.endsWith('.rs'), new Set(['target', 'tests']));
+    for (const rf of rsFiles) {
+      const prodRust = stripRustCfgTest(fs.readFileSync(rf, 'utf8'));
+      scanText(prodRust);
+    }
+  }
+
+  while (queue.length > 0) {
+    const curRel = queue.shift();
+    const curPath = path.join(frontendDir, curRel);
+    const ext = path.extname(curRel).toLowerCase();
+    if (!['.js', '.mjs', '.html', '.css'].includes(ext)) continue;
+    const buf = fs.readFileSync(curPath);
+    if (buf.includes(0)) continue;
+    const text = buf.toString('utf8');
+    scanText(text, curRel);
+    if (ext === '.css') {
+      scanCssUrls(text, curRel);
+    }
+  }
+
+  const missingFromManifest = [...reachableStandalone].filter((rel) => !manifestSet.has(rel)).sort();
+  if (missingFromManifest.length > 0) {
+    issues.push(`production asset(s) missing from manifest (${missingFromManifest.length}): ${missingFromManifest.slice(0, 8).join(', ')}`);
+  }
+
+  const unreferencedInManifest = manifestEntries.filter(
+    (rel) => !missingOnDisk.includes(rel) && !alreadyInlined.includes(rel) && !reachableStandalone.has(rel)
+  );
+  if (unreferencedInManifest.length > 0) {
+    issues.push(`unreferenced manifest asset(s) (${unreferencedInManifest.length}): ${unreferencedInManifest.slice(0, 8).join(', ')}`);
+  }
+
+  return {
+    ok: issues.length === 0,
+    status: issues.length === 0 ? 'pass' : 'fail',
+    detail: issues.length === 0
+      ? `asset_manifest.json v1 valid (${manifestEntries.length} standalone asset(s) aligned with production references)`
+      : issues.join('; '),
+  };
+}
+
 function checkJsSyntax(repoRoot) {
   const jsDir = path.join(repoRoot, 'frontend', 'js');
   if (!fs.existsSync(jsDir)) return { ok: false, status: 'fail', detail: 'frontend/js missing' };
@@ -1294,6 +1502,7 @@ export function checkI18nContract(repoRoot) {
   // 4. Reject unreferenced I18N keys across production sources (exclude *_test.js, tests/, evals/)
   const excludePaths = new Set([
     path.resolve(i18nPath),
+    path.resolve(repoRoot, 'frontend', 'asset_manifest.json'),
     path.resolve(repoRoot, 'evals', 'checks', 'static_contract.mjs'),
   ]);
   const i18nWalkOptions = {
@@ -1342,6 +1551,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.js_referenced': checkFrontendJsReferences(repoRoot),
+    'frontend.asset_manifest': checkFrontendAssetManifest(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
     'plugins.js_syntax': checkPluginJsSyntax(repoRoot),
