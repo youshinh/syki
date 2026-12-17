@@ -80,6 +80,7 @@ body.dark-theme {
   --tab-strip-bottom: var(--ov-bottom);
   --tab-strip-gap-right: 9px;
   --tab-strip-pane-head: var(--pane-band-h); /* the right page's name band (--pane-band-h, below) is what the right strip starts under */
+  --pane-band-h: 28px;
 }
 
 .tab-index {
@@ -467,6 +468,8 @@ body.dark-theme {
   pointer-events: none;
 }
 .tab-index-btn {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -486,10 +489,6 @@ body.dark-theme {
 /* The tint of the tabs: an open row is the wall colour under the accent at --tab-o, and the three buttons wear the same accent at the strength of
    the farthest tab (0.2), so they follow the look (ink or paper) and the accent like the tabs above them, instead of the bare wall colour
    (black in the ink look). It is there while the strip is open and pinned, and follows the Dock's fill (--bgs) while magnified. */
-.tab-index-btn {
-  position: relative;
-  isolation: isolate;
-}
 .tab-index-btn::before {
   content: '';
   position: absolute;
@@ -570,12 +569,6 @@ body.dark-theme {
 }
 .tab-index[data-side="right"] .tab-item .tab-close {
   margin: 0 0 0 2px;
-}
-
-/* The text keeps its place: the number gutter and the text of the left page start after the strip, so the strip never covers a
-   result block's bar (the gutter's left edge) or the first digit. */
-#editor-pane {
-  padding-left: var(--tab-strip-w);
 }
 
 /* Pinned Index Tabs: keep open as a persistent sidebar. Its width is --tab-pinned-w (dragged by the handle at its edge, app.js
@@ -691,6 +684,9 @@ body.tabs-pinned #header #header-title {
 .tab-index.dock-live .tab-item {
   flex-basis: calc(var(--tab-h) + var(--rx, 0px));
   min-height: calc(var(--tab-h-min) + var(--rx, 0px)); /* a column squeezed to its least still lets the tab under the pointer stand taller */
+  background-image: linear-gradient(var(--tab-base), var(--tab-base));
+  background-repeat: no-repeat;
+  background-size: calc(var(--rw, var(--tab-hit-w)) * var(--bgs, 0)) 100%;
 }
 .tab-index.dock-live .tab-index-foot {
   height: calc(var(--tab-h) + var(--rx, 0px));
@@ -698,14 +694,13 @@ body.tabs-pinned #header #header-title {
 .tab-index.dock-live .tab-index-btn {
   width: calc(100% / 3);
   height: 100%;
+  background-image: linear-gradient(var(--tab-base), var(--tab-base));
+  background-repeat: no-repeat;
+  background-size: calc(100% * var(--bgs, 0)) 100%;
+  transition: none;
 }
 .tab-index.dock-live[data-side="right"] .tab-item {
   align-self: flex-end;
-}
-.tab-index.dock-live .tab-item {
-  background-image: linear-gradient(var(--tab-base), var(--tab-base));
-  background-repeat: no-repeat;
-  background-size: calc(var(--rw, var(--tab-hit-w)) * var(--bgs, 0)) 100%;
 }
 .tab-index.dock-live .tab-item::before {
   width: max(var(--tab-fill-w), calc(var(--rw, var(--tab-hit-w)) * var(--bgs, 0)));
@@ -721,12 +716,6 @@ body.tabs-pinned #header #header-title {
 }
 .tab-index.dock-live .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: var(--st, 0);
-}
-.tab-index.dock-live .tab-index-btn {
-  background-image: linear-gradient(var(--tab-base), var(--tab-base));
-  background-repeat: no-repeat;
-  background-size: calc(100% * var(--bgs, 0)) 100%;
-  transition: none;
 }
 .tab-index.dock-live .tab-index-btn::before {
   opacity: calc(var(--bgs, 0) * 0.2);
@@ -1325,9 +1314,6 @@ body.tab-dock-off .tab-index.dock-live {
    know the #workspace > #preview-pane chain), so the sheet's margins and shadow are its own margin and box-shadow. Layout lengths for
    this part live in CSS variables (css/tokens.css: --gutter-w; here: --pane-band-h) so that they can be set by looking at
    the real window. */
-:root {
-  --pane-band-h: 28px;
-}
 
 #workspace {
   display: flex;
@@ -1626,55 +1612,12 @@ body[data-view="side"] .pane-header {
   overflow: hidden;
 }
 
-.secondary-editor-pane .line-numbers {
-  position: relative;
-  width: 44px;
-  text-align: right;
-  font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
-  font-size: 13px;
-  line-height: 1.6;
-  white-space: pre;
-  user-select: none;
-  overflow: hidden;
-}
-
 .secondary-editor-pane .editor-wrapper {
   position: relative;
   flex: 1;
   height: 100%;
   overflow: hidden;
   background: var(--bg-editor);
-}
-
-#editor-secondary {
-  display: block;
-  position: relative;
-  width: 100%;
-  height: 100%;
-  box-sizing: border-box;
-  background: transparent !important;
-  color: var(--text-editor);
-  border: none;
-  resize: none;
-  font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
-  font-size: 14px;
-  line-height: 1.6;
-  tab-size: 4;
-  white-space: pre-wrap;
-  word-wrap: break-word;
-  user-select: text !important;
-  -webkit-user-select: text !important;
-  z-index: 2;
-  contain: strict;
-}
-
-#editor-secondary:focus-visible {
-  outline: none;
-}
-
-#editor-secondary::placeholder {
-  color: var(--text-placeholder);
-  opacity: 1;
 }
 
 /* The right page's strip of tabs (two note pages on screen) stands on the page's right edge, left of the page's scrollbar when it has one. A page
@@ -1722,9 +1665,12 @@ body[data-view="side"] .secondary-preview-pane.html-mode {
 }
 
 /* Editor Pane. The editors, their ghost text and the number gutters take the typeface from --editor-font-user when Settings > Appearance
-   sets one (js/appearance.js: the chosen font in front of the list below); without it they use their own list, as they always did. */
+   sets one (js/appearance.js: the chosen font in front of the list below); without it they use their own list, as they always did.
+   The text keeps its place: the number gutter and the text of the left page start after the strip, so the strip never covers a
+   result block's bar (the gutter's left edge) or the first digit. */
 #editor-pane {
   display: flex;
+  padding-left: var(--tab-strip-w);
   background: var(--bg-editor);
   position: relative;
   overflow: hidden;
@@ -1736,7 +1682,8 @@ body[data-view="pair"] .secondary-editor-pane {
   --pad-top-extra: var(--pane-band-h);
 }
 
-#line-numbers {
+#line-numbers,
+.secondary-editor-pane .line-numbers {
   position: relative;
   width: 44px;
   text-align: right;
@@ -1746,6 +1693,8 @@ body[data-view="pair"] .secondary-editor-pane {
   white-space: pre;
   user-select: none;
   overflow: hidden;
+}
+#line-numbers {
   contain: layout style paint;
 }
 #line-numbers > div:not(.result-accent) {
@@ -1850,7 +1799,8 @@ body[data-view="pair"] .secondary-editor-pane {
   font-style: italic;
 }
 
-#editor {
+#editor,
+#editor-secondary {
   display: block;
   position: relative;
   width: 100%;
@@ -1872,11 +1822,13 @@ body[data-view="pair"] .secondary-editor-pane {
   contain: strict;
 }
 
-#editor:focus-visible {
+#editor:focus-visible,
+#editor-secondary:focus-visible {
   outline: none;
 }
 
-#editor::placeholder {
+#editor::placeholder,
+#editor-secondary::placeholder {
   color: var(--text-placeholder);
   opacity: 1;
 }
@@ -3553,72 +3505,6 @@ span.katex-error {
   color: var(--text-active);
 }
 
-/* Shortcuts Settings Table */
-.shortcuts-table-wrap {
-  max-height: 280px;
-  overflow-y: auto;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-table);
-}
-
-.shortcuts-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12px;
-}
-
-.shortcuts-table th {
-  background: var(--bg-table-head);
-  color: var(--text-muted);
-  text-align: left;
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--border-color);
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-
-.shortcuts-table td {
-  padding: 6px 10px;
-  border-bottom: 1px solid var(--veil-05);
-}
-
-.shortcuts-table tr:hover {
-  background: var(--veil-03);
-}
-
-.shortcut-key-btn {
-  background: var(--bg-key);
-  border: 1px solid var(--border-input);
-  color: var(--text-active);
-  padding: 3px 8px;
-  border-radius: 4px;
-  font-family: inherit;
-  font-size: 11px;
-  cursor: pointer;
-  min-width: 90px;
-  text-align: center;
-  transition: all 0.15s ease;
-}
-
-.shortcut-key-btn:hover {
-  border-color: var(--accent-color);
-  background: var(--bg-hover-subtle);
-}
-
-.shortcut-key-btn.recording {
-  background: var(--accent-active-bg);
-  border-color: var(--accent-color);
-  color: var(--text-active);
-  animation: pulseRecording 1s infinite alternate;
-}
-
-@keyframes pulseRecording {
-  from { opacity: 0.8; }
-  to { opacity: 1; }
-}
-
 /* Modal */
 .modal-backdrop {
   position: fixed;
@@ -3664,6 +3550,7 @@ span.katex-error {
 
 .modal-small {
   width: 380px;
+  max-width: 320px;
 }
 
 .modal-header {
@@ -4049,9 +3936,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   font-size: 16px;
   font-weight: 600;
 }
-#settings-modal .settings-adv-toggle {
-  margin-right: 0;
-}
 
 /* Tabs: text and an underline, no fill (a filled shape reads as a button) */
 .settings-tabs {
@@ -4210,6 +4094,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: pointer;
 }
 #settings-modal .settings-adv-toggle {
+  margin-right: 0;
   flex-direction: row-reverse;
   gap: 8px;
 }
@@ -4581,10 +4466,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
     flex: 1 1 120px;
     min-width: 0;
   }
-}
-
-.modal-small {
-  max-width: 320px;
 }
 
 /* In-Place Non-Modal Ask Bar (Ctrl+L) and Command Bar (Ctrl+E) */
@@ -5162,6 +5043,7 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   overflow-y: auto;
   border: 1px solid var(--border-color);
   border-radius: 4px;
+  background: var(--bg-table);
 }
 
 .shortcuts-table {
@@ -5228,6 +5110,12 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   border-color: var(--key-rec-border);
   background: var(--key-rec-bg);
   color: var(--key-rec-text);
+  animation: pulseRecording 1s infinite alternate;
+}
+
+@keyframes pulseRecording {
+  from { opacity: 0.8; }
+  to { opacity: 1; }
 }
 
 .shortcut-key-btn.empty {
@@ -5367,7 +5255,8 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   min-width: 0;
   overflow-wrap: anywhere;
 }
-.scraps-status-btn {
+.scraps-status-btn,
+.scraps-filter-clear {
   flex-shrink: 0;
   height: 22px;
   padding: 0 10px;
@@ -5379,7 +5268,8 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   font-size: 11px;
   cursor: pointer;
 }
-.scraps-status-btn:hover {
+.scraps-status-btn:hover,
+.scraps-filter-clear:hover {
   background: var(--bg-btn-hover);
 }
 
@@ -5516,21 +5406,6 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   line-height: 1.4;
   color: var(--text-muted);
   overflow-wrap: anywhere;
-}
-.scraps-filter-clear {
-  flex-shrink: 0;
-  height: 22px;
-  padding: 0 10px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  background: var(--bg-btn);
-  color: var(--text-main);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-.scraps-filter-clear:hover {
-  background: var(--bg-btn-hover);
 }
 
 @keyframes scrapFlashHighlight {
@@ -5800,27 +5675,6 @@ mark.preview-find-match.active {
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.btn-task-action {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: var(--target-min);
-  min-height: var(--target-min);
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  font-size: 11px;
-  padding: 2px 6px;
-  border-radius: 4px;
-  cursor: pointer;
-  transition: color 0.15s, background 0.15s;
-}
-
-.btn-task-action:hover {
-  background: var(--bg-btn-hover);
-  color: var(--text-active);
 }
 
 .tasks-panel-body {
@@ -6727,10 +6581,6 @@ body[data-bars="light"] .status-ai-pop::before {
   cursor: auto;
 }
 
-.quick-pick-item {
-  cursor: pointer;
-}
-
 body.is-panel-dragging,
 body.is-panel-dragging * {
   cursor: grabbing !important;
@@ -7581,6 +7431,7 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
   color: var(--text-main);
   font-size: 11px;
   cursor: pointer;
+  transition: color 0.15s, background 0.15s;
 }
 
 .btn-task-action:hover {

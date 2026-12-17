@@ -183,6 +183,117 @@ export function checkCssPrunedSelectors(repoRoot) {
   };
 }
 
+export function findDuplicateCssSelectors(cssText) {
+  const stripped = stripCssCommentsPreserveLines(cssText);
+  const len = stripped.length;
+  const occurrences = new Map();
+  let i = 0;
+
+  while (i < len) {
+    while (i < len && /\s/.test(stripped[i])) i++;
+    if (i >= len) break;
+
+    const start = i;
+    let braceIdx = -1;
+    let semiIdx = -1;
+    let quote = null;
+
+    while (i < len) {
+      const ch = stripped[i];
+      if (quote) {
+        if (ch === '\\' && i + 1 < len) {
+          i += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        i++;
+        continue;
+      }
+      if (ch === '\'' || ch === '"') {
+        quote = ch;
+        i++;
+        continue;
+      }
+      if (ch === '{') {
+        braceIdx = i;
+        break;
+      }
+      if (ch === ';') {
+        semiIdx = i;
+        break;
+      }
+      i++;
+    }
+
+    if (semiIdx >= 0) {
+      i = semiIdx + 1;
+      continue;
+    }
+    if (braceIdx < 0) break;
+
+    const prelude = stripped.slice(start, braceIdx).trim();
+    const line = stripped.slice(0, start).split('\n').length;
+
+    let depth = 1;
+    let j = braceIdx + 1;
+    quote = null;
+    while (j < len && depth > 0) {
+      const ch = stripped[j];
+      if (quote) {
+        if (ch === '\\' && j + 1 < len) {
+          j += 2;
+          continue;
+        }
+        if (ch === quote) quote = null;
+        j++;
+        continue;
+      }
+      if (ch === '\'' || ch === '"') {
+        quote = ch;
+        j++;
+        continue;
+      }
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      j++;
+    }
+
+    if (prelude && !prelude.startsWith('@')) {
+      const normalized = prelude.replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim();
+      if (normalized) {
+        if (!occurrences.has(normalized)) occurrences.set(normalized, []);
+        occurrences.get(normalized).push(line);
+      }
+    }
+
+    i = j;
+  }
+
+  const duplicates = [];
+  for (const [selector, lines] of occurrences.entries()) {
+    if (lines.length > 1) {
+      duplicates.push({ selector, lines });
+    }
+  }
+  return duplicates;
+}
+
+export function checkCssDuplicateSelectors(repoRoot) {
+  const stylePath = path.join(repoRoot, 'frontend', 'css', 'style.css');
+  if (!fs.existsSync(stylePath)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css/style.css missing' };
+  }
+  const src = fs.readFileSync(stylePath, 'utf8');
+  const duplicates = findDuplicateCssSelectors(src);
+  return {
+    ok: duplicates.length === 0,
+    status: duplicates.length === 0 ? 'pass' : 'fail',
+    detail: duplicates.length === 0
+      ? '0 duplicate top-level selectors in frontend/css/style.css'
+      : `duplicate top-level selectors (${duplicates.length}) in frontend/css/style.css: ${duplicates.slice(0, 8).map((d) => `${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
+  };
+}
+
 // Public user.css semantic hooks (frontend/resources/syki/references/config-and-css.md)
 // and contrast-test-pinned tokens (tests/contrast_tokens_test.mjs) that must remain defined
 // even if no stylesheet references them via var().
@@ -1226,6 +1337,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
+    'frontend.css_duplicate_selectors': checkCssDuplicateSelectors(repoRoot),
     'prune.unused_css_tokens': checkUnusedCssTokens(repoRoot),
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
