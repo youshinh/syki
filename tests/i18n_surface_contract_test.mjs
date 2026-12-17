@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { checkI18nContract } from '../evals/checks/static_contract.mjs';
+import { checkFrontendJsReferenced, checkI18nContract } from '../evals/checks/static_contract.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -302,5 +302,76 @@ function extractFunction(src, headerRe) {
     }
   }
 
-  console.log('PASS: checkI18nContract rejects unlocalized strings in index.html, app.js, and quick_capture.rs');
+  // I18N key referenced only in *_test.js, tests/, or evals/ fails
+  {
+    const dir = makeTempRepo();
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n.js'),
+        `const I18N = { en: { hello: "Hello", testOnlyKey: "Only in tests" }, ja: { hello: "こんにちは", testOnlyKey: "テストのみ" } };`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'app_test.js'),
+        `console.log(I18N.en.testOnlyKey);`
+      );
+      fs.mkdirSync(path.join(dir, 'tests'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'tests', 'dummy_test.mjs'), `const k = 'testOnlyKey';`);
+      fs.mkdirSync(path.join(dir, 'evals', 'checks'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'evals', 'checks', 'dummy.mjs'), `const k = 'testOnlyKey';`);
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'test-only I18N key must fail checkI18nContract');
+      assert.match(res.detail, /unreferenced I18N keys.*testOnlyKey/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: checkI18nContract rejects unlocalized strings and test-only I18N keys');
+}
+
+// 4. checkFrontendJsReferenced positive & negative tests
+{
+  const realRes = checkFrontendJsReferenced(REPO_ROOT);
+  assert.equal(realRes.ok, true, `real repo checkFrontendJsReferenced must pass: ${realRes.detail}`);
+
+  const makeJsRepo = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-js-ref-contract-'));
+    fs.mkdirSync(path.join(dir, 'frontend', 'js'), { recursive: true });
+    fs.mkdirSync(path.join(dir, 'crates', 'syki-win', 'src'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'frontend', 'index.html'), `<script src="js/app.js"></script>`);
+    fs.writeFileSync(path.join(dir, 'frontend', 'js', 'app.js'), `loadScript('js/feature.js');`);
+    fs.writeFileSync(path.join(dir, 'frontend', 'js', 'feature.js'), `console.log('ok');`);
+    fs.writeFileSync(path.join(dir, 'frontend', 'js', 'worker.js'), `self.onmessage = () => {};`);
+    fs.writeFileSync(path.join(dir, 'crates', 'syki-win', 'src', 'host.rs'), `const WORKER: &str = "js/worker.js";`);
+    return dir;
+  };
+
+  // Clean synthetic repo passes
+  {
+    const dir = makeJsRepo();
+    try {
+      const res = checkFrontendJsReferenced(dir);
+      assert.equal(res.ok, true, `clean synthetic repo must pass checkFrontendJsReferenced: ${res.detail}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Standalone orphan (even with *_test.js reference) and orphaned chain both fail
+  {
+    const dir = makeJsRepo();
+    try {
+      fs.writeFileSync(path.join(dir, 'frontend', 'js', 'orphan_a.js'), `const w = 'js/orphan_b.js';`);
+      fs.writeFileSync(path.join(dir, 'frontend', 'js', 'orphan_b.js'), `console.log('worklet');`);
+      fs.writeFileSync(path.join(dir, 'frontend', 'js', 'orphan_a_test.js'), `require('./orphan_a.js');`);
+      const res = checkFrontendJsReferenced(dir);
+      assert.equal(res.ok, false, 'orphaned frontend/js files must fail checkFrontendJsReferenced');
+      assert.match(res.detail, /orphan_a\.js/);
+      assert.match(res.detail, /orphan_b\.js/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: checkFrontendJsReferenced passes on valid graph and rejects orphaned frontend/js modules');
 }

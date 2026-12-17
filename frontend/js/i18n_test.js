@@ -228,12 +228,10 @@ for (const locale of ['en', 'ja']) {
 // 3. Verify active runtime strings for the previously shadowed keys
 assert.equal(I18N.en.tabShortcuts, 'Shortcuts');
 assert.equal(I18N.en.cliError, 'CLI error: {err}');
-assert.equal(I18N.en.cliModelHint, 'Blank = use the Text model from the AI tab.');
 assert.equal(I18N.en.autoMaxTokensLabel, 'Ghost Text Max Tokens (5–100, default 30):');
 
 assert.equal(I18N.ja.tabShortcuts, 'ショートカット');
 assert.equal(I18N.ja.cliError, 'CLIエラー: {err}');
-assert.equal(I18N.ja.cliModelHint, '空欄なら『AI』タブのテキスト用モデルを使います');
 assert.equal(I18N.ja.autoMaxTokensLabel, '入力予測 最大トークン数 (5–100, 既定30):');
 
 // 4. Verify backfilled keys exist in both en and ja with expected values
@@ -241,15 +239,13 @@ const BACKFILLED_KEYS = [
   'scrapsSearchError', 'agentHarnessNoTask', 'agentDispatchNoText',
   'piiConfirmSummary', 'piiConfirmItemOne', 'piiConfirmItemMany',
   'piiConfirmIrreversible', 'piiConfirmModalFallbackPrompt',
-  'piiLayer2Failed', 'piiCheckZeroHits', 'piiHashMismatch',
+  'piiCheckZeroHits', 'piiHashMismatch',
   'piiCatOrg', 'piiCatPerson', 'piiCatProject', 'piiCatEmail', 'piiCatPhone',
   'piiCatAddress', 'piiCatId', 'piiCatFin', 'piiCatTech', 'piiCatKey',
   'piiCatCustom', 'piiCatEntity',
   'liteStatusChecking', 'liteStatusInstalled', 'liteStatusMissing', 'liteRemoved',
   'liteInstallBtn', 'liteInstallHint',
-  'liteRuntimeInstalled', 'liteRuntimeMissing', 'liteVersionInstalled', 'liteVersionMissing',
-  'liteDownloadProgress', 'liteDownloadCompleted', 'liteDownloadCanceled',
-  'liteDownloadFailed', 'liteDownloadPreparing',
+  'liteDownloadProgress', 'liteDownloadCompleted',
   'sykiDiagramInstallFirstCue', 'sykiDiagramBusyWaitLite',
   'aiTierTabsLabel', 'thinkingMaxOutputPlaceholder',
   'aiSetupBannerLocal', 'aiSetupBannerCloud', 'aiQuickPickAriaLabel',
@@ -270,7 +266,7 @@ for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetu
   assert.ok(I18N.ja[key].includes('設定 › AI'), `I18N.ja.${key} should reference 設定 › AI`);
   assert.ok(!I18N.ja[key].includes('設定 › AIモデル'), `I18N.ja.${key} should not reference 設定 › AIモデル`);
 }
-for (const key of ['llmErrConnCloud', 'llmErrAuth', 'llmErrModel', 'piiOpenAiModelsBtn', 'pasteImageSavedNoVision', 'cliModelHint']) {
+for (const key of ['llmErrConnCloud', 'llmErrAuth', 'llmErrModel', 'piiOpenAiModelsBtn', 'pasteImageSavedNoVision']) {
   assert.ok(I18N.en[key].includes('AI'), `I18N.en.${key} should reference the AI tab`);
   assert.ok(!I18N.en[key].includes('AI Models'), `I18N.en.${key} should not reference AI Models`);
   assert.ok(I18N.ja[key].includes('AI'), `I18N.ja.${key} should reference the AI tab`);
