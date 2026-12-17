@@ -1300,7 +1300,7 @@ body.tab-dock-off .tab-index.dock-live {
   }
 }
 
-.btn-text, .btn-icon {
+.btn-icon {
   background: var(--bg-btn);
   border: 1px solid var(--border-color);
   color: var(--text-main);
@@ -1311,7 +1311,7 @@ body.tab-dock-off .tab-index.dock-live {
   transition: all 0.15s ease;
 }
 
-.btn-text:hover, .btn-icon:hover {
+.btn-icon:hover {
   background: var(--bg-btn-hover);
   color: var(--text-active);
 }
@@ -3104,14 +3104,6 @@ span.katex-error {
 .status-ai-row-hint.hidden {
   display: none !important;
 }
-.status-ai-row.status-ai-sub {
-  min-height: 32px;
-  padding-left: 28px;
-}
-.status-ai-row.status-ai-sub .status-ai-row-name {
-  font-size: 12px;
-  color: var(--text-muted);
-}
 .status-ai-row.hidden {
   display: none !important;
 }
@@ -3301,18 +3293,6 @@ span.katex-error {
    other code toggles .hidden on some of these items and must not undo the user's choice. */
 .layout-hidden {
   display: none !important;
-}
-
-.settings-details > summary {
-  cursor: pointer;
-  font-size: 12px;
-  color: var(--text-main);
-  padding: 4px 0;
-}
-
-.settings-details > small {
-  display: block;
-  margin: 4px 0 2px;
 }
 
 .layout-block-title {
@@ -3699,15 +3679,6 @@ span.katex-error {
   font-weight: 600;
 }
 
-.btn-close {
-  background: transparent;
-  border: none;
-  color: var(--text-muted);
-  font-size: 20px;
-  cursor: pointer;
-}
-.btn-close:hover { color: var(--text-active); }
-
 .modal-body {
   padding: 18px;
   display: flex;
@@ -3885,18 +3856,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   box-shadow: var(--shadow-button);
   outline: 2px solid var(--accent-label, var(--accent-color));
   outline-offset: 2px;
-}
-
-/* Muted state for settings fields whose value cannot currently take effect
-   (e.g. Quick Actions delay/API fields while the feature itself is off). */
-.form-group.field-muted,
-.inline-group.field-muted {
-  opacity: 0.45;
-}
-.form-group.field-muted input,
-.form-group.field-muted select,
-.form-group.field-muted textarea {
-  cursor: not-allowed;
 }
 
 /* Settings > Appearance: the accent swatches (one per choice, a click picks it), the row of the colour of one's own, the font row.
@@ -4092,33 +4051,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 #settings-modal .settings-adv-toggle {
   margin-right: 0;
-}
-
-/* The close mark is drawn with lines, like the other icons, instead of a text glyph at 20px */
-#settings-modal .btn-close {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  margin-right: -6px;
-  font-size: 0;
-  color: var(--text-muted);
-}
-#settings-modal .btn-close::before,
-#settings-modal .btn-close::after {
-  content: "";
-  position: absolute;
-  left: 7px;
-  top: 13px;
-  width: 14px;
-  height: 1.5px;
-  background: currentColor;
-  transform: rotate(45deg);
-}
-#settings-modal .btn-close::after {
-  transform: rotate(-45deg);
-}
-#settings-modal .btn-close:hover {
-  color: var(--text-active);
 }
 
 /* Tabs: text and an underline, no fill (a filled shape reads as a button) */
@@ -4367,50 +4299,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   margin-top: 6px;
 }
 
-/* A slider row of the settings: the name, the slider, the value, in that order. It is not a switch row (those put the words at the left and the
-   control at the right, in reverse order), and the slider has no padding, border or ring of an input box: with them its thumb stopped short of
-   the ends, so a slider at its maximum did not look like one. */
-#settings-modal .settings-slider-row {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-height: 36px;
-  margin-top: 4px;
-}
-#settings-modal .settings-slider-row > label {
-  flex: 0 0 8em;
-  font-size: 13px;
-  color: var(--text-main);
-}
-#settings-modal .settings-slider-row > output {
-  flex: 0 0 3.6em;
-  text-align: right;
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-main);
-}
-#settings-modal .settings-slider-row > input[type="range"],
-#settings-modal .settings-slider-row > input[type="range"]:focus {
-  flex: 1 1 auto;
-  min-width: 80px;
-  width: auto;
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  box-shadow: none;
-  accent-color: var(--accent-color);
-}
-#settings-modal .settings-slider-row > input[type="range"]:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
-}
-#settings-modal .settings-slider-row > input[type="range"]:disabled {
-  opacity: 0.5;
-}
-
-/* Footer: 56px. Save is the one filled button; Cancel is an outline; Export / Import are pale grey buttons (a light fill, so
-   they still read as buttons, but quieter than the outline). */
+/* Footer: 56px. Save is the one filled button; Cancel is an outline. */
 #settings-modal .modal-footer {
   height: 56px;
   padding: 0 24px;
@@ -4438,16 +4327,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 #settings-modal .modal-footer .btn-secondary:hover,
 #settings-modal #btn-reset-shortcuts:hover {
   background: var(--veil-06);
-}
-#settings-modal #btn-export-settings,
-#settings-modal #btn-import-settings {
-  background: var(--veil-07);
-  border: 1px solid transparent;
-  color: var(--text-main);
-}
-#settings-modal #btn-export-settings:hover,
-#settings-modal #btn-import-settings:hover {
-  background: var(--veil-12);
 }
 
 /* Shortcuts: the hint line and Reset stay in view, only the list scrolls; rows of 36px, keys as kbd chips, category names as labels */
@@ -6349,26 +6228,6 @@ mark.preview-find-match.active {
   user-select: text;
 }
 .cfg-consent-row .btn-secondary {
-  height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
-}
-
-/* The operation-rhythm log (Settings > General): what is kept and where, and the two buttons */
-.cfg-telemetry-info {
-  display: block;
-  color: var(--text-muted);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-.cfg-telemetry-info:empty { display: none; }
-.cfg-telemetry-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 6px;
-}
-.cfg-telemetry-actions .btn-secondary {
   height: 24px;
   padding: 0 10px;
   font-size: 12px;

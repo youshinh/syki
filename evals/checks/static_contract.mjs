@@ -44,6 +44,8 @@ const PRUNED_CSS_IDS = [
   'pack-body',
   'slot-quick-selector',
   'slot-run-button',
+  'btn-export-settings',
+  'btn-import-settings',
 ];
 
 const PRUNED_CSS_CLASS_PREFIXES = [
@@ -63,6 +65,16 @@ const PRUNED_CSS_EXACT_CLASSES = [
   'is-pack',
   'task-card-lessons',
   'btn-task-lessons',
+  'syki-floating-shell',
+  'modal-overlay',
+  'settings-slider-row',
+  'cfg-telemetry-info',
+  'cfg-telemetry-actions',
+  'btn-text',
+  'status-ai-sub',
+  'settings-details',
+  'btn-close',
+  'field-muted',
 ];
 
 const PRUNED_CSS_KEYFRAMES = [
@@ -119,13 +131,13 @@ export function findPrunedCssSelectors(cssText) {
   const hits = new Set();
 
   for (const id of PRUNED_CSS_IDS) {
-    if (new RegExp(`(?<![A-Za-z0-9_-])#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
+    if (new RegExp(`(?<!\\\\)#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
       hits.add(`#${id}`);
     }
   }
 
   for (const prefix of PRUNED_CSS_CLASS_PREFIXES) {
-    const re = new RegExp(`(?<![A-Za-z0-9_-])\\.${prefix}[A-Za-z0-9_-]*`, 'g');
+    const re = new RegExp(`(?<!\\\\)\\.${prefix}[A-Za-z0-9_-]*`, 'g');
     let m;
     while ((m = re.exec(stripped))) {
       hits.add(m[0]);
@@ -133,7 +145,7 @@ export function findPrunedCssSelectors(cssText) {
   }
 
   for (const cls of PRUNED_CSS_EXACT_CLASSES) {
-    if (new RegExp(`(?<![A-Za-z0-9_-])\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
+    if (new RegExp(`(?<!\\\\)\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
       hits.add(`.${cls}`);
     }
   }
