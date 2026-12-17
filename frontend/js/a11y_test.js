@@ -3020,6 +3020,136 @@ console.log('a11y_test: all assertions passed');
 
       console.log('PASS: disclosure aria-expanded behavior verified for #btn-toggle-replace and #btn-cli-filter-expand.');
     }
+
+    // Speech settings accessibility: progress bar names/descriptions, EN/JA translation,
+    // polite live regions, runtime group label, and quick-install button sizing class.
+    {
+      const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+
+      const progressSpecs = [
+        {
+          id: 'speech-model-progress-rt',
+          i18nKey: 'speechModelProgressRealtimeLabel',
+          describedBy: 'speech-model-status-rt',
+        },
+        {
+          id: 'speech-model-progress-bt',
+          i18nKey: 'speechModelProgressBatchLabel',
+          describedBy: 'speech-model-status-bt',
+        },
+        {
+          id: 'speech-runtime-progress',
+          i18nKey: 'speechRuntimeProgressLabel',
+          describedBy: 'speech-runtime-status',
+        },
+        {
+          id: 'speech-addon-progress-diarize',
+          i18nKey: 'speechAddonProgressDiarizeLabel',
+          describedBy: 'speech-addon-status-diarize',
+        },
+        {
+          id: 'speech-addon-progress-enhance',
+          i18nKey: 'speechAddonProgressEnhanceLabel',
+          describedBy: 'speech-addon-status-enhance',
+        },
+        {
+          id: 'speech-addon-progress-vad',
+          i18nKey: 'speechAddonProgressVadLabel',
+          describedBy: 'speech-addon-status-vad',
+        },
+      ];
+
+      for (const spec of progressSpecs) {
+        assert.ok(typeof I18N.en[spec.i18nKey] === 'string' && I18N.en[spec.i18nKey].length > 0, `Missing EN key ${spec.i18nKey}`);
+        assert.ok(typeof I18N.ja[spec.i18nKey] === 'string' && I18N.ja[spec.i18nKey].length > 0, `Missing JA key ${spec.i18nKey}`);
+        const tagMatch = settingsHtml.match(new RegExp(`<progress\\b[^>]*\\bid="${spec.id}"[^>]*>`));
+        assert.ok(tagMatch, `Missing #${spec.id} in frontend/partials/settings-modal.html`);
+        const tag = tagMatch[0];
+        assert.ok(tag.includes(`aria-label="${I18N.en[spec.i18nKey]}"`), `#${spec.id} must declare static English aria-label`);
+        assert.ok(tag.includes(`data-i18n-aria-label="${spec.i18nKey}"`), `#${spec.id} must declare data-i18n-aria-label="${spec.i18nKey}"`);
+        assert.ok(tag.includes(`aria-describedby="${spec.describedBy}"`), `#${spec.id} must declare aria-describedby="${spec.describedBy}"`);
+      }
+
+      // Verify translateDomSubtree localizes all six speech progress bars across EN/JA switches
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+      const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
+      assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
+      let lang = 'en';
+      const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+      vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
+
+      const barEls = progressSpecs.map((spec) => {
+        const map = { 'data-i18n-aria-label': spec.i18nKey, 'aria-label': I18N.en[spec.i18nKey] };
+        return {
+          spec,
+          getAttribute: (k) => (k in map ? map[k] : null),
+          setAttribute: (k, v) => { map[k] = String(v); },
+          querySelectorAll: () => [],
+        };
+      });
+      const fakeRoot = {
+        getAttribute: () => null,
+        querySelectorAll: (sel) => (sel === '[data-i18n-aria-label]' ? barEls : []),
+      };
+      lang = 'ja';
+      transCtx.translateDomSubtree(fakeRoot, false);
+      for (const el of barEls) {
+        assert.strictEqual(el.getAttribute('aria-label'), I18N.ja[el.spec.i18nKey], `#${el.spec.id} JA aria-label mismatch`);
+      }
+      lang = 'en';
+      transCtx.translateDomSubtree(fakeRoot, false);
+      for (const el of barEls) {
+        assert.strictEqual(el.getAttribute('aria-label'), I18N.en[el.spec.i18nKey], `#${el.spec.id} EN aria-label mismatch`);
+      }
+
+      // All seven dynamic status/hint/path-validation regions declare polite live-region attributes
+      const liveIds = [
+        'speech-model-path-result-rt',
+        'speech-ready-hint-rt',
+        'speech-model-path-result-bt',
+        'speech-ready-hint-bt',
+        'speech-addon-status-diarize',
+        'speech-addon-status-enhance',
+        'speech-addon-status-vad',
+      ];
+      for (const id of liveIds) {
+        const match = settingsHtml.match(new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`));
+        assert.ok(match, `Missing #${id} in frontend/partials/settings-modal.html`);
+        const tag = match[0];
+        assert.match(tag, /\brole="status"/, `#${id} must declare role="status"`);
+        assert.match(tag, /\baria-live="polite"/, `#${id} must declare aria-live="polite"`);
+        assert.match(tag, /\baria-atomic="true"/, `#${id} must declare aria-atomic="true"`);
+      }
+
+      // Runtime section uses role="group" + aria-labelledby instead of an orphan <label>
+      assert.ok(
+        !/<label\b[^>]*\bdata-i18n="speechRuntimeLabel"/.test(settingsHtml),
+        'speechRuntimeLabel must not use an unassociated <label>'
+      );
+      assert.match(
+        settingsHtml,
+        /<div\b[^>]*\bclass="form-group"[^>]*\brole="group"[^>]*\baria-labelledby="speech-runtime-label"[^>]*>\s*<span\b[^>]*\bid="speech-runtime-label"[^>]*\bclass="form-group-label"[^>]*\bdata-i18n="speechRuntimeLabel"[^>]*>/,
+        'speech runtime container must use role="group" aria-labelledby="speech-runtime-label" with span.form-group-label'
+      );
+      assert.match(
+        styleCss,
+        /\.form-group label,\s*\.form-group \.form-group-label\s*\{/,
+        'style.css must share .form-group label styles with .form-group .form-group-label'
+      );
+
+      // Quick-install runtime buttons use .btn-secondary.btn-sm without inline sizing overrides
+      for (const btnId of ['btn-speech-quick-runtime-rt', 'btn-speech-quick-runtime-bt']) {
+        const btnMatch = settingsHtml.match(new RegExp(`<button\\b[^>]*\\bid="${btnId}"[^>]*>`));
+        assert.ok(btnMatch, `Missing #${btnId} in frontend/partials/settings-modal.html`);
+        const tag = btnMatch[0];
+        assert.match(tag, /\bclass="[^"]*\bbtn-secondary\b[^"]*\bbtn-sm\b[^"]*"/, `#${btnId} must include btn-secondary and btn-sm classes`);
+        assert.ok(!/\bstyle=/.test(tag), `#${btnId} must not apply inline style overrides`);
+      }
+
+      console.log('PASS: speech settings progress names, live regions, runtime group label, and btn-sm classes verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);

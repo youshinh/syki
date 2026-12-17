@@ -3715,7 +3715,8 @@ span.katex-error {
   gap: 4px;
 }
 
-.form-group label {
+.form-group label,
+.form-group .form-group-label {
   font-size: 12px;
   color: var(--text-muted);
 }

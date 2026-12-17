@@ -688,6 +688,121 @@ const LEGACY_WHISPER = {
     console.log('speech EN localization, dynamic size, catalog & batch-only runtime hint tests passed');
   }
 
+  // Live-region no-op write guard: unchanged textContent must not trigger redundant DOM writes
+  {
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S5 = require('./speech_settings.js');
+
+    function trackedEl() {
+      const classes = new Set();
+      let _text = '';
+      let writeCount = 0;
+      const el = {
+        value: '',
+        checked: false,
+        options: [],
+        style: {},
+        classList: {
+          toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
+          contains: (c) => classes.has(c)
+        },
+        addEventListener() {},
+        appendChild(child) { el.options.push(child); },
+        remove(idx) { el.options.splice(idx, 1); },
+        get textContent() { return _text; },
+        set textContent(v) {
+          writeCount++;
+          _text = v;
+        },
+        getTextWriteCount: () => writeCount,
+        resetTextWriteCount: () => { writeCount = 0; }
+      };
+      return el;
+    }
+
+    const extraIds = [
+      'speech-storage-dir', 'speech-unsupported',
+      'speech-runtime-status', 'speech-runtime-progress', 'speech-runtime-hint',
+      'speech-model-status-rt', 'speech-model-note-rt', 'speech-ready-hint-rt',
+      'btn-speech-quick-runtime-rt', 'speech-model-progress-rt',
+      'speech-addon-row-diarize', 'speech-addon-status-diarize', 'speech-addon-progress-diarize'
+    ];
+    const els = {};
+    FORM_IDS.concat(extraIds).forEach((id) => { els[id] = trackedEl(); });
+    const doc = {
+      els,
+      getElementById: (id) => els[id] || null,
+      createElement: () => trackedEl()
+    };
+
+    els['cfg-speech-engine-rt'].value = 'whisper-local';
+    els['cfg-speech-diarize'].checked = true;
+
+    const statusPayload = {
+      supported: true,
+      storageDir: 'C:\\syki\\speech',
+      defaultModel: 'm1',
+      runtime: { part: { id: 'rt', title: 'Runtime', size: 1000 }, status: { installed: true, size: 1000 } },
+      models: [{ part: { id: 'm1', title: 'Model 1', note: 'Fast', size: 2000 }, status: { installed: true, size: 2000 } }],
+      addons: [{ part: { id: 'nemotron-3-diarization', size: 3000 }, status: { installed: false, size: 0 } }],
+      local: { ready: true, runtimeInstalled: true, modelInstalled: true }
+    };
+    let capturedReqId = null;
+    const fakeBackend = {
+      getSpeechStatus: () => JSON.stringify(statusPayload),
+      installSpeechPartAsync: (reqId) => {
+        capturedReqId = reqId;
+        return Promise.resolve();
+      }
+    };
+
+    S5.init({
+      t: (k, p) => (p && p.done !== undefined ? `${k}:${p.done}/${p.total}` : k),
+      backend: fakeBackend,
+      doc
+    });
+    await S5.refresh();
+
+    // Reset write counters after initial render, then refresh again with identical status
+    const watched = [
+      'speech-storage-dir',
+      'speech-runtime-status',
+      'speech-model-status-rt',
+      'speech-model-note-rt',
+      'speech-ready-hint-rt',
+      'speech-addon-status-diarize'
+    ];
+    watched.forEach((id) => els[id].resetTextWriteCount());
+    await S5.refresh();
+    for (const id of watched) {
+      assert.strictEqual(els[id].getTextWriteCount(), 0, `#${id} must skip redundant textContent write on identical refresh`);
+    }
+
+    // Repeated identical onInstallEvent progress ticks skip redundant setText writes, while changed ticks write once
+    const diarizeListeners = {};
+    els['btn-speech-addon-install-diarize'] = trackedEl();
+    els['btn-speech-addon-install-diarize'].addEventListener = (ev, fn) => { diarizeListeners[ev] = fn; };
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S6 = require('./speech_settings.js');
+    S6.init({
+      t: (k, p) => (p && p.done !== undefined ? `${k}:${p.done}/${p.total}` : k),
+      backend: fakeBackend,
+      doc
+    });
+    await S6.refresh();
+    diarizeListeners.click();
+    assert.ok(capturedReqId, 'addon install started');
+    els['speech-addon-status-diarize'].resetTextWriteCount();
+    S6.onInstallEvent(capturedReqId, 'progress', 1024, 4096);
+    assert.strictEqual(els['speech-addon-status-diarize'].getTextWriteCount(), 1, 'new progress text writes once');
+    S6.onInstallEvent(capturedReqId, 'progress', 1024, 4096);
+    assert.strictEqual(els['speech-addon-status-diarize'].getTextWriteCount(), 1, 'identical progress text skips redundant write');
+    S6.onInstallEvent(capturedReqId, 'progress', 2048, 4096);
+    assert.strictEqual(els['speech-addon-status-diarize'].getTextWriteCount(), 2, 'updated progress text writes again');
+
+    console.log('speech live-region no-op write guard test passed');
+  }
+
   console.log('speech_settings tests passed');
 })().catch((err) => {
   console.error(err);
