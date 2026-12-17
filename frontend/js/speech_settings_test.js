@@ -803,6 +803,157 @@ const LEGACY_WHISPER = {
     console.log('speech live-region no-op write guard test passed');
   }
 
+  // Accessibility: speech ModelLifecycle & fallback confirmation focus restoration, Escape dismissal, and Retry focus
+  {
+    const announcements = [];
+    const prevA11y = global.window.A11y;
+    const prevML = global.window.ModelLifecycle;
+    global.window.A11y = {
+      announce(msg, politeness) { announcements.push({ msg, politeness }); return msg; }
+    };
+
+    function focusableEl(tag, docRef) {
+      const classes = new Set();
+      const attrs = {};
+      const listeners = {};
+      const el = {
+        tagName: String(tag || 'DIV').toUpperCase(),
+        id: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        isConnected: true,
+        textContent: '',
+        options: [],
+        childNodes: [],
+        style: {},
+        ownerDocument: docRef,
+        parentElement: null,
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
+          contains: (c) => classes.has(c)
+        },
+        setAttribute(k, v) { attrs[k] = String(v); if (k === 'id') el.id = String(v); },
+        getAttribute: (k) => attrs[k],
+        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click() { (listeners.click || []).forEach((fn) => fn()); },
+        dispatch(ev, evt) {
+          const e = Object.assign({
+            defaultPrevented: false,
+            propagationStopped: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopPropagation() { this.propagationStopped = true; }
+          }, evt || {});
+          (listeners[ev] || []).forEach((fn) => fn(e));
+          return e;
+        },
+        focus() { docRef.activeElement = el; },
+        contains(other) {
+          let cur = other;
+          while (cur) {
+            if (cur === el) return true;
+            cur = cur.parentElement;
+          }
+          return false;
+        },
+        appendChild(child) { child.parentElement = el; el.childNodes.push(child); el.options.push(child); return child; },
+        replaceChildren(...children) { el.childNodes = children; children.forEach((c) => { c.parentElement = el; }); },
+        remove(idx) { el.options.splice(idx, 1); }
+      };
+      Object.defineProperty(el, 'className', {
+        get() { return Array.from(classes).join(' '); },
+        set(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); }
+      });
+      return el;
+    }
+
+    function findClass(root, cls) {
+      if (!root) return null;
+      if (String(root.className || '').split(/\s+/).includes(cls)) return root;
+      for (const c of root.childNodes || []) {
+        const hit = findClass(c, cls);
+        if (hit) return hit;
+      }
+      return null;
+    }
+
+    const extraIds = [
+      'speech-runtime-status', 'speech-runtime-feedback', 'speech-runtime-hint',
+      'btn-speech-runtime-install', 'btn-speech-runtime-remove', 'btn-speech-runtime-cancel',
+      'speech-runtime-progress'
+    ];
+
+    for (const withModelLifecycle of [true, false]) {
+      global.window.ModelLifecycle = withModelLifecycle ? require('./model_lifecycle.js') : undefined;
+      const doc = { body: null, activeElement: null };
+      doc.body = focusableEl('body', doc);
+      doc.activeElement = doc.body;
+      const els = {};
+      FORM_IDS.concat(extraIds).forEach((id) => { els[id] = focusableEl('div', doc); els[id].id = id; });
+      doc.getElementById = (id) => els[id] || null;
+      doc.createElement = (tag) => focusableEl(tag, doc);
+
+      let runtimeInstalled = true;
+      const fakeBackend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({
+          supported: true,
+          defaultModel: 'base',
+          runtime: {
+            part: { id: 'speech-runtime', title: 'speech.cpp', size: 28 * 1024 * 1024 },
+            status: { installed: runtimeInstalled, size: runtimeInstalled ? 28 * 1024 * 1024 : 0 }
+          },
+          models: [{ part: { id: 'base', title: 'Base', size: 100 }, status: { installed: false, size: 0 } }],
+          addons: [],
+          local: { ready: false, runtimeInstalled, modelInstalled: false }
+        })),
+        removeSpeechPart: () => {
+          runtimeInstalled = false;
+          return Promise.resolve('');
+        },
+        installSpeechPartAsync: () => Promise.resolve()
+      };
+
+      delete require.cache[require.resolve('./speech_settings.js')];
+      const S7 = require('./speech_settings.js');
+      S7.init({ t: (k) => k, backend: fakeBackend, doc });
+      await S7.refresh();
+
+      // Open remove confirm -> group + aria-labelledby + focus on cancelBtn
+      els['btn-speech-runtime-remove'].focus();
+      S7.removePart('runtime');
+      const fb = els['speech-runtime-feedback'];
+      const strip = findClass(fb, 'model-remove-confirm-strip');
+      const promptEl = findClass(fb, 'model-remove-confirm-msg');
+      const cancelBtn = findClass(fb, 'model-confirm-cancel-btn');
+      assert.strictEqual(strip.getAttribute('role'), 'group', `withML=${withModelLifecycle}: role=group`);
+      assert.ok(promptEl && promptEl.id, `withML=${withModelLifecycle}: prompt id`);
+      assert.strictEqual(strip.getAttribute('aria-labelledby'), promptEl.id, `withML=${withModelLifecycle}: aria-labelledby`);
+      assert.strictEqual(doc.activeElement, cancelBtn, `withML=${withModelLifecycle}: focus moves to cancelBtn`);
+
+      // Escape restores focus to remove button
+      const escEv = strip.dispatch('keydown', { key: 'Escape' });
+      assert.strictEqual(escEv.defaultPrevented, true);
+      assert.strictEqual(escEv.propagationStopped, true);
+      assert.strictEqual(doc.activeElement, els['btn-speech-runtime-remove'], `withML=${withModelLifecycle}: Escape restores focus`);
+
+      // Confirm remove -> after async refresh hides removeBtn & shows installBtn, focus lands on installBtn
+      els['btn-speech-runtime-remove'].focus();
+      S7.removePart('runtime');
+      const confirmBtn = findClass(fb, 'model-confirm-remove-btn');
+      confirmBtn.focus();
+      confirmBtn.click();
+      await new Promise((r) => setTimeout(r, 10));
+      assert.strictEqual(doc.activeElement, els['btn-speech-runtime-install'], `withML=${withModelLifecycle}: Confirm moves focus to installBtn`);
+    }
+
+    global.window.A11y = prevA11y;
+    global.window.ModelLifecycle = prevML;
+    assert.ok(announcements.length >= 2, 'speech confirm prompts announced politely');
+    console.log('speech focus & ARIA accessibility test passed');
+  }
+
   console.log('speech_settings tests passed');
 })().catch((err) => {
   console.error(err);

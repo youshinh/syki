@@ -251,7 +251,7 @@ function createHarness(opts = {}) {
     assert.ok(nextGroupStart > ghostBoxStart, 'could not find end of #ghost-local-box');
     const ghostBoxSlice = MODAL_HTML.slice(ghostBoxStart, nextGroupStart);
     const progIdx = ghostBoxSlice.indexOf('id="ghost-local-progress"');
-    const fbIdx = ghostBoxSlice.indexOf('<div id="ghost-local-feedback" class="model-lifecycle-feedback hidden"></div>');
+    const fbIdx = ghostBoxSlice.indexOf('<div id="ghost-local-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>');
     assert.ok(progIdx !== -1, '#ghost-local-progress must exist inside #ghost-local-box');
     assert.ok(fbIdx !== -1, '#ghost-local-feedback must exist inside #ghost-local-box');
     assert.ok(fbIdx > progIdx, '#ghost-local-feedback must appear directly below #ghost-local-progress');

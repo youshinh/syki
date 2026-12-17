@@ -289,14 +289,62 @@
     }
   }
 
+  let fallbackConfirmSeq = 0;
+
+  function slotControls(slot) {
+    if (slot === 'runtime') {
+      return {
+        installBtn: $('btn-speech-runtime-install'),
+        cancelBtn: $('btn-speech-runtime-cancel'),
+        removeBtn: $('btn-speech-runtime-remove')
+      };
+    }
+    if (slot.startsWith('addon-')) {
+      const k = slot.slice('addon-'.length);
+      return {
+        installBtn: $('btn-speech-addon-install-' + k),
+        cancelBtn: $('btn-speech-addon-cancel-' + k),
+        removeBtn: $('btn-speech-addon-remove-' + k)
+      };
+    }
+    const sfx = slot.slice('model'.length);
+    return {
+      installBtn: $('btn-speech-model-install' + sfx),
+      cancelBtn: $('btn-speech-model-cancel' + sfx),
+      removeBtn: $('btn-speech-model-remove' + sfx)
+    };
+  }
+
+  function focusFirstVisible(candidates) {
+    for (let i = 0; i < candidates.length; i++) {
+      const el = candidates[i];
+      if (!el || el.disabled || el.isConnected === false || typeof el.focus !== 'function') continue;
+      if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('hidden')) continue;
+      if (typeof el.getBoundingClientRect === 'function') {
+        if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) continue;
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 0 && r.height > 0)) continue;
+      }
+      el.focus();
+      return el;
+    }
+    return null;
+  }
+
   function showSlotError(slot, err, onRetry) {
     const formatted = formatBackendError(err);
     const el = $(feedbackIdFor(slot));
     if (el && global.ModelLifecycle && typeof global.ModelLifecycle.renderInlineError === 'function') {
+      const controls = slotControls(slot);
       global.ModelLifecycle.renderInlineError(el, {
         message: formatted.message,
         detail: formatted.detail,
         onRetry: onRetry,
+        returnFocusEl: controls.installBtn,
+        fallbackFocusEl: () => {
+          const cur = slotControls(slot);
+          return [cur.cancelBtn, cur.installBtn, cur.removeBtn];
+        },
         t: t,
         doc: doc
       });
@@ -746,47 +794,88 @@
     }
     const target = describeSlotTarget(slot);
     const feedbackEl = $(feedbackIdFor(slot));
+    const controls = slotControls(slot);
     pendingRemovals[slot] = target;
     if (feedbackEl && global.ModelLifecycle && typeof global.ModelLifecycle.renderRemoveConfirm === 'function') {
       global.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
         name: target.name,
         sizeLabel: target.sizeLabel,
+        returnFocusEl: controls.removeBtn,
+        fallbackFocusEl: () => {
+          const cur = slotControls(slot);
+          return [cur.installBtn, cur.removeBtn];
+        },
         t: t,
         doc: doc,
         onCancel: () => {
           delete pendingRemovals[slot];
         },
-        onConfirm: () => {
-          executeRemovePart(slot);
-        }
+        onConfirm: () => executeRemovePart(slot)
       });
     } else if (feedbackEl && doc && typeof doc.createElement === 'function') {
+      const opener = controls.removeBtn || (doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : null);
       if (typeof feedbackEl.replaceChildren === 'function') feedbackEl.replaceChildren();
       else feedbackEl.innerHTML = '';
       if (feedbackEl.classList && feedbackEl.classList.remove) feedbackEl.classList.remove('hidden');
+      const msgId = 'speech-remove-confirm-msg-' + (++fallbackConfirmSeq);
       const strip = doc.createElement('div');
       strip.className = 'model-remove-confirm-strip';
+      if (typeof strip.setAttribute === 'function') {
+        strip.setAttribute('role', 'group');
+        strip.setAttribute('aria-labelledby', msgId);
+      }
       const msg = doc.createElement('span');
+      msg.id = msgId;
+      if (typeof msg.setAttribute === 'function') msg.setAttribute('id', msgId);
+      msg.className = 'model-remove-confirm-msg';
       msg.textContent = t('modelRemoveConfirmPrompt', { name: target.name, size: target.sizeLabel });
+      const dismissCancel = () => {
+        delete pendingRemovals[slot];
+        clearSlotFeedback(slot);
+        const cur = slotControls(slot);
+        focusFirstVisible([opener, cur.removeBtn, cur.installBtn]);
+      };
       const cancelBtn = doc.createElement('button');
       cancelBtn.type = 'button';
       cancelBtn.className = 'btn-secondary btn-sm model-confirm-cancel-btn';
       cancelBtn.textContent = t('modelCancelBtn');
-      cancelBtn.addEventListener('click', () => {
-        delete pendingRemovals[slot];
-        clearSlotFeedback(slot);
-      });
+      cancelBtn.addEventListener('click', dismissCancel);
       const confirmBtn = doc.createElement('button');
       confirmBtn.type = 'button';
       confirmBtn.className = 'btn-danger btn-sm model-confirm-remove-btn';
       confirmBtn.textContent = t('modelConfirmRemoveBtn');
       confirmBtn.addEventListener('click', () => {
-        executeRemovePart(slot);
+        clearSlotFeedback(slot);
+        const res = executeRemovePart(slot);
+        const cur = slotControls(slot);
+        focusFirstVisible([cur.installBtn, opener, cur.removeBtn]);
+        if (res && typeof res.then === 'function') {
+          const recheck = () => {
+            const active = doc && doc.activeElement;
+            const curAfter = slotControls(slot);
+            if (!active || active === (doc && doc.body) || (active.classList && active.classList.contains('hidden')) || active.disabled) {
+              focusFirstVisible([curAfter.installBtn, opener, curAfter.removeBtn]);
+            }
+          };
+          res.then(recheck, recheck);
+        }
       });
+      if (typeof strip.addEventListener === 'function') {
+        strip.addEventListener('keydown', (e) => {
+          if (!e || e.isComposing || e.keyCode === 229 || e.key !== 'Escape') return;
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          dismissCancel();
+        });
+      }
       strip.appendChild(msg);
       strip.appendChild(cancelBtn);
       strip.appendChild(confirmBtn);
       feedbackEl.appendChild(strip);
+      if (global.A11y && typeof global.A11y.announce === 'function') {
+        global.A11y.announce(msg.textContent, 'polite', doc);
+      }
+      if (typeof cancelBtn.focus === 'function') cancelBtn.focus();
     }
   }
 

@@ -20974,6 +20974,8 @@ OUTPUT FORMAT:
             name: 'syki-ghost v4.7',
             sizeLabel: sizeLabel,
             t: t,
+            returnFocusEl: removeBtn,
+            fallbackFocusEl: [installBtn, useBtn],
             onConfirm: () => executeRemoveGhost()
           });
         }
@@ -21019,6 +21021,19 @@ OUTPUT FORMAT:
 
   let decisionLastStatus = null;
 
+  const LOCAL_MODEL_FEEDBACK_CONTROLS = {
+    'ghost-local-feedback': ['btn-ghost-cancel', 'btn-ghost-install', 'btn-ghost-use', 'btn-ghost-remove'],
+    'decision-local-feedback': ['btn-decision-cancel', 'btn-decision-install', 'btn-decision-use', 'btn-decision-remove'],
+    'lite-local-feedback': ['btn-lite-cancel', 'btn-lite-install', 'btn-lite-remove'],
+    'diagram-local-feedback': ['btn-diagram-cancel', 'btn-diagram-install', 'btn-diagram-remove'],
+    'pii-filter-feedback': ['btn-pii-filter-cancel', 'btn-pii-filter-install', 'btn-pii-filter-remove']
+  };
+
+  function resolveLocalModelFallbackFocus(feedbackId) {
+    const ids = LOCAL_MODEL_FEEDBACK_CONTROLS[feedbackId] || [];
+    return ids.map((id) => document.getElementById(id)).filter(Boolean);
+  }
+
   function renderLocalModelFeedbackError(feedbackId, err, onRetry, retryLabel) {
     const el = document.getElementById(feedbackId);
     const formatted = formatStructuredBackendError(err);
@@ -21028,6 +21043,7 @@ OUTPUT FORMAT:
         detail: formatted.detail,
         onRetry: onRetry,
         retryLabel: retryLabel,
+        fallbackFocusEl: () => resolveLocalModelFallbackFocus(feedbackId),
         t: t
       });
     }
@@ -21224,6 +21240,8 @@ OUTPUT FORMAT:
             name: 'syki-decision v2',
             sizeLabel: sizeLabel,
             t: t,
+            returnFocusEl: removeBtn,
+            fallbackFocusEl: [installBtn, useBtn],
             onConfirm: () => executeRemoveDecision()
           });
         }
@@ -21616,6 +21634,24 @@ OUTPUT FORMAT:
     };
   }
 
+  function syncDiagramDescribedBy(el, tokenId, active) {
+    if (window.SykiSettingsModal && typeof window.SykiSettingsModal.syncDescribedByToken === 'function') {
+      window.SykiSettingsModal.syncDescribedByToken(el, tokenId, active);
+      return;
+    }
+    if (!el || !tokenId || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+    const cur = String(el.getAttribute('aria-describedby') || '').trim();
+    const tokens = cur ? cur.split(/\s+/).filter((tok) => tok && tok !== tokenId) : [];
+    if (active) tokens.push(tokenId);
+    if (tokens.length > 0) {
+      el.setAttribute('aria-describedby', tokens.join(' '));
+    } else if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute('aria-describedby');
+    } else {
+      el.setAttribute('aria-describedby', '');
+    }
+  }
+
   async function refreshDiagramLocalUi() {
     const statusEl = document.getElementById('diagram-local-status');
     const installBtn = document.getElementById('btn-diagram-install');
@@ -21628,6 +21664,7 @@ OUTPUT FORMAT:
       if (installBtn) {
         installBtn.disabled = true;
         installBtn.classList.add('hidden');
+        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', false);
       }
       if (cancelBtn) cancelBtn.classList.remove('hidden');
       if (removeBtn) removeBtn.classList.add('hidden');
@@ -21644,6 +21681,7 @@ OUTPUT FORMAT:
       if (installBtn) {
         installBtn.disabled = busyWithLite;
         installBtn.classList.toggle('hidden', installed);
+        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', busyWithLite && !installed);
       }
       if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
       if (busyNote) busyNote.classList.toggle('hidden', !busyWithLite || installed);
@@ -21661,6 +21699,7 @@ OUTPUT FORMAT:
         if (installBtn) {
           installBtn.disabled = busyNow;
           installBtn.classList.toggle('hidden', installed);
+          syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', busyNow && !installed);
         }
         if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
         if (busyNote) busyNote.classList.toggle('hidden', !busyNow || installed);
@@ -21672,6 +21711,7 @@ OUTPUT FORMAT:
       if (installBtn) {
         installBtn.disabled = busyNow;
         installBtn.classList.remove('hidden');
+        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', busyNow);
       }
       if (removeBtn) removeBtn.classList.add('hidden');
       if (busyNote) busyNote.classList.toggle('hidden', !busyNow);
@@ -21689,6 +21729,7 @@ OUTPUT FORMAT:
     if (cb) {
       const wasDisabled = Boolean(cb.disabled);
       cb.disabled = !ready;
+      syncDiagramDescribedBy(cb, 'diagram-enable-install-cue', !ready);
       if (!ready) {
         cb.checked = false;
       } else if (wasDisabled) {
@@ -21725,6 +21766,7 @@ OUTPUT FORMAT:
     if (installBtn) {
       installBtn.disabled = true;
       installBtn.classList.add('hidden');
+      syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', false);
     }
     if (removeBtn) removeBtn.classList.add('hidden');
     if (cancelBtn) cancelBtn.classList.remove('hidden');
@@ -21738,6 +21780,7 @@ OUTPUT FORMAT:
       if (installBtn) {
         installBtn.disabled = false;
         installBtn.classList.remove('hidden');
+        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', false);
       }
       if (cancelBtn) cancelBtn.classList.add('hidden');
       refreshStatusAI();
@@ -21844,6 +21887,8 @@ OUTPUT FORMAT:
             name: 'syki-lite',
             sizeLabel: '~2.5 GB',
             t: t,
+            returnFocusEl: removeBtn,
+            fallbackFocusEl: installBtn,
             onConfirm: () => executeRemoveLite()
           });
         } else {
@@ -21877,6 +21922,8 @@ OUTPUT FORMAT:
             name: t('sykiDiagramCardTitle'),
             sizeLabel: '~510 MB',
             t: t,
+            returnFocusEl: diagRemoveBtn,
+            fallbackFocusEl: diagInstallBtn,
             onConfirm: () => executeRemoveDiagram()
           });
         } else {
@@ -22102,6 +22149,8 @@ OUTPUT FORMAT:
               name: 'syki-filter',
               sizeLabel: sizeLabel,
               t: t,
+              returnFocusEl: removeBtn,
+              fallbackFocusEl: installBtn,
               onConfirm: () => executeRemovePiiFilter()
             });
           }
