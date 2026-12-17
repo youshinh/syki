@@ -2,23 +2,10 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const SykiSettingsModal = require('./settings_modal.js');
-
-function makeClassList(initial = []) {
-  const set = new Set(initial);
-  return {
-    add: (...c) => c.forEach((k) => set.add(k)),
-    remove: (...c) => c.forEach((k) => set.delete(k)),
-    toggle: (k, force) => {
-      if (force === undefined) {
-        if (set.has(k)) { set.delete(k); return false; }
-        set.add(k); return true;
-      }
-      if (force) set.add(k); else set.delete(k);
-      return !!force;
-    },
-    contains: (k) => set.has(k),
-  };
-}
+const {
+  createMockClassList: makeClassList,
+  createSettingsControlHarness,
+} = require('../../tests/helpers/mock_dom.js');
 
 function makeEl(initialClasses = []) {
   return {
@@ -673,30 +660,7 @@ function makeEl(initialClasses = []) {
 
   // 14. open() hydrates PII controls via deps.syncPiiMaskSettingsUi before capturing baseline
   {
-    const docEls = {};
-    const makeControl = (id, opts = {}) => {
-      const el = {
-        id,
-        tagName: (opts.tagName || 'INPUT').toUpperCase(),
-        type: opts.type || 'text',
-        value: opts.value || '',
-        checked: !!opts.checked,
-        disabled: false,
-        dataset: {},
-        focused: false,
-        classList: makeClassList(opts.classes || []),
-        addEventListener: () => {},
-        focus() { this.focused = true; },
-        querySelector: () => null,
-        querySelectorAll: () => [],
-        contains: () => false,
-        closest: () => null,
-      };
-      docEls[id] = el;
-      return el;
-    };
-
-    const settingsModal = makeControl('settings-modal', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
     const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
     const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
     const piiEnabled = makeControl('cfg-pii-enabled', { type: 'checkbox', checked: true });
@@ -707,10 +671,7 @@ function makeEl(initialClasses = []) {
 
     let syncCalls = 0;
     const modal = SykiSettingsModal.create({
-      document: {
-        getElementById: (id) => docEls[id] || null,
-        activeElement: null,
-      },
+      document,
       window: {},
       getConfig: () => ({ general: {}, text: {}, vision: {} }),
       getElements: () => ({ settingsModal }),
@@ -735,30 +696,7 @@ function makeEl(initialClasses = []) {
 
   // 15. syncBaselineControls updates only specified non-ignored controls and preserves unrelated dirty edits
   {
-    const docEls = {};
-    const makeControl = (id, opts = {}) => {
-      const el = {
-        id,
-        tagName: (opts.tagName || 'INPUT').toUpperCase(),
-        type: opts.type || 'text',
-        value: opts.value || '',
-        checked: !!opts.checked,
-        disabled: false,
-        dataset: {},
-        focused: false,
-        classList: makeClassList(opts.classes || []),
-        addEventListener: () => {},
-        focus() { this.focused = true; },
-        querySelector: () => null,
-        querySelectorAll: () => [],
-        contains: () => false,
-        closest: () => null,
-      };
-      docEls[id] = el;
-      return el;
-    };
-
-    const settingsModal = makeControl('settings-modal', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
     const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
     const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
     const footerDefault = makeControl('settings-footer-default', { tagName: 'DIV', type: '' });
@@ -775,10 +713,7 @@ function makeEl(initialClasses = []) {
     );
 
     const modal = SykiSettingsModal.create({
-      document: {
-        getElementById: (id) => docEls[id] || null,
-        activeElement: null,
-      },
+      document,
       window: {},
       getConfig: () => ({
         general: {},
@@ -826,40 +761,14 @@ function makeEl(initialClasses = []) {
 
   // 16. Already-open open() re-focuses without re-running syncPiiMaskSettingsUi or wiping unsaved PII edits
   {
-    const docEls = {};
-    const makeControl = (id, opts = {}) => {
-      const el = {
-        id,
-        tagName: (opts.tagName || 'INPUT').toUpperCase(),
-        type: opts.type || 'text',
-        value: opts.value || '',
-        checked: !!opts.checked,
-        disabled: false,
-        dataset: {},
-        focused: false,
-        classList: makeClassList(opts.classes || []),
-        addEventListener: () => {},
-        focus() { this.focused = true; },
-        querySelector: () => null,
-        querySelectorAll: () => [],
-        contains: () => false,
-        closest: () => null,
-      };
-      docEls[id] = el;
-      return el;
-    };
-
-    const settingsModal = makeControl('settings-modal', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
     const tabBtnGeneral = makeControl('tab-btn-general', { tagName: 'BUTTON', type: '' });
     const piiPreset = makeControl('cfg-pii-preset', { tagName: 'SELECT', type: '', value: 'balanced' });
     settingsModal.querySelectorAll = (sel) => (sel.includes('input') ? [piiPreset] : []);
 
     let syncCalls = 0;
     const modal = SykiSettingsModal.create({
-      document: {
-        getElementById: (id) => docEls[id] || null,
-        activeElement: null,
-      },
+      document,
       window: {},
       getConfig: () => ({ general: {}, text: {}, vision: {} }),
       getElements: () => ({ settingsModal, tabBtnGeneral }),
