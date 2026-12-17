@@ -281,23 +281,44 @@
     return !!(el && (el.id === 'editor' || el.id === 'editor-secondary'));
   }
 
+  function isTerminalInputElement(el) {
+    if (!el || typeof el.closest !== 'function') return false;
+    if (!el.closest('#secondary-agent-pane')) return false;
+    return el.tagName === 'TEXTAREA' && !!(el.classList && typeof el.classList.contains === 'function' && el.classList.contains('xterm-helper-textarea'));
+  }
+
   function resolveEditorExitShortcut(shortcut) {
     const raw = typeof shortcut === 'string' ? shortcut.trim() : '';
     return raw || 'F6';
   }
 
+  function ensureDescribedByToken(el, hintId) {
+    if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+    const cur = String(el.getAttribute('aria-describedby') || '').trim();
+    const tokens = cur ? cur.split(/\s+/) : [];
+    if (tokens.indexOf(hintId) === -1) {
+      tokens.push(hintId);
+      el.setAttribute('aria-describedby', tokens.join(' '));
+    }
+  }
+
   function ensureEditorDescribedBy(doc) {
     const hintId = 'stat-editor-exit-hint';
     ['editor', 'editor-secondary'].forEach(function (id) {
-      const el = doc.getElementById(id);
-      if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
-      const cur = String(el.getAttribute('aria-describedby') || '').trim();
-      const tokens = cur ? cur.split(/\s+/) : [];
-      if (tokens.indexOf(hintId) === -1) {
-        tokens.push(hintId);
-        el.setAttribute('aria-describedby', tokens.join(' '));
-      }
+      ensureDescribedByToken(doc.getElementById(id), hintId);
     });
+  }
+
+  function ensureTerminalDescribedBy(doc, root) {
+    doc = doc || global.document;
+    const hintId = 'stat-terminal-exit-hint';
+    const scope = root || (doc && typeof doc.getElementById === 'function' ? doc.getElementById('secondary-agent-pane') : null);
+    if (!scope || typeof scope.querySelectorAll !== 'function') return;
+    const inputs = scope.querySelectorAll('textarea.xterm-helper-textarea');
+    if (!inputs || typeof inputs.length !== 'number') return;
+    for (let i = 0; i < inputs.length; i++) {
+      ensureDescribedByToken(inputs[i], hintId);
+    }
   }
 
   function syncEditorExitHint(doc, shortcut) {
@@ -309,19 +330,34 @@
     const hint = doc.getElementById('stat-editor-exit-hint');
     if (hint) hint.textContent = text;
     ensureEditorDescribedBy(doc);
+    const termText = phrase('terminalExitHint', 'Tab: terminal input · {key}: exit terminal', doc).replace('{key}', key);
+    const termHint = doc.getElementById('stat-terminal-exit-hint');
+    if (termHint) termHint.textContent = termText;
+    ensureTerminalDescribedBy(doc);
     return text;
   }
 
   function updateEditorExitHintVisibility(doc, activeEl) {
     doc = doc || global.document;
     if (!doc) return false;
-    const hint = doc.getElementById('stat-editor-exit-hint');
-    if (!hint || !hint.classList) return false;
     const target = activeEl !== undefined ? activeEl : doc.activeElement;
-    const visible = isEditorElement(target);
-    if (visible) hint.classList.remove('visually-hidden');
-    else hint.classList.add('visually-hidden');
-    return visible;
+    const editorVisible = isEditorElement(target);
+    const terminalVisible = isTerminalInputElement(target);
+    const hint = doc.getElementById('stat-editor-exit-hint');
+    if (hint && hint.classList) {
+      if (editorVisible) hint.classList.remove('visually-hidden');
+      else hint.classList.add('visually-hidden');
+    }
+    const termHint = doc.getElementById('stat-terminal-exit-hint');
+    if (termHint && termHint.classList) {
+      if (terminalVisible) {
+        ensureDescribedByToken(target, 'stat-terminal-exit-hint');
+        termHint.classList.remove('visually-hidden');
+      } else {
+        termHint.classList.add('visually-hidden');
+      }
+    }
+    return editorVisible || terminalVisible;
   }
 
   function watchEditorFocus(doc) {
@@ -1004,6 +1040,8 @@
     syncEditorExitHint: syncEditorExitHint,
     updateEditorExitHintVisibility: updateEditorExitHintVisibility,
     resolveEditorExitShortcut: resolveEditorExitShortcut,
+    ensureTerminalDescribedBy: ensureTerminalDescribedBy,
+    isTerminalInputElement: isTerminalInputElement,
     FOCUSABLE: FOCUSABLE
   };
   global.A11y = api;

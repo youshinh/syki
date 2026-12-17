@@ -263,6 +263,11 @@ function makeFakeDom(lang) {
   const editor = el('editor', 'TEXTAREA');
   const editorSecondary = el('editor-secondary', 'TEXTAREA');
   const hint = el('stat-editor-exit-hint', 'SPAN', ['editor-exit-hint', 'visually-hidden']);
+  const termHint = el('stat-terminal-exit-hint', 'SPAN', ['editor-exit-hint', 'visually-hidden']);
+  const agentPane = el('secondary-agent-pane', 'DIV');
+  const xtermInput = el('', 'TEXTAREA', ['xterm-helper-textarea']);
+  xtermInput.closest = (sel) => (sel === '#secondary-agent-pane' ? agentPane : null);
+  agentPane.querySelectorAll = (sel) => (sel === 'textarea.xterm-helper-textarea' ? [xtermInput] : []);
   const helpBtn = el('btn-help', 'BUTTON');
 
   const doc = {
@@ -279,7 +284,7 @@ function makeFakeDom(lang) {
     }
   };
 
-  return { doc, html, body, editor, editorSecondary, hint, helpBtn };
+  return { doc, html, body, editor, editorSecondary, hint, termHint, agentPane, xtermInput, helpBtn };
 }
 
 // 4. Markup wiring in frontend/index.html for editor exit hint
@@ -300,7 +305,12 @@ function makeFakeDom(lang) {
     /<div class="status-left">[\s\S]*?<span id="stat-selection"[^>]*>[^<]*<\/span>\s*<span id="stat-editor-exit-hint" class="editor-exit-hint visually-hidden">/,
     '#stat-editor-exit-hint should sit inside #status-bar .status-left after #stat-selection and start visually hidden'
   );
-  console.log('PASS: index.html wires aria-describedby on both editors and places #stat-editor-exit-hint in .status-left.');
+  assert.match(
+    html,
+    /<span id="stat-editor-exit-hint" class="editor-exit-hint visually-hidden">[^<]*<\/span>\s*<span id="stat-terminal-exit-hint" class="editor-exit-hint visually-hidden">/,
+    '#stat-terminal-exit-hint should sit right after #stat-editor-exit-hint and start visually hidden'
+  );
+  console.log('PASS: index.html wires aria-describedby on both editors and places #stat-editor-exit-hint and #stat-terminal-exit-hint in .status-left.');
 }
 
 // 5. Localized hint text updates (en & ja), custom shortcut, and F6 fallback
@@ -437,6 +447,126 @@ function makeFakeDom(lang) {
   assert.strictEqual(custom.prevented, true);
 
   console.log('PASS: app.js focusChrome handler keeps F6 / Shift+F6 working when focusChrome is cleared.');
+}
+
+// 7b. Terminal exit hint wiring (aria-describedby, en/ja localization, focusin/focusout visibility)
+{
+  const prevI18n = globalThis.I18N;
+  try {
+    globalThis.I18N = I18N;
+    const { doc, html, editor, hint, termHint, xtermInput, helpBtn } = makeFakeDom('en');
+
+    A11y.init(doc);
+    assert.strictEqual(xtermInput.getAttribute('aria-describedby'), 'stat-terminal-exit-hint', 'xterm helper textarea gets aria-describedby="stat-terminal-exit-hint"');
+    assert.strictEqual(termHint.textContent, 'Tab: terminal input · F6: exit terminal', 'English terminal exit hint defaults to F6');
+    assert.ok(termHint.classList.contains('visually-hidden'), 'terminal exit hint starts visually hidden');
+
+    // Focusing terminal textarea reveals #stat-terminal-exit-hint and keeps #stat-editor-exit-hint hidden
+    doc.activeElement = xtermInput;
+    doc.fire('focusin', { target: xtermInput });
+    assert.ok(!termHint.classList.contains('visually-hidden'), 'focusing xterm helper textarea reveals #stat-terminal-exit-hint');
+    assert.ok(hint.classList.contains('visually-hidden'), '#stat-editor-exit-hint stays hidden while terminal is focused');
+
+    // Switching language to ja and customizing shortcut updates #stat-terminal-exit-hint
+    A11y.syncEditorExitHint(doc, 'Alt+F6');
+    assert.strictEqual(termHint.textContent, 'Tab: terminal input · Alt+F6: exit terminal', 'custom shortcut updates English terminal exit hint');
+    html.lang = 'ja';
+    A11y.refresh(doc);
+    assert.strictEqual(termHint.textContent, 'Tab: ターミナル入力 · Alt+F6: ターミナルから移動', 'refresh localizes Japanese terminal exit hint with custom shortcut');
+    A11y.syncEditorExitHint(doc, '');
+    assert.strictEqual(termHint.textContent, 'Tab: ターミナル入力 · F6: ターミナルから移動', 'empty shortcut falls back to F6 in Japanese terminal exit hint');
+
+    // Moving focus from terminal to #editor swaps hints cleanly
+    doc.activeElement = editor;
+    doc.fire('focusout', { target: xtermInput, relatedTarget: editor });
+    assert.ok(termHint.classList.contains('visually-hidden'), 'leaving terminal for editor hides #stat-terminal-exit-hint');
+    assert.ok(!hint.classList.contains('visually-hidden'), 'moving to editor reveals #stat-editor-exit-hint');
+
+    // Moving focus back to terminal and then blurring hides #stat-terminal-exit-hint
+    doc.activeElement = xtermInput;
+    doc.fire('focusin', { target: xtermInput });
+    assert.ok(!termHint.classList.contains('visually-hidden'), 're-focusing terminal reveals #stat-terminal-exit-hint');
+    doc.activeElement = helpBtn;
+    doc.fire('focusout', { target: xtermInput, relatedTarget: helpBtn });
+    assert.ok(termHint.classList.contains('visually-hidden'), 'focusout to non-terminal control hides #stat-terminal-exit-hint');
+  } finally {
+    if (prevI18n === undefined) delete globalThis.I18N;
+    else globalThis.I18N = prevI18n;
+  }
+  console.log('PASS: terminal exit hint wires aria-describedby, en/ja text, and focusin/focusout visibility.');
+}
+
+// 7c. Terminal focus-isolation guard in app.js honors focusChrome / Shift+focusChrome and Ctrl+1
+{
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const matchStart = appSrc.indexOf('  const shortcutParseCache = new Map();');
+  const matchEnd = appSrc.indexOf('\n  function updateShortcutLabels()', matchStart);
+  assert.ok(matchStart > 0 && matchEnd > matchStart, 'should locate matchShortcut and matchFocusChromeShortcut in app.js');
+  const matchShortcutSrc = appSrc.slice(matchStart, matchEnd);
+
+  const guardStart = appSrc.indexOf('    // Focus isolation: when the embedded terminal has keyboard focus');
+  const guardEnd = appSrc.indexOf('    // Voice input start/stop', guardStart);
+  assert.ok(guardStart > 0 && guardEnd > guardStart, 'should locate terminal focus-isolation guard in app.js');
+  const guardSrc = appSrc.slice(guardStart, guardEnd);
+
+  function runTerminalGuardKey(event, focusChromeValue, dialogOpen) {
+    const focusBarCalls = [];
+    let editorFocused = false;
+    let prevented = false;
+    const e = Object.assign({
+      key: 'F6',
+      code: 'F6',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      preventDefault() { prevented = true; }
+    }, event);
+    const isCtrl = !!(e.ctrlKey || e.metaKey);
+
+    const ctx = {
+      isMac: false,
+      isCtrl,
+      config: { shortcuts: { focusChrome: focusChromeValue } },
+      window: { TerminalPane: { isTerminalElement: () => true } },
+      document: { activeElement: {} },
+      editorEl: { focus() { editorFocused = true; } },
+      activePane: 'secondary',
+      updatePaneFocusClasses() {},
+      renderTabs() {},
+      chromeOverlay: { focusBar(dir) { focusBarCalls.push(dir); } },
+      isDialogOpen: () => !!dialogOpen,
+      e
+    };
+
+    vm.runInNewContext(
+      matchShortcutSrc + '\n(function () {\n' + guardSrc + '\n})();',
+      ctx
+    );
+    return { focusBarCalls, editorFocused, prevented };
+  }
+
+  const f6 = runTerminalGuardKey({ key: 'F6', code: 'F6' }, '', false);
+  assert.deepStrictEqual(f6.focusBarCalls, [1], 'F6 exits terminal to chrome bar');
+  assert.strictEqual(f6.prevented, true);
+
+  const shiftF6 = runTerminalGuardKey({ key: 'F6', code: 'F6', shiftKey: true }, '', false);
+  assert.deepStrictEqual(shiftF6.focusBarCalls, [-1], 'Shift+F6 exits terminal backwards to chrome bar');
+  assert.strictEqual(shiftF6.prevented, true);
+
+  const shiftChord = runTerminalGuardKey({ key: 'F6', code: 'F6', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+F6', false);
+  assert.deepStrictEqual(shiftChord.focusBarCalls, [1], 'focusChrome chord already containing Shift moves forward');
+  assert.strictEqual(shiftChord.prevented, true);
+
+  const blockedByDialog = runTerminalGuardKey({ key: 'F6', code: 'F6' }, 'F6', true);
+  assert.deepStrictEqual(blockedByDialog.focusBarCalls, [], 'focusChrome stays disabled in terminal guard while dialog is open');
+  assert.strictEqual(blockedByDialog.prevented, false);
+
+  const ctrl1 = runTerminalGuardKey({ key: '1', code: 'Digit1', ctrlKey: true }, 'F6', false);
+  assert.strictEqual(ctrl1.editorFocused, true, 'Ctrl+1 focuses #editor from terminal');
+  assert.strictEqual(ctrl1.prevented, true);
+
+  console.log('PASS: app.js terminal guard honors focusChrome, Shift+focusChrome, dialog guard, and Ctrl+1.');
 }
 
 // 8. Markup assertions for #stat-zoom, #zoom-popover, and partials/pii-confirm-modal.html
