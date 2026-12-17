@@ -2,15 +2,23 @@
 // UMD / CommonJS compatible: exposes window.SykiApiCore / globalThis.SykiApiCore and module.exports.
 (function (root, factory) {
   'use strict';
-  const api = factory();
+  const utils = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
+    ? require('./syki_api_utils.js')
+    : (root && root.SykiApiUtils);
+  const api = factory(utils);
   if (typeof module !== 'undefined' && module.exports) {
     module.exports = api;
   }
   if (root) {
     root.SykiApiCore = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function () {
+})(typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this), function (SykiApiUtils) {
   'use strict';
+
+  if (!SykiApiUtils || typeof SykiApiUtils.makeCodedError !== 'function') {
+    throw new Error('SykiApiUtils module is not available');
+  }
+  const { makeCodedError } = SykiApiUtils;
 
   const ALLOWED_PANEL_SLOTS = Object.freeze(['side-panel', 'floating', 'modal']);
   const ALLOWED_EVENTS = Object.freeze([
@@ -28,12 +36,6 @@
   const ALLOWED_TOAST_LEVELS = Object.freeze(['info', 'ok', 'success', 'warn', 'error']);
   const DEFAULT_DETACH_TIMEOUT_MS = 500;
   const STORAGE_PREFIX = 'syki:plugin:';
-
-  function makeCodedError(code, message) {
-    const err = new Error(message || code);
-    err.code = code;
-    return err;
-  }
 
   function toText(v) {
     return v === null || v === undefined ? '' : String(v);
