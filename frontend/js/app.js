@@ -2033,7 +2033,7 @@
     hint.active = true;
   }
 
-  function recordAutoHistory(editor, tab) {
+  function recordAutoHistory(editor, tab, selStart, selEnd) {
     if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
     const bi = pendingBeforeInput.get(editor);
     const hasBi = !!(bi && bi.active);
@@ -2045,9 +2045,11 @@
       : (bulkSelBefore && typeof bulkSelBefore.start === 'number' && typeof bulkSelBefore.end === 'number'
         ? { start: bulkSelBefore.start, end: bulkSelBefore.end }
         : undefined);
+    const afterStart = typeof selStart === 'number' ? selStart : editor.selectionStart;
+    const afterEnd = typeof selEnd === 'number' ? selEnd : editor.selectionEnd;
     tabUndoHistory.record(tab.id, editor.value, {
       selBefore: selBefore,
-      selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+      selAfter: { start: afterStart, end: afterEnd },
       scrollTop: getCachedScrollTop(editor),
       atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
       trustedHint: !!(hasBi && !bulkAtomic),
@@ -4655,11 +4657,28 @@
     return n;
   }
 
+  function countNewlinesRange(text, from, to) {
+    let count = 0;
+    for (let i = text.indexOf('\n', from); i !== -1 && i < to; i = text.indexOf('\n', i + 1)) count++;
+    return count;
+  }
+
   let lastStatCursorStr = null;
   let lastStatCharsStr = null;
   let lastStatSelStr = null;
   let lastStatSelHidden = true;
   let lastStatEncStr = null;
+  let lastLineCountText = null;
+  let lastLineCountStart = 0;
+  let lastLineCountVal = 0;
+
+  function noteStatusLineEdit(nextText, editFrom) {
+    if (lastLineCountText !== null && typeof editFrom === 'number' && editFrom >= lastLineCountStart) {
+      lastLineCountText = nextText;
+    } else {
+      lastLineCountText = null;
+    }
+  }
 
   function updateStatusBar() {
     const editor = getActiveEditor();
@@ -4668,9 +4687,23 @@
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
 
-    // Ln/Col without copying + splitting the whole prefix on every keystroke.
-    // Identical result: 1-based line, 1-based column in UTF-16 code units.
-    const lineNum = 1 + countNewlines(text, start);
+    // Ln/Col incrementally when text is unchanged or edited strictly after lastLineCountStart.
+    let nlCount;
+    if (lastLineCountText === text) {
+      if (start === lastLineCountStart) {
+        nlCount = lastLineCountVal;
+      } else if (start > lastLineCountStart) {
+        nlCount = lastLineCountVal + countNewlinesRange(text, lastLineCountStart, start);
+      } else {
+        nlCount = lastLineCountVal - countNewlinesRange(text, start, lastLineCountStart);
+      }
+    } else {
+      nlCount = countNewlines(text, start);
+    }
+    lastLineCountText = text;
+    lastLineCountStart = start;
+    lastLineCountVal = nlCount;
+    const lineNum = 1 + nlCount;
     // NB: lastIndexOf clamps a negative fromIndex to 0, so start === 0 must be
     // special-cased or a leading "\n" would report Col 0.
     const lastNewline = start > 0 ? text.lastIndexOf('\n', start - 1) : -1;
@@ -4689,7 +4722,9 @@
         lastStatusCharCount === prevLen &&
         delta > 0 && delta <= 64 &&
         start >= delta &&
-        !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start))
+        (delta === 1
+          ? (text.charCodeAt(start - 1) & 0xF800) !== 0xD800
+          : !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start)))
       ) {
         lastStatusCharCount += delta;
       } else {
@@ -6763,7 +6798,7 @@
     return false;
   }
 
-  function checkImeSuggestion() {
+  function checkImeSuggestion(cachedStart, cachedEnd, cachedValue) {
     const isImeEnabled = !!(config.general && config.general.imeGuardian);
     if (!isImeEnabled || isPreviewMode || isComposing) {
       activeImeSuggestion = null;
@@ -6775,14 +6810,14 @@
       return false;
     }
 
-    const cursor = editorEl.selectionStart;
-    const end = editorEl.selectionEnd;
+    const cursor = typeof cachedStart === 'number' ? cachedStart : editorEl.selectionStart;
+    const end = typeof cachedEnd === 'number' ? cachedEnd : editorEl.selectionEnd;
     if (cursor !== end) {
       activeImeSuggestion = null;
       return false;
     }
 
-    const value = editorEl.value;
+    const value = typeof cachedValue === 'string' ? cachedValue : editorEl.value;
     const suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
     if (suggestion) {
       currentAutocompleteReqId = '';
@@ -6899,14 +6934,14 @@
     return true;
   }
 
-  function triggerAutocompleteDebounced() {
+  function triggerAutocompleteDebounced(cachedStart, cachedEnd, cachedValue) {
     if (autocompleteTimer) {
       clearTimeout(autocompleteTimer);
       autocompleteTimer = null;
     }
 
     // Instant synchronous check for IME Guardian suggestion first
-    if (checkImeSuggestion()) {
+    if (checkImeSuggestion(cachedStart, cachedEnd, cachedValue)) {
       return; // IME Guardian suggestion is active, bypass LLM network request
     }
 
@@ -6915,8 +6950,9 @@
     if (!config.autocomplete.enabled || isPreviewMode || isComposing) return;
 
     const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
-    const cursorPos = editorEl.selectionStart;
-    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(editorEl.value.charAt(cursorPos - 1));
+    const cursorPos = typeof cachedStart === 'number' ? cachedStart : editorEl.selectionStart;
+    const valForBoundary = typeof cachedValue === 'string' ? cachedValue : editorEl.value;
+    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(valForBoundary.charAt(cursorPos - 1));
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(async () => {
@@ -10443,20 +10479,33 @@
   function onEditorInput(targetEditor, targetTab, skipAutocomplete = false) {
     const editor = targetEditor || getActiveEditor();
     const tab = targetTab || (editor === editorSecondary ? getTab(secondaryTabId) : getTab(activeTabId));
+    let cachedSelStart;
+    let cachedSelEnd;
+    let cachedVal;
     if (tab && editor) {
-      tab.content = editor.value;
-      recordAutoHistory(editor, tab);
+      cachedVal = editor.value;
+      tab.content = cachedVal;
+      const biHint = editor === getActiveEditor() ? pendingBeforeInput.get(editor) : null;
+      const biActive = !!(biHint && biHint.active);
+      const biStart = biActive ? biHint.start : -1;
+      if (biActive) {
+        noteStatusLineEdit(cachedVal, biStart);
+      } else {
+        lastLineCountText = null;
+      }
+      cachedSelStart = editor.selectionStart;
+      cachedSelEnd = editor.selectionEnd;
+      recordAutoHistory(editor, tab, cachedSelStart, cachedSelEnd);
       if (!tab.isDirty) {
         tab.isDirty = true;
         patchTabItem(tab.id); // the dot, once; nothing here runs again for the next keystroke
       }
 
       // Zero-Taxonomy: If tab is unfiled/untitled, update tab title dynamically from 1st line
-      if (tab.isAutoTitle && !tab.path) {
-        const val = editor.value;
-        const headLen = val.length < 1024 ? val.length : 1024;
-        if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !val.startsWith(tab._lastTitleHead)) {
-          const headSlice = val.slice(0, 1024);
+      if (tab.isAutoTitle && !tab.path && (!biActive || biStart < 1024 || typeof tab._lastTitleHead !== 'string')) {
+        const headLen = cachedVal.length < 1024 ? cachedVal.length : 1024;
+        if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !cachedVal.startsWith(tab._lastTitleHead)) {
+          const headSlice = cachedVal.slice(0, 1024);
           tab._lastTitleHead = headSlice;
           const newTitle = deriveTitleFromContent(headSlice);
           if (newTitle && tab.title !== `${newTitle}.md`) {
@@ -10470,10 +10519,10 @@
 
       // Sync between primary and secondary editor if editing the same note
       if (isSplitMode && secondaryViewMode === 'editor' && secondaryTabId === activeTabId) {
-        if (editor === editorEl && editorSecondary && editorSecondary.value !== editorEl.value) {
+        if (editor === editorEl && editorSecondary && editorSecondary.value !== cachedVal) {
           mirrorEditorText(editorSecondary, editorEl);
           scheduleUpdateSecondaryLineNumbers();
-        } else if (editor === editorSecondary && editorEl && editorEl.value !== editorSecondary.value) {
+        } else if (editor === editorSecondary && editorEl && editorEl.value !== cachedVal) {
           mirrorEditorText(editorEl, editorSecondary);
           scheduleUpdateLineNumbers();
         }
@@ -10503,7 +10552,11 @@
 
     // Trigger local LLM autocomplete
     if (skipAutocomplete !== true) {
-      triggerAutocompleteDebounced();
+      if (editor === editorEl && typeof cachedSelStart === 'number') {
+        triggerAutocompleteDebounced(cachedSelStart, cachedSelEnd, cachedVal);
+      } else {
+        triggerAutocompleteDebounced();
+      }
     }
     syncCodeBlockIMEMode(editor);
 
@@ -23892,10 +23945,10 @@ OUTPUT FORMAT:
   let sessionSavePending = false;
   let sessionSavePendingSync = false;
 
-  async function performSessionSavePass(useSync) {
+  async function performSessionSavePass(useSync, skipLocalCache) {
     if (isSecondaryWindow || config.general.restoreSession === false) return;
     cancelPendingSessionSaveTimer();
-    writeLocalSessionCache();
+    if (!skipLocalCache) writeLocalSessionCache();
 
     const hasSync = !!(window.backend && typeof window.backend.saveSessionDeltaSync === 'function');
     const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
@@ -23931,11 +23984,13 @@ OUTPUT FORMAT:
 
     const runLoop = (async () => {
       let nextSync = !!useSync;
+      let firstPass = true;
       try {
         while (true) {
           sessionSavePending = false;
           sessionSavePendingSync = false;
-          await performSessionSavePass(nextSync);
+          await performSessionSavePass(nextSync, firstPass);
+          firstPass = false;
           if (!sessionSavePending) break;
           nextSync = sessionSavePendingSync;
         }
