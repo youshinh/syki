@@ -230,15 +230,26 @@ function makeTranslator(lang) {
 }
 
 // Minimal DOM helper for refreshPluginsHub() tests
-function makeMockElement(tagName) {
+function makeMockElement(tagName, ownerDoc) {
   const classes = new Set();
   const attrs = new Map();
   const listeners = new Map();
+  let disabledState = false;
   const el = {
     tagName: String(tagName || 'DIV').toUpperCase(),
+    id: '',
+    parentNode: null,
     children: [],
     dataset: {},
-    disabled: false,
+    get disabled() {
+      return disabledState;
+    },
+    set disabled(v) {
+      disabledState = Boolean(v);
+      if (disabledState && ownerDoc && ownerDoc.activeElement === el) {
+        ownerDoc.activeElement = ownerDoc.body;
+      }
+    },
     checked: false,
     selected: false,
     value: '',
@@ -248,7 +259,13 @@ function makeMockElement(tagName) {
       return '';
     },
     set innerHTML(v) {
-      if (v === '') el.children.length = 0;
+      if (v === '') {
+        if (ownerDoc && ownerDoc.activeElement && el.contains(ownerDoc.activeElement)) {
+          ownerDoc.activeElement = ownerDoc.body;
+        }
+        for (const ch of el.children) ch.parentNode = null;
+        el.children.length = 0;
+      }
     },
     get className() {
       return Array.from(classes).join(' ');
@@ -277,16 +294,36 @@ function makeMockElement(tagName) {
     },
     setAttribute(k, v) {
       attrs.set(String(k), String(v));
+      if (String(k) === 'id') el.id = String(v);
     },
     getAttribute(k) {
+      if (String(k) === 'id' && el.id) return el.id;
       return attrs.has(String(k)) ? attrs.get(String(k)) : null;
+    },
+    hasAttribute(k) {
+      return attrs.has(String(k));
     },
     removeAttribute(k) {
       attrs.delete(String(k));
+      if (String(k) === 'id') el.id = '';
     },
     appendChild(child) {
+      child.parentNode = el;
       el.children.push(child);
       return child;
+    },
+    contains(node) {
+      let cur = node;
+      while (cur) {
+        if (cur === el) return true;
+        cur = cur.parentNode || null;
+      }
+      return false;
+    },
+    focus() {
+      if (!disabledState && ownerDoc) {
+        ownerDoc.activeElement = el;
+      }
     },
     addEventListener(evt, fn) {
       if (!listeners.has(evt)) listeners.set(evt, []);
@@ -316,16 +353,43 @@ function makeMockElement(tagName) {
 
 function buildPluginsHubHarness(lang, overrides) {
   const opts = overrides || {};
-  const listEl = makeMockElement('div');
-  const emptyEl = makeMockElement('div');
-  const errorEl = makeMockElement('div');
+  const doc = {
+    body: null,
+    documentElement: null,
+    activeElement: null,
+    getElementById: null,
+    createElement: null,
+  };
+  doc.body = makeMockElement('body', doc);
+  doc.documentElement = makeMockElement('html', doc);
+  doc.activeElement = doc.body;
+  doc.createElement = (tag) => makeMockElement(tag, doc);
+
+  const hubEl = makeMockElement('div', doc);
+  hubEl.id = 'plugins-hub';
+  const sectionEl = makeMockElement('div', doc);
+  sectionEl.id = 'plugins-section';
+  const listEl = makeMockElement('div', doc);
+  listEl.id = 'plugins-list';
+  const emptyEl = makeMockElement('div', doc);
+  emptyEl.id = 'plugins-empty-state';
+  const errorEl = makeMockElement('div', doc);
+  errorEl.id = 'plugins-hub-error';
   errorEl.className = 'plugins-hub-error hidden';
-  const countEl = makeMockElement('span');
-  const pillEl = makeMockElement('button');
+  const countEl = makeMockElement('span', doc);
+  countEl.id = 'plugins-count-badge';
+  const pillEl = makeMockElement('button', doc);
+  pillEl.id = 'stat-plugin-pill';
   pillEl.className = 'plugin-status-pill hidden';
-  const pillTextEl = makeMockElement('span');
+  const pillTextEl = makeMockElement('span', doc);
+  pillTextEl.id = 'stat-plugin-pill-text';
+  hubEl.appendChild(errorEl);
+  hubEl.appendChild(emptyEl);
+  hubEl.appendChild(listEl);
 
   const elementsById = {
+    'plugins-hub': hubEl,
+    'plugins-section': sectionEl,
     'plugins-list': listEl,
     'plugins-empty-state': emptyEl,
     'plugins-hub-error': errorEl,
@@ -333,15 +397,27 @@ function buildPluginsHubHarness(lang, overrides) {
     'stat-plugin-pill': pillEl,
     'stat-plugin-pill-text': pillTextEl,
   };
+  doc.getElementById = (id) => elementsById[id] || null;
 
   const dismissed = new Set();
-  const statuses = opts.statuses || [];
+  let statuses = opts.statuses || [];
   const registeredSettings = opts.registeredSettings || [];
+  const announcements = [];
 
   const permMapMatch = /const PLUGIN_PERM_I18N_KEYS = \{[\s\S]*?\};/.exec(appSrc);
   const formatPermSrc = extractFunction(appSrc, /function\s+formatPluginPermission\s*\(/);
   const badgeMetaSrc = extractFunction(appSrc, /function\s+pluginStatusBadgeMeta\s*\(/);
   const normSrc = extractFunction(appSrc, /function\s+normalizePluginSettingFields\s*\(/);
+  const hasA11ySrc = extractFunction(appSrc, /function\s+hasA11yAnnounce\s*\(/);
+  const announceHubSrc = extractFunction(appSrc, /function\s+announcePluginsHub\s*\(/);
+  const announceStatusSrc = extractFunction(appSrc, /function\s+announcePluginStatusUpdate\s*\(/);
+  const focusLostSrc = extractFunction(appSrc, /function\s+isPluginsHubFocusLost\s*\(/);
+  const focusControlsSrc = extractFunction(appSrc, /function\s+getPluginsHubFocusableControls\s*\(/);
+  const captureFocusSrc = extractFunction(appSrc, /function\s+capturePluginsHubFocus\s*\(/);
+  const restoreFocusSrc = extractFunction(appSrc, /function\s+restorePluginsHubFocus\s*\(/);
+  const approveSrc = extractFunction(appSrc, /async\s+function\s+approveAndReloadPlugin\s*\(/);
+  const resetSrc = extractFunction(appSrc, /async\s+function\s+resetAndReloadPlugin\s*\(/);
+  const revokeSrc = extractFunction(appSrc, /async\s+function\s+revokeAndUnloadPlugin\s*\(/);
   const updatePillSrc = extractFunction(appSrc, /function\s+updatePluginStatusPill\s*\(/);
   const formatErrSrc = extractFunction(appSrc, /function\s+formatPluginErrorDetail\s*\(/);
   const setFeedbackSrc = extractFunction(appSrc, /function\s+setPluginCardFeedback\s*\(/);
@@ -351,6 +427,9 @@ function buildPluginsHubHarness(lang, overrides) {
     pluginManager: {
       getStatus: () => statuses,
       reload: opts.reload || (async () => ({})),
+      resetBreaker: opts.resetBreaker || (() => {}),
+      setDevMode: opts.setDevMode || (() => {}),
+      unload: opts.unload || (() => {}),
     },
     syki: {
       ui: {
@@ -359,6 +438,19 @@ function buildPluginsHubHarness(lang, overrides) {
       },
     },
   };
+
+  const win = {
+    __sykiPreload: { ext: { safeMode: false, plugins: [{ id: 'placeholder' }] } },
+    backend: opts.backend || {},
+  };
+  if (!opts.disableA11y) {
+    win.A11y = {
+      announce(message, politeness) {
+        announcements.push({ message: String(message), politeness: String(politeness || 'polite') });
+        return String(message);
+      },
+    };
+  }
 
   const ctx = {
     console: { warn: () => {}, error: () => {}, log: () => {} },
@@ -371,38 +463,58 @@ function buildPluginsHubHarness(lang, overrides) {
     Boolean,
     Date,
     Error,
-    window: { __sykiPreload: { ext: { safeMode: false, plugins: [{ id: 'placeholder' }] } } },
-    document: {
-      getElementById: (id) => elementsById[id] || null,
-      createElement: (tag) => makeMockElement(tag),
-    },
+    window: win,
+    document: doc,
     t: makeTranslator(lang),
     dismissedPluginNotices: dismissed,
     bindPluginStatusPillOnce: () => {},
     getCachedPluginStatuses: () => statuses,
     pluginPlatformState: { platform },
     ensurePluginPlatform: opts.ensurePluginPlatform || (async () => ({ platform })),
-    approveAndReloadPlugin: opts.approveAndReloadPlugin || (async () => ({})),
-    revokeAndUnloadPlugin: opts.revokeAndUnloadPlugin || (async () => ({})),
-    resetAndReloadPlugin: opts.resetAndReloadPlugin || (async () => ({})),
     setPluginDevModeFlag: opts.setPluginDevModeFlag || (async () => true),
   };
 
-  vm.runInNewContext(
-    [
-      permMapMatch[0],
-      formatPermSrc,
-      badgeMetaSrc,
-      normSrc,
-      updatePillSrc,
-      formatErrSrc,
-      setFeedbackSrc,
-      refreshHubSrc,
-    ].join('\n'),
-    ctx
-  );
+  const sources = [
+    permMapMatch[0],
+    formatPermSrc,
+    badgeMetaSrc,
+    normSrc,
+    hasA11ySrc,
+    announceHubSrc,
+    announceStatusSrc,
+    focusLostSrc,
+    focusControlsSrc,
+    captureFocusSrc,
+    restoreFocusSrc,
+    updatePillSrc,
+    formatErrSrc,
+    setFeedbackSrc,
+    refreshHubSrc,
+  ];
+  if (!opts.approveAndReloadPlugin) sources.push(approveSrc);
+  else ctx.approveAndReloadPlugin = opts.approveAndReloadPlugin;
+  if (!opts.resetAndReloadPlugin) sources.push(resetSrc);
+  else ctx.resetAndReloadPlugin = opts.resetAndReloadPlugin;
+  if (!opts.revokeAndUnloadPlugin) sources.push(revokeSrc);
+  else ctx.revokeAndUnloadPlugin = opts.revokeAndUnloadPlugin;
 
-  return { ctx, listEl, emptyEl, errorEl, countEl, pillEl, dismissed };
+  vm.runInNewContext(sources.join('\n'), ctx);
+
+  return {
+    ctx,
+    doc,
+    hubEl,
+    listEl,
+    emptyEl,
+    errorEl,
+    countEl,
+    pillEl,
+    dismissed,
+    announcements,
+    setStatuses(next) {
+      statuses = next;
+    },
+  };
 }
 
 (async () => {
@@ -626,7 +738,234 @@ function buildPluginsHubHarness(lang, overrides) {
     }
   }
 
-  console.log('PASS: plugin_review_hub_test (all 8 checks passed)');
+  // 9. Accessibility: focus preservation, A11y.announce live regions, semantic article/h4 cards, and per-plugin labels (EN + JA)
+  {
+    const modalsCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'css', 'modals.css'), 'utf8');
+    assert.ok(
+      settingsHtml.includes('id="plugins-hub-error"') &&
+        settingsHtml.includes('role="alert" aria-live="off"'),
+      '#plugins-hub-error must declare role="alert" aria-live="off" in settings-modal.html'
+    );
+    const nameCssMatch = /\.plugin-card-name\s*\{[\s\S]*?\}/.exec(modalsCss);
+    assert.ok(nameCssMatch && nameCssMatch[0].includes('margin: 0;'), '.plugin-card-name must reset h4 margin: 0');
+
+    for (const lang of ['en', 'ja']) {
+      let currentStatuses = [
+        {
+          id: 'translate-bar',
+          name: 'Translate Bar',
+          status: 'pending_approval',
+          sha256: 'abc123',
+          requestedPermissions: ['llm'],
+        },
+        {
+          id: 'active-plug',
+          name: 'Active Plug',
+          status: 'active',
+          devMode: false,
+        },
+        {
+          id: 'isolated-plug',
+          name: 'Isolated Plug',
+          status: 'isolated',
+        },
+        {
+          id: 'errored-plug',
+          name: 'Errored Plug',
+          status: 'error',
+          sha256: 'deadbeef',
+          lastError: 'syntax boom',
+        },
+      ];
+
+      let devModeShouldFail = false;
+      const hub = buildPluginsHubHarness(lang, {
+        statuses: currentStatuses,
+        setPluginDevModeFlag: async () => !devModeShouldFail,
+        reload: async (id) => {
+          currentStatuses = currentStatuses.map((rec) => {
+            if (rec.id !== id) return rec;
+            if (rec.status === 'pending_approval') return { ...rec, status: 'active', devMode: false };
+            if (rec.status === 'active') return { ...rec, status: 'pending_approval', devMode: false };
+            if (rec.status === 'isolated') return { ...rec, status: 'active' };
+            if (rec.status === 'error') return { ...rec, status: 'active', lastError: '' };
+            return rec;
+          });
+          hub.setStatuses(currentStatuses);
+          return currentStatuses.find((r) => r.id === id) || {};
+        },
+      });
+
+      // Focus on an external element outside #plugins-list must NOT be stolen by refreshPluginsHub
+      const outsideBtn = makeMockElement('button', hub.doc);
+      outsideBtn.focus();
+      await hub.ctx.refreshPluginsHub();
+      assert.equal(hub.doc.activeElement, outsideBtn, `${lang}: background refresh must not steal focus from outside #plugins-list`);
+
+      // Semantic structure: <article aria-labelledby="..."> with matching <h4 class="plugin-card-name">
+      const cards = hub.listEl.children;
+      assert.equal(cards.length, 4, `${lang}: 4 plugin cards rendered`);
+      const seenHeadingIds = new Set();
+      for (const card of cards) {
+        assert.equal(card.tagName, 'ARTICLE', `${lang}: plugin card must be <article>`);
+        const labelledBy = card.getAttribute('aria-labelledby');
+        assert.ok(labelledBy && !seenHeadingIds.has(labelledBy), `${lang}: card must have unique aria-labelledby`);
+        seenHeadingIds.add(labelledBy);
+        const h4 = card.findOne((el) => el.tagName === 'H4');
+        assert.ok(h4, `${lang}: card must contain an <h4> heading`);
+        assert.equal(h4.id, labelledBy, `${lang}: <h4> id must match card aria-labelledby`);
+        assert.ok(h4.classList.contains('plugin-card-name'), `${lang}: <h4> must carry .plugin-card-name`);
+      }
+
+      // Per-plugin accessible names (visible label text first + plugin display name)
+      const pendingCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'translate-bar');
+      const pendingSummary = pendingCard.findOne((el) => el.tagName === 'SUMMARY');
+      const dismissBtn = pendingCard.findOne((el) => el.dataset.pluginAction === 'dismiss');
+      const allowBtn = pendingCard.findOne((el) => el.dataset.pluginAction === 'allow');
+      const pendingFeedback = pendingCard.findOne((el) => el.dataset.pluginFeedback === 'true');
+
+      assert.equal(pendingSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Translate Bar`);
+      assert.equal(dismissBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnDismiss}: Translate Bar`);
+      assert.equal(allowBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnAllow}: Translate Bar`);
+
+      const activeCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'active-plug');
+      const devInput = activeCard.findOne((el) => el.dataset.pluginAction === 'dev-mode');
+      const revokeBtn = activeCard.findOne((el) => el.dataset.pluginAction === 'revoke');
+      assert.equal(devInput.getAttribute('aria-label'), `${I18N[lang].pluginDevMode}: Active Plug`);
+      assert.equal(revokeBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnRevoke}: Active Plug`);
+
+      const isolatedCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'isolated-plug');
+      const resetBtn = isolatedCard.findOne((el) => el.dataset.pluginAction === 'reset-reload');
+      assert.equal(resetBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnResetReload}: Isolated Plug`);
+
+      const erroredCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'errored-plug');
+      const erroredSummary = erroredCard.findOne((el) => el.tagName === 'SUMMARY');
+      const reloadBtn = erroredCard.findOne((el) => el.dataset.pluginAction === 'reload');
+      assert.equal(erroredSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Errored Plug`);
+      assert.equal(reloadBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnReload}: Errored Plug`);
+
+      // Dismiss while focused: moves focus to allowBtn, updates aria-label, announces politely, sets aria-live="off"
+      hub.announcements.length = 0;
+      dismissBtn.focus();
+      await dismissBtn.trigger('click');
+      assert.equal(hub.doc.activeElement, allowBtn, `${lang}: Dismiss must move focus to Allow button`);
+      assert.equal(dismissBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnDismissed}: Translate Bar`);
+      assert.equal(pendingFeedback.getAttribute('aria-live'), 'off', `${lang}: feedback must use aria-live="off" when A11y.announce exists`);
+      assert.ok(
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === I18N[lang].pluginNoticeDismissed),
+        `${lang}: Dismiss must announce politely via A11y.announce`
+      );
+
+      // Re-rendering an already-dismissed card must NOT steal focus or re-announce
+      hub.announcements.length = 0;
+      outsideBtn.focus();
+      await hub.ctx.refreshPluginsHub();
+      assert.equal(hub.doc.activeElement, outsideBtn, `${lang}: re-rendering dismissed card must not steal focus`);
+      assert.equal(hub.announcements.length, 0, `${lang}: re-rendering dismissed card must not re-announce`);
+
+      // Allow while focused: refreshes list, restores focus onto same plugin card's first enabled control, announces politely
+      hub.announcements.length = 0;
+      const allowBtn2 = hub.listEl.findOne((el) => el.dataset.pluginId === 'translate-bar').findOne((el) => el.dataset.pluginAction === 'allow');
+      allowBtn2.focus();
+      await allowBtn2.trigger('click');
+      assert.notEqual(hub.doc.activeElement, hub.doc.body, `${lang}: Allow must not drop focus to body`);
+      assert.equal(hub.doc.activeElement.dataset.pluginAction, 'dev-mode', `${lang}: Allow must restore focus to first control on Translate Bar card`);
+      assert.ok(
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Translate Bar: ${I18N[lang].pluginStatusActive}`),
+        `${lang}: Allow must announce status update politely via A11y.announce`
+      );
+
+      // Dev mode toggle while focused: restores focus to devInput in finally on both success and failure
+      const devInput2 = hub.listEl.findOne((el) => el.dataset.pluginId === 'active-plug').findOne((el) => el.dataset.pluginAction === 'dev-mode');
+      devInput2.focus();
+      devInput2.checked = true;
+      await devInput2.trigger('change');
+      assert.equal(hub.doc.activeElement, devInput2, `${lang}: Dev mode success must restore focus to devInput`);
+
+      hub.announcements.length = 0;
+      devModeShouldFail = true;
+      devInput2.focus();
+      devInput2.checked = false;
+      await devInput2.trigger('change');
+      assert.equal(hub.doc.activeElement, devInput2, `${lang}: Dev mode failure must restore focus to devInput`);
+      assert.ok(
+        hub.announcements.some((a) => a.politeness === 'assertive'),
+        `${lang}: Dev mode error must announce assertively via A11y.announce`
+      );
+      devModeShouldFail = false;
+
+      // Revoke while focused: refreshes list, restores focus onto Active Plug card, announces politely
+      hub.announcements.length = 0;
+      const revokeBtn2 = hub.listEl.findOne((el) => el.dataset.pluginId === 'active-plug').findOne((el) => el.dataset.pluginAction === 'revoke');
+      revokeBtn2.focus();
+      await revokeBtn2.trigger('click');
+      assert.notEqual(hub.doc.activeElement, hub.doc.body, `${lang}: Revoke must not drop focus to body`);
+      const activePlugCardAfterRevoke = hub.listEl.findOne((el) => el.dataset.pluginId === 'active-plug');
+      assert.equal(activePlugCardAfterRevoke.contains(hub.doc.activeElement), true, `${lang}: Revoke must restore focus inside Active Plug card`);
+      assert.ok(
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Active Plug: ${I18N[lang].pluginStatusPending}`),
+        `${lang}: Revoke must announce status update politely via A11y.announce`
+      );
+
+      // Reset & Reload while focused: refreshes list, restores focus onto Isolated Plug card, announces politely
+      hub.announcements.length = 0;
+      const resetBtn2 = hub.listEl.findOne((el) => el.dataset.pluginId === 'isolated-plug').findOne((el) => el.dataset.pluginAction === 'reset-reload');
+      resetBtn2.focus();
+      await resetBtn2.trigger('click');
+      const isolatedAfterReset = hub.listEl.findOne((el) => el.dataset.pluginId === 'isolated-plug');
+      assert.equal(isolatedAfterReset.contains(hub.doc.activeElement), true, `${lang}: Reset & Reload must restore focus inside Isolated Plug card`);
+      assert.ok(
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Isolated Plug: ${I18N[lang].pluginStatusActive}`),
+        `${lang}: Reset & Reload must announce status update politely via A11y.announce`
+      );
+
+      // Reload while focused: refreshes list, restores focus onto Errored Plug card, announces politely
+      hub.announcements.length = 0;
+      const reloadBtn2 = hub.listEl.findOne((el) => el.dataset.pluginId === 'errored-plug').findOne((el) => el.dataset.pluginAction === 'reload');
+      reloadBtn2.focus();
+      await reloadBtn2.trigger('click');
+      const erroredAfterReload = hub.listEl.findOne((el) => el.dataset.pluginId === 'errored-plug');
+      assert.equal(erroredAfterReload.contains(hub.doc.activeElement), true, `${lang}: Reload must restore focus inside Errored Plug card`);
+      assert.ok(
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Errored Plug: ${I18N[lang].pluginStatusActive}`),
+        `${lang}: Reload must announce status update politely via A11y.announce`
+      );
+
+      // Empty-list refresh while focus was inside #plugins-list falls back to #plugins-hub (tabindex="-1")
+      hub.setStatuses([]);
+      await hub.ctx.refreshPluginsHub();
+      assert.equal(hub.doc.activeElement, hub.hubEl, `${lang}: empty refresh must focus #plugins-hub fallback`);
+      assert.equal(hub.hubEl.getAttribute('tabindex'), '-1', `${lang}: #plugins-hub fallback must have tabindex="-1"`);
+
+      // loadError refresh while focus was inside #plugins-list announces assertively, sets aria-live="off", focuses #plugins-hub
+      let shouldThrow = false;
+      const errHub = buildPluginsHubHarness(lang, {
+        statuses: [{ id: 'p1', name: 'P1', status: 'error' }],
+        ensurePluginPlatform: async () => {
+          if (shouldThrow) throw new Error('bridge offline');
+          return {
+            platform: {
+              pluginManager: { getStatus: () => [{ id: 'p1', name: 'P1', status: 'error' }] },
+              syki: { ui: { listRegisteredSettings: () => [] } },
+            },
+          };
+        },
+      });
+      await errHub.ctx.refreshPluginsHub();
+      const errReloadBtn = errHub.listEl.findOne((el) => el.dataset.pluginAction === 'reload');
+      errReloadBtn.focus();
+      shouldThrow = true;
+      await errHub.ctx.refreshPluginsHub();
+      assert.equal(errHub.errorEl.getAttribute('aria-live'), 'off', `${lang}: #plugins-hub-error must have aria-live="off" when A11y.announce exists`);
+      assert.ok(
+        errHub.announcements.some((a) => a.politeness === 'assertive' && a.message.includes('bridge offline')),
+        `${lang}: loadError must announce assertively via A11y.announce`
+      );
+      assert.equal(errHub.doc.activeElement, errHub.hubEl, `${lang}: loadError must move focus to #plugins-hub fallback`);
+    }
+  }
+
+  console.log('PASS: plugin_review_hub_test (all 9 checks passed)');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

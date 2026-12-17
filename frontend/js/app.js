@@ -26933,6 +26933,144 @@ OUTPUT FORMAT:
     return fields;
   }
 
+  function hasA11yAnnounce() {
+    return !!(typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function');
+  }
+
+  function announcePluginsHub(message, politeness) {
+    const text = message ? String(message).trim() : '';
+    if (!text || !hasA11yAnnounce()) return;
+    window.A11y.announce(text, politeness === 'assertive' ? 'assertive' : 'polite');
+  }
+
+  function announcePluginStatusUpdate(pluginId, result, statuses) {
+    const id = String(pluginId || '');
+    const list = Array.isArray(statuses) ? statuses : [];
+    const rec = list.find((item) => item && item.id === id) || null;
+    const displayName = (rec && rec.name) || (result && result.name) || id;
+    const status = (rec && rec.status) || (result && result.status) || '';
+    if (!displayName || !status) return;
+    const badge = pluginStatusBadgeMeta(status);
+    announcePluginsHub(displayName + ': ' + badge.label, 'polite');
+  }
+
+  function isPluginsHubFocusLost() {
+    if (typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    return !active || active === document.body || active === document.documentElement;
+  }
+
+  function getPluginsHubFocusableControls(root) {
+    const out = [];
+    if (!root) return out;
+    const walk = (node) => {
+      if (!node || !node.children) return;
+      for (let i = 0; i < node.children.length; i += 1) {
+        const child = node.children[i];
+        const tag = String(child.tagName || '').toUpperCase();
+        const isDisabled = Boolean(child.disabled);
+        if (
+          !isDisabled && (
+            tag === 'BUTTON' ||
+            (tag === 'INPUT' && String(child.type || '').toLowerCase() !== 'hidden') ||
+            tag === 'SELECT' ||
+            tag === 'TEXTAREA' ||
+            tag === 'SUMMARY' ||
+            (tag === 'A' && typeof child.getAttribute === 'function' && child.getAttribute('href') != null)
+          )
+        ) {
+          out.push(child);
+        }
+        walk(child);
+      }
+    };
+    walk(root);
+    return out;
+  }
+
+  function capturePluginsHubFocus(listEl) {
+    if (!listEl || typeof listEl.contains !== 'function') return null;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!activeEl || !listEl.contains(activeEl)) return null;
+
+    const getAttr = (el, name) => (el && typeof el.getAttribute === 'function' ? el.getAttribute(name) : null);
+    let pluginId = null;
+    let cur = activeEl;
+    while (cur && cur !== listEl) {
+      const pid = (cur.dataset && cur.dataset.pluginId) || getAttr(cur, 'data-plugin-id');
+      if (pid) {
+        pluginId = String(pid);
+        break;
+      }
+      cur = cur.parentNode || cur.parentElement || null;
+    }
+
+    const action = (activeEl.dataset && activeEl.dataset.pluginAction) || getAttr(activeEl, 'data-plugin-action') || null;
+    const settingKey = (activeEl.dataset && activeEl.dataset.pluginSettingKey) || getAttr(activeEl, 'data-plugin-setting-key') || null;
+    const isSummary = String(activeEl.tagName || '').toUpperCase() === 'SUMMARY';
+    const controls = getPluginsHubFocusableControls(listEl);
+    const controlIndex = controls.indexOf(activeEl);
+
+    return { pluginId, action, settingKey, isSummary, controlIndex };
+  }
+
+  function restorePluginsHubFocus(listEl, saved) {
+    if (!saved || !listEl) return;
+    const getAttr = (el, name) => (el && typeof el.getAttribute === 'function' ? el.getAttribute(name) : null);
+    let target = null;
+
+    if (saved.pluginId && listEl.children) {
+      let card = null;
+      for (let i = 0; i < listEl.children.length; i += 1) {
+        const ch = listEl.children[i];
+        const pid = (ch.dataset && ch.dataset.pluginId) || getAttr(ch, 'data-plugin-id');
+        if (pid === saved.pluginId) {
+          card = ch;
+          break;
+        }
+      }
+      if (card) {
+        const cardControls = getPluginsHubFocusableControls(card);
+        if (saved.action) {
+          target = cardControls.find(
+            (el) => ((el.dataset && el.dataset.pluginAction) || getAttr(el, 'data-plugin-action')) === saved.action
+          ) || null;
+        } else if (saved.settingKey) {
+          target = cardControls.find(
+            (el) => ((el.dataset && el.dataset.pluginSettingKey) || getAttr(el, 'data-plugin-setting-key')) === saved.settingKey
+          ) || null;
+        } else if (saved.isSummary) {
+          target = cardControls.find((el) => String(el.tagName || '').toUpperCase() === 'SUMMARY') || null;
+        }
+        if (!target && cardControls.length > 0) {
+          target = cardControls[0];
+        }
+      }
+    }
+
+    if (!target) {
+      const allControls = getPluginsHubFocusableControls(listEl);
+      if (allControls.length > 0) {
+        const idx = saved.controlIndex >= 0 ? Math.min(saved.controlIndex, allControls.length - 1) : 0;
+        target = allControls[idx];
+      }
+    }
+
+    if (!target && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      const hubEl = document.getElementById('plugins-hub') || document.getElementById('plugins-section');
+      if (hubEl && typeof hubEl.focus === 'function') {
+        if (typeof hubEl.setAttribute === 'function' && (typeof hubEl.getAttribute !== 'function' || hubEl.getAttribute('tabindex') == null)) {
+          hubEl.setAttribute('tabindex', '-1');
+        }
+        target = hubEl;
+      }
+    }
+
+    if (target && typeof target.focus === 'function') {
+      target.focus();
+    }
+  }
+
   async function approveAndReloadPlugin(pluginId, sha256, requestedPermissions) {
     const id = String(pluginId);
     const perms = Array.isArray(requestedPermissions) ? requestedPermissions : [];
@@ -26944,6 +27082,7 @@ OUTPUT FORMAT:
     const res = await platform.pluginManager.reload(id, Date.now());
     updatePluginStatusPill();
     await refreshPluginsHub();
+    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
     return res;
   }
 
@@ -26957,6 +27096,7 @@ OUTPUT FORMAT:
     const res = await platform.pluginManager.reload(id, Date.now());
     updatePluginStatusPill();
     await refreshPluginsHub();
+    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
     return res;
   }
 
@@ -26974,6 +27114,7 @@ OUTPUT FORMAT:
     const res = await platform.pluginManager.reload(id, Date.now());
     updatePluginStatusPill();
     await refreshPluginsHub();
+    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
     return res;
   }
 
@@ -27003,7 +27144,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function setPluginCardFeedback(feedbackEl, kind, message) {
+  function setPluginCardFeedback(feedbackEl, kind, message, options) {
     if (!feedbackEl) return;
     const text = message ? String(message) : '';
     if (!text) {
@@ -27013,16 +27154,25 @@ OUTPUT FORMAT:
       feedbackEl.textContent = '';
       return;
     }
+    const canAnnounce = hasA11yAnnounce();
+    const shouldAnnounce = !options || options.announce !== false;
     if (kind === 'error') {
       feedbackEl.className = 'plugin-card-feedback is-error';
       feedbackEl.setAttribute('role', 'alert');
-      feedbackEl.setAttribute('aria-live', 'assertive');
+      feedbackEl.setAttribute('aria-live', canAnnounce ? 'off' : 'assertive');
+      feedbackEl.textContent = text;
+      if (shouldAnnounce && canAnnounce) {
+        announcePluginsHub(text, 'assertive');
+      }
     } else {
       feedbackEl.className = 'plugin-card-feedback is-status';
       feedbackEl.setAttribute('role', 'status');
-      feedbackEl.setAttribute('aria-live', 'polite');
+      feedbackEl.setAttribute('aria-live', canAnnounce ? 'off' : 'polite');
+      feedbackEl.textContent = text;
+      if (shouldAnnounce && canAnnounce) {
+        announcePluginsHub(text, 'polite');
+      }
     }
-    feedbackEl.textContent = text;
   }
 
   async function refreshPluginsHub() {
@@ -27031,6 +27181,11 @@ OUTPUT FORMAT:
     const errorEl = document.getElementById('plugins-hub-error');
     const countEl = document.getElementById('plugins-count-badge');
     if (!listEl || !emptyEl) return;
+
+    const liveFocus = capturePluginsHubFocus(listEl);
+    const pendingFocus = listEl.__pendingPluginsHubFocus || null;
+    listEl.__pendingPluginsHubFocus = null;
+    const savedFocus = liveFocus || (isPluginsHubFocusLost() ? pendingFocus : null);
 
     const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
     const hasPreloadPlugins = !!(preloadExt && !preloadExt.safeMode && (
@@ -27068,17 +27223,24 @@ OUTPUT FORMAT:
       listEl.innerHTML = '';
       const detail = formatPluginErrorDetail(loadError) || t('pluginActionErrorGenericDetail');
       const errorMsg = t('pluginsHubLoadError', { detail });
+      const canAnnounce = hasA11yAnnounce();
       if (errorEl) {
         errorEl.setAttribute('role', 'alert');
+        errorEl.setAttribute('aria-live', canAnnounce ? 'off' : 'assertive');
         errorEl.textContent = errorMsg;
         errorEl.classList.remove('hidden');
       } else {
         const fallbackErr = document.createElement('div');
         fallbackErr.className = 'plugins-hub-error';
         fallbackErr.setAttribute('role', 'alert');
+        fallbackErr.setAttribute('aria-live', canAnnounce ? 'off' : 'assertive');
         fallbackErr.textContent = errorMsg;
         listEl.appendChild(fallbackErr);
       }
+      if (canAnnounce) {
+        announcePluginsHub(errorMsg, 'assertive');
+      }
+      restorePluginsHubFocus(listEl, savedFocus);
       return;
     }
 
@@ -27094,7 +27256,10 @@ OUTPUT FORMAT:
     }
     emptyEl.classList.toggle('hidden', statuses.length > 0);
     listEl.innerHTML = '';
-    if (statuses.length === 0) return;
+    if (statuses.length === 0) {
+      restorePluginsHubFocus(listEl, savedFocus);
+      return;
+    }
 
     const orderRank = (st) => {
       if (st === 'pending_approval') return 0;
@@ -27107,10 +27272,15 @@ OUTPUT FORMAT:
     for (let i = 0; i < sorted.length; i += 1) {
       const rec = sorted[i];
       const badge = pluginStatusBadgeMeta(rec.status);
-      const card = document.createElement('div');
+      const pluginDisplayName = rec.name || rec.id;
+      const safeId = String(rec.id || i).replace(/[^a-zA-Z0-9_-]/g, '-');
+      const headingId = 'plugin-card-title-' + safeId + '-' + i;
+
+      const card = document.createElement('article');
       card.className = 'plugin-card ' + badge.cls;
       card.dataset.pluginId = rec.id;
       card.dataset.pluginStatus = rec.status;
+      card.setAttribute('aria-labelledby', headingId);
 
       const feedbackEl = document.createElement('div');
       feedbackEl.className = 'plugin-card-feedback hidden';
@@ -27120,9 +27290,10 @@ OUTPUT FORMAT:
       header.className = 'plugin-card-header';
       const titleRow = document.createElement('div');
       titleRow.className = 'plugin-card-title-row';
-      const nameEl = document.createElement('span');
+      const nameEl = document.createElement('h4');
+      nameEl.id = headingId;
       nameEl.className = 'plugin-card-name';
-      nameEl.textContent = rec.name || rec.id;
+      nameEl.textContent = pluginDisplayName;
       const badgeEl = document.createElement('span');
       badgeEl.className = 'plugin-status-badge ' + badge.cls;
       badgeEl.textContent = badge.label;
@@ -27157,7 +27328,9 @@ OUTPUT FORMAT:
         const details = document.createElement('details');
         details.className = 'plugin-tech-details';
         const summary = document.createElement('summary');
-        summary.textContent = t('pluginTechDetails');
+        const techDetailsLabel = t('pluginTechDetails');
+        summary.textContent = techDetailsLabel;
+        summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
         const techBody = document.createElement('div');
         techBody.className = 'plugin-tech-body';
         if (rec.sha256) {
@@ -27180,38 +27353,57 @@ OUTPUT FORMAT:
         dismissBtn.type = 'button';
         dismissBtn.className = 'btn-secondary';
         dismissBtn.dataset.pluginAction = 'dismiss';
-        dismissBtn.textContent = t('pluginBtnDismiss');
-
-        const markCardDismissed = () => {
-          card.classList.add('is-dismissed');
-          card.dataset.pluginDismissed = 'true';
-          dismissBtn.disabled = true;
-          dismissBtn.textContent = t('pluginBtnDismissed');
-          setPluginCardFeedback(feedbackEl, 'status', t('pluginNoticeDismissed'));
-        };
-
-        if (dismissedPluginNotices.has(rec.id)) {
-          markCardDismissed();
-        }
-
-        dismissBtn.addEventListener('click', () => {
-          dismissedPluginNotices.add(rec.id);
-          updatePluginStatusPill();
-          markCardDismissed();
-        });
+        const dismissLabel = t('pluginBtnDismiss');
+        dismissBtn.textContent = dismissLabel;
+        dismissBtn.setAttribute('aria-label', dismissLabel + ': ' + pluginDisplayName);
 
         const allowBtn = document.createElement('button');
         allowBtn.type = 'button';
         allowBtn.className = 'btn-primary';
         allowBtn.dataset.pluginAction = 'allow';
-        allowBtn.textContent = t('pluginBtnAllow');
+        const allowLabel = t('pluginBtnAllow');
+        allowBtn.textContent = allowLabel;
+        allowBtn.setAttribute('aria-label', allowLabel + ': ' + pluginDisplayName);
+
+        const markCardDismissed = (announce) => {
+          card.classList.add('is-dismissed');
+          card.dataset.pluginDismissed = 'true';
+          dismissBtn.disabled = true;
+          const dismissedLabel = t('pluginBtnDismissed');
+          dismissBtn.textContent = dismissedLabel;
+          dismissBtn.setAttribute('aria-label', dismissedLabel + ': ' + pluginDisplayName);
+          setPluginCardFeedback(feedbackEl, 'status', t('pluginNoticeDismissed'), { announce: announce !== false });
+        };
+
+        if (dismissedPluginNotices.has(rec.id)) {
+          markCardDismissed(false);
+        }
+
+        dismissBtn.addEventListener('click', () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === dismissBtn;
+          dismissedPluginNotices.add(rec.id);
+          updatePluginStatusPill();
+          markCardDismissed(true);
+          if (hadFocus && !allowBtn.disabled && typeof allowBtn.focus === 'function') {
+            allowBtn.focus();
+          }
+        });
+
         allowBtn.addEventListener('click', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === allowBtn;
+          if (hadFocus) {
+            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+          }
           allowBtn.disabled = true;
           setPluginCardFeedback(feedbackEl, '', '');
           try {
             await approveAndReloadPlugin(rec.id, rec.sha256, rec.requestedPermissions);
           } catch (err) {
+            listEl.__pendingPluginsHubFocus = null;
             allowBtn.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof allowBtn.focus === 'function') {
+              allowBtn.focus();
+            }
             const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
             setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorApprove', { detail }));
             console.warn('approveAndReloadPlugin failed:', err);
@@ -27303,7 +27495,10 @@ OUTPUT FORMAT:
         devInput.type = 'checkbox';
         devInput.checked = Boolean(rec.devMode);
         devInput.dataset.pluginAction = 'dev-mode';
+        const devModeLabel = t('pluginDevMode');
+        devInput.setAttribute('aria-label', devModeLabel + ': ' + pluginDisplayName);
         devInput.addEventListener('change', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === devInput;
           const desired = Boolean(devInput.checked);
           devInput.disabled = true;
           setPluginCardFeedback(feedbackEl, '', '');
@@ -27320,10 +27515,13 @@ OUTPUT FORMAT:
             console.warn('setPluginDevModeFlag failed:', err);
           } finally {
             devInput.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof devInput.focus === 'function') {
+              devInput.focus();
+            }
           }
         });
         const devText = document.createElement('span');
-        devText.textContent = t('pluginDevMode');
+        devText.textContent = devModeLabel;
         devLabel.appendChild(devInput);
         devLabel.appendChild(devText);
         actions.appendChild(devLabel);
@@ -27332,14 +27530,24 @@ OUTPUT FORMAT:
         revokeBtn.type = 'button';
         revokeBtn.className = 'btn-secondary';
         revokeBtn.dataset.pluginAction = 'revoke';
-        revokeBtn.textContent = t('pluginBtnRevoke');
+        const revokeLabel = t('pluginBtnRevoke');
+        revokeBtn.textContent = revokeLabel;
+        revokeBtn.setAttribute('aria-label', revokeLabel + ': ' + pluginDisplayName);
         revokeBtn.addEventListener('click', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === revokeBtn;
+          if (hadFocus) {
+            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+          }
           revokeBtn.disabled = true;
           setPluginCardFeedback(feedbackEl, '', '');
           try {
             await revokeAndUnloadPlugin(rec.id);
           } catch (err) {
+            listEl.__pendingPluginsHubFocus = null;
             revokeBtn.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof revokeBtn.focus === 'function') {
+              revokeBtn.focus();
+            }
             const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
             setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
             console.warn('revokeAndUnloadPlugin failed:', err);
@@ -27363,14 +27571,24 @@ OUTPUT FORMAT:
         resetBtn.type = 'button';
         resetBtn.className = 'btn-secondary';
         resetBtn.dataset.pluginAction = 'reset-reload';
-        resetBtn.textContent = t('pluginBtnResetReload');
+        const resetLabel = t('pluginBtnResetReload');
+        resetBtn.textContent = resetLabel;
+        resetBtn.setAttribute('aria-label', resetLabel + ': ' + pluginDisplayName);
         resetBtn.addEventListener('click', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === resetBtn;
+          if (hadFocus) {
+            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+          }
           resetBtn.disabled = true;
           setPluginCardFeedback(feedbackEl, '', '');
           try {
             await resetAndReloadPlugin(rec.id);
           } catch (err) {
+            listEl.__pendingPluginsHubFocus = null;
             resetBtn.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof resetBtn.focus === 'function') {
+              resetBtn.focus();
+            }
             const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
             setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorReset', { detail }));
             console.warn('resetAndReloadPlugin failed:', err);
@@ -27390,7 +27608,9 @@ OUTPUT FORMAT:
           const details = document.createElement('details');
           details.className = 'plugin-tech-details';
           const summary = document.createElement('summary');
-          summary.textContent = t('pluginTechDetails');
+          const techDetailsLabel = t('pluginTechDetails');
+          summary.textContent = techDetailsLabel;
+          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
           const techBody = document.createElement('div');
           techBody.className = 'plugin-tech-body';
           techBody.textContent = 'sha256:' + rec.sha256;
@@ -27405,17 +27625,28 @@ OUTPUT FORMAT:
           reloadBtn.type = 'button';
           reloadBtn.className = 'btn-secondary';
           reloadBtn.dataset.pluginAction = 'reload';
-          reloadBtn.textContent = t('pluginBtnReload');
+          const reloadLabel = t('pluginBtnReload');
+          reloadBtn.textContent = reloadLabel;
+          reloadBtn.setAttribute('aria-label', reloadLabel + ': ' + pluginDisplayName);
           reloadBtn.addEventListener('click', async () => {
+            const hadFocus = typeof document !== 'undefined' && document.activeElement === reloadBtn;
+            if (hadFocus) {
+              listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+            }
             reloadBtn.disabled = true;
             setPluginCardFeedback(feedbackEl, '', '');
             try {
               const { platform } = await ensurePluginPlatform();
-              await platform.pluginManager.reload(rec.id, Date.now());
+              const res = await platform.pluginManager.reload(rec.id, Date.now());
               updatePluginStatusPill();
               await refreshPluginsHub();
+              announcePluginStatusUpdate(rec.id, res, platform.pluginManager.getStatus());
             } catch (err) {
+              listEl.__pendingPluginsHubFocus = null;
               reloadBtn.disabled = false;
+              if (hadFocus && isPluginsHubFocusLost() && typeof reloadBtn.focus === 'function') {
+                reloadBtn.focus();
+              }
               const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
               setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorReload', { detail }));
               console.warn('plugin reload failed:', err);
@@ -27429,6 +27660,8 @@ OUTPUT FORMAT:
       card.appendChild(feedbackEl);
       listEl.appendChild(card);
     }
+
+    restorePluginsHubFocus(listEl, savedFocus);
   }
 
   let pluginBootPromise = null;
