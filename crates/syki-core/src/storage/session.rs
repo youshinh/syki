@@ -250,6 +250,112 @@ impl SessionStore {
         Ok(Some(serde_json::to_string(&parsed)?))
     }
 
+    /// Reads only the active tab's title and a bounded UTF-8 prefix (`<= max_bytes`) of its
+    /// content without loading or reassembling inactive tabs. Used by the native Boot Membrane
+    /// to paint the restored note within ~10 ms while the full Editor Canvas warms up.
+    pub fn load_active_tab_preview(&self, max_bytes: usize) -> Option<(String, String)> {
+        fn truncate_utf8_str(s: &str, max_bytes: usize) -> String {
+            let mut end = max_bytes.min(s.len());
+            while end > 0 && !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s[..end].to_string()
+        }
+
+        fn read_utf8_file_prefix(path: &Path, max_bytes: usize) -> Option<String> {
+            use std::io::Read as _;
+            if max_bytes == 0 {
+                return Some(String::new());
+            }
+            let file = std::fs::File::open(path).ok()?;
+            let mut buf = Vec::with_capacity(max_bytes.min(8192));
+            file.take(max_bytes as u64).read_to_end(&mut buf).ok()?;
+            match std::str::from_utf8(&buf) {
+                Ok(valid) => Some(valid.to_string()),
+                Err(err) => {
+                    let valid_len = err.valid_up_to();
+                    Some(
+                        std::str::from_utf8(&buf[..valid_len])
+                            .unwrap_or("")
+                            .to_string(),
+                    )
+                }
+            }
+        }
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let text = std::fs::read_to_string(&self.path).ok()?;
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let parsed: Value = serde_json::from_str(trimmed).ok()?;
+        let tabs = parsed.get("tabs").and_then(Value::as_array)?;
+        if tabs.is_empty() {
+            return None;
+        }
+        let active_id = parsed.get("activeTabId").and_then(|v| match v {
+            Value::String(s) if !s.is_empty() => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        });
+        let active_tab = active_id
+            .as_deref()
+            .and_then(|want| {
+                tabs.iter().find(|t| match t.get("id") {
+                    Some(Value::String(s)) => s == want,
+                    Some(Value::Number(n)) => n.to_string() == want,
+                    _ => false,
+                })
+            })
+            .unwrap_or(&tabs[0]);
+
+        let path_str = active_tab
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let title = active_tab
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                if path_str.is_empty() {
+                    None
+                } else {
+                    Path::new(path_str)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                }
+            })
+            .unwrap_or_else(|| "Untitled".to_string());
+
+        let has_buffer = active_tab
+            .get("hasBuffer")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let content = if has_buffer {
+            active_tab
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| self.buffer_path_for_tab(id).ok())
+                .and_then(|p| read_utf8_file_prefix(&p, max_bytes))
+                .unwrap_or_default()
+        } else if let Some(inline) = active_tab.get("content").and_then(Value::as_str) {
+            truncate_utf8_str(inline, max_bytes)
+        } else if !path_str.is_empty() {
+            read_utf8_file_prefix(Path::new(path_str), max_bytes).unwrap_or_default()
+        } else {
+            String::new()
+        };
+
+        Some((title, content))
+    }
+
     /// Incremental delta save with explicit buffer durability:
     /// 1. Validates the delta payload, manifest shape, and all tab IDs before writing.
     /// 2. Atomically writes each changed tab buffer under `session-buffers/`.
@@ -1042,5 +1148,59 @@ mod tests {
         let parsed: Value = serde_json::from_str(&final_raw).expect("parse final");
         assert_eq!(parsed["tabs"][0]["content"], format!("body-rev-{max_rev}"));
         assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
+    }
+
+    #[test]
+    fn load_active_tab_preview_reads_only_active_buffer_and_truncates_utf8_safely() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+        assert_eq!(store.load_active_tab_preview(256), None);
+
+        let delta = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "first.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    },
+                    {
+                        "id": "tab-2",
+                        "title": "2026-12-17.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    }
+                ]
+            },
+            "buffers": {
+                "tab-1": "Inactive tab body",
+                "tab-2": "起動速度2倍テスト\n2行目メモ"
+            },
+            "bufferRevs": { "tab-1": 1, "tab-2": 1 },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::Autosave)
+            .expect("save delta");
+
+        let (title, full_preview) = store
+            .load_active_tab_preview(1024)
+            .expect("active tab preview should load");
+        assert_eq!(title, "2026-12-17.md");
+        assert_eq!(full_preview, "起動速度2倍テスト\n2行目メモ");
+
+        // Truncating mid-multibyte UTF-8 character ("起動" = 6 bytes, limit 7 cuts inside '速')
+        // must round down cleanly to a valid UTF-8 character boundary.
+        let (_, truncated) = store
+            .load_active_tab_preview(7)
+            .expect("truncated preview should load");
+        assert_eq!(truncated, "起動");
     }
 }

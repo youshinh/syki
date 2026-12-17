@@ -42,12 +42,7 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-const PREWARM_BOOT_PATHS: [&str; 4] = [
-    "/index.html",
-    "/__boot_head.js",
-    "/js/boot_look.js",
-    "/__boot_bundle.js",
-];
+const PREWARM_BOOT_PATHS: [&str; 2] = ["/index.html", "/__boot_bundle.js"];
 
 static CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
 static WARMED_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -283,6 +278,55 @@ mod tests {
         assert!(
             resolve_static_asset("/__boot_deferred.css").is_some(),
             "/__boot_deferred.css must remain bundled"
+        );
+    }
+
+    #[test]
+    fn bundled_index_html_requests_only_single_deferred_boot_bundle_script() {
+        let html = decode_asset(resolve_static_asset("/index.html").expect("index.html bundled"));
+        assert!(
+            !html.contains("/__boot_head.js"),
+            "bundled index.html must not block HTML parsing on synchronous /__boot_head.js: {html}"
+        );
+        assert!(
+            !html.contains("/js/boot_look.js"),
+            "bundled index.html must not block HTML parsing on synchronous /js/boot_look.js: {html}"
+        );
+        let script_tags: Vec<&str> = html
+            .match_indices("<script")
+            .map(|(i, _)| &html[i..])
+            .collect();
+        assert_eq!(
+            script_tags.len(),
+            1,
+            "bundled index.html must emit exactly one <script> tag (/__boot_bundle.js), got {}",
+            script_tags.len()
+        );
+        assert!(
+            script_tags[0].starts_with("<script defer ")
+                && script_tags[0].contains("/__boot_bundle.js?v="),
+            "single boot script tag must be deferred /__boot_bundle.js: {}",
+            &script_tags[0][..script_tags[0].len().min(120)]
+        );
+
+        let bundle = decode_asset(
+            resolve_static_asset("/__boot_bundle.js").expect("/__boot_bundle.js must be bundled"),
+        );
+        let pos_ext = bundle
+            .find("initUserCss")
+            .expect("bundle must include ext_css");
+        let pos_early = bundle
+            .find("__earlyKeys")
+            .expect("bundle must include early_key_hook");
+        let pos_look = bundle
+            .find("syki_look")
+            .expect("bundle must include boot_look");
+        let pos_app = bundle
+            .find("js_exec_start")
+            .expect("bundle must include app.js entrypoint");
+        assert!(
+            pos_ext < pos_app && pos_early < pos_app && pos_look < pos_app,
+            "head/look boot scripts must execute before app.js in /__boot_bundle.js"
         );
     }
 

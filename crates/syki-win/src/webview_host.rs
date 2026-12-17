@@ -9,7 +9,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
@@ -28,16 +28,25 @@ use webview2_com::{
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, TrySuspendCompletedHandler,
     WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
-use windows::core::{Interface, PCWSTR, PWSTR};
+use windows::core::{w, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
     COLORREF, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
-use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
+    DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
+    SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DEFAULT_PITCH, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FF_MODERN, FF_SWISS, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
+    TRANSPARENT,
+};
 use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-use windows::Win32::UI::HiDpi::{SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE};
+use windows::Win32::UI::HiDpi::{
+    GetDpiForWindow, SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetActiveWindow, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
@@ -49,9 +58,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PostQuitMessage, RegisterClassW, SetForegroundWindow, SetTimer, SetWindowLongPtrW,
     SetWindowPos, ShowWindow, TranslateMessage, ASFW_ANY, CW_USEDEFAULT, GWLP_USERDATA,
     HWND_NOTOPMOST, HWND_TOPMOST, MSG, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
-    SW_RESTORE, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_KEYDOWN,
-    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+    SW_RESTORE, SW_SHOW, WM_APP, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_HOTKEY,
+    WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_PAINT, WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE,
+    WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
 };
 
 use crate::assets_store::ResourceResponse;
@@ -288,26 +297,62 @@ fn bring_window_to_foreground(hwnd: HWND) {
 }
 
 const EVAL_JS_RPC_READY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-const EVAL_JS_RPC_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(15);
 
-fn wait_for_frontend_ready(
-    frontend_ready: &AtomicBool,
-    timeout: std::time::Duration,
-    poll_interval: std::time::Duration,
-) -> Result<(), String> {
-    if frontend_ready.load(Ordering::Acquire) {
-        return Ok(());
+pub(crate) struct FrontendReadySignal {
+    ready: AtomicBool,
+    lock: Mutex<()>,
+    cvar: Condvar,
+}
+
+impl FrontendReadySignal {
+    pub(crate) fn new() -> Self {
+        Self::with_initial(false)
     }
-    let deadline = std::time::Instant::now() + timeout;
-    while !frontend_ready.load(Ordering::Acquire) {
-        let now = std::time::Instant::now();
-        if now >= deadline {
-            return Err("WebView2 frontend not ready for eval_js_rpc".to_string());
+
+    pub(crate) fn with_initial(initial: bool) -> Self {
+        Self {
+            ready: AtomicBool::new(initial),
+            lock: Mutex::new(()),
+            cvar: Condvar::new(),
         }
-        let remaining = deadline.saturating_duration_since(now);
-        std::thread::sleep(poll_interval.min(remaining));
     }
-    Ok(())
+
+    #[inline]
+    pub(crate) fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_ready(&self, val: bool) {
+        self.ready.store(val, Ordering::Release);
+        if val {
+            let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+            self.cvar.notify_all();
+        }
+    }
+
+    pub(crate) fn wait(&self, timeout: std::time::Duration) -> Result<(), String> {
+        if self.is_ready() {
+            return Ok(());
+        }
+        let deadline = std::time::Instant::now() + timeout;
+        let mut guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.is_ready() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Err("WebView2 frontend not ready for eval_js_rpc".to_string());
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let (next_guard, wait_res) = self
+                .cvar
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next_guard;
+            if wait_res.timed_out() && !self.is_ready() {
+                return Err("WebView2 frontend not ready for eval_js_rpc".to_string());
+            }
+        }
+        Ok(())
+    }
 }
 
 fn should_rearm_idle_detach_on_ensure_attached(window_visible: bool, idle_detach_ms: u32) -> bool {
@@ -322,7 +367,7 @@ pub struct HostHandle {
     hwnd_raw: isize,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
-    frontend_ready: Arc<AtomicBool>,
+    frontend_ready: Arc<FrontendReadySignal>,
     tray_resident: Arc<AtomicBool>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
 }
@@ -336,7 +381,7 @@ impl HostHandle {
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new(String::new())),
             hotkey_qc: Arc::new(Mutex::new(String::new())),
-            frontend_ready: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(FrontendReadySignal::new()),
             tray_resident: Arc::new(AtomicBool::new(true)),
             on_detach: Arc::new(Mutex::new(None)),
         }
@@ -392,11 +437,7 @@ impl HostHandle {
 
     pub fn eval_js_rpc(&self, expr: &str) -> Result<serde_json::Value, String> {
         self.ensure_attached();
-        wait_for_frontend_ready(
-            &self.frontend_ready,
-            EVAL_JS_RPC_READY_TIMEOUT,
-            EVAL_JS_RPC_POLL_INTERVAL,
-        )?;
+        self.frontend_ready.wait(EVAL_JS_RPC_READY_TIMEOUT)?;
         let params = serde_json::json!({
             "expression": expr,
             "awaitPromise": true,
@@ -529,6 +570,7 @@ pub struct WebViewHostConfig {
     pub user_data_dir: PathBuf,
     pub title: String,
     pub debug: bool,
+    pub startup_file: Option<PathBuf>,
 }
 
 pub type RpcLaneClassifier = Arc<dyn Fn(&str) -> RpcLane + Send + Sync>;
@@ -1110,10 +1152,500 @@ struct WindowState {
     com_tokens: Rc<RefCell<Option<ComEventTokens>>>,
     preload: Arc<PreloadCoordinator>,
     nav_ready: Arc<AtomicBool>,
-    frontend_ready: Arc<AtomicBool>,
+    frontend_ready: Arc<FrontendReadySignal>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
     early_input: RefCell<EarlyStartupInput>,
+    boot_membrane: RefCell<BootMembraneSnapshot>,
+    boot_membrane_traced: Cell<bool>,
     startup_t0: std::time::Instant,
+}
+
+const BOOT_MEMBRANE_MAX_PREVIEW_BYTES: usize = 8192;
+
+const fn bgr_colorref(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct BootMembranePalette {
+    dark_title_bar: bool,
+    bg_editor: COLORREF,
+    bg_header: COLORREF,
+    bg_statusbar: COLORREF,
+    fg_editor: COLORREF,
+    fg_muted: COLORREF,
+    fg_statusbar: COLORREF,
+    fg_caret: COLORREF,
+    webview_bg: COREWEBVIEW2_COLOR,
+}
+
+impl BootMembranePalette {
+    fn from_config_value(val: Option<&serde_json::Value>) -> Self {
+        let look = val
+            .and_then(|v| v.pointer("/appearance/look"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("ink");
+        let legacy_theme = val
+            .and_then(|v| v.pointer("/general/theme"))
+            .and_then(|v| v.as_str())
+            .filter(|t| matches!(*t, "olive" | "blue" | "forest" | "charcoal"));
+        let accent = val
+            .and_then(|v| v.pointer("/appearance/accent"))
+            .and_then(|v| v.as_str())
+            .filter(|a| matches!(*a, "olive" | "blue" | "forest" | "charcoal" | "vermilion"))
+            .or(legacy_theme)
+            .unwrap_or("olive");
+
+        if look == "paper" {
+            Self {
+                dark_title_bar: false,
+                bg_editor: bgr_colorref(0xFB, 0xFB, 0xF9),
+                bg_header: bgr_colorref(0xE6, 0xE6, 0xE1),
+                bg_statusbar: bgr_colorref(0xEC, 0xEC, 0xE7),
+                fg_editor: bgr_colorref(0x16, 0x17, 0x1B),
+                fg_muted: bgr_colorref(0x62, 0x63, 0x6B),
+                fg_statusbar: bgr_colorref(0x49, 0x4A, 0x52),
+                fg_caret: bgr_colorref(0x16, 0x17, 0x1B),
+                webview_bg: COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 0xFB,
+                    G: 0xFB,
+                    B: 0xF9,
+                },
+            }
+        } else {
+            let (bg_statusbar, fg_statusbar) = match accent {
+                "blue" => (
+                    bgr_colorref(0x00, 0x74, 0xC2),
+                    bgr_colorref(0xFF, 0xFF, 0xFF),
+                ),
+                "forest" => (
+                    bgr_colorref(0x1F, 0x40, 0x37),
+                    bgr_colorref(0xC4, 0xC7, 0xD0),
+                ),
+                "charcoal" => (
+                    bgr_colorref(0x33, 0x33, 0x33),
+                    bgr_colorref(0xC4, 0xC7, 0xD0),
+                ),
+                "vermilion" => (
+                    bgr_colorref(0x47, 0x26, 0x1F),
+                    bgr_colorref(0xC4, 0xC7, 0xD0),
+                ),
+                _ => (
+                    bgr_colorref(0x3B, 0x44, 0x2B),
+                    bgr_colorref(0xC4, 0xC7, 0xD0),
+                ),
+            };
+            Self {
+                dark_title_bar: true,
+                bg_editor: bgr_colorref(0x1E, 0x1E, 0x1E),
+                bg_header: bgr_colorref(0x25, 0x25, 0x26),
+                bg_statusbar,
+                fg_editor: bgr_colorref(0xE2, 0xE3, 0xE8),
+                fg_muted: bgr_colorref(0x9D, 0x9D, 0x9D),
+                fg_statusbar,
+                fg_caret: bgr_colorref(0xFF, 0xFF, 0xFF),
+                webview_bg: COREWEBVIEW2_COLOR {
+                    A: 255,
+                    R: 0x1E,
+                    G: 0x1E,
+                    B: 0x1E,
+                },
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct BootMembraneSnapshot {
+    title: String,
+    content: String,
+    palette: BootMembranePalette,
+    font_px: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BootMembraneView {
+    title: String,
+    first_line_number: usize,
+    lines: Vec<String>,
+    pending_voice: bool,
+}
+
+fn read_boot_membrane_snapshot(
+    data_dir: &std::path::Path,
+    cfg_val: Option<&serde_json::Value>,
+    startup_file: Option<&std::path::Path>,
+) -> BootMembraneSnapshot {
+    let palette = BootMembranePalette::from_config_value(cfg_val);
+    let font_px = cfg_val
+        .and_then(|v| v.pointer("/general/fontSize"))
+        .and_then(|v| v.as_i64())
+        .map(|px| px.clamp(10, 32) as i32)
+        .unwrap_or(14);
+    let restore_session = cfg_val
+        .and_then(|v| v.pointer("/general/restoreSession"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+
+    if let Some(file_path) = startup_file {
+        let title = file_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Untitled")
+            .to_string();
+        let content = syki_core::storage::NoteFileStore::read_note(file_path)
+            .ok()
+            .map(|loaded| {
+                let mut end = BOOT_MEMBRANE_MAX_PREVIEW_BYTES.min(loaded.content.len());
+                while end > 0 && !loaded.content.is_char_boundary(end) {
+                    end -= 1;
+                }
+                loaded.content[..end].to_string()
+            })
+            .unwrap_or_default();
+        return BootMembraneSnapshot {
+            title,
+            content,
+            palette,
+            font_px,
+        };
+    }
+
+    if restore_session {
+        if let Some((title, content)) =
+            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                .load_active_tab_preview(BOOT_MEMBRANE_MAX_PREVIEW_BYTES)
+        {
+            return BootMembraneSnapshot {
+                title,
+                content,
+                palette,
+                font_px,
+            };
+        }
+    }
+
+    BootMembraneSnapshot {
+        title: "Untitled".to_string(),
+        content: String::new(),
+        palette,
+        font_px,
+    }
+}
+
+fn compose_boot_membrane_view(
+    snap: &BootMembraneSnapshot,
+    early: &EarlyStartupInput,
+    max_visible_lines: usize,
+) -> BootMembraneView {
+    let limit = max_visible_lines.max(1);
+    let (title, combined) = if early.pending_new_tab {
+        ("Untitled".to_string(), early.chars.clone())
+    } else if early.chars.is_empty() {
+        (snap.title.clone(), snap.content.clone())
+    } else {
+        let mut s = String::with_capacity(snap.content.len() + early.chars.len());
+        s.push_str(&snap.content);
+        s.push_str(&early.chars);
+        (snap.title.clone(), s)
+    };
+
+    let all_lines: Vec<&str> = combined.split('\n').collect();
+    let total = all_lines.len().max(1);
+    let start_idx = total.saturating_sub(limit);
+    let lines: Vec<String> = all_lines[start_idx..]
+        .iter()
+        .map(|line| {
+            line.strip_suffix('\r')
+                .unwrap_or(line)
+                .replace('\t', "    ")
+        })
+        .collect();
+
+    BootMembraneView {
+        title,
+        first_line_number: start_idx + 1,
+        lines,
+        pending_voice: early.pending_voice,
+    }
+}
+
+fn scale_dpi_px(px: i32, dpi: u32) -> i32 {
+    ((px * dpi as i32) + 48) / 96
+}
+
+unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowState) {
+    let mut rc = RECT::default();
+    let _ = GetClientRect(hwnd, &mut rc);
+    let cw = (rc.right - rc.left).max(1);
+    let ch = (rc.bottom - rc.top).max(1);
+    let raw_dpi = GetDpiForWindow(hwnd);
+    let dpi = if raw_dpi == 0 { 96 } else { raw_dpi };
+
+    let snap = state.boot_membrane.borrow();
+    let pal = snap.palette;
+    let header_h = scale_dpi_px(38, dpi);
+    let status_h = scale_dpi_px(24, dpi);
+    let strip_w = scale_dpi_px(12, dpi);
+    let gutter_w = scale_dpi_px(44, dpi);
+    let pad_x = scale_dpi_px(14, dpi);
+    let pad_y = scale_dpi_px(12, dpi);
+    let text_left = strip_w + gutter_w + pad_x;
+    let text_top = header_h + pad_y;
+    let editor_font_px = scale_dpi_px(snap.font_px, dpi).max(10);
+    let gutter_font_px = scale_dpi_px(13, dpi).max(9);
+    let ui_font_px = scale_dpi_px(13, dpi).max(9);
+    let line_h = ((editor_font_px * 16) / 10).max(editor_font_px + 4);
+    let avail_h = (ch - text_top - status_h - pad_y).max(line_h);
+    let max_lines = ((avail_h / line_h) as usize).clamp(1, 80);
+
+    let view = {
+        let early = state.early_input.borrow();
+        compose_boot_membrane_view(&snap, &early, max_lines)
+    };
+    drop(snap);
+
+    let mem_dc = CreateCompatibleDC(Some(hdc));
+    let mem_bmp = CreateCompatibleBitmap(hdc, cw, ch);
+    let old_bmp = SelectObject(mem_dc, HGDIOBJ(mem_bmp.0));
+
+    // 1. Editor page canvas
+    let bg_brush = CreateSolidBrush(pal.bg_editor);
+    let _ = FillRect(mem_dc, &rc, bg_brush);
+    let _ = DeleteObject(HGDIOBJ(bg_brush.0));
+
+    SetBkMode(mem_dc, TRANSPARENT);
+
+    // 2. Gutter line numbers
+    let gutter_font = CreateFontW(
+        -gutter_font_px,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        (DEFAULT_PITCH.0 | FF_MODERN.0) as u32,
+        w!("Consolas"),
+    );
+    let old_gf = if !gutter_font.is_invalid() {
+        SelectObject(mem_dc, HGDIOBJ(gutter_font.0))
+    } else {
+        HGDIOBJ::default()
+    };
+    SetTextColor(mem_dc, pal.fg_muted);
+    let gutter_right = strip_w + gutter_w - scale_dpi_px(6, dpi);
+    for (idx, _) in view.lines.iter().enumerate() {
+        let y = text_top + (idx as i32) * line_h;
+        let mut num_rc = RECT {
+            left: strip_w,
+            top: y,
+            right: gutter_right,
+            bottom: y + line_h,
+        };
+        let label = (view.first_line_number + idx).to_string();
+        let mut label_w: Vec<u16> = label.encode_utf16().collect();
+        let _ = DrawTextW(
+            mem_dc,
+            &mut label_w,
+            &mut num_rc,
+            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+    if !gutter_font.is_invalid() {
+        SelectObject(mem_dc, old_gf);
+        let _ = DeleteObject(HGDIOBJ(gutter_font.0));
+    }
+
+    // 3. Editor note lines + live EarlyStartupInput echo + caret
+    // Use pre-mapped Consolas (with OS GDI Font Linking to Yu Gothic UI for CJK glyphs)
+    // to avoid a ~20 ms cold TTC disk fault on first WM_PAINT.
+    let editor_font = CreateFontW(
+        -editor_font_px,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        (DEFAULT_PITCH.0 | FF_MODERN.0) as u32,
+        w!("Consolas"),
+    );
+    let old_ef = if !editor_font.is_invalid() {
+        SelectObject(mem_dc, HGDIOBJ(editor_font.0))
+    } else {
+        HGDIOBJ::default()
+    };
+    SetTextColor(mem_dc, pal.fg_editor);
+    let text_right = (cw - pad_x).max(text_left + 1);
+    let mut caret_x = text_left;
+    let mut caret_y = text_top;
+    for (idx, line) in view.lines.iter().enumerate() {
+        let y = text_top + (idx as i32) * line_h;
+        caret_y = y;
+        if !line.is_empty() {
+            let mut line_rc = RECT {
+                left: text_left,
+                top: y,
+                right: text_right,
+                bottom: y + line_h,
+            };
+            let mut line_w: Vec<u16> = line.encode_utf16().collect();
+            let _ = DrawTextW(
+                mem_dc,
+                &mut line_w,
+                &mut line_rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            if idx + 1 == view.lines.len() {
+                let mut calc_rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: line_h,
+                };
+                let mut measure_w: Vec<u16> = line.encode_utf16().collect();
+                let _ = DrawTextW(
+                    mem_dc,
+                    &mut measure_w,
+                    &mut calc_rc,
+                    DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+                );
+                caret_x = (text_left + calc_rc.right).min(text_right);
+            }
+        } else if idx + 1 == view.lines.len() {
+            caret_x = text_left;
+        }
+    }
+    let caret_w = scale_dpi_px(2, dpi).max(1);
+    let caret_pad = scale_dpi_px(2, dpi);
+    let caret_rc = RECT {
+        left: caret_x,
+        top: caret_y + caret_pad,
+        right: caret_x + caret_w,
+        bottom: (caret_y + line_h - caret_pad).max(caret_y + caret_pad + 2),
+    };
+    let caret_brush = CreateSolidBrush(pal.fg_caret);
+    let _ = FillRect(mem_dc, &caret_rc, caret_brush);
+    let _ = DeleteObject(HGDIOBJ(caret_brush.0));
+
+    if !editor_font.is_invalid() {
+        SelectObject(mem_dc, old_ef);
+        let _ = DeleteObject(HGDIOBJ(editor_font.0));
+    }
+
+    // 4. Top header bar + active note title & bottom status bar
+    let header_rc = RECT {
+        left: 0,
+        top: 0,
+        right: cw,
+        bottom: header_h.min(ch),
+    };
+    let header_brush = CreateSolidBrush(pal.bg_header);
+    let _ = FillRect(mem_dc, &header_rc, header_brush);
+    let _ = DeleteObject(HGDIOBJ(header_brush.0));
+
+    let status_top = (ch - status_h).max(0);
+    let status_rc = RECT {
+        left: 0,
+        top: status_top,
+        right: cw,
+        bottom: ch,
+    };
+    let status_brush = CreateSolidBrush(pal.bg_statusbar);
+    let _ = FillRect(mem_dc, &status_rc, status_brush);
+    let _ = DeleteObject(HGDIOBJ(status_brush.0));
+
+    let ui_font = CreateFontW(
+        -ui_font_px,
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        DEFAULT_CHARSET,
+        OUT_DEFAULT_PRECIS,
+        CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY,
+        (DEFAULT_PITCH.0 | FF_SWISS.0) as u32,
+        w!("Segoe UI"),
+    );
+    let old_uf = if !ui_font.is_invalid() {
+        SelectObject(mem_dc, HGDIOBJ(ui_font.0))
+    } else {
+        HGDIOBJ::default()
+    };
+    SetTextColor(mem_dc, pal.fg_muted);
+    let mut title_rc = RECT {
+        left: text_left,
+        top: 0,
+        right: (cw - scale_dpi_px(16, dpi)).max(text_left + 1),
+        bottom: header_h,
+    };
+    let mut title_w: Vec<u16> = view.title.encode_utf16().collect();
+    let _ = DrawTextW(
+        mem_dc,
+        &mut title_w,
+        &mut title_rc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+
+    SetTextColor(mem_dc, pal.fg_statusbar);
+    let last_line_no = view.first_line_number + view.lines.len().saturating_sub(1);
+    let last_col_no = view
+        .lines
+        .last()
+        .map(|s| s.chars().count() + 1)
+        .unwrap_or(1);
+    let status_text = if view.pending_voice {
+        format!("Ln {last_line_no}, Col {last_col_no}    UTF-8    Voice...")
+    } else {
+        format!("Ln {last_line_no}, Col {last_col_no}    UTF-8")
+    };
+    let mut stat_rc = RECT {
+        left: scale_dpi_px(14, dpi),
+        top: status_top,
+        right: (cw - scale_dpi_px(14, dpi)).max(scale_dpi_px(15, dpi)),
+        bottom: ch,
+    };
+    let mut stat_w: Vec<u16> = status_text.encode_utf16().collect();
+    let _ = DrawTextW(
+        mem_dc,
+        &mut stat_w,
+        &mut stat_rc,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+    );
+    if !ui_font.is_invalid() {
+        SelectObject(mem_dc, old_uf);
+        let _ = DeleteObject(HGDIOBJ(ui_font.0));
+    }
+
+    let _ = BitBlt(hdc, 0, 0, cw, ch, Some(mem_dc), 0, 0, SRCCOPY);
+    SelectObject(mem_dc, old_bmp);
+    let _ = DeleteObject(HGDIOBJ(mem_bmp.0));
+    let _ = DeleteDC(mem_dc);
+
+    if !state.boot_membrane_traced.get() {
+        state.boot_membrane_traced.set(true);
+        write_perf_trace_event(
+            "boot_membrane_painted",
+            state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
 }
 
 #[derive(Default)]
@@ -1467,6 +1999,7 @@ pub(crate) fn parse_tray_resident_from_json(raw: &str) -> bool {
 
 struct StartupConfigSnapshot {
     raw_json: Option<String>,
+    parsed_val: Option<serde_json::Value>,
     main_hk: String,
     qc_hk: String,
     idle_detach_ms: u32,
@@ -1516,6 +2049,7 @@ fn read_startup_config_snapshot(data_dir: &std::path::Path) -> StartupConfigSnap
         .unwrap_or(true);
     StartupConfigSnapshot {
         raw_json,
+        parsed_val: val,
         main_hk,
         qc_hk,
         idle_detach_ms,
@@ -1938,12 +2472,8 @@ fn finish_attach_webview_controller(
 
     unsafe {
         if let Ok(ctrl2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&controller) {
-            let _ = ctrl2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR {
-                A: 255,
-                R: 30,
-                G: 30,
-                B: 30,
-            });
+            let bg = state.boot_membrane.borrow().palette.webview_bg;
+            let _ = ctrl2.SetDefaultBackgroundColor(bg);
         }
         let effective_visible = state.preload.effective_visible(preload_gen);
         controller.SetBounds(client_rect_of(hwnd))?;
@@ -2133,13 +2663,16 @@ fn finish_attach_webview_controller(
                         startup_t0_for_res.elapsed().as_secs_f64() * 1000.0,
                     );
                 }
+                let effective_len = resp
+                    .content_length
+                    .or_else(|| arc_body.as_ref().map(|b| b.len() as u64));
                 let headers = build_response_headers_with_meta(
                     resp.status,
                     resp.mime,
                     rel_path,
                     resp.etag.as_deref(),
                     resp.last_modified.as_deref(),
-                    resp.content_length,
+                    effective_len,
                 );
                 let reason_w = CoTaskMemPWSTR::from(reason_phrase_for(resp.status));
                 let headers_w = CoTaskMemPWSTR::from(headers.as_str());
@@ -2231,7 +2764,7 @@ fn finish_attach_webview_controller(
                             if raw_json.contains(phase) {
                                 if phase == "app_ready" {
                                     crate::assets::clear_asset_cache();
-                                    frontend_ready_for_msg.store(true, Ordering::Release);
+                                    frontend_ready_for_msg.set_ready(true);
                                     flush_early_startup_and_reveal(HWND(
                                         hwnd_raw_for_msg as *mut _,
                                     ));
@@ -2258,7 +2791,7 @@ fn finish_attach_webview_controller(
                     }
                     if raw_json.contains("\"uiReady\"") {
                         crate::assets::clear_asset_cache();
-                        frontend_ready_for_msg.store(true, Ordering::Release);
+                        frontend_ready_for_msg.set_ready(true);
                         flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
                         write_perf_trace_event(
                             "frontend_ui_ready",
@@ -2303,7 +2836,7 @@ fn finish_attach_webview_controller(
         state.startup_t0.elapsed().as_secs_f64() * 1000.0,
     );
     state.nav_ready.store(false, Ordering::Release);
-    state.frontend_ready.store(false, Ordering::Release);
+    state.frontend_ready.set_ready(false);
 
     if let Some(ready) = state.preload.mark_attach_ready(preload_gen) {
         apply_preload_and_navigate(
@@ -2334,7 +2867,7 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if state.frontend_ready.load(Ordering::Acquire) {
+                if state.frontend_ready.is_ready() {
                     if let Some(ctrl) = state.controller.borrow().as_ref() {
                         let _ =
                             unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
@@ -2343,21 +2876,49 @@ extern "system" fn host_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_ERASEBKGND => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if !state.frontend_ready.is_ready() {
+                    return LRESULT(1);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+        }
+        WM_PAINT => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if !state.frontend_ready.is_ready() {
+                    unsafe {
+                        let mut ps = PAINTSTRUCT::default();
+                        let hdc = BeginPaint(hwnd, &mut ps);
+                        paint_boot_membrane(hwnd, hdc, state);
+                        let _ = EndPaint(hwnd, &ps);
+                    }
+                    return LRESULT(0);
+                }
+            }
+            unsafe { DefWindowProcW(hwnd, msg, w_param, l_param) }
+        }
         WM_KEYDOWN => {
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if !state.frontend_ready.load(Ordering::Acquire) {
+                if !state.frontend_ready.is_ready() {
                     let vk = w_param.0 as u32;
                     let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
                     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
                     let alt = unsafe { GetKeyState(VK_MENU.0 as i32) } < 0;
                     if ctrl && shift && !alt && vk == b'R' as u32 {
                         state.early_input.borrow_mut().pending_voice = true;
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                         return LRESULT(0);
                     }
                     if ctrl && !shift && !alt && vk == b'N' as u32 {
                         state.early_input.borrow_mut().pending_new_tab = true;
+                        let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                         return LRESULT(0);
                     }
                 }
@@ -2368,11 +2929,12 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if !state.frontend_ready.load(Ordering::Acquire) {
+                if !state.frontend_ready.is_ready() {
                     state
                         .early_input
                         .borrow_mut()
                         .push_utf16_unit((w_param.0 & 0xFFFF) as u16);
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                     return LRESULT(0);
                 }
             }
@@ -2385,6 +2947,8 @@ extern "system" fn host_wnd_proc(
                 if let Some(ctrl) = state.controller.borrow().as_ref() {
                     let bounds = client_rect_of(hwnd);
                     let _ = unsafe { ctrl.SetBounds(bounds) };
+                } else if !state.frontend_ready.is_ready() {
+                    let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                 }
             }
             LRESULT(0)
@@ -2394,7 +2958,7 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 let wv_opt = state.webview.borrow().clone();
-                let frontend_ready = state.frontend_ready.load(Ordering::Acquire);
+                let frontend_ready = state.frontend_ready.is_ready();
                 if let (Some(wv), true) = (wv_opt, frontend_ready) {
                     let (batch, has_more) = drain_event_queue_batch(
                         &state.event_queue,
@@ -2563,7 +3127,17 @@ extern "system" fn host_wnd_proc(
                 state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
+                    let refreshed_cfg = read_startup_config_snapshot(&state.data_dir);
+                    *state.boot_membrane.borrow_mut() = read_boot_membrane_snapshot(
+                        &state.data_dir,
+                        refreshed_cfg.parsed_val.as_ref(),
+                        None,
+                    );
                     bring_window_to_foreground(hwnd);
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                        let _ = UpdateWindow(hwnd);
+                    }
                     let env_opt = state.environment.borrow().clone();
                     if let Some(env) = env_opt.as_ref() {
                         crate::assets::prewarm_boot_assets();
@@ -2597,7 +3171,7 @@ extern "system" fn host_wnd_proc(
                             unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
                     }
                 }
-                if state.frontend_ready.load(Ordering::Acquire) {
+                if state.frontend_ready.is_ready() {
                     if let Some(wv) = state.webview.borrow().as_ref() {
                         let msg_w =
                             CoTaskMemPWSTR::from(r#"{"topic":"window:restored","payload":{}}"#);
@@ -2719,7 +3293,7 @@ extern "system" fn host_wnd_proc(
                         || {
                             state.preload.invalidate();
                             state.nav_ready.store(false, Ordering::Release);
-                            state.frontend_ready.store(false, Ordering::Release);
+                            state.frontend_ready.set_ready(false);
                             state.early_input.borrow_mut().clear();
                             if let Some(tokens) = state.com_tokens.borrow_mut().take() {
                                 if let Some(wv) = state.webview.borrow().as_ref() {
@@ -3085,6 +3659,16 @@ pub fn run_webview_host_with_handle(
     let mut idle_detach_ms = startup_cfg.idle_detach_ms;
     let init_tray_resident = startup_cfg.tray_resident;
     let startup_config_raw = startup_cfg.raw_json;
+    let boot_membrane_init = read_boot_membrane_snapshot(
+        &data_dir,
+        startup_cfg.parsed_val.as_ref(),
+        config.startup_file.as_deref(),
+    );
+    let init_dark_title = if boot_membrane_init.palette.dark_title_bar {
+        1i32
+    } else {
+        0i32
+    };
     if std::env::var("SYKI_IDLE_DETACH_MS").is_err() && idle_detach_ms == 300_000 {
         if let Some(p_ms) = perf_params
             .as_ref()
@@ -3103,7 +3687,7 @@ pub fn run_webview_host_with_handle(
     let detach_guard_fn: DetachGuard = create_detach_guard(&task_guard);
     let on_detach: Arc<Mutex<Option<DetachCallback>>> = Arc::new(Mutex::new(None));
     let nav_ready = Arc::new(AtomicBool::new(false));
-    let frontend_ready = Arc::new(AtomicBool::new(false));
+    let frontend_ready = Arc::new(FrontendReadySignal::new());
     let event_pump_scheduled = Arc::new(AtomicBool::new(false));
     let lane_classifier = lane_classifier.unwrap_or_else(|| Arc::new(classify_rpc_lane));
     let boxed_state = Box::new(WindowState {
@@ -3141,22 +3725,14 @@ pub fn run_webview_host_with_handle(
         frontend_ready: Arc::clone(&frontend_ready),
         event_sender: Rc::clone(&event_sender_slot),
         early_input: RefCell::new(EarlyStartupInput::default()),
+        boot_membrane: RefCell::new(boot_membrane_init),
+        boot_membrane_traced: Cell::new(false),
         startup_t0,
     });
     let state_ptr = Box::into_raw(boxed_state);
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
-        let dark_mode: i32 = 1;
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_mode as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = UpdateWindow(hwnd);
     }
-    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
     let user_data_str = config.user_data_dir.to_string_lossy().into_owned();
     let browser_args_for_env = browser_args;
@@ -3211,8 +3787,8 @@ pub fn run_webview_host_with_handle(
 
     *env_slot.borrow_mut() = Some(environment.clone());
     let state_ref = unsafe { &*state_ptr };
-    // Never block controller creation on preload script generation; hand off the
-    // channel to PreloadCoordinator so controller creation overlaps with preload.
+    // Kick off async CreateCoreWebView2Controller BEFORE ShowWindow/UpdateWindow so DWM
+    // composition and Boot Membrane painting run 100% overlapped with Chromium process startup.
     write_perf_trace_event("preload_join_wait_ms", 0.0);
     let _ = attach_webview_controller(
         hwnd,
@@ -3221,17 +3797,18 @@ pub fn run_webview_host_with_handle(
         false,
         PreloadSource::Pending(preload_rx),
     )?;
-    let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
-    let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
-    // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
-    // WebView2 WebResourceRequested callbacks on the UI thread during boot.
-    {
-        let tray_hwnd = hwnd.0 as isize;
-        let tray_title = config.title.clone();
-        std::thread::spawn(move || {
-            let _ = add_tray_icon(HWND(tray_hwnd as *mut _), &tray_title);
-        });
+
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &init_dark_title as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = ShowWindow(hwnd, SW_SHOW);
+        let _ = UpdateWindow(hwnd);
     }
+    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
     if let Some(cb) = on_ready {
         let hwnd_raw = hwnd.0 as isize;
@@ -3267,6 +3844,18 @@ pub fn run_webview_host_with_handle(
             frontend_ready: Arc::clone(&frontend_ready),
             tray_resident: Arc::clone(&tray_resident),
             on_detach: Arc::clone(&on_detach),
+        });
+    }
+
+    let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
+    let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
+    // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
+    // WebView2 WebResourceRequested callbacks on the UI thread during boot.
+    {
+        let tray_hwnd = hwnd.0 as isize;
+        let tray_title = config.title.clone();
+        std::thread::spawn(move || {
+            let _ = add_tray_icon(HWND(tray_hwnd as *mut _), &tray_title);
         });
     }
 
@@ -4805,7 +5394,7 @@ mod tests {
             hwnd_raw: 0,
             hotkey_main: Arc::new(Mutex::new("Ctrl+Alt+M".to_string())),
             hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
-            frontend_ready: Arc::new(AtomicBool::new(false)),
+            frontend_ready: Arc::new(FrontendReadySignal::new()),
             tray_resident: Arc::clone(&shared_tray),
             on_detach: Arc::new(Mutex::new(None)),
         };
@@ -5007,13 +5596,9 @@ mod tests {
 
     #[test]
     fn wait_for_frontend_ready_returns_immediately_when_already_ready() {
-        let frontend_ready = AtomicBool::new(true);
+        let frontend_ready = FrontendReadySignal::with_initial(true);
         let t0 = std::time::Instant::now();
-        let res = wait_for_frontend_ready(
-            &frontend_ready,
-            std::time::Duration::from_millis(200),
-            std::time::Duration::from_millis(15),
-        );
+        let res = frontend_ready.wait(std::time::Duration::from_millis(200));
         assert!(res.is_ok());
         assert!(
             t0.elapsed() < std::time::Duration::from_millis(20),
@@ -5023,29 +5608,44 @@ mod tests {
 
     #[test]
     fn wait_for_frontend_ready_waits_until_signal_arrives() {
-        let frontend_ready = Arc::new(AtomicBool::new(false));
+        let frontend_ready = Arc::new(FrontendReadySignal::new());
         let setter_flag = Arc::clone(&frontend_ready);
         let handle = std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(25));
-            setter_flag.store(true, Ordering::Release);
+            setter_flag.set_ready(true);
         });
-        let res = wait_for_frontend_ready(
-            &frontend_ready,
-            std::time::Duration::from_millis(500),
-            std::time::Duration::from_millis(5),
-        );
+        let res = frontend_ready.wait(std::time::Duration::from_millis(500));
         handle.join().expect("setter thread");
         assert!(res.is_ok(), "expected frontend_ready to succeed: {res:?}");
     }
 
     #[test]
-    fn wait_for_frontend_ready_times_out_when_never_signaled() {
-        let frontend_ready = AtomicBool::new(false);
-        let res = wait_for_frontend_ready(
-            &frontend_ready,
-            std::time::Duration::from_millis(35),
-            std::time::Duration::from_millis(5),
+    fn frontend_ready_signal_wakes_immediately_without_polling_quantum() {
+        let signal = Arc::new(FrontendReadySignal::new());
+        let setter = Arc::clone(&signal);
+        let (tx_fired, rx_fired) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let fired_at = std::time::Instant::now();
+            setter.set_ready(true);
+            let _ = tx_fired.send(fired_at);
+        });
+        let res = signal.wait(std::time::Duration::from_millis(500));
+        let woke_at = std::time::Instant::now();
+        let fired_at = rx_fired.recv().expect("fired timestamp");
+        handle.join().expect("setter thread");
+        assert!(res.is_ok(), "expected signal.wait to succeed: {res:?}");
+        let wake_lag = woke_at.saturating_duration_since(fired_at);
+        assert!(
+            wake_lag < std::time::Duration::from_millis(10),
+            "Condvar wakeup should not suffer 15ms polling lag, got {wake_lag:?}"
         );
+    }
+
+    #[test]
+    fn wait_for_frontend_ready_times_out_when_never_signaled() {
+        let frontend_ready = FrontendReadySignal::new();
+        let res = frontend_ready.wait(std::time::Duration::from_millis(35));
         let err = res.expect_err("expected timeout error when frontend_ready stays false");
         assert!(
             err.contains("frontend not ready"),
@@ -5444,5 +6044,74 @@ mod tests {
         assert!(coord.is_current_attach_generation(g3));
         coord.finish_attach(g3, true);
         assert!(!coord.is_current_attach_generation(g3));
+    }
+
+    #[test]
+    fn boot_membrane_palette_matches_css_tokens_for_ink_and_paper() {
+        let default_pal = BootMembranePalette::from_config_value(None);
+        assert!(default_pal.dark_title_bar);
+        assert_eq!(default_pal.bg_editor, COLORREF(0x001E_1E1E));
+        assert_eq!(default_pal.bg_header, COLORREF(0x0026_2525));
+        // Dark Olive status bar (#3b442b -> BGR 0x002B_443B)
+        assert_eq!(default_pal.bg_statusbar, COLORREF(0x002B_443B));
+
+        let blue_cfg: serde_json::Value =
+            serde_json::from_str(r#"{"general":{"theme":"blue"}}"#).unwrap();
+        let blue_pal = BootMembranePalette::from_config_value(Some(&blue_cfg));
+        assert!(blue_pal.dark_title_bar);
+        // Classic Blue status bar (#0074c2 -> BGR 0x00C2_7400)
+        assert_eq!(blue_pal.bg_statusbar, COLORREF(0x00C2_7400));
+
+        let paper_cfg: serde_json::Value =
+            serde_json::from_str(r#"{"appearance":{"look":"paper","accent":"vermilion"}}"#)
+                .unwrap();
+        let paper_pal = BootMembranePalette::from_config_value(Some(&paper_cfg));
+        assert!(!paper_pal.dark_title_bar);
+        // Paper bg (#fbfbf9 -> BGR 0x00F9_FBFB) and neutral paper status bar (#ecece7 -> BGR 0x00E7_ECEC)
+        assert_eq!(paper_pal.bg_editor, COLORREF(0x00F9_FBFB));
+        assert_eq!(paper_pal.bg_statusbar, COLORREF(0x00E7_ECEC));
+    }
+
+    #[test]
+    fn boot_membrane_view_composes_restored_note_live_typing_backspace_and_ctrl_n() {
+        let snap = BootMembraneSnapshot {
+            title: "2026-12-17.md".to_string(),
+            content: "Line 1\nLine 2".to_string(),
+            palette: BootMembranePalette::from_config_value(None),
+            font_px: 14,
+        };
+        let mut early = EarlyStartupInput::default();
+
+        // Initial frame before any typing: shows restored note and line numbers 1..=2.
+        let v0 = compose_boot_membrane_view(&snap, &early, 20);
+        assert_eq!(v0.title, "2026-12-17.md");
+        assert_eq!(v0.first_line_number, 1);
+        assert_eq!(v0.lines, vec!["Line 1".to_string(), "Line 2".to_string()]);
+
+        // User types "\nHello!" + Backspace while WebView2 is still booting -> live echo!
+        for unit in "\rHello!".encode_utf16() {
+            early.push_utf16_unit(unit);
+        }
+        early.push_utf16_unit(0x08); // Backspace deletes '!'
+        let v1 = compose_boot_membrane_view(&snap, &early, 20);
+        assert_eq!(
+            v1.lines,
+            vec![
+                "Line 1".to_string(),
+                "Line 2".to_string(),
+                "Hello".to_string()
+            ]
+        );
+
+        // User presses Ctrl+N before app_ready -> immediately presents Untitled buffer.
+        early.pending_new_tab = true;
+        early.chars.clear();
+        for unit in "New note".encode_utf16() {
+            early.push_utf16_unit(unit);
+        }
+        let v2 = compose_boot_membrane_view(&snap, &early, 20);
+        assert_eq!(v2.title, "Untitled");
+        assert_eq!(v2.first_line_number, 1);
+        assert_eq!(v2.lines, vec!["New note".to_string()]);
     }
 }

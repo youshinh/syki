@@ -36,6 +36,10 @@ _Avoid_: Backend, server, app core
 The human visual and keyboard membrane (tabs, plain-text editor, live preview, and print sheet) that interacts with the Stream Kernel as a standard client.
 _Avoid_: Frontend, GUI wrapper, main window
 
+**Boot Membrane**:
+The immediate visual and keystroke-echo surface presented the instant the application is summoned, displaying the active note and echoing live typing with zero blank-window wait while the full Editor Canvas initializes underneath, then handing off seamlessly without dropping input.
+_Avoid_: Splash screen, loading screen, skeleton loader, placeholder window
+
 **Receptor Organelle (Ring 2)**:
 A detachable peripheral module (such as mobile relay polling, hot-folder watching, quick capture, semantic indexing, or cloud-specific model adapters) connected to the Stream Kernel through a narrow lifecycle and text-append seam so it can be disabled or removed without altering Ring 0 or Ring 1.
 _Avoid_: Plugin, extension, helper service, background worker
