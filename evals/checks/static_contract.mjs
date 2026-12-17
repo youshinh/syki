@@ -33,6 +33,8 @@ const PRUNED_APP_JS_CALLS = [
   'startMobileDrop', 'jevPredict', 'jevExecuteAsync', 'runSlotAgentAsync',
   'lessonPlan', 'tagEdit', 'deepSearchPlan', 'packExport', 'triggerGitSync',
   'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
+  'ActionPlan', 'sykiActionPlan', 'executeSykiActionPlan',
+  'buildFallbackSykiApi', 'isActionPlan', 'getCurrentTabPath', 'getActiveEditorEl',
 ];
 
 const PRUNED_CSS_IDS = [
