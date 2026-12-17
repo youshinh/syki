@@ -1,4 +1,4 @@
-// Unit tests for prune.css_pruned_selectors in evals/checks/static_contract.mjs.
+// Unit tests for prune.css_pruned_selectors and prune.unused_css_tokens in evals/checks/static_contract.mjs.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   checkCssPrunedSelectors,
+  checkUnusedCssTokens,
   findPrunedCssSelectors,
   runStaticChecks,
 } from '../evals/checks/static_contract.mjs';
@@ -94,6 +95,109 @@ const REPO_ROOT = path.resolve(HERE, '..');
     assert.match(res.detail, /frontend\/css\/bad\.css/);
     assert.match(res.detail, /#pack-body/);
     assert.match(res.detail, /\.jev-err/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// 5. Repository CSS passes prune.unused_css_tokens and runStaticChecks exposes it.
+{
+  const res = checkUnusedCssTokens(REPO_ROOT);
+  assert.equal(res.ok, true, `checkUnusedCssTokens failed: ${res.detail}`);
+  assert.equal(res.status, 'pass');
+
+  const all = runStaticChecks(REPO_ROOT);
+  assert.ok('prune.unused_css_tokens' in all.checks, 'runStaticChecks must include prune.unused_css_tokens');
+  assert.equal(all.checks['prune.unused_css_tokens'].ok, true);
+  assert.equal(all.checks['prune.unused_css_tokens'].status, 'pass');
+}
+
+// 6. checkUnusedCssTokens passes when tokens are consumed by CSS var(), non-CSS code, or allowlist.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-tokens-pass-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    const jsDir = path.join(tmpRoot, 'frontend', 'js');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.mkdirSync(jsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      [
+        ':root {',
+        '  --used-in-css: #111111;',
+        '  --used-in-js: #222222;',
+        '  --bg-statusbar: #333333;',
+        '  --bg-preview: #444444;',
+        '  --bg-line-num: #555555;',
+        '  --border-statusbar-badge: #666666;',
+        '}',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'style.css'),
+      'body { color: var(--used-in-css); }\n',
+    );
+    fs.writeFileSync(
+      path.join(jsDir, 'app.js'),
+      'const v = getComputedStyle(document.body).getPropertyValue("--used-in-js");\n',
+    );
+    const res = checkUnusedCssTokens(tmpRoot);
+    assert.equal(res.ok, true, `expected pass, got: ${res.detail}`);
+    assert.equal(res.status, 'pass');
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// 7. checkUnusedCssTokens fails on an unreferenced custom property and reports token and file.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-tokens-fail-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      ':root {\n  --active-tok: #fff;\n  --orphan-tok: #000;\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'style.css'),
+      'body { color: var(--active-tok); }\n',
+    );
+    const res = checkUnusedCssTokens(tmpRoot);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'fail');
+    assert.match(res.detail, /--orphan-tok/);
+    assert.match(res.detail, /frontend\/css\/tokens\.css/);
+    assert.doesNotMatch(res.detail, /--active-tok/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// 8. checkUnusedCssTokens strips CSS comments for both declarations and var() references.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-tokens-comments-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      [
+        ':root {',
+        '  /* --commented-out-decl: #123456; */',
+        '  --only-comment-ref: #654321;',
+        '}',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'style.css'),
+      '/* body { color: var(--only-comment-ref); } */\n',
+    );
+    const res = checkUnusedCssTokens(tmpRoot);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'fail');
+    assert.match(res.detail, /--only-comment-ref/);
+    assert.doesNotMatch(res.detail, /--commented-out-decl/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

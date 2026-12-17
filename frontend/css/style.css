@@ -1320,13 +1320,12 @@ body.tab-dock-off .tab-index.dock-live {
      page     one editor on the page colour
      pair     two editors side by side on the page colour, the gutter (shadow and dots) between them
      side     the editor and, beside it, the preview: a sheet of paper lying on the desk (the desk is --wall, the sheet --sheet)
-     preview  the preview alone: the same sheet, centred, at most --sheet-max wide
+     preview  the preview alone: the same sheet, centred
    The desk is the workspace's own background and the sheet is the preview box itself, not a wrapper around it (print.css and the tests
-   know the #workspace > #preview-pane chain), so the sheet's margins and shadow are its own margin and box-shadow. Every length of
-   this part is a variable (css/tokens.css: --gutter-w, --desk-margin, --sheet-max; here: --grip-w) so that it can be set by looking at
+   know the #workspace > #preview-pane chain), so the sheet's margins and shadow are its own margin and box-shadow. Layout lengths for
+   this part live in CSS variables (css/tokens.css: --gutter-w; here: --pane-band-h) so that they can be set by looking at
    the real window. */
 :root {
-  --grip-w: 6px;
   --pane-band-h: 28px;
 }
 
@@ -2068,10 +2067,9 @@ body:not([data-view="side"]) #btn-secondary-sync {
   background: var(--bg-html-page);
 }
 
-/* A narrow window: a thinner gutter and less desk. (css/chrome.css has the narrower paddings of the sheets.) */
+/* A narrow window: a thinner gutter. (css/chrome.css has the narrower paddings of the sheets.) */
 @media (max-width: 900px) {
   body.dark-theme {
-    --desk-margin: 12px;
     --gutter-w: 12px;
   }
 }
