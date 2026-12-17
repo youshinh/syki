@@ -3280,6 +3280,102 @@ console.log('a11y_test: all assertions passed');
 
       console.log('PASS: speech settings progress names, live regions, runtime group label, and btn-sm classes verified.');
     }
+
+    // Agent loop status badge & stop button ARIA semantics (WCAG 2.2 SC 4.1.3 / SC 4.1.2)
+    {
+      const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+
+      // 1. Markup contract for #pty-loop-badge
+      const badgeMatch = indexHtml.match(/<span\b[^>]*\bid="pty-loop-badge"[^>]*>/);
+      assert.ok(badgeMatch, 'Missing #pty-loop-badge in frontend/index.html');
+      assert.match(badgeMatch[0], /\brole="status"/, '#pty-loop-badge must declare role="status"');
+      assert.match(badgeMatch[0], /\baria-live="off"/, '#pty-loop-badge must declare aria-live="off" to avoid duplicate announcements');
+      assert.match(badgeMatch[0], /\baria-atomic="true"/, '#pty-loop-badge must declare aria-atomic="true"');
+
+      // 2. Markup contract for #btn-pty-loop-stop and its inner <svg>
+      const stopBtnMatch = indexHtml.match(/<button\b[^>]*\bid="btn-pty-loop-stop"[^>]*>([\s\S]*?)<\/button>/);
+      assert.ok(stopBtnMatch, 'Missing #btn-pty-loop-stop in frontend/index.html');
+      const stopBtnOpen = stopBtnMatch[0].slice(0, stopBtnMatch[0].indexOf('>') + 1);
+      assert.match(stopBtnOpen, /\bdata-i18n-title="agentLoopStopTitle"/, '#btn-pty-loop-stop must declare data-i18n-title="agentLoopStopTitle"');
+      assert.match(stopBtnOpen, /\bdata-i18n-aria-label="agentLoopStopTitle"/, '#btn-pty-loop-stop must declare data-i18n-aria-label="agentLoopStopTitle"');
+      assert.ok(
+        stopBtnOpen.includes(`aria-label="${I18N.ja.agentLoopStopTitle}"`) || stopBtnOpen.includes(`aria-label="${I18N.en.agentLoopStopTitle}"`),
+        '#btn-pty-loop-stop must declare a matching initial aria-label'
+      );
+      const stopSvgMatch = stopBtnMatch[1].match(/<svg\b[^>]*>/);
+      assert.ok(stopSvgMatch, '#btn-pty-loop-stop must contain an <svg>');
+      assert.match(stopSvgMatch[0], /\baria-hidden="true"/, '#btn-pty-loop-stop <svg> must declare aria-hidden="true"');
+
+      // 3. markLiveRegions preserves aria-live="off" on #pty-loop-badge and sets role="status" + aria-atomic="true"
+      {
+        const makeBadge = (initialLive) => {
+          const attrs = {};
+          if (initialLive !== undefined) attrs['aria-live'] = initialLive;
+          return {
+            getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+            setAttribute: (k, v) => { attrs[k] = String(v); },
+            hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+          };
+        };
+        const badgeWithOff = makeBadge('off');
+        const docWithOff = {
+          documentElement: { lang: 'en' },
+          getElementById: (id) => (id === 'pty-loop-badge' ? badgeWithOff : null),
+          querySelectorAll: () => [],
+        };
+        A11y.refresh(docWithOff);
+        assert.strictEqual(badgeWithOff.getAttribute('role'), 'status');
+        assert.strictEqual(badgeWithOff.getAttribute('aria-atomic'), 'true');
+        assert.strictEqual(badgeWithOff.getAttribute('aria-live'), 'off', 'A11y.refresh must preserve aria-live="off" on #pty-loop-badge');
+
+        const badgeBare = makeBadge(undefined);
+        const docBare = {
+          documentElement: { lang: 'en' },
+          getElementById: (id) => (id === 'pty-loop-badge' ? badgeBare : null),
+          querySelectorAll: () => [],
+        };
+        A11y.refresh(docBare);
+        assert.strictEqual(badgeBare.getAttribute('role'), 'status');
+        assert.strictEqual(badgeBare.getAttribute('aria-atomic'), 'true');
+        assert.strictEqual(badgeBare.getAttribute('aria-live'), 'polite', 'A11y.refresh should default #pty-loop-badge aria-live to polite when omitted');
+      }
+
+      // 4. translateDomSubtree keeps #btn-pty-loop-stop title and aria-label synced across EN/JA switches
+      {
+        const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+        const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+        const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
+        let lang = 'en';
+        const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+        vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
+
+        const attrs = {
+          'data-i18n-title': 'agentLoopStopImmediateTitle',
+          'data-i18n-aria-label': 'agentLoopStopImmediateTitle',
+          'aria-label': I18N.ja.agentLoopStopImmediateTitle,
+        };
+        const stopEl = {
+          title: I18N.ja.agentLoopStopImmediateTitle,
+          getAttribute: (k) => (k in attrs ? attrs[k] : null),
+          setAttribute: (k, v) => { attrs[k] = String(v); },
+        };
+        const fakeRoot = {
+          getAttribute: () => null,
+          querySelectorAll: (sel) => (sel === '[data-i18n-title]' || sel === '[data-i18n-aria-label]' ? [stopEl] : []),
+        };
+        lang = 'en';
+        transCtx.translateDomSubtree(fakeRoot, false);
+        assert.strictEqual(stopEl.title, I18N.en.agentLoopStopImmediateTitle);
+        assert.strictEqual(stopEl.getAttribute('aria-label'), I18N.en.agentLoopStopImmediateTitle);
+
+        lang = 'ja';
+        transCtx.translateDomSubtree(fakeRoot, false);
+        assert.strictEqual(stopEl.title, I18N.ja.agentLoopStopImmediateTitle);
+        assert.strictEqual(stopEl.getAttribute('aria-label'), I18N.ja.agentLoopStopImmediateTitle);
+      }
+
+      console.log('PASS: #pty-loop-badge live region semantics and #btn-pty-loop-stop ARIA label contracts verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);
