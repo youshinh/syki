@@ -80,12 +80,6 @@ pub struct DecodedNote {
 /// Everything that can go wrong while reading or writing Ring 0 state.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
-    /// The file on disk no longer matches the signature the caller loaded.
-    #[error("conflict: file changed on disk")]
-    Conflict {
-        /// Signature of the bytes currently on disk.
-        current_sig: TextSignature,
-    },
     /// Underlying filesystem failure.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
@@ -129,10 +123,6 @@ mod tests {
 
     #[test]
     fn storage_error_variants_render_expected_messages() {
-        let conflict = StorageError::Conflict {
-            current_sig: TextSignature::from_bytes(b"x"),
-        };
-        assert_eq!(conflict.to_string(), "conflict: file changed on disk");
         let watch_err = StorageError::Watch("registration refused".to_string());
         assert_eq!(watch_err.to_string(), "watch error: registration refused");
         let lossy_err = StorageError::EncodingLossy {

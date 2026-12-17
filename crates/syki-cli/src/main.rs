@@ -870,9 +870,11 @@ mod tests {
         assert_eq!(res.text, "hello");
         assert!(!res.truncated);
 
-        // Shift_JIS (CP932)
-        let sjis = syki_core::storage::NoteFileStore::encode_str("日本語テスト", "Shift_JIS");
-        let res = decode_pipe_bytes(&sjis, 1024).unwrap();
+        // Shift_JIS (CP932) for "日本語テスト"
+        let sjis: &[u8] = &[
+            0x93, 0xFA, 0x96, 0x7B, 0x8C, 0xEA, 0x83, 0x65, 0x83, 0x58, 0x83, 0x67,
+        ];
+        let res = decode_pipe_bytes(sjis, 1024).unwrap();
         assert_eq!(res.text, "日本語テスト");
         assert!(!res.truncated);
 
