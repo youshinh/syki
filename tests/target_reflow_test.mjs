@@ -255,4 +255,34 @@ assert.match(
   'chrome.css must offset floating panels below .pane-header in split mode'
 );
 
+// 12. Shared quick-pick / scraps-search modal header reflow (WCAG 2.2 SC 1.4.10 / C31)
+assert.ok(
+  !/\.quick-pick-input-wrap\s*\{[^}]*(?<!min-)height:\s*44px/s.test(cleanStyle),
+  '.quick-pick-input-wrap must not clamp height to a fixed 44px'
+);
+assert.match(
+  cleanStyle,
+  /\.quick-pick-input-wrap\s*\{[^}]*min-height:\s*44px[^}]*flex-wrap:\s*wrap/s,
+  'style.css must set min-height: 44px and flex-wrap: wrap on .quick-pick-input-wrap'
+);
+assert.match(
+  cleanStyle,
+  /\.quick-pick-input\s*\{[^}]*flex:\s*1\s+1\s+140px[^}]*min-width:\s*0[^}]*min-height:\s*var\(--target-min\)/s,
+  'style.css must set flex: 1 1 140px, min-width: 0, and min-height: var(--target-min) on .quick-pick-input'
+);
+assert.ok(
+  !/\.scraps-mode\s*\{[^}]*(?<!min-)height:\s*24px/s.test(cleanStyle),
+  '.scraps-mode must not clamp height to a fixed 24px'
+);
+assert.match(
+  cleanStyle,
+  /\.scraps-mode\s*\{[^}]*min-height:\s*var\(--target-min\)[^}]*max-width:\s*100%/s,
+  'style.css must set min-height: var(--target-min) and max-width: 100% on .scraps-mode'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.scraps-mode\s*\{[^}]*flex-wrap:\s*wrap/s,
+  'style.css must allow .scraps-mode to wrap below 520px'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
