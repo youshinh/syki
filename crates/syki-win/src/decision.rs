@@ -36,6 +36,24 @@ pub const DECISION_MODEL_SIZE: u64 = 171_840_224;
 
 pub const DECISION_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
 pub const DECISION_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
+pub const DECISION_AOT_RUNTIME_FILE: &str = "syki-decision-aot.exe";
+pub const DECISION_AOT_WEIGHTS_FILE: &str = "syki-decision-v2-16l-Q4_K_M.weights";
+
+/// Managed local inference backend for `syki-decision-v2`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionBackend {
+    LlamaServer,
+    AotSidecar,
+}
+
+impl DecisionBackend {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::LlamaServer => "llama",
+            Self::AotSidecar => "aot",
+        }
+    }
+}
 
 pub const DECISION_PRESET_BASE_URL: &str = "syki-decision://local";
 
@@ -823,6 +841,36 @@ pub fn resolve_runtime_path(data_dir: Option<&Path>, _explicit: Option<&str>) ->
     resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
 }
 
+/// Resolves `DECISION_AOT_RUNTIME_FILE` strictly from trusted app-owned directories
+/// (`<exe_dir>/decision`, `<exe_dir>/ghost`, `<data_dir>/decision`, `<data_dir>/ghost`).
+pub fn resolve_aot_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
+    resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_AOT_RUNTIME_FILE)
+}
+
+/// Resolves `DECISION_AOT_WEIGHTS_FILE` strictly from trusted app-owned directories
+/// (`<exe_dir>/decision`, `<exe_dir>/models`, `<data_dir>/decision`, `<data_dir>/models`).
+pub fn resolve_aot_weights_path(data_dir: Option<&Path>) -> Option<PathBuf> {
+    resolve_in_trusted_dirs(&trusted_model_dirs(data_dir), DECISION_AOT_WEIGHTS_FILE)
+}
+
+fn parse_decision_backend_spec(raw: Option<&str>, aot_installed: bool) -> DecisionBackend {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("aot") | Some("aot-llm") | Some("aot_sidecar") => DecisionBackend::AotSidecar,
+        Some("auto") if aot_installed => DecisionBackend::AotSidecar,
+        _ => DecisionBackend::LlamaServer,
+    }
+}
+
+/// Resolves the active `syki-decision-v2` backend from `SYKI_DECISION_BACKEND`.
+/// Defaults to `LlamaServer`; set `SYKI_DECISION_BACKEND=aot` (or `auto`) to enable
+/// the `aot-llm` sidecar when installed in trusted app-owned directories.
+pub fn resolve_decision_backend(data_dir: Option<&Path>) -> DecisionBackend {
+    let aot_installed = resolve_aot_runtime_path(data_dir).is_some()
+        && resolve_aot_weights_path(data_dir).is_some();
+    let raw = std::env::var("SYKI_DECISION_BACKEND").ok();
+    parse_decision_backend_spec(raw.as_deref(), aot_installed)
+}
+
 /// Stops the managed `syki-decision` sidecar process if running.
 pub fn stop_decision_server() {
     SIDECAR.stop();
@@ -848,7 +896,13 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
     let dir = decision_dir(data_dir);
     let model_installed = resolve_model_path(Some(data_dir), None).is_some();
     let runtime_installed = resolve_runtime_path(Some(data_dir), None).is_some();
-    let installed = model_installed && runtime_installed;
+    let aot_installed = resolve_aot_runtime_path(Some(data_dir)).is_some()
+        && resolve_aot_weights_path(Some(data_dir)).is_some();
+    let backend = resolve_decision_backend(Some(data_dir));
+    let installed = match backend {
+        DecisionBackend::LlamaServer => model_installed && runtime_installed,
+        DecisionBackend::AotSidecar => aot_installed,
+    };
 
     let (running, port) = SIDECAR.status();
 
@@ -858,6 +912,10 @@ pub fn get_decision_status(data_dir: &Path) -> Value {
         "installed": installed,
         "runtimeInstalled": runtime_installed,
         "modelInstalled": model_installed,
+        "backend": backend.as_str(),
+        "aotInstalled": aot_installed,
+        "aotRuntimeFile": DECISION_AOT_RUNTIME_FILE,
+        "aotWeightsFile": DECISION_AOT_WEIGHTS_FILE,
         "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
         "port": port,
@@ -980,11 +1038,6 @@ pub fn ensure_running_completion_url(
     threads_opt: Option<usize>,
     _verify_sha256: bool,
 ) -> Result<crate::llama_sidecar::SidecarLease, String> {
-    let model = resolve_model_path(data_dir, None)
-        .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
-    let runtime = resolve_runtime_path(data_dir, None)
-        .ok_or_else(|| format!("{DECISION_RUNTIME_FILE} not found"))?;
-
     let trusted_dirs = trusted_runtime_dirs(data_dir);
     let threads = threads_opt
         .filter(|&t| t > 0)
@@ -996,34 +1049,70 @@ pub fn ensure_running_completion_url(
         })
         .unwrap_or(DECISION_DEFAULT_THREADS);
 
-    SIDECAR.ensure_running(model, |model, port| {
-        verify_file_sha256(model, DECISION_MODEL_SHA256)?;
+    match resolve_decision_backend(data_dir) {
+        DecisionBackend::AotSidecar => {
+            let weights = resolve_aot_weights_path(data_dir)
+                .ok_or_else(|| format!("{DECISION_AOT_WEIGHTS_FILE} not found"))?;
+            let runtime = resolve_aot_runtime_path(data_dir)
+                .ok_or_else(|| format!("{DECISION_AOT_RUNTIME_FILE} not found"))?;
 
-        if !is_in_trusted_dirs(&runtime, &trusted_dirs) {
-            return Err(format!(
-                "refusing to launch untrusted syki-decision runtime: {}",
-                runtime.display()
-            ));
+            SIDECAR.ensure_running(weights, |weights, port| {
+                if !is_in_trusted_dirs(&runtime, &trusted_dirs) {
+                    return Err(format!(
+                        "refusing to launch untrusted syki-decision aot runtime: {}",
+                        runtime.display()
+                    ));
+                }
+
+                let mut cmd = Command::new(&runtime);
+                cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
+                    .arg("--weights")
+                    .arg(weights)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .arg("--threads")
+                    .arg(threads.to_string());
+                Ok(cmd)
+            })
         }
+        DecisionBackend::LlamaServer => {
+            let model = resolve_model_path(data_dir, None)
+                .ok_or_else(|| format!("{DECISION_MODEL_FILE} not found"))?;
+            let runtime = resolve_runtime_path(data_dir, None)
+                .ok_or_else(|| format!("{DECISION_RUNTIME_FILE} not found"))?;
 
-        let mut cmd = Command::new(&runtime);
-        cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
-            .arg("-m")
-            .arg(model)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("-ngl")
-            .arg("0")
-            .arg("-t")
-            .arg(threads.to_string())
-            .arg("-np")
-            .arg("1")
-            .arg("-c")
-            .arg("2048");
-        Ok(cmd)
-    })
+            SIDECAR.ensure_running(model, |model, port| {
+                verify_file_sha256(model, DECISION_MODEL_SHA256)?;
+
+                if !is_in_trusted_dirs(&runtime, &trusted_dirs) {
+                    return Err(format!(
+                        "refusing to launch untrusted syki-decision runtime: {}",
+                        runtime.display()
+                    ));
+                }
+
+                let mut cmd = Command::new(&runtime);
+                cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
+                    .arg("-m")
+                    .arg(model)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(port.to_string())
+                    .arg("-ngl")
+                    .arg("0")
+                    .arg("-t")
+                    .arg(threads.to_string())
+                    .arg("-np")
+                    .arg("1")
+                    .arg("-c")
+                    .arg("2048");
+                Ok(cmd)
+            })
+        }
+    }
 }
 
 fn resolve_completion_endpoint(
@@ -1744,5 +1833,65 @@ mod tests {
         assert_eq!(res.by, "timeout");
         assert!(!res.ok);
         assert_eq!(res.top_prob, None);
+    }
+
+    #[test]
+    fn decision_backend_spec_defaults_and_switches() {
+        assert_eq!(
+            parse_decision_backend_spec(None, false),
+            DecisionBackend::LlamaServer
+        );
+        assert_eq!(
+            parse_decision_backend_spec(None, true),
+            DecisionBackend::LlamaServer
+        );
+        assert_eq!(
+            parse_decision_backend_spec(Some("llama"), true),
+            DecisionBackend::LlamaServer
+        );
+        assert_eq!(
+            parse_decision_backend_spec(Some("aot"), false),
+            DecisionBackend::AotSidecar
+        );
+        assert_eq!(
+            parse_decision_backend_spec(Some("AOT-LLM"), false),
+            DecisionBackend::AotSidecar
+        );
+        assert_eq!(
+            parse_decision_backend_spec(Some("auto"), false),
+            DecisionBackend::LlamaServer
+        );
+        assert_eq!(
+            parse_decision_backend_spec(Some("auto"), true),
+            DecisionBackend::AotSidecar
+        );
+    }
+
+    #[test]
+    fn resolve_aot_paths_confine_to_trusted_dirs() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decision_subdir = tmp.path().join("decision");
+        std::fs::create_dir_all(&decision_subdir).expect("mkdir decision");
+
+        assert!(resolve_aot_runtime_path(Some(tmp.path())).is_none());
+        assert!(resolve_aot_weights_path(Some(tmp.path())).is_none());
+
+        let rt_file = decision_subdir.join(DECISION_AOT_RUNTIME_FILE);
+        let wt_file = decision_subdir.join(DECISION_AOT_WEIGHTS_FILE);
+        std::fs::write(&rt_file, b"stub").expect("write runtime");
+        std::fs::write(&wt_file, b"weights").expect("write weights");
+
+        let resolved_rt = resolve_aot_runtime_path(Some(tmp.path()));
+        let resolved_wt = resolve_aot_weights_path(Some(tmp.path()));
+        assert!(resolved_rt.is_some());
+        assert!(resolved_wt.is_some());
+        assert_eq!(
+            resolved_rt.unwrap().file_name().and_then(|n| n.to_str()),
+            Some(DECISION_AOT_RUNTIME_FILE)
+        );
+        assert_eq!(
+            resolved_wt.unwrap().file_name().and_then(|n| n.to_str()),
+            Some(DECISION_AOT_WEIGHTS_FILE)
+        );
     }
 }
