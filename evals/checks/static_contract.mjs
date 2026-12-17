@@ -168,6 +168,106 @@ export function checkCssPrunedSelectors(repoRoot) {
   };
 }
 
+// Public user.css semantic hooks (frontend/resources/syki/references/config-and-css.md)
+// and contrast-test-pinned tokens (tests/contrast_tokens_test.mjs) that must remain defined
+// even if no stylesheet references them via var().
+export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
+  // Documented user.css semantic variables — Background
+  '--bg-main',
+  '--bg-header',
+  '--bg-editor',
+  '--bg-modal',
+  '--bg-field',
+  '--bg-input',
+  '--bg-btn',
+  '--bg-btn-hover',
+  '--bg-preview',
+  '--bg-statusbar',
+  // Documented user.css semantic variables — Text
+  '--text-main',
+  '--text-muted',
+  '--text-active',
+  '--text-editor',
+  '--text-on-accent',
+  '--text-ok',
+  '--text-warn-orange',
+  '--text-error',
+  // Documented user.css semantic variables — Accent & decoration
+  '--accent-color',
+  '--accent-hover',
+  '--accent-label',
+  '--border-color',
+  '--radius-sm',
+  '--radius-md',
+  '--radius-lg',
+  '--radius-pill',
+  // Test-pinned tokens verified by tests/contrast_tokens_test.mjs
+  '--bg-line-num',
+  '--border-statusbar-badge',
+]);
+
+const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates', 'tests'];
+
+export function checkUnusedCssTokens(repoRoot) {
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css missing' };
+  }
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  const declared = new Map(); // token -> Set<relPath>
+  const cssVarRefs = new Set();
+
+  const declRe = /(?:^|[;{\s])(--[A-Za-z0-9_-]+)\s*:/gm;
+  const varRe = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+
+  for (const p of cssFiles) {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const stripped = stripCssCommentsPreserveLines(fs.readFileSync(p, 'utf8'));
+    let m;
+    while ((m = declRe.exec(stripped))) {
+      const token = m[1];
+      if (!declared.has(token)) declared.set(token, new Set());
+      declared.get(token).add(rel);
+    }
+    while ((m = varRe.exec(stripped))) {
+      cssVarRefs.add(m[1]);
+    }
+  }
+
+  const excludePaths = new Set(cssFiles.map((p) => path.resolve(p)));
+  const nonCssRefs = new Set();
+  const tokenMentionRe = /--[A-Za-z0-9_-]+/g;
+
+  for (const dirName of CSS_TOKEN_CONSUMER_DIRS) {
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    for (const f of files) {
+      const buf = fs.readFileSync(f);
+      if (buf.includes(0)) continue;
+      const text = buf.toString('utf8');
+      let m;
+      while ((m = tokenMentionRe.exec(text))) {
+        if (declared.has(m[0])) nonCssRefs.add(m[0]);
+      }
+    }
+  }
+
+  const unused = [];
+  for (const [token, files] of [...declared.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (cssVarRefs.has(token) || nonCssRefs.has(token) || UNUSED_CSS_TOKEN_ALLOWLIST.has(token)) {
+      continue;
+    }
+    unused.push(`${token} (${[...files].sort().join(', ')})`);
+  }
+
+  return {
+    ok: unused.length === 0,
+    status: unused.length === 0 ? 'pass' : 'fail',
+    detail: unused.length === 0
+      ? `0 unused CSS custom properties across ${declared.size} declared token(s) in ${cssFiles.length} CSS file(s)`
+      : `unused CSS custom properties (${unused.length}): ${unused.slice(0, 12).join('; ')}`,
+  };
+}
+
 const Z_INDEX_TIER_ORDER = [
   '--z-chrome',
   '--z-floating',
@@ -1032,6 +1132,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
+    'prune.unused_css_tokens': checkUnusedCssTokens(repoRoot),
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),

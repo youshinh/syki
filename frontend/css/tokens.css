@@ -44,8 +44,6 @@ body.dark-theme {
   --bg-main: #1e1e1e;
   --bg-header: #252526;
   --bg-tab: #2d2d2d;
-  --bg-tab-active: #1e1e1e;
-  --bg-tab-hover: #333333;
   --bg-editor: #1e1e1e;
   --bg-line-num: #1e1e1e;
   --bg-modal: #252526;
@@ -85,7 +83,6 @@ body.dark-theme {
   --text-badge: #ffffff;
   --text-key: #aeb0bd;
   --text-key-empty: #8e909e;
-  --text-ambient: #c5d4bc;
   --text-dim: #7d7f8d;
   --text-code-preview: #9cdcfe;
   --text-error: #cca0a5;
@@ -93,8 +90,6 @@ body.dark-theme {
   --text-ok: #73c991;
   --text-warn-orange: #f0ad4e;
   --text-danger-badge: #f26d6a;
-  --text-danger-hint: #ff6b6b;
-  --text-recipe-tag: #e5c07b;
 
   /* Markdown preview */
   --md-heading: var(--accent-label);
@@ -135,7 +130,6 @@ body.dark-theme {
   --bg-danger-solid-hover: #b02626;
   --bg-warn-solid: #f59e0b;
   --bg-warn-solid-hover: #fbbf24;
-  --bg-qr: #ffffff;
   --icon-knob-fill: #1e1e1e;
 
   /* Lines and outlines */
@@ -144,8 +138,6 @@ body.dark-theme {
   --border-button: rgba(255, 255, 255, 0.45);
   --border-statusbar-badge: rgba(255, 255, 255, 0.50);
   --border-btn-action: rgba(255, 255, 255, 0.42);
-  --outline-pane-focus: rgba(0, 122, 204, 0.4);
-  --ring-focus-input: rgb(var(--accent-rgb) / 0.35);
 
   /* Switches */
   --switch-track: #3a3e52;
@@ -177,7 +169,6 @@ body.dark-theme {
   --veil-30: rgba(255, 255, 255, 0.3);
   --veil-45: rgba(255, 255, 255, 0.45);
   --shade-25: rgba(0, 0, 0, 0.25);
-  --shade-30: rgba(0, 0, 0, 0.3);
   --shade-35: rgba(0, 0, 0, 0.35);
   --shade-40: rgba(0, 0, 0, 0.4);
   --shade-45: rgba(0, 0, 0, 0.45);
@@ -187,7 +178,6 @@ body.dark-theme {
   --coral: #f68e79;
   --coral-12: rgba(244, 135, 113, 0.12);
   --coral-50: rgba(244, 135, 113, 0.5);
-  --rose: #e8777f;
   --rose-10: rgba(224, 108, 117, 0.1);
   --rose-12: rgba(224, 108, 117, 0.12);
   --rose-20: rgba(224, 108, 117, 0.2);
@@ -206,11 +196,7 @@ body.dark-theme {
   --amber-28: rgba(245, 158, 11, 0.28);
   --amber-40: rgba(245, 158, 11, 0.4);
   --caution: #c5a059;
-  --caution-10: rgba(197, 160, 89, 0.1);
-  --caution-12: rgba(197, 160, 89, 0.12);
   --caution-15: rgba(197, 160, 89, 0.15);
-  --caution-45: rgba(197, 160, 89, 0.45);
-  --caution-50: rgba(197, 160, 89, 0.5);
   --ok-line: #6a9955;
   --ok-bg: rgba(106, 153, 85, 0.15);
   --ok-text: #8ecf9e;
@@ -233,23 +219,10 @@ body.dark-theme {
   --semantic-warn-line: #d9a441;
   --semantic-ok-text: #c8f0d4;
   --semantic-warn-text: #e0b050;
-  --status-ok: #73c991;
   --status-warn: #e2c08d;
   --status-error: #f48771;
 
   /* Settings badges and banners */
-  --text-idle: #aaaaaa;
-  --badge-ok-bg: rgba(46, 204, 113, 0.2);
-  --badge-ok-text: #2ecc71;
-  --badge-danger-bg: rgba(231, 76, 60, 0.2);
-  --badge-danger-text: #f77868;
-  --badge-busy-text: #f1c40f;
-  --badge-git-warn-bg: rgba(255, 193, 7, 0.15);
-  --badge-git-warn-text: #ffc107;
-  --badge-git-ok-bg: rgba(40, 167, 69, 0.15);
-  --badge-git-ok-text: #3fbf5c;
-  --badge-git-idle-bg: rgba(108, 117, 125, 0.15);
-  --badge-git-idle-text: #adb5bd;
   --danger-banner-bg: rgba(220, 53, 69, 0.12);
   --danger-banner-border: rgba(220, 53, 69, 0.3);
   --crimson: #e5484d;
@@ -266,9 +239,6 @@ body.dark-theme {
   /* The glow that follows the caret blends with the page: screen on a dark page, multiply on a light one */
   --aura-blend: screen;
 
-  /* The frame of the Markdown preview (it must not be mistaken for the editor): the accent on ink, a soft line of it on paper */
-  --preview-frame: var(--accent-hover);
-
   /* ---- v2 (docs/design/v2-visual-2026-10.md 4.1): the surfaces, the text and the lines of the window, and the colours that other
      phases build on (the tabs, the split boundary, the notes). The roles above are values of their own; these are the names the new
      parts of the window use. A channel token is the same colour as its partner, written for rgb(var(--x-rgb) / alpha). */
@@ -278,13 +248,11 @@ body.dark-theme {
   --ink: #dcdde3;
   --ink-2: #9d9d9d;
   --hair: rgba(255, 255, 255, 0.16);
-  --shade: rgb(var(--shade-rgb) / 0.5);
 
   --ink-rgb: 220 221 227;
   --shade-rgb: 0 0 0;
   --page-rgb: 30 30 30;
   --sheet-rgb: 37 37 38;
-  --wall-rgb: 10 10 10;
   --bar-top-rgb: 37 37 38;
   --bar-bottom-rgb: 59 68 43;
   --text-muted-rgb: 157 157 157;
@@ -308,8 +276,6 @@ body.dark-theme {
   /* The split boundary, the preview sheet (P4) */
   --gutter-shade: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.45) 35%, rgba(0, 0, 0, 0.65) 50%, rgba(0, 0, 0, 0.45) 65%, transparent 100%);
   --gutter-dot: rgb(var(--ink-rgb) / 0.28);
-  --divider-line: rgba(255, 255, 255, 0.22);
-  --sheet-shadow: 0 0 18px rgb(var(--shade-rgb) / 0.35), 0 2px 6px rgb(var(--shade-rgb) / 0.2);
   --pane-focus: var(--focus-ring);
 
   /* The sticky notes (P5): a tint of the accent over --sheet, a tape on top, a folded corner, a lifted shadow */
@@ -321,10 +287,8 @@ body.dark-theme {
   --note-shadow: 0 1px 2px rgb(var(--shade-rgb) / 0.3), 0 10px 24px rgb(var(--shade-rgb) / 0.22);
   --bg-scrim-note: rgba(0, 0, 0, 0.32);
 
-  /* The sizes P4 and P5 name (lengths, the same on both looks; nothing uses them yet): the split boundary, the desk around a sheet, the widest sheet, the fold of a note */
+  /* The sizes P4 and P5 name (lengths, the same on both looks): the split boundary and the fold of a note */
   --gutter-w: 24px;
-  --desk-margin: 34px;
-  --sheet-max: 800px;
   --note-fold: 14px;
 
   /* Icons */
@@ -343,7 +307,6 @@ body.theme-blue {
   --accent-rgb: 31 138 210;
   --bar-bottom-rgb: 0 116 194;
   /* The state colours of the status bar (AI item, Git sync): the light bar makes the default ones 2.9:1 to 4.1:1 on the pill, these are 5:1 or more. */
-  --status-ok: #c8f0d4;
   --status-warn: #ffd8a8;
   --status-error: #ffd0c4;
   --aura-gradient: radial-gradient(circle, rgba(70, 160, 240, 0.24) 0%, rgba(14, 120, 200, 0.11) 40%, rgba(0, 100, 180, 0.03) 65%, transparent 75%);
@@ -466,12 +429,10 @@ body.look-paper {
   --ink: #16171b;
   --ink-2: #62636b;
   --hair: rgb(var(--ink-rgb) / 0.18);
-  --shade: rgb(var(--shade-rgb) / 0.1);
   --ink-rgb: 22 23 27;
   --shade-rgb: 20 22 30;
   --page-rgb: 251 251 249;
   --sheet-rgb: 255 255 255;
-  --wall-rgb: 230 230 225;
   --bar-top-rgb: 230 230 225;
   --bar-bottom-rgb: 236 236 231;
   --text-muted-rgb: 98 99 107;
@@ -482,8 +443,6 @@ body.look-paper {
   --bg-main: #fbfbf9;
   --bg-header: #e6e6e1;
   --bg-tab: #ecece7;
-  --bg-tab-active: #fbfbf9;
-  --bg-tab-hover: #f3f3ef;
   --bg-editor: #fbfbf9;
   --bg-line-num: #fbfbf9;
   --bg-modal: #ffffff;
@@ -504,8 +463,6 @@ body.look-paper {
   --accent-rgb: 85 107 47;
   --aura-gradient: radial-gradient(circle, rgba(135, 175, 55, 0.22) 0%, rgba(155, 190, 75, 0.11) 40%, rgba(175, 205, 95, 0.03) 65%, transparent 75%);
   --aura-blend: normal;
-  --preview-frame: rgb(var(--accent-rgb) / 0.45);
-  --status-ok: #1a6f3d;
   --status-warn: #7d5200;
   --status-error: #a8231b;
 
@@ -526,7 +483,6 @@ body.look-paper {
   --text-badge: #ffffff;
   --text-key: #55565e;
   --text-key-empty: #6b6c75;
-  --text-ambient: #4a5a3a;
   --text-dim: #7a7b84;
   --text-code-preview: #1f5f8b;
   --text-error: #a6414c;
@@ -534,8 +490,6 @@ body.look-paper {
   --text-ok: #1d7a44;
   --text-warn-orange: #9a5b00;
   --text-danger-badge: #b3261e;
-  --text-danger-hint: #b3261e;
-  --text-recipe-tag: #8a5a00;
 
   /* Markdown preview */
   --md-heading: var(--accent-label);
@@ -570,8 +524,6 @@ body.look-paper {
   --border-button: rgba(22, 23, 27, 0.52);
   --border-statusbar-badge: rgba(22, 23, 27, 0.50);
   --border-btn-action: rgba(22, 23, 27, 0.50);
-  --outline-pane-focus: rgba(0, 105, 176, 0.45);
-  --ring-focus-input: rgb(var(--accent-rgb) / 0.3);
 
   /* Switches */
   --switch-track: #e8e8e3;
@@ -603,7 +555,6 @@ body.look-paper {
   --veil-30: rgba(22, 23, 27, 0.22);
   --veil-45: rgba(22, 23, 27, 0.35);
   --shade-25: rgba(22, 23, 27, 0.07);
-  --shade-30: rgba(22, 23, 27, 0.1);
   --shade-35: rgba(22, 23, 27, 0.12);
   --shade-40: rgba(22, 23, 27, 0.12);
   --shade-45: rgba(22, 23, 27, 0.11);
@@ -613,7 +564,6 @@ body.look-paper {
   --coral: #b3261e;
   --coral-12: rgba(179, 38, 30, 0.1);
   --coral-50: rgba(179, 38, 30, 0.45);
-  --rose: #b4373f;
   --rose-10: rgba(180, 55, 63, 0.08);
   --rose-12: rgba(180, 55, 63, 0.1);
   --rose-20: rgba(180, 55, 63, 0.16);
@@ -634,11 +584,7 @@ body.look-paper {
   --amber-28: rgba(217, 119, 6, 0.24);
   --amber-40: rgba(217, 119, 6, 0.35);
   --caution: #7d5f1a;
-  --caution-10: rgba(125, 95, 26, 0.1);
-  --caution-12: rgba(125, 95, 26, 0.12);
   --caution-15: rgba(125, 95, 26, 0.14);
-  --caution-45: rgba(125, 95, 26, 0.45);
-  --caution-50: rgba(125, 95, 26, 0.5);
   --ok-line: #3f8a3a;
   --ok-bg: rgba(63, 138, 58, 0.12);
   --ok-text: #1f6b2f;
@@ -663,18 +609,6 @@ body.look-paper {
   --semantic-warn-text: #7a5200;
 
   /* Settings badges and banners */
-  --text-idle: #62636b;
-  --badge-ok-bg: rgba(26, 127, 70, 0.14);
-  --badge-ok-text: #176b3c;
-  --badge-danger-bg: rgba(179, 38, 30, 0.12);
-  --badge-danger-text: #b3261e;
-  --badge-busy-text: #8a6500;
-  --badge-git-warn-bg: rgba(180, 130, 0, 0.14);
-  --badge-git-warn-text: #8a6500;
-  --badge-git-ok-bg: rgba(30, 126, 52, 0.12);
-  --badge-git-ok-text: #1b6f2f;
-  --badge-git-idle-bg: rgba(90, 97, 105, 0.12);
-  --badge-git-idle-text: #5a6169;
   --danger-banner-bg: rgba(200, 40, 50, 0.08);
   --danger-banner-border: rgba(200, 40, 50, 0.3);
   --crimson: #d3353a;
@@ -689,8 +623,6 @@ body.look-paper {
   --tab-ink-hi: var(--text-on-accent);
   --gutter-shade: linear-gradient(to right, transparent 0%, rgba(20, 22, 30, 0.16) 35%, rgba(20, 22, 30, 0.28) 50%, rgba(20, 22, 30, 0.16) 65%, transparent 100%);
   --gutter-dot: rgb(var(--ink-rgb) / 0.26);
-  --divider-line: rgba(20, 22, 30, 0.20);
-  --sheet-shadow: 0 0 18px rgb(var(--shade-rgb) / 0.12), 0 2px 6px rgb(var(--shade-rgb) / 0.1);
   --note-tint-a: 0.1;
   --note-tape-focus: var(--accent-color);
   --note-flap: rgb(var(--shade-rgb) / 0.14);
