@@ -212,8 +212,8 @@ function makeButton(text, title) {
     'agentLoopStopTitle', 'ctxHarnessTemplate', 'ctxHarnessStart', 'ctxHarnessStop',
     'piiLayer2Hint', 'piiFilterInstallBtn', 'piiFilterStatusChecking', 'piiFilterStatusInstalled',
     'piiFilterStatusNotInstalled', 'piiFilterStatusNoBackend', 'piiFilterStatusDownloading',
-    'piiFilterStatusCanceled', 'piiFilterStatusError', 'piiCheckFailedBlocked',
-    'voiceModelHint', 'voiceApiStyleInteractions', 'voiceApiStyleGenerateContent', 'voicePromptHint',
+    'piiFilterStatusCanceled', 'piiFilterStatusError',
+    'voiceModelHint', 'voicePromptHint',
     'sectionSpeechEngine', 'speechEngineWhisper', 'speechRuntimeLabel', 'terminalApprovePrompt'
   ];
   for (const lang of ['en', 'ja']) {
