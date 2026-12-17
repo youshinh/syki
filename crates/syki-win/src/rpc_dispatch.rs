@@ -6484,11 +6484,7 @@ mod tests {
 
         std::fs::write(&utf8_path, utf8_text.as_bytes()).expect("write utf8");
         std::fs::write(&crlf_path, crlf_text.as_bytes()).expect("write crlf");
-        std::fs::write(
-            &sjis_path,
-            NoteFileStore::encode_str(sjis_text, "Shift_JIS"),
-        )
-        .expect("write sjis");
+        NoteFileStore::write_atomic_no_sig(&sjis_path, sjis_text, "Shift_JIS").expect("write sjis");
 
         let batch = vec![
             utf8_path.to_string_lossy().to_string(),
@@ -6645,8 +6641,8 @@ mod tests {
                 }
                 1 => {
                     let content = format!("\r\n  Shift_JIS Large Note {i} 見出し\r\n{filler}");
-                    let encoded = NoteFileStore::encode_str(&content, "Shift_JIS");
-                    std::fs::write(&file_path, encoded).expect("write sjis");
+                    NoteFileStore::write_atomic_no_sig(&file_path, &content, "Shift_JIS")
+                        .expect("write sjis");
                 }
                 _ => {
                     let content = format!("\n  UTF-16LE Large Note {i} 見出し\n{filler}");

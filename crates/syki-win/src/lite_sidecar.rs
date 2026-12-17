@@ -524,6 +524,7 @@ mod tests {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
+    use crate::test_http::{MockHttpResponse, MockHttpServer};
     use crate::test_support::{assert_concurrent_sidecar_startup, spawn_dummy_child};
 
     #[test]
@@ -905,11 +906,10 @@ mod tests {
 
     #[test]
     fn lite_model_download_rejects_unverified_marker_and_cleans_up_part_file() {
-        use crate::test_http::{MockHttpResponse, MockHttpServer};
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let marker: &[u8] = b"SYKI_UNVERIFIED_GGUF_MARKER";
-        let server = MockHttpServer::single(MockHttpResponse::binary(marker));
+        let server = MockHttpServer::one_shot(MockHttpResponse::binary(marker));
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -947,13 +947,13 @@ mod tests {
             ".gguf.part must be cleaned up on digest mismatch"
         );
 
-        let _ = server.finish();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
         let _ = std::fs::remove_dir_all(&run_dir);
     }
 
     #[test]
     fn lite_model_download_accepts_verified_bytes_forwards_bearer_and_maps_401_and_cancel() {
-        use crate::test_http::{MockHttpResponse, MockHttpServer};
         use sha2::{Digest, Sha256};
         use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -7,7 +7,8 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 use syki_core::policy::{
-    extract_permissions_literal, is_allowed_permission, is_ident_byte, lex_and_strip_js_comments,
+    extract_permissions_literal, find_js_identifier_positions, is_allowed_permission,
+    is_ident_byte, lex_and_strip_js_comments,
 };
 
 /// Structured result returned by [`check_plugin_file`] and serialized as JSON by the CLI.
@@ -202,40 +203,27 @@ enum ApiVersionStatus {
 
 fn check_api_version(source: &str) -> ApiVersionStatus {
     let bytes = source.as_bytes();
-    let needle = b"apiVersion";
-    let mut start = 0;
     let mut saw_any = false;
 
-    while let Some(rel) = source[start..].find("apiVersion") {
-        let idx = start + rel;
-        let prev_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
-        let mut cursor = idx + needle.len();
-        let next_ok = cursor >= bytes.len() || !is_ident_byte(bytes[cursor]);
-
-        if prev_ok && next_ok {
+    for mut cursor in find_js_identifier_positions(source, "apiVersion") {
+        if cursor < bytes.len() && bytes[cursor] == b':' {
+            saw_any = true;
+            cursor += 1;
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            if cursor < bytes.len() && bytes[cursor] == b':' {
-                saw_any = true;
-                cursor += 1;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && bytes[cursor] == b'1' {
-                    let after = cursor + 1;
-                    let boundary_ok = after >= bytes.len()
-                        || (!bytes[after].is_ascii_alphanumeric()
-                            && bytes[after] != b'.'
-                            && bytes[after] != b'_'
-                            && bytes[after] != b'$');
-                    if boundary_ok {
-                        return ApiVersionStatus::Valid;
-                    }
+            if cursor < bytes.len() && bytes[cursor] == b'1' {
+                let after = cursor + 1;
+                let boundary_ok = after >= bytes.len()
+                    || (!bytes[after].is_ascii_alphanumeric()
+                        && bytes[after] != b'.'
+                        && bytes[after] != b'_'
+                        && bytes[after] != b'$');
+                if boundary_ok {
+                    return ApiVersionStatus::Valid;
                 }
             }
         }
-        start = idx + needle.len();
     }
 
     if saw_any {
@@ -247,29 +235,12 @@ fn check_api_version(source: &str) -> ApiVersionStatus {
 
 fn has_decl(source: &str, name: &str, allow_method: bool) -> bool {
     let bytes = source.as_bytes();
-    let needle = name.as_bytes();
-    let mut start = 0;
-
-    while let Some(rel) = source[start..].find(name) {
-        let idx = start + rel;
-        let prev_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
-        let mut cursor = idx + needle.len();
-        let next_ok = cursor >= bytes.len() || !is_ident_byte(bytes[cursor]);
-
-        if prev_ok && next_ok {
-            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                cursor += 1;
-            }
-            if cursor < bytes.len()
+    find_js_identifier_positions(source, name)
+        .into_iter()
+        .any(|cursor| {
+            cursor < bytes.len()
                 && (bytes[cursor] == b':' || (allow_method && bytes[cursor] == b'('))
-            {
-                return true;
-            }
-        }
-        start = idx + needle.len();
-    }
-
-    false
+        })
 }
 
 /// Folds adjacent string literal concatenations (`'a' + 'b'` -> `'ab'`, `"a" + "b"` -> `"ab"`)

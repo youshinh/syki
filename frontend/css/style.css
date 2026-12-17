@@ -1276,6 +1276,14 @@ body.tab-dock-off .tab-index.dock-live {
   #stat-editor-exit-hint {
     display: none !important;
   }
+  #stat-terminal-exit-hint {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
   #status-bar .status-action-secondary {
     display: none !important;
   }

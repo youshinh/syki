@@ -546,6 +546,50 @@ fn parse_sse_data_line(line: &str, assembled: &mut String, saw_choice: &mut bool
     false
 }
 
+fn read_cancellable_stream<R: Read>(
+    mut reader: R,
+    deadline: Instant,
+    cancel_flag: Option<&AtomicBool>,
+    mut on_chunk: impl FnMut(&[u8]) -> bool,
+) -> Result<(), String> {
+    let mut chunk = [0u8; 4096];
+    loop {
+        if is_cancelled(cancel_flag) {
+            drop(reader);
+            return Err("cancelled".to_string());
+        }
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if on_chunk(&chunk[..n]) {
+                    break;
+                }
+            }
+            Err(e) if is_socket_read_timeout(&e) => {
+                if is_cancelled(cancel_flag) {
+                    drop(reader);
+                    return Err("cancelled".to_string());
+                }
+                if Instant::now() >= deadline {
+                    drop(reader);
+                    return Err(format!("HTTP read timed out: {e}"));
+                }
+            }
+            Err(e) => {
+                drop(reader);
+                if is_cancelled(cancel_flag) {
+                    return Err("cancelled".to_string());
+                }
+                return Err(format!("HTTP read failed: {e}"));
+            }
+        }
+    }
+    if is_cancelled(cancel_flag) {
+        return Err("cancelled".to_string());
+    }
+    Ok(())
+}
+
 fn send_local_openai_streaming_post(
     url: &str,
     api_key: &str,
@@ -587,8 +631,7 @@ fn send_local_openai_streaming_post(
     let is_sse = resp
         .content_type()
         .eq_ignore_ascii_case("text/event-stream");
-    let mut reader = resp.into_reader();
-    let mut chunk = [0u8; 4096];
+    let reader = resp.into_reader();
 
     if is_sse {
         let mut line_buf = Vec::new();
@@ -596,45 +639,18 @@ fn send_local_openai_streaming_post(
         let mut saw_choice = false;
         let mut done = false;
 
-        loop {
-            if is_cancelled(cancel_flag) {
-                drop(reader);
-                return Err("cancelled".to_string());
-            }
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    line_buf.extend_from_slice(&chunk[..n]);
-                    while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
-                        let raw_line: Vec<u8> = line_buf.drain(..=nl_pos).collect();
-                        let line_str = String::from_utf8_lossy(&raw_line);
-                        if parse_sse_data_line(&line_str, &mut assembled, &mut saw_choice) {
-                            done = true;
-                            break;
-                        }
-                    }
-                    if done {
-                        break;
-                    }
-                }
-                Err(e) if is_socket_read_timeout(&e) => {
-                    if is_cancelled(cancel_flag) {
-                        drop(reader);
-                        return Err("cancelled".to_string());
-                    }
-                    if Instant::now() >= deadline {
-                        drop(reader);
-                        return Err(format!("HTTP read timed out: {e}"));
-                    }
-                }
-                Err(e) => {
-                    if is_cancelled(cancel_flag) {
-                        return Err("cancelled".to_string());
-                    }
-                    return Err(format!("HTTP read failed: {e}"));
+        read_cancellable_stream(reader, deadline, cancel_flag, |data| {
+            line_buf.extend_from_slice(data);
+            while let Some(nl_pos) = line_buf.iter().position(|&b| b == b'\n') {
+                let raw_line: Vec<u8> = line_buf.drain(..=nl_pos).collect();
+                let line_str = String::from_utf8_lossy(&raw_line);
+                if parse_sse_data_line(&line_str, &mut assembled, &mut saw_choice) {
+                    done = true;
+                    break;
                 }
             }
-        }
+            done
+        })?;
 
         if !done && !line_buf.is_empty() {
             let line_str = String::from_utf8_lossy(&line_buf);
@@ -652,35 +668,10 @@ fn send_local_openai_streaming_post(
         }
     } else {
         let mut raw_bytes = Vec::new();
-        loop {
-            if is_cancelled(cancel_flag) {
-                drop(reader);
-                return Err("cancelled".to_string());
-            }
-            match reader.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => raw_bytes.extend_from_slice(&chunk[..n]),
-                Err(e) if is_socket_read_timeout(&e) => {
-                    if is_cancelled(cancel_flag) {
-                        drop(reader);
-                        return Err("cancelled".to_string());
-                    }
-                    if Instant::now() >= deadline {
-                        drop(reader);
-                        return Err(format!("HTTP read timed out: {e}"));
-                    }
-                }
-                Err(e) => {
-                    if is_cancelled(cancel_flag) {
-                        return Err("cancelled".to_string());
-                    }
-                    return Err(format!("HTTP read failed: {e}"));
-                }
-            }
-        }
-        if is_cancelled(cancel_flag) {
-            return Err("cancelled".to_string());
-        }
+        read_cancellable_stream(reader, deadline, cancel_flag, |data| {
+            raw_bytes.extend_from_slice(data);
+            false
+        })?;
         let val = serde_json::from_slice::<Value>(&raw_bytes)
             .map_err(|e| format!("invalid JSON response: {e}"))?;
         match val
@@ -2567,8 +2558,8 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
 mod tests {
     use super::*;
     use crate::test_http::{
-        spawn_keep_alive_json_server, spawn_one_shot_http_server, spawn_one_shot_json_server,
-        MockHttpResponse,
+        read_http_request, spawn_keep_alive_json_server, spawn_one_shot_http_server,
+        spawn_one_shot_json_server, MockHttpResponse, MockHttpServer,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -3068,10 +3059,10 @@ mod tests {
 
     #[test]
     fn gemini_decisions_api_sends_v1beta_decisions_payload_and_parses_choice() {
-        use crate::test_http::MockHttpServer;
-
-        let body = r#"{"answers":{"decision":{"choice":"task","confidence":0.94}}}"#;
-        let server = MockHttpServer::single(MockHttpResponse::json("200 OK", body));
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
+            "200 OK",
+            r#"{"answers":{"decision":{"choice":"task","confidence":0.94}}}"#,
+        ));
 
         let cfg = LlmConfig {
             provider: "gemini".into(),
@@ -3122,7 +3113,6 @@ mod tests {
             req.body().contains("\"gemini-decision-1\""),
             "missing model"
         );
-
         assert!(res.ok);
         assert_eq!(res.choice_id, "task");
         assert_eq!(res.by, "model");
@@ -3677,15 +3667,13 @@ mod tests {
 
     #[test]
     fn local_openai_streaming_assembles_sse_chunks_and_strips_think_tags() {
-        use crate::test_http::MockHttpServer;
-
         let sse_body = concat!(
             "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"<think>plan\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"</think>こんにちは\"}}]}\n\n",
             "data: {\"choices\":[{\"delta\":{\"content\":\"世界\"}}]}\n\n",
             "data: [DONE]\n\n"
         );
-        let server = MockHttpServer::single(MockHttpResponse::sse(sse_body));
+        let server = MockHttpServer::one_shot(MockHttpResponse::sse(sse_body));
 
         let cfg = LlmConfig {
             provider: "openai".into(),
@@ -3720,7 +3708,7 @@ mod tests {
         let srv = std::thread::spawn(move || {
             // Request 1: send SSE headers + 1 token, then wait until client drops the socket.
             let (mut s1, _) = listener.accept().unwrap();
-            let req1 = crate::test_http::read_http_request(&mut s1).expect("read req1");
+            let req1 = read_http_request(&mut s1).expect("read req1");
             assert!(req1.contains("\"stream\":true"));
             let hdrs = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n";
             let chunk1 = "data: {\"choices\":[{\"delta\":{\"content\":\"slow\"}}]}\n\n";
@@ -3739,7 +3727,7 @@ mod tests {
 
             // Request 2: must succeed immediately once slot is freed.
             let (mut s2, _) = listener.accept().unwrap();
-            let _req2 = crate::test_http::read_http_request(&mut s2).expect("read req2");
+            let _req2 = read_http_request(&mut s2).expect("read req2");
             let sse2 = "data: {\"choices\":[{\"delta\":{\"content\":\"follow-up-ok\"}}]}\n\ndata: [DONE]\n\n";
             let resp2 = format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -3803,8 +3791,6 @@ mod tests {
 
     #[test]
     fn cancelling_two_stage_json_between_stages_skips_stage_b_and_allows_followup() {
-        use crate::test_http::MockHttpServer;
-
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let cancel_srv = Arc::clone(&cancel_flag);
         let stage_requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -3812,8 +3798,8 @@ mod tests {
 
         let server = MockHttpServer::with_handler(2, move |idx, req| {
             if idx == 0 {
-                // Request 1 (Stage A of cancelled two_stage_json): return SSE hint and flip
-                // cancel_flag right before finishing Stage A so Stage B must never be sent.
+                // Request 1 (Stage A of cancelled two_stage_json): return SSE hint and flip cancel_flag
+                // right before finishing Stage A so Stage B must never be sent.
                 assert!(req.body().contains("\"stream\":true"));
                 stage_requests_srv.fetch_add(1, Ordering::SeqCst);
                 cancel_srv.store(true, Ordering::SeqCst);
@@ -3875,5 +3861,86 @@ mod tests {
         assert_eq!(reply, "recovered");
         let captured = server.finish();
         assert_eq!(captured.len(), 2);
+    }
+
+    #[test]
+    fn read_cancellable_stream_handles_timeouts_cancellation_and_errors() {
+        struct ScriptedReader {
+            steps: std::collections::VecDeque<std::io::Result<Vec<u8>>>,
+        }
+        impl Read for ScriptedReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.steps.pop_front() {
+                    Some(Ok(bytes)) => {
+                        let n = bytes.len().min(buf.len());
+                        buf[..n].copy_from_slice(&bytes[..n]);
+                        Ok(n)
+                    }
+                    Some(Err(e)) => Err(e),
+                    None => Ok(0),
+                }
+            }
+        }
+
+        // Transient timeout before deadline retries and completes.
+        let reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([
+                Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "poll")),
+                Ok(b"hello ".to_vec()),
+                Ok(b"world".to_vec()),
+            ]),
+        };
+        let mut out = Vec::new();
+        read_cancellable_stream(
+            reader,
+            Instant::now() + Duration::from_secs(5),
+            None,
+            |data| {
+                out.extend_from_slice(data);
+                false
+            },
+        )
+        .expect("transient timeout before deadline should succeed");
+        assert_eq!(out, b"hello world");
+
+        // Timeout at/after deadline returns HTTP read timed out.
+        let reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "stalled",
+            ))]),
+        };
+        let err = read_cancellable_stream(reader, Instant::now(), None, |_| false).unwrap_err();
+        assert!(err.starts_with("HTTP read timed out:"), "got: {err}");
+
+        // Cancellation stops immediately with "cancelled".
+        let cancel = AtomicBool::new(true);
+        let reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([Ok(b"ignored".to_vec())]),
+        };
+        let err = read_cancellable_stream(
+            reader,
+            Instant::now() + Duration::from_secs(5),
+            Some(&cancel),
+            |_| false,
+        )
+        .unwrap_err();
+        assert_eq!(err, "cancelled");
+
+        // Non-timeout error returns HTTP read failed.
+        let reader = ScriptedReader {
+            steps: std::collections::VecDeque::from([Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "reset",
+            ))]),
+        };
+        let err = read_cancellable_stream(
+            reader,
+            Instant::now() + Duration::from_secs(5),
+            None,
+            |_| false,
+        )
+        .unwrap_err();
+        assert!(err.starts_with("HTTP read failed:"), "got: {err}");
     }
 }

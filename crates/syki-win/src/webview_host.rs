@@ -3509,7 +3509,10 @@ mod tests {
             "buffers": { "t1": "preloaded buffer text" }
         });
         store
-            .save_delta_raw(&delta.to_string())
+            .save_delta_raw_with_durability(
+                &delta.to_string(),
+                syki_core::storage::SessionSaveDurability::Autosave,
+            )
             .expect("save delta");
 
         let script = build_preload_script_with_seed(&dir, None);

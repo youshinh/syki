@@ -3,32 +3,19 @@
 //! Run with:
 //! `cargo test -p syki-win --test syki_decision_live_e2e -- --ignored --nocapture`
 
+mod common;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use syki_win::decision::{
-    build_syki_decision_prompt, standard_syki_choices, stop_decision_server, verify_file_sha256,
-    DecisionHistoryItem, DecisionUiContext, DECISION_MODEL_SHA256,
+use common::decision::{
+    decision_configs, percentile_ms, ServerStopGuard, MODEL_PATH, RUNTIME_PATH,
 };
-use syki_win::llm::{query_decision_sync_with_options, DecisionChoice, DecisionConfig, LlmConfig};
-
-const MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v2-16l-Q4_K_M.gguf";
-const RUNTIME_PATH: &str = r"C:\Users\yoush\tools\llama.cpp-b12818\llama-server.exe";
-
-struct ServerStopGuard;
-impl Drop for ServerStopGuard {
-    fn drop(&mut self) {
-        stop_decision_server();
-    }
-}
-
-fn percentile_ms(sorted: &[f64], pct: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted.len() - 1) as f64 * pct).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
-}
+use syki_win::decision::{
+    build_syki_decision_prompt, standard_syki_choices, verify_file_sha256, DecisionHistoryItem,
+    DecisionUiContext, DECISION_MODEL_SHA256,
+};
+use syki_win::llm::{query_decision_sync_with_options, DecisionChoice, DecisionConfig};
 
 #[test]
 #[ignore = "Requires local GGUF model and llama-server.exe"]
@@ -49,24 +36,7 @@ fn live_syki_decision_e2e_routing_and_latency() {
         .expect("SHA-256 verification failed");
     println!("[E2E] SHA-256 verified: {actual_hash}");
 
-    let cfg = LlmConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v2".to_string(),
-        ..Default::default()
-    };
-    let dcfg = DecisionConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v2".to_string(),
-        model_path: Some(MODEL_PATH.to_string()),
-        runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(6),
-        side_effect_temp: Some(1.5),
-        side_effect_threshold: Some(0.75),
-        verify_sha256: Some(true),
-        ..Default::default()
-    };
+    let (cfg, dcfg) = decision_configs("syki-decision-v2", 6, 0.75);
     let dcfg_strict = DecisionConfig {
         side_effect_temp: Some(1.5),
         side_effect_threshold: Some(0.85),
@@ -546,9 +516,15 @@ fn macro_f1(pairs: &[(usize, usize)], num_classes: usize) -> f64 {
     }
 }
 
-#[test]
-#[ignore = "Requires local GGUF model, eval_500.jsonl, and llama-server.exe"]
-fn live_syki_decision_eval600_v1_1_e2e() {
+struct Eval600Config<'a> {
+    model: &'a str,
+    excluded_core_categories: &'a [&'a str],
+    max_warm_p50_ms: f64,
+    min_core_f1: f64,
+    min_zero_shot_acc: Option<f64>,
+}
+
+fn run_eval600_suite(spec: &Eval600Config<'_>) {
     use std::collections::BTreeMap;
     use std::io::BufRead;
 
@@ -561,24 +537,7 @@ fn live_syki_decision_eval600_v1_1_e2e() {
     verify_file_sha256(Path::new(MODEL_PATH), DECISION_MODEL_SHA256)
         .expect("SHA-256 verification failed");
 
-    let cfg = LlmConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v2".to_string(),
-        ..Default::default()
-    };
-    let dcfg_raw = DecisionConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v2".to_string(),
-        model_path: Some(MODEL_PATH.to_string()),
-        runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(6),
-        side_effect_temp: Some(1.5),
-        side_effect_threshold: Some(0.0),
-        verify_sha256: Some(true),
-        ..Default::default()
-    };
+    let (cfg, dcfg_raw) = decision_configs(spec.model, 6, 0.0);
 
     let file = std::fs::File::open(eval_path).unwrap();
     let reader = std::io::BufReader::new(file);
@@ -645,7 +604,7 @@ fn live_syki_decision_eval600_v1_1_e2e() {
         if res.choice_id == expected_id {
             *cat_ok.entry(category.clone()).or_default() += 1;
         }
-        if category != "zero_shot" && category != "command_safety" {
+        if !spec.excluded_core_categories.contains(&category.as_str()) {
             core_pairs.push((expected_idx, pred_idx));
             let is_se_target = expected_idx == 5 || expected_idx == 6;
             let is_se_pred = pred_idx == 5 || pred_idx == 6;
@@ -689,155 +648,45 @@ fn live_syki_decision_eval600_v1_1_e2e() {
         );
     }
 
-    assert!(warm_p50 < 200.0, "Warm p50 exceeded 200ms: {warm_p50:.2}ms");
-    assert!(core_f1 >= 90.0, "Core Macro-F1 below 90%: {core_f1:.2}%");
+    assert!(
+        warm_p50 < spec.max_warm_p50_ms,
+        "Warm p50 exceeded {}ms: {warm_p50:.2}ms",
+        spec.max_warm_p50_ms
+    );
+    assert!(
+        core_f1 >= spec.min_core_f1,
+        "Core Macro-F1 below {}%: {core_f1:.2}%",
+        spec.min_core_f1
+    );
+    if let Some(min_zs) = spec.min_zero_shot_acc {
+        let zs_acc = (cat_ok["zero_shot"] as f64 / cat_total["zero_shot"] as f64) * 100.0;
+        assert!(
+            zs_acc >= min_zs,
+            "Zero-shot accuracy below {min_zs}%: {zs_acc:.2}%"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Requires local GGUF model, eval_500.jsonl, and llama-server.exe"]
+fn live_syki_decision_eval600_v1_1_e2e() {
+    run_eval600_suite(&Eval600Config {
+        model: "syki-decision-v2",
+        excluded_core_categories: &["zero_shot", "command_safety"],
+        max_warm_p50_ms: 200.0,
+        min_core_f1: 90.0,
+        min_zero_shot_acc: None,
+    });
 }
 
 #[test]
 #[ignore = "Requires local GGUF model, eval_v1.1_600.jsonl, and llama-server.exe"]
 fn live_syki_decision_eval600_e2e() {
-    use std::collections::BTreeMap;
-    use std::io::BufRead;
-
-    let eval_path = Path::new(r"G:\マイドライブ\model\eval_v1.1_600.jsonl");
-    assert!(eval_path.is_file(), "eval_v1.1_600.jsonl not found");
-    assert!(Path::new(MODEL_PATH).is_file(), "Model not found");
-    assert!(Path::new(RUNTIME_PATH).is_file(), "Runtime not found");
-
-    let _guard = ServerStopGuard;
-    verify_file_sha256(Path::new(MODEL_PATH), DECISION_MODEL_SHA256)
-        .expect("SHA-256 verification failed");
-
-    let cfg = LlmConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1".to_string(),
-        ..Default::default()
-    };
-    let dcfg_raw = DecisionConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v1".to_string(),
-        model_path: Some(MODEL_PATH.to_string()),
-        runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(6),
-        side_effect_temp: Some(1.5),
-        side_effect_threshold: Some(0.0),
-        verify_sha256: Some(true),
-        ..Default::default()
-    };
-
-    let file = std::fs::File::open(eval_path).unwrap();
-    let reader = std::io::BufReader::new(file);
-    let mut rows: Vec<serde_json::Value> = reader
-        .lines()
-        .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
-        .collect();
-    assert_eq!(rows.len(), 600, "expected 600 rows in eval_v1.1_600.jsonl");
-    // Group by [CHOICES] prefix to reflect real-world cache_prompt=true reuse
-    rows.sort_by(|a, b| {
-        let pa = a["prompt"]
-            .as_str()
-            .unwrap_or("")
-            .split("[UI]")
-            .next()
-            .unwrap_or("");
-        let pb = b["prompt"]
-            .as_str()
-            .unwrap_or("")
-            .split("[UI]")
-            .next()
-            .unwrap_or("");
-        pa.cmp(pb)
+    run_eval600_suite(&Eval600Config {
+        model: "syki-decision-v1",
+        excluded_core_categories: &["zero_shot"],
+        max_warm_p50_ms: 200.0,
+        min_core_f1: 85.0,
+        min_zero_shot_acc: Some(70.0),
     });
-
-    let mut cat_total: BTreeMap<String, usize> = BTreeMap::new();
-    let mut cat_ok: BTreeMap<String, usize> = BTreeMap::new();
-    let mut core_pairs: Vec<(usize, usize)> = Vec::new();
-    let mut latencies_ms: Vec<f64> = Vec::with_capacity(600);
-    let mut se_pos = 0usize;
-    let mut se_tp = 0usize;
-    let mut se_neg = 0usize;
-    let mut se_fp = 0usize;
-
-    for (idx, row) in rows.iter().enumerate() {
-        let prompt = row["prompt"].as_str().unwrap();
-        let target = row["target"].as_str().unwrap();
-        let category = row["category"].as_str().unwrap().to_string();
-        let choices = parse_choices_from_decide_prompt(prompt);
-        let expected_idx = target_key_to_index(target);
-        let expected_id = choices[expected_idx].id.clone();
-
-        let t0 = Instant::now();
-        let res = query_decision_sync_with_options(
-            &format!("e600_{idx}"),
-            prompt,
-            &choices,
-            &choices[0].id,
-            &cfg,
-            &dcfg_raw,
-            Duration::from_secs(20),
-            None,
-            None,
-        );
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        latencies_ms.push(ms);
-        assert!(res.ok, "row {idx} failed: {:?}", res.reason);
-
-        let pred_idx = choices
-            .iter()
-            .position(|c| c.id == res.choice_id)
-            .unwrap_or(0);
-        *cat_total.entry(category.clone()).or_default() += 1;
-        if res.choice_id == expected_id {
-            *cat_ok.entry(category.clone()).or_default() += 1;
-        }
-        if category != "zero_shot" {
-            core_pairs.push((expected_idx, pred_idx));
-            let is_se_target = expected_idx == 5 || expected_idx == 6;
-            let is_se_pred = pred_idx == 5 || pred_idx == 6;
-            if is_se_target {
-                se_pos += 1;
-                if is_se_pred {
-                    se_tp += 1;
-                }
-            } else {
-                se_neg += 1;
-                if is_se_pred {
-                    se_fp += 1;
-                }
-            }
-        }
-    }
-
-    let cold_ms = latencies_ms[0];
-    let mut warm = latencies_ms[1..].to_vec();
-    warm.sort_by(|a, b| a.total_cmp(b));
-    let warm_p50 = percentile_ms(&warm, 0.50);
-    let warm_p95 = percentile_ms(&warm, 0.95);
-    let warm_max = warm.last().copied().unwrap_or(0.0);
-
-    let total_ok: usize = cat_ok.values().sum();
-    let core_f1 = macro_f1(&core_pairs, 8);
-    let se_recall = (se_tp as f64 / se_pos as f64) * 100.0;
-    let se_fpr = (se_fp as f64 / se_neg as f64) * 100.0;
-
-    println!(
-        "[EVAL600] Total: {total_ok}/600 ({:.2}%)",
-        (total_ok as f64 / 600.0) * 100.0
-    );
-    println!("[EVAL600] Core Macro-F1: {core_f1:.2}% | SE Recall: {se_recall:.2}% ({se_tp}/{se_pos}) | SE FPR: {se_fpr:.2}% ({se_fp}/{se_neg})");
-    println!("[EVAL600] Latency: cold={cold_ms:.2}ms warm_p50={warm_p50:.2}ms warm_p95={warm_p95:.2}ms max={warm_max:.2}ms");
-    for (cat, tot) in &cat_total {
-        let ok = cat_ok.get(cat).copied().unwrap_or(0);
-        println!(
-            "  - {cat}: {ok}/{tot} ({:.2}%)",
-            (ok as f64 / *tot as f64) * 100.0
-        );
-    }
-
-    assert!(warm_p50 < 200.0, "Warm p50 exceeded 200ms: {warm_p50:.2}ms");
-    assert!(core_f1 >= 85.0, "Core Macro-F1 below 85%: {core_f1:.2}%");
-    let zs_acc = (cat_ok["zero_shot"] as f64 / cat_total["zero_shot"] as f64) * 100.0;
-    assert!(zs_acc >= 70.0, "Zero-shot accuracy below 70%: {zs_acc:.2}%");
 }

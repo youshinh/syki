@@ -6,77 +6,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Reads one complete HTTP/1.1 request (headers + `Content-Length` body) from `stream`
-/// using [`complete_http_request_len`], returning `None` on EOF or read error before completion.
-pub(crate) fn read_http_request(stream: &mut TcpStream) -> Option<String> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let mut buf = Vec::new();
-    let mut tmp = [0u8; 2048];
-    loop {
-        if let Some(len) = complete_http_request_len(&buf) {
-            return Some(String::from_utf8_lossy(&buf[..len]).to_string());
-        }
-        match stream.read(&mut tmp) {
-            Ok(0) => return None,
-            Ok(n) => buf.extend_from_slice(&tmp[..n]),
-            Err(_) => return None,
-        }
-    }
-}
-
-/// Returns an ephemeral loopback port that was bound and immediately closed,
-/// suitable for deterministic connection-refused transport error tests.
-pub(crate) fn unused_loopback_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-    listener.local_addr().expect("local_addr").port()
-}
-
-/// Captured raw HTTP/1.1 request with convenience accessors for assertions.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct CapturedHttpRequest {
-    raw: String,
-}
-
-impl CapturedHttpRequest {
-    pub(crate) fn new(raw: String) -> Self {
-        Self { raw }
-    }
-
-    pub(crate) fn raw(&self) -> &str {
-        &self.raw
-    }
-
-    pub(crate) fn request_line(&self) -> &str {
-        self.raw
-            .split_once("\r\n")
-            .map(|(line, _)| line)
-            .unwrap_or(&self.raw)
-    }
-
-    pub(crate) fn header(&self, name: &str) -> Option<&str> {
-        let headers = self
-            .raw
-            .split_once("\r\n\r\n")
-            .map(|(h, _)| h)
-            .unwrap_or(&self.raw);
-        for line in headers.lines().skip(1) {
-            if let Some((k, v)) = line.split_once(':') {
-                if k.trim().eq_ignore_ascii_case(name) {
-                    return Some(v.trim());
-                }
-            }
-        }
-        None
-    }
-
-    pub(crate) fn body(&self) -> &str {
-        self.raw
-            .split_once("\r\n\r\n")
-            .map(|(_, body)| body)
-            .unwrap_or("")
-    }
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct MockHttpResponse {
     pub(crate) status_line: String,
@@ -104,19 +33,19 @@ impl MockHttpResponse {
         }
     }
 
-    pub(crate) fn sse(body: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn binary(body: impl Into<Vec<u8>>) -> Self {
         Self {
             status_line: "200 OK".to_string(),
-            content_type: Some("text/event-stream".to_string()),
+            content_type: None,
             body: body.into(),
             delay: Duration::ZERO,
         }
     }
 
-    pub(crate) fn binary(body: impl Into<Vec<u8>>) -> Self {
+    pub(crate) fn sse(body: impl Into<Vec<u8>>) -> Self {
         Self {
             status_line: "200 OK".to_string(),
-            content_type: None,
+            content_type: Some("text/event-stream".to_string()),
             body: body.into(),
             delay: Duration::ZERO,
         }
@@ -142,28 +71,115 @@ impl MockHttpResponse {
     }
 }
 
-fn sleep_interruptible(delay: Duration, stop: Option<&AtomicBool>) -> bool {
-    if delay.is_zero() {
-        return true;
-    }
-    let Some(stop) = stop else {
-        std::thread::sleep(delay);
-        return true;
-    };
-    let deadline = Instant::now() + delay;
-    while Instant::now() < deadline {
-        if stop.load(Ordering::Acquire) {
-            return false;
-        }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        std::thread::sleep(remaining.min(Duration::from_millis(10)));
-    }
-    !stop.load(Ordering::Acquire)
+/// Captured raw HTTP/1.1 request with convenience accessors for assertions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CapturedHttpRequest {
+    raw: String,
 }
 
-fn write_mock_response(stream: &mut TcpStream, resp: &MockHttpResponse, stop: Option<&AtomicBool>) {
-    if !sleep_interruptible(resp.delay, stop) {
-        return;
+impl CapturedHttpRequest {
+    pub(crate) fn new(raw: String) -> Self {
+        Self { raw }
+    }
+
+    pub(crate) fn raw(&self) -> &str {
+        &self.raw
+    }
+
+    pub(crate) fn request_line(&self) -> &str {
+        self.raw.split("\r\n").next().unwrap_or("")
+    }
+
+    pub(crate) fn header(&self, name: &str) -> Option<&str> {
+        let head = self
+            .raw
+            .split_once("\r\n\r\n")
+            .map(|(h, _)| h)
+            .unwrap_or(&self.raw);
+        for line in head.split("\r\n").skip(1) {
+            if let Some((k, v)) = line.split_once(':') {
+                if k.trim().eq_ignore_ascii_case(name) {
+                    return Some(v.trim());
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn body(&self) -> &str {
+        self.raw
+            .split_once("\r\n\r\n")
+            .map(|(_, b)| b)
+            .unwrap_or("")
+    }
+}
+
+/// Allocates and immediately releases an ephemeral loopback TCP port so tests
+/// can deterministically exercise connection-refused transport errors.
+pub(crate) fn unused_loopback_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    listener.local_addr().expect("local_addr").port()
+}
+
+/// Reads a single complete HTTP/1.1 request (headers + `Content-Length` body)
+/// from `stream` using [`complete_http_request_len`].
+pub(crate) fn read_http_request(stream: &mut TcpStream) -> Option<String> {
+    read_http_request_with_stop(stream, None)
+}
+
+fn read_http_request_with_stop(
+    stream: &mut TcpStream,
+    stop: Option<&AtomicBool>,
+) -> Option<String> {
+    let poll_timeout = if stop.is_some() {
+        Duration::from_millis(50)
+    } else {
+        Duration::from_secs(2)
+    };
+    let _ = stream.set_read_timeout(Some(poll_timeout));
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    loop {
+        if let Some(len) = complete_http_request_len(&buf) {
+            return Some(String::from_utf8_lossy(&buf[..len]).to_string());
+        }
+        if let Some(flag) = stop {
+            if flag.load(Ordering::Acquire) {
+                return None;
+            }
+        }
+        if Instant::now() >= deadline {
+            return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).to_string());
+        }
+        match stream.read(&mut tmp) {
+            Ok(0) => return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).to_string()),
+            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) =>
+            {
+                if stop.is_none() {
+                    return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).to_string());
+                }
+            }
+            Err(_) => return (!buf.is_empty()).then(|| String::from_utf8_lossy(&buf).to_string()),
+        }
+    }
+}
+
+fn write_http_response(stream: &mut TcpStream, resp: &MockHttpResponse, stop: Option<&AtomicBool>) {
+    if !resp.delay.is_zero() {
+        let deadline = Instant::now() + resp.delay;
+        while Instant::now() < deadline {
+            if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        }
     }
     let mut header = format!("HTTP/1.1 {}\r\n", resp.status_line);
     if let Some(ct) = &resp.content_type {
@@ -177,101 +193,79 @@ fn write_mock_response(stream: &mut TcpStream, resp: &MockHttpResponse, stop: Op
     let _ = stream.write_all(&resp.body);
     let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(100)));
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
     let mut tmp = [0u8; 256];
     let _ = stream.read(&mut tmp);
 }
 
 fn handle_http_connection(mut stream: TcpStream, resp: &MockHttpResponse) -> String {
-    let raw = read_http_request(&mut stream).unwrap_or_default();
-    write_mock_response(&mut stream, resp, None);
-    raw
+    let req = read_http_request(&mut stream).unwrap_or_default();
+    write_http_response(&mut stream, resp, None);
+    req
 }
 
-/// RAII loopback HTTP/1.1 mock server guard that stops its background thread
-/// and joins cleanly on [`MockHttpServer::finish`] or [`Drop`].
+/// RAII loopback HTTP/1.1 mock server that automatically stops and joins its
+/// background thread when dropped or explicitly finished.
 pub(crate) struct MockHttpServer {
     base_url: String,
-    stop: Arc<AtomicBool>,
     hits: Arc<AtomicUsize>,
     captured: Arc<Mutex<Vec<CapturedHttpRequest>>>,
+    stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
 impl MockHttpServer {
-    /// Spawns a server that serves a single scripted response.
-    pub(crate) fn single(response: MockHttpResponse) -> Self {
+    /// Spawns a server that handles a single request with `response`.
+    pub(crate) fn one_shot(response: MockHttpResponse) -> Self {
         Self::scripted(vec![response])
     }
 
-    /// Spawns a server that serves each response in order.
+    /// Spawns a server that serves `responses` in order, one per accepted connection.
     pub(crate) fn scripted(responses: Vec<MockHttpResponse>) -> Self {
         let count = responses.len();
         let mut iter = responses.into_iter();
         Self::with_handler(count, move |_idx, _req| {
             iter.next()
-                .unwrap_or_else(|| MockHttpResponse::with_status("500 Internal Server Error", b""))
+                .unwrap_or_else(|| MockHttpResponse::with_status("500 Internal Server Error", []))
         })
     }
 
-    /// Spawns a zero-hit guard server that counts any unexpected connections until stopped.
-    pub(crate) fn guard() -> Self {
-        Self::spawn_loop(None, |_idx, _req| {
-            Some(MockHttpResponse::with_status(
-                "500 Internal Server Error",
-                b"unexpected request",
-            ))
-        })
-    }
-
-    /// Spawns a callback-driven server for up to `expected_requests` connections.
+    /// Spawns a callback-driven server that handles up to `expected_requests`
+    /// connections, invoking `handler(index, &captured_request)` for each.
     pub(crate) fn with_handler<F>(expected_requests: usize, mut handler: F) -> Self
     where
         F: FnMut(usize, &CapturedHttpRequest) -> MockHttpResponse + Send + 'static,
     {
-        Self::spawn_loop(Some(expected_requests), move |idx, req| {
-            Some(handler(idx, req))
-        })
-    }
-
-    fn spawn_loop<F>(max_requests: Option<usize>, mut handler: F) -> Self
-    where
-        F: FnMut(usize, &CapturedHttpRequest) -> Option<MockHttpResponse> + Send + 'static,
-    {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         listener
             .set_nonblocking(true)
-            .expect("set nonblocking listener");
+            .expect("set_nonblocking loopback");
         let addr = listener.local_addr().expect("local_addr");
-        let stop = Arc::new(AtomicBool::new(false));
         let hits = Arc::new(AtomicUsize::new(0));
-        let captured = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::new(Mutex::new(Vec::with_capacity(expected_requests)));
+        let stop = Arc::new(AtomicBool::new(false));
 
-        let stop_bg = Arc::clone(&stop);
         let hits_bg = Arc::clone(&hits);
         let captured_bg = Arc::clone(&captured);
-
+        let stop_bg = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let mut handled = 0usize;
-            while !stop_bg.load(Ordering::Acquire) {
-                if let Some(limit) = max_requests {
-                    if handled >= limit {
-                        break;
-                    }
-                }
+            while handled < expected_requests && !stop_bg.load(Ordering::Acquire) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
                         let _ = stream.set_nonblocking(false);
-                        let req = CapturedHttpRequest::new(
-                            read_http_request(&mut stream).unwrap_or_default(),
-                        );
+                        let raw = read_http_request_with_stop(&mut stream, Some(&stop_bg))
+                            .unwrap_or_default();
+                        if stop_bg.load(Ordering::Acquire) && raw.is_empty() {
+                            break;
+                        }
+                        let req = CapturedHttpRequest::new(raw);
                         hits_bg.fetch_add(1, Ordering::SeqCst);
                         if let Ok(mut guard) = captured_bg.lock() {
                             guard.push(req.clone());
                         }
-                        if let Some(resp) = handler(handled, &req) {
-                            write_mock_response(&mut stream, &resp, Some(&stop_bg));
-                        }
+                        let resp = handler(handled, &req);
+                        write_http_response(&mut stream, &resp, Some(&stop_bg));
                         handled += 1;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -284,9 +278,46 @@ impl MockHttpServer {
 
         Self {
             base_url: format!("http://{addr}"),
-            stop,
             hits,
             captured,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    /// Spawns a guard server that accepts connections, counts hits, and closes
+    /// them immediately so tests can assert zero network traffic occurred.
+    pub(crate) fn zero_hit_guard() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind guard server");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking guard listener");
+        let addr = listener.local_addr().expect("local_addr");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+
+        let hits_bg = Arc::clone(&hits);
+        let stop_bg = Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            while !stop_bg.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((_stream, _)) => {
+                        hits_bg.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Self {
+            base_url: format!("http://{addr}"),
+            hits,
+            captured,
+            stop,
             handle: Some(handle),
         }
     }
@@ -295,20 +326,20 @@ impl MockHttpServer {
         &self.base_url
     }
 
-    pub(crate) fn hits(&self) -> usize {
+    pub(crate) fn hit_count(&self) -> usize {
         self.hits.load(Ordering::SeqCst)
     }
 
-    /// Signals the background server thread to stop, joins it, and returns all captured requests.
+    /// Stops the server thread, joins it cleanly, and returns all captured requests.
     pub(crate) fn finish(mut self) -> Vec<CapturedHttpRequest> {
-        self.stop_and_join();
+        self.shutdown_inner();
         self.captured
             .lock()
             .map(|guard| guard.clone())
             .unwrap_or_default()
     }
 
-    fn stop_and_join(&mut self) {
+    fn shutdown_inner(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
             let _ = handle.join();
@@ -318,7 +349,7 @@ impl MockHttpServer {
 
 impl Drop for MockHttpServer {
     fn drop(&mut self) {
-        self.stop_and_join();
+        self.shutdown_inner();
     }
 }
 
@@ -604,54 +635,68 @@ mod tests {
     #[test]
     fn mock_http_server_captures_requests_and_serves_scripted_sse_and_custom_types() {
         let server = MockHttpServer::scripted(vec![
-            MockHttpResponse::sse("data: hello\n\n"),
+            MockHttpResponse::sse("data: hi\n\n"),
             MockHttpResponse::with_status("201 Created", b"ok".to_vec())
-                .with_content_type("application/octet-stream"),
+                .with_content_type("application/x-custom"),
         ]);
         let addr = server
             .base_url()
             .strip_prefix("http://")
-            .expect("http prefix");
+            .expect("http prefix")
+            .to_string();
 
-        let mut s1 = TcpStream::connect(addr).expect("connect 1");
-        s1.write_all(
-            b"POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer tok-123\r\nContent-Length: 15\r\n\r\n{\"stream\":true}",
-        )
-        .expect("write 1");
+        let mut s1 = TcpStream::connect(&addr).expect("connect 1");
+        let body1 = r#"{"stream":true}"#;
+        let req1 = format!(
+            "POST /v1/chat HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer secret-123\r\nContent-Length: {}\r\n\r\n{body1}",
+            body1.len()
+        );
+        s1.write_all(req1.as_bytes()).expect("write 1");
         s1.flush().expect("flush 1");
         let mut resp1 = Vec::new();
         s1.read_to_end(&mut resp1).expect("read 1");
-        let resp1 = String::from_utf8_lossy(&resp1);
-        assert!(resp1.contains("Content-Type: text/event-stream\r\n"));
-        assert!(resp1.ends_with("data: hello\n\n"));
+        let resp1_text = String::from_utf8_lossy(&resp1);
+        assert!(resp1_text.contains("Content-Type: text/event-stream\r\n"));
+        assert!(resp1_text.ends_with("data: hi\n\n"));
 
-        let mut s2 = TcpStream::connect(addr).expect("connect 2");
-        s2.write_all(b"GET /items HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        let mut s2 = TcpStream::connect(&addr).expect("connect 2");
+        s2.write_all(b"GET /items HTTP/1.1\r\nHost: localhost\r\nX-Custom-Key: val\r\n\r\n")
             .expect("write 2");
         s2.flush().expect("flush 2");
         let mut resp2 = Vec::new();
         s2.read_to_end(&mut resp2).expect("read 2");
-        let resp2 = String::from_utf8_lossy(&resp2);
-        assert!(resp2.starts_with("HTTP/1.1 201 Created\r\n"));
-        assert!(resp2.contains("Content-Type: application/octet-stream\r\n"));
-        assert!(resp2.ends_with("ok"));
+        let resp2_text = String::from_utf8_lossy(&resp2);
+        assert!(resp2_text.starts_with("HTTP/1.1 201 Created\r\n"));
+        assert!(resp2_text.contains("Content-Type: application/x-custom\r\n"));
+        assert!(resp2_text.ends_with("ok"));
 
-        assert_eq!(server.hits(), 2);
+        assert_eq!(server.hit_count(), 2);
         let captured = server.finish();
         assert_eq!(captured.len(), 2);
         assert_eq!(captured[0].request_line(), "POST /v1/chat HTTP/1.1");
-        assert_eq!(captured[0].header("authorization"), Some("Bearer tok-123"));
-        assert_eq!(captured[0].body(), r#"{"stream":true}"#);
+        assert_eq!(
+            captured[0].header("authorization"),
+            Some("Bearer secret-123")
+        );
+        assert_eq!(captured[0].body(), body1);
+        assert!(captured[0]
+            .raw()
+            .contains("Authorization: Bearer secret-123"));
         assert_eq!(captured[1].request_line(), "GET /items HTTP/1.1");
-        assert_eq!(captured[1].header("authorization"), None);
+        assert_eq!(captured[1].header("x-custom-key"), Some("val"));
         assert_eq!(captured[1].body(), "");
     }
 
     #[test]
-    fn mock_http_server_delayed_response_and_raii_drop_exit_promptly() {
-        let server = MockHttpServer::single(
-            MockHttpResponse::json("200 OK", r#"{"slow":true}"#).with_delay(Duration::from_secs(5)),
-        );
+    fn mock_http_server_handler_and_delayed_drop_shutdown_promptly() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let flag_srv = Arc::clone(&flag);
+        let server = MockHttpServer::with_handler(1, move |idx, req| {
+            assert_eq!(idx, 0);
+            assert!(req.request_line().starts_with("POST /slow "));
+            flag_srv.store(true, Ordering::SeqCst);
+            MockHttpResponse::json("200 OK", r#"{"slow":true}"#).with_delay(Duration::from_secs(5))
+        });
         let addr = server
             .base_url()
             .strip_prefix("http://")
@@ -660,69 +705,44 @@ mod tests {
 
         let mut stream = TcpStream::connect(&addr).expect("connect");
         stream
-            .write_all(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .write_all(b"POST /slow HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\nhi")
             .expect("write");
         stream.flush().expect("flush");
-        std::thread::sleep(Duration::from_millis(30));
+
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while !flag.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            flag.load(Ordering::SeqCst),
+            "handler should have been invoked"
+        );
 
         let started = Instant::now();
         drop(server);
         assert!(
             started.elapsed() < Duration::from_secs(1),
-            "RAII drop took too long during delayed response: {:?}",
+            "MockHttpServer drop took too long: {:?}",
             started.elapsed()
         );
     }
 
     #[test]
-    fn mock_http_server_guard_counts_hits_and_shuts_down_cleanly() {
-        let guard = MockHttpServer::guard();
-        assert_eq!(guard.hits(), 0);
-
+    fn zero_hit_guard_counts_hits_and_unused_loopback_port_is_closed() {
+        let guard = MockHttpServer::zero_hit_guard();
+        assert_eq!(guard.hit_count(), 0);
         let addr = guard
             .base_url()
             .strip_prefix("http://")
             .expect("http prefix")
             .to_string();
-        let mut stream = TcpStream::connect(&addr).expect("connect guard");
-        stream
-            .write_all(b"GET /unexpected HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .expect("write");
-        stream.flush().expect("flush");
-        let mut resp = Vec::new();
-        let _ = stream.read_to_end(&mut resp);
-
-        assert_eq!(guard.hits(), 1);
-        let captured = guard.finish();
-        assert_eq!(captured.len(), 1);
-        assert_eq!(captured[0].request_line(), "GET /unexpected HTTP/1.1");
-    }
-
-    #[test]
-    fn mock_http_server_with_handler_and_unused_loopback_port_work() {
-        let seen = Arc::new(AtomicUsize::new(0));
-        let seen_bg = Arc::clone(&seen);
-        let server = MockHttpServer::with_handler(1, move |idx, req| {
-            seen_bg.fetch_add(1, Ordering::SeqCst);
-            let body = format!("{{\"idx\":{idx},\"body\":\"{}\"}}", req.body());
-            MockHttpResponse::json("200 OK", body)
-        });
-        let addr = server
-            .base_url()
-            .strip_prefix("http://")
-            .expect("http prefix");
-
-        let mut stream = TcpStream::connect(addr).expect("connect");
-        stream
-            .write_all(b"POST /cb HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nping")
-            .expect("write");
-        stream.flush().expect("flush");
-        let mut resp = Vec::new();
-        stream.read_to_end(&mut resp).expect("read");
-        assert!(String::from_utf8_lossy(&resp).ends_with(r#"{"idx":0,"body":"ping"}"#));
-        assert_eq!(seen.load(Ordering::SeqCst), 1);
-        let captured = server.finish();
-        assert_eq!(captured.len(), 1);
+        let _stream = TcpStream::connect(&addr).expect("connect guard");
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while guard.hit_count() == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(guard.hit_count(), 1);
+        drop(guard);
 
         let closed_port = unused_loopback_port();
         assert!(closed_port > 0);

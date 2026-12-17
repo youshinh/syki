@@ -4040,7 +4040,7 @@ mod tests {
         let audio_b64 = STANDARD.encode(b"dummy-audio");
 
         // 1. generateContent path to custom local host must omit x-goog-api-key.
-        let server = MockHttpServer::single(MockHttpResponse::json(
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
             "200 OK",
             r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}"#,
         ));
@@ -4062,7 +4062,7 @@ mod tests {
         );
 
         // 2. interactions path to custom local host must also omit x-goog-api-key when empty.
-        let server = MockHttpServer::single(MockHttpResponse::json(
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
             "200 OK",
             r#"{"status":"completed","output_text":"world"}"#,
         ));
@@ -4085,21 +4085,20 @@ mod tests {
         );
 
         // 3. Matching-host slot in config.json IS borrowed and sent via x-goog-api-key.
-        let server = MockHttpServer::single(MockHttpResponse::json(
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
             "200 OK",
             r#"{"status":"completed","output_text":"matched"}"#,
         ));
-        let base_url = server.base_url().to_string();
         std::fs::write(
             data_dir.join("config.json"),
             json!({
-                "vision": { "baseUrl": base_url, "apiKey": "same-host-secret" }
+                "vision": { "baseUrl": server.base_url(), "apiKey": "same-host-secret" }
             })
             .to_string(),
         )
         .unwrap();
         let cfg = json!({
-            "baseUrl": base_url,
+            "baseUrl": server.base_url(),
             "model": "gemini-3.5-transcribe",
             "apiStyle": "interactions",
             "apiKey": "",
@@ -4465,7 +4464,7 @@ mod tests {
         let data_dir = std::env::temp_dir().join(format!("syki-speech-nocache-{nanos}"));
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let guard = MockHttpServer::guard();
+        let guard = MockHttpServer::zero_hit_guard();
 
         let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
 
@@ -4510,7 +4509,7 @@ mod tests {
             "noCache: true must not create files in voice-cache"
         );
         assert_eq!(
-            guard.hits(),
+            guard.hit_count(),
             0,
             "cloudFallback: false must not contact cloud endpoint"
         );
@@ -4556,7 +4555,7 @@ mod tests {
             "expected rescue cache file to remain on disk"
         );
         assert_eq!(
-            guard.hits(),
+            guard.hit_count(),
             0,
             "cloudFallback: false must not contact cloud endpoint"
         );

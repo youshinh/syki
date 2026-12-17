@@ -2,7 +2,6 @@
 //! Supports multi-image screen snapshots (`imgcap`), WASAPI mic voice input (`speech`),
 //! dark GDI surface (`#252526`), `WM_CTLCOLOREDIT`, and owner-drawn flat buttons.
 
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
@@ -693,20 +692,7 @@ unsafe fn hide_quick_capture_popup(hwnd: HWND) {
     let mut dir_to_clear: Option<PathBuf> = None;
     if let Ok(mut guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_mut() {
-            if let Some(mic) = ctx.mic.take() {
-                mic.stop.store(true, Ordering::Release);
-            }
-            reset_transcription_fields(
-                &mut ctx.transcribing,
-                &mut ctx.transcription_gen,
-                &mut ctx.pending_mic_result,
-            );
-            reset_save_fields(
-                &mut ctx.saving,
-                &mut ctx.save_gen,
-                &mut ctx.pending_save_result,
-            );
-            ctx.pending_wav_path = None;
+            ctx.reset_active_operations();
             ctx.snapshots.clear();
             ctx.status_hint.clear();
             ctx.status_hint_is_error = false;
@@ -753,6 +739,25 @@ struct QuickCaptureContext {
     save_gen: u64,
     pending_save_result: Option<(u64, SaveWorkerOutcome)>,
     pending_wav_path: Option<PathBuf>,
+}
+
+impl QuickCaptureContext {
+    fn reset_active_operations(&mut self) {
+        if let Some(mic) = self.mic.take() {
+            mic.stop.store(true, Ordering::Release);
+        }
+        reset_transcription_fields(
+            &mut self.transcribing,
+            &mut self.transcription_gen,
+            &mut self.pending_mic_result,
+        );
+        reset_save_fields(
+            &mut self.saving,
+            &mut self.save_gen,
+            &mut self.pending_save_result,
+        );
+        self.pending_wav_path = None;
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2195,20 +2200,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             }
             if let Ok(mut guard) = ACTIVE_CTX.lock() {
                 if let Some(mut ctx) = guard.take() {
-                    if let Some(mic) = ctx.mic.take() {
-                        mic.stop.store(true, Ordering::Release);
-                    }
-                    reset_transcription_fields(
-                        &mut ctx.transcribing,
-                        &mut ctx.transcription_gen,
-                        &mut ctx.pending_mic_result,
-                    );
-                    reset_save_fields(
-                        &mut ctx.saving,
-                        &mut ctx.save_gen,
-                        &mut ctx.pending_save_result,
-                    );
-                    ctx.pending_wav_path = None;
+                    ctx.reset_active_operations();
                     if ctx.orig_edit_proc != 0 {
                         let _ = SetWindowLongPtrW(
                             HWND(ctx.edit_hwnd as *mut _),
@@ -2645,60 +2637,6 @@ fn create_quick_capture_window(
     }
 }
 
-pub const QUICK_CAPTURE_QUEUE_CAPACITY: usize = 32;
-
-/// Payload recorded when a Quick Capture is saved while the WebView is detached.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct QuickCaptureSavedEvent {
-    pub text: String,
-    pub asset_paths: Vec<String>,
-    pub scrap_path: String,
-}
-
-/// Bounded in-memory ring buffer (max 32 items) holding Quick Capture events
-/// captured while WebView is detached, drained on next attach.
-#[derive(Debug, Clone)]
-pub struct QuickCapturePendingQueue {
-    buf: VecDeque<QuickCaptureSavedEvent>,
-    capacity: usize,
-}
-
-impl Default for QuickCapturePendingQueue {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl QuickCapturePendingQueue {
-    pub fn new() -> Self {
-        Self {
-            buf: VecDeque::with_capacity(QUICK_CAPTURE_QUEUE_CAPACITY),
-            capacity: QUICK_CAPTURE_QUEUE_CAPACITY,
-        }
-    }
-
-    pub fn push(&mut self, ev: QuickCaptureSavedEvent) {
-        while self.buf.len() >= self.capacity {
-            self.buf.pop_front();
-        }
-        self.buf.push_back(ev);
-    }
-
-    #[cfg(test)]
-    fn drain_all(&mut self) -> Vec<QuickCaptureSavedEvent> {
-        self.buf.drain(..).collect()
-    }
-
-    pub fn len(&self) -> usize {
-        self.buf.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.buf.is_empty()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2818,33 +2756,6 @@ mod tests {
         assert_eq!(fallback.bg, 0x0019_1A18);
 
         let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn pending_queue_caps_at_32_evicting_oldest_and_drains_fifo() {
-        let mut queue = QuickCapturePendingQueue::new();
-        assert_eq!(queue.len(), 0);
-        assert!(queue.is_empty());
-
-        for i in 1..=33 {
-            queue.push(QuickCaptureSavedEvent {
-                text: format!("note-{i}"),
-                asset_paths: vec![format!("assets/snap-{i}.png")],
-                scrap_path: format!("scraps/2026-11-23.md#{i}"),
-            });
-            assert!(queue.len() <= QUICK_CAPTURE_QUEUE_CAPACITY);
-        }
-
-        assert_eq!(queue.len(), QUICK_CAPTURE_QUEUE_CAPACITY);
-
-        let drained = queue.drain_all();
-        assert_eq!(drained.len(), QUICK_CAPTURE_QUEUE_CAPACITY);
-        assert_eq!(queue.len(), 0);
-        assert!(queue.is_empty());
-
-        // 1st item was evicted on the 33rd push; remaining items are 2..=33 in FIFO order.
-        assert_eq!(drained[0].text, "note-2");
-        assert_eq!(drained[31].text, "note-33");
     }
 
     #[test]

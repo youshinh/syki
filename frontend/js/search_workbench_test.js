@@ -1391,6 +1391,237 @@ test('meaning search failure renders Retry, Switch to Exact, and Open Settings r
   }
 });
 
+test('mode and scope toggles preserve keyboard focus (detail === 0), return focus on pointer click (detail > 0), and keep recovery/RPC focus', async () => {
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+  deps.getWorkspaceRootPath = () => '/workspace/vault';
+
+  let activeEl = null;
+  let inputFocusCount = 0;
+
+  function makeToggleBtn(id) {
+    const attrs = {};
+    const listeners = {};
+    const classes = new Set();
+    const el = {
+      id,
+      attrs,
+      classes,
+      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+      dispatchClick(detail) { (listeners.click || []).forEach((fn) => fn({ detail })); },
+      setAttribute(k, v) { attrs[k] = String(v); },
+      getAttribute(k) { return attrs[k] || null; },
+      focus() { activeEl = el; },
+      classList: {
+        toggle(c, force) { if (force) classes.add(c); else classes.delete(c); },
+        contains(c) { return classes.has(c); }
+      }
+    };
+    return el;
+  }
+
+  const modeBar = makeToggleBtn('scraps-search-mode');
+  const btnExact = makeToggleBtn('scraps-mode-exact');
+  const btnMeaning = makeToggleBtn('scraps-mode-meaning');
+  const scopeBar = makeToggleBtn('scraps-search-scope');
+  const btnFolder = makeToggleBtn('scraps-scope-folder');
+  const btnScraps = makeToggleBtn('scraps-scope-scraps');
+  const btnAll = makeToggleBtn('scraps-scope-all');
+  const hint = { textContent: '' };
+  const exactRecoveryBtn = { onclick: null };
+
+  const byId = {
+    'scraps-search-mode': modeBar,
+    'scraps-mode-exact': btnExact,
+    'scraps-mode-meaning': btnMeaning,
+    'scraps-search-scope': scopeBar,
+    'scraps-scope-folder': btnFolder,
+    'scraps-scope-scraps': btnScraps,
+    'scraps-scope-all': btnAll,
+    'scraps-search-hint': hint,
+    'btn-scraps-meaning-exact': exactRecoveryBtn
+  };
+
+  const modal = {
+    hidden: true,
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modal.hidden = false; },
+      add(c) { if (c === 'hidden') modal.hidden = true; },
+      contains(c) { return c === 'hidden' ? modal.hidden : false; }
+    }
+  };
+  const input = {
+    value: '',
+    addEventListener() {},
+    focus() { inputFocusCount++; activeEl = input; },
+    select() {}
+  };
+  const results = {
+    innerHTML: '',
+    querySelector(sel) { return sel === '#btn-scraps-meaning-exact' ? exactRecoveryBtn : null; },
+    querySelectorAll() { return []; }
+  };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = {
+    get activeElement() { return activeEl; },
+    getElementById(id) { return byId[id] || null; }
+  };
+  global.window = Object.assign({}, prevWin || {}, {
+    backend: {
+      getScrapDir: () => Promise.resolve('/daily/scraps'),
+      searchScraps: () => Promise.resolve([]),
+      searchScrapsSemantic: () => Promise.reject(new Error('offline'))
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.open();
+    const afterOpenFocus = inputFocusCount;
+
+    // Keyboard activation of Meaning toggle keeps focus on the toggle button
+    btnMeaning.focus();
+    btnMeaning.dispatchClick(0);
+    assert.strictEqual(inputFocusCount, afterOpenFocus, 'keyboard mode toggle must not steal focus to input');
+    assert.strictEqual(activeEl, btnMeaning);
+    assert.strictEqual(btnMeaning.getAttribute('aria-pressed'), 'true');
+    assert.strictEqual(btnExact.getAttribute('aria-pressed'), 'false');
+
+    // Pointer click on Exact toggle returns focus to #scraps-search-input
+    btnExact.dispatchClick(1);
+    assert.strictEqual(inputFocusCount, afterOpenFocus + 1, 'pointer mode click returns focus to input');
+    assert.strictEqual(activeEl, input);
+    assert.strictEqual(btnExact.getAttribute('aria-pressed'), 'true');
+
+    // Keyboard activation of Scraps scope toggle keeps focus on the scope button
+    btnScraps.focus();
+    btnScraps.dispatchClick(0);
+    assert.strictEqual(inputFocusCount, afterOpenFocus + 1, 'keyboard scope toggle must not steal focus to input');
+    assert.strictEqual(activeEl, btnScraps);
+    assert.strictEqual(wb.getScope(), 'scraps');
+    assert.strictEqual(btnScraps.getAttribute('aria-pressed'), 'true');
+
+    // Pointer click on All scope toggle returns focus to #scraps-search-input
+    btnAll.dispatchClick(1);
+    assert.strictEqual(inputFocusCount, afterOpenFocus + 2, 'pointer scope click returns focus to input');
+    assert.strictEqual(activeEl, input);
+    assert.strictEqual(wb.getScope(), 'all');
+
+    // Programmatic openForRpc and inline recovery button #btn-scraps-meaning-exact still focus #scraps-search-input
+    const beforeRpc = inputFocusCount;
+    wb.openForRpc({ mode: 'meaning', query: 'notes' });
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(inputFocusCount > beforeRpc, 'openForRpc focuses #scraps-search-input');
+    const beforeRecovery = inputFocusCount;
+    exactRecoveryBtn.onclick();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(inputFocusCount, beforeRecovery + 1, '#btn-scraps-meaning-exact focuses #scraps-search-input');
+    assert.strictEqual(activeEl, input);
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
+test('__onSemanticIdleProgress announces start transition politely via A11y.announce and throttles rapid ticks', async () => {
+  const { deps } = makeDeps();
+  deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
+  deps.t = (k, p) => (p ? `${k}:${p.files}/${p.filesTotal}` : k);
+
+  let modalHidden = true;
+  const modal = {
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modalHidden = false; },
+      add(c) { if (c === 'hidden') modalHidden = true; },
+      contains(c) { return c === 'hidden' ? modalHidden : false; }
+    }
+  };
+  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const results = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
+  const statusClasses = new Set(['hidden']);
+  const statusBox = {
+    classList: {
+      toggle(c, on) { if (on) statusClasses.add(c); else statusClasses.delete(c); },
+      contains(c) { return statusClasses.has(c); }
+    }
+  };
+  const statusText = { textContent: '' };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const announcements = [];
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  const prevA11y = global.A11y;
+  global.A11y = {
+    announce(msg, politeness) {
+      announcements.push({ msg, politeness });
+      return msg;
+    }
+  };
+  global.document = {
+    getElementById(id) {
+      if (id === 'scraps-search-status') return statusBox;
+      if (id === 'scraps-search-status-text') return statusText;
+      return null;
+    }
+  };
+  global.window = Object.assign({}, prevWin || {}, {
+    A11y: global.A11y,
+    backend: {
+      searchScrapsSemantic: () => Promise.resolve({ results: [], semantic: true })
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.openForRpc({ mode: 'meaning', query: 'index' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    // First progress tick announces politely
+    global.__onSemanticIdleProgress({ running: true, filesDone: 1, filesTotal: 5 });
+    assert.strictEqual(statusText.textContent, 'semanticIdleProgress:1/5');
+    assert.strictEqual(announcements.length, 1);
+    assert.deepStrictEqual(announcements[0], { msg: 'semanticIdleProgress:1/5', politeness: 'polite' });
+
+    // Rapid subsequent ticks update visual text without flooding A11y.announce
+    global.__onSemanticIdleProgress({ running: true, filesDone: 2, filesTotal: 5 });
+    global.__onSemanticIdleProgress({ running: true, filesDone: 3, filesTotal: 5 });
+    assert.strictEqual(statusText.textContent, 'semanticIdleProgress:3/5');
+    assert.strictEqual(announcements.length, 1, 'rapid progress ticks must not flood A11y.announce');
+
+    // Completion clears visual banner without announcing empty text
+    global.__onSemanticIdleProgress({ running: false, filesDone: 5, filesTotal: 5, updated: false });
+    assert.strictEqual(statusBox.classList.contains('hidden'), true);
+    assert.strictEqual(announcements.length, 1);
+
+    // Next background run announces start again
+    global.__onSemanticIdleProgress({ running: true, filesDone: 1, filesTotal: 2 });
+    assert.strictEqual(announcements.length, 2);
+    assert.deepStrictEqual(announcements[1], { msg: 'semanticIdleProgress:1/2', politeness: 'polite' });
+
+    // Safe when A11y is absent
+    delete global.A11y;
+    delete global.window.A11y;
+    global.__onSemanticIdleProgress({ running: false, filesDone: 2, filesTotal: 2, updated: false });
+    global.__onSemanticIdleProgress({ running: true, filesDone: 1, filesTotal: 1 });
+    assert.strictEqual(statusText.textContent, 'semanticIdleProgress:1/1');
+  } finally {
+    if (prevA11y === undefined) delete global.A11y;
+    else global.A11y = prevA11y;
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

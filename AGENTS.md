@@ -83,8 +83,8 @@ PR / push では以下の読み取り専用 4 ジョブが独立したチェッ�
 ## 3. 性能・省メモリバジェット（回帰させてはならない基準）
 - **CLI 起動 (`cli.cold_start_ms`)**: `< 5 ms`（OS/Defender のプロセス生成負荷を含む環境では情報出力扱い）
 - **GUI 起動**:
-  - `warmAppReadyMedianMs`: `<= 600 ms`（目標 `~350 ms` 台・WR `302.3 ms`、単発最速 `300.1 ms`）
-  - `coldAppReadyMs`: 回帰させない（ローカル `< 600 ms`・WR `445.4 ms` / 最新 `449.2 ms`、CI 上で悪化傾向を監視）
+  - `warmAppReadyMedianMs`: `<= 600 ms`（目標 `~350 ms` 台・WR `296.7 ms`、単発最速 `295.7 ms`）
+  - `coldAppReadyMs`: 回帰させない（ローカル `< 600 ms`・WR `437.6 ms`、CI 上で悪化傾向を監視）
 - **復帰速度**:
   - Suspended（トレイ常駐・WebView2 保持）からの復帰: `<= 20 ms`（内部 `perf.hotkey_wake_ms = 0 ms`、CI の `syki-cli` 経由ラウンドトリップ計測は `<= 100 ms`）
   - Detached（WebView2 破棄）からの再アタッチ: `<= 600 ms`（現在ベースライン `~340 ms`・WR `269.5 ms`）
@@ -98,7 +98,7 @@ PR / push では以下の読み取り専用 4 ジョブが独立したチェッ�
   - `heartbeatMaxMs <= 50 ms`（WR `18 ms`）
   - `bulkInsertMs <= 90 ms`（目標 `<= 50 ms`・WR `33.92 ms`）
   - `findMs <= 2 ms`（WR `0.18 ms`）
-  - `autotune` 総合指標: `composite` WR `1.64`、`anchorRoundtripMs` WR `4.5 ms`（`scriptMs` / `taskMs` はタイピング 40 回＋ウォームアップ 3 回の現行計測基準で評価し、`vadOvershootMs` は `perf_params.json` 下限に基づく `65.0 ms` を基準とする）
+  - `autotune` 総合指標: `composite` WR `1.64`、`anchorRoundtripMs` WR `4.4 ms`（`scriptMs` / `taskMs` はタイピング 40 回＋ウォームアップ 3 回の現行計測基準で評価し、`vadOvershootMs` は `perf_params.json` 下限に基づく `65.0 ms` を基準とする）
   - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。
 
 ## 4. 設計・TDD・レビュー規約

@@ -1169,6 +1169,7 @@ pub fn query_syki_decision_sync(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_http::{MockHttpResponse, MockHttpServer};
 
     #[test]
     fn dynamic_grammar_supports_1_to_16_choices() {
@@ -1276,8 +1277,6 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_sends_raw_completion_and_guards_side_effects() {
-        use crate::test_http::{MockHttpResponse, MockHttpServer};
-
         let resp1 = json!({
             "content": "6",
             "completion_probabilities": [{
@@ -1656,7 +1655,6 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_post_request_cancellation_returns_cancelled() {
-        use crate::test_http::{MockHttpResponse, MockHttpServer};
         use std::sync::atomic::Ordering;
         use std::sync::Arc;
 
@@ -1695,7 +1693,8 @@ mod tests {
             Some(cancel_flag.as_ref()),
             None,
         );
-        let _ = server.finish();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
         assert_eq!(res.req_id, "dec-post-cancel");
         assert_eq!(res.choice_id, "b");
         assert_eq!(res.by, "cancelled");
@@ -1706,10 +1705,9 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_timeout_returns_timeout_by() {
-        use crate::test_http::{MockHttpResponse, MockHttpServer};
-
-        let server = MockHttpServer::single(
-            MockHttpResponse::json("200 OK", "{}").with_delay(Duration::from_secs(3)),
+        let server = MockHttpServer::one_shot(
+            MockHttpResponse::json("200 OK", r#"{"content":"0"}"#)
+                .with_delay(Duration::from_secs(3)),
         );
 
         let cfg = LlmConfig {

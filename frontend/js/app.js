@@ -2033,7 +2033,7 @@
     hint.active = true;
   }
 
-  function recordAutoHistory(editor, tab) {
+  function recordAutoHistory(editor, tab, selStart, selEnd) {
     if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
     const bi = pendingBeforeInput.get(editor);
     const hasBi = !!(bi && bi.active);
@@ -2045,9 +2045,11 @@
       : (bulkSelBefore && typeof bulkSelBefore.start === 'number' && typeof bulkSelBefore.end === 'number'
         ? { start: bulkSelBefore.start, end: bulkSelBefore.end }
         : undefined);
+    const afterStart = typeof selStart === 'number' ? selStart : editor.selectionStart;
+    const afterEnd = typeof selEnd === 'number' ? selEnd : editor.selectionEnd;
     tabUndoHistory.record(tab.id, editor.value, {
       selBefore: selBefore,
-      selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+      selAfter: { start: afterStart, end: afterEnd },
       scrollTop: getCachedScrollTop(editor),
       atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
       trustedHint: !!(hasBi && !bulkAtomic),
@@ -3215,15 +3217,6 @@
     }
     followAskBarToActiveTab();
   }
-
-  window.getCurrentTabPath = function () {
-    const tab = getTab(activeTabId);
-    return tab ? (tab.path || '') : '';
-  };
-
-  window.getActiveEditorEl = function () {
-    return getActiveEditor();
-  };
 
   function selectSecondaryTab(tabId) {
     clearGhostText();
@@ -4655,11 +4648,28 @@
     return n;
   }
 
+  function countNewlinesRange(text, from, to) {
+    let count = 0;
+    for (let i = text.indexOf('\n', from); i !== -1 && i < to; i = text.indexOf('\n', i + 1)) count++;
+    return count;
+  }
+
   let lastStatCursorStr = null;
   let lastStatCharsStr = null;
   let lastStatSelStr = null;
   let lastStatSelHidden = true;
   let lastStatEncStr = null;
+  let lastLineCountText = null;
+  let lastLineCountStart = 0;
+  let lastLineCountVal = 0;
+
+  function noteStatusLineEdit(nextText, editFrom) {
+    if (lastLineCountText !== null && typeof editFrom === 'number' && editFrom >= lastLineCountStart) {
+      lastLineCountText = nextText;
+    } else {
+      lastLineCountText = null;
+    }
+  }
 
   function updateStatusBar() {
     const editor = getActiveEditor();
@@ -4668,9 +4678,23 @@
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
 
-    // Ln/Col without copying + splitting the whole prefix on every keystroke.
-    // Identical result: 1-based line, 1-based column in UTF-16 code units.
-    const lineNum = 1 + countNewlines(text, start);
+    // Ln/Col incrementally when text is unchanged or edited strictly after lastLineCountStart.
+    let nlCount;
+    if (lastLineCountText === text) {
+      if (start === lastLineCountStart) {
+        nlCount = lastLineCountVal;
+      } else if (start > lastLineCountStart) {
+        nlCount = lastLineCountVal + countNewlinesRange(text, lastLineCountStart, start);
+      } else {
+        nlCount = lastLineCountVal - countNewlinesRange(text, start, lastLineCountStart);
+      }
+    } else {
+      nlCount = countNewlines(text, start);
+    }
+    lastLineCountText = text;
+    lastLineCountStart = start;
+    lastLineCountVal = nlCount;
+    const lineNum = 1 + nlCount;
     // NB: lastIndexOf clamps a negative fromIndex to 0, so start === 0 must be
     // special-cased or a leading "\n" would report Col 0.
     const lastNewline = start > 0 ? text.lastIndexOf('\n', start - 1) : -1;
@@ -4689,7 +4713,9 @@
         lastStatusCharCount === prevLen &&
         delta > 0 && delta <= 64 &&
         start >= delta &&
-        !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start))
+        (delta === 1
+          ? (text.charCodeAt(start - 1) & 0xF800) !== 0xD800
+          : !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start)))
       ) {
         lastStatusCharCount += delta;
       } else {
@@ -5088,6 +5114,14 @@
       t,
       showMessage,
       copyTextToClipboard,
+      shouldPassKeyToHost: (e) => {
+        if (!e) return false;
+        const isCtrl = !!(e.ctrlKey || e.metaKey);
+        const keyLower = String(e.key || '').toLowerCase();
+        if (isCtrl && e.altKey && !e.shiftKey && (e.code === 'KeyT' || keyLower === 't')) return true;
+        if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || e.code === 'Digit1')) return true;
+        return Boolean(matchFocusChromeShortcut(e));
+      },
       onSessionsChanged: () => {
         syncAgentRunningBadge();
         if (isSplitMode && secondaryViewMode === 'agent') {
@@ -6763,7 +6797,7 @@
     return false;
   }
 
-  function checkImeSuggestion() {
+  function checkImeSuggestion(cachedStart, cachedEnd, cachedValue) {
     const isImeEnabled = !!(config.general && config.general.imeGuardian);
     if (!isImeEnabled || isPreviewMode || isComposing) {
       activeImeSuggestion = null;
@@ -6775,14 +6809,14 @@
       return false;
     }
 
-    const cursor = editorEl.selectionStart;
-    const end = editorEl.selectionEnd;
+    const cursor = typeof cachedStart === 'number' ? cachedStart : editorEl.selectionStart;
+    const end = typeof cachedEnd === 'number' ? cachedEnd : editorEl.selectionEnd;
     if (cursor !== end) {
       activeImeSuggestion = null;
       return false;
     }
 
-    const value = editorEl.value;
+    const value = typeof cachedValue === 'string' ? cachedValue : editorEl.value;
     const suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
     if (suggestion) {
       currentAutocompleteReqId = '';
@@ -6899,14 +6933,14 @@
     return true;
   }
 
-  function triggerAutocompleteDebounced() {
+  function triggerAutocompleteDebounced(cachedStart, cachedEnd, cachedValue) {
     if (autocompleteTimer) {
       clearTimeout(autocompleteTimer);
       autocompleteTimer = null;
     }
 
     // Instant synchronous check for IME Guardian suggestion first
-    if (checkImeSuggestion()) {
+    if (checkImeSuggestion(cachedStart, cachedEnd, cachedValue)) {
       return; // IME Guardian suggestion is active, bypass LLM network request
     }
 
@@ -6915,8 +6949,9 @@
     if (!config.autocomplete.enabled || isPreviewMode || isComposing) return;
 
     const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
-    const cursorPos = editorEl.selectionStart;
-    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(editorEl.value.charAt(cursorPos - 1));
+    const cursorPos = typeof cachedStart === 'number' ? cachedStart : editorEl.selectionStart;
+    const valForBoundary = typeof cachedValue === 'string' ? cachedValue : editorEl.value;
+    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(valForBoundary.charAt(cursorPos - 1));
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(async () => {
@@ -7833,93 +7868,6 @@
     });
   }
 
-  function buildFallbackSykiApi() {
-    const syncTabFromEditor = (ed) => {
-      const curTab = getActiveTab();
-      if (curTab && ed) {
-        curTab.content = ed.value;
-        curTab.isDirty = true;
-        renderTabs();
-        updateLineNumbers();
-        updateStatusBar();
-      }
-    };
-    return {
-      editor: {
-        getText: () => {
-          const ed = getActiveEditor();
-          return ed ? ed.value : '';
-        },
-        setText: (text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          ed.setSelectionRange(0, ed.value.length);
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        },
-        insert: (text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        },
-        replaceSelection: (text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        },
-        replaceRange: (from, to, text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          const start = Math.max(0, Math.min(ed.value.length, Number(from) || 0));
-          const end = Math.max(start, Math.min(ed.value.length, Number(to) || 0));
-          ed.setSelectionRange(start, end);
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        }
-      },
-      ui: {
-        notify: (message, opts) => {
-          showMessage(String(message == null ? '' : message), (opts && opts.durationMs) || 3000);
-          return true;
-        },
-        toast: (message) => {
-          showMessage(String(message == null ? '' : message), 3000);
-          return true;
-        }
-      },
-      exec: {
-        generateImage: () => {
-          generateImageFromMermaid();
-          return true;
-        }
-      }
-    };
-  }
-
-  async function executeSykiActionPlan(planOrRaw, opts) {
-    if (!window.ActionPlan || typeof window.ActionPlan.executePlan !== 'function') {
-      return { ok: false, results: [], error: 'ActionPlan module not loaded' };
-    }
-    const api = (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki)
-      ? pluginPlatformState.platform.syki
-      : buildFallbackSykiApi();
-    return window.ActionPlan.executePlan(planOrRaw, api, opts || {});
-  }
-
-  if (typeof window !== 'undefined') {
-    window.sykiActionPlan = {
-      parse: (raw) => window.ActionPlan ? window.ActionPlan.parsePlan(raw) : null,
-      validate: (plan) => window.ActionPlan ? window.ActionPlan.validatePlan(plan) : null,
-      execute: executeSykiActionPlan,
-    };
-  }
-
   async function startLlmTask(opts) {
     const o = opts || {};
     if (!o.tabId || !getTab(o.tabId) || !o.anchorText || typeof o.prompt !== 'string') return null;
@@ -7951,7 +7899,6 @@
       isTask: true,
       isSykiDiagram: !!o.isSykiDiagram,
       llmCfg: o.llmCfg || null,
-      isActionPlan: !!o.isActionPlan,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
       slot: o.slot ? String(o.slot) : '',
@@ -8753,18 +8700,6 @@
         }
       } else {
         cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
-      }
-    }
-    if (!errorText && reqInfo.isActionPlan && window.ActionPlan) {
-      try {
-        const parsedPlan = window.ActionPlan.parsePlan(cleanedResult);
-        executeSykiActionPlan(parsedPlan).then((execRes) => {
-          if (execRes && !execRes.ok && execRes.error) {
-            showMessage(`ActionPlan error: ${execRes.error}`, 4000);
-          }
-        }).catch(() => {});
-      } catch (planErr) {
-        // Non-plan text output falls through cleanly into the note
       }
     }
 
@@ -10410,9 +10345,9 @@
       }
     }, duration || 2500);
   }
-  // Exposed so slot_agent.js / jev_action.js can surface their own status toasts
+  // Exposed so helper modules can surface their own status toasts
   // (e.g. "no slot found" / "already running") through the same status-bar message
-  // area, the same way getCharPixelCoords / getActiveEditorEl are shared.
+  // area, the same way getCharPixelCoords is shared.
   window.showMessage = showMessage;
 
   // A message or structured RPC Error from the backend in the active UI language (see go_text.js).
@@ -10443,20 +10378,33 @@
   function onEditorInput(targetEditor, targetTab, skipAutocomplete = false) {
     const editor = targetEditor || getActiveEditor();
     const tab = targetTab || (editor === editorSecondary ? getTab(secondaryTabId) : getTab(activeTabId));
+    let cachedSelStart;
+    let cachedSelEnd;
+    let cachedVal;
     if (tab && editor) {
-      tab.content = editor.value;
-      recordAutoHistory(editor, tab);
+      cachedVal = editor.value;
+      tab.content = cachedVal;
+      const biHint = editor === getActiveEditor() ? pendingBeforeInput.get(editor) : null;
+      const biActive = !!(biHint && biHint.active);
+      const biStart = biActive ? biHint.start : -1;
+      if (biActive) {
+        noteStatusLineEdit(cachedVal, biStart);
+      } else {
+        lastLineCountText = null;
+      }
+      cachedSelStart = editor.selectionStart;
+      cachedSelEnd = editor.selectionEnd;
+      recordAutoHistory(editor, tab, cachedSelStart, cachedSelEnd);
       if (!tab.isDirty) {
         tab.isDirty = true;
         patchTabItem(tab.id); // the dot, once; nothing here runs again for the next keystroke
       }
 
       // Zero-Taxonomy: If tab is unfiled/untitled, update tab title dynamically from 1st line
-      if (tab.isAutoTitle && !tab.path) {
-        const val = editor.value;
-        const headLen = val.length < 1024 ? val.length : 1024;
-        if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !val.startsWith(tab._lastTitleHead)) {
-          const headSlice = val.slice(0, 1024);
+      if (tab.isAutoTitle && !tab.path && (!biActive || biStart < 1024 || typeof tab._lastTitleHead !== 'string')) {
+        const headLen = cachedVal.length < 1024 ? cachedVal.length : 1024;
+        if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !cachedVal.startsWith(tab._lastTitleHead)) {
+          const headSlice = cachedVal.slice(0, 1024);
           tab._lastTitleHead = headSlice;
           const newTitle = deriveTitleFromContent(headSlice);
           if (newTitle && tab.title !== `${newTitle}.md`) {
@@ -10470,10 +10418,10 @@
 
       // Sync between primary and secondary editor if editing the same note
       if (isSplitMode && secondaryViewMode === 'editor' && secondaryTabId === activeTabId) {
-        if (editor === editorEl && editorSecondary && editorSecondary.value !== editorEl.value) {
+        if (editor === editorEl && editorSecondary && editorSecondary.value !== cachedVal) {
           mirrorEditorText(editorSecondary, editorEl);
           scheduleUpdateSecondaryLineNumbers();
-        } else if (editor === editorSecondary && editorEl && editorEl.value !== editorSecondary.value) {
+        } else if (editor === editorSecondary && editorEl && editorEl.value !== cachedVal) {
           mirrorEditorText(editorEl, editorSecondary);
           scheduleUpdateLineNumbers();
         }
@@ -10503,7 +10451,11 @@
 
     // Trigger local LLM autocomplete
     if (skipAutocomplete !== true) {
-      triggerAutocompleteDebounced();
+      if (editor === editorEl && typeof cachedSelStart === 'number') {
+        triggerAutocompleteDebounced(cachedSelStart, cachedSelEnd, cachedVal);
+      } else {
+        triggerAutocompleteDebounced();
+      }
     }
     syncCodeBlockIMEMode(editor);
 
@@ -17368,15 +17320,25 @@ OUTPUT FORMAT:
         return;
       }
     }
-    // Focus isolation: when the embedded terminal has keyboard focus, let Ctrl+C/Ctrl+N/Ctrl+//Tab go directly to the PTY.
+    // Focus isolation: when the embedded terminal has keyboard focus, let Ctrl+C/Ctrl+N/Ctrl+//Tab go directly to the PTY,
+    // while still honoring host exit shortcuts (Ctrl/Cmd+1 and focusChrome / Shift+focusChrome).
     if (window.TerminalPane && window.TerminalPane.isTerminalElement(document.activeElement)) {
-      if (isCtrl && (e.key === '1' || e.key === '2')) {
+      if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || e.key === '2')) {
         e.preventDefault();
         if (e.key === '1' && editorEl) {
           editorEl.focus();
           activePane = 'primary';
           updatePaneFocusClasses();
           renderTabs();
+        }
+        return;
+      }
+      if (chromeOverlay) {
+        const focusChromeMatch = matchFocusChromeShortcut(e);
+        if (focusChromeMatch && !isDialogOpen()) {
+          e.preventDefault();
+          chromeOverlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
+          return;
         }
       }
       return;
@@ -17590,13 +17552,10 @@ OUTPUT FORMAT:
     // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
     // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
     if (chromeOverlay) {
-      const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
-      const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
-      const backwards = e.shiftKey && !chordHasShift;
-      const asPressed = backwards ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false } : e;
-      if (matchShortcut(asPressed, focusChromeChord) && !isDialogOpen()) {
+      const focusChromeMatch = matchFocusChromeShortcut(e);
+      if (focusChromeMatch && !isDialogOpen()) {
         e.preventDefault();
-        chromeOverlay.focusBar(backwards ? -1 : 1);
+        chromeOverlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
         return;
       }
     }
@@ -20018,6 +19977,18 @@ OUTPUT FORMAT:
       return e.key === target || e.code === punctCode;
     }
     return (e.key && e.key.toUpperCase() === target) || (e.code && e.code.toUpperCase() === 'KEY' + target);
+  }
+
+  function matchFocusChromeShortcut(e) {
+    if (!e) return null;
+    const focusChromeChord = (config.shortcuts && config.shortcuts.focusChrome) || 'F6';
+    const chordHasShift = /(^|\+)shift(\+|$)/i.test(focusChromeChord);
+    const backwards = Boolean(e.shiftKey) && !chordHasShift;
+    const asPressed = backwards
+      ? { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, altKey: e.altKey, shiftKey: false }
+      : e;
+    if (!matchShortcut(asPressed, focusChromeChord)) return null;
+    return { backwards };
   }
 
   function updateShortcutLabels() {
@@ -23892,10 +23863,10 @@ OUTPUT FORMAT:
   let sessionSavePending = false;
   let sessionSavePendingSync = false;
 
-  async function performSessionSavePass(useSync) {
+  async function performSessionSavePass(useSync, skipLocalCache) {
     if (isSecondaryWindow || config.general.restoreSession === false) return;
     cancelPendingSessionSaveTimer();
-    writeLocalSessionCache();
+    if (!skipLocalCache) writeLocalSessionCache();
 
     const hasSync = !!(window.backend && typeof window.backend.saveSessionDeltaSync === 'function');
     const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
@@ -23931,11 +23902,13 @@ OUTPUT FORMAT:
 
     const runLoop = (async () => {
       let nextSync = !!useSync;
+      let firstPass = true;
       try {
         while (true) {
           sessionSavePending = false;
           sessionSavePendingSync = false;
-          await performSessionSavePass(nextSync);
+          await performSessionSavePass(nextSync, firstPass);
+          firstPass = false;
           if (!sessionSavePending) break;
           nextSync = sessionSavePendingSync;
         }
@@ -26462,6 +26435,7 @@ OUTPUT FORMAT:
       return Promise.resolve();
     }
     const scripts = [
+      'js/syki_api_utils.js?v=1.0.0',
       'js/syki_api_core.js?v=1.0.0',
       'js/syki_api_flow.js?v=1.0.0',
       'js/syki_api_ext.js?v=1.0.0',

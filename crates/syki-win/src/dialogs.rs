@@ -14,8 +14,8 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, IShellItem,
-    SHCreateItemFromParsingName, ShellExecuteW, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
-    FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    SHCreateItemFromParsingName, ShellExecuteW, FILEOPENDIALOGOPTIONS, FOS_FILEMUSTEXIST,
+    FOS_FORCEFILESYSTEM, FOS_OVERWRITEPROMPT, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
@@ -513,21 +513,26 @@ pub fn save_file_filter_spec(
     }
 }
 
-/// Opens a native Win32 File Open dialog for Markdown/text notes.
-pub fn pick_open_file(
-    owner: Option<HWND>,
-    start_dir: Option<&Path>,
-    locale: UiLocale,
-) -> Result<Option<PathBuf>, String> {
+fn create_file_dialog<T: windows::core::Interface>(
+    clsid: &windows::core::GUID,
+    class_name: &str,
+    extra_options: FILEOPENDIALOGOPTIONS,
+) -> Result<IFileDialog, String> {
     ensure_com_initialized();
-    let dialog: IFileOpenDialog = unsafe {
-        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("CoCreateInstance(FileOpenDialog) failed: {e}"))?
+    let dialog: T = unsafe {
+        CoCreateInstance(clsid, None, CLSCTX_INPROC_SERVER)
+            .map_err(|e| format!("CoCreateInstance({class_name}) failed: {e}"))?
     };
     let file_dialog: IFileDialog = windows::core::Interface::cast(&dialog)
         .map_err(|e| format!("cast IFileDialog failed: {e}"))?;
+    unsafe {
+        let opts = file_dialog.GetOptions().unwrap_or_default();
+        let _ = file_dialog.SetOptions(opts | extra_options);
+    }
+    Ok(file_dialog)
+}
 
-    let specs = open_file_filter_specs(locale);
+fn set_dialog_file_types(file_dialog: &IFileDialog, specs: &[(&str, &str)]) {
     let filter_hstrings: Vec<(HSTRING, HSTRING)> = specs
         .iter()
         .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
@@ -539,11 +544,26 @@ pub fn pick_open_file(
             pszSpec: PCWSTR(spec.as_ptr()),
         })
         .collect();
-
     unsafe {
-        let opts = file_dialog.GetOptions().unwrap_or_default();
-        let _ = file_dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
         let _ = file_dialog.SetFileTypes(&filters);
+    }
+}
+
+/// Opens a native Win32 File Open dialog for Markdown/text notes.
+pub fn pick_open_file(
+    owner: Option<HWND>,
+    start_dir: Option<&Path>,
+    locale: UiLocale,
+) -> Result<Option<PathBuf>, String> {
+    let file_dialog = create_file_dialog::<IFileOpenDialog>(
+        &FileOpenDialog,
+        "FileOpenDialog",
+        FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST,
+    )?;
+
+    let specs = open_file_filter_specs(locale);
+    set_dialog_file_types(&file_dialog, &specs);
+    unsafe {
         let _ = file_dialog.SetFileTypeIndex(1);
     }
 
@@ -561,32 +581,16 @@ pub fn pick_save_file_with_kind(
     kind: SaveFileKind,
     locale: UiLocale,
 ) -> Result<Option<PathBuf>, String> {
-    ensure_com_initialized();
-    let dialog: IFileSaveDialog = unsafe {
-        CoCreateInstance(&FileSaveDialog, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("CoCreateInstance(FileSaveDialog) failed: {e}"))?
-    };
-    let file_dialog: IFileDialog = windows::core::Interface::cast(&dialog)
-        .map_err(|e| format!("cast IFileDialog failed: {e}"))?;
+    let file_dialog = create_file_dialog::<IFileSaveDialog>(
+        &FileSaveDialog,
+        "FileSaveDialog",
+        FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT,
+    )?;
 
     let (specs, default_ext) = save_file_filter_spec(kind, locale);
-    let filter_hstrings: Vec<(HSTRING, HSTRING)> = specs
-        .iter()
-        .map(|(name, spec)| (HSTRING::from(*name), HSTRING::from(*spec)))
-        .collect();
-    let filters: Vec<COMDLG_FILTERSPEC> = filter_hstrings
-        .iter()
-        .map(|(name, spec)| COMDLG_FILTERSPEC {
-            pszName: PCWSTR(name.as_ptr()),
-            pszSpec: PCWSTR(spec.as_ptr()),
-        })
-        .collect();
     let default_ext_h = HSTRING::from(default_ext);
-
+    set_dialog_file_types(&file_dialog, &specs);
     unsafe {
-        let opts = file_dialog.GetOptions().unwrap_or_default();
-        let _ = file_dialog.SetOptions(opts | FOS_FORCEFILESYSTEM | FOS_OVERWRITEPROMPT);
-        let _ = file_dialog.SetFileTypes(&filters);
         let _ = file_dialog.SetDefaultExtension(&default_ext_h);
     }
 
@@ -615,18 +619,11 @@ pub fn pick_folder(
     owner: Option<HWND>,
     start_dir: Option<&Path>,
 ) -> Result<Option<PathBuf>, String> {
-    ensure_com_initialized();
-    let dialog: IFileOpenDialog = unsafe {
-        CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)
-            .map_err(|e| format!("CoCreateInstance(FileOpenDialog) failed: {e}"))?
-    };
-    let file_dialog: IFileDialog = windows::core::Interface::cast(&dialog)
-        .map_err(|e| format!("cast IFileDialog failed: {e}"))?;
-
-    unsafe {
-        let opts = file_dialog.GetOptions().unwrap_or_default();
-        let _ = file_dialog.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    }
+    let file_dialog = create_file_dialog::<IFileOpenDialog>(
+        &FileOpenDialog,
+        "FileOpenDialog",
+        FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM,
+    )?;
 
     if let Some(dir) = start_dir {
         set_initial_folder(&file_dialog, dir);

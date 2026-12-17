@@ -129,6 +129,7 @@
   let statusSeq = 0;
   let timer = null;
   let running = false;
+  let progressAnnounced = false;
   let pendingConfirm = null; // { rebuild } of a large run that waits for "Go ahead"
   let bound = false;
   let loaded = false;
@@ -136,6 +137,18 @@
   const $ = (id) => (doc ? doc.getElementById(id) : null);
   const setHidden = (el, hidden) => { if (el) el.classList.toggle('hidden', !!hidden); };
   const hasBackend = () => !!(backend && typeof backend.semanticStatus === 'function');
+
+  function announceStatus(text, politeness) {
+    if (!text) return;
+    const a11y = (global && global.A11y) || (typeof window !== 'undefined' && window.A11y);
+    if (a11y && typeof a11y.announce === 'function') {
+      a11y.announce(text, politeness || 'polite', doc);
+    }
+  }
+
+  function isFocusableControl(el) {
+    return !!(el && !el.disabled && !(el.classList && el.classList.contains('hidden')) && typeof el.focus === 'function');
+  }
 
   function setLine(id, text, kind) {
     const el = $(id);
@@ -164,14 +177,37 @@
   }
 
   function renderButtons() {
+    const btnUpdate = $('btn-semantic-update');
+    const btnRebuild = $('btn-semantic-rebuild');
+    const btnGo = $('btn-semantic-go');
+    const btnCancel = $('btn-semantic-cancel');
+    const syncButtons = [btnUpdate, btnRebuild, btnGo, btnCancel].filter(Boolean);
+    const active = doc && doc.activeElement;
+    const wasSyncBtnFocused = !!(active && syncButtons.indexOf(active) !== -1);
+
     const act = allowedActions(lastStatus, running);
-    const set = (id, enabled) => { const el = $(id); if (el) el.disabled = !enabled; };
-    set('btn-semantic-update', act.update && !pendingConfirm);
-    set('btn-semantic-rebuild', act.rebuild && !pendingConfirm);
-    setHidden($('btn-semantic-cancel'), !running);
-    setHidden($('btn-semantic-go'), !pendingConfirm);
-    setHidden($('btn-semantic-update'), running);
-    setHidden($('btn-semantic-rebuild'), running);
+    const set = (el, enabled) => { if (el) el.disabled = !enabled; };
+    set(btnUpdate, act.update && !pendingConfirm);
+    set(btnRebuild, act.rebuild && !pendingConfirm);
+    setHidden(btnCancel, !running);
+    setHidden(btnGo, !pendingConfirm);
+    setHidden(btnUpdate, running);
+    setHidden(btnRebuild, running);
+
+    if (wasSyncBtnFocused && !isFocusableControl(active)) {
+      const fallback = $('cfg-semantic-enabled');
+      const order = running
+        ? [btnCancel, fallback]
+        : pendingConfirm
+          ? [btnGo, btnUpdate, btnRebuild, fallback]
+          : [btnUpdate, btnRebuild, fallback];
+      for (let i = 0; i < order.length; i++) {
+        if (isFocusableControl(order[i])) {
+          order[i].focus();
+          break;
+        }
+      }
+    }
   }
 
   function render(status) {
@@ -230,13 +266,20 @@
     timer = global.setTimeout(refresh, REFRESH_DELAY_MS);
   }
 
-  function showResult(text, kind) { setLine('semantic-index-result', text, kind); }
+  function showResult(text, kind) {
+    setLine('semantic-index-result', text, kind);
+    if (text) announceStatus(text, kind === 'warn' ? 'assertive' : 'polite');
+  }
 
   async function runUpdate(rebuild, yes) {
     if (running || !hasBackend()) return;
     pendingConfirm = null;
+    progressAnnounced = false;
     showResult('', '');
-    setLine('semantic-index-progress', t('semanticProgress', { files: 0, filesTotal: 0, texts: 0, textsTotal: 0 }), 'note');
+    const startText = t('semanticProgress', { files: 0, filesTotal: 0, texts: 0, textsTotal: 0 });
+    setLine('semantic-index-progress', startText, 'note');
+    announceStatus(startText, 'polite');
+    progressAnnounced = true;
     setBusy(true);
     try {
       let res = await backend.semanticUpdate(currentSection(), !!rebuild, !!yes);
@@ -257,6 +300,7 @@
         showResult(t('semanticConfirmLarge', { texts: q.texts, host: q.host }), 'warn');
       } else showResult(t('semanticFailed', { message: oneLine(err) }), 'warn');
     } finally {
+      progressAnnounced = false;
       setLine('semantic-index-progress', '', '');
       setBusy(false);
       refresh();
@@ -265,7 +309,12 @@
 
   function onProgress(files, filesTotal, texts, textsTotal) {
     if (!running) return;
-    setLine('semantic-index-progress', t('semanticProgress', { files: files, filesTotal: filesTotal, texts: texts, textsTotal: textsTotal }), 'note');
+    const msg = t('semanticProgress', { files: files, filesTotal: filesTotal, texts: texts, textsTotal: textsTotal });
+    setLine('semantic-index-progress', msg, 'note');
+    if (!progressAnnounced) {
+      progressAnnounced = true;
+      announceStatus(msg, 'polite');
+    }
   }
 
   function bind() {
@@ -325,6 +374,7 @@
     set('cfg-semantic-model', m.model || '');
     set('cfg-semantic-api-key', m.apiKey || '');
     pendingConfirm = null;
+    progressAnnounced = false;
     lastStatus = null;
     consentChecked = false;
     loaded = true;

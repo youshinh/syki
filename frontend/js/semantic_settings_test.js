@@ -201,8 +201,168 @@ function fakeDoc() {
   assert.strictEqual(cancelCalled, 1);
   assert.strictEqual(doc.els['semantic-index-result'].textContent, 'semanticCancelled');
   assert.strictEqual(doc.els['btn-semantic-cancel'].classList.contains('hidden'), true, 'cancel button hidden after cancellation');
+})().then(async function testFocusTransferAndAnnouncements() {
+  function makeInteractiveDoc() {
+    const listeners = {};
+    const doc = { activeElement: null, els: {}, getElementById: (id) => doc.els[id] || null };
+    IDS.forEach((id) => {
+      const classes = new Set(id === 'btn-semantic-go' || id === 'btn-semantic-cancel' ? ['hidden'] : []);
+      const el = {
+        id,
+        value: '',
+        checked: false,
+        textContent: '',
+        disabled: false,
+        focusCalls: 0,
+        focus() {
+          this.focusCalls++;
+          doc.activeElement = el;
+        },
+        classList: {
+          toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          contains: (c) => classes.has(c)
+        },
+        addEventListener(type, fn) {
+          (listeners[id + ':' + type] = listeners[id + ':' + type] || []).push(fn);
+        }
+      };
+      doc.els[id] = el;
+    });
+    return { doc, listeners };
+  }
+
+  function loadFresh(backend, doc) {
+    delete require.cache[require.resolve('./semantic_settings.js')];
+    const mod = require('./semantic_settings.js');
+    mod.init({ t, backend, doc });
+    return mod;
+  }
+
+  const prevA11y = global.A11y;
+  const announcements = [];
+  global.A11y = {
+    announce(msg, politeness, d) {
+      announcements.push({ msg, politeness, doc: d });
+      return msg;
+    }
+  };
+
+  try {
+    // 1. Start -> Cancel -> Idle (update), plus progress throttling and polite/assertive announcements
+    {
+      const { doc, listeners } = makeInteractiveDoc();
+      let resolveUpdate;
+      let rejectUpdate;
+      let currentStatus = {
+        enabled: true, model: 'bge-m3', local: true, consent_given: true,
+        destination: '127.0.0.1:11434', exists: true, corrupt: false
+      };
+      const backend = {
+        semanticStatus: () => Promise.resolve(currentStatus),
+        semanticUpdate: () => new Promise((res, rej) => { resolveUpdate = res; rejectUpdate = rej; }),
+        cancelSemanticUpdate: () => { rejectUpdate(new Error('cancelled')); return Promise.resolve(true); }
+      };
+      const mod = loadFresh(backend, doc);
+      mod.load({ semantic: { enabled: true, model: { baseUrl: 'http://localhost:11434', model: 'bge-m3' } } });
+      await new Promise((r) => setTimeout(r, 0));
+
+      announcements.length = 0;
+      doc.els['btn-semantic-update'].focus();
+      (listeners['btn-semantic-update:click'] || []).forEach((fn) => fn());
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-cancel'], 'starting update moves focus to Stop button');
+      assert.strictEqual(announcements.length, 1, 'start transition announces progress once');
+      assert.strictEqual(announcements[0].politeness, 'polite');
+
+      // Rapid progress ticks update visual text without flooding A11y.announce
+      global.__semanticProgress(1, 10, 4, 40);
+      global.__semanticProgress(5, 10, 20, 40);
+      assert.strictEqual(announcements.length, 1, 'rapid progress ticks must not flood A11y.announce');
+
+      // Cancel moves focus back to Update and announces politely
+      (listeners['btn-semantic-cancel:click'] || []).forEach((fn) => fn());
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-update'], 'cancelling moves focus back to Update button');
+      assert.strictEqual(announcements.length, 2);
+      assert.strictEqual(announcements[1].msg, 'semanticCancelled');
+      assert.strictEqual(announcements[1].politeness, 'polite');
+
+      // 2. Confirm-required moves focus to Go ahead, then Go ahead moves focus to Stop, then ok completion moves back to Update
+      announcements.length = 0;
+      doc.els['btn-semantic-update'].focus();
+      (listeners['btn-semantic-update:click'] || []).forEach((fn) => fn());
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-cancel']);
+      rejectUpdate(new Error('confirm_required: 1500 chunk texts to api.example.com'));
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-go'], 'confirm_required moves focus to Go ahead button');
+      assert.strictEqual(announcements[announcements.length - 1].politeness, 'assertive', 'warn result announces assertively');
+
+      (listeners['btn-semantic-go:click'] || []).forEach((fn) => fn());
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-cancel'], 'confirming moves focus to Stop button');
+      resolveUpdate({ seconds: 2, embedded: 5, files_changed: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-update'], 'completion moves focus back to Update button');
+      assert.strictEqual(announcements[announcements.length - 1].politeness, 'polite', 'ok result announces politely');
+
+      // 3. Corrupt index (update disabled, rebuild enabled) falls back to Rebuild
+      currentStatus = {
+        enabled: true, model: 'bge-m3', local: true, consent_given: true,
+        destination: '127.0.0.1:11434', exists: true, corrupt: true
+      };
+      await mod.refresh();
+      assert.strictEqual(doc.activeElement, doc.els['btn-semantic-rebuild'], 'disabling focused Update moves focus to Rebuild');
+
+      // 4. Both Update and Rebuild disabled falls back to #cfg-semantic-enabled
+      currentStatus = {
+        enabled: false, model: 'bge-m3', local: true, consent_given: true,
+        destination: '127.0.0.1:11434', exists: false, corrupt: false
+      };
+      await mod.refresh();
+      assert.strictEqual(doc.activeElement, doc.els['cfg-semantic-enabled'], 'disabling all sync buttons falls back to #cfg-semantic-enabled');
+
+      // 5. Non-focused state: focus outside .semantic-buttons is never stolen
+      currentStatus = {
+        enabled: true, model: 'bge-m3', local: true, consent_given: true,
+        destination: '127.0.0.1:11434', exists: true, corrupt: false
+      };
+      doc.els['cfg-semantic-model'].focus();
+      await mod.refresh();
+      assert.strictEqual(doc.activeElement, doc.els['cfg-semantic-model'], 'refresh must not steal focus from outside .semantic-buttons');
+      (listeners['btn-semantic-update:click'] || []).forEach((fn) => fn());
+      assert.strictEqual(doc.activeElement, doc.els['cfg-semantic-model'], 'sync start must not steal focus when a sync button was not focused');
+      resolveUpdate({ seconds: 1, embedded: 0, files_changed: 0 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(doc.activeElement, doc.els['cfg-semantic-model'], 'sync completion must not steal focus from outside .semantic-buttons');
+    }
+
+    // 6. Missing global.A11y is handled safely without throwing
+    delete global.A11y;
+    {
+      const { doc, listeners } = makeInteractiveDoc();
+      let resolveUpdate;
+      const backend = {
+        semanticStatus: () => Promise.resolve({
+          enabled: true, model: 'bge-m3', local: true, consent_given: true,
+          destination: '127.0.0.1:11434', exists: true, corrupt: false
+        }),
+        semanticUpdate: () => new Promise((res) => { resolveUpdate = res; })
+      };
+      const mod = loadFresh(backend, doc);
+      mod.load({ semantic: { enabled: true, model: { baseUrl: 'http://localhost:11434', model: 'bge-m3' } } });
+      await new Promise((r) => setTimeout(r, 0));
+      (listeners['btn-semantic-update:click'] || []).forEach((fn) => fn());
+      resolveUpdate({ seconds: 1, embedded: 1, files_changed: 1 });
+      await new Promise((r) => setTimeout(r, 0));
+      assert.strictEqual(doc.els['semantic-index-result'].textContent, 'semanticDone');
+    }
+  } finally {
+    if (prevA11y === undefined) delete global.A11y;
+    else global.A11y = prevA11y;
+  }
+
   console.log('semantic_settings tests passed');
-})().catch((err) => {
+}).catch((err) => {
   console.error(err);
   process.exit(1);
 });
