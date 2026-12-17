@@ -2756,7 +2756,8 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     use crate::test_http::{
-        spawn_one_shot_http_server, spawn_one_shot_json_server, MockHttpResponse,
+        spawn_one_shot_http_server, spawn_one_shot_json_server, unused_loopback_port,
+        MockHttpResponse, MockHttpServer,
     };
     use crate::test_support::make_stored_zip;
 
@@ -3431,8 +3432,6 @@ mod tests {
 
     #[test]
     fn transcribe_audio_async_and_install_speech_part_async_redact_url_secrets() {
-        use std::net::TcpListener;
-
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -3493,9 +3492,7 @@ mod tests {
         }
 
         // 2) Transport error on closed local port -> transcribe_audio_async
-        let closed_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-        let closed_port = closed_listener.local_addr().unwrap().port();
-        drop(closed_listener);
+        let closed_port = unused_loopback_port();
 
         let (tx2, rx2) = std::sync::mpsc::channel();
         let sender2: EventSender = std::sync::Arc::new(move |evt| {
@@ -3533,9 +3530,7 @@ mod tests {
         );
 
         // 3) Transport error on closed local port -> install_speech_part_async
-        let closed_dl_listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
-        let closed_dl_port = closed_dl_listener.local_addr().unwrap().port();
-        drop(closed_dl_listener);
+        let closed_dl_port = unused_loopback_port();
 
         let (tx3, rx3) = std::sync::mpsc::channel();
         let sender3: EventSender = std::sync::Arc::new(move |evt| {
@@ -4026,56 +4021,6 @@ mod tests {
 
     #[test]
     fn transcribe_cloud_single_omits_foreign_keys_on_generate_content_and_interactions() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        fn spawn_capture_server(
-            resp_body: &'static str,
-        ) -> (String, std::thread::JoinHandle<String>) {
-            let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
-            let addr = listener.local_addr().unwrap();
-            let handle = std::thread::spawn(move || {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
-                let mut buf = Vec::new();
-                let mut tmp = [0u8; 4096];
-                loop {
-                    match stream.read(&mut tmp) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            buf.extend_from_slice(&tmp[..n]);
-                            if let Some(h_end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-                                let headers = String::from_utf8_lossy(&buf[..h_end]).to_string();
-                                let cl = headers
-                                    .lines()
-                                    .find_map(|l| {
-                                        let (k, v) = l.split_once(':')?;
-                                        k.eq_ignore_ascii_case("content-length")
-                                            .then(|| v.trim().parse::<usize>().ok())
-                                            .flatten()
-                                    })
-                                    .unwrap_or(0);
-                                if buf.len() >= h_end + 4 + cl {
-                                    break;
-                                }
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                }
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    resp_body.len(),
-                    resp_body
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                let _ = stream.shutdown(std::net::Shutdown::Write);
-                String::from_utf8_lossy(&buf).to_string()
-            });
-            (format!("http://{addr}"), handle)
-        }
-
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -4095,10 +4040,12 @@ mod tests {
         let audio_b64 = STANDARD.encode(b"dummy-audio");
 
         // 1. generateContent path to custom local host must omit x-goog-api-key.
-        let (base_url, handle) =
-            spawn_capture_server(r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}"#);
+        let server = MockHttpServer::single(MockHttpResponse::json(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"hello"}]}}]}"#,
+        ));
         let cfg = json!({
-            "baseUrl": base_url,
+            "baseUrl": server.base_url(),
             "model": "gemini-2.5-flash",
             "apiKey": "",
             "timeout": 5
@@ -4106,17 +4053,21 @@ mod tests {
         let out = transcribe_cloud_single(&data_dir, &audio_b64, "audio/wav", &cfg)
             .expect("generateContent without key should succeed on custom host");
         assert_eq!(out, "hello");
-        let raw_req = handle.join().expect("server thread");
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
         assert!(
-            !raw_req.to_ascii_lowercase().contains("x-goog-api-key:"),
-            "foreign key leaked on generateContent: {raw_req}"
+            captured[0].header("x-goog-api-key").is_none(),
+            "foreign key leaked on generateContent: {}",
+            captured[0].raw()
         );
 
         // 2. interactions path to custom local host must also omit x-goog-api-key when empty.
-        let (base_url, handle) =
-            spawn_capture_server(r#"{"status":"completed","output_text":"world"}"#);
+        let server = MockHttpServer::single(MockHttpResponse::json(
+            "200 OK",
+            r#"{"status":"completed","output_text":"world"}"#,
+        ));
         let cfg = json!({
-            "baseUrl": base_url,
+            "baseUrl": server.base_url(),
             "model": "gemini-3.5-transcribe",
             "apiStyle": "interactions",
             "apiKey": "",
@@ -4125,15 +4076,20 @@ mod tests {
         let out = transcribe_cloud_single(&data_dir, &audio_b64, "audio/wav", &cfg)
             .expect("interactions without key should succeed on custom host");
         assert_eq!(out, "world");
-        let raw_req = handle.join().expect("server thread");
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
         assert!(
-            !raw_req.to_ascii_lowercase().contains("x-goog-api-key:"),
-            "foreign key leaked on interactions: {raw_req}"
+            captured[0].header("x-goog-api-key").is_none(),
+            "foreign key leaked on interactions: {}",
+            captured[0].raw()
         );
 
         // 3. Matching-host slot in config.json IS borrowed and sent via x-goog-api-key.
-        let (base_url, handle) =
-            spawn_capture_server(r#"{"status":"completed","output_text":"matched"}"#);
+        let server = MockHttpServer::single(MockHttpResponse::json(
+            "200 OK",
+            r#"{"status":"completed","output_text":"matched"}"#,
+        ));
+        let base_url = server.base_url().to_string();
         std::fs::write(
             data_dir.join("config.json"),
             json!({
@@ -4152,12 +4108,13 @@ mod tests {
         let out = transcribe_cloud_single(&data_dir, &audio_b64, "audio/wav", &cfg)
             .expect("interactions with matching-host fallback key should succeed");
         assert_eq!(out, "matched");
-        let raw_req = handle.join().expect("server thread");
-        assert!(
-            raw_req
-                .to_ascii_lowercase()
-                .contains("x-goog-api-key: same-host-secret"),
-            "expected matching-host key header: {raw_req}"
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(
+            captured[0].header("x-goog-api-key"),
+            Some("same-host-secret"),
+            "expected matching-host key header: {}",
+            captured[0].raw()
         );
 
         let _ = std::fs::remove_dir_all(data_dir);
@@ -4501,9 +4458,6 @@ mod tests {
 
     #[test]
     fn transcribe_audio_async_local_no_cache_and_no_fallback_policies() {
-        use std::net::TcpListener;
-        use std::sync::atomic::AtomicUsize;
-
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -4511,23 +4465,7 @@ mod tests {
         let data_dir = std::env::temp_dir().join(format!("syki-speech-nocache-{nanos}"));
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind guard server");
-        let addr = listener.local_addr().unwrap();
-        listener
-            .set_nonblocking(true)
-            .expect("set nonblocking listener");
-        let hits = std::sync::Arc::new(AtomicUsize::new(0));
-        let stop = std::sync::Arc::new(AtomicBool::new(false));
-        let hits_clone = hits.clone();
-        let stop_clone = stop.clone();
-        let server_handle = std::thread::spawn(move || {
-            while !stop_clone.load(Ordering::Acquire) {
-                if let Ok((_stream, _)) = listener.accept() {
-                    hits_clone.fetch_add(1, Ordering::SeqCst);
-                }
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        });
+        let guard = MockHttpServer::guard();
 
         let audio_b64 = STANDARD.encode(encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1));
 
@@ -4539,7 +4477,7 @@ mod tests {
         let cfg_no_cache = json!({
             "engine": "whisper-local",
             "noCache": true,
-            "baseUrl": format!("http://{addr}"),
+            "baseUrl": guard.base_url(),
             "model": "gemini-2.5-flash",
             "apiKey": "test-key",
             "timeout": 5,
@@ -4572,7 +4510,7 @@ mod tests {
             "noCache: true must not create files in voice-cache"
         );
         assert_eq!(
-            hits.load(Ordering::SeqCst),
+            guard.hits(),
             0,
             "cloudFallback: false must not contact cloud endpoint"
         );
@@ -4585,7 +4523,7 @@ mod tests {
         let cfg_rescue = json!({
             "engine": "whisper-local",
             "noCache": false,
-            "baseUrl": format!("http://{addr}"),
+            "baseUrl": guard.base_url(),
             "model": "gemini-2.5-flash",
             "apiKey": "test-key",
             "timeout": 5,
@@ -4618,13 +4556,12 @@ mod tests {
             "expected rescue cache file to remain on disk"
         );
         assert_eq!(
-            hits.load(Ordering::SeqCst),
+            guard.hits(),
             0,
             "cloudFallback: false must not contact cloud endpoint"
         );
 
-        stop.store(true, Ordering::Release);
-        server_handle.join().expect("guard server thread");
+        drop(guard);
         let _ = std::fs::remove_dir_all(data_dir);
     }
 

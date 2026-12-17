@@ -1276,91 +1276,38 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_sends_raw_completion_and_guards_side_effects() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
+        use crate::test_http::{MockHttpResponse, MockHttpServer};
 
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-
-        let handle = std::thread::spawn(move || {
-            for idx in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                let mut raw = Vec::new();
-                let mut tmp = [0u8; 4096];
-                let header_end;
-                loop {
-                    let n = stream.read(&mut tmp).unwrap();
-                    assert!(n > 0, "unexpected EOF reading headers");
-                    raw.extend_from_slice(&tmp[..n]);
-                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        header_end = pos + 4;
-                        break;
-                    }
-                }
-                let header_str = String::from_utf8_lossy(&raw[..header_end]).to_string();
-                assert!(header_str.starts_with("POST /completion "));
-                let content_len: usize = header_str
-                    .lines()
-                    .find_map(|l| {
-                        let (k, v) = l.split_once(':')?;
-                        if k.trim().eq_ignore_ascii_case("content-length") {
-                            v.trim().parse().ok()
-                        } else {
-                            None
-                        }
-                    })
-                    .unwrap_or(0);
-                while raw.len() < header_end + content_len {
-                    let n = stream.read(&mut tmp).unwrap();
-                    assert!(n > 0, "unexpected EOF reading body");
-                    raw.extend_from_slice(&tmp[..n]);
-                }
-                let req_json: Value =
-                    serde_json::from_slice(&raw[header_end..header_end + content_len]).unwrap();
-                assert_eq!(req_json["n_predict"], 1);
-                assert_eq!(req_json["temperature"], 0.0);
-                assert_eq!(req_json["n_probs"], 16);
-                assert_eq!(req_json["cache_prompt"], true);
-                assert!(req_json["prompt"].as_str().unwrap().ends_with("[OUT]\n"));
-
-                let resp_json = if idx == 0 {
-                    assert_eq!(req_json["grammar"], "root ::= [023456]");
-                    json!({
-                        "content": "6",
-                        "completion_probabilities": [{
-                            "token": "6",
-                            "top_logprobs": [
-                                {"token": "6", "logprob": -0.5},
-                                {"token": "0", "logprob": -0.7}
-                            ]
-                        }]
-                    })
-                } else {
-                    assert_eq!(req_json["grammar"], "root ::= [0-9A-B]");
-                    json!({
-                        "content": "B",
-                        "completion_probabilities": [{
-                            "token": "B",
-                            "top_logprobs": [
-                                {"token": "B", "logprob": -0.05},
-                                {"token": "0", "logprob": -4.0}
-                            ]
-                        }]
-                    })
-                };
-                let body = resp_json.to_string();
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    body.len(),
-                    body
-                );
-                stream.write_all(resp.as_bytes()).unwrap();
-            }
-        });
+        let resp1 = json!({
+            "content": "6",
+            "completion_probabilities": [{
+                "token": "6",
+                "top_logprobs": [
+                    {"token": "6", "logprob": -0.5},
+                    {"token": "0", "logprob": -0.7}
+                ]
+            }]
+        })
+        .to_string();
+        let resp2 = json!({
+            "content": "B",
+            "completion_probabilities": [{
+                "token": "B",
+                "top_logprobs": [
+                    {"token": "B", "logprob": -0.05},
+                    {"token": "0", "logprob": -4.0}
+                ]
+            }]
+        })
+        .to_string();
+        let server = MockHttpServer::scripted(vec![
+            MockHttpResponse::json("200 OK", resp1),
+            MockHttpResponse::json("200 OK", resp2),
+        ]);
 
         let cfg = LlmConfig {
             provider: "syki-decision".to_string(),
-            base_url: format!("http://127.0.0.1:{port}"),
+            base_url: server.base_url().to_string(),
             model: "syki-decision-v1".to_string(),
             ..Default::default()
         };
@@ -1405,7 +1352,22 @@ mod tests {
         assert_eq!(res2.choice_id, "opt_11");
         assert_eq!(res2.by, "model");
 
-        handle.join().unwrap();
+        let captured = server.finish();
+        assert_eq!(captured.len(), 2);
+        for (idx, req) in captured.iter().enumerate() {
+            assert!(req.request_line().starts_with("POST /completion "));
+            let req_json: Value = serde_json::from_str(req.body()).unwrap();
+            assert_eq!(req_json["n_predict"], 1);
+            assert_eq!(req_json["temperature"], 0.0);
+            assert_eq!(req_json["n_probs"], 16);
+            assert_eq!(req_json["cache_prompt"], true);
+            assert!(req_json["prompt"].as_str().unwrap().ends_with("[OUT]\n"));
+            if idx == 0 {
+                assert_eq!(req_json["grammar"], "root ::= [023456]");
+            } else {
+                assert_eq!(req_json["grammar"], "root ::= [0-9A-B]");
+            }
+        }
     }
 
     #[test]
@@ -1694,42 +1656,20 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_post_request_cancellation_returns_cancelled() {
-        use std::io::Write;
-        use std::net::TcpListener;
+        use crate::test_http::{MockHttpResponse, MockHttpServer};
         use std::sync::atomic::Ordering;
         use std::sync::Arc;
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
         let cancel_flag = Arc::new(AtomicBool::new(false));
         let server_flag = Arc::clone(&cancel_flag);
-
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().expect("accept");
-            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut raw = Vec::new();
-            let mut buf = [0u8; 4096];
-            while crate::test_http::complete_http_request_len(&raw).is_none() {
-                match stream.read(&mut buf) {
-                    Ok(0) => break,
-                    Ok(n) => raw.extend_from_slice(&buf[..n]),
-                    Err(_) => break,
-                }
-            }
+        let server = MockHttpServer::with_handler(1, move |_idx, _req| {
             server_flag.store(true, Ordering::SeqCst);
-            let body = r#"{"content":"0"}"#;
-            let resp = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                body.len(),
-                body
-            );
-            let _ = stream.write_all(resp.as_bytes());
-            let _ = stream.flush();
+            MockHttpResponse::json("200 OK", r#"{"content":"0"}"#)
         });
 
         let cfg = LlmConfig {
             provider: "syki-decision".to_string(),
-            base_url: format!("http://{addr}"),
+            base_url: server.base_url().to_string(),
             model: DECISION_MODEL_ID.to_string(),
             ..Default::default()
         };
@@ -1755,7 +1695,7 @@ mod tests {
             Some(cancel_flag.as_ref()),
             None,
         );
-        server.join().expect("server");
+        let _ = server.finish();
         assert_eq!(res.req_id, "dec-post-cancel");
         assert_eq!(res.choice_id, "b");
         assert_eq!(res.by, "cancelled");
@@ -1766,21 +1706,15 @@ mod tests {
 
     #[test]
     fn query_syki_decision_sync_timeout_returns_timeout_by() {
-        use std::net::TcpListener;
-        use std::sync::mpsc;
+        use crate::test_http::{MockHttpResponse, MockHttpServer};
 
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-        let addr = listener.local_addr().expect("addr");
-        let (done_tx, done_rx) = mpsc::channel::<()>();
-
-        let server = std::thread::spawn(move || {
-            let (_stream, _) = listener.accept().expect("accept");
-            let _ = done_rx.recv_timeout(Duration::from_secs(3));
-        });
+        let server = MockHttpServer::single(
+            MockHttpResponse::json("200 OK", "{}").with_delay(Duration::from_secs(3)),
+        );
 
         let cfg = LlmConfig {
             provider: "syki-decision".to_string(),
-            base_url: format!("http://{addr}"),
+            base_url: server.base_url().to_string(),
             model: DECISION_MODEL_ID.to_string(),
             ..Default::default()
         };
@@ -1806,8 +1740,7 @@ mod tests {
             None,
             None,
         );
-        let _ = done_tx.send(());
-        server.join().expect("server");
+        drop(server);
         assert_eq!(res.req_id, "dec-timeout");
         assert_eq!(res.choice_id, "a");
         assert_eq!(res.by, "timeout");
