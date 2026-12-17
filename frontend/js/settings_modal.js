@@ -704,6 +704,7 @@
       if (diagramEnabledCb) {
         diagramEnabledCb.disabled = !diagramInstalled;
         diagramEnabledCb.checked = diagramInstalled && Boolean(config.general && config.general.sykiDiagramEnabled);
+        syncDescribedByToken(diagramEnabledCb, 'diagram-enable-install-cue', !diagramInstalled);
       }
       const diagramEnabledLabel = byId('cfg-syki-diagram-enabled-label');
       if (diagramEnabledLabel && diagramEnabledLabel.classList) {
@@ -1010,7 +1011,21 @@
     return KNOWN_PRESET_BASE_URLS.has(current);
   }
 
-  const api = { create, inferBaseUrlForModel, shouldAutoFillBaseUrl, validateUrlValue, validateNumericValue };
+  function syncDescribedByToken(el, tokenId, active) {
+    if (!el || !tokenId || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+    const cur = String(el.getAttribute('aria-describedby') || '').trim();
+    const tokens = cur ? cur.split(/\s+/).filter((tok) => tok && tok !== tokenId) : [];
+    if (active) tokens.push(tokenId);
+    if (tokens.length > 0) {
+      el.setAttribute('aria-describedby', tokens.join(' '));
+    } else if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute('aria-describedby');
+    } else {
+      el.setAttribute('aria-describedby', '');
+    }
+  }
+
+  const api = { create, inferBaseUrlForModel, shouldAutoFillBaseUrl, validateUrlValue, validateNumericValue, syncDescribedByToken };
   global.SykiSettingsModal = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

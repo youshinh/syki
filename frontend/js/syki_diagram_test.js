@@ -625,7 +625,8 @@ const SD = require('./syki_diagram.js');
         contains: (c) => classes.has(c),
       },
       setAttribute: (k, v) => { attrs[k] = String(v); },
-      getAttribute: (k) => attrs[k],
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      removeAttribute: (k) => { delete attrs[k]; },
       addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
       appendChild: (c) => { node.childNodes.push(c); return c; },
       replaceChildren: (...cs) => { node.childNodes = cs; },
@@ -800,6 +801,8 @@ const SD = require('./syki_diagram.js');
   await api.refreshDiagramLocalUi();
   assert.equal(diagCb.disabled, true);
   assert.equal(diagCb.checked, false);
+  assert.equal(diagCb.getAttribute('aria-describedby'), 'diagram-enable-install-cue');
+  assert.equal(diagInstallBtn.getAttribute('aria-describedby'), null);
   assert.equal(diagLabel.classList.contains('is-disabled'), true);
   assert.equal(diagCue.classList.contains('hidden'), false);
 
@@ -808,6 +811,7 @@ const SD = require('./syki_diagram.js');
   await api.refreshDiagramLocalUi();
   assert.equal(diagCb.disabled, false);
   assert.equal(diagCb.checked, true);
+  assert.equal(diagCb.getAttribute('aria-describedby'), null);
   assert.equal(diagCue.classList.contains('hidden'), true);
 
   await api.executeRemoveDiagram();
@@ -816,12 +820,14 @@ const SD = require('./syki_diagram.js');
   assert.ok(saveConfigCalls >= 1, 'executeRemoveDiagram persists reset config');
   assert.equal(diagCb.disabled, true);
   assert.equal(diagCb.checked, false);
+  assert.equal(diagCb.getAttribute('aria-describedby'), 'diagram-enable-install-cue');
   assert.equal(diagCue.classList.contains('hidden'), false);
 
   // 12c. #btn-diagram-install disabled with busy note while liteDownloading is true, and re-enables on cancel/finish
   await api.startLiteInstallFromSettings();
   assert.equal(sandbox.liteDownloading, true);
   assert.equal(diagInstallBtn.disabled, true, '#btn-diagram-install must be disabled while liteDownloading');
+  assert.equal(diagInstallBtn.getAttribute('aria-describedby'), 'diagram-local-busy-note');
   assert.equal(diagBusyNote.classList.contains('hidden'), false, 'busy note must be visible while liteDownloading');
 
   // Ask Bar diagram install also shows inline busy notice instead of returning silently
@@ -833,6 +839,7 @@ const SD = require('./syki_diagram.js');
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(sandbox.liteDownloading, false);
   assert.equal(diagInstallBtn.disabled, false, '#btn-diagram-install must re-enable after lite download cancels');
+  assert.equal(diagInstallBtn.getAttribute('aria-describedby'), null);
   assert.equal(diagBusyNote.classList.contains('hidden'), true, 'busy note must hide after lite download cancels');
 
   // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid

@@ -22,13 +22,18 @@ const makeT = (lang) => (key, params) => {
   return s;
 };
 
-function makeNode(tag) {
+function makeNode(tag, docRef) {
   const classes = new Set();
   const attrs = {};
   const listeners = {};
   const node = {
     tagName: String(tag || 'DIV').toUpperCase(),
+    id: '',
     textContent: '',
+    disabled: false,
+    isConnected: true,
+    ownerDocument: docRef || null,
+    parentElement: null,
     childNodes: [],
     classList: {
       add(c) { classes.add(c); },
@@ -36,12 +41,46 @@ function makeNode(tag) {
       toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
       contains(c) { return classes.has(c); }
     },
-    setAttribute(k, v) { attrs[k] = String(v); },
+    setAttribute(k, v) {
+      attrs[k] = String(v);
+      if (k === 'id') node.id = String(v);
+    },
     getAttribute(k) { return attrs[k]; },
+    removeAttribute(k) { delete attrs[k]; },
     addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
     click() { (listeners.click || []).forEach((fn) => fn()); },
-    appendChild(child) { node.childNodes.push(child); return child; },
-    replaceChildren(...children) { node.childNodes = children; }
+    dispatch(ev, evt) {
+      const e = Object.assign({
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; }
+      }, evt || {});
+      (listeners[ev] || []).forEach((fn) => fn(e));
+      return e;
+    },
+    focus() {
+      node.focused = true;
+      if (node.ownerDocument) node.ownerDocument.activeElement = node;
+    },
+    contains(other) {
+      let cur = other;
+      while (cur) {
+        if (cur === node) return true;
+        cur = cur.parentElement;
+      }
+      return false;
+    },
+    appendChild(child) {
+      child.parentElement = node;
+      node.childNodes.push(child);
+      return child;
+    },
+    replaceChildren(...children) {
+      node.childNodes.forEach((c) => { c.parentElement = null; });
+      node.childNodes = children;
+      children.forEach((c) => { c.parentElement = node; });
+    }
   };
   Object.defineProperty(node, 'className', {
     get() { return Array.from(classes).join(' '); },
@@ -55,6 +94,17 @@ function makeNode(tag) {
     set(v) { if (v === '') node.childNodes = []; }
   });
   return node;
+}
+
+function makeFakeDoc() {
+  const doc = {
+    body: null,
+    activeElement: null,
+    createElement(tag) { return makeNode(tag, doc); }
+  };
+  doc.body = makeNode('body', doc);
+  doc.activeElement = doc.body;
+  return doc;
 }
 
 function findByClass(root, cls) {
@@ -195,9 +245,11 @@ const fakeDoc = { createElement: (tag) => makeNode(tag) };
     });
 
     assert.ok(strip, 'confirm strip returned');
-    assert.strictEqual(strip.getAttribute('role'), 'region');
+    assert.strictEqual(strip.getAttribute('role'), 'group');
     assert.ok(!feedbackEl.classList.contains('hidden'), 'container visible on confirm prompt');
     const promptEl = findByClass(feedbackEl, 'model-remove-confirm-msg');
+    assert.ok(promptEl.id, 'prompt has unique id');
+    assert.strictEqual(strip.getAttribute('aria-labelledby'), promptEl.id, 'group aria-labelledby matches prompt id');
     assert.ok(promptEl.textContent.includes('syki-filter') && promptEl.textContent.includes('127MB'));
     assert.strictEqual(cancelCalls, 0);
     assert.strictEqual(confirmCalls, 0);
@@ -229,6 +281,133 @@ const fakeDoc = { createElement: (tag) => makeNode(tag) };
     assert.strictEqual(findByClass(fallbackEl, 'model-confirm-cancel-btn').textContent, 'modelCancelBtn');
     assert.strictEqual(findByClass(fallbackEl, 'model-confirm-remove-btn').textContent, 'modelConfirmRemoveBtn');
     console.log('PASS: renderRemoveConfirm prompt, Cancel, Confirm, and fallback guards');
+  }
+
+  // 4. Accessibility semantics: aria-controls, aria-labelledby, polite announce, Escape, and focus restoration
+  {
+    const doc = makeFakeDoc();
+    const announcements = [];
+    const mockA11y = {
+      announce(msg, politeness) {
+        announcements.push({ msg, politeness });
+        return msg;
+      }
+    };
+
+    const feedbackEl = makeNode('div', doc);
+    feedbackEl.classList.add('hidden');
+    const removeBtn = makeNode('button', doc);
+    const installBtn = makeNode('button', doc);
+    const cancelInstallBtn = makeNode('button', doc);
+    cancelInstallBtn.classList.add('hidden');
+
+    // 4a. renderInlineError sets unique id on detailsPre + aria-controls on detailsBtn, does not double-announce via A11y.announce, and restores focus on Retry
+    installBtn.focus();
+    const errStrip1 = ModelLifecycle.renderInlineError(feedbackEl, {
+      message: 'Download failed',
+      detail: 'HTTP 502',
+      onRetry: () => {
+        installBtn.disabled = true;
+        installBtn.classList.add('hidden');
+        cancelInstallBtn.classList.remove('hidden');
+      },
+      returnFocusEl: installBtn,
+      fallbackFocusEl: [cancelInstallBtn, installBtn],
+      a11y: mockA11y,
+      t: makeT('en'),
+      doc
+    });
+    assert.strictEqual(errStrip1.getAttribute('role'), 'alert');
+    assert.strictEqual(announcements.length, 0, 'renderInlineError must not double-announce via A11y.announce');
+    const detailsBtn1 = findByClass(feedbackEl, 'model-error-details-btn');
+    const detailsPre1 = findByClass(feedbackEl, 'model-error-details');
+    assert.ok(detailsPre1.id, 'detailsPre has non-empty id');
+    assert.strictEqual(detailsBtn1.getAttribute('aria-controls'), detailsPre1.id, 'detailsBtn aria-controls matches detailsPre.id');
+
+    const retryBtn = findByClass(feedbackEl, 'model-error-retry-btn');
+    retryBtn.focus();
+    retryBtn.click();
+    assert.strictEqual(doc.activeElement, cancelInstallBtn, 'Retry moves focus to visible fallback when opener hides');
+
+    // Unique IDs across repeated renders
+    const feedbackEl2 = makeNode('div', doc);
+    ModelLifecycle.renderInlineError(feedbackEl2, {
+      message: 'Another error',
+      detail: 'timeout',
+      t: makeT('en'),
+      doc
+    });
+    const detailsPre2 = findByClass(feedbackEl2, 'model-error-details');
+    assert.notStrictEqual(detailsPre2.id, detailsPre1.id, 'detailsPre ids are unique across renders');
+
+    // 4b. renderRemoveConfirm moves focus to cancelBtn, announces politely, handles Escape without trapping Tab, and restores focus on Cancel/Confirm
+    installBtn.disabled = false;
+    installBtn.classList.add('hidden');
+    removeBtn.classList.remove('hidden');
+    removeBtn.focus();
+
+    let cancelCount = 0;
+    const confirmStrip1 = ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+      name: 'syki-diagram',
+      sizeLabel: '~510 MB',
+      returnFocusEl: removeBtn,
+      fallbackFocusEl: installBtn,
+      a11y: mockA11y,
+      t: makeT('en'),
+      doc,
+      onCancel: () => { cancelCount++; }
+    });
+    const cancelBtn1 = findByClass(feedbackEl, 'model-confirm-cancel-btn');
+    assert.strictEqual(doc.activeElement, cancelBtn1, 'opening confirm moves focus to safe Cancel button');
+    assert.strictEqual(announcements.length, 1, 'opening confirm announces prompt once');
+    assert.strictEqual(announcements[0].politeness, 'polite');
+    assert.ok(announcements[0].msg.includes('syki-diagram'));
+
+    // Tab is NOT trapped
+    const tabEv = confirmStrip1.dispatch('keydown', { key: 'Tab' });
+    assert.strictEqual(tabEv.defaultPrevented, false, 'Tab must not be trapped in inline confirm strip');
+
+    // IME composing Escape is ignored
+    const imeEsc = confirmStrip1.dispatch('keydown', { key: 'Escape', isComposing: true });
+    assert.strictEqual(imeEsc.defaultPrevented, false);
+    assert.strictEqual(cancelCount, 0);
+
+    // Escape dismisses strip, stops propagation (keeps settings modal open), and returns focus to removeBtn
+    const escEv = confirmStrip1.dispatch('keydown', { key: 'Escape' });
+    assert.strictEqual(escEv.defaultPrevented, true);
+    assert.strictEqual(escEv.propagationStopped, true);
+    assert.strictEqual(cancelCount, 1);
+    assert.ok(feedbackEl.classList.contains('hidden'));
+    assert.strictEqual(doc.activeElement, removeBtn, 'Escape returns focus to invoking Remove button');
+
+    // Confirm with async uninstall: removeBtn hides and installBtn shows when promise resolves -> focus lands on installBtn (never BODY)
+    removeBtn.focus();
+    let resolveUninstall;
+    ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+      name: 'syki-diagram',
+      sizeLabel: '~510 MB',
+      returnFocusEl: removeBtn,
+      fallbackFocusEl: installBtn,
+      a11y: mockA11y,
+      t: makeT('en'),
+      doc,
+      onConfirm: () => new Promise((resolve) => {
+        resolveUninstall = () => {
+          removeBtn.classList.add('hidden');
+          installBtn.classList.remove('hidden');
+          doc.activeElement = doc.body; // simulate browser dropping focus when focused button hides
+          resolve();
+        };
+      })
+    });
+    const confirmBtn = findByClass(feedbackEl, 'model-confirm-remove-btn');
+    confirmBtn.focus();
+    confirmBtn.click();
+    assert.strictEqual(doc.activeElement, removeBtn, 'focus stays on visible control while async uninstall runs');
+    resolveUninstall();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.strictEqual(doc.activeElement, installBtn, 'focus moves to visible fallback Install button once Remove hides');
+    console.log('PASS: focus restoration, Escape dismissal, aria-labelledby, aria-controls, and polite announcements');
   }
 
   console.log('All model_lifecycle tests passed.');

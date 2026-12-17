@@ -796,5 +796,64 @@ function makeEl(initialClasses = []) {
     assert.strictEqual(tabBtnGeneral.focused, true, 'already-open modal re-focuses tabBtnGeneral');
   }
 
-  console.log('settings_modal_test: 16 passed');
+  // 17. Diagram aria-describedby sync during hydration & all 11 .model-lifecycle-feedback live containers
+  {
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
+    const withAttrs = (el) => {
+      const attrs = Object.create(null);
+      el.setAttribute = (k, v) => { attrs[k] = String(v); };
+      el.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+      el.removeAttribute = (k) => { delete attrs[k]; };
+      return el;
+    };
+
+    const diagCb = withAttrs(makeControl('cfg-syki-diagram-enabled', { tagName: 'INPUT', type: 'checkbox' }));
+    const diagLabel = makeControl('cfg-syki-diagram-enabled-label', { tagName: 'LABEL', type: '' });
+    const diagCue = makeControl('diagram-enable-install-cue', { tagName: 'SMALL', type: '', classes: ['hidden'] });
+    const diagInstallBtn = withAttrs(makeControl('btn-diagram-install', { tagName: 'BUTTON', type: '' }));
+
+    // Direct helper test: preserves unrelated tokens and removes attribute when empty
+    diagInstallBtn.setAttribute('aria-describedby', 'existing-hint');
+    SykiSettingsModal.syncDescribedByToken(diagInstallBtn, 'diagram-local-busy-note', true);
+    assert.strictEqual(diagInstallBtn.getAttribute('aria-describedby'), 'existing-hint diagram-local-busy-note');
+    SykiSettingsModal.syncDescribedByToken(diagInstallBtn, 'diagram-local-busy-note', false);
+    assert.strictEqual(diagInstallBtn.getAttribute('aria-describedby'), 'existing-hint');
+    SykiSettingsModal.syncDescribedByToken(diagInstallBtn, 'existing-hint', false);
+    assert.strictEqual(diagInstallBtn.getAttribute('aria-describedby'), null);
+
+    // Modal hydration: uninstalled -> links diagram-enable-install-cue; installed -> removes it
+    let installed = false;
+    const modal = SykiSettingsModal.create({
+      document,
+      window: {},
+      getConfig: () => ({ general: { sykiDiagramEnabled: true }, text: {}, vision: {} }),
+      getElements: () => ({ settingsModal }),
+      isDiagramModelInstalled: () => installed,
+    });
+
+    modal.open();
+    assert.strictEqual(diagCb.disabled, true);
+    assert.strictEqual(diagCb.getAttribute('aria-describedby'), 'diagram-enable-install-cue');
+    assert.strictEqual(diagLabel.classList.contains('is-disabled'), true);
+    assert.strictEqual(diagCue.classList.contains('hidden'), false);
+
+    modal.close();
+    installed = true;
+    modal.open();
+    assert.strictEqual(diagCb.disabled, false);
+    assert.strictEqual(diagCb.getAttribute('aria-describedby'), null);
+    assert.strictEqual(diagLabel.classList.contains('is-disabled'), false);
+    assert.strictEqual(diagCue.classList.contains('hidden'), true);
+
+    // Verify all 11 .model-lifecycle-feedback containers in settings-modal.html expose live status semantics
+    const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const feedbackTags = settingsHtml.match(/<div\b[^>]*class="[^"]*\bmodel-lifecycle-feedback\b[^"]*"[^>]*>/g) || [];
+    assert.strictEqual(feedbackTags.length, 11, 'expected 11 .model-lifecycle-feedback containers');
+    for (const tag of feedbackTags) {
+      assert.ok(/\brole="status"/.test(tag), `missing role="status" on ${tag}`);
+      assert.ok(/\baria-live="polite"/.test(tag), `missing aria-live="polite" on ${tag}`);
+    }
+  }
+
+  console.log('settings_modal_test: 17 passed');
 })();
