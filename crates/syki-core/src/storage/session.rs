@@ -250,20 +250,6 @@ impl SessionStore {
         Ok(Some(serde_json::to_string(&parsed)?))
     }
 
-    /// Incremental autosave delta: writes dirty buffers atomically without
-    /// per-buffer `sync_all()`, commits `session.json` with full `sync_all()`,
-    /// and sweeps orphaned buffers only when removals occurred or `session.json`
-    /// did not exist prior to the save.
-    pub fn save_delta_raw(&self, delta_json: &str) -> Result<(), StorageError> {
-        self.save_delta_raw_with_durability(delta_json, SessionSaveDurability::Autosave)
-    }
-
-    /// Shutdown/sync delta save: commits both dirty buffers and `session.json`
-    /// with full `sync_all()` durability.
-    pub fn save_delta_raw_sync(&self, delta_json: &str) -> Result<(), StorageError> {
-        self.save_delta_raw_with_durability(delta_json, SessionSaveDurability::FullSync)
-    }
-
     /// Incremental delta save with explicit buffer durability:
     /// 1. Validates the delta payload, manifest shape, and all tab IDs before writing.
     /// 2. Atomically writes each changed tab buffer under `session-buffers/`.
@@ -507,7 +493,7 @@ mod tests {
             }
         });
         store
-            .save_delta_raw(&delta.to_string())
+            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::Autosave)
             .expect("save session delta");
         let reloaded: Value =
             serde_json::from_str(&store.load_raw().expect("reload session")).expect("parse");
@@ -520,7 +506,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let store = SessionStore::new(dir.path().join("session.json"));
         assert!(matches!(
-            store.save_delta_raw("{bad"),
+            store.save_delta_raw_with_durability("{bad", SessionSaveDurability::Autosave),
             Err(StorageError::Json(_))
         ));
         assert!(!store.path().exists());
@@ -567,7 +553,7 @@ mod tests {
         });
 
         store
-            .save_delta_raw(&delta.to_string())
+            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::Autosave)
             .expect("save delta");
 
         // Manifest itself stays compact and omits tab content.
@@ -608,7 +594,9 @@ mod tests {
             },
             "removeBuffers": []
         });
-        store.save_delta_raw(&delta1.to_string()).expect("delta1");
+        store
+            .save_delta_raw_with_durability(&delta1.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta1");
         assert!(store.buffers_dir().join("tab-1.txt").exists());
         assert!(store.buffers_dir().join("tab-2.txt").exists());
 
@@ -624,7 +612,9 @@ mod tests {
             "buffers": {},
             "removeBuffers": ["tab-1", "tab-2"]
         });
-        store.save_delta_raw(&delta2.to_string()).expect("delta2");
+        store
+            .save_delta_raw_with_durability(&delta2.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta2");
         assert!(!store.buffers_dir().join("tab-1.txt").exists());
         assert!(!store.buffers_dir().join("tab-2.txt").exists());
     }
@@ -644,7 +634,9 @@ mod tests {
             },
             "buffers": { "old-tab": "old content" }
         });
-        store.save_delta_raw(&delta1.to_string()).expect("delta1");
+        store
+            .save_delta_raw_with_durability(&delta1.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta1");
         assert!(store.buffers_dir().join("old-tab.txt").exists());
 
         // User deletes session.json to reset session.
@@ -662,7 +654,9 @@ mod tests {
             },
             "buffers": { "new-tab": "fresh content" }
         });
-        store.save_delta_raw(&delta2.to_string()).expect("delta2");
+        store
+            .save_delta_raw_with_durability(&delta2.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta2");
         assert!(!store.buffers_dir().join("old-tab.txt").exists());
         assert!(store.buffers_dir().join("new-tab.txt").exists());
     }
@@ -715,7 +709,7 @@ mod tests {
             "buffers": { "legacy-1": "legacy inline content" }
         });
         store
-            .save_delta_raw(&migrated.to_string())
+            .save_delta_raw_with_durability(&migrated.to_string(), SessionSaveDurability::Autosave)
             .expect("migrate delta");
         let reloaded: Value =
             serde_json::from_str(&store.load_raw().expect("reload")).expect("parse");
@@ -745,7 +739,12 @@ mod tests {
                 "buffers": { (bad_id): "evil" }
             });
             assert!(
-                store.save_delta_raw(&payload.to_string()).is_err(),
+                store
+                    .save_delta_raw_with_durability(
+                        &payload.to_string(),
+                        SessionSaveDurability::Autosave,
+                    )
+                    .is_err(),
                 "expected invalid tab id {bad_id:?} to be rejected"
             );
             assert!(
@@ -756,15 +755,23 @@ mod tests {
 
         // Malformed JSON or missing manifest/tabs must be rejected without writing.
         assert!(matches!(
-            store.save_delta_raw("{not-json"),
+            store.save_delta_raw_with_durability("{not-json", SessionSaveDurability::Autosave),
             Err(StorageError::Json(_))
         ));
-        assert!(store.save_delta_raw(r#"{"buffers":{}}"#).is_err());
         assert!(store
-            .save_delta_raw(r#"{"manifest":{"tabs":"not-array"}}"#)
+            .save_delta_raw_with_durability(r#"{"buffers":{}}"#, SessionSaveDurability::Autosave)
             .is_err());
         assert!(store
-            .save_delta_raw(r#"{"manifest":{"tabs":[]},"buffers":{"t1":123}}"#)
+            .save_delta_raw_with_durability(
+                r#"{"manifest":{"tabs":"not-array"}}"#,
+                SessionSaveDurability::Autosave,
+            )
+            .is_err());
+        assert!(store
+            .save_delta_raw_with_durability(
+                r#"{"manifest":{"tabs":[]},"buffers":{"t1":123}}"#,
+                SessionSaveDurability::Autosave,
+            )
             .is_err());
         assert!(!store.path().exists());
     }
@@ -786,7 +793,9 @@ mod tests {
             "buffers": { "tab-1": "v1" },
             "removeBuffers": []
         });
-        store.save_delta_raw(&delta1.to_string()).expect("delta1");
+        store
+            .save_delta_raw_with_durability(&delta1.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta1");
 
         // Plant a stray orphan .txt file in session-buffers/.
         let orphan = store.buffers_dir().join("stray-orphan.txt");
@@ -804,7 +813,9 @@ mod tests {
             "buffers": { "tab-1": "v2" },
             "removeBuffers": []
         });
-        store.save_delta_raw(&delta2.to_string()).expect("delta2");
+        store
+            .save_delta_raw_with_durability(&delta2.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta2");
         assert!(
             orphan.exists(),
             "orphan sweep must be skipped when removeBuffers is empty and session.json exists"
@@ -822,7 +833,9 @@ mod tests {
             "buffers": { "tab-1": "v3" },
             "removeBuffers": ["closed-tab"]
         });
-        store.save_delta_raw(&delta3.to_string()).expect("delta3");
+        store
+            .save_delta_raw_with_durability(&delta3.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta3");
         assert!(
             !orphan.exists(),
             "orphan sweep must run when removeBuffers is non-empty"
@@ -831,7 +844,9 @@ mod tests {
         // Plant another orphan, remove session.json, and verify empty removeBuffers still sweeps.
         std::fs::write(&orphan, "stale2").expect("write orphan 2");
         std::fs::remove_file(store.path()).expect("remove session.json");
-        store.save_delta_raw(&delta2.to_string()).expect("delta4");
+        store
+            .save_delta_raw_with_durability(&delta2.to_string(), SessionSaveDurability::Autosave)
+            .expect("delta4");
         assert!(
             !orphan.exists(),
             "orphan sweep must run when session.json did not exist before save"
@@ -882,7 +897,7 @@ mod tests {
             "removeBuffers": []
         });
         store
-            .save_delta_raw_sync(&delta.to_string())
+            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::FullSync)
             .expect("save sync");
         let valid_v2 = store.load_valid_raw().expect("v2 valid");
         let raw_v2 = store.load_raw().expect("v2 raw");
@@ -910,7 +925,7 @@ mod tests {
             "removeBuffers": []
         });
         store
-            .save_delta_raw_sync(&newer.to_string())
+            .save_delta_raw_with_durability(&newer.to_string(), SessionSaveDurability::FullSync)
             .expect("save rev 5");
 
         // Stale rev 3 arrives later and must NOT overwrite rev 5 on disk or in session.json.
@@ -927,7 +942,7 @@ mod tests {
             "removeBuffers": []
         });
         store
-            .save_delta_raw(&stale.to_string())
+            .save_delta_raw_with_durability(&stale.to_string(), SessionSaveDurability::Autosave)
             .expect("stale save ok");
 
         let loaded: Value =
@@ -947,7 +962,7 @@ mod tests {
             "buffers": { "tab-2": "no-rev-body" }
         });
         store
-            .save_delta_raw(&no_rev.to_string())
+            .save_delta_raw_with_durability(&no_rev.to_string(), SessionSaveDurability::Autosave)
             .expect("save without rev");
         let loaded2: Value =
             serde_json::from_str(&store.load_raw().expect("load_raw 2")).expect("parse 2");

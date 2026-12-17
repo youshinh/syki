@@ -2019,6 +2019,9 @@
       const fitAddon = typeof FitCtor === 'function' ? new FitCtor() : null;
       if (fitAddon) term.loadAddon(fitAddon);
       term.open(wrap);
+      if (win && win.A11y && typeof win.A11y.ensureTerminalDescribedBy === 'function') {
+        win.A11y.ensureTerminalDescribedBy(doc, wrap);
+      }
       if (fitAddon) {
         try { fitAddon.fit(); } catch (_) {}
       }
@@ -2206,7 +2209,21 @@
       if (typeof term.attachCustomKeyEventHandler === 'function') {
         term.attachCustomKeyEventHandler((e) => {
           if (!e || e.type !== 'keydown') return true;
+          const isCtrl = !!(e.ctrlKey || e.metaKey);
           const key = String(e.key || '').toLowerCase();
+          const code = String(e.code || '');
+          // Release host exit shortcuts so xterm.js does not swallow them or emit raw escape sequences to the PTY.
+          if (isCtrl && e.altKey && !e.shiftKey && (code === 'KeyT' || key === 't')) {
+            return false;
+          }
+          if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || code === 'Digit1')) {
+            return false;
+          }
+          if (typeof d.shouldPassKeyToHost === 'function') {
+            if (d.shouldPassKeyToHost(e)) return false;
+          } else if (!isCtrl && !e.altKey && (e.key === 'F6' || code === 'F6')) {
+            return false;
+          }
           const isCopyCombo =
             (e.ctrlKey && !e.altKey && !e.metaKey && key === 'c') ||
             (!e.ctrlKey && !e.altKey && e.metaKey && !e.shiftKey && key === 'c');

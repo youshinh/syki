@@ -50,7 +50,6 @@ function extractFunctionSource(src, signature) {
 (function testEnglishI18nNoJargonOrJapanese() {
   const enKeys = [
     'piiFailClosedNotice',
-    'piiLayer2Failed',
     'piiOpenPrivacyDetectorBtn',
     'piiSecretRemovedToken',
     'piiHashMismatch',
@@ -77,7 +76,6 @@ function extractFunctionSource(src, signature) {
   assert.equal(I18N.en.piiSecretRemovedToken, '[Secret removed]');
   assert.equal(I18N.ja.piiSecretRemovedToken, '[秘密除去]');
   assert.ok(I18N.en.piiFailClosedNotice.includes('On-device privacy detector'));
-  assert.ok(I18N.en.piiLayer2Failed.includes('On-device privacy detector'));
 })();
 
 // 2. Auto-mask notification, hash mismatch localization, secret placeholder, unmask warning, and Activity Log

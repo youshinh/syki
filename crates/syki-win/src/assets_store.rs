@@ -236,6 +236,33 @@ fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
     (dir.join(&fallback), fallback)
 }
 
+fn write_confined_asset(
+    app_data_dir: &Path,
+    allowed_roots: &[PathBuf],
+    base_dir: &str,
+    base_name: &str,
+    ext: &str,
+    data_base64: &str,
+) -> Result<AssetResult, String> {
+    let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
+    let (root, canon_root, has_base_dir) =
+        resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
+    let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
+
+    let (abs_path, name) = unique_asset_path(&assets_dir, base_name, ext);
+    std::fs::write(&abs_path, &data).map_err(|e| format!("failed to write asset: {e}"))?;
+
+    Ok(AssetResult {
+        abs_path: abs_path.to_string_lossy().into_owned(),
+        rel_path: if has_base_dir {
+            format!("./assets/{name}")
+        } else {
+            String::new()
+        },
+        file_url: file_url_from_path(&abs_path),
+    })
+}
+
 /// Writes a whitelisted base64 payload to `<root>/assets/YYYY-MM-DD-HHmmss.<ext>`.
 pub fn save_asset(
     app_data_dir: &Path,
@@ -248,24 +275,15 @@ pub fn save_asset(
     if !ALLOWED_EXTS.contains(&clean_ext.as_str()) {
         return Err(format!("disallowed asset extension: {clean_ext}"));
     }
-    let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
-    let (root, canon_root, has_base_dir) =
-        resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
-    let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
-
     let stamp = Local::now().format("%Y-%m-%d-%H%M%S").to_string();
-    let (abs_path, name) = unique_asset_path(&assets_dir, &stamp, &clean_ext);
-    std::fs::write(&abs_path, &data).map_err(|e| format!("failed to write asset: {e}"))?;
-
-    Ok(AssetResult {
-        abs_path: abs_path.to_string_lossy().into_owned(),
-        rel_path: if has_base_dir {
-            format!("./assets/{name}")
-        } else {
-            String::new()
-        },
-        file_url: file_url_from_path(&abs_path),
-    })
+    write_confined_asset(
+        app_data_dir,
+        allowed_roots,
+        base_dir,
+        &stamp,
+        &clean_ext,
+        data_base64,
+    )
 }
 
 /// Writes an imported file payload to `<root>/assets/<sanitized-name>`, deduplicating collisions.
@@ -291,23 +309,14 @@ pub fn import_asset_file(
         Some(idx) if idx > 0 => (&sanitized[..idx], &sanitized[idx + 1..]),
         _ => (sanitized.as_str(), ""),
     };
-    let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
-    let (root, canon_root, has_base_dir) =
-        resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
-    let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
-
-    let (abs_path, name) = unique_asset_path(&assets_dir, base, ext);
-    std::fs::write(&abs_path, &data).map_err(|e| format!("failed to write asset: {e}"))?;
-
-    Ok(AssetResult {
-        abs_path: abs_path.to_string_lossy().into_owned(),
-        rel_path: if has_base_dir {
-            format!("./assets/{name}")
-        } else {
-            String::new()
-        },
-        file_url: file_url_from_path(&abs_path),
-    })
+    write_confined_asset(
+        app_data_dir,
+        allowed_roots,
+        base_dir,
+        base,
+        ext,
+        data_base64,
+    )
 }
 
 fn is_disallowed_image_path(path: &str) -> bool {
@@ -1723,5 +1732,52 @@ mod tests {
         assert_eq!(directory.body, b"Not Found");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn write_confined_asset_enforces_root_confinement_and_rel_path() {
+        let app_data = temp_dir("confined-write-app");
+        let allowed = temp_dir("confined-write-allowed");
+        let outside = temp_dir("confined-write-outside");
+        let allowed_roots = vec![allowed.clone()];
+        let payload = STANDARD.encode(b"hello asset");
+
+        // Writing under an allowed base_dir populates rel_path and writes inside <base_dir>/assets/.
+        let res = write_confined_asset(
+            &app_data,
+            &allowed_roots,
+            &allowed.to_string_lossy(),
+            "clip",
+            "txt",
+            &payload,
+        )
+        .expect("allowed root write should succeed");
+        assert_eq!(res.rel_path, "./assets/clip.txt");
+        assert_eq!(std::fs::read(&res.abs_path).unwrap(), b"hello asset");
+
+        // Writing with empty base_dir falls back to app_data_dir with empty rel_path.
+        let fallback = write_confined_asset(&app_data, &allowed_roots, "", "note", "txt", &payload)
+            .expect("app_data_dir fallback should succeed");
+        assert!(fallback.rel_path.is_empty());
+        assert!(Path::new(&fallback.abs_path).starts_with(app_data.join("assets")));
+
+        // Writing to an unapproved base_dir outside allowed_roots is rejected.
+        let err = write_confined_asset(
+            &app_data,
+            &allowed_roots,
+            &outside.to_string_lossy(),
+            "escape",
+            "txt",
+            &payload,
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("outside allowed roots"),
+            "unexpected err: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(app_data);
+        let _ = std::fs::remove_dir_all(allowed);
+        let _ = std::fs::remove_dir_all(outside);
     }
 }

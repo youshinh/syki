@@ -8,39 +8,23 @@
 //! Run with:
 //! `cargo test -p syki-win --test decision_lite_scenarios_e2e -- --ignored --nocapture`
 
+mod common;
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use common::decision::{
+    decision_configs, percentile_ms, BothServersStopGuard, MODEL_PATH as DECISION_MODEL_PATH,
+    RUNTIME_PATH,
+};
 use syki_win::decision::{
-    build_syki_decision_prompt, standard_syki_choices, stop_decision_server, DecisionHistoryItem,
-    DecisionUiContext,
+    build_syki_decision_prompt, standard_syki_choices, DecisionHistoryItem, DecisionUiContext,
 };
-use syki_win::lite_sidecar::{
-    resolve_lite_model_path, resolve_lite_runtime_path, stop_lite_server,
-};
+use syki_win::lite_sidecar::{resolve_lite_model_path, resolve_lite_runtime_path};
 use syki_win::llm::{
     query_decision_sync_with_options, query_llm_sync_with_data_dir, DecisionChoice, DecisionConfig,
     LlmConfig,
 };
-
-const DECISION_MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v2-16l-Q4_K_M.gguf";
-const RUNTIME_PATH: &str = r"C:\Users\yoush\tools\llama.cpp-b12818\llama-server.exe";
-
-struct BothServersStopGuard;
-impl Drop for BothServersStopGuard {
-    fn drop(&mut self) {
-        stop_decision_server();
-        stop_lite_server();
-    }
-}
-
-fn percentile_ms(sorted: &[f64], pct: f64) -> f64 {
-    if sorted.is_empty() {
-        return 0.0;
-    }
-    let idx = ((sorted.len() - 1) as f64 * pct).round() as usize;
-    sorted[idx.min(sorted.len() - 1)]
-}
 
 fn preview(s: &str, max_chars: usize) -> String {
     let single: String = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -53,28 +37,6 @@ fn preview(s: &str, max_chars: usize) -> String {
         out.push(ch);
     }
     out
-}
-
-fn decision_configs() -> (LlmConfig, DecisionConfig) {
-    let cfg = LlmConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v2".to_string(),
-        ..Default::default()
-    };
-    let dcfg = DecisionConfig {
-        provider: "syki-decision".to_string(),
-        base_url: "syki-decision://local".to_string(),
-        model: "syki-decision-v2".to_string(),
-        model_path: Some(DECISION_MODEL_PATH.to_string()),
-        runtime_path: Some(RUNTIME_PATH.to_string()),
-        threads: Some(8),
-        side_effect_temp: Some(1.5),
-        side_effect_threshold: Some(0.75),
-        verify_sha256: Some(true),
-        ..Default::default()
-    };
-    (cfg, dcfg)
 }
 
 fn lite_config(max_tokens: u32, system_prompt: &str) -> LlmConfig {
@@ -280,7 +242,7 @@ fn live_decision_and_lite_multi_step_scenarios() {
     );
 
     let _guard = BothServersStopGuard;
-    let (d_llm_cfg, d_cfg) = decision_configs();
+    let (d_llm_cfg, d_cfg) = decision_configs("syki-decision-v2", 8, 0.75);
     let d_cfg_strict = DecisionConfig {
         side_effect_temp: Some(1.5),
         side_effect_threshold: Some(0.95),

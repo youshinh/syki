@@ -1,6 +1,5 @@
 /* Domain-split modal & overlay rules (extracted from style.css) */
-.modal.hidden,
-.modal-overlay.hidden {
+.modal.hidden {
   content-visibility: hidden;
   contain: layout style paint;
 }

@@ -972,66 +972,11 @@ fn parse_angle_construct(s: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
-fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str, usize)> {
-    let dlen = delim.len();
-    let content_start = start + dlen;
-    let bytes = s.as_bytes();
-    if content_start >= bytes.len() || bytes[content_start].is_ascii_whitespace() {
-        return None;
-    }
-
-    let mut i = content_start;
-    while i + dlen <= bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() {
-            i += 2;
-            continue;
-        }
-        if bytes[i] == b'`' {
-            if let Some(end) = match_inline_code_span(s, i) {
-                i = end;
-                continue;
-            }
-        }
-        if &bytes[i..i + dlen] == delim.as_bytes()
-            && i > content_start
-            && !bytes[i - 1].is_ascii_whitespace()
-        {
-            return Some((&s[content_start..i], i + dlen));
-        }
-        i += 1;
-    }
-    None
-}
-
-fn parse_emphasis(s: &str, start: usize, ch: u8) -> Option<(&str, usize)> {
-    let bytes = s.as_bytes();
-    let mut run = 0;
-    while start + run < bytes.len() && bytes[start + run] == ch && run < 3 {
-        run += 1;
-    }
-    // Try longest matching delimiter first (3, 2, 1).
-    for len in (1..=run).rev() {
-        let delim = match (ch, len) {
-            (b'*', 3) => "***",
-            (b'*', 2) => "**",
-            (b'*', 1) => "*",
-            (b'_', 3) => "___",
-            (b'_', 2) => "__",
-            (b'_', 1) => "_",
-            _ => continue,
-        };
-        if let Some((inner, end)) = parse_emphasis_with_delim(s, start, delim, ch) {
-            return Some((inner, end));
-        }
-    }
-    None
-}
-
-fn parse_emphasis_with_delim<'a>(
+fn parse_delimited_with_boundary<'a>(
     s: &'a str,
     start: usize,
     delim: &str,
-    ch: u8,
+    forbid_mid_word_close: bool,
 ) -> Option<(&'a str, usize)> {
     let dlen = delim.len();
     let content_start = start + dlen;
@@ -1056,11 +1001,41 @@ fn parse_emphasis_with_delim<'a>(
             && i > content_start
             && !bytes[i - 1].is_ascii_whitespace()
             // For `_`, do not close in the middle of an ASCII word.
-            && (ch != b'_' || i + dlen == bytes.len() || !is_ascii_word_byte(bytes[i + dlen]))
+            && (!forbid_mid_word_close
+                || i + dlen == bytes.len()
+                || !is_ascii_word_byte(bytes[i + dlen]))
         {
             return Some((&s[content_start..i], i + dlen));
         }
         i += 1;
+    }
+    None
+}
+
+fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str, usize)> {
+    parse_delimited_with_boundary(s, start, delim, false)
+}
+
+fn parse_emphasis(s: &str, start: usize, ch: u8) -> Option<(&str, usize)> {
+    let bytes = s.as_bytes();
+    let mut run = 0;
+    while start + run < bytes.len() && bytes[start + run] == ch && run < 3 {
+        run += 1;
+    }
+    // Try longest matching delimiter first (3, 2, 1).
+    for len in (1..=run).rev() {
+        let delim = match (ch, len) {
+            (b'*', 3) => "***",
+            (b'*', 2) => "**",
+            (b'*', 1) => "*",
+            (b'_', 3) => "___",
+            (b'_', 2) => "__",
+            (b'_', 1) => "_",
+            _ => continue,
+        };
+        if let Some((inner, end)) = parse_delimited_with_boundary(s, start, delim, ch == b'_') {
+            return Some((inner, end));
+        }
     }
     None
 }
@@ -1190,5 +1165,22 @@ mod tests {
             "Before <!-- unclosed comment stays"
         );
         assert_eq!(strip_markdown("Line 1<br/>Line 2"), "Line 1\nLine 2");
+    }
+
+    #[test]
+    fn delimiter_boundaries_respect_mid_word_underscore_escapes_and_code_spans() {
+        // Underscore emphasis must not close mid-word, while asterisk emphasis may.
+        assert_eq!(strip_markdown("_foo_bar_"), "foo_bar");
+        assert_eq!(strip_markdown("_foo_bar"), "_foo_bar");
+        assert_eq!(strip_markdown("*foo*bar"), "foobar");
+        // Strikethrough allows closing before a word character (no mid-word restriction).
+        assert_eq!(strip_markdown("~~old~~new"), "oldnew");
+        // Backslash-escaped delimiters and inline code spans inside delimiters are skipped.
+        assert_eq!(strip_markdown(r"_a\_b_ and ~~x\~~y~~"), "a_b and x~~y");
+        assert_eq!(strip_markdown("_before `a_b` after_"), "before a_b after");
+        assert_eq!(
+            strip_markdown("~~before `x~~y` after~~"),
+            "before x~~y after"
+        );
     }
 }

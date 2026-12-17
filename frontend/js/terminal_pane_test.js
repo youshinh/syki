@@ -1193,6 +1193,102 @@ function makeMockEnv() {
     console.log('PASS: agent pane copy/paste keyboard shortcuts and context menu actions');
   }
 
+  // Test: host exit shortcuts release from xterm custom key handler & ensureTerminalDescribedBy before term.focus
+  {
+    const envExit = makeMockEnv();
+    const callOrder = [];
+    let keyHandlerDefault = null;
+    const origTermCtor = envExit.win.Terminal;
+    envExit.win.Terminal = function (opts) {
+      const t = new origTermCtor(opts);
+      const origOpen = t.open.bind(t);
+      const origFocus = t.focus.bind(t);
+      t.open = (el) => {
+        callOrder.push('open');
+        return origOpen(el);
+      };
+      t.focus = () => {
+        callOrder.push('focus');
+        return origFocus();
+      };
+      t.hasSelection = () => false;
+      t.attachCustomKeyEventHandler = (fn) => { keyHandlerDefault = fn; };
+      return t;
+    };
+    envExit.win.A11y = {
+      ensureTerminalDescribedBy(docArg, rootArg) {
+        callOrder.push('ensureTerminalDescribedBy');
+        assert.strictEqual(docArg, envExit.doc);
+        assert.ok(rootArg, 'ensureTerminalDescribedBy should receive the terminal wrapper element');
+      }
+    };
+
+    const backendExit = {
+      ptyStartWithOptions: async (id, preset, dir) => JSON.stringify({ id: id || 'cc-exit', title: 'cc', preset, dir }),
+      ptyClose: async () => {},
+      ptyRename: async () => {},
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+
+    // Default fallback (no shouldPassKeyToHost): F6, Shift+F6, Ctrl/Cmd+Alt+T, Ctrl/Cmd+1 return false
+    const ctrlDefault = TP.createController({
+      doc: envExit.doc,
+      win: envExit.win,
+      backend: backendExit
+    });
+    await ctrlDefault.openPane(envExit.root);
+    await ctrlDefault.startSession('cc', '/repo', { explicitId: 'cc-exit' });
+    assert.strictEqual(typeof keyHandlerDefault, 'function');
+    assert.ok(
+      callOrder.indexOf('open') !== -1 &&
+      callOrder.indexOf('ensureTerminalDescribedBy') > callOrder.indexOf('open') &&
+      callOrder.indexOf('ensureTerminalDescribedBy') < callOrder.indexOf('focus'),
+      'ensureTerminalDescribedBy should run after term.open and before term.focus: ' + JSON.stringify(callOrder)
+    );
+
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 'F6', code: 'F6' }), false);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 'F6', code: 'F6', shiftKey: true }), false);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 't', code: 'KeyT', ctrlKey: true, altKey: true }), false);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 't', code: 'KeyT', metaKey: true, altKey: true }), false);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: '1', code: 'Digit1', ctrlKey: true }), false);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: '1', code: 'Digit1', metaKey: true }), false);
+
+    // Terminal input keys stay handled by xterm.js
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 'Tab', code: 'Tab' }), true);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 'Tab', code: 'Tab', shiftKey: true }), true);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 'Escape', code: 'Escape' }), true);
+    assert.strictEqual(keyHandlerDefault({ type: 'keydown', key: 'c', code: 'KeyC', ctrlKey: true }), true);
+
+    // Custom focusChrome via shouldPassKeyToHost releases custom chord and frees plain F6 for PTY apps
+    let keyHandlerCustom = null;
+    envExit.win.Terminal = function (opts) {
+      const t = new origTermCtor(opts);
+      t.hasSelection = () => false;
+      t.attachCustomKeyEventHandler = (fn) => { keyHandlerCustom = fn; };
+      return t;
+    };
+    const ctrlCustom = TP.createController({
+      doc: envExit.doc,
+      win: envExit.win,
+      backend: backendExit,
+      shouldPassKeyToHost: (e) => Boolean(e && e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'F6' || e.code === 'F6'))
+    });
+    await ctrlCustom.openPane(envExit.root);
+    await ctrlCustom.startSession('cc', '/repo', { explicitId: 'cc-exit-custom' });
+    assert.strictEqual(typeof keyHandlerCustom, 'function');
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: 'F6', code: 'F6', altKey: true }), false);
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: 'F6', code: 'F6', altKey: true, shiftKey: true }), false);
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: 'F6', code: 'F6' }), true);
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: 't', code: 'KeyT', ctrlKey: true, altKey: true }), false);
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: '1', code: 'Digit1', ctrlKey: true }), false);
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: 'Tab', code: 'Tab' }), true);
+    assert.strictEqual(keyHandlerCustom({ type: 'keydown', key: 'Escape', code: 'Escape' }), true);
+
+    passed++;
+    console.log('PASS: agent terminal releases host exit shortcuts and wires aria-describedby before focus');
+  }
+
   // Test: incremental PTY decoding & scanning (split CSI/OSC, unterminated OSC bound, split UTF-8, split signals, round reset)
   {
     const envInc = makeMockEnv();

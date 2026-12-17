@@ -171,6 +171,8 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     let mut in_head = true;
     let mut inlined_urls = HashSet::new();
 
+    let mut boot_look_tag_url: Option<String> = None;
+
     for line in raw_html.lines() {
         let trimmed = line.trim();
         if trimmed.contains("</head>") {
@@ -219,7 +221,9 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
                     }
                     if SYNC_BODY_BOOT_JS.contains(&rel.as_str()) {
                         let hash = fnv1a_hex(js.as_bytes());
-                        out_html.push_str(&format!("<script src=\"/{rel}?v={hash}\"></script>\n"));
+                        let url = format!("/{rel}?v={hash}");
+                        boot_look_tag_url = Some(url.clone());
+                        out_html.push_str(&format!("<script src=\"{url}\"></script>\n"));
                         continue;
                     }
                     inlined_urls.insert(format!("/{rel}"));
@@ -263,7 +267,18 @@ fn build_bundled_assets(frontend_root: &Path) -> Option<BundledAssets> {
     } else {
         format!("<script src=\"/__boot_head.js?v={head_js_hash}\"></script>\n")
     };
-    let script_tag = format!("<meta charset=\"UTF-8\">\n<link rel=\"preload\" as=\"script\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n");
+    let head_preload = if boot_head_js.is_empty() {
+        String::new()
+    } else {
+        format!("<link rel=\"preload\" as=\"script\" fetchpriority=\"high\" href=\"/__boot_head.js?v={head_js_hash}\">\n")
+    };
+    let look_preload = match &boot_look_tag_url {
+        Some(url) => format!("<link rel=\"preload\" as=\"script\" href=\"{url}\">\n"),
+        None => String::new(),
+    };
+    let script_tag = format!(
+        "<meta charset=\"UTF-8\">\n{head_preload}{look_preload}<link rel=\"preload\" as=\"script\" fetchpriority=\"high\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n"
+    );
     let final_html = out_html
         .replace("<meta charset=\"UTF-8\">\n", &script_tag)
         .replace(
