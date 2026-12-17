@@ -2917,6 +2917,153 @@ function makeMockEnv() {
     console.log('PASS: Maker/Checker keep distinct PTY sessions and pendingInstructionUpdate clears only on Maker transitions');
   }
 
+  // Test: updateHeaderUI announces discrete loop transitions via A11y.announce and keeps #btn-pty-loop-stop ARIA labels synced
+  {
+    const makeHeaderEl = (id) => {
+      const attrs = {};
+      const classes = new Set(['hidden']);
+      return {
+        id,
+        title: '',
+        textContent: '',
+        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),
+          contains: (c) => classes.has(c)
+        }
+      };
+    };
+
+    const byId = {
+      'pty-loop-badge': makeHeaderEl('pty-loop-badge'),
+      'btn-pty-loop-stop': makeHeaderEl('btn-pty-loop-stop'),
+      'btn-pty-copy-to-left': makeHeaderEl('btn-pty-copy-to-left'),
+      'btn-pty-summarize-to-left': makeHeaderEl('btn-pty-summarize-to-left')
+    };
+    const fakeDoc = { getElementById: (id) => byId[id] || null };
+    const announcements = [];
+    const fakeWin = {
+      A11y: {
+        announce: (msg, politeness) => { announcements.push({ msg, politeness }); }
+      }
+    };
+
+    let activeSession = { id: 'sess-1', title: 'Agent 1', dir: '/repo' };
+    const loopsBySession = {
+      'sess-1': { id: 'loop-1', phase: 'maker', round: 1, maxRounds: 3, stopRequested: false, statusText: '1/3 working' }
+    };
+    const fakeCtrl = {
+      getActiveSession: () => activeSession,
+      getLoopForSession: (sid) => loopsBySession[sid] || null
+    };
+
+    const bridge = TP.createWorkspaceBridge({
+      doc: fakeDoc,
+      win: fakeWin,
+      getController: () => fakeCtrl,
+      t: (key) => key
+    });
+
+    const badge = byId['pty-loop-badge'];
+    const stopBtn = byId['btn-pty-loop-stop'];
+
+    // 1. Maker round 1 announces once and syncs default stop label (aligned English fallback)
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(badge.textContent, 'Loop 1/3 · Maker');
+    assert.strictEqual(badge.classList.contains('hidden'), false);
+    assert.strictEqual(stopBtn.classList.contains('hidden'), false);
+    assert.strictEqual(stopBtn.classList.contains('stop-pending'), false);
+    assert.strictEqual(stopBtn.title, 'Stop autonomous task loop (Click again to interrupt immediately)');
+    assert.strictEqual(stopBtn.getAttribute('aria-label'), 'Stop autonomous task loop (Click again to interrupt immediately)');
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-title'), 'agentLoopStopTitle');
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-aria-label'), 'agentLoopStopTitle');
+    assert.deepStrictEqual(announcements, [{ msg: 'Loop 1/3 · Maker', politeness: 'polite' }]);
+
+    // 2. Duplicate updateHeaderUI for unchanged state does not re-announce
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(announcements.length, 1);
+
+    // 3. Maker -> Checker transition announces once
+    loopsBySession['sess-1'] = { id: 'loop-1', phase: 'checker', round: 1, maxRounds: 3, stopRequested: false, statusText: '1/3 checking' };
+    bridge.updateHeaderUI(true);
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(badge.textContent, 'Loop 1/3 · Checker');
+    assert.deepStrictEqual(announcements[1], { msg: 'Loop 1/3 · Checker', politeness: 'polite' });
+    assert.strictEqual(announcements.length, 2);
+
+    // 4. Stop escalation updates stop button aria-label/data-i18n keys and announces Stopping once
+    loopsBySession['sess-1'] = { id: 'loop-1', phase: 'checker', round: 1, maxRounds: 3, stopRequested: true, statusText: 'Stopping after round 1/3' };
+    bridge.updateHeaderUI(true);
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(badge.textContent, 'Stopping 1/3');
+    assert.strictEqual(stopBtn.classList.contains('stop-pending'), true);
+    assert.strictEqual(stopBtn.title, 'Force Interrupt Current Step (ESC + Ctrl+C)');
+    assert.strictEqual(stopBtn.getAttribute('aria-label'), 'Force Interrupt Current Step (ESC + Ctrl+C)');
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-title'), 'agentLoopStopImmediateTitle');
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-aria-label'), 'agentLoopStopImmediateTitle');
+    assert.deepStrictEqual(announcements[2], { msg: 'Stopping 1/3', politeness: 'polite' });
+    assert.strictEqual(announcements.length, 3);
+
+    // 5. Switching out of agent mode hides and resets stop button attributes to agentLoopStopTitle
+    bridge.updateHeaderUI(false);
+    assert.strictEqual(stopBtn.classList.contains('hidden'), true);
+    assert.strictEqual(stopBtn.classList.contains('stop-pending'), false);
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-title'), 'agentLoopStopTitle');
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-aria-label'), 'agentLoopStopTitle');
+    assert.strictEqual(stopBtn.getAttribute('aria-label'), 'Stop autonomous task loop (Click again to interrupt immediately)');
+    assert.strictEqual(announcements.length, 3);
+
+    // Returning to agent mode with same state does not duplicate announcement, but restores stop-pending
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(announcements.length, 3);
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-aria-label'), 'agentLoopStopImmediateTitle');
+
+    // 6. Terminal states (stopped, done, failed) announce once and reset stop button
+    loopsBySession['sess-1'] = { id: 'loop-1', phase: 'stopped', round: 1, maxRounds: 3, stopRequested: true, statusText: 'Stopped immediately (1/3)' };
+    bridge.updateHeaderUI(true);
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(badge.classList.contains('hidden'), true);
+    assert.strictEqual(stopBtn.classList.contains('hidden'), true);
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-title'), 'agentLoopStopTitle');
+    assert.strictEqual(stopBtn.getAttribute('data-i18n-aria-label'), 'agentLoopStopTitle');
+    assert.strictEqual(stopBtn.getAttribute('aria-label'), 'Stop autonomous task loop (Click again to interrupt immediately)');
+    assert.deepStrictEqual(announcements[3], { msg: 'Stopped immediately (1/3)', politeness: 'polite' });
+    assert.strictEqual(announcements.length, 4);
+
+    // Per-session tracking: switch to session 2 with done/failed loops
+    activeSession = { id: 'sess-2', title: 'Agent 2', dir: '/repo' };
+    loopsBySession['sess-2'] = { id: 'loop-2', phase: 'done', round: 2, maxRounds: 3, stopRequested: false, statusText: 'PASS (approved on round 2/3)' };
+    bridge.updateHeaderUI(true);
+    assert.deepStrictEqual(announcements[4], { msg: 'PASS (approved on round 2/3)', politeness: 'polite' });
+
+    loopsBySession['sess-2'] = { id: 'loop-3', phase: 'failed', round: 3, maxRounds: 3, stopRequested: false, statusText: 'Max rounds reached (3/3 FAIL)' };
+    bridge.updateHeaderUI(true);
+    assert.deepStrictEqual(announcements[5], { msg: 'Max rounds reached (3/3 FAIL)', politeness: 'polite' });
+
+    // Switching back to sess-1 does not re-announce its unchanged stopped state
+    activeSession = { id: 'sess-1', title: 'Agent 1', dir: '/repo' };
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(announcements.length, 6);
+
+    // Guard when window.A11y is unavailable
+    const noA11yBridge = TP.createWorkspaceBridge({
+      doc: fakeDoc,
+      win: {},
+      getController: () => fakeCtrl,
+      t: (key) => key
+    });
+    loopsBySession['sess-1'] = { id: 'loop-4', phase: 'maker', round: 1, maxRounds: 2, stopRequested: false, statusText: '' };
+    noA11yBridge.updateHeaderUI(true);
+    assert.strictEqual(badge.textContent, 'Loop 1/2 · Maker');
+
+    passed++;
+    console.log('PASS: updateHeaderUI deduplicates A11y.announce across loop transitions and syncs #btn-pty-loop-stop ARIA labels');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

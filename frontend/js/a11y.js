@@ -162,6 +162,12 @@
     }
     const llm = doc.getElementById('stat-llm-indicator');
     if (llm) { llm.setAttribute('role', 'status'); llm.setAttribute('aria-live', 'polite'); }
+    const loopBadge = doc.getElementById('pty-loop-badge');
+    if (loopBadge) {
+      loopBadge.setAttribute('role', 'status');
+      loopBadge.setAttribute('aria-atomic', 'true');
+      if (loopBadge.getAttribute('aria-live') !== 'off') loopBadge.setAttribute('aria-live', 'polite');
+    }
     const toast = doc.getElementById('floating-toast');
     if (toast) {
       toast.setAttribute('role', 'region');

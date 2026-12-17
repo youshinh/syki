@@ -3132,6 +3132,7 @@
 
     let lastEditorSelection = { start: 0, end: 0, text: '', tabId: null };
     const pendingLoopNoteSyncs = new Map();
+    const lastAnnouncedLoopStateBySession = new Map();
     let liveLoopSyncTimer = null;
     let agentContextMenuTargetId = null;
 
@@ -3776,6 +3777,52 @@
       return created ? { session: created, isNew: true } : null;
     }
 
+    function syncLoopStopButton(stopBtn, stopPending) {
+      if (!stopBtn) return;
+      const key = stopPending ? 'agentLoopStopImmediateTitle' : 'agentLoopStopTitle';
+      const label = stopPending
+        ? t('agentLoopStopImmediateTitle', 'Force Interrupt Current Step (ESC + Ctrl+C)')
+        : t('agentLoopStopTitle', 'Stop autonomous task loop (Click again to interrupt immediately)');
+      stopBtn.title = label;
+      if (typeof stopBtn.setAttribute === 'function') {
+        stopBtn.setAttribute('title', label);
+        stopBtn.setAttribute('aria-label', label);
+        stopBtn.setAttribute('data-i18n-title', key);
+        stopBtn.setAttribute('data-i18n-aria-label', key);
+      }
+    }
+
+    function formatLoopAnnouncement(loop, badgeText) {
+      if (!loop) return '';
+      if (loop.phase === 'maker' || loop.phase === 'checker') {
+        return badgeText || '';
+      }
+      if (loop.phase === 'done' || loop.phase === 'stopped' || loop.phase === 'failed') {
+        if (loop.statusText) return loop.statusText;
+        const statusLabel = loop.phase === 'done' ? 'Done' : (loop.phase === 'stopped' ? 'Stopped' : 'Failed');
+        return `Loop ${loop.round}/${loop.maxRounds} · ${statusLabel}`;
+      }
+      return '';
+    }
+
+    function announceLoopTransition(sessionId, loop, badgeText) {
+      if (!sessionId) return;
+      if (!loop) {
+        lastAnnouncedLoopStateBySession.delete(sessionId);
+        return;
+      }
+      const phase = loop.phase || '';
+      const round = loop.round != null ? loop.round : '';
+      const stateKey = `${loop.id || ''}|${phase}|${round}|${loop.stopRequested ? 1 : 0}`;
+      if (lastAnnouncedLoopStateBySession.get(sessionId) === stateKey) return;
+      lastAnnouncedLoopStateBySession.set(sessionId, stateKey);
+      const announceText = formatLoopAnnouncement(loop, badgeText);
+      const a11y = (win && win.A11y) || (typeof window !== 'undefined' ? window.A11y : null);
+      if (announceText && a11y && typeof a11y.announce === 'function') {
+        a11y.announce(announceText, 'polite', doc);
+      }
+    }
+
     function updateHeaderUI(isAgentMode) {
       const hiddenInHeader = [
         'btn-pty-link-to-left',
@@ -3808,35 +3855,42 @@
         if (stopBtn) {
           stopBtn.classList.add('hidden');
           stopBtn.classList.remove('stop-pending');
+          syncLoopStopButton(stopBtn, false);
         }
         return;
       }
       const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
       const activeLoop = (ctrl && act && ctrl.getLoopForSession) ? ctrl.getLoopForSession(act.id) : null;
       const runningLoop = activeLoop && (activeLoop.phase === 'maker' || activeLoop.phase === 'checker') ? activeLoop : null;
+      let badgeText = '';
+      if (runningLoop) {
+        const roleLabel = runningLoop.phase === 'checker' ? 'Checker' : 'Maker';
+        badgeText = runningLoop.stopRequested
+          ? `Stopping ${runningLoop.round}/${runningLoop.maxRounds}`
+          : `Loop ${runningLoop.round}/${runningLoop.maxRounds} · ${roleLabel}`;
+      }
       if (badgeEl) {
         if (runningLoop) {
-          const roleLabel = runningLoop.phase === 'checker' ? 'Checker' : 'Maker';
-          badgeEl.textContent = runningLoop.stopRequested
-            ? `Stopping ${runningLoop.round}/${runningLoop.maxRounds}`
-            : `Loop ${runningLoop.round}/${runningLoop.maxRounds} · ${roleLabel}`;
-          badgeEl.title = runningLoop.statusText || badgeEl.textContent;
+          badgeEl.textContent = badgeText;
+          badgeEl.title = runningLoop.statusText || badgeText;
           badgeEl.classList.remove('hidden');
         } else {
           badgeEl.classList.add('hidden');
           badgeEl.textContent = '';
         }
       }
+      if (act && act.id) {
+        announceLoopTransition(act.id, activeLoop, badgeText);
+      }
       if (stopBtn) {
         if (runningLoop) {
           stopBtn.classList.remove('hidden');
           stopBtn.classList.toggle('stop-pending', !!runningLoop.stopRequested);
-          stopBtn.title = runningLoop.stopRequested
-            ? t('agentLoopStopImmediateTitle', 'Force Interrupt Current Step (ESC + Ctrl+C)')
-            : t('agentLoopStopTitle', 'Stop Harness Loop (Click again to interrupt immediately)');
+          syncLoopStopButton(stopBtn, !!runningLoop.stopRequested);
         } else {
           stopBtn.classList.add('hidden');
           stopBtn.classList.remove('stop-pending');
+          syncLoopStopButton(stopBtn, false);
         }
       }
       if (cfg.secondaryPaneTitle) {

@@ -440,9 +440,9 @@
                 <line x1="12" y1="19" x2="20" y2="19"></line>
               </svg>
             </button>
-            <span id="pty-loop-badge" class="pty-loop-badge hidden"></span>
-            <button id="btn-pty-loop-stop" class="btn-pane-icon hidden" data-i18n-title="agentLoopStopTitle" title="自律ループを停止（再度クリックで即時中断）">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5"></rect></svg>
+            <span id="pty-loop-badge" class="pty-loop-badge hidden" role="status" aria-live="off" aria-atomic="true"></span>
+            <button id="btn-pty-loop-stop" class="btn-pane-icon hidden" data-i18n-title="agentLoopStopTitle" data-i18n-aria-label="agentLoopStopTitle" title="自律ループを停止（再度クリックで即時中断）" aria-label="自律ループを停止（再度クリックで即時中断）">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="1.5"></rect></svg>
             </button>
             <button id="btn-pty-link-to-left" class="btn-pane-icon hidden" data-i18n-title="agentLinkToNoteTitle" title="Insert Session Link to Left Note">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
