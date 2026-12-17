@@ -3218,15 +3218,6 @@
     followAskBarToActiveTab();
   }
 
-  window.getCurrentTabPath = function () {
-    const tab = getTab(activeTabId);
-    return tab ? (tab.path || '') : '';
-  };
-
-  window.getActiveEditorEl = function () {
-    return getActiveEditor();
-  };
-
   function selectSecondaryTab(tabId) {
     clearGhostText();
     if (secondaryTabId) {
@@ -7869,93 +7860,6 @@
     });
   }
 
-  function buildFallbackSykiApi() {
-    const syncTabFromEditor = (ed) => {
-      const curTab = getActiveTab();
-      if (curTab && ed) {
-        curTab.content = ed.value;
-        curTab.isDirty = true;
-        renderTabs();
-        updateLineNumbers();
-        updateStatusBar();
-      }
-    };
-    return {
-      editor: {
-        getText: () => {
-          const ed = getActiveEditor();
-          return ed ? ed.value : '';
-        },
-        setText: (text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          ed.setSelectionRange(0, ed.value.length);
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        },
-        insert: (text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        },
-        replaceSelection: (text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        },
-        replaceRange: (from, to, text) => {
-          const ed = getActiveEditor();
-          if (!ed) return false;
-          const start = Math.max(0, Math.min(ed.value.length, Number(from) || 0));
-          const end = Math.max(start, Math.min(ed.value.length, Number(to) || 0));
-          ed.setSelectionRange(start, end);
-          insertTextWithUndo(String(text == null ? '' : text), ed);
-          syncTabFromEditor(ed);
-          return true;
-        }
-      },
-      ui: {
-        notify: (message, opts) => {
-          showMessage(String(message == null ? '' : message), (opts && opts.durationMs) || 3000);
-          return true;
-        },
-        toast: (message) => {
-          showMessage(String(message == null ? '' : message), 3000);
-          return true;
-        }
-      },
-      exec: {
-        generateImage: () => {
-          generateImageFromMermaid();
-          return true;
-        }
-      }
-    };
-  }
-
-  async function executeSykiActionPlan(planOrRaw, opts) {
-    if (!window.ActionPlan || typeof window.ActionPlan.executePlan !== 'function') {
-      return { ok: false, results: [], error: 'ActionPlan module not loaded' };
-    }
-    const api = (pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.syki)
-      ? pluginPlatformState.platform.syki
-      : buildFallbackSykiApi();
-    return window.ActionPlan.executePlan(planOrRaw, api, opts || {});
-  }
-
-  if (typeof window !== 'undefined') {
-    window.sykiActionPlan = {
-      parse: (raw) => window.ActionPlan ? window.ActionPlan.parsePlan(raw) : null,
-      validate: (plan) => window.ActionPlan ? window.ActionPlan.validatePlan(plan) : null,
-      execute: executeSykiActionPlan,
-    };
-  }
-
   async function startLlmTask(opts) {
     const o = opts || {};
     if (!o.tabId || !getTab(o.tabId) || !o.anchorText || typeof o.prompt !== 'string') return null;
@@ -7987,7 +7891,6 @@
       isTask: true,
       isSykiDiagram: !!o.isSykiDiagram,
       llmCfg: o.llmCfg || null,
-      isActionPlan: !!o.isActionPlan,
       injectedNerves: Array.isArray(o.injectedNerves) ? o.injectedNerves : [],
       nerveVersion: o.nerveVersion !== undefined ? o.nerveVersion : null,
       slot: o.slot ? String(o.slot) : '',
@@ -8789,18 +8692,6 @@
         }
       } else {
         cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
-      }
-    }
-    if (!errorText && reqInfo.isActionPlan && window.ActionPlan) {
-      try {
-        const parsedPlan = window.ActionPlan.parsePlan(cleanedResult);
-        executeSykiActionPlan(parsedPlan).then((execRes) => {
-          if (execRes && !execRes.ok && execRes.error) {
-            showMessage(`ActionPlan error: ${execRes.error}`, 4000);
-          }
-        }).catch(() => {});
-      } catch (planErr) {
-        // Non-plan text output falls through cleanly into the note
       }
     }
 
@@ -10446,9 +10337,9 @@
       }
     }, duration || 2500);
   }
-  // Exposed so slot_agent.js / jev_action.js can surface their own status toasts
+  // Exposed so helper modules can surface their own status toasts
   // (e.g. "no slot found" / "already running") through the same status-bar message
-  // area, the same way getCharPixelCoords / getActiveEditorEl are shared.
+  // area, the same way getCharPixelCoords is shared.
   window.showMessage = showMessage;
 
   // A message or structured RPC Error from the backend in the active UI language (see go_text.js).
