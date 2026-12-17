@@ -4,27 +4,19 @@
 (function (global) {
   'use strict';
 
-  function makeCodedError(code, message, extra) {
-    const err = new Error(message || code);
-    err.code = code;
-    if (extra && typeof extra === 'object') {
-      Object.keys(extra).forEach((k) => {
-        err[k] = extra[k];
-      });
-    }
-    return err;
+  const utils = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
+    ? require('./syki_api_utils.js')
+    : (global && global.SykiApiUtils);
+  if (!utils) {
+    throw new Error('SykiApiUtils module is not available');
   }
-
-  function createAbortError(message) {
-    const err = new Error(message || 'The operation was aborted.');
-    err.name = 'AbortError';
-    err.code = 'ABORT_ERR';
-    return err;
-  }
-
-  function isAbortError(err) {
-    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
-  }
+  const {
+    makeCodedError,
+    createAbortError,
+    isAbortError,
+    withDetachGuard,
+    raceWithSignal,
+  } = utils;
 
   function createAudioBusyError(activeMode) {
     const detail = activeMode ? ` (${activeMode} recording in progress)` : '';
@@ -35,64 +27,6 @@
     );
     err.name = 'AudioBusyError';
     return err;
-  }
-
-  function acquireGuard(deps) {
-    if (!deps) return null;
-    if (typeof deps.acquireDetachGuard === 'function') {
-      deps.acquireDetachGuard();
-      return () => {
-        if (typeof deps.releaseDetachGuard === 'function') {
-          deps.releaseDetachGuard();
-        }
-      };
-    }
-    if (deps.detachGuard && typeof deps.detachGuard.acquire === 'function') {
-      const token = deps.detachGuard.acquire();
-      return () => {
-        if (typeof token === 'function') {
-          token();
-        } else if (typeof deps.detachGuard.release === 'function') {
-          deps.detachGuard.release(token);
-        }
-      };
-    }
-    return null;
-  }
-
-  function withDetachGuard(deps, fn) {
-    const release = acquireGuard(deps);
-    let result;
-    try {
-      result = fn();
-    } catch (err) {
-      if (release) release();
-      return Promise.reject(err);
-    }
-    return Promise.resolve(result).finally(() => {
-      if (release) release();
-    });
-  }
-
-  function raceWithSignal(promise, signal) {
-    if (!signal) return Promise.resolve(promise);
-    if (signal.aborted) {
-      return Promise.reject(createAbortError());
-    }
-    return new Promise((resolve, reject) => {
-      const onAbort = () => reject(createAbortError());
-      signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(promise).then(
-        (val) => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(val);
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(err);
-        }
-      );
-    });
   }
 
   function createSykiMediaApi(deps) {
@@ -112,7 +46,7 @@
         throw createAudioBusyError(activeAudioMode);
       }
       if (signal && signal.aborted) {
-        throw createAbortError();
+        throw createAbortError(signal.reason);
       }
       const recorder = d[fnName];
       if (typeof recorder !== 'function') {
@@ -220,7 +154,7 @@
         const options = opts && typeof opts === 'object' ? opts : {};
         const signal = options.signal;
         if (signal && signal.aborted) {
-          throw createAbortError();
+          throw createAbortError(signal.reason);
         }
         if (typeof d.queryVision !== 'function') {
           throw makeCodedError('NOT_SUPPORTED', 'queryVision dependency is not configured');
@@ -238,7 +172,7 @@
         const size = options.size;
         const signal = options.signal;
         if (signal && signal.aborted) {
-          throw createAbortError();
+          throw createAbortError(signal.reason);
         }
         if (typeof d.generateImage !== 'function') {
           throw makeCodedError('NOT_SUPPORTED', 'generateImage dependency is not configured');

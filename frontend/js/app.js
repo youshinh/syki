@@ -26462,6 +26462,7 @@ OUTPUT FORMAT:
       return Promise.resolve();
     }
     const scripts = [
+      'js/syki_api_utils.js?v=1.0.0',
       'js/syki_api_core.js?v=1.0.0',
       'js/syki_api_flow.js?v=1.0.0',
       'js/syki_api_ext.js?v=1.0.0',
