@@ -70,6 +70,7 @@ const WM_APP_ENSURE_ATTACHED: u32 = WM_APP + 5;
 const WM_APP_RESOURCE_DONE: u32 = WM_APP + 6;
 const WM_APP_PRELOAD_READY: u32 = WM_APP + 7;
 const WM_APP_CLOSE_ACK: u32 = WM_APP + 8;
+const WM_APP_CONTROLLER_READY: u32 = WM_APP + 9;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -985,6 +986,11 @@ impl PreloadCoordinator {
         Some(st.generation)
     }
 
+    fn is_current_attach_generation(&self, generation: u64) -> bool {
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.attach_in_progress && st.generation == generation
+    }
+
     fn finish_attach(&self, generation: u64, succeeded: bool) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.attach_in_progress = false;
@@ -1727,6 +1733,14 @@ fn apply_preload_and_navigate(
     let origin_w = CoTaskMemPWSTR::from(state.virtual_origin);
     unsafe {
         let _ = webview.AddScriptToExecuteOnDocumentCreated(*preload_w.as_ref().as_pcwstr(), None);
+        write_perf_trace_event(
+            "preload_script_added",
+            state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+        );
+        write_perf_trace_event(
+            "navigate_call_started",
+            state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+        );
         webview.Navigate(*origin_w.as_ref().as_pcwstr())?;
         state.nav_ready.store(true, Ordering::Release);
         if visible {
@@ -1763,7 +1777,7 @@ fn attach_webview_controller(
     let Some(preload_gen) = state.preload.try_begin_attach(visible) else {
         return Ok(false);
     };
-    let mut attach_guard = AttachGuard {
+    let attach_guard = AttachGuard {
         coord: Arc::clone(&state.preload),
         generation: preload_gen,
         succeeded: false,
@@ -1829,11 +1843,9 @@ fn attach_webview_controller(
     }
     // Spawn persistent two-lane RPC worker pool ONCE per window, reusing across reattaches.
     // Fast lane spawns 4 workers immediately; blocking lane spawns 4 workers lazily on first use.
-    let rpc_pool = {
+    {
         let mut slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(existing) = slot.as_ref() {
-            Arc::clone(existing)
-        } else {
+        if slot.is_none() {
             let hwnd_for_msg = hwnd.0 as isize;
             let scheduled_for_notify = Arc::clone(&state.event_pump_scheduled);
             let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
@@ -1852,36 +1864,77 @@ fn attach_webview_controller(
                 Arc::clone(&state.event_queue),
                 notify,
             ));
-            *slot = Some(Arc::clone(&pool));
-            pool
+            *slot = Some(pool);
         }
-    };
+    }
 
     write_perf_trace_event(
         "controller_create_started",
         state.startup_t0.elapsed().as_secs_f64() * 1000.0,
     );
-    let controller = {
-        let (tx, rx) = mpsc::channel();
-        let env_ref = environment.clone();
-        CreateCoreWebView2ControllerCompletedHandler::wait_for_async_operation(
-            Box::new(move |handler| unsafe {
-                env_ref
-                    .CreateCoreWebView2Controller(hwnd, &handler)
-                    .map_err(webview2_com::Error::WindowsError)
-            }),
-            Box::new(move |error_code, ctrl| {
-                error_code?;
-                let _ = tx.send(ctrl.ok_or_else(|| windows::core::Error::from(E_POINTER)));
-                Ok(())
-            }),
-        )?;
-        rx.recv().map_err(|_| webview2_com::Error::SendError)??
-    };
+    let cb_t0 = state.startup_t0;
+    let cb_hwnd_raw = hwnd.0 as isize;
+    let cb_preload = Arc::clone(&state.preload);
+    let handler =
+        CreateCoreWebView2ControllerCompletedHandler::create(Box::new(move |error_code, ctrl| {
+            write_perf_trace_event(
+                "controller_create_async_callback",
+                cb_t0.elapsed().as_secs_f64() * 1000.0,
+            );
+            let res: Result<ICoreWebView2Controller, windows::core::Error> = match error_code {
+                Ok(()) => ctrl.ok_or_else(|| windows::core::Error::from(E_POINTER)),
+                Err(err) => Err(err),
+            };
+            let boxed = Box::into_raw(Box::new(res));
+            let posted = unsafe {
+                PostMessageW(
+                    Some(HWND(cb_hwnd_raw as *mut _)),
+                    WM_APP_CONTROLLER_READY,
+                    WPARAM(preload_gen as usize),
+                    LPARAM(boxed as isize),
+                )
+            };
+            if posted.is_err() {
+                unsafe {
+                    drop(Box::from_raw(boxed));
+                }
+                cb_preload.finish_attach(preload_gen, false);
+            }
+            Ok(())
+        }));
+    unsafe {
+        environment
+            .CreateCoreWebView2Controller(hwnd, &handler)
+            .map_err(webview2_com::Error::WindowsError)?;
+    }
+    std::mem::forget(attach_guard);
+    Ok(true)
+}
+
+fn finish_attach_webview_controller(
+    hwnd: HWND,
+    environment: &ICoreWebView2Environment,
+    state: &WindowState,
+    preload_gen: u64,
+    controller: ICoreWebView2Controller,
+) -> Result<(), Box<dyn std::error::Error>> {
     write_perf_trace_event(
         "controller_created",
         state.startup_t0.elapsed().as_secs_f64() * 1000.0,
     );
+
+    let mut attach_guard = AttachGuard {
+        coord: Arc::clone(&state.preload),
+        generation: preload_gen,
+        succeeded: false,
+    };
+    let rpc_pool = {
+        let slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(
+            slot.as_ref()
+                .expect("rpc_pool initialized before controller attach"),
+        )
+    };
 
     unsafe {
         if let Ok(ctrl2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&controller) {
@@ -1911,6 +1964,10 @@ fn attach_webview_controller(
             }
         }
     }
+    write_perf_trace_event(
+        "controller_configured",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
 
     // `https://*` already matches `https://app.syki.local/*`, saving one redundant COM filter call.
     // `ws://*` and `wss://*` ensure outbound WebSocket handshakes are intercepted and rejected by
@@ -2241,6 +2298,10 @@ fn attach_webview_controller(
         new_window_requested: new_win_token,
         web_message_received: msg_token,
     });
+    write_perf_trace_event(
+        "com_events_registered",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
     state.nav_ready.store(false, Ordering::Release);
     state.frontend_ready.store(false, Ordering::Release);
 
@@ -2255,7 +2316,11 @@ fn attach_webview_controller(
         )?;
     }
     attach_guard.succeeded = true;
-    Ok(true)
+    write_perf_trace_event(
+        "controller_ready",
+        state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+    );
+    Ok(())
 }
 
 extern "system" fn host_wnd_proc(
@@ -2449,6 +2514,40 @@ extern "system" fn host_wnd_proc(
                 }
             }
             write_perf_trace_event("preload_ready", t0.elapsed().as_secs_f64() * 1000.0);
+            LRESULT(0)
+        }
+        WM_APP_CONTROLLER_READY => {
+            let boxed = l_param.0 as *mut Result<ICoreWebView2Controller, windows::core::Error>;
+            if !boxed.is_null() {
+                let res = unsafe { *Box::from_raw(boxed) };
+                let preload_gen = w_param.0 as u64;
+                let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+                if !ptr.is_null() {
+                    let state = unsafe { &*ptr };
+                    let env_opt = state.environment.borrow().clone();
+                    match (res, env_opt) {
+                        (Ok(controller), Some(env))
+                            if state.controller.borrow().is_none()
+                                && state.preload.is_current_attach_generation(preload_gen) =>
+                        {
+                            if finish_attach_webview_controller(
+                                hwnd,
+                                &env,
+                                state,
+                                preload_gen,
+                                controller,
+                            )
+                            .is_err()
+                            {
+                                state.preload.finish_attach(preload_gen, false);
+                            }
+                        }
+                        _ => {
+                            state.preload.finish_attach(preload_gen, false);
+                        }
+                    }
+                }
+            }
             LRESULT(0)
         }
         WM_APP_ACTIVATE => {
@@ -3122,10 +3221,6 @@ pub fn run_webview_host_with_handle(
         false,
         PreloadSource::Pending(preload_rx),
     )?;
-    write_perf_trace_event(
-        "controller_ready",
-        startup_t0.elapsed().as_secs_f64() * 1000.0,
-    );
     let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
     let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
     // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
@@ -5315,5 +5410,39 @@ mod tests {
         assert_eq!(reveal_calls, 0);
         assert_eq!(pump_posts, 0);
         assert!(event_queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn async_controller_generation_guards_stale_detach_failure_and_double_attach() {
+        let coord = PreloadCoordinator::new();
+
+        // 1. Begin async attach (g1); double-attach is rejected while in progress.
+        let g1 = coord.try_begin_attach(false).expect("first attach starts");
+        assert!(coord.is_current_attach_generation(g1));
+        assert!(coord.try_begin_attach(false).is_none());
+
+        // 2. Detach/invalidate mid-flight rejects stale g1; stale WM_APP_CONTROLLER_READY
+        //    clears attach_in_progress via finish_attach(g1, false).
+        coord.invalidate();
+        assert!(!coord.is_current_attach_generation(g1));
+        coord.finish_attach(g1, false);
+
+        // 3. Failed async controller creation resets state via finish_attach(g2, false).
+        let g2 = coord
+            .try_begin_attach(true)
+            .expect("reattach after invalidate succeeds");
+        assert_ne!(g1, g2);
+        assert!(coord.is_current_attach_generation(g2));
+        assert!(!coord.is_current_attach_generation(g1));
+        coord.finish_attach(g2, false);
+        assert!(!coord.is_current_attach_generation(g2));
+
+        // 4. Subsequent attach can start cleanly after failure cleanup.
+        let g3 = coord
+            .try_begin_attach(true)
+            .expect("attach after failure cleanup succeeds");
+        assert!(coord.is_current_attach_generation(g3));
+        coord.finish_attach(g3, true);
+        assert!(!coord.is_current_attach_generation(g3));
     }
 }
