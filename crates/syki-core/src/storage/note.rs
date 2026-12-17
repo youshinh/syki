@@ -177,11 +177,6 @@ impl NoteFileStore {
         Ok((bytes, lossless))
     }
 
-    /// Encodes `content` into raw bytes for the requested encoding name.
-    pub fn encode_str(content: &str, encoding: &str) -> Vec<u8> {
-        Self::encode_str_cow(content, encoding).0.into_owned()
-    }
-
     pub fn read_note(path: &Path) -> Result<LoadedNote, StorageError> {
         let raw = std::fs::read(path)?;
         let sig = TextSignature::from_bytes(&raw);
@@ -454,6 +449,12 @@ mod tests {
     use crate::storage::fixture_path;
     use tempfile::tempdir;
 
+    fn encode_test_bytes(content: &str, encoding: &str) -> Vec<u8> {
+        NoteFileStore::encode_str_cow(content, encoding)
+            .0
+            .into_owned()
+    }
+
     #[test]
     fn shift_jis_fixture_decodes_cleanly_and_round_trips() {
         let src = fixture_path("scraps/shift_jis_note.md");
@@ -478,8 +479,8 @@ mod tests {
         let csv_path = dir.path().join("data.csv");
         let tsv_path = dir.path().join("data.tsv");
 
-        let csv_sjis = NoteFileStore::encode_str("名前,備考\r\n陽伸,テスト①\r\n", "Shift_JIS");
-        let tsv_sjis = NoteFileStore::encode_str("項目\t値\r\n売上\t1000円\r\n", "Shift_JIS");
+        let csv_sjis = encode_test_bytes("名前,備考\r\n陽伸,テスト①\r\n", "Shift_JIS");
+        let tsv_sjis = encode_test_bytes("項目\t値\r\n売上\t1000円\r\n", "Shift_JIS");
         std::fs::write(&csv_path, &csv_sjis).expect("write csv");
         std::fs::write(&tsv_path, &tsv_sjis).expect("write tsv");
 
@@ -493,9 +494,9 @@ mod tests {
 
         // Shift_JIS with a single stray invalid byte (0x80) must still decode as Shift_JIS
         // rather than falling back to lossy UTF-8 and turning the whole file into U+FFFD.
-        let mut noisy = NoteFileStore::encode_str("日本語テスト,", "Shift_JIS");
+        let mut noisy = encode_test_bytes("日本語テスト,", "Shift_JIS");
         noisy.push(0x80);
-        noisy.extend_from_slice(&NoteFileStore::encode_str(",末尾データ", "Shift_JIS"));
+        noisy.extend_from_slice(&encode_test_bytes(",末尾データ", "Shift_JIS"));
         let (decoded, enc) = NoteFileStore::decode_bytes(&noisy);
         assert_eq!(enc, "Shift_JIS");
         assert!(decoded.starts_with("日本語テスト,"));
@@ -911,7 +912,7 @@ mod tests {
         );
 
         let sjis_lossy = dir.path().join("sjis_lossy.md");
-        let original_sjis = NoteFileStore::encode_str("元の日本語メモ", "Shift_JIS");
+        let original_sjis = encode_test_bytes("元の日本語メモ", "Shift_JIS");
         std::fs::write(&sjis_lossy, &original_sjis).unwrap();
         let err = NoteFileStore::write_atomic_no_sig(&sjis_lossy, "日本語 😀", "Shift_JIS")
             .expect_err("lossy Shift_JIS write must be rejected");
@@ -926,7 +927,7 @@ mod tests {
         );
 
         let euc_lossy = dir.path().join("euc_lossy.md");
-        let original_euc = NoteFileStore::encode_str("元のEUC日本語メモ", "EUC-JP");
+        let original_euc = encode_test_bytes("元のEUC日本語メモ", "EUC-JP");
         std::fs::write(&euc_lossy, &original_euc).unwrap();
         let err = NoteFileStore::write_atomic_no_sig(&euc_lossy, "日本語 😀", "EUC-JP")
             .expect_err("lossy EUC-JP write must be rejected");
