@@ -30,21 +30,7 @@ function makeT(lang) {
   };
 }
 
-function extractFunctionSource(src, signature) {
-  const start = src.indexOf(signature);
-  assert.ok(start !== -1, 'Expected function not found in app.js: ' + signature);
-  let braceDepth = 0;
-  let inFunc = false;
-  for (let i = start; i < src.length; i++) {
-    const ch = src[i];
-    if (ch === '{') { braceDepth++; inFunc = true; }
-    else if (ch === '}') {
-      braceDepth--;
-      if (inFunc && braceDepth === 0) return src.slice(start, i + 1);
-    }
-  }
-  throw new Error('Could not find closing brace for ' + signature);
-}
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 // 1. i18n checks: zero Japanese & zero "Layer 2" jargon in English PII keys
 (function testEnglishI18nNoJargonOrJapanese() {

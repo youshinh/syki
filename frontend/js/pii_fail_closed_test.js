@@ -30,31 +30,7 @@ assert.ok(appSrc.includes('window.__onLLMResult = function (reqId, resultText, e
 
 // Extract showPiiFailClosedNotice, extractLayer2PiiSpansAsync, preparePromptWithPiiMaskAsync,
 // and dispatchProtectedQueryLLM from app.js and execute them in an isolated sandbox.
-function extractFunctionSource(src, signature) {
-  const start = src.indexOf(signature);
-  assert.ok(start !== -1, 'Expected function not found in app.js: ' + signature);
-  let parenDepth = 0;
-  let seenParams = false;
-  let braceDepth = 0;
-  let inFunc = false;
-  for (let i = start; i < src.length; i++) {
-    const ch = src[i];
-    if (!seenParams) {
-      if (ch === '(') parenDepth++;
-      else if (ch === ')') {
-        parenDepth--;
-        if (parenDepth === 0) seenParams = true;
-      }
-      continue;
-    }
-    if (ch === '{') { braceDepth++; inFunc = true; }
-    else if (ch === '}') {
-      braceDepth--;
-      if (inFunc && braceDepth === 0) return src.slice(start, i + 1);
-    }
-  }
-  throw new Error('Could not find closing brace for ' + signature);
-}
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 const fnFormatDestination = extractFunctionSource(appSrc, 'function formatPiiDestinationLabel(');
 const fnRenderPiiStatus = extractFunctionSource(appSrc, 'function renderPiiStatus(');

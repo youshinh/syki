@@ -6,40 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-function extractFunctionSource(src, signature) {
-  const start = src.indexOf(signature);
-  assert.ok(start !== -1, `Expected function not found in app.js: ${signature}`);
-  let parenDepth = 0;
-  let seenParams = false;
-  let braceDepth = 0;
-  let inFunc = false;
-  for (let i = start; i < src.length; i++) {
-    const ch = src[i];
-    if (!inFunc) {
-      if (ch === '(') {
-        parenDepth++;
-        seenParams = true;
-      } else if (ch === ')') {
-        parenDepth--;
-      } else if (ch === '{' && seenParams && parenDepth === 0) {
-        braceDepth = 1;
-        inFunc = true;
-      }
-      continue;
-    }
-    if (ch === '{') {
-      braceDepth++;
-    } else if (ch === '}') {
-      braceDepth--;
-      if (braceDepth === 0) {
-        return src.slice(start, i + 1);
-      }
-    }
-  }
-  throw new Error(`Could not find closing brace for ${signature}`);
-}
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
 const FN_SOURCES = [
   'function getTab(',
