@@ -158,7 +158,11 @@
 
   const $ = (id) => (doc ? doc.getElementById(id) : null);
   const setHidden = (el, hidden) => { if (el) el.classList.toggle('hidden', !!hidden); };
-  const setText = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  const setText = (id, text) => {
+    const el = $(id);
+    const next = text == null ? '' : String(text);
+    if (el && el.textContent !== next) el.textContent = next;
+  };
   const sfxOf = (key) => (PROFILES.find((p) => p.key === key) || PROFILES[0]).sfx;
   const keyOfSfx = (sfx) => (PROFILES.find((p) => p.sfx === sfx) || PROFILES[0]).key;
 
@@ -440,9 +444,12 @@
     const progress = $('speech-' + prefix + '-progress' + idSuffix);
     const installed = !!(entry && entry.status && entry.status.installed);
     if (statusEl && !downloading) {
-      if (!entry) statusEl.textContent = '';
-      else if (installed) statusEl.textContent = t('speechInstalled') + ' (' + formatSize(entry.status.size) + ')';
-      else statusEl.textContent = t('speechNotInstalled') + (entry.part.size ? ' (' + formatSize(entry.part.size) + ')' : '');
+      const nextStatus = !entry
+        ? ''
+        : (installed
+          ? t('speechInstalled') + ' (' + formatSize(entry.status.size) + ')'
+          : t('speechNotInstalled') + (entry.part.size ? ' (' + formatSize(entry.part.size) + ')' : ''));
+      if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
     }
     setHidden(installBtn, downloading || installed || !entry || !supported);
     setHidden(removeBtn, downloading || !installed);
@@ -514,7 +521,7 @@
           hintEl.style.fontWeight = 'normal';
         }
       }
-      if (hintEl) hintEl.textContent = hint;
+      if (hintEl && hintEl.textContent !== hint) hintEl.textContent = hint;
     });
 
     ADDONS.forEach((ad) => {
@@ -788,11 +795,15 @@
     const path = (($('cfg-speech-model-path' + sfx) || {}).value || '').trim();
     const out = $('speech-model-path-result' + sfx);
     if (!out) return;
-    if (!path || !backend || typeof backend.validateWhisperModelFile !== 'function') { out.textContent = ''; return; }
+    if (!path || !backend || typeof backend.validateWhisperModelFile !== 'function') {
+      if (out.textContent !== '') out.textContent = '';
+      return;
+    }
     Promise.resolve(backend.validateWhisperModelFile(path)).then((raw) => {
       let res = {};
       try { res = typeof raw === 'string' ? JSON.parse(raw) : (raw || {}); } catch (e) { /* leave empty */ }
-      out.textContent = res.ok ? t('speechModelOk') : (res.error || '');
+      const nextOut = res.ok ? t('speechModelOk') : (res.error || '');
+      if (out.textContent !== nextOut) out.textContent = nextOut;
       refresh();
     }).catch(() => {});
   }

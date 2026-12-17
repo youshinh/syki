@@ -258,8 +258,16 @@ for (const key of BACKFILLED_KEYS) {
   assert.ok(typeof I18N.ja[key] === 'string' && I18N.ja[key].length > 0, `Missing or empty I18N.ja.${key}`);
 }
 
-assert.equal(I18N.en.tabSync, undefined, 'Unused tabSync should be removed from I18N.en');
-assert.equal(I18N.ja.tabSync, undefined, 'Unused tabSync should be removed from I18N.ja');
+for (const removedKey of [
+  'tabSync',
+  'voiceApiStyleInteractions', 'voiceApiStyleGenerateContent', 'cliModelHint',
+  'piiLayer2Failed', 'piiCheckFailedBlocked',
+  'liteRuntimeInstalled', 'liteRuntimeMissing', 'liteVersionInstalled', 'liteVersionMissing',
+  'liteDownloadCanceled', 'liteDownloadFailed', 'liteDownloadPreparing',
+]) {
+  assert.equal(I18N.en[removedKey], undefined, `Unused ${removedKey} should be removed from I18N.en`);
+  assert.equal(I18N.ja[removedKey], undefined, `Unused ${removedKey} should be removed from I18N.ja`);
+}
 for (const key of ['statAiTitleNotSet', 'askLlmNotConfigured', 'cmdPaletteAiSetupDesc']) {
   assert.ok(I18N.en[key].includes('Settings › AI'), `I18N.en.${key} should reference Settings › AI`);
   assert.ok(!I18N.en[key].includes('AI Models'), `I18N.en.${key} should not reference AI Models`);

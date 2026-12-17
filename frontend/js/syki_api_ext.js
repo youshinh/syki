@@ -1,23 +1,24 @@
 (function (root, factory) {
+  'use strict';
+  const utils = (typeof module === 'object' && module.exports && typeof require === 'function')
+    ? require('./syki_api_utils.js')
+    : (root && root.SykiApiUtils);
+  const api = factory(utils);
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
-  } else {
-    root.SykiApiExt = factory();
+    module.exports = api;
   }
-})(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function () {
+  if (root) {
+    root.SykiApiExt = api;
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : typeof window !== 'undefined' ? window : this, function (SykiApiUtils) {
   'use strict';
 
-  const MAX_LOOP_TURNS = 10;
-
-  function createAbortError(reason) {
-    const message = typeof reason === 'string' && reason.length > 0 ? reason : 'flow.loop aborted';
-    const err = new Error(message);
-    err.name = 'AbortError';
-    if (reason !== undefined) {
-      err.cause = reason;
-    }
-    return err;
+  if (!SykiApiUtils || typeof SykiApiUtils.createAbortError !== 'function' || typeof SykiApiUtils.withDetachGuard !== 'function') {
+    throw new Error('SykiApiUtils module is not available');
   }
+  const { createAbortError, withDetachGuard } = SykiApiUtils;
+
+  const MAX_LOOP_TURNS = 10;
 
   function normalizeMaxTurns(maxTurns) {
     if (typeof maxTurns !== 'number' || !Number.isFinite(maxTurns) || maxTurns <= 0) {
@@ -68,13 +69,9 @@
         throw createAbortError(signal.reason);
       }
 
-      if (typeof safeDeps.acquireDetachGuard === 'function') {
-        safeDeps.acquireDetachGuard();
-      }
-
       const effectiveSignal = signal || (typeof AbortController !== 'undefined' ? new AbortController().signal : undefined);
 
-      try {
+      return withDetachGuard(safeDeps, async () => {
         let state = init;
         let turns = 0;
 
@@ -99,11 +96,7 @@
         }
 
         return { state, turns, completed: false };
-      } finally {
-        if (typeof safeDeps.releaseDetachGuard === 'function') {
-          safeDeps.releaseDetachGuard();
-        }
-      }
+      });
     }
 
     return {

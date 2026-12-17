@@ -179,7 +179,7 @@ pub fn parse_cli_command(cmd: &str) -> Result<ParsedCommand, String> {
         return Err("command is empty".to_string());
     }
 
-    let has_path_sep = program.contains('/') || program.contains('\\');
+    let has_path_sep = program.contains('/') || program.contains('\\') || program.contains(':');
     if !has_path_sep && CMD_BUILTINS.contains(&program.to_ascii_lowercase().as_str()) {
         return Ok(ParsedCommand::Shell {
             raw: trimmed.to_string(),
@@ -600,6 +600,28 @@ mod tests {
         assert!(parse_cli_command("").is_err());
         assert!(parse_cli_command("   ").is_err());
         assert!(parse_cli_command("findstr \"unterminated").is_err());
+    }
+
+    #[test]
+    fn parse_cli_command_treats_colon_paths_as_direct_not_builtins() {
+        assert_eq!(
+            parse_cli_command("C:echo hello").unwrap(),
+            ParsedCommand::Direct {
+                program: "C:echo".to_string(),
+                args: vec!["hello".to_string()],
+            }
+        );
+        assert_eq!(
+            parse_cli_command("C:wsl.exe --exec echo inert").unwrap(),
+            ParsedCommand::Direct {
+                program: "C:wsl.exe".to_string(),
+                args: vec![
+                    "--exec".to_string(),
+                    "echo".to_string(),
+                    "inert".to_string(),
+                ],
+            }
+        );
     }
 
     #[test]

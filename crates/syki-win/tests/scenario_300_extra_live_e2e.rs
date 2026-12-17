@@ -2,16 +2,18 @@
 //! Complements scenario_200_live_e2e.rs (S001-S200) + scenario_300_extra_cli_ipc_live.mjs (S416-S500).
 //! Run: `cargo test -p syki-win --test scenario_300_extra_live_e2e -- --ignored --nocapture`
 
+mod common;
+
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use common::rpc::{load_gemini_key, make_test_state, repo_root, rpc_req, tiny_png_b64, Recorder};
 use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
-use syki_core::rpc::{RpcEvent, RpcRequest, RuntimeEnv};
+use syki_core::rpc::RpcEvent;
 use syki_core::storage::config::{
     get_config_value, resolve_config_with_defaults, set_config_value, AutoDetectHints, ConfigStore,
     JsonConfigStore,
@@ -20,116 +22,8 @@ use syki_core::storage::{NoteFileStore, ScrapStore};
 use syki_win::ext_store::{content_security_policy, is_immutable_virtual_asset, ExtRoots};
 use syki_win::host_lifecycle::{parse_shortcut, ActiveTaskGuard, CanvasHostState, CanvasState};
 use syki_win::quick_capture::submit_quick_capture_with_snapshots;
-use syki_win::rpc_dispatch::CoreState;
 use syki_win::shell_pipe::{strip_ansi, validate_cli_command};
 use syki_win::speech::{encode_wav_pcm16, is_audio_media};
-
-fn load_gemini_key() -> String {
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let cfg_path = PathBuf::from(appdata).join("syki-sok").join("config.json");
-        if let Ok(raw) = std::fs::read_to_string(cfg_path) {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                if let Some(k) = v.pointer("/text/apiKey").and_then(|x| x.as_str()) {
-                    if !k.trim().is_empty() {
-                        return k.trim().to_string();
-                    }
-                }
-            }
-        }
-    }
-    std::env::var("GEMINI_API_KEY").unwrap_or_default()
-}
-
-fn repo_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_path_buf()
-}
-
-fn make_test_state() -> (PathBuf, CoreState, mpsc::Receiver<RpcEvent>) {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let root = std::env::temp_dir().join(format!("syki-sc300-rust-{nanos}"));
-    std::fs::create_dir_all(&root).unwrap();
-    let env = RuntimeEnv {
-        data_dir: root.clone(),
-        instance_id: format!("sc300-{nanos}"),
-    };
-    let state = CoreState::new(env, None);
-    let (tx, rx) = mpsc::channel::<RpcEvent>();
-    state.set_event_sender(Arc::new(move |ev| {
-        let _ = tx.send(ev);
-    }));
-    (root, state, rx)
-}
-
-fn rpc_req(id: &str, method: &str, params: Value) -> RpcRequest {
-    RpcRequest {
-        id: id.to_string(),
-        method: method.to_string(),
-        params,
-    }
-}
-
-fn tiny_png_b64() -> String {
-    let png_bytes: &[u8] = &[
-        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
-        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
-        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
-        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
-    ];
-    STANDARD.encode(png_bytes)
-}
-
-struct Recorder {
-    results: BTreeMap<String, Value>,
-}
-
-impl Recorder {
-    fn new() -> Self {
-        Self {
-            results: BTreeMap::new(),
-        }
-    }
-
-    fn record(&mut self, id: &str, name: &str, ms: u64, res: Result<String, String>) {
-        match res {
-            Ok(detail) => {
-                println!("PASS {id} [{ms}ms] {name}: {detail}");
-                self.results.insert(
-                    id.to_string(),
-                    json!({ "id": id, "name": name, "ok": true, "ms": ms, "detail": detail }),
-                );
-            }
-            Err(err) => {
-                println!("FAIL {id} [{ms}ms] {name}: {err}");
-                self.results.insert(
-                    id.to_string(),
-                    json!({ "id": id, "name": name, "ok": false, "ms": ms, "error": err }),
-                );
-            }
-        }
-    }
-
-    fn run<F>(&mut self, id: &str, name: &str, f: F)
-    where
-        F: FnOnce() -> Result<String, String>,
-    {
-        let t0 = Instant::now();
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
-        let ms = t0.elapsed().as_millis() as u64;
-        match outcome {
-            Ok(r) => self.record(id, name, ms, r),
-            Err(_) => self.record(id, name, ms, Err("panic".into())),
-        }
-    }
-}
 
 fn collect_events(
     rx: &mpsc::Receiver<RpcEvent>,
@@ -157,7 +51,7 @@ fn run_scenario_300_extra_rust_live() {
     let api_key = load_gemini_key();
     assert!(!api_key.is_empty(), "Gemini API key not found");
 
-    let (root, state, rx) = make_test_state();
+    let (root, state, rx) = make_test_state("syki-sc300-rust", "sc300");
     let mut rec = Recorder::new();
     let repo = repo_root();
 

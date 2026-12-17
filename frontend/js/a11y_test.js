@@ -263,6 +263,11 @@ function makeFakeDom(lang) {
   const editor = el('editor', 'TEXTAREA');
   const editorSecondary = el('editor-secondary', 'TEXTAREA');
   const hint = el('stat-editor-exit-hint', 'SPAN', ['editor-exit-hint', 'visually-hidden']);
+  const termHint = el('stat-terminal-exit-hint', 'SPAN', ['editor-exit-hint', 'visually-hidden']);
+  const agentPane = el('secondary-agent-pane', 'DIV');
+  const xtermInput = el('', 'TEXTAREA', ['xterm-helper-textarea']);
+  xtermInput.closest = (sel) => (sel === '#secondary-agent-pane' ? agentPane : null);
+  agentPane.querySelectorAll = (sel) => (sel === 'textarea.xterm-helper-textarea' ? [xtermInput] : []);
   const helpBtn = el('btn-help', 'BUTTON');
 
   const doc = {
@@ -279,7 +284,7 @@ function makeFakeDom(lang) {
     }
   };
 
-  return { doc, html, body, editor, editorSecondary, hint, helpBtn };
+  return { doc, html, body, editor, editorSecondary, hint, termHint, agentPane, xtermInput, helpBtn };
 }
 
 // 4. Markup wiring in frontend/index.html for editor exit hint
@@ -300,7 +305,12 @@ function makeFakeDom(lang) {
     /<div class="status-left">[\s\S]*?<span id="stat-selection"[^>]*>[^<]*<\/span>\s*<span id="stat-editor-exit-hint" class="editor-exit-hint visually-hidden">/,
     '#stat-editor-exit-hint should sit inside #status-bar .status-left after #stat-selection and start visually hidden'
   );
-  console.log('PASS: index.html wires aria-describedby on both editors and places #stat-editor-exit-hint in .status-left.');
+  assert.match(
+    html,
+    /<span id="stat-editor-exit-hint" class="editor-exit-hint visually-hidden">[^<]*<\/span>\s*<span id="stat-terminal-exit-hint" class="editor-exit-hint visually-hidden">/,
+    '#stat-terminal-exit-hint should sit right after #stat-editor-exit-hint and start visually hidden'
+  );
+  console.log('PASS: index.html wires aria-describedby on both editors and places #stat-editor-exit-hint and #stat-terminal-exit-hint in .status-left.');
 }
 
 // 5. Localized hint text updates (en & ja), custom shortcut, and F6 fallback
@@ -437,6 +447,126 @@ function makeFakeDom(lang) {
   assert.strictEqual(custom.prevented, true);
 
   console.log('PASS: app.js focusChrome handler keeps F6 / Shift+F6 working when focusChrome is cleared.');
+}
+
+// 7b. Terminal exit hint wiring (aria-describedby, en/ja localization, focusin/focusout visibility)
+{
+  const prevI18n = globalThis.I18N;
+  try {
+    globalThis.I18N = I18N;
+    const { doc, html, editor, hint, termHint, xtermInput, helpBtn } = makeFakeDom('en');
+
+    A11y.init(doc);
+    assert.strictEqual(xtermInput.getAttribute('aria-describedby'), 'stat-terminal-exit-hint', 'xterm helper textarea gets aria-describedby="stat-terminal-exit-hint"');
+    assert.strictEqual(termHint.textContent, 'Tab: terminal input · F6: exit terminal', 'English terminal exit hint defaults to F6');
+    assert.ok(termHint.classList.contains('visually-hidden'), 'terminal exit hint starts visually hidden');
+
+    // Focusing terminal textarea reveals #stat-terminal-exit-hint and keeps #stat-editor-exit-hint hidden
+    doc.activeElement = xtermInput;
+    doc.fire('focusin', { target: xtermInput });
+    assert.ok(!termHint.classList.contains('visually-hidden'), 'focusing xterm helper textarea reveals #stat-terminal-exit-hint');
+    assert.ok(hint.classList.contains('visually-hidden'), '#stat-editor-exit-hint stays hidden while terminal is focused');
+
+    // Switching language to ja and customizing shortcut updates #stat-terminal-exit-hint
+    A11y.syncEditorExitHint(doc, 'Alt+F6');
+    assert.strictEqual(termHint.textContent, 'Tab: terminal input · Alt+F6: exit terminal', 'custom shortcut updates English terminal exit hint');
+    html.lang = 'ja';
+    A11y.refresh(doc);
+    assert.strictEqual(termHint.textContent, 'Tab: ターミナル入力 · Alt+F6: ターミナルから移動', 'refresh localizes Japanese terminal exit hint with custom shortcut');
+    A11y.syncEditorExitHint(doc, '');
+    assert.strictEqual(termHint.textContent, 'Tab: ターミナル入力 · F6: ターミナルから移動', 'empty shortcut falls back to F6 in Japanese terminal exit hint');
+
+    // Moving focus from terminal to #editor swaps hints cleanly
+    doc.activeElement = editor;
+    doc.fire('focusout', { target: xtermInput, relatedTarget: editor });
+    assert.ok(termHint.classList.contains('visually-hidden'), 'leaving terminal for editor hides #stat-terminal-exit-hint');
+    assert.ok(!hint.classList.contains('visually-hidden'), 'moving to editor reveals #stat-editor-exit-hint');
+
+    // Moving focus back to terminal and then blurring hides #stat-terminal-exit-hint
+    doc.activeElement = xtermInput;
+    doc.fire('focusin', { target: xtermInput });
+    assert.ok(!termHint.classList.contains('visually-hidden'), 're-focusing terminal reveals #stat-terminal-exit-hint');
+    doc.activeElement = helpBtn;
+    doc.fire('focusout', { target: xtermInput, relatedTarget: helpBtn });
+    assert.ok(termHint.classList.contains('visually-hidden'), 'focusout to non-terminal control hides #stat-terminal-exit-hint');
+  } finally {
+    if (prevI18n === undefined) delete globalThis.I18N;
+    else globalThis.I18N = prevI18n;
+  }
+  console.log('PASS: terminal exit hint wires aria-describedby, en/ja text, and focusin/focusout visibility.');
+}
+
+// 7c. Terminal focus-isolation guard in app.js honors focusChrome / Shift+focusChrome and Ctrl+1
+{
+  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const matchStart = appSrc.indexOf('  const shortcutParseCache = new Map();');
+  const matchEnd = appSrc.indexOf('\n  function updateShortcutLabels()', matchStart);
+  assert.ok(matchStart > 0 && matchEnd > matchStart, 'should locate matchShortcut and matchFocusChromeShortcut in app.js');
+  const matchShortcutSrc = appSrc.slice(matchStart, matchEnd);
+
+  const guardStart = appSrc.indexOf('    // Focus isolation: when the embedded terminal has keyboard focus');
+  const guardEnd = appSrc.indexOf('    // Voice input start/stop', guardStart);
+  assert.ok(guardStart > 0 && guardEnd > guardStart, 'should locate terminal focus-isolation guard in app.js');
+  const guardSrc = appSrc.slice(guardStart, guardEnd);
+
+  function runTerminalGuardKey(event, focusChromeValue, dialogOpen) {
+    const focusBarCalls = [];
+    let editorFocused = false;
+    let prevented = false;
+    const e = Object.assign({
+      key: 'F6',
+      code: 'F6',
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      preventDefault() { prevented = true; }
+    }, event);
+    const isCtrl = !!(e.ctrlKey || e.metaKey);
+
+    const ctx = {
+      isMac: false,
+      isCtrl,
+      config: { shortcuts: { focusChrome: focusChromeValue } },
+      window: { TerminalPane: { isTerminalElement: () => true } },
+      document: { activeElement: {} },
+      editorEl: { focus() { editorFocused = true; } },
+      activePane: 'secondary',
+      updatePaneFocusClasses() {},
+      renderTabs() {},
+      chromeOverlay: { focusBar(dir) { focusBarCalls.push(dir); } },
+      isDialogOpen: () => !!dialogOpen,
+      e
+    };
+
+    vm.runInNewContext(
+      matchShortcutSrc + '\n(function () {\n' + guardSrc + '\n})();',
+      ctx
+    );
+    return { focusBarCalls, editorFocused, prevented };
+  }
+
+  const f6 = runTerminalGuardKey({ key: 'F6', code: 'F6' }, '', false);
+  assert.deepStrictEqual(f6.focusBarCalls, [1], 'F6 exits terminal to chrome bar');
+  assert.strictEqual(f6.prevented, true);
+
+  const shiftF6 = runTerminalGuardKey({ key: 'F6', code: 'F6', shiftKey: true }, '', false);
+  assert.deepStrictEqual(shiftF6.focusBarCalls, [-1], 'Shift+F6 exits terminal backwards to chrome bar');
+  assert.strictEqual(shiftF6.prevented, true);
+
+  const shiftChord = runTerminalGuardKey({ key: 'F6', code: 'F6', ctrlKey: true, shiftKey: true }, 'Ctrl+Shift+F6', false);
+  assert.deepStrictEqual(shiftChord.focusBarCalls, [1], 'focusChrome chord already containing Shift moves forward');
+  assert.strictEqual(shiftChord.prevented, true);
+
+  const blockedByDialog = runTerminalGuardKey({ key: 'F6', code: 'F6' }, 'F6', true);
+  assert.deepStrictEqual(blockedByDialog.focusBarCalls, [], 'focusChrome stays disabled in terminal guard while dialog is open');
+  assert.strictEqual(blockedByDialog.prevented, false);
+
+  const ctrl1 = runTerminalGuardKey({ key: '1', code: 'Digit1', ctrlKey: true }, 'F6', false);
+  assert.strictEqual(ctrl1.editorFocused, true, 'Ctrl+1 focuses #editor from terminal');
+  assert.strictEqual(ctrl1.prevented, true);
+
+  console.log('PASS: app.js terminal guard honors focusChrome, Shift+focusChrome, dialog guard, and Ctrl+1.');
 }
 
 // 8. Markup assertions for #stat-zoom, #zoom-popover, and partials/pii-confirm-modal.html
@@ -3019,6 +3149,136 @@ console.log('a11y_test: all assertions passed');
       }
 
       console.log('PASS: disclosure aria-expanded behavior verified for #btn-toggle-replace and #btn-cli-filter-expand.');
+    }
+
+    // Speech settings accessibility: progress bar names/descriptions, EN/JA translation,
+    // polite live regions, runtime group label, and quick-install button sizing class.
+    {
+      const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+
+      const progressSpecs = [
+        {
+          id: 'speech-model-progress-rt',
+          i18nKey: 'speechModelProgressRealtimeLabel',
+          describedBy: 'speech-model-status-rt',
+        },
+        {
+          id: 'speech-model-progress-bt',
+          i18nKey: 'speechModelProgressBatchLabel',
+          describedBy: 'speech-model-status-bt',
+        },
+        {
+          id: 'speech-runtime-progress',
+          i18nKey: 'speechRuntimeProgressLabel',
+          describedBy: 'speech-runtime-status',
+        },
+        {
+          id: 'speech-addon-progress-diarize',
+          i18nKey: 'speechAddonProgressDiarizeLabel',
+          describedBy: 'speech-addon-status-diarize',
+        },
+        {
+          id: 'speech-addon-progress-enhance',
+          i18nKey: 'speechAddonProgressEnhanceLabel',
+          describedBy: 'speech-addon-status-enhance',
+        },
+        {
+          id: 'speech-addon-progress-vad',
+          i18nKey: 'speechAddonProgressVadLabel',
+          describedBy: 'speech-addon-status-vad',
+        },
+      ];
+
+      for (const spec of progressSpecs) {
+        assert.ok(typeof I18N.en[spec.i18nKey] === 'string' && I18N.en[spec.i18nKey].length > 0, `Missing EN key ${spec.i18nKey}`);
+        assert.ok(typeof I18N.ja[spec.i18nKey] === 'string' && I18N.ja[spec.i18nKey].length > 0, `Missing JA key ${spec.i18nKey}`);
+        const tagMatch = settingsHtml.match(new RegExp(`<progress\\b[^>]*\\bid="${spec.id}"[^>]*>`));
+        assert.ok(tagMatch, `Missing #${spec.id} in frontend/partials/settings-modal.html`);
+        const tag = tagMatch[0];
+        assert.ok(tag.includes(`aria-label="${I18N.en[spec.i18nKey]}"`), `#${spec.id} must declare static English aria-label`);
+        assert.ok(tag.includes(`data-i18n-aria-label="${spec.i18nKey}"`), `#${spec.id} must declare data-i18n-aria-label="${spec.i18nKey}"`);
+        assert.ok(tag.includes(`aria-describedby="${spec.describedBy}"`), `#${spec.id} must declare aria-describedby="${spec.describedBy}"`);
+      }
+
+      // Verify translateDomSubtree localizes all six speech progress bars across EN/JA switches
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+      const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
+      assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
+      let lang = 'en';
+      const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+      vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
+
+      const barEls = progressSpecs.map((spec) => {
+        const map = { 'data-i18n-aria-label': spec.i18nKey, 'aria-label': I18N.en[spec.i18nKey] };
+        return {
+          spec,
+          getAttribute: (k) => (k in map ? map[k] : null),
+          setAttribute: (k, v) => { map[k] = String(v); },
+          querySelectorAll: () => [],
+        };
+      });
+      const fakeRoot = {
+        getAttribute: () => null,
+        querySelectorAll: (sel) => (sel === '[data-i18n-aria-label]' ? barEls : []),
+      };
+      lang = 'ja';
+      transCtx.translateDomSubtree(fakeRoot, false);
+      for (const el of barEls) {
+        assert.strictEqual(el.getAttribute('aria-label'), I18N.ja[el.spec.i18nKey], `#${el.spec.id} JA aria-label mismatch`);
+      }
+      lang = 'en';
+      transCtx.translateDomSubtree(fakeRoot, false);
+      for (const el of barEls) {
+        assert.strictEqual(el.getAttribute('aria-label'), I18N.en[el.spec.i18nKey], `#${el.spec.id} EN aria-label mismatch`);
+      }
+
+      // All seven dynamic status/hint/path-validation regions declare polite live-region attributes
+      const liveIds = [
+        'speech-model-path-result-rt',
+        'speech-ready-hint-rt',
+        'speech-model-path-result-bt',
+        'speech-ready-hint-bt',
+        'speech-addon-status-diarize',
+        'speech-addon-status-enhance',
+        'speech-addon-status-vad',
+      ];
+      for (const id of liveIds) {
+        const match = settingsHtml.match(new RegExp(`<[a-z]+\\b[^>]*\\bid="${id}"[^>]*>`));
+        assert.ok(match, `Missing #${id} in frontend/partials/settings-modal.html`);
+        const tag = match[0];
+        assert.match(tag, /\brole="status"/, `#${id} must declare role="status"`);
+        assert.match(tag, /\baria-live="polite"/, `#${id} must declare aria-live="polite"`);
+        assert.match(tag, /\baria-atomic="true"/, `#${id} must declare aria-atomic="true"`);
+      }
+
+      // Runtime section uses role="group" + aria-labelledby instead of an orphan <label>
+      assert.ok(
+        !/<label\b[^>]*\bdata-i18n="speechRuntimeLabel"/.test(settingsHtml),
+        'speechRuntimeLabel must not use an unassociated <label>'
+      );
+      assert.match(
+        settingsHtml,
+        /<div\b[^>]*\bclass="form-group"[^>]*\brole="group"[^>]*\baria-labelledby="speech-runtime-label"[^>]*>\s*<span\b[^>]*\bid="speech-runtime-label"[^>]*\bclass="form-group-label"[^>]*\bdata-i18n="speechRuntimeLabel"[^>]*>/,
+        'speech runtime container must use role="group" aria-labelledby="speech-runtime-label" with span.form-group-label'
+      );
+      assert.match(
+        styleCss,
+        /\.form-group label,\s*\.form-group \.form-group-label\s*\{/,
+        'style.css must share .form-group label styles with .form-group .form-group-label'
+      );
+
+      // Quick-install runtime buttons use .btn-secondary.btn-sm without inline sizing overrides
+      for (const btnId of ['btn-speech-quick-runtime-rt', 'btn-speech-quick-runtime-bt']) {
+        const btnMatch = settingsHtml.match(new RegExp(`<button\\b[^>]*\\bid="${btnId}"[^>]*>`));
+        assert.ok(btnMatch, `Missing #${btnId} in frontend/partials/settings-modal.html`);
+        const tag = btnMatch[0];
+        assert.match(tag, /\bclass="[^"]*\bbtn-secondary\b[^"]*\bbtn-sm\b[^"]*"/, `#${btnId} must include btn-secondary and btn-sm classes`);
+        assert.ok(!/\bstyle=/.test(tag), `#${btnId} must not apply inline style overrides`);
+      }
+
+      console.log('PASS: speech settings progress names, live regions, runtime group label, and btn-sm classes verified.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

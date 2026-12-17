@@ -795,7 +795,7 @@
                     <button type="button" id="btn-speech-model-remove-rt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-model-cancel-rt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
                   </div>
-                  <progress id="speech-model-progress-rt" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                  <progress id="speech-model-progress-rt" class="hidden" max="100" value="0" aria-label="Realtime speech model download progress" data-i18n-aria-label="speechModelProgressRealtimeLabel" aria-describedby="speech-model-status-rt" style="width: 100%; margin-top: 6px;"></progress>
                   <div id="speech-model-feedback-rt" class="model-lifecycle-feedback hidden"></div>
                 </div>
                 <div id="speech-custom-path-rt" class="form-group hidden">
@@ -805,7 +805,7 @@
                     <button type="button" id="btn-speech-model-browse-rt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
                   </div>
                   <small data-i18n="speechModelPathHint">Choose "All Files" in the dialog to see .bin files. A Whisper model in ggml format is required.</small>
-                  <small id="speech-model-path-result-rt"></small>
+                  <small id="speech-model-path-result-rt" role="status" aria-live="polite" aria-atomic="true"></small>
                 </div>
                 <div id="speech-custom-url-rt" class="form-group hidden">
                   <label for="cfg-speech-model-url-rt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
@@ -814,7 +814,7 @@
                   <input type="text" id="cfg-speech-model-sha-rt" spellcheck="false" autocomplete="off">
                   <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
-                <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-rt"></small><button type="button" id="btn-speech-quick-runtime-rt" class="btn-secondary hidden" style="font-size: 11px; padding: 2px 8px;" data-i18n="speechDownloadEngine"></button></div>
+                <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-rt" role="status" aria-live="polite" aria-atomic="true"></small><button type="button" id="btn-speech-quick-runtime-rt" class="btn-secondary btn-sm hidden" data-i18n="speechDownloadEngine"></button></div>
               </div>
             </div>
 
@@ -846,7 +846,7 @@
                     <button type="button" id="btn-speech-model-remove-bt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-model-cancel-bt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
                   </div>
-                  <progress id="speech-model-progress-bt" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                  <progress id="speech-model-progress-bt" class="hidden" max="100" value="0" aria-label="Batch speech model download progress" data-i18n-aria-label="speechModelProgressBatchLabel" aria-describedby="speech-model-status-bt" style="width: 100%; margin-top: 6px;"></progress>
                   <div id="speech-model-feedback-bt" class="model-lifecycle-feedback hidden"></div>
                 </div>
                 <div id="speech-custom-path-bt" class="form-group hidden">
@@ -856,7 +856,7 @@
                     <button type="button" id="btn-speech-model-browse-bt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
                   </div>
                   <small data-i18n="speechModelPathHint">Choose "All Files" in the dialog to see .bin files. A Whisper model in ggml format is required.</small>
-                  <small id="speech-model-path-result-bt"></small>
+                  <small id="speech-model-path-result-bt" role="status" aria-live="polite" aria-atomic="true"></small>
                 </div>
                 <div id="speech-custom-url-bt" class="form-group hidden">
                   <label for="cfg-speech-model-url-bt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
@@ -865,7 +865,7 @@
                   <input type="text" id="cfg-speech-model-sha-bt" spellcheck="false" autocomplete="off">
                   <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
-                <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-bt"></small><button type="button" id="btn-speech-quick-runtime-bt" class="btn-secondary hidden" style="font-size: 11px; padding: 2px 8px;" data-i18n="speechDownloadEngine"></button></div>
+                <div class="form-group" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;"><small id="speech-ready-hint-bt" role="status" aria-live="polite" aria-atomic="true"></small><button type="button" id="btn-speech-quick-runtime-bt" class="btn-secondary btn-sm hidden" data-i18n="speechDownloadEngine"></button></div>
               </div>
             </div>
 
@@ -935,15 +935,15 @@
               <small data-keep data-i18n="speechEngineHint">Both kinds share one local speech engine and these options; each picks its own model above.</small>
               <div id="speech-whisper-panel">
                 <div id="speech-unsupported" class="form-group hidden"><small data-i18n="speechUnsupported">On-device Whisper is only available on Windows (x64) for now.</small></div>
-                <div class="form-group">
-                  <label data-i18n="speechRuntimeLabel">On-device speech engine</label>
+                <div class="form-group" role="group" aria-labelledby="speech-runtime-label">
+                  <span id="speech-runtime-label" class="form-group-label" data-i18n="speechRuntimeLabel">On-device speech engine</span>
                   <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                     <span id="speech-runtime-status" role="status" aria-live="polite" aria-atomic="true" style="flex: 1; min-width: 160px;"></span>
                     <button type="button" id="btn-speech-runtime-install" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-runtime-remove" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-runtime-cancel" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
                   </div>
-                  <progress id="speech-runtime-progress" class="hidden" max="100" value="0" style="width: 100%; margin-top: 6px;"></progress>
+                  <progress id="speech-runtime-progress" class="hidden" max="100" value="0" aria-label="On-device speech engine download progress" data-i18n-aria-label="speechRuntimeProgressLabel" aria-describedby="speech-runtime-status" style="width: 100%; margin-top: 6px;"></progress>
                   <div id="speech-runtime-feedback" class="model-lifecycle-feedback hidden"></div>
                   <small id="speech-runtime-hint" role="status" aria-live="polite"></small>
                 </div>
@@ -972,12 +972,12 @@
                   <div id="speech-addon-row-diarize" class="form-group hidden" style="margin-left: 20px; margin-top: 2px; margin-bottom: 8px;">
                     <small style="color: var(--text-muted);">Nemotron-3 Diarization (~106MB):</small>
                     <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px;">
-                      <span id="speech-addon-status-diarize" style="font-size: 0.85em;"></span>
+                      <span id="speech-addon-status-diarize" role="status" aria-live="polite" aria-atomic="true" style="font-size: 0.85em;"></span>
                       <button type="button" id="btn-speech-addon-install-diarize" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
                       <button type="button" id="btn-speech-addon-remove-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
                       <button type="button" id="btn-speech-addon-cancel-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
                     </div>
-                    <progress id="speech-addon-progress-diarize" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                    <progress id="speech-addon-progress-diarize" class="hidden" max="100" value="0" aria-label="Speaker diarization add-on download progress" data-i18n-aria-label="speechAddonProgressDiarizeLabel" aria-describedby="speech-addon-status-diarize" style="width: 100%; margin-top: 4px;"></progress>
                     <div id="speech-addon-feedback-diarize" class="model-lifecycle-feedback hidden"></div>
                   </div>
                   <div class="form-group inline-group">
@@ -988,12 +988,12 @@
                   <div id="speech-addon-row-enhance" class="form-group hidden" style="margin-left: 20px; margin-top: 2px; margin-bottom: 8px;">
                     <small style="color: var(--text-muted);">RE-USE (~38MB):</small>
                     <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px;">
-                      <span id="speech-addon-status-enhance" style="font-size: 0.85em;"></span>
+                      <span id="speech-addon-status-enhance" role="status" aria-live="polite" aria-atomic="true" style="font-size: 0.85em;"></span>
                       <button type="button" id="btn-speech-addon-install-enhance" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
                       <button type="button" id="btn-speech-addon-remove-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
                       <button type="button" id="btn-speech-addon-cancel-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
                     </div>
-                    <progress id="speech-addon-progress-enhance" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                    <progress id="speech-addon-progress-enhance" class="hidden" max="100" value="0" aria-label="Audio enhancement add-on download progress" data-i18n-aria-label="speechAddonProgressEnhanceLabel" aria-describedby="speech-addon-status-enhance" style="width: 100%; margin-top: 4px;"></progress>
                     <div id="speech-addon-feedback-enhance" class="model-lifecycle-feedback hidden"></div>
                   </div>
                   <div class="form-group inline-group">
@@ -1004,12 +1004,12 @@
                   <div id="speech-addon-row-vad" class="form-group hidden" style="margin-left: 20px; margin-top: 2px; margin-bottom: 8px;">
                     <small style="color: var(--text-muted);">Silero VAD (~1.2MB):</small>
                     <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 2px;">
-                      <span id="speech-addon-status-vad" style="font-size: 0.85em;"></span>
+                      <span id="speech-addon-status-vad" role="status" aria-live="polite" aria-atomic="true" style="font-size: 0.85em;"></span>
                       <button type="button" id="btn-speech-addon-install-vad" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
                       <button type="button" id="btn-speech-addon-remove-vad" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
                       <button type="button" id="btn-speech-addon-cancel-vad" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
                     </div>
-                    <progress id="speech-addon-progress-vad" class="hidden" max="100" value="0" style="width: 100%; margin-top: 4px;"></progress>
+                    <progress id="speech-addon-progress-vad" class="hidden" max="100" value="0" aria-label="Voice activity detection add-on download progress" data-i18n-aria-label="speechAddonProgressVadLabel" aria-describedby="speech-addon-status-vad" style="width: 100%; margin-top: 4px;"></progress>
                     <div id="speech-addon-feedback-vad" class="model-lifecycle-feedback hidden"></div>
                   </div>
                 </details>
@@ -1127,8 +1127,8 @@
             <div class="form-group semantic-index">
               <label data-i18n="semanticIndexTitle">Index</label>
               <div id="semantic-index-status" class="semantic-line" role="status"></div>
-              <div id="semantic-index-progress" class="semantic-line hidden" role="status"></div>
-              <div id="semantic-index-result" class="semantic-line hidden" role="status"></div>
+              <div id="semantic-index-progress" class="semantic-line hidden"></div>
+              <div id="semantic-index-result" class="semantic-line hidden"></div>
               <div class="semantic-buttons">
                 <button type="button" id="btn-semantic-update" class="btn-secondary" data-i18n="semanticUpdateNow">Update now</button>
                 <button type="button" id="btn-semantic-rebuild" class="btn-secondary" data-i18n="semanticRebuild">Rebuild</button>

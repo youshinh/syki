@@ -3,23 +3,25 @@
 (function (global) {
   'use strict';
 
+  const utils = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
+    ? require('./syki_api_utils.js')
+    : (global && global.SykiApiUtils);
+  if (!utils) {
+    throw new Error('SykiApiUtils module is not available');
+  }
+  const {
+    createAbortError,
+    isAbortError,
+    withDetachGuard,
+    raceWithSignal,
+  } = utils;
+
   const DEFAULT_DECIDE_TIMEOUT_MS = 8000;
   let reqSeq = 0;
 
   function nextReqId(prefix) {
     reqSeq += 1;
     return `${prefix || 'req'}_${Date.now().toString(36)}_${reqSeq}`;
-  }
-
-  function createAbortError(message) {
-    const err = new Error(message || 'The operation was aborted.');
-    err.name = 'AbortError';
-    err.code = 'ABORT_ERR';
-    return err;
-  }
-
-  function isAbortError(err) {
-    return Boolean(err && (err.name === 'AbortError' || err.code === 'ABORT_ERR'));
   }
 
   function createPolicyError(decision) {
@@ -244,47 +246,6 @@
     return null;
   }
 
-  function withDetachGuard(deps, fn) {
-    if (deps && typeof deps.acquireDetachGuard === 'function') {
-      deps.acquireDetachGuard();
-    }
-    let result;
-    try {
-      result = fn();
-    } catch (err) {
-      if (deps && typeof deps.releaseDetachGuard === 'function') {
-        deps.releaseDetachGuard();
-      }
-      return Promise.reject(err);
-    }
-    return Promise.resolve(result).finally(() => {
-      if (deps && typeof deps.releaseDetachGuard === 'function') {
-        deps.releaseDetachGuard();
-      }
-    });
-  }
-
-  function raceWithSignal(promise, signal) {
-    if (!signal || typeof signal.addEventListener !== 'function') return promise;
-    if (signal.aborted) {
-      return Promise.reject(createAbortError());
-    }
-    return new Promise((resolve, reject) => {
-      const onAbort = () => reject(createAbortError());
-      signal.addEventListener('abort', onAbort, { once: true });
-      Promise.resolve(promise).then(
-        (val) => {
-          signal.removeEventListener('abort', onAbort);
-          resolve(val);
-        },
-        (err) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(err);
-        }
-      );
-    });
-  }
-
   function createLinkedAbort(externalSignal, timeoutMs) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     let timedOut = false;
@@ -451,7 +412,7 @@
 
         return withDetachGuard(d, async () => {
           if (signal && signal.aborted) {
-            throw createAbortError();
+            throw createAbortError(signal.reason);
           }
           const fn = requireDep(d, 'queryLlm', d.queryLlm);
           const cleanPrompt = applyStripSecrets(d, prompt, stripSecrets);
@@ -490,7 +451,7 @@
 
         return withDetachGuard(d, async () => {
           if (signal && signal.aborted) {
-            throw createAbortError();
+            throw createAbortError(signal.reason);
           }
           if (typeof program !== 'string' || !program.trim()) {
             const err = new TypeError('exec.shell requires a non-empty program string');
@@ -528,7 +489,7 @@
           return withDetachGuard(d, async () => {
             const options = opts || {};
             if (options.signal && options.signal.aborted) {
-              throw createAbortError();
+              throw createAbortError(options.signal.reason);
             }
             if (typeof d.checkPtyPolicy === 'function') {
               const ptyDecision = await raceWithSignal(
@@ -564,7 +525,7 @@
           let current = initial;
           for (let i = 0; i < stepList.length; i += 1) {
             if (signal && signal.aborted) {
-              throw createAbortError();
+              throw createAbortError(signal.reason);
             }
             const step = stepList[i];
             const label = (step && (step.label || step.name)) || `step_${i + 1}`;
@@ -581,7 +542,7 @@
               effectiveSignal
             );
             if (signal && signal.aborted) {
-              throw createAbortError();
+              throw createAbortError(signal.reason);
             }
           }
           return current;
@@ -627,7 +588,7 @@
 
           // 3. Respect caller cancellation immediately
           if (signal && signal.aborted) {
-            throw createAbortError();
+            throw createAbortError(signal.reason);
           }
 
           // 4. Mask secrets by default before sending to any model
@@ -638,68 +599,45 @@
 
           let lastReason = 'no_decision_engine_available';
 
-          const runDecisionCall = async () => {
-            const res = await raceWithSignal(
-              Promise.resolve(
-                d.queryDecision({
+          const runQueryCall = async (queryFn, queryPrompt, by, invalidReason, errorReason) => {
+            try {
+              const res = await raceWithSignal(
+                Promise.resolve(
+                  queryFn({
+                    reqId,
+                    input: cleanInput,
+                    prompt: queryPrompt,
+                    choices: normalizedChoices,
+                    signal: linked.signal,
+                  })
+                ),
+                linked.signal
+              );
+              if (res && typeof res === 'object' && res.reqId !== undefined && res.reqId !== reqId) {
+                lastReason = `reqId_mismatch:${res.reqId}`;
+                return null;
+              }
+              const extracted = extractChoiceId(res, validIds);
+              if (extracted) {
+                return {
+                  choiceId: extracted,
+                  by,
+                  reason: (res && typeof res === 'object' && res.reason) || undefined,
                   reqId,
-                  input: cleanInput,
-                  prompt: cleanPrompt,
-                  choices: normalizedChoices,
-                  signal: linked.signal,
-                })
-              ),
-              linked.signal
-            );
-            if (res && typeof res === 'object' && res.reqId !== undefined && res.reqId !== reqId) {
-              lastReason = `reqId_mismatch:${res.reqId}`;
+                };
+              }
+              lastReason = invalidReason;
+              return null;
+            } catch (err) {
+              if (signal && signal.aborted) {
+                throw createAbortError(signal.reason);
+              }
+              if (linked.isTimedOut()) {
+                return { choiceId: fallback, reason: 'timeout', by: 'fallback' };
+              }
+              lastReason = (err && err.message) || errorReason;
               return null;
             }
-            const extracted = extractChoiceId(res, validIds);
-            if (extracted) {
-              return {
-                choiceId: extracted,
-                by: 'decision',
-                reason: (res && typeof res === 'object' && res.reason) || undefined,
-                reqId,
-              };
-            }
-            lastReason = 'invalid_decision_choice';
-            return null;
-          };
-
-          const runLlmFallbackCall = async () => {
-            const choiceIdsText = normalizedChoices.map((c) => c.id).join(', ');
-            const fallbackPrompt = cleanPrompt
-              ? `${cleanPrompt}\nReturn ONLY one exact choice ID from: [${choiceIdsText}]`
-              : `Choose exactly one ID from [${choiceIdsText}] for the input.`;
-            const res = await raceWithSignal(
-              Promise.resolve(
-                d.queryLlm({
-                  reqId,
-                  prompt: fallbackPrompt,
-                  input: cleanInput,
-                  choices: normalizedChoices,
-                  signal: linked.signal,
-                })
-              ),
-              linked.signal
-            );
-            if (res && typeof res === 'object' && res.reqId !== undefined && res.reqId !== reqId) {
-              lastReason = `reqId_mismatch:${res.reqId}`;
-              return null;
-            }
-            const extracted = extractChoiceId(res, validIds);
-            if (extracted) {
-              return {
-                choiceId: extracted,
-                by: 'llm',
-                reason: (res && typeof res === 'object' && res.reason) || undefined,
-                reqId,
-              };
-            }
-            lastReason = 'invalid_llm_choice';
-            return null;
           };
 
           try {
@@ -707,18 +645,14 @@
             const canUseDecision = engine === 'decision' && !decisionDisabled && typeof d.queryDecision === 'function';
 
             if (canUseDecision) {
-              try {
-                const decisionOut = await runDecisionCall();
-                if (decisionOut) return decisionOut;
-              } catch (err) {
-                if (signal && signal.aborted) {
-                  throw createAbortError();
-                }
-                if (linked.isTimedOut()) {
-                  return { choiceId: fallback, reason: 'timeout', by: 'fallback' };
-                }
-                lastReason = (err && err.message) || 'decision_error';
-              }
+              const decisionOut = await runQueryCall(
+                d.queryDecision,
+                cleanPrompt,
+                'decision',
+                'invalid_decision_choice',
+                'decision_error'
+              );
+              if (decisionOut) return decisionOut;
             } else if (engine === 'decision') {
               lastReason = decisionDisabled ? 'decision_model_disabled' : 'decision_model_unavailable';
             }
@@ -726,20 +660,20 @@
             // Fallback to standard LLM when engine === 'llm' or decision model unavailable/failed
             if (typeof d.queryLlm === 'function') {
               if (signal && signal.aborted) {
-                throw createAbortError();
+                throw createAbortError(signal.reason);
               }
-              try {
-                const llmOut = await runLlmFallbackCall();
-                if (llmOut) return llmOut;
-              } catch (err) {
-                if (signal && signal.aborted) {
-                  throw createAbortError();
-                }
-                if (linked.isTimedOut()) {
-                  return { choiceId: fallback, reason: 'timeout', by: 'fallback' };
-                }
-                lastReason = (err && err.message) || 'llm_error';
-              }
+              const choiceIdsText = normalizedChoices.map((c) => c.id).join(', ');
+              const fallbackPrompt = cleanPrompt
+                ? `${cleanPrompt}\nReturn ONLY one exact choice ID from: [${choiceIdsText}]`
+                : `Choose exactly one ID from [${choiceIdsText}] for the input.`;
+              const llmOut = await runQueryCall(
+                d.queryLlm,
+                fallbackPrompt,
+                'llm',
+                'invalid_llm_choice',
+                'llm_error'
+              );
+              if (llmOut) return llmOut;
             }
 
             return {

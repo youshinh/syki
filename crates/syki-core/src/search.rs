@@ -1740,12 +1740,20 @@ mod tests {
         std::fs::write(dir.join("2026-12-02.md"), utf16_le).unwrap();
 
         // Shift_JIS
-        let sjis = NoteFileStore::encode_str("## [10:00] #sjis\nシフトジス検索\n", "Shift_JIS");
-        std::fs::write(dir.join("2026-12-03.md"), sjis).unwrap();
+        NoteFileStore::write_atomic_no_sig(
+            &dir.join("2026-12-03.md"),
+            "## [10:00] #sjis\nシフトジス検索\n",
+            "Shift_JIS",
+        )
+        .unwrap();
 
         // EUC-JP
-        let eucjp = NoteFileStore::encode_str("## [11:00] #eucjp\nイーユーシー検索\n", "EUC-JP");
-        std::fs::write(dir.join("2026-12-04.md"), eucjp).unwrap();
+        NoteFileStore::write_atomic_no_sig(
+            &dir.join("2026-12-04.md"),
+            "## [11:00] #eucjp\nイーユーシー検索\n",
+            "EUC-JP",
+        )
+        .unwrap();
 
         // Invalid UTF-8 bytes (lossy UTF-8 fallback)
         std::fs::write(dir.join("2026-12-05.md"), b"#lossy \x80\xFF fallback\n").unwrap();

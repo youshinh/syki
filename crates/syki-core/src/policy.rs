@@ -399,58 +399,74 @@ pub fn lex_and_strip_js_comments(source: &str) -> (String, Vec<String>) {
     (out, errors)
 }
 
-/// Extracts string literal entries from static `permissions: [...]` declarations
-/// in comment-stripped JavaScript source.
-pub fn extract_permissions_literal(source: &str) -> Vec<String> {
+/// Finds every identifier-bounded occurrence of `ident` in `source` and returns
+/// the byte index immediately after any trailing ASCII whitespace following the match.
+pub fn find_js_identifier_positions(source: &str, ident: &str) -> Vec<usize> {
+    if ident.is_empty() {
+        return Vec::new();
+    }
     let bytes = source.as_bytes();
-    let needle = b"permissions";
-    let mut results = Vec::new();
+    let needle_len = ident.len();
+    let mut positions = Vec::new();
     let mut start = 0;
 
-    while let Some(rel) = source[start..].find("permissions") {
+    while let Some(rel) = source[start..].find(ident) {
         let idx = start + rel;
         let prev_ok = idx == 0 || !is_ident_byte(bytes[idx - 1]);
-        let mut cursor = idx + needle.len();
+        let mut cursor = idx + needle_len;
         let next_ok = cursor >= bytes.len() || !is_ident_byte(bytes[cursor]);
 
         if prev_ok && next_ok {
             while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
             }
-            if cursor < bytes.len() && bytes[cursor] == b':' {
+            positions.push(cursor);
+        }
+        start = idx + needle_len;
+    }
+
+    positions
+}
+
+/// Extracts string literal entries from static `permissions: [...]` declarations
+/// in comment-stripped JavaScript source.
+pub fn extract_permissions_literal(source: &str) -> Vec<String> {
+    let bytes = source.as_bytes();
+    let mut results = Vec::new();
+
+    for mut cursor in find_js_identifier_positions(source, "permissions") {
+        if cursor < bytes.len() && bytes[cursor] == b':' {
+            cursor += 1;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
                 cursor += 1;
-                while cursor < bytes.len() && bytes[cursor].is_ascii_whitespace() {
-                    cursor += 1;
-                }
-                if cursor < bytes.len() && bytes[cursor] == b'[' {
-                    cursor += 1;
-                    while cursor < bytes.len() && bytes[cursor] != b']' {
-                        let b = bytes[cursor];
-                        if b == b'\'' || b == b'"' {
-                            let quote = b;
-                            cursor += 1;
-                            let str_start = cursor;
-                            while cursor < bytes.len() && bytes[cursor] != quote {
-                                if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
-                                    cursor += 2;
-                                } else {
-                                    cursor += 1;
-                                }
-                            }
-                            if cursor < bytes.len() {
-                                if let Ok(s) = std::str::from_utf8(&bytes[str_start..cursor]) {
-                                    results.push(s.to_string());
-                                }
+            }
+            if cursor < bytes.len() && bytes[cursor] == b'[' {
+                cursor += 1;
+                while cursor < bytes.len() && bytes[cursor] != b']' {
+                    let b = bytes[cursor];
+                    if b == b'\'' || b == b'"' {
+                        let quote = b;
+                        cursor += 1;
+                        let str_start = cursor;
+                        while cursor < bytes.len() && bytes[cursor] != quote {
+                            if bytes[cursor] == b'\\' && cursor + 1 < bytes.len() {
+                                cursor += 2;
+                            } else {
                                 cursor += 1;
                             }
-                        } else {
+                        }
+                        if cursor < bytes.len() {
+                            if let Ok(s) = std::str::from_utf8(&bytes[str_start..cursor]) {
+                                results.push(s.to_string());
+                            }
                             cursor += 1;
                         }
+                    } else {
+                        cursor += 1;
                     }
                 }
             }
         }
-        start = idx + needle.len();
     }
 
     results
@@ -869,8 +885,16 @@ impl PolicyDecisionEngine {
                 trimmed,
             );
         }
+        if has_disallowed_windows_colon(trimmed) {
+            return self.record(
+                PolicyVerdict::Deny,
+                "exec.invalid_program",
+                "program path must not use Windows drive-relative or alternate data stream syntax",
+                trimmed,
+            );
+        }
 
-        let has_path_sep = trimmed.contains('/') || trimmed.contains('\\');
+        let has_path_sep = trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains(':');
         let normalized_full = normalize_program_entry(trimmed);
         let basename_lower = extract_basename(trimmed).to_ascii_lowercase();
 
@@ -1114,7 +1138,7 @@ impl PolicyDecisionEngine {
 
     pub fn approve_program(&mut self, program: &str) {
         let trimmed = program.trim();
-        if trimmed.is_empty() || trimmed.contains('\0') {
+        if trimmed.is_empty() || trimmed.contains('\0') || has_disallowed_windows_colon(trimmed) {
             return;
         }
         if extract_basename(trimmed).is_empty() {
@@ -1272,6 +1296,23 @@ fn collect_plugin_dir_files(
     Ok(())
 }
 
+fn has_disallowed_windows_colon(program: &str) -> bool {
+    let bytes = program.as_bytes();
+    let has_valid_drive_prefix = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+
+    if has_valid_drive_prefix {
+        // Valid `X:\...` or `X:/...` prefix: reject any additional `:` (e.g. NTFS ADS).
+        program[2..].contains(':')
+    } else {
+        // Without a valid drive-rooted prefix, any `:` is either drive-relative
+        // (`C:cmd.exe`, `C:`) or an NTFS ADS / malformed colon path (`cmd.exe:$DATA`).
+        program.contains(':')
+    }
+}
+
 fn trim_win32_trailing_dots_and_spaces(value: &str) -> &str {
     value.trim().trim_end_matches(['.', ' '])
 }
@@ -1281,7 +1322,14 @@ fn normalize_program_entry(program: &str) -> String {
 }
 
 fn extract_basename(program: &str) -> &str {
-    let raw = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    let mut raw = program.trim().rsplit(['/', '\\']).next().unwrap_or(program);
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        raw = &raw[2..];
+    }
+    if let Some((before_ads, _)) = raw.split_once(':') {
+        raw = before_ads;
+    }
     trim_win32_trailing_dots_and_spaces(raw)
 }
 
@@ -2011,6 +2059,94 @@ export default {
     }
 
     #[test]
+    fn windows_drive_relative_and_ads_paths_are_denied_and_not_approvable() {
+        let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
+
+        let ps_drive_rel = concat!("C:", "power", "shell.exe");
+        let denied_cases: &[(&str, &[&str])] = &[
+            ("C:cmd.exe", &[]),
+            (ps_drive_rel, &[]),
+            ("C:wsl.exe", &["--exec", "echo", "inert"]),
+            ("C:wscript.exe", &["script.vbs"]),
+            ("cmd.exe:$DATA", &[]),
+            (r"C:\Windows\System32\cmd.exe:$DATA", &[]),
+            ("C:", &[]),
+            ("C:.", &[]),
+            ("C:git.exe", &["status"]),
+            ("git.exe:$DATA", &[]),
+            (r"C:\Tools\git.exe:$DATA", &[]),
+            (r"C:\dir:ads\git.exe", &[]),
+        ];
+
+        for (program, raw_args) in denied_cases {
+            let args: Vec<String> = raw_args.iter().map(|s| s.to_string()).collect();
+            let decision = engine.evaluate_program_exec(program, &args);
+            assert_eq!(
+                decision.verdict,
+                PolicyVerdict::Deny,
+                "expected Deny for program={program:?} args={raw_args:?}, got {decision:?}"
+            );
+            assert_eq!(
+                decision.rule_id, "exec.invalid_program",
+                "expected exec.invalid_program for program={program:?}"
+            );
+
+            // approve_program must also refuse to persist drive-relative or ADS entries.
+            engine.approve_program(program);
+            assert!(
+                engine.registry().allowed_programs.is_empty(),
+                "approve_program must reject {program:?}"
+            );
+        }
+
+        // extract_basename strips leading drive prefixes and trailing ADS suffixes
+        // before trimming Win32 trailing dots and spaces.
+        assert_eq!(extract_basename("C:cmd.exe"), "cmd.exe");
+        assert_eq!(
+            extract_basename(ps_drive_rel),
+            concat!("power", "shell.exe")
+        );
+        assert_eq!(extract_basename("cmd.exe:$DATA"), "cmd.exe");
+        assert_eq!(
+            extract_basename(r"C:\Windows\System32\cmd.exe:$DATA"),
+            "cmd.exe"
+        );
+        assert_eq!(extract_basename("cmd.exe . :$DATA"), "cmd.exe");
+        assert_eq!(extract_basename("C:"), "");
+        assert_eq!(extract_basename("C:."), "");
+
+        // Standard bare names and drive-rooted paths keep their normal Ask/Allow behavior.
+        for normal in [
+            "git",
+            "rg",
+            "findstr",
+            r"C:\Tools\git.exe",
+            "C:/Tools/git.exe",
+        ] {
+            assert_eq!(
+                engine.evaluate_program_exec(normal, &[]).verdict,
+                PolicyVerdict::Ask,
+                "expected Ask for normal unapproved program {normal:?}"
+            );
+        }
+
+        engine.approve_program(r"C:\Tools\git.exe");
+        engine.approve_program("C:/Tools/git.exe");
+        assert_eq!(
+            engine
+                .evaluate_program_exec(r"C:\Tools\git.exe", &[])
+                .verdict,
+            PolicyVerdict::Allow
+        );
+        assert_eq!(
+            engine
+                .evaluate_program_exec("C:/Tools/git.exe", &[])
+                .verdict,
+            PolicyVerdict::Allow
+        );
+    }
+
+    #[test]
     fn dev_mode_hash_change_revokes_high_risk_permissions() {
         let mut engine = PolicyDecisionEngine::new(TrustRegistry::default());
         let h1 = PolicyDecisionEngine::sha256_hex(b"v1");
@@ -2096,5 +2232,16 @@ export default {
             engine.evaluate_plugin_load_digest("p1", &h1).verdict,
             PolicyVerdict::Ask
         );
+    }
+
+    #[test]
+    fn find_js_identifier_positions_respects_boundaries_and_whitespace() {
+        let src = "my_init: 1, init2: 2, init  \t: () => {}, init (a) {}, $init: 3, init";
+        let positions = find_js_identifier_positions(src, "init");
+        let bytes = src.as_bytes();
+        let next_bytes: Vec<Option<u8>> =
+            positions.iter().map(|&p| bytes.get(p).copied()).collect();
+        assert_eq!(next_bytes, vec![Some(b':'), Some(b'('), None]);
+        assert!(find_js_identifier_positions(src, "").is_empty());
     }
 }

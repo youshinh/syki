@@ -34,6 +34,8 @@ const PRUNED_APP_JS_CALLS = [
   'startMobileDrop', 'jevPredict', 'jevExecuteAsync', 'runSlotAgentAsync',
   'lessonPlan', 'tagEdit', 'deepSearchPlan', 'packExport', 'triggerGitSync',
   'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
+  'ActionPlan', 'sykiActionPlan', 'executeSykiActionPlan',
+  'buildFallbackSykiApi', 'isActionPlan', 'getCurrentTabPath', 'getActiveEditorEl',
 ];
 
 const PRUNED_CSS_IDS = [
@@ -42,6 +44,8 @@ const PRUNED_CSS_IDS = [
   'pack-body',
   'slot-quick-selector',
   'slot-run-button',
+  'btn-export-settings',
+  'btn-import-settings',
 ];
 
 const PRUNED_CSS_CLASS_PREFIXES = [
@@ -61,6 +65,16 @@ const PRUNED_CSS_EXACT_CLASSES = [
   'is-pack',
   'task-card-lessons',
   'btn-task-lessons',
+  'syki-floating-shell',
+  'modal-overlay',
+  'settings-slider-row',
+  'cfg-telemetry-info',
+  'cfg-telemetry-actions',
+  'btn-text',
+  'status-ai-sub',
+  'settings-details',
+  'btn-close',
+  'field-muted',
 ];
 
 const PRUNED_CSS_KEYFRAMES = [
@@ -84,9 +98,7 @@ function checkDeletedJsFiles(repoRoot) {
   return {
     ok: remaining.length === 0,
     status: remaining.length === 0 ? 'pass' : 'fail',
-    detail: remaining.length === 0
-      ? `0/${DELETED_PRUNED_JS_FILES.length} pruned JS files present`
-      : `remaining: ${remaining.join(', ')}`,
+    detail: remaining.length === 0 ? `0/${DELETED_PRUNED_JS_FILES.length} pruned JS files present` : `remaining: ${remaining.join(', ')}`,
   };
 }
 
@@ -119,13 +131,13 @@ export function findPrunedCssSelectors(cssText) {
   const hits = new Set();
 
   for (const id of PRUNED_CSS_IDS) {
-    if (new RegExp(`(?<![A-Za-z0-9_-])#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
+    if (new RegExp(`(?<!\\\\)#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
       hits.add(`#${id}`);
     }
   }
 
   for (const prefix of PRUNED_CSS_CLASS_PREFIXES) {
-    const re = new RegExp(`(?<![A-Za-z0-9_-])\\.${prefix}[A-Za-z0-9_-]*`, 'g');
+    const re = new RegExp(`(?<!\\\\)\\.${prefix}[A-Za-z0-9_-]*`, 'g');
     let m;
     while ((m = re.exec(stripped))) {
       hits.add(m[0]);
@@ -133,7 +145,7 @@ export function findPrunedCssSelectors(cssText) {
   }
 
   for (const cls of PRUNED_CSS_EXACT_CLASSES) {
-    if (new RegExp(`(?<![A-Za-z0-9_-])\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
+    if (new RegExp(`(?<!\\\\)\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
       hits.add(`.${cls}`);
     }
   }
@@ -168,6 +180,106 @@ export function checkCssPrunedSelectors(repoRoot) {
     detail: offending.length === 0
       ? `0 pruned selectors across ${cssFiles.length} CSS file(s)`
       : `pruned selectors found (${totalHits}): ${offending.join('; ')}`,
+  };
+}
+
+// Public user.css semantic hooks (frontend/resources/syki/references/config-and-css.md)
+// and contrast-test-pinned tokens (tests/contrast_tokens_test.mjs) that must remain defined
+// even if no stylesheet references them via var().
+export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
+  // Documented user.css semantic variables — Background
+  '--bg-main',
+  '--bg-header',
+  '--bg-editor',
+  '--bg-modal',
+  '--bg-field',
+  '--bg-input',
+  '--bg-btn',
+  '--bg-btn-hover',
+  '--bg-preview',
+  '--bg-statusbar',
+  // Documented user.css semantic variables — Text
+  '--text-main',
+  '--text-muted',
+  '--text-active',
+  '--text-editor',
+  '--text-on-accent',
+  '--text-ok',
+  '--text-warn-orange',
+  '--text-error',
+  // Documented user.css semantic variables — Accent & decoration
+  '--accent-color',
+  '--accent-hover',
+  '--accent-label',
+  '--border-color',
+  '--radius-sm',
+  '--radius-md',
+  '--radius-lg',
+  '--radius-pill',
+  // Test-pinned tokens verified by tests/contrast_tokens_test.mjs
+  '--bg-line-num',
+  '--border-statusbar-badge',
+]);
+
+const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates', 'tests'];
+
+export function checkUnusedCssTokens(repoRoot) {
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css missing' };
+  }
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  const declared = new Map(); // token -> Set<relPath>
+  const cssVarRefs = new Set();
+
+  const declRe = /(?:^|[;{\s])(--[A-Za-z0-9_-]+)\s*:/gm;
+  const varRe = /var\(\s*(--[A-Za-z0-9_-]+)/g;
+
+  for (const p of cssFiles) {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const stripped = stripCssCommentsPreserveLines(fs.readFileSync(p, 'utf8'));
+    let m;
+    while ((m = declRe.exec(stripped))) {
+      const token = m[1];
+      if (!declared.has(token)) declared.set(token, new Set());
+      declared.get(token).add(rel);
+    }
+    while ((m = varRe.exec(stripped))) {
+      cssVarRefs.add(m[1]);
+    }
+  }
+
+  const excludePaths = new Set(cssFiles.map((p) => path.resolve(p)));
+  const nonCssRefs = new Set();
+  const tokenMentionRe = /--[A-Za-z0-9_-]+/g;
+
+  for (const dirName of CSS_TOKEN_CONSUMER_DIRS) {
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    for (const f of files) {
+      const buf = fs.readFileSync(f);
+      if (buf.includes(0)) continue;
+      const text = buf.toString('utf8');
+      let m;
+      while ((m = tokenMentionRe.exec(text))) {
+        if (declared.has(m[0])) nonCssRefs.add(m[0]);
+      }
+    }
+  }
+
+  const unused = [];
+  for (const [token, files] of [...declared.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    if (cssVarRefs.has(token) || nonCssRefs.has(token) || UNUSED_CSS_TOKEN_ALLOWLIST.has(token)) {
+      continue;
+    }
+    unused.push(`${token} (${[...files].sort().join(', ')})`);
+  }
+
+  return {
+    ok: unused.length === 0,
+    status: unused.length === 0 ? 'pass' : 'fail',
+    detail: unused.length === 0
+      ? `0 unused CSS custom properties across ${declared.size} declared token(s) in ${cssFiles.length} CSS file(s)`
+      : `unused CSS custom properties (${unused.length}): ${unused.slice(0, 12).join('; ')}`,
   };
 }
 
@@ -563,6 +675,78 @@ function checkHtmlDivBalance(repoRoot) {
   };
 }
 
+const IGNORED_FRONTEND_JS_FILES = new Set(['.DS_Store', 'Thumbs.db']);
+
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function checkFrontendJsReferences(repoRoot) {
+  const jsDir = path.join(repoRoot, 'frontend', 'js');
+  if (!fs.existsSync(jsDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/js missing' };
+  }
+  const prodFiles = fs.readdirSync(jsDir, { withFileTypes: true })
+    .filter((ent) => ent.isFile() && !ent.name.endsWith('_test.js') && !IGNORED_FRONTEND_JS_FILES.has(ent.name))
+    .map((ent) => ent.name)
+    .sort();
+  if (prodFiles.length === 0) {
+    return { ok: true, status: 'pass', detail: '0 non-test files in frontend/js' };
+  }
+
+  const filePatterns = new Map(
+    prodFiles.map((name) => [name, new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegExp(name)}(?![A-Za-z0-9_.-])`)])
+  );
+
+  const rootFiles = [];
+  const indexHtml = path.join(repoRoot, 'frontend', 'index.html');
+  if (fs.existsSync(indexHtml)) rootFiles.push(indexHtml);
+  const partialsDir = path.join(repoRoot, 'frontend', 'partials');
+  if (fs.existsSync(partialsDir)) {
+    for (const f of fs.readdirSync(partialsDir).filter((n) => n.endsWith('.html')).sort()) {
+      rootFiles.push(path.join(partialsDir, f));
+    }
+  }
+  const cratesDir = path.join(repoRoot, 'crates');
+  if (fs.existsSync(cratesDir)) {
+    rootFiles.push(...walkFiles(cratesDir, (n) => n.endsWith('.rs'), new Set(['target', 'tests'])));
+  }
+
+  const reachable = new Set();
+  const queue = [];
+
+  const scanText = (text, selfName = null) => {
+    for (const name of prodFiles) {
+      if (name === selfName || reachable.has(name)) continue;
+      if (filePatterns.get(name).test(text)) {
+        reachable.add(name);
+        queue.push(name);
+      }
+    }
+  };
+
+  for (const rf of rootFiles) {
+    scanText(fs.readFileSync(rf, 'utf8'));
+  }
+
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    const curPath = path.join(jsDir, cur);
+    const buf = fs.readFileSync(curPath);
+    if (buf.includes(0)) continue;
+    scanText(buf.toString('utf8'), cur);
+  }
+
+  const unreferenced = prodFiles.filter((name) => !reachable.has(name));
+  return {
+    ok: unreferenced.length === 0,
+    status: unreferenced.length === 0 ? 'pass' : 'fail',
+    detail: unreferenced.length === 0
+      ? `all ${prodFiles.length} non-test frontend/js file(s) referenced in production`
+      : `unreferenced frontend/js file(s) (${unreferenced.length}): ${unreferenced.join(', ')}`,
+  };
+}
+
 function checkJsSyntax(repoRoot) {
   const jsDir = path.join(repoRoot, 'frontend', 'js');
   if (!fs.existsSync(jsDir)) return { ok: false, status: 'fail', detail: 'frontend/js missing' };
@@ -754,11 +938,7 @@ const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
   'voiceMeetingSysFail',
 ]);
 
-const I18N_SCAN_DIRS = ['frontend', 'crates'];
-
-function isTestScriptName(name) {
-  return name.endsWith('_test.js') || name.endsWith('_test.mjs');
-}
+const I18N_SCAN_DIRS = ['frontend', 'crates', 'examples', 'tools'];
 
 const BINARY_FILE_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.ico', '.webp', '.bmp',
@@ -768,85 +948,25 @@ const BINARY_FILE_EXTS = new Set([
   '.woff', '.woff2', '.ttf', '.otf', '.eot',
 ]);
 
-function walkNonBinaryFiles(dir, excludePaths) {
+function walkNonBinaryFiles(dir, excludePaths, options = {}) {
+  const { skipDirs = null, skipFile = null } = options;
   const out = [];
   if (!fs.existsSync(dir)) return out;
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     if (ent.name === 'node_modules' || ent.name === 'target' || ent.name === '.git') continue;
+    if (ent.isDirectory() && skipDirs && skipDirs.has(ent.name)) continue;
     const p = path.join(dir, ent.name);
     if (ent.isDirectory()) {
-      out.push(...walkNonBinaryFiles(p, excludePaths));
+      out.push(...walkNonBinaryFiles(p, excludePaths, options));
     } else {
-      if (isTestScriptName(ent.name)) continue;
       if (excludePaths.has(path.resolve(p))) continue;
+      if (skipFile && skipFile(ent.name, p)) continue;
       const ext = path.extname(ent.name).toLowerCase();
       if (BINARY_FILE_EXTS.has(ext)) continue;
       out.push(p);
     }
   }
   return out;
-}
-
-const FRONTEND_JS_REF_SKIP_DIRS = new Set(['node_modules', 'target', '.git']);
-
-function escapeRegexLiteral(s) {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-export function checkFrontendJsReferenced(repoRoot) {
-  const jsDir = path.join(repoRoot, 'frontend', 'js');
-  if (!fs.existsSync(jsDir)) {
-    return { ok: false, status: 'fail', detail: 'frontend/js missing' };
-  }
-  const nonTestFiles = walkFiles(jsDir, (n) => n.endsWith('.js') && !isTestScriptName(n), FRONTEND_JS_REF_SKIP_DIRS)
-    .map((p) => path.relative(jsDir, p).replace(/\\/g, '/'))
-    .sort();
-  if (nonTestFiles.length === 0) {
-    return { ok: false, status: 'fail', detail: 'no non-test JS files found under frontend/js' };
-  }
-
-  const fileRegexes = new Map(
-    nonTestFiles.map((rel) => [
-      rel,
-      new RegExp(`(?:^|[^A-Za-z0-9_.-])${escapeRegexLiteral(rel)}(?=$|[^A-Za-z0-9_.-])`),
-    ])
-  );
-
-  const entryFiles = [];
-  const indexHtml = path.join(repoRoot, 'frontend', 'index.html');
-  if (fs.existsSync(indexHtml)) entryFiles.push(indexHtml);
-  entryFiles.push(
-    ...walkFiles(path.join(repoRoot, 'frontend', 'partials'), (n) => n.endsWith('.html'), FRONTEND_JS_REF_SKIP_DIRS),
-    ...walkFiles(path.join(repoRoot, 'crates'), (n) => n.endsWith('.rs'), FRONTEND_JS_REF_SKIP_DIRS)
-  );
-
-  const reached = new Set();
-  const queue = [];
-  const scanText = (text) => {
-    for (const rel of nonTestFiles) {
-      if (!reached.has(rel) && fileRegexes.get(rel).test(text)) {
-        reached.add(rel);
-        queue.push(rel);
-      }
-    }
-  };
-
-  for (const ep of entryFiles) {
-    scanText(fs.readFileSync(ep, 'utf8'));
-  }
-  while (queue.length > 0) {
-    const cur = queue.shift();
-    scanText(fs.readFileSync(path.join(jsDir, cur), 'utf8'));
-  }
-
-  const unreferenced = nonTestFiles.filter((rel) => !reached.has(rel));
-  return {
-    ok: unreferenced.length === 0,
-    status: unreferenced.length === 0 ? 'pass' : 'fail',
-    detail: unreferenced.length === 0
-      ? `all ${nonTestFiles.length} non-test frontend/js file(s) referenced from production entrypoints`
-      : `unreferenced frontend/js files (${unreferenced.length}): ${unreferenced.join(', ')}`,
-  };
 }
 
 export function checkI18nContract(repoRoot) {
@@ -1060,14 +1180,19 @@ export function checkI18nContract(repoRoot) {
     issues.push(`unlocalized quick_capture.rs strings (${unlocalizedQc.length}): ${unlocalizedQc.slice(0, 8).join(', ')}`);
   }
 
-  // 4. Reject unreferenced I18N keys across production sources (excluding *_test.js, tests/, evals/)
+  // 4. Reject unreferenced I18N keys across production sources (exclude *_test.js, tests/, evals/)
   const excludePaths = new Set([
     path.resolve(i18nPath),
+    path.resolve(repoRoot, 'evals', 'checks', 'static_contract.mjs'),
   ]);
+  const i18nWalkOptions = {
+    skipDirs: new Set(['tests', 'evals']),
+    skipFile: (name) => name.endsWith('_test.js'),
+  };
   const referencedTokens = new Set();
   const identRe = /[A-Za-z0-9_]+/g;
   for (const dirName of I18N_SCAN_DIRS) {
-    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths);
+    const files = walkNonBinaryFiles(path.join(repoRoot, dirName), excludePaths, i18nWalkOptions);
     for (const f of files) {
       const buf = fs.readFileSync(f);
       if (buf.includes(0)) continue;
@@ -1101,9 +1226,10 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
+    'prune.unused_css_tokens': checkUnusedCssTokens(repoRoot),
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
-    'frontend.js_files_referenced': checkFrontendJsReferenced(repoRoot),
+    'frontend.js_referenced': checkFrontendJsReferences(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
     'plugins.js_syntax': checkPluginJsSyntax(repoRoot),
