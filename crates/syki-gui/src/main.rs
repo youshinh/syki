@@ -771,8 +771,11 @@ fn main() {
         }
         None
     }));
-    let ipc_server_slot: Arc<Mutex<Option<IpcPipeServer>>> = Arc::new(Mutex::new(None));
+    let ipc_server_slot: Arc<Mutex<IpcServerSlot>> = Arc::new(Mutex::new(IpcServerSlot::default()));
     let ipc_slot_ready = Arc::clone(&ipc_server_slot);
+    let ipc_start_join: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> =
+        Arc::new(Mutex::new(None));
+    let ipc_join_ready = Arc::clone(&ipc_start_join);
     let env_for_ipc = env.clone();
 
     let config = WebViewHostConfig {
@@ -794,31 +797,90 @@ fn main() {
             handle.set_on_detach(Arc::new(move || {
                 core_for_detach.get().evict_on_detach();
             }));
+            let env_start = env_for_ipc.clone();
             let env_cb = env_for_ipc.clone();
             let handle_cb = handle.clone();
             let core_cb = Arc::clone(&core_for_ipc);
-            if let Ok(srv) = IpcPipeServer::start(&env_for_ipc, move |req| {
-                let core_ready = core_cb.get();
-                handle_ipc_envelope(&env_cb, &handle_cb, &core_ready, req)
-            }) {
-                *ipc_slot_ready.lock().expect("ipc slot mutex") = Some(srv);
-            }
+            let ipc_slot_bg = Arc::clone(&ipc_slot_ready);
+            let join = std::thread::spawn(move || {
+                if let Ok(srv) = IpcPipeServer::start(&env_start, move |req| {
+                    let core_ready = core_cb.get();
+                    handle_ipc_envelope(&env_cb, &handle_cb, &core_ready, req)
+                }) {
+                    let stop_immediately = ipc_slot_bg
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .install_or_reject(srv);
+                    if let Some(mut srv) = stop_immediately {
+                        srv.stop();
+                    }
+                }
+            });
+            *ipc_join_ready.lock().unwrap_or_else(|e| e.into_inner()) = Some(join);
         })),
     ) {
         eprintln!("syki-gui fatal error: {err}");
+        stop_ipc_server_slot(&ipc_server_slot, &ipc_start_join);
         syki_win::ghost::stop_ghost_server();
         syki_win::decision::stop_decision_server();
         syki_win::lite_sidecar::stop_lite_server();
         std::process::exit(1);
     }
 
-    let srv_opt = ipc_server_slot.lock().expect("ipc slot mutex").take();
-    if let Some(mut srv) = srv_opt {
-        srv.stop();
-    }
+    stop_ipc_server_slot(&ipc_server_slot, &ipc_start_join);
     syki_win::ghost::stop_ghost_server();
     syki_win::decision::stop_decision_server();
     syki_win::lite_sidecar::stop_lite_server();
+}
+
+struct IpcServerSlot<T = IpcPipeServer> {
+    server: Option<T>,
+    shutdown: bool,
+}
+
+impl<T> Default for IpcServerSlot<T> {
+    fn default() -> Self {
+        Self {
+            server: None,
+            shutdown: false,
+        }
+    }
+}
+
+impl<T> IpcServerSlot<T> {
+    fn install_or_reject(&mut self, srv: T) -> Option<T> {
+        if self.shutdown {
+            Some(srv)
+        } else {
+            self.server = Some(srv);
+            None
+        }
+    }
+
+    fn begin_shutdown(&mut self) -> Option<T> {
+        self.shutdown = true;
+        self.server.take()
+    }
+}
+
+fn stop_ipc_server_slot(
+    ipc_server_slot: &Mutex<IpcServerSlot>,
+    ipc_start_join: &Mutex<Option<std::thread::JoinHandle<()>>>,
+) {
+    let srv_opt = ipc_server_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .begin_shutdown();
+    if let Some(mut srv) = srv_opt {
+        srv.stop();
+    }
+    let join_opt = ipc_start_join
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let Some(join) = join_opt {
+        let _ = join.join();
+    }
 }
 
 fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {
@@ -1075,5 +1137,21 @@ mod tests {
         waiter.join().expect("waiter join");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ipc_server_slot_handles_normal_shutdown_and_late_install_race() {
+        // Normal order: background install completes before shutdown.
+        let mut slot: IpcServerSlot<&'static str> = IpcServerSlot::default();
+        assert!(slot.install_or_reject("srv-1").is_none());
+        assert_eq!(slot.begin_shutdown(), Some("srv-1"));
+        assert_eq!(slot.begin_shutdown(), None);
+
+        // Race order: shutdown begins before background install finishes -> late server is rejected
+        // immediately so the worker stops it instead of leaking it in the slot.
+        let mut race_slot: IpcServerSlot<&'static str> = IpcServerSlot::default();
+        assert_eq!(race_slot.begin_shutdown(), None);
+        assert_eq!(race_slot.install_or_reject("srv-late"), Some("srv-late"));
+        assert_eq!(race_slot.begin_shutdown(), None);
     }
 }
