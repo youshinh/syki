@@ -1915,6 +1915,7 @@ body[data-view="pair"] .secondary-editor-pane {
   pointer-events: none;
   overflow: hidden;
   font: inherit;
+  contain: layout style size;
 }
 
 /* Preview Pane (Markdown Render - Full Text Selection Enabled) */

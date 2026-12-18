@@ -1092,20 +1092,24 @@
   function scheduleMarks(editor, force) {
     if (!editor) return;
     if (markComposing.has(editor)) return;
-    const text = typeof editor.value === 'string' ? editor.value : '';
+    const ve = editor.__sykiVirtualEditor;
+    const ver = ve ? ve.getVersion() : -1;
+    const text = ve ? null : (typeof editor.value === 'string' ? editor.value : '');
     let st = markTimers.get(editor);
-    if (!st) { st = { timer: null, pendingText: null, force: false }; markTimers.set(editor, st); }
-    if (!force && st.timer && st.pendingText === text) return;
+    if (!st) { st = { timer: null, pendingText: null, pendingVersion: -1, force: false }; markTimers.set(editor, st); }
+    if (!force && st.timer && (ve ? st.pendingVersion === ver : st.pendingText === text)) return;
     if (st.timer) clearTimeout(st.timer);
     if (force) {
       st.force = true;
       invalidateLayer(layers.get(editor));
     }
     st.pendingText = text;
+    st.pendingVersion = ver;
     st.timer = setTimeout(() => {
       const shouldForce = !!st.force;
       st.timer = null;
       st.pendingText = null;
+      st.pendingVersion = -1;
       st.force = false;
       if (markComposing.has(editor)) return;
       try { updateMarks(editor, shouldForce); } catch (e) { /* the marks are decoration only */ }

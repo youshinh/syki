@@ -510,4 +510,72 @@ const TabUndoHistory = require('./tab_undo_history.js');
   assert.deepEqual(oobSpan, { from: 6, oldEnd: 11, newEnd: 11 });
 }
 
+// 13. Direct delta recording (recordDelta) without full-document strings
+{
+  let clock = 2000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+
+  // Without baseline, recordDelta returns false so caller can fall back to record()
+  assert.equal(mgr.recordDelta('noBase', { pos: 0, removed: '', inserted: 'a' }), false);
+
+  mgr.syncBaseline('deltaTab', 'hello world');
+  // Type " syki" via recordDelta -> space breaks batch, "syki" coalesces into 1 entry
+  assert.equal(mgr.recordDelta('deltaTab', { pos: 5, removed: '', inserted: ' ' }, {
+    selBefore: { start: 5, end: 5 }, selAfter: { start: 6, end: 6 }, scrollTop: 40
+  }), true);
+  clock += 50;
+  for (let i = 0; i < 4; i++) {
+    const ch = 'syki'[i];
+    assert.equal(mgr.recordDelta('deltaTab', { pos: 6 + i, removed: '', inserted: ch }, {
+      selBefore: { start: 6 + i, end: 6 + i }, selAfter: { start: 7 + i, end: 7 + i }, scrollTop: 40
+    }), true);
+    clock += 40;
+  }
+  assert.equal(mgr.getStats('deltaTab').undoCount, 2);
+
+  // syncBaseline with matching materialized text must preserve undo stack
+  mgr.syncBaseline('deltaTab', 'hello syki world');
+  assert.equal(mgr.getStats('deltaTab').undoCount, 2);
+  assert.equal(mgr.getLastText('deltaTab'), 'hello syki world');
+
+  // Consecutive Backspace via recordDelta coalesces
+  clock += 700;
+  assert.equal(mgr.recordDelta('deltaTab', { pos: 9, removed: 'i', inserted: '' }, {
+    selBefore: { start: 10, end: 10 }, selAfter: { start: 9, end: 9 }, scrollTop: 40
+  }), true);
+  clock += 50;
+  assert.equal(mgr.recordDelta('deltaTab', { pos: 8, removed: 'k', inserted: '' }, {
+    selBefore: { start: 9, end: 9 }, selAfter: { start: 8, end: 8 }, scrollTop: 40
+  }), true);
+  assert.equal(mgr.getStats('deltaTab').undoCount, 3);
+
+  // Out-of-bounds delta returns false without corrupting stack
+  assert.equal(mgr.recordDelta('deltaTab', { pos: 999, removed: '', inserted: '!' }), false);
+
+  // Step-by-step undo & redo
+  let cur = 'hello sy world';
+  const u1 = mgr.undo('deltaTab', cur);
+  assert.ok(u1);
+  assert.equal(u1.text, 'hello syki world');
+  assert.equal(u1.selStart, 10);
+  cur = u1.text;
+
+  const u2 = mgr.undo('deltaTab', cur);
+  assert.ok(u2);
+  assert.equal(u2.text, 'hello  world');
+  cur = u2.text;
+
+  const u3 = mgr.undo('deltaTab', cur);
+  assert.ok(u3);
+  assert.equal(u3.text, 'hello world');
+  cur = u3.text;
+
+  assert.equal(mgr.undo('deltaTab', cur), null);
+
+  // Redo all the way back
+  cur = mgr.redo('deltaTab', cur).text; assert.equal(cur, 'hello  world');
+  cur = mgr.redo('deltaTab', cur).text; assert.equal(cur, 'hello syki world');
+  cur = mgr.redo('deltaTab', cur).text; assert.equal(cur, 'hello sy world');
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');
