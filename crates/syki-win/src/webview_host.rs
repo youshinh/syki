@@ -431,6 +431,7 @@ pub struct HostHandle {
     frontend_ready: Arc<FrontendReadySignal>,
     tray_resident: Arc<AtomicBool>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
+    reattach_cache: Arc<Mutex<CachedReattachState>>,
 }
 
 impl HostHandle {
@@ -445,6 +446,7 @@ impl HostHandle {
             frontend_ready: Arc::new(FrontendReadySignal::new()),
             tray_resident: Arc::new(AtomicBool::new(true)),
             on_detach: Arc::new(Mutex::new(None)),
+            reattach_cache: Arc::new(Mutex::new(CachedReattachState::default())),
         }
     }
 
@@ -572,6 +574,34 @@ impl HostHandle {
 
     pub fn set_tray_resident(&self, enabled: bool) {
         self.tray_resident.store(enabled, Ordering::Release);
+    }
+
+    /// Updates cached raw `config.json`, Boot Membrane theme/font, and `trayResident`
+    /// after an in-process config write so detached wake avoids synchronous disk reads.
+    pub fn update_cached_config(&self, raw_json: &str, config_path: &std::path::Path) {
+        let meta = FileMetaStamp::from_path(config_path);
+        let mut cache = self
+            .reattach_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.apply_config_raw(raw_json, meta);
+        let tray_resident = parse_tray_resident_from_json(raw_json);
+        self.tray_resident.store(tray_resident, Ordering::Release);
+    }
+
+    /// Updates cached active-tab preview and `session.json` metadata stamp after a
+    /// session delta save so detached wake paints the latest note immediately.
+    pub fn update_cached_session_preview(
+        &self,
+        preview: Option<(String, String)>,
+        session_path: &std::path::Path,
+    ) {
+        let meta = FileMetaStamp::from_path(session_path);
+        let mut cache = self
+            .reattach_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.apply_session_preview(preview, meta);
     }
 
     #[cfg(test)]
@@ -1242,12 +1272,22 @@ struct WindowState {
     frontend_ready: Arc<FrontendReadySignal>,
     event_sender: Rc<RefCell<Option<EventSender>>>,
     early_input: RefCell<EarlyStartupInput>,
-    boot_membrane: RefCell<BootMembraneSnapshot>,
+    reattach_cache: Arc<Mutex<CachedReattachState>>,
     boot_membrane_traced: Cell<bool>,
     startup_t0: std::time::Instant,
 }
 
-const BOOT_MEMBRANE_MAX_PREVIEW_BYTES: usize = 8192;
+impl WindowState {
+    fn build_cached_preload_seed(&self) -> PreloadSeed {
+        let cache = self
+            .reattach_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        cache.build_preload_seed(self.perf_params.clone())
+    }
+}
+
+pub(crate) const BOOT_MEMBRANE_MAX_PREVIEW_BYTES: usize = 8192;
 
 const fn bgr_colorref(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
@@ -1351,6 +1391,248 @@ struct BootMembraneSnapshot {
     font_px: i32,
 }
 
+impl Default for BootMembraneSnapshot {
+    fn default() -> Self {
+        Self {
+            title: "Untitled".to_string(),
+            content: String::new(),
+            palette: BootMembranePalette::from_config_value(None),
+            font_px: 14,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct FileMetaStamp {
+    exists: bool,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+impl FileMetaStamp {
+    fn from_path(path: &std::path::Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) if !meta.is_dir() => Self {
+                exists: true,
+                modified: meta.modified().ok(),
+                len: meta.len(),
+            },
+            _ => Self {
+                exists: false,
+                modified: None,
+                len: 0,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedReattachState {
+    config_json: Option<String>,
+    config_meta: FileMetaStamp,
+    session_meta: FileMetaStamp,
+    restore_session: bool,
+    boot_membrane: BootMembraneSnapshot,
+}
+
+impl Default for CachedReattachState {
+    fn default() -> Self {
+        Self {
+            config_json: None,
+            config_meta: FileMetaStamp::default(),
+            session_meta: FileMetaStamp::default(),
+            restore_session: true,
+            boot_membrane: BootMembraneSnapshot::default(),
+        }
+    }
+}
+
+fn parse_font_px_from_config_value(cfg_val: Option<&serde_json::Value>) -> i32 {
+    cfg_val
+        .and_then(|v| v.pointer("/general/fontSize"))
+        .and_then(|v| v.as_i64())
+        .map(|px| px.clamp(10, 32) as i32)
+        .unwrap_or(14)
+}
+
+fn parse_restore_session_from_config_value(cfg_val: Option<&serde_json::Value>) -> bool {
+    cfg_val
+        .and_then(|v| v.pointer("/general/restoreSession"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true)
+}
+
+impl CachedReattachState {
+    fn from_startup(
+        data_dir: &std::path::Path,
+        startup_cfg: &StartupConfigSnapshot,
+        boot_membrane: BootMembraneSnapshot,
+    ) -> Self {
+        Self {
+            config_json: startup_cfg.raw_json.clone(),
+            config_meta: FileMetaStamp::from_path(&data_dir.join("config.json")),
+            session_meta: FileMetaStamp::from_path(&data_dir.join("session.json")),
+            restore_session: parse_restore_session_from_config_value(
+                startup_cfg.parsed_val.as_ref(),
+            ),
+            boot_membrane,
+        }
+    }
+
+    fn apply_config_raw(&mut self, raw_json: &str, config_meta: FileMetaStamp) {
+        let trimmed = raw_json.trim();
+        let parsed = if trimmed.is_empty() {
+            None
+        } else {
+            serde_json::from_str::<serde_json::Value>(trimmed).ok()
+        };
+        self.config_json = parsed.as_ref().map(|_| raw_json.to_string());
+        self.config_meta = config_meta;
+        self.boot_membrane.palette = BootMembranePalette::from_config_value(parsed.as_ref());
+        self.boot_membrane.font_px = parse_font_px_from_config_value(parsed.as_ref());
+        self.restore_session = parse_restore_session_from_config_value(parsed.as_ref());
+        if !self.restore_session {
+            self.boot_membrane.title = "Untitled".to_string();
+            self.boot_membrane.content.clear();
+        }
+    }
+
+    fn apply_session_preview(
+        &mut self,
+        preview: Option<(String, String)>,
+        session_meta: FileMetaStamp,
+    ) {
+        self.session_meta = session_meta;
+        if let Some((title, content)) = preview.filter(|_| self.restore_session) {
+            self.boot_membrane.title = title;
+            self.boot_membrane.content = content;
+        } else {
+            self.boot_membrane.title = "Untitled".to_string();
+            self.boot_membrane.content.clear();
+        }
+    }
+
+    fn build_preload_seed(&self, perf_params: Option<serde_json::Value>) -> PreloadSeed {
+        PreloadSeed {
+            config_json: Some(self.config_json.clone()),
+            perf_params: Some(perf_params),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReattachRefreshOutcome {
+    config_changed: Option<serde_json::Value>,
+    boot_membrane_updated: bool,
+}
+
+/// Checks `config.json` and `session.json` file metadata off the UI thread and refreshes
+/// cached reattach state only when an external disk modification occurred while detached.
+fn refresh_reattach_cache_if_stale(
+    data_dir: &std::path::Path,
+    reattach_cache: &Mutex<CachedReattachState>,
+    tray_resident: &AtomicBool,
+) -> ReattachRefreshOutcome {
+    let (expected_cfg_meta, expected_sess_meta, cached_restore_session) = {
+        let cache = reattach_cache.lock().unwrap_or_else(|e| e.into_inner());
+        (
+            cache.config_meta.clone(),
+            cache.session_meta.clone(),
+            cache.restore_session,
+        )
+    };
+
+    let cur_cfg_meta = FileMetaStamp::from_path(&data_dir.join("config.json"));
+    let cur_sess_meta = FileMetaStamp::from_path(&data_dir.join("session.json"));
+    let cfg_changed = cur_cfg_meta != expected_cfg_meta;
+    let sess_changed = cur_sess_meta != expected_sess_meta;
+    if !cfg_changed && !sess_changed {
+        return ReattachRefreshOutcome::default();
+    }
+
+    let refreshed_cfg = if cfg_changed {
+        Some(read_startup_config_snapshot(data_dir))
+    } else {
+        None
+    };
+    let next_restore_session = refreshed_cfg
+        .as_ref()
+        .map(|cfg| parse_restore_session_from_config_value(cfg.parsed_val.as_ref()))
+        .unwrap_or(cached_restore_session);
+    let refreshed_preview = if next_restore_session
+        && (sess_changed || (cfg_changed && next_restore_session != cached_restore_session))
+    {
+        syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+            .load_active_tab_preview(BOOT_MEMBRANE_MAX_PREVIEW_BYTES)
+    } else {
+        None
+    };
+
+    let mut outcome = ReattachRefreshOutcome::default();
+    let mut cache = reattach_cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(cfg) = refreshed_cfg {
+        if cache.config_meta == expected_cfg_meta {
+            cache.config_json = cfg.raw_json;
+            cache.config_meta = cur_cfg_meta;
+            cache.boot_membrane.palette =
+                BootMembranePalette::from_config_value(cfg.parsed_val.as_ref());
+            cache.boot_membrane.font_px = parse_font_px_from_config_value(cfg.parsed_val.as_ref());
+            cache.restore_session = next_restore_session;
+            tray_resident.store(cfg.tray_resident, Ordering::Release);
+            if !next_restore_session {
+                cache.boot_membrane.title = "Untitled".to_string();
+                cache.boot_membrane.content.clear();
+            } else if next_restore_session != cached_restore_session {
+                if let Some((ref title, ref content)) = refreshed_preview {
+                    cache.boot_membrane.title = title.clone();
+                    cache.boot_membrane.content = content.clone();
+                }
+            }
+            outcome.boot_membrane_updated = true;
+            outcome.config_changed = cfg.parsed_val;
+        }
+    }
+    if sess_changed && cache.session_meta == expected_sess_meta {
+        cache.apply_session_preview(refreshed_preview, cur_sess_meta);
+        outcome.boot_membrane_updated = true;
+    }
+    outcome
+}
+
+fn spawn_async_reattach_cache_refresh(hwnd: HWND, state: &WindowState) {
+    let data_dir = state.data_dir.clone();
+    let reattach_cache = Arc::clone(&state.reattach_cache);
+    let tray_resident = Arc::clone(&state.tray_resident);
+    let event_queue = Arc::clone(&state.event_queue);
+    let event_pump_scheduled = Arc::clone(&state.event_pump_scheduled);
+    let frontend_ready = Arc::clone(&state.frontend_ready);
+    let hwnd_raw = hwnd.0 as isize;
+    std::thread::spawn(move || {
+        let outcome = refresh_reattach_cache_if_stale(&data_dir, &reattach_cache, &tray_resident);
+        if let Some(parsed_cfg) = outcome.config_changed {
+            let ev = RpcEvent {
+                topic: "config:changed".to_string(),
+                payload: serde_json::json!({ "config": parsed_cfg }),
+            };
+            if let Ok(json) = serde_json::to_string(&ev) {
+                enqueue_event_and_schedule(&event_queue, &event_pump_scheduled, json, || unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        WM_APP_PUSH_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                });
+            }
+        }
+        if outcome.boot_membrane_updated && !frontend_ready.is_ready() {
+            unsafe {
+                let _ = InvalidateRect(Some(HWND(hwnd_raw as *mut _)), None, false);
+            }
+        }
+    });
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BootMembraneView {
     title: String,
@@ -1365,15 +1647,8 @@ fn read_boot_membrane_snapshot(
     startup_file: Option<&std::path::Path>,
 ) -> BootMembraneSnapshot {
     let palette = BootMembranePalette::from_config_value(cfg_val);
-    let font_px = cfg_val
-        .and_then(|v| v.pointer("/general/fontSize"))
-        .and_then(|v| v.as_i64())
-        .map(|px| px.clamp(10, 32) as i32)
-        .unwrap_or(14);
-    let restore_session = cfg_val
-        .and_then(|v| v.pointer("/general/restoreSession"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(true);
+    let font_px = parse_font_px_from_config_value(cfg_val);
+    let restore_session = parse_restore_session_from_config_value(cfg_val);
 
     if let Some(file_path) = startup_file {
         let title = file_path
@@ -1471,7 +1746,12 @@ unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowState) {
     let raw_dpi = GetDpiForWindow(hwnd);
     let dpi = if raw_dpi == 0 { 96 } else { raw_dpi };
 
-    let snap = state.boot_membrane.borrow();
+    let snap = state
+        .reattach_cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .boot_membrane
+        .clone();
     let pal = snap.palette;
     let header_h = scale_dpi_px(38, dpi);
     let status_h = scale_dpi_px(24, dpi);
@@ -2413,8 +2693,9 @@ fn apply_preload_and_navigate(
 }
 
 enum PreloadSource {
-    /// Spawn a fresh worker thread to build the preload script (used on detached reattach).
-    BuildFresh,
+    /// Spawn a fresh worker thread to build the preload script using a cached seed
+    /// (used on detached reattach so `config.json` is reused instead of re-read).
+    BuildFresh(PreloadSeed),
     /// Consume an already-spawned preload builder channel without blocking controller creation.
     Pending(mpsc::Receiver<String>),
 }
@@ -2434,12 +2715,8 @@ fn attach_webview_controller(
         generation: preload_gen,
         succeeded: false,
     };
-    let spawn_fresh_preload = || {
+    let spawn_fresh_preload = |preload_seed: PreloadSeed| {
         let preload_dir = state.data_dir.clone();
-        let preload_seed = PreloadSeed {
-            config_json: None,
-            perf_params: Some(state.perf_params.clone()),
-        };
         let preload_coord = Arc::clone(&state.preload);
         let hwnd_raw = hwnd.0 as isize;
         std::thread::spawn(move || {
@@ -2465,10 +2742,7 @@ fn attach_webview_controller(
                 let preload_coord = Arc::clone(&state.preload);
                 let hwnd_raw = hwnd.0 as isize;
                 let preload_dir = state.data_dir.clone();
-                let preload_seed = PreloadSeed {
-                    config_json: None,
-                    perf_params: Some(state.perf_params.clone()),
-                };
+                let preload_seed = state.build_cached_preload_seed();
                 std::thread::spawn(move || {
                     let script = rx.recv().unwrap_or_else(|_| {
                         build_preload_script_with_seed(&preload_dir, Some(&preload_seed))
@@ -2486,11 +2760,11 @@ fn attach_webview_controller(
                 });
             }
             Err(mpsc::TryRecvError::Disconnected) => {
-                spawn_fresh_preload();
+                spawn_fresh_preload(state.build_cached_preload_seed());
             }
         },
-        PreloadSource::BuildFresh => {
-            spawn_fresh_preload();
+        PreloadSource::BuildFresh(seed) => {
+            spawn_fresh_preload(seed);
         }
     }
     // Spawn persistent two-lane RPC worker pool ONCE per window, reusing across reattaches.
@@ -2590,7 +2864,13 @@ fn finish_attach_webview_controller(
 
     unsafe {
         if let Ok(ctrl2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&controller) {
-            let bg = state.boot_membrane.borrow().palette.webview_bg;
+            let bg = state
+                .reattach_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .boot_membrane
+                .palette
+                .webview_bg;
             let _ = ctrl2.SetDefaultBackgroundColor(bg);
         }
         let effective_visible = state.preload.effective_visible(preload_gen);
@@ -3249,12 +3529,6 @@ extern "system" fn host_wnd_proc(
                 state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
-                    let refreshed_cfg = read_startup_config_snapshot(&state.data_dir);
-                    *state.boot_membrane.borrow_mut() = read_boot_membrane_snapshot(
-                        &state.data_dir,
-                        refreshed_cfg.parsed_val.as_ref(),
-                        None,
-                    );
                     bring_window_to_foreground(hwnd);
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -3263,13 +3537,20 @@ extern "system" fn host_wnd_proc(
                     let env_opt = state.environment.borrow().clone();
                     if let Some(env) = env_opt.as_ref() {
                         crate::assets::prewarm_boot_assets();
-                        let _ = attach_webview_controller(
-                            hwnd,
-                            env,
-                            state,
-                            false,
-                            PreloadSource::BuildFresh,
-                        );
+                        let cached_seed = state.build_cached_preload_seed();
+                        if matches!(
+                            attach_webview_controller(
+                                hwnd,
+                                env,
+                                state,
+                                false,
+                                PreloadSource::BuildFresh(cached_seed),
+                            ),
+                            Ok(false)
+                        ) {
+                            state.preload.upgrade_visible();
+                        }
+                        spawn_async_reattach_cache_refresh(hwnd, state);
                     }
                 } else {
                     let frontend_ready = state.frontend_ready.is_ready();
@@ -3351,13 +3632,15 @@ extern "system" fn host_wnd_proc(
                     let env_opt = state.environment.borrow().clone();
                     if let Some(env) = env_opt.as_ref() {
                         crate::assets::prewarm_boot_assets();
+                        let cached_seed = state.build_cached_preload_seed();
                         let _ = attach_webview_controller(
                             hwnd,
                             env,
                             state,
                             false,
-                            PreloadSource::BuildFresh,
+                            PreloadSource::BuildFresh(cached_seed),
                         );
+                        spawn_async_reattach_cache_refresh(hwnd, state);
                     }
                 } else {
                     let wv3 = state.webview_3.borrow().clone();
@@ -3810,11 +4093,6 @@ pub fn run_webview_host_with_handle(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| syki_core::rpc::RuntimeEnv::from_env().data_dir);
     let startup_cfg = read_startup_config_snapshot(&data_dir);
-    let init_main_hk = startup_cfg.main_hk;
-    let init_qc_hk = startup_cfg.qc_hk;
-    let mut idle_detach_ms = startup_cfg.idle_detach_ms;
-    let init_tray_resident = startup_cfg.tray_resident;
-    let startup_config_raw = startup_cfg.raw_json;
     let boot_membrane_init = read_boot_membrane_snapshot(
         &data_dir,
         startup_cfg.parsed_val.as_ref(),
@@ -3825,6 +4103,16 @@ pub fn run_webview_host_with_handle(
     } else {
         0i32
     };
+    let reattach_cache = Arc::new(Mutex::new(CachedReattachState::from_startup(
+        &data_dir,
+        &startup_cfg,
+        boot_membrane_init,
+    )));
+    let init_main_hk = startup_cfg.main_hk;
+    let init_qc_hk = startup_cfg.qc_hk;
+    let mut idle_detach_ms = startup_cfg.idle_detach_ms;
+    let init_tray_resident = startup_cfg.tray_resident;
+    let startup_config_raw = startup_cfg.raw_json;
     if std::env::var("SYKI_IDLE_DETACH_MS").is_err() && idle_detach_ms == 300_000 {
         if let Some(p_ms) = perf_params
             .as_ref()
@@ -3883,7 +4171,7 @@ pub fn run_webview_host_with_handle(
         frontend_ready: Arc::clone(&frontend_ready),
         event_sender: Rc::clone(&event_sender_slot),
         early_input: RefCell::new(EarlyStartupInput::default()),
-        boot_membrane: RefCell::new(boot_membrane_init),
+        reattach_cache: Arc::clone(&reattach_cache),
         boot_membrane_traced: Cell::new(false),
         startup_t0,
     });
@@ -3900,6 +4188,41 @@ pub fn run_webview_host_with_handle(
         let _ = UpdateWindow(hwnd);
     }
     write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
+
+    // Trigger host readiness (including IpcPipeServer::start) right after ShowWindow/UpdateWindow
+    // and strictly before CreateCoreWebView2EnvironmentWithOptions (ADR-0002) so IPC binds early
+    // and never delays entry into GetMessageW after attach_webview_controller.
+    let has_on_ready = on_ready.is_some();
+    if let Some(cb) = on_ready {
+        let hwnd_raw = hwnd.0 as isize;
+        let q_for_sender = Arc::clone(&event_queue);
+        let scheduled_for_sender = Arc::clone(&event_pump_scheduled);
+        let sender: EventSender = Arc::new(move |ev: RpcEvent| {
+            if let Ok(json) = serde_json::to_string(&ev) {
+                enqueue_event_and_schedule(&q_for_sender, &scheduled_for_sender, json, || unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_raw as *mut _)),
+                        WM_APP_PUSH_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                });
+            }
+        });
+        *event_sender_slot.borrow_mut() = Some(sender.clone());
+        cb(HostHandle {
+            event_sender: sender,
+            task_guard: task_guard_for_handle,
+            hwnd_raw,
+            hotkey_main,
+            hotkey_qc,
+            frontend_ready: Arc::clone(&frontend_ready),
+            tray_resident: Arc::clone(&tray_resident),
+            on_detach: Arc::clone(&on_detach),
+            reattach_cache: Arc::clone(&reattach_cache),
+        });
+        write_perf_trace_event("host_ready", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    }
 
     let user_data_str = config.user_data_dir.to_string_lossy().into_owned();
     let browser_args_for_env = browser_args;
@@ -3976,23 +4299,7 @@ pub fn run_webview_host_with_handle(
         });
     }
 
-    if let Some(cb) = on_ready {
-        let hwnd_raw = hwnd.0 as isize;
-        let q_for_sender = Arc::clone(&event_queue);
-        let scheduled_for_sender = Arc::clone(&event_pump_scheduled);
-        let sender: EventSender = Arc::new(move |ev: RpcEvent| {
-            if let Ok(json) = serde_json::to_string(&ev) {
-                enqueue_event_and_schedule(&q_for_sender, &scheduled_for_sender, json, || unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut _)),
-                        WM_APP_PUSH_EVENT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                });
-            }
-        });
-        *event_sender_slot.borrow_mut() = Some(sender.clone());
+    if has_on_ready {
         unsafe {
             let _ = SetTimer(
                 Some(hwnd),
@@ -4001,16 +4308,6 @@ pub fn run_webview_host_with_handle(
                 None,
             );
         }
-        cb(HostHandle {
-            event_sender: sender,
-            task_guard: task_guard_for_handle,
-            hwnd_raw,
-            hotkey_main,
-            hotkey_qc,
-            frontend_ready: Arc::clone(&frontend_ready),
-            tray_resident: Arc::clone(&tray_resident),
-            on_detach: Arc::clone(&on_detach),
-        });
     }
 
     let mut msg = MSG::default();
@@ -5593,6 +5890,7 @@ mod tests {
             frontend_ready: Arc::new(FrontendReadySignal::new()),
             tray_resident: Arc::clone(&shared_tray),
             on_detach: Arc::new(Mutex::new(None)),
+            reattach_cache: Arc::new(Mutex::new(CachedReattachState::default())),
         };
         assert!(!handle.is_tray_resident());
 
@@ -6398,6 +6696,147 @@ mod tests {
         assert_eq!(v2.title, "Untitled");
         assert_eq!(v2.first_line_number, 1);
         assert_eq!(v2.lines, vec!["New note".to_string()]);
+    }
+
+    #[test]
+    fn detached_reattach_passes_cached_config_json_seed_to_build_preload_script() {
+        let dir = std::env::temp_dir().join(format!("syki_reattach_seed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_raw = r#"{"appearance":{"look":"paper","accent":"blue"},"general":{"fontSize":16,"trayResident":false}}"#;
+        std::fs::write(dir.join("config.json"), cfg_raw).unwrap();
+        std::fs::write(
+            dir.join("session.json"),
+            r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Cached.md","content":"hello cached"}]}"#,
+        )
+        .unwrap();
+
+        let startup_cfg = read_startup_config_snapshot(&dir);
+        let boot_membrane =
+            read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let cache = CachedReattachState::from_startup(&dir, &startup_cfg, boot_membrane);
+        assert_eq!(cache.config_json.as_deref(), Some(cfg_raw));
+        assert_eq!(cache.boot_membrane.title, "Cached.md");
+        assert_eq!(cache.boot_membrane.content, "hello cached");
+        assert!(!cache.boot_membrane.palette.dark_title_bar);
+        assert_eq!(cache.boot_membrane.font_px, 16);
+
+        // Delete config.json on disk to prove detached reattach passes PreloadSeed.config_json
+        // as Some(...) and build_preload_script_with_seed reuses it without reading config.json.
+        std::fs::remove_file(dir.join("config.json")).unwrap();
+        let perf = Some(serde_json::json!({ "startup": { "backgroundSyncDelayMs": 50 } }));
+        let seed = cache.build_preload_seed(perf);
+        assert_eq!(seed.config_json, Some(Some(cfg_raw.to_string())));
+
+        let script = build_preload_script_with_seed(&dir, Some(&seed));
+        let json_str = script
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
+        assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 50);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reattach_cache_updates_on_save_and_async_refreshes_on_external_disk_edits() {
+        let dir =
+            std::env::temp_dir().join(format!("syki_reattach_refresh_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_v1 = r#"{"appearance":{"look":"ink","accent":"olive"},"general":{"trayResident":true,"fontSize":14}}"#;
+        let sess_v1 =
+            r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Note1.md","content":"v1 body"}]}"#;
+        std::fs::write(dir.join("config.json"), cfg_v1).unwrap();
+        std::fs::write(dir.join("session.json"), sess_v1).unwrap();
+
+        let startup_cfg = read_startup_config_snapshot(&dir);
+        let boot_membrane =
+            read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let cache = Arc::new(Mutex::new(CachedReattachState::from_startup(
+            &dir,
+            &startup_cfg,
+            boot_membrane,
+        )));
+        let tray_resident = Arc::new(AtomicBool::new(startup_cfg.tray_resident));
+
+        // 1. Unchanged metadata on wake -> no-op refresh.
+        let noop = refresh_reattach_cache_if_stale(&dir, &cache, &tray_resident);
+        assert!(noop.config_changed.is_none());
+        assert!(!noop.boot_membrane_updated);
+
+        // 2. Active-use saveConfig / saveSessionDelta update cache in-place via HostHandle.
+        let handle = HostHandle {
+            event_sender: Arc::new(|_| {}),
+            task_guard: ActiveTaskGuard::new(),
+            hwnd_raw: 0,
+            hotkey_main: Arc::new(Mutex::new("Ctrl+Alt+M".to_string())),
+            hotkey_qc: Arc::new(Mutex::new("Ctrl+Shift+Q".to_string())),
+            frontend_ready: Arc::new(FrontendReadySignal::new()),
+            tray_resident: Arc::clone(&tray_resident),
+            on_detach: Arc::new(Mutex::new(None)),
+            reattach_cache: Arc::clone(&cache),
+        };
+        let cfg_v2 = r#"{"appearance":{"look":"paper","accent":"blue"},"general":{"trayResident":false,"fontSize":18}}"#;
+        std::fs::write(dir.join("config.json"), cfg_v2).unwrap();
+        handle.update_cached_config(cfg_v2, &dir.join("config.json"));
+        assert!(!tray_resident.load(Ordering::Acquire));
+        {
+            let guard = cache.lock().unwrap();
+            assert_eq!(guard.config_json.as_deref(), Some(cfg_v2));
+            assert!(!guard.boot_membrane.palette.dark_title_bar);
+            assert_eq!(guard.boot_membrane.font_px, 18);
+        }
+
+        let sess_v2 =
+            r#"{"activeTabId":"t2","tabs":[{"id":"t2","title":"Note2.md","content":"v2 body"}]}"#;
+        std::fs::write(dir.join("session.json"), sess_v2).unwrap();
+        handle.update_cached_session_preview(
+            Some(("Note2.md".to_string(), "v2 body".to_string())),
+            &dir.join("session.json"),
+        );
+        {
+            let guard = cache.lock().unwrap();
+            assert_eq!(guard.boot_membrane.title, "Note2.md");
+            assert_eq!(guard.boot_membrane.content, "v2 body");
+        }
+        // Metadata matches after in-process updates -> still no-op.
+        let noop2 = refresh_reattach_cache_if_stale(&dir, &cache, &tray_resident);
+        assert!(noop2.config_changed.is_none());
+        assert!(!noop2.boot_membrane_updated);
+
+        // 3. External edit to config.json and session.json while detached -> async refresh
+        //    updates cached config_json, boot_membrane, tray_resident, and emits config_changed.
+        let cfg_ext = r#"{"appearance":{"look":"ink","accent":"vermilion"},"general":{"trayResident":true,"fontSize":20},"extra":"changed-len"}"#;
+        let sess_ext = r#"{"activeTabId":"t3","tabs":[{"id":"t3","title":"External.md","content":"edited outside syki"}]}"#;
+        std::fs::write(dir.join("config.json"), cfg_ext).unwrap();
+        std::fs::write(dir.join("session.json"), sess_ext).unwrap();
+
+        let refreshed = refresh_reattach_cache_if_stale(&dir, &cache, &tray_resident);
+        assert!(refreshed.boot_membrane_updated);
+        assert_eq!(
+            refreshed
+                .config_changed
+                .as_ref()
+                .and_then(|v| v.pointer("/appearance/accent"))
+                .and_then(|v| v.as_str()),
+            Some("vermilion")
+        );
+        assert!(tray_resident.load(Ordering::Acquire));
+        {
+            let guard = cache.lock().unwrap();
+            assert_eq!(guard.config_json.as_deref(), Some(cfg_ext));
+            assert!(guard.boot_membrane.palette.dark_title_bar);
+            assert_eq!(guard.boot_membrane.font_px, 20);
+            assert_eq!(guard.boot_membrane.title, "External.md");
+            assert_eq!(guard.boot_membrane.content, "edited outside syki");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
