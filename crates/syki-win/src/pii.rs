@@ -450,18 +450,35 @@ pub fn cancel_install() -> bool {
     INSTALL_STATE.cancel_if_running()
 }
 
-/// Drops the cached ONNX session and tokenizer if initialized and not actively in use.
+/// Drops the cached ONNX session, tokenizer, and ONNX Runtime environment if
+/// initialized and not actively in use.
 ///
-/// Uses `try_lock()` so an in-flight PII inference is never interrupted or blocked;
-/// on the next PII request the engine transparently reloads on demand.
+/// Uses `try_lock()` on `ENGINE_STATE` (and then `ORT_ENV` while holding
+/// `ENGINE_STATE` when initialized) so an in-flight PII inference is never
+/// interrupted or blocked; on the next PII request both transparently reload
+/// on demand.
 pub fn evict_engine_state() -> bool {
-    let Some(mutex) = ENGINE_STATE.get() else {
-        return false;
+    let mut evicted = false;
+    let engine_guard = if let Some(mutex) = ENGINE_STATE.get() {
+        match mutex.try_lock() {
+            Ok(mut guard) => {
+                evicted |= guard.take().is_some();
+                Some(guard)
+            }
+            Err(_) => return false,
+        }
+    } else {
+        None
     };
-    match mutex.try_lock() {
-        Ok(mut guard) => guard.take().is_some(),
-        Err(_) => false,
+
+    if let Some(env_mutex) = ORT_ENV.get() {
+        if let Ok(mut env_guard) = env_mutex.try_lock() {
+            evicted |= env_guard.take().is_some();
+        }
     }
+
+    drop(engine_guard);
+    evicted
 }
 
 pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
@@ -3031,10 +3048,21 @@ mod tests {
         // Simulate an in-flight PII inference holding ENGINE_STATE's mutex:
         // evict_engine_state() must return false immediately without blocking.
         let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
-        let _active_guard = mutex.lock().expect("lock ENGINE_STATE");
+        {
+            let _active_guard = mutex.lock().expect("lock ENGINE_STATE");
+            assert!(
+                !evict_engine_state(),
+                "evict_engine_state must skip without blocking while inference holds the lock"
+            );
+        }
+
+        // Simulate ORT_ENV being locked concurrently:
+        // evict_engine_state() must also return false immediately without blocking.
+        let env_mutex = ORT_ENV.get_or_init(|| Mutex::new(None));
+        let _active_env_guard = env_mutex.lock().expect("lock ORT_ENV");
         assert!(
             !evict_engine_state(),
-            "evict_engine_state must skip without blocking while inference holds the lock"
+            "evict_engine_state must skip ORT_ENV without blocking while locked"
         );
     }
 

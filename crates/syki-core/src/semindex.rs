@@ -317,6 +317,17 @@ pub fn invalidate_semantic_freshness_cache_for_path(path: &Path) {
     }
 }
 
+/// Clears all cached semantic freshness entries and shrinks the backing map when initialized.
+/// Used on `trimMemory` and idle detach to reclaim heap memory without initializing the cache.
+pub fn clear_semantic_freshness_cache() {
+    if let Some(lock) = SEMANTIC_FRESHNESS_CACHE.get() {
+        if let Ok(mut map) = lock.write() {
+            map.clear();
+            map.shrink_to_fit();
+        }
+    }
+}
+
 /// Returns the number of recursive directory walks performed by `sync_local_semantic_index_if_stale`
 /// for `(root_dir, index_dir)`. Exposed for integration tests.
 #[doc(hidden)]
@@ -3807,8 +3818,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    static FRESHNESS_CACHE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn sync_local_semantic_index_if_stale_uses_ttl_cache_invalidation_and_dir_mtime_checks() {
+        let _guard = FRESHNESS_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("sync-ttl");
         let ws = dir.join("ws");
         let sub = ws.join("notes");
@@ -4868,6 +4884,41 @@ mod tests {
             gen_before, gen_after,
             "cancelled update must leave previous published generation intact"
         );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn clear_semantic_freshness_cache_evicts_and_reloads_transparently() {
+        let _guard = FRESHNESS_CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("clear-freshness");
+        let ws = dir.join("ws");
+        let idx = dir.join("idx");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(ws.join("note.md"), "Semantic freshness cache eviction\n").unwrap();
+
+        let first = sync_local_semantic_index_if_stale(&ws, &idx, || {}).unwrap();
+        assert!(first.is_some());
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 1);
+
+        clear_semantic_freshness_cache();
+        assert_eq!(
+            semantic_freshness_scan_count(&ws, &idx),
+            0,
+            "clear_semantic_freshness_cache must remove cached entries"
+        );
+        if let Some(lock) = SEMANTIC_FRESHNESS_CACHE.get() {
+            let map = lock.read().unwrap();
+            assert!(map.is_empty());
+            assert_eq!(map.capacity(), 0);
+        }
+
+        // Subsequent sync transparently rescans and repopulates freshness metadata.
+        let reloaded = sync_local_semantic_index_if_stale(&ws, &idx, || {}).unwrap();
+        assert!(reloaded.is_none());
+        assert_eq!(semantic_freshness_scan_count(&ws, &idx), 1);
 
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -2,7 +2,9 @@
 //! and atomic temp-rename updates on Windows.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 
@@ -15,10 +17,31 @@ struct WatchState {
     target_name_lower: Option<String>,
 }
 
+#[derive(Default)]
+struct DebounceState {
+    pending: Option<(PathBuf, std::time::Instant)>,
+    stopped: bool,
+}
+
+type DebounceSignal = Arc<(Mutex<DebounceState>, Condvar)>;
+
 /// Watches the active note's parent directory and notifies on matching file changes.
 pub struct ActiveFileWatcher {
     watcher: Mutex<RecommendedWatcher>,
     state: Arc<Mutex<WatchState>>,
+    debounce: DebounceSignal,
+    #[cfg(test)]
+    debounce_exited: Arc<AtomicBool>,
+}
+
+impl Drop for ActiveFileWatcher {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.debounce;
+        let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending = None;
+        guard.stopped = true;
+        cv.notify_all();
+    }
 }
 
 impl ActiveFileWatcher {
@@ -26,43 +49,9 @@ impl ActiveFileWatcher {
         let state = Arc::new(Mutex::new(WatchState::default()));
         let state_cb = Arc::clone(&state);
 
-        type PendingDebounce = Arc<(
-            Mutex<Option<(PathBuf, std::time::Instant)>>,
-            std::sync::Condvar,
-        )>;
-        let pending: PendingDebounce = Arc::new((Mutex::new(None), std::sync::Condvar::new()));
-        let pending_cb = Arc::clone(&pending);
-        let on_change_bg = Arc::clone(&on_change);
-        std::thread::spawn(move || {
-            let debounce_win = std::time::Duration::from_millis(35);
-            let (lock, cv) = &*pending_cb;
-            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            loop {
-                let Some((path, at)) = guard.clone() else {
-                    if Arc::strong_count(&pending_cb) <= 1 {
-                        break;
-                    }
-                    let (g, _) = cv
-                        .wait_timeout(guard, std::time::Duration::from_millis(200))
-                        .unwrap_or_else(|e| e.into_inner());
-                    guard = g;
-                    continue;
-                };
-                let elapsed = at.elapsed();
-                if elapsed >= debounce_win {
-                    *guard = None;
-                    drop(guard);
-                    on_change_bg(path);
-                    guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                } else {
-                    let wait_for = debounce_win - elapsed;
-                    let (g, _) = cv
-                        .wait_timeout(guard, wait_for)
-                        .unwrap_or_else(|e| e.into_inner());
-                    guard = g;
-                }
-            }
-        });
+        let debounce: DebounceSignal =
+            Arc::new((Mutex::new(DebounceState::default()), Condvar::new()));
+        let debounce_watcher = Arc::clone(&debounce);
 
         let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
             let Ok(event) = res else {
@@ -96,17 +85,67 @@ impl ActiveFileWatcher {
             };
 
             if let Some(changed_path) = target {
-                let (lock, cv) = &*pending;
+                let (lock, cv) = &*debounce_watcher;
                 let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = Some((changed_path, std::time::Instant::now()));
-                cv.notify_one();
+                if !guard.stopped {
+                    guard.pending = Some((changed_path, std::time::Instant::now()));
+                    cv.notify_one();
+                }
             }
         })
         .map_err(|e| StorageError::Watch(e.to_string()))?;
 
+        let debounce_bg = Arc::clone(&debounce);
+        let on_change_bg = Arc::clone(&on_change);
+        #[cfg(test)]
+        let debounce_exited = Arc::new(AtomicBool::new(false));
+        #[cfg(test)]
+        let debounce_exited_bg = Arc::clone(&debounce_exited);
+        std::thread::spawn(move || {
+            #[cfg(test)]
+            struct ThreadExitGuard(Arc<AtomicBool>);
+            #[cfg(test)]
+            impl Drop for ThreadExitGuard {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::Release);
+                }
+            }
+            #[cfg(test)]
+            let _exit_guard = ThreadExitGuard(debounce_exited_bg);
+
+            let debounce_win = std::time::Duration::from_millis(35);
+            let (lock, cv) = &*debounce_bg;
+            let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if guard.stopped {
+                    break;
+                }
+                let Some((path, at)) = guard.pending.clone() else {
+                    guard = cv.wait(guard).unwrap_or_else(|e| e.into_inner());
+                    continue;
+                };
+                let elapsed = at.elapsed();
+                if elapsed >= debounce_win {
+                    guard.pending = None;
+                    drop(guard);
+                    on_change_bg(path);
+                    guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+                } else {
+                    let wait_for = debounce_win - elapsed;
+                    let (g, _) = cv
+                        .wait_timeout(guard, wait_for)
+                        .unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                }
+            }
+        });
+
         Ok(Self {
             watcher: Mutex::new(watcher),
             state,
+            debounce,
+            #[cfg(test)]
+            debounce_exited,
         })
     }
 
@@ -213,6 +252,46 @@ mod tests {
         assert!(
             rx.recv_timeout(Duration::from_millis(200)).is_err(),
             "no events should arrive after unwatch"
+        );
+    }
+
+    #[test]
+    fn dropping_watcher_exits_debounce_thread_immediately_and_stops_events() {
+        let dir = tempdir().expect("tempdir");
+        let note_path = dir.path().join("2026-12-17.md");
+        NoteFileStore::write_atomic(&note_path, "initial\n", "UTF-8").expect("seed file");
+
+        let (tx, rx) = mpsc::channel();
+        let watcher = ActiveFileWatcher::start(Arc::new(move |p| {
+            let _ = tx.send(p);
+        }))
+        .expect("start watcher");
+        watcher.watch(&note_path).expect("watch file");
+        let exited = Arc::clone(&watcher.debounce_exited);
+        assert!(!exited.load(Ordering::Acquire));
+
+        let drop_started = std::time::Instant::now();
+        drop(watcher);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        while !exited.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            exited.load(Ordering::Acquire),
+            "debounce thread must exit when ActiveFileWatcher is dropped"
+        );
+        assert!(
+            drop_started.elapsed() < Duration::from_millis(150),
+            "Drop must wake the debounce condvar immediately rather than waiting 200ms (elapsed {:?})",
+            drop_started.elapsed()
+        );
+
+        while rx.try_recv().is_ok() {}
+        NoteFileStore::write_atomic(&note_path, "after drop\n", "UTF-8").expect("write after drop");
+        assert!(
+            rx.recv_timeout(Duration::from_millis(100)).is_err(),
+            "no events should arrive after watcher is dropped"
         );
     }
 }

@@ -792,7 +792,7 @@ fn main() {
             core_for_events.set_host_handle(handle.clone());
             let core_for_detach = Arc::clone(&core_for_events);
             handle.set_on_detach(Arc::new(move || {
-                core_for_detach.get().evict_caches();
+                core_for_detach.get().evict_on_detach();
             }));
             let env_cb = env_for_ipc.clone();
             let handle_cb = handle.clone();
