@@ -40,9 +40,12 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
     })
 }
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 const PREWARM_BOOT_PATHS: [&str; 2] = ["/index.html", "/__boot_bundle.js"];
+const MAX_LZMA_PREALLOC_BYTES: usize = 32 * 1024 * 1024;
 
 static CACHE_EPOCH: AtomicU64 = AtomicU64::new(1);
 static WARMED_EPOCH: AtomicU64 = AtomicU64::new(0);
@@ -55,24 +58,119 @@ impl Drop for PrewarmInFlightGuard {
         PREWARM_IN_FLIGHT.store(false, Ordering::Release);
     }
 }
-fn asset_cache(
-) -> &'static std::sync::RwLock<std::collections::HashMap<usize, std::sync::Arc<Vec<u8>>>> {
-    use std::collections::HashMap;
-    use std::sync::{Arc, OnceLock, RwLock};
-    static CACHE: OnceLock<RwLock<HashMap<usize, Arc<Vec<u8>>>>> = OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+
+struct InFlightDecode {
+    waiters: usize,
+    done: bool,
+    result: Option<Arc<Vec<u8>>>,
 }
 
-fn decompress_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
+struct AssetCacheState {
+    epoch: u64,
+    cache: HashMap<usize, Arc<Vec<u8>>>,
+    in_flight: HashMap<(usize, u64), InFlightDecode>,
+}
+
+struct AssetCacheSync {
+    state: Mutex<AssetCacheState>,
+    cvar: Condvar,
+}
+
+fn asset_cache_sync() -> &'static AssetCacheSync {
+    static SYNC: OnceLock<AssetCacheSync> = OnceLock::new();
+    SYNC.get_or_init(|| AssetCacheSync {
+        state: Mutex::new(AssetCacheState {
+            epoch: CACHE_EPOCH.load(Ordering::Acquire),
+            cache: HashMap::new(),
+            in_flight: HashMap::new(),
+        }),
+        cvar: Condvar::new(),
+    })
+}
+
+/// Serializes LZMA decompression across prewarm, preload hooks, and UI-thread requests
+/// so concurrent decodes never allocate overlapping LZMA dictionaries at the same time.
+fn lzma_decode_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+#[cfg(test)]
+static DECOMPRESS_CALL_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(test)]
+type PrewarmBeforeDecodeHook = Box<dyn Fn(usize) + Send + Sync>;
+
+#[cfg(test)]
+fn prewarm_before_decode_hook() -> &'static Mutex<Option<PrewarmBeforeDecodeHook>> {
+    static HOOK: OnceLock<Mutex<Option<PrewarmBeforeDecodeHook>>> = OnceLock::new();
+    HOOK.get_or_init(|| Mutex::new(None))
+}
+
+#[cfg(test)]
+fn run_prewarm_before_decode_hook(cache_key: usize) {
+    let hook = prewarm_before_decode_hook()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(f) = hook.as_ref() {
+        f(cache_key);
+    }
+}
+
+/// Reads the uncompressed size stored in bytes 5..13 of a 13-byte `.lzma` header.
+/// Returns `None` if the header is truncated or uses the `u64::MAX` unknown-size sentinel.
+fn lzma_header_uncompressed_len(bytes: &[u8]) -> Option<usize> {
+    if bytes.len() < 13 {
+        return None;
+    }
+    let raw: [u8; 8] = bytes[5..13].try_into().ok()?;
+    let len = u64::from_le_bytes(raw);
+    if len == u64::MAX {
+        return None;
+    }
+    usize::try_from(len).ok()
+}
+
+#[cfg(test)]
+fn lzma_header_dict_size(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() < 13 {
+        return None;
+    }
+    let raw: [u8; 4] = bytes[1..5].try_into().ok()?;
+    Some(u32::from_le_bytes(raw))
+}
+
+fn decompress_asset_arc(asset: EmbeddedAsset) -> Arc<Vec<u8>> {
     use std::io::Read;
-    use std::sync::Arc;
     if !asset.is_compressed {
         return Arc::new(asset.bytes.to_vec());
     }
+    #[cfg(test)]
+    DECOMPRESS_CALL_COUNT.fetch_add(1, Ordering::Relaxed);
+
+    let _decode_guard = lzma_decode_lock().lock().unwrap_or_else(|e| e.into_inner());
+
     let Ok(mut dec) = lzma_rust2::LzmaReader::new_mem_limit(asset.bytes, u32::MAX, None) else {
         return Arc::new(asset.bytes.to_vec());
     };
-    let mut out = Vec::with_capacity(asset.bytes.len().saturating_mul(4));
+
+    if let Some(exact_len) =
+        lzma_header_uncompressed_len(asset.bytes).filter(|&len| len <= MAX_LZMA_PREALLOC_BYTES)
+    {
+        let mut out = vec![0u8; exact_len];
+        if dec.read_exact(&mut out).is_ok() {
+            return Arc::new(out);
+        }
+        return Arc::new(asset.bytes.to_vec());
+    }
+
+    let capacity = asset
+        .bytes
+        .len()
+        .saturating_mul(4)
+        .min(MAX_LZMA_PREALLOC_BYTES);
+    let mut out = Vec::with_capacity(capacity);
     if dec.read_to_end(&mut out).is_ok() {
         Arc::new(out)
     } else {
@@ -80,48 +178,159 @@ fn decompress_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
     }
 }
 
+struct InFlightDecodeGuard {
+    cache_key: usize,
+    epoch: u64,
+    finished: bool,
+}
+
+impl InFlightDecodeGuard {
+    fn complete(mut self, decoded: Arc<Vec<u8>>) {
+        self.finished = true;
+        let sync = asset_cache_sync();
+        let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+        let same_epoch = state.epoch == self.epoch;
+        let mut handed_to_waiters = false;
+        let mut remove_entry = false;
+        if let Some(entry) = state.in_flight.get_mut(&(self.cache_key, self.epoch)) {
+            entry.done = true;
+            if same_epoch && entry.waiters > 0 {
+                entry.result = Some(Arc::clone(&decoded));
+                handed_to_waiters = true;
+            } else if entry.waiters == 0 {
+                remove_entry = true;
+            }
+        }
+        if remove_entry {
+            state.in_flight.remove(&(self.cache_key, self.epoch));
+            if state.in_flight.is_empty() {
+                state.in_flight.shrink_to_fit();
+            }
+        }
+        if same_epoch && !handed_to_waiters {
+            state.cache.insert(self.cache_key, decoded);
+        }
+        sync.cvar.notify_all();
+    }
+}
+
+impl Drop for InFlightDecodeGuard {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let sync = asset_cache_sync();
+        let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut remove_entry = false;
+        if let Some(entry) = state.in_flight.get_mut(&(self.cache_key, self.epoch)) {
+            entry.done = true;
+            if entry.waiters == 0 {
+                remove_entry = true;
+            }
+        }
+        if remove_entry {
+            state.in_flight.remove(&(self.cache_key, self.epoch));
+            if state.in_flight.is_empty() {
+                state.in_flight.shrink_to_fit();
+            }
+        }
+        sync.cvar.notify_all();
+    }
+}
+
 /// Clears any remaining prewarmed boot assets from memory (called on `uiReady` / `app_ready`
 /// and when WebView2 detaches to reclaim working set).
 pub fn clear_asset_cache() {
-    if let Ok(mut guard) = asset_cache().write() {
-        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
-        guard.clear();
-        guard.shrink_to_fit();
-    } else {
-        CACHE_EPOCH.fetch_add(1, Ordering::AcqRel);
-    }
+    let sync = asset_cache_sync();
+    let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+    state.epoch = state.epoch.saturating_add(1);
+    CACHE_EPOCH.store(state.epoch, Ordering::Release);
+    state.cache.clear();
+    state.cache.shrink_to_fit();
+    sync.cvar.notify_all();
 }
 
 /// Returns the uncompressed bytes of an [`EmbeddedAsset`].
 ///
 /// Prewarmed boot assets are served once from `asset_cache` and immediately removed
-/// (one-shot) so startup buffers are not pinned in heap. Lazy assets (such as
-/// `mermaid.min.js`) and reload/reattach cache misses are decompressed on demand
-/// without being inserted into `asset_cache`.
-pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
-    use std::sync::Arc;
+/// (one-shot) so startup buffers are not pinned in heap. If a prewarm worker is
+/// currently decoding the same asset for the active epoch, this waits for that
+/// in-flight decode instead of launching a duplicate synchronous decode. Lazy assets
+/// (such as `mermaid.min.js`) and reload/reattach cache misses are decompressed on
+/// demand without being inserted into `asset_cache`.
+pub fn decode_asset_arc(asset: EmbeddedAsset) -> Arc<Vec<u8>> {
     if !asset.is_compressed {
         return Arc::new(asset.bytes.to_vec());
     }
 
     let cache_key = asset.bytes.as_ptr() as usize;
-    let cache = asset_cache();
-    let maybe_present = cache
-        .read()
-        .map(|guard| guard.contains_key(&cache_key))
-        .unwrap_or(false);
-    if maybe_present {
-        if let Ok(mut guard) = cache.write() {
-            if let Some(hit) = guard.remove(&cache_key) {
-                if guard.is_empty() {
-                    guard.shrink_to_fit();
+    let sync = asset_cache_sync();
+    {
+        let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = state.cache.remove(&cache_key) {
+            if state.cache.is_empty() {
+                state.cache.shrink_to_fit();
+            }
+            return hit;
+        }
+
+        let wait_epoch = state.epoch;
+        if let Some(entry) = state.in_flight.get_mut(&(cache_key, wait_epoch)) {
+            if !entry.done {
+                entry.waiters += 1;
+                state = sync
+                    .cvar
+                    .wait_while(state, |st| {
+                        st.epoch == wait_epoch
+                            && st
+                                .in_flight
+                                .get(&(cache_key, wait_epoch))
+                                .is_some_and(|e| !e.done)
+                    })
+                    .unwrap_or_else(|e| e.into_inner());
+
+                let mut handed_off = None;
+                let mut remove_entry = false;
+                if let Some(entry) = state.in_flight.get_mut(&(cache_key, wait_epoch)) {
+                    entry.waiters = entry.waiters.saturating_sub(1);
+                    handed_off = entry.result.clone();
+                    if entry.done && entry.waiters == 0 {
+                        remove_entry = true;
+                    }
                 }
-                return hit;
+                if remove_entry {
+                    state.in_flight.remove(&(cache_key, wait_epoch));
+                    if state.in_flight.is_empty() {
+                        state.in_flight.shrink_to_fit();
+                    }
+                }
+                if let Some(bytes) = handed_off {
+                    return bytes;
+                }
             }
         }
     }
 
     decompress_asset_arc(asset)
+}
+
+/// Decodes and concatenates UTF-8 embedded scripts using the shared coordinated asset decoder
+/// so preload hooks and boot prewarm never overlap LZMA dictionary allocations.
+pub fn decode_coordinated_utf8_assets(paths: &[&str]) -> String {
+    let mut out = String::with_capacity(4096);
+    for path in paths {
+        if let Some(asset) = resolve_static_asset(path) {
+            let bytes = decode_asset_arc(asset);
+            if let Ok(src) = std::str::from_utf8(&bytes) {
+                let trimmed = src.trim();
+                if !trimmed.is_empty() {
+                    out.push_str(trimmed);
+                    out.push_str(";\n");
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -131,12 +340,16 @@ pub(crate) fn decode_asset_bytes(asset: EmbeddedAsset) -> Vec<u8> {
 
 #[cfg(test)]
 pub(crate) fn asset_cache_len() -> usize {
-    asset_cache().read().map(|g| g.len()).unwrap_or(0)
+    asset_cache_sync()
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cache
+        .len()
 }
 
 #[cfg(test)]
 pub(crate) fn asset_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
-    use std::sync::{Mutex, OnceLock};
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
@@ -145,7 +358,7 @@ pub(crate) fn asset_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
 
 #[cfg(test)]
 pub(crate) fn prewarm_boot_assets_sync() {
-    let cache = asset_cache();
+    let sync = asset_cache_sync();
     for path in PREWARM_BOOT_PATHS {
         if let Some(asset) = resolve_static_asset(path) {
             if !asset.is_compressed {
@@ -153,9 +366,8 @@ pub(crate) fn prewarm_boot_assets_sync() {
             }
             let cache_key = asset.bytes.as_ptr() as usize;
             let decoded = decompress_asset_arc(asset);
-            if let Ok(mut guard) = cache.write() {
-                guard.insert(cache_key, decoded);
-            }
+            let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.cache.insert(cache_key, decoded);
         }
     }
 }
@@ -178,7 +390,7 @@ fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
     }
     Some(std::thread::spawn(move || {
         let _guard = PrewarmInFlightGuard;
-        let cache = asset_cache();
+        let sync = asset_cache_sync();
         for path in PREWARM_BOOT_PATHS {
             if CACHE_EPOCH.load(Ordering::Acquire) != epoch {
                 return;
@@ -188,12 +400,39 @@ fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
                     continue;
                 }
                 let cache_key = asset.bytes.as_ptr() as usize;
-                let decoded = decompress_asset_arc(asset);
-                if let Ok(mut guard) = cache.write() {
-                    if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
-                        guard.insert(cache_key, decoded);
+                let registered = {
+                    let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+                    if state.epoch != epoch {
+                        return;
                     }
+                    if state.cache.contains_key(&cache_key)
+                        || state.in_flight.contains_key(&(cache_key, epoch))
+                    {
+                        false
+                    } else {
+                        state.in_flight.insert(
+                            (cache_key, epoch),
+                            InFlightDecode {
+                                waiters: 0,
+                                done: false,
+                                result: None,
+                            },
+                        );
+                        true
+                    }
+                };
+                if !registered {
+                    continue;
                 }
+                let in_flight_guard = InFlightDecodeGuard {
+                    cache_key,
+                    epoch,
+                    finished: false,
+                };
+                #[cfg(test)]
+                run_prewarm_before_decode_hook(cache_key);
+                let decoded = decompress_asset_arc(asset);
+                in_flight_guard.complete(decoded);
             }
         }
         if CACHE_EPOCH.load(Ordering::Acquire) == epoch {
@@ -549,7 +788,7 @@ mod tests {
         let _lock = asset_cache_test_lock();
 
         clear_asset_cache();
-        assert!(asset_cache().read().expect("cache read").is_empty());
+        assert_eq!(asset_cache_len(), 0);
 
         // While a prewarm worker is already marked in-flight, a concurrent call must not spawn another.
         {
@@ -571,14 +810,17 @@ mod tests {
 
         let mut cacheable_count = 0usize;
         {
-            let guard = asset_cache().read().expect("cache read");
+            let guard = asset_cache_sync()
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             for path in PREWARM_BOOT_PATHS {
                 let asset = resolve_static_asset(path).expect("boot asset must exist");
                 if asset.is_compressed && asset.bytes.len() > 2 * 1024 {
                     cacheable_count += 1;
                     let key = asset.bytes.as_ptr() as usize;
                     assert!(
-                        guard.contains_key(&key),
+                        guard.cache.contains_key(&key),
                         "expected {path} to be populated in asset_cache after prewarm"
                     );
                 }
@@ -597,13 +839,389 @@ mod tests {
 
         // Clearing the cache on detach bumps the epoch and allows the next reattach to prewarm again.
         clear_asset_cache();
-        assert!(asset_cache().read().expect("cache read").is_empty());
+        assert_eq!(asset_cache_len(), 0);
         let handle2 =
             start_prewarm_boot_assets().expect("prewarm should run again after clear_asset_cache");
         handle2.join().expect("second prewarm worker should finish");
         assert!(
-            !asset_cache().read().expect("cache read").is_empty(),
+            asset_cache_len() > 0,
             "asset_cache should be repopulated after second prewarm"
         );
+    }
+
+    #[test]
+    fn embedded_assets_clamp_lzma_dict_size_to_next_power_of_two() {
+        const MIN_DICT: u32 = 4 * 1024;
+        const MAX_DICT: u32 = 8 * 1024 * 1024;
+
+        let mut compressed_count = 0usize;
+        for (url, _, is_compressed, bytes) in EMBEDDED_ASSETS {
+            if !*is_compressed {
+                continue;
+            }
+            compressed_count += 1;
+            let dict_size = lzma_header_dict_size(bytes)
+                .unwrap_or_else(|| panic!("{url}: missing 13-byte LZMA header"));
+            let uncomp_len = lzma_header_uncompressed_len(bytes)
+                .unwrap_or_else(|| panic!("{url}: missing exact uncompressed length in header"));
+            let expected_dict = (uncomp_len.clamp(MIN_DICT as usize, MAX_DICT as usize) as u32)
+                .next_power_of_two()
+                .clamp(MIN_DICT, MAX_DICT);
+            assert!(
+                dict_size.is_power_of_two(),
+                "{url}: dict_size {dict_size} must be a power of two"
+            );
+            assert!(
+                (MIN_DICT..=MAX_DICT).contains(&dict_size),
+                "{url}: dict_size {dict_size} out of [{MIN_DICT}, {MAX_DICT}]"
+            );
+            assert!(
+                dict_size <= expected_dict,
+                "{url}: dict_size {dict_size} exceeds clamped next power of two {expected_dict} for {uncomp_len} uncompressed bytes"
+            );
+            assert_eq!(
+                dict_size, expected_dict,
+                "{url}: dict_size should match exact clamped power-of-two dictionary"
+            );
+        }
+        assert!(
+            compressed_count > 0,
+            "at least one embedded asset must be LZMA-compressed"
+        );
+    }
+
+    #[test]
+    fn decompress_asset_arc_preallocates_exact_uncompressed_capacity() {
+        let mut checked = 0usize;
+        for path in [
+            "/index.html",
+            "/__boot_bundle.js",
+            "/__boot_head.js",
+            "/vendor/mermaid.min.js",
+        ] {
+            let Some(asset) = resolve_static_asset(path) else {
+                continue;
+            };
+            if !asset.is_compressed {
+                continue;
+            }
+            let expected_len = lzma_header_uncompressed_len(asset.bytes)
+                .unwrap_or_else(|| panic!("{path}: expected exact uncompressed length in header"));
+            let decoded = decompress_asset_arc(asset);
+            assert_eq!(
+                decoded.len(),
+                expected_len,
+                "{path}: decoded length must match LZMA header"
+            );
+            assert_eq!(
+                decoded.capacity(),
+                expected_len,
+                "{path}: output Vec must be pre-allocated to exact uncompressed size without resizing"
+            );
+            checked += 1;
+        }
+        assert!(checked >= 2, "expected multiple compressed assets checked");
+    }
+
+    struct HookResetGuard;
+    impl Drop for HookResetGuard {
+        fn drop(&mut self) {
+            *prewarm_before_decode_hook()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    #[test]
+    fn decode_asset_arc_waits_for_in_flight_prewarm_without_duplicate_decode() {
+        let _lock = asset_cache_test_lock();
+        let _hook_reset = HookResetGuard;
+        clear_asset_cache();
+
+        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        assert!(
+            target.is_compressed && target.bytes.len() > 2 * 1024,
+            "/index.html must be a prewarmed compressed boot asset"
+        );
+        let target_key = target.bytes.as_ptr() as usize;
+        let expected_bytes = decompress_asset_arc(target);
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered_clone = Arc::clone(&entered);
+        let release_clone = Arc::clone(&release);
+
+        *prewarm_before_decode_hook()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
+            if key == target_key {
+                {
+                    let mut flag = entered_clone.0.lock().unwrap();
+                    *flag = true;
+                    entered_clone.1.notify_all();
+                }
+                let mut rel = release_clone.0.lock().unwrap();
+                while !*rel {
+                    rel = release_clone.1.wait(rel).unwrap();
+                }
+            }
+        }));
+
+        let before_calls = DECOMPRESS_CALL_COUNT.load(Ordering::Relaxed);
+        let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
+
+        // Wait until prewarm has registered `/index.html` as in-flight.
+        {
+            let mut flag = entered.0.lock().unwrap();
+            while !*flag {
+                flag = entered.1.wait(flag).unwrap();
+            }
+        }
+
+        // Start a UI-thread-like caller while prewarm is actively decoding `/index.html`.
+        let caller = std::thread::spawn(move || decode_asset_arc(target));
+
+        // Wait until the caller has registered itself as a waiter on the in-flight decode.
+        loop {
+            let waiters = {
+                let st = asset_cache_sync()
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let epoch = st.epoch;
+                st.in_flight
+                    .get(&(target_key, epoch))
+                    .map(|e| e.waiters)
+                    .unwrap_or(0)
+            };
+            if waiters >= 1 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+
+        // Release prewarm so it performs the single decode and hands off to the waiting caller.
+        {
+            let mut rel = release.0.lock().unwrap();
+            *rel = true;
+            release.1.notify_all();
+        }
+
+        let got = caller.join().expect("caller should finish cleanly");
+        prewarm_handle
+            .join()
+            .expect("prewarm worker should finish cleanly");
+
+        assert_eq!(*got, *expected_bytes);
+
+        let expected_prewarm_decodes = PREWARM_BOOT_PATHS
+            .iter()
+            .filter_map(|p| resolve_static_asset(p))
+            .filter(|a| a.is_compressed && a.bytes.len() > 2 * 1024)
+            .count();
+        let after_calls = DECOMPRESS_CALL_COUNT.load(Ordering::Relaxed);
+        assert_eq!(
+            after_calls - before_calls,
+            expected_prewarm_decodes,
+            "decode_asset_arc must reuse in-flight prewarm decode without invoking decompress_asset_arc a second time"
+        );
+
+        // Consumed `/index.html` must not remain pinned in asset_cache (one-shot).
+        {
+            let st = asset_cache_sync()
+                .state
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            assert!(
+                !st.cache.contains_key(&target_key),
+                "in-flight handoff must preserve one-shot eviction for /index.html"
+            );
+            assert!(
+                st.in_flight.is_empty(),
+                "in_flight map must be empty after prewarm and caller complete"
+            );
+        }
+
+        // Consume any remaining prewarmed boot asset and confirm cache is empty.
+        clear_asset_cache();
+        assert_eq!(asset_cache_len(), 0);
+    }
+
+    #[test]
+    fn clear_asset_cache_releases_waiting_callers_and_leaves_cache_empty() {
+        let _lock = asset_cache_test_lock();
+        let _hook_reset = HookResetGuard;
+        clear_asset_cache();
+
+        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        let target_key = target.bytes.as_ptr() as usize;
+        let expected_bytes = decompress_asset_arc(target);
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered_clone = Arc::clone(&entered);
+        let release_clone = Arc::clone(&release);
+
+        *prewarm_before_decode_hook()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
+            if key == target_key {
+                {
+                    let mut flag = entered_clone.0.lock().unwrap();
+                    *flag = true;
+                    entered_clone.1.notify_all();
+                }
+                let mut rel = release_clone.0.lock().unwrap();
+                while !*rel {
+                    rel = release_clone.1.wait(rel).unwrap();
+                }
+            }
+        }));
+
+        let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
+
+        {
+            let mut flag = entered.0.lock().unwrap();
+            while !*flag {
+                flag = entered.1.wait(flag).unwrap();
+            }
+        }
+
+        let caller = std::thread::spawn(move || decode_asset_arc(target));
+
+        loop {
+            let waiters = {
+                let st = asset_cache_sync()
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let epoch = st.epoch;
+                st.in_flight
+                    .get(&(target_key, epoch))
+                    .map(|e| e.waiters)
+                    .unwrap_or(0)
+            };
+            if waiters >= 1 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+
+        // Bumping epoch via clear_asset_cache must unblock the waiting caller immediately
+        // even while the stale prewarm worker is still paused.
+        clear_asset_cache();
+
+        let got = caller
+            .join()
+            .expect("waiting caller must unblock cleanly after clear_asset_cache");
+        assert_eq!(*got, *expected_bytes);
+
+        // Now release the stale prewarm worker and verify it does not repopulate asset_cache.
+        {
+            let mut rel = release.0.lock().unwrap();
+            *rel = true;
+            release.1.notify_all();
+        }
+        prewarm_handle
+            .join()
+            .expect("stale prewarm worker should exit cleanly");
+
+        assert_eq!(
+            asset_cache_len(),
+            0,
+            "stale prewarm must not repopulate asset_cache after clear_asset_cache"
+        );
+        let in_flight_len = asset_cache_sync()
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .in_flight
+            .len();
+        assert_eq!(
+            in_flight_len, 0,
+            "in_flight map must be empty after stale prewarm exits"
+        );
+    }
+
+    #[test]
+    fn prewarm_worker_panic_releases_waiting_callers_without_deadlock() {
+        let _lock = asset_cache_test_lock();
+        let _hook_reset = HookResetGuard;
+        clear_asset_cache();
+
+        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        let target_key = target.bytes.as_ptr() as usize;
+        let expected_bytes = decompress_asset_arc(target);
+
+        let entered = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let entered_clone = Arc::clone(&entered);
+        let release_clone = Arc::clone(&release);
+
+        *prewarm_before_decode_hook()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
+            if key == target_key {
+                {
+                    let mut flag = entered_clone.0.lock().unwrap();
+                    *flag = true;
+                    entered_clone.1.notify_all();
+                }
+                let mut rel = release_clone.0.lock().unwrap();
+                while !*rel {
+                    rel = release_clone.1.wait(rel).unwrap();
+                }
+                panic!("simulated prewarm worker panic");
+            }
+        }));
+
+        let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
+
+        {
+            let mut flag = entered.0.lock().unwrap();
+            while !*flag {
+                flag = entered.1.wait(flag).unwrap();
+            }
+        }
+
+        let caller = std::thread::spawn(move || decode_asset_arc(target));
+
+        loop {
+            let waiters = {
+                let st = asset_cache_sync()
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let epoch = st.epoch;
+                st.in_flight
+                    .get(&(target_key, epoch))
+                    .map(|e| e.waiters)
+                    .unwrap_or(0)
+            };
+            if waiters >= 1 {
+                break;
+            }
+            std::thread::yield_now();
+        }
+
+        {
+            let mut rel = release.0.lock().unwrap();
+            *rel = true;
+            release.1.notify_all();
+        }
+
+        assert!(
+            prewarm_handle.join().is_err(),
+            "simulated panic should unwind prewarm worker"
+        );
+        let got = caller
+            .join()
+            .expect("waiting caller must recover via synchronous fallback on worker panic");
+        assert_eq!(*got, *expected_bytes);
+        assert!(
+            !PREWARM_IN_FLIGHT.load(Ordering::Acquire),
+            "PREWARM_IN_FLIGHT must be cleared by guard on panic"
+        );
+        assert_eq!(asset_cache_len(), 0);
     }
 }
