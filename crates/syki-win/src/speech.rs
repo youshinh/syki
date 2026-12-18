@@ -2414,16 +2414,9 @@ fn transcribe_cloud_single(
         };
         let mut tc = serde_json::Map::new();
         tc.insert("mode".to_string(), mode_val);
-        if let Some(codes) = cfg.get("languageCodes").and_then(|v| v.as_array()) {
-            let list: Vec<String> = codes
-                .iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            if !list.is_empty() {
-                tc.insert("language_codes".to_string(), json!(list));
-            }
+        let language_codes = parse_language_codes(cfg);
+        if !language_codes.is_empty() {
+            tc.insert("language_codes".to_string(), json!(language_codes));
         }
         let mime_clean = mime_type.split(';').next().unwrap_or("audio/webm").trim();
         let body = json!({
@@ -2513,6 +2506,20 @@ fn should_use_interactions_api(api_style: &str, model: &str) -> bool {
         || (api_style.eq_ignore_ascii_case("auto") && model.contains("3.5-transcribe"))
 }
 
+fn parse_language_codes(cfg: &Value) -> Vec<String> {
+    cfg.get("languageCodes")
+        .and_then(|v| v.as_array())
+        .map(|codes| {
+            codes
+                .iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn build_generate_content_transcription_body(
     model: &str,
     clean_b64: &str,
@@ -2539,16 +2546,9 @@ fn build_generate_content_transcription_body(
 
     if is_dedicated_transcribe {
         let mut audio_cfg = serde_json::Map::new();
-        if let Some(codes) = cfg.get("languageCodes").and_then(|v| v.as_array()) {
-            let list: Vec<String> = codes
-                .iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect();
-            if !list.is_empty() {
-                audio_cfg.insert("languageCodes".to_string(), json!(list));
-            }
+        let language_codes = parse_language_codes(cfg);
+        if !language_codes.is_empty() {
+            audio_cfg.insert("languageCodes".to_string(), json!(language_codes));
         }
         if let Some(wt) = cfg.get("wordTimestamp").and_then(|v| v.as_bool()) {
             audio_cfg.insert("wordTimestamp".to_string(), json!(wt));
@@ -2639,6 +2639,41 @@ pub fn transcribe_cached_file_with_config(
     res
 }
 
+fn transcribe_temp_local_with_fallback(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+    cfg: &Value,
+) -> Result<String, String> {
+    let guard = save_audio_to_temp(audio_b64, mime_type)?;
+    transcribe_local_with_fallback(data_dir, guard.path(), cfg, || {
+        transcribe_cloud(data_dir, audio_b64, mime_type, cfg)
+    })
+}
+
+fn spawn_transcription_worker<F>(
+    voice_config_json: String,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    sender: Option<EventSender>,
+    work: F,
+) where
+    F: FnOnce(&Value, &str) -> RpcEvent + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let _task_guard = task_guard;
+        let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
+        let engine = cfg
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        let event = work(&cfg, engine);
+        if let Some(tx) = sender {
+            tx(event);
+        }
+    });
+}
+
 pub fn transcribe_audio_async_with_guard(
     data_dir: PathBuf,
     req_id: String,
@@ -2648,14 +2683,7 @@ pub fn transcribe_audio_async_with_guard(
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
-    std::thread::spawn(move || {
-        let _task_guard = task_guard;
-        let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
-        let engine = cfg
-            .get("engine")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
+    spawn_transcription_worker(voice_config_json, task_guard, sender, move |cfg, engine| {
         let no_cache = cfg
             .get("noCache")
             .and_then(|v| v.as_bool())
@@ -2663,21 +2691,14 @@ pub fn transcribe_audio_async_with_guard(
 
         let res = if engine == "whisper-local" {
             if no_cache {
-                match save_audio_to_temp(&audio_b64, &mime_type) {
-                    Ok(guard) => {
-                        transcribe_local_with_fallback(&data_dir, guard.path(), &cfg, || {
-                            transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg)
-                        })
-                        .map_err(|e| (e, String::new()))
-                    }
-                    Err(e) => Err((e, String::new())),
-                }
+                transcribe_temp_local_with_fallback(&data_dir, &audio_b64, &mime_type, cfg)
+                    .map_err(|e| (e, String::new()))
             } else {
                 match save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
                     Ok(p) => {
                         let mut guard = TempFileGuard::new(p.clone());
-                        let r = transcribe_local_with_fallback(&data_dir, &p, &cfg, || {
-                            transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg)
+                        let r = transcribe_local_with_fallback(&data_dir, &p, cfg, || {
+                            transcribe_cloud(&data_dir, &audio_b64, &mime_type, cfg)
                         });
                         match r {
                             Ok(text) => Ok(text),
@@ -2695,7 +2716,7 @@ pub fn transcribe_audio_async_with_guard(
                 }
             }
         } else {
-            transcribe_cloud(&data_dir, &audio_b64, &mime_type, &cfg).map_err(|e| {
+            transcribe_cloud(&data_dir, &audio_b64, &mime_type, cfg).map_err(|e| {
                 let cp = if no_cache || is_no_speech_error(&e) {
                     String::new()
                 } else {
@@ -2711,17 +2732,15 @@ pub fn transcribe_audio_async_with_guard(
             Ok(t) => (t, String::new(), String::new()),
             Err((e, cp)) => (String::new(), e, cp),
         };
-        if let Some(tx) = sender {
-            tx(RpcEvent {
-                topic: "voice:result".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "text": text,
-                    "error": error,
-                    "cachePath": cache_path,
-                    "refineErr": ""
-                }),
-            });
+        RpcEvent {
+            topic: "voice:result".to_string(),
+            payload: json!({
+                "reqId": req_id,
+                "text": text,
+                "error": error,
+                "cachePath": cache_path,
+                "refineErr": ""
+            }),
         }
     });
 }
@@ -2774,16 +2793,9 @@ pub fn transcribe_dropped_audio_async(
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
-    std::thread::spawn(move || {
-        let _task_guard = task_guard;
-        let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
-        let engine = cfg
-            .get("engine")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim();
+    spawn_transcription_worker(voice_config_json, task_guard, sender, move |cfg, engine| {
         let effective_mime = infer_audio_mime(&file_name, &mime_type);
-        let target_base = resolve_cloud_base_url(&cfg);
+        let target_base = resolve_cloud_base_url(cfg);
         let has_cloud_key = cfg
             .get("apiKey")
             .and_then(|v| v.as_str())
@@ -2793,29 +2805,22 @@ pub fn transcribe_dropped_audio_async(
         let use_local = engine == "whisper-local" || (engine.is_empty() && !has_cloud_key);
 
         let res = if use_local {
-            match save_audio_to_temp(&audio_b64, &effective_mime) {
-                Ok(guard) => transcribe_local_with_fallback(&data_dir, guard.path(), &cfg, || {
-                    transcribe_cloud(&data_dir, &audio_b64, &effective_mime, &cfg)
-                }),
-                Err(e) => Err(e),
-            }
+            transcribe_temp_local_with_fallback(&data_dir, &audio_b64, &effective_mime, cfg)
         } else {
-            transcribe_cloud(&data_dir, &audio_b64, &effective_mime, &cfg)
+            transcribe_cloud(&data_dir, &audio_b64, &effective_mime, cfg)
         };
 
         let (text, error) = match res {
             Ok(t) => (t, String::new()),
             Err(e) => (String::new(), e),
         };
-        if let Some(tx) = sender {
-            tx(RpcEvent {
-                topic: "media:dropped".to_string(),
-                payload: json!({
-                    "reqId": req_id,
-                    "text": text,
-                    "error": error
-                }),
-            });
+        RpcEvent {
+            topic: "media:dropped".to_string(),
+            payload: json!({
+                "reqId": req_id,
+                "text": text,
+                "error": error
+            }),
         }
     });
 }

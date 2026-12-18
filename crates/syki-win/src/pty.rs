@@ -20,6 +20,7 @@ use windows::core::{w, HSTRING, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
     ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
@@ -452,6 +453,10 @@ struct OverlappedPipeHandle {
     handle: isize,
 }
 
+fn is_pipe_eof(err: WIN32_ERROR) -> bool {
+    err == ERROR_BROKEN_PIPE || err == ERROR_PIPE_NOT_CONNECTED || err == ERROR_HANDLE_EOF
+}
+
 impl OverlappedPipeHandle {
     fn from_raw(handle: HANDLE) -> Self {
         Self {
@@ -461,6 +466,54 @@ impl OverlappedPipeHandle {
 
     fn raw(&self) -> HANDLE {
         HANDLE(self.handle as *mut _)
+    }
+
+    fn perform_overlapped_io<F>(
+        &self,
+        buf_len: usize,
+        treat_eof_as_zero: bool,
+        io_op: F,
+    ) -> std::io::Result<usize>
+    where
+        F: FnOnce(HANDLE, usize, &mut OVERLAPPED) -> windows::core::Result<()>,
+    {
+        if buf_len == 0 {
+            return Ok(0);
+        }
+        let event = OwnedEvent::new_manual_reset()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.handle(),
+            ..Default::default()
+        };
+        let to_transfer = buf_len.min(u32::MAX as usize);
+        let res = io_op(self.raw(), to_transfer, &mut overlapped);
+        let mut transferred = 0u32;
+        match res {
+            Ok(()) => {
+                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
+                    .map_err(|_| std::io::Error::last_os_error())?;
+                Ok(transferred as usize)
+            }
+            Err(_) => {
+                let err = unsafe { GetLastError() };
+                let final_err = if err == ERROR_IO_PENDING {
+                    if unsafe {
+                        GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true)
+                    }
+                    .is_ok()
+                    {
+                        return Ok(transferred as usize);
+                    }
+                    unsafe { GetLastError() }
+                } else {
+                    err
+                };
+                if treat_eof_as_zero && is_pipe_eof(final_err) {
+                    return Ok(0);
+                }
+                Err(std::io::Error::from_raw_os_error(final_err.0 as i32))
+            }
+        }
     }
 }
 
@@ -474,97 +527,17 @@ impl Drop for OverlappedPipeHandle {
 
 impl Read for OverlappedPipeHandle {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let event = OwnedEvent::new_manual_reset()?;
-        let mut overlapped = OVERLAPPED {
-            hEvent: event.handle(),
-            ..Default::default()
-        };
-        let to_read = buf.len().min(u32::MAX as usize);
-        let res = unsafe {
-            ReadFile(
-                self.raw(),
-                Some(&mut buf[..to_read]),
-                None,
-                Some(&mut overlapped),
-            )
-        };
-        let mut transferred = 0u32;
-        match res {
-            Ok(()) => {
-                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
-                    .map_err(|_| std::io::Error::last_os_error())?;
-                Ok(transferred as usize)
-            }
-            Err(_) => {
-                let err = unsafe { GetLastError() };
-                if err == ERROR_IO_PENDING {
-                    if unsafe {
-                        GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true)
-                    }
-                    .is_ok()
-                    {
-                        return Ok(transferred as usize);
-                    }
-                    let wait_err = unsafe { GetLastError() };
-                    if wait_err == ERROR_BROKEN_PIPE
-                        || wait_err == ERROR_PIPE_NOT_CONNECTED
-                        || wait_err == ERROR_HANDLE_EOF
-                    {
-                        return Ok(0);
-                    }
-                    return Err(std::io::Error::from_raw_os_error(wait_err.0 as i32));
-                }
-                if err == ERROR_BROKEN_PIPE
-                    || err == ERROR_PIPE_NOT_CONNECTED
-                    || err == ERROR_HANDLE_EOF
-                {
-                    return Ok(0);
-                }
-                Err(std::io::Error::from_raw_os_error(err.0 as i32))
-            }
-        }
+        self.perform_overlapped_io(buf.len(), true, |handle, to_read, overlapped| unsafe {
+            ReadFile(handle, Some(&mut buf[..to_read]), None, Some(overlapped))
+        })
     }
 }
 
 impl Write for OverlappedPipeHandle {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
-        }
-        let event = OwnedEvent::new_manual_reset()?;
-        let mut overlapped = OVERLAPPED {
-            hEvent: event.handle(),
-            ..Default::default()
-        };
-        let to_write = buf.len().min(u32::MAX as usize);
-        let res = unsafe {
-            WriteFile(
-                self.raw(),
-                Some(&buf[..to_write]),
-                None,
-                Some(&mut overlapped),
-            )
-        };
-        let mut transferred = 0u32;
-        match res {
-            Ok(()) => {
-                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
-                    .map_err(|_| std::io::Error::last_os_error())?;
-                Ok(transferred as usize)
-            }
-            Err(_) => {
-                let err = unsafe { GetLastError() };
-                if err == ERROR_IO_PENDING {
-                    unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
-                        .map_err(|_| std::io::Error::last_os_error())?;
-                    return Ok(transferred as usize);
-                }
-                Err(std::io::Error::from_raw_os_error(err.0 as i32))
-            }
-        }
+        self.perform_overlapped_io(buf.len(), false, |handle, to_write, overlapped| unsafe {
+            WriteFile(handle, Some(&buf[..to_write]), None, Some(overlapped))
+        })
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
