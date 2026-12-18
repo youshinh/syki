@@ -2383,20 +2383,7 @@ struct PreloadSeed {
 fn prepaint_preload_hooks_js() -> &'static str {
     static HOOKS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HOOKS.get_or_init(|| {
-        let mut out = String::with_capacity(4096);
-        for path in ["/__boot_head.js", "/js/boot_look.js"] {
-            if let Some(asset) = crate::assets::resolve_static_asset(path) {
-                let bytes = crate::assets::decode_asset_arc(asset);
-                if let Ok(src) = std::str::from_utf8(&bytes) {
-                    let trimmed = src.trim();
-                    if !trimmed.is_empty() {
-                        out.push_str(trimmed);
-                        out.push_str(";\n");
-                    }
-                }
-            }
-        }
-        out
+        crate::assets::decode_coordinated_utf8_assets(&["/__boot_head.js", "/js/boot_look.js"])
     })
 }
 

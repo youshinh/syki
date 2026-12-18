@@ -54,7 +54,7 @@ features = [
 ]
 
 [build-dependencies]
-lzma-rust2 = { version = "0.13", default-features = false, features = ["std", "encoder"] }
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std", "encoder"] }
 oxc_allocator = "0.163.0"
 oxc_codegen = "0.163.0"
 oxc_minifier = "0.163.0"
