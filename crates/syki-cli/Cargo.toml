@@ -10,7 +10,7 @@ name = "syki-cli"
 path = "src/main.rs"
 
 [dependencies]
-syki-core.workspace = true
+syki-core = { path = "../syki-core", default-features = false }
 serde_json.workspace = true
 
 [build-dependencies]

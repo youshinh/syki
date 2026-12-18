@@ -4,7 +4,9 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
-use crate::storage::{atomic, DecodedNote, LoadedNote, StorageError, TextSignature};
+use crate::storage::{atomic, DecodedNote, StorageError};
+#[cfg(feature = "full")]
+use crate::storage::{LoadedNote, TextSignature};
 
 const SNIPPET_INITIAL_BYTES: usize = 4096;
 const SNIPPET_MAX_BYTES: usize = 16384;
@@ -177,6 +179,7 @@ impl NoteFileStore {
         Ok((bytes, lossless))
     }
 
+    #[cfg(feature = "full")]
     pub fn read_note(path: &Path) -> Result<LoadedNote, StorageError> {
         let raw = std::fs::read(path)?;
         let sig = TextSignature::from_bytes(&raw);
@@ -301,6 +304,7 @@ impl NoteFileStore {
         Self::decode_bytes(base).0
     }
 
+    #[cfg(feature = "full")]
     pub fn write_atomic(
         path: &Path,
         content: &str,
@@ -446,6 +450,7 @@ pub fn cyrb53_utf16_sig(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "full")]
     use crate::storage::fixture_path;
     use tempfile::tempdir;
 
@@ -455,6 +460,7 @@ mod tests {
             .into_owned()
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn shift_jis_fixture_decodes_cleanly_and_round_trips() {
         let src = fixture_path("scraps/shift_jis_note.md");
@@ -473,6 +479,7 @@ mod tests {
         assert_eq!(sig, loaded.sig);
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn shift_jis_csv_tsv_and_partially_invalid_sjis_decode_without_mojibake() {
         let dir = tempdir().expect("tempdir");
@@ -570,6 +577,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "full")]
     fn snippet_from_full_read(path: &Path, max_chars: usize) -> String {
         NoteFileStore::read_note(path)
             .expect("read_note")
@@ -583,6 +591,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn read_note_snippet_handles_all_supported_encodings() {
         let dir = tempdir().expect("tempdir");
@@ -830,6 +839,7 @@ mod tests {
         assert!(NoteFileStore::read_note_snippet(&dir.path().join("missing.md"), 120).is_err());
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn read_note_content_matches_read_note_across_encodings() {
         let dir = tempdir().expect("tempdir");
@@ -942,6 +952,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn utf16le_and_utf16be_round_trip_losslessly_with_bom_and_surrogates() {
         let dir = tempdir().expect("tempdir");
@@ -969,6 +980,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn read_note_fast_matches_read_note_across_encodings() {
         let dir = tempdir().expect("tempdir");

@@ -5,12 +5,16 @@
 //! resolution (instance-scoped data directory, mutex name and WebView2
 //! user-data folder). It intentionally has no UI or OS-binding code.
 
+#[cfg(feature = "full")]
 pub(crate) mod fs_walk;
 pub mod ipc;
+#[cfg(feature = "full")]
 pub mod plain_text;
 pub mod policy;
 pub mod rpc;
+#[cfg(feature = "full")]
 pub mod search;
+#[cfg(feature = "full")]
 pub mod semindex;
 pub mod storage;
 

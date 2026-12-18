@@ -1192,12 +1192,19 @@
             </div>
 
             <!-- Section 6: Plugins (Unified approval, recovery, trust & settings hub) -->
-            <div id="plugins-section" class="settings-section-header" data-basic style="margin-top: 18px;">
-              <h3 data-i18n="sectionPlugins">Plugins</h3>
-              <span id="plugins-count-badge" class="plugin-section-count"></span>
-              <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
+            <div id="plugins-section" class="settings-section-header plugins-section-header" data-basic style="margin-top: 18px;">
+              <div class="plugins-section-title-group">
+                <h3 data-i18n="sectionPlugins">Plugins</h3>
+                <span id="plugins-count-badge" class="plugin-section-count"></span>
+                <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
+              </div>
+              <div class="plugins-section-actions">
+                <button type="button" id="btn-plugins-open-folder" class="btn-secondary" data-i18n="pluginBtnOpenFolder">Open plugins folder</button>
+                <button type="button" id="btn-plugins-rescan" class="btn-secondary" data-i18n="pluginBtnRescan">Rescan</button>
+              </div>
             </div>
             <div id="plugins-hub" class="plugins-hub">
+              <div id="plugins-hub-status" class="plugins-hub-status hidden" role="status" aria-live="off"></div>
               <div id="plugins-hub-error" class="plugins-hub-error hidden" role="alert" aria-live="off"></div>
               <div id="plugins-empty-state" class="plugins-empty-state" data-i18n="pluginsEmptyState">No plugins installed. Place local plugins in plugins/&lt;id&gt;/plugin.js inside your syki data folder.</div>
               <div id="plugins-list" class="plugins-list"></div>
