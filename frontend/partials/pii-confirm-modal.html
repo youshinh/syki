@@ -1,28 +1,28 @@
     <div id="pii-confirm-modal" class="modal-backdrop hidden">
-      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pii-confirm-title" style="max-width: 560px; width: 92vw; max-height: 85vh; display: flex; flex-direction: column;">
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pii-confirm-title">
         <div class="modal-header">
           <h2 id="pii-confirm-title" data-i18n="piiConfirmTitle">機密マスク確認</h2>
-          <button id="btn-pii-confirm-close" type="button" class="btn-icon" data-i18n-title="dialogClose" title="Close">✕</button>
+          <button id="btn-pii-confirm-close" type="button" class="btn-icon modal-close" data-i18n-title="dialogClose" title="Close">✕</button>
         </div>
-        <div class="modal-body" style="flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
-          <div id="pii-confirm-destination" style="font-size: 12px; padding: 6px 8px; border-radius: 4px; background: var(--bg-input); border: 1px solid var(--border-color); color: var(--text-main);"></div>
-          <div id="pii-confirm-summary" style="font-size: 13px; font-weight: 600;"></div>
-          <div id="pii-confirm-list" style="max-height: 180px; overflow-y: auto; border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 8px; background: var(--bg-input); font-size: 12px; display: flex; flex-direction: column; gap: 4px;"></div>
+        <div class="modal-body pii-confirm-body">
+          <div id="pii-confirm-destination" class="pii-confirm-destination"></div>
+          <div id="pii-confirm-summary" class="pii-confirm-summary"></div>
+          <div id="pii-confirm-list" class="pii-confirm-list"></div>
           <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-            <div id="pii-confirm-preview-label" style="font-size: 11px; color: var(--text-muted);" data-i18n="piiConfirmPreviewLabel">送信テキスト:</div>
+            <div id="pii-confirm-preview-label" class="pii-confirm-preview-label" data-i18n="piiConfirmPreviewLabel">送信テキスト:</div>
             <div id="pii-confirm-preview-controls" class="hidden" style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-muted);">
               <span id="pii-confirm-preview-meta"></span>
               <button id="btn-pii-confirm-preview-toggle" type="button" class="btn-secondary" aria-expanded="false" aria-controls="pii-confirm-preview" style="font-size: 11px; padding: 2px 8px;" data-i18n="piiConfirmShowFull">全文を表示</button>
             </div>
           </div>
-          <pre id="pii-confirm-preview" tabindex="0" role="region" aria-labelledby="pii-confirm-preview-label" style="max-height: 160px; overflow-y: auto; margin: 0; padding: 8px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-input); font-size: 12px; white-space: pre-wrap; word-break: break-word;"></pre>
+          <pre id="pii-confirm-preview" class="pii-confirm-preview" tabindex="0" role="region" aria-labelledby="pii-confirm-preview-label"></pre>
         </div>
-        <div class="modal-footer" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
-          <label style="display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; cursor: pointer;">
-            <input type="checkbox" id="pii-confirm-remember" style="width: auto; margin: 0;">
+        <div class="modal-footer pii-confirm-footer">
+          <label class="pii-confirm-remember">
+            <input type="checkbox" id="pii-confirm-remember" class="pii-confirm-remember-checkbox">
             <span data-i18n="piiConfirmRemember">Remember and auto-mask future requests</span>
           </label>
-          <div style="display: flex; justify-content: flex-end; gap: 8px; margin-left: auto;">
+          <div class="pii-confirm-actions">
             <button id="btn-pii-confirm-cancel" class="btn-secondary" type="button" data-i18n="btnCancel">キャンセル</button>
             <button id="btn-pii-confirm-send" class="btn-primary" type="button" data-i18n="piiConfirmSend">送信</button>
           </div>
