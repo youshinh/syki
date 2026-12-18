@@ -377,4 +377,53 @@ function createFakeEnv() {
   assert.equal(blurred, true);
 }
 
+// 7. Shadow DOM delegatesFocus + slot mounting & LayoutUnit spacer rounding
+{
+  const env = createFakeEnv();
+  const origCreate = env.doc.createElement.bind(env.doc);
+  let shadowOpts = null;
+  let shadowRoot = null;
+  env.doc.createElement = function (tag) {
+    const el = origCreate(tag);
+    if (String(tag).toLowerCase() === 'div') {
+      el.attachShadow = function (opts) {
+        shadowOpts = opts;
+        shadowRoot = origCreate('shadow-root');
+        el.shadowRoot = shadowRoot;
+        return shadowRoot;
+      };
+    }
+    return el;
+  };
+
+  let receivedMaxChars = null;
+  const prevLineGutter = global.LineGutter;
+  global.LineGutter = {
+    rowsFor(_host, maxChars) {
+      receivedMaxChars = maxChars;
+      const lineCount = _host.value.split('\n').length;
+      return new Uint32Array(lineCount).fill(1);
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    env.flushRaf();
+    assert.deepEqual(shadowOpts, { mode: 'open', delegatesFocus: true });
+    assert.equal(ed.getAttribute('tabindex'), null, 'host omits tabindex=-1 when delegatesFocus Shadow DOM is active');
+    assert.ok(shadowRoot.children.includes(ed.__sykiVirtualEditor.inputEl), 'hidden inputEl is mounted inside shadowRoot');
+    assert.ok(shadowRoot.children.some((c) => c.tagName === 'SLOT'), 'shadowRoot projects light DOM children via <slot>');
+    assert.equal(receivedMaxChars, 150000, 'LineGutter.rowsFor receives 150000 maxChars limit');
+
+    // Verify 200 lines at Blink 1/64px quantized line-height (22.390625px) uses exact float spacer & Math.round scrollHeight
+    ed.value = Array.from({ length: 200 }, (_, i) => 'Line ' + i).join('\n');
+    env.flushRaf();
+    const expectedH = 200 * (Math.floor(22.4 * 64) / 64); // 4478.125
+    assert.equal(ed.__sykiVirtualEditor.spacerEl.style.height, expectedH + 'px');
+    assert.equal(ed.scrollHeight, Math.round(expectedH + 32)); // + 16px padTop + 16px padBottom
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+  }
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade)');

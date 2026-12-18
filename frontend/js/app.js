@@ -15613,9 +15613,6 @@ OUTPUT FORMAT:
   function getCharPixelCoords(charIndex, targetEditor) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return { top: 0, left: 0 };
-    if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.getCharPixelCoords === 'function') {
-      return editor.__sykiVirtualEditor.getCharPixelCoords(charIndex);
-    }
     try {
       let entry = charMirrors.get(editor);
       if (!entry) {

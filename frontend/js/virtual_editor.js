@@ -338,7 +338,25 @@
       this.host.appendChild(this.linesEl);
       this.host.appendChild(this.caretEl);
       this.host.appendChild(this.placeholderEl);
-      this.host.appendChild(this.inputEl);
+      this._shadowRoot = null;
+      if (typeof this.host.attachShadow === 'function') {
+        try {
+          const shadow = this.host.attachShadow({ mode: 'open', delegatesFocus: true });
+          const styleEl = doc.createElement('style');
+          styleEl.textContent =
+            '.syki-ve-input{position:absolute;top:0;left:0;width:1px;height:1.6em;margin:0;padding:0;border:0;outline:none;resize:none;opacity:0;background:transparent;color:transparent;pointer-events:none;overflow:hidden;font:inherit;}';
+          const slotEl = doc.createElement('slot');
+          shadow.appendChild(styleEl);
+          shadow.appendChild(slotEl);
+          shadow.appendChild(this.inputEl);
+          this._shadowRoot = shadow;
+        } catch (_) {
+          this._shadowRoot = null;
+        }
+      }
+      if (!this._shadowRoot) {
+        this.host.appendChild(this.inputEl);
+      }
     }
 
     _readMetrics() {
@@ -403,7 +421,7 @@
       let rows = null;
       if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
         try {
-          const computed = global.LineGutter.rowsFor(this.host);
+          const computed = global.LineGutter.rowsFor(this.host, 150000);
           if (computed && computed.length === lineCount) {
             rows = computed;
           }
@@ -538,12 +556,12 @@
     _scrollHeightPx() {
       return Math.max(
         this._clientHeight,
-        Math.ceil(this._padTop + this._totalRows * this._lineHeight + this._padBottom)
+        Math.round(this._padTop + this._totalRows * this._lineHeight + this._padBottom)
       );
     }
 
     _flushSpacerHeight() {
-      const contentH = Math.ceil(this._totalRows * this._lineHeight);
+      const contentH = this._totalRows * this._lineHeight;
       if (contentH !== this._lastSpacerHeight) {
         this.spacerEl.style.height = contentH + 'px';
         this._lastSpacerHeight = contentH;
@@ -874,9 +892,11 @@
         this._focused = true;
         host.classList.add('syki-ve-focused');
         this.scheduleRender();
-        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-        if (typeof FocusEv === 'function') {
-          host.dispatchEvent(new FocusEv('focus', { bubbles: false }));
+        if (!this._shadowRoot) {
+          const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
+          if (typeof FocusEv === 'function') {
+            host.dispatchEvent(new FocusEv('focus', { bubbles: false }));
+          }
         }
       });
 
@@ -884,9 +904,11 @@
         this._focused = false;
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
-        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-        if (typeof FocusEv === 'function') {
-          host.dispatchEvent(new FocusEv('blur', { bubbles: false }));
+        if (!this._shadowRoot) {
+          const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
+          if (typeof FocusEv === 'function') {
+            host.dispatchEvent(new FocusEv('blur', { bubbles: false }));
+          }
         }
       });
 
@@ -1464,7 +1486,9 @@
     host.className = (textareaEl.className ? textareaEl.className + ' ' : '') + 'syki-ve';
     host.setAttribute('role', 'textbox');
     host.setAttribute('aria-multiline', 'true');
-    host.setAttribute('tabindex', '-1');
+    if (typeof host.attachShadow !== 'function') {
+      host.setAttribute('tabindex', '-1');
+    }
 
     // Copy relevant attributes from original <textarea>
     const copyAttrs = ['aria-describedby', 'aria-label', 'aria-labelledby', 'data-i18n-placeholder', 'placeholder', 'spellcheck'];
