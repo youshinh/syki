@@ -587,11 +587,14 @@ function createHarness(opts) {
   assert.strictEqual(dst.rangeCalls[0].selectMode, 'preserve');
 })();
 
-// 12. Static contract: app.js uses execCommand only in mutateEditorRange and ctxUndo/ctxRedo
+// 12. Static contract: app.js delegates range mutations to BulkInsert.mutateRange and uses execCommand only for insertText/undo/redo
 (function staticCheckExecCommandSitesInAppJs() {
   assert.ok(!/\bfunction\s+takesInsertCommand\b/.test(APP_SRC), 'takesInsertCommand should be removed');
   const matches = [...APP_SRC.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepStrictEqual(matches, ['insertText', 'insertText', 'delete', 'undo', 'redo']);
+  assert.deepStrictEqual(matches, ['insertText', 'undo', 'redo']);
+  const bulkSrc = fs.readFileSync(path.join(__dirname, 'bulk_insert.js'), 'utf8').replace(/\/\/.*$/gm, '');
+  const bulkMatches = [...bulkSrc.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepStrictEqual(bulkMatches, ['insertHTML', 'insertText', 'delete']);
 })();
 
 // 13. execInsertTextExact handles CRLF normalization in <textarea> without false fallback and rebuilds on mismatch

@@ -730,13 +730,10 @@
   }
 
   function escapeHTML(str) {
-    if (!str) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+    if (global && global.SykiPlatform && typeof global.SykiPlatform.escapeHtml === 'function') {
+      return global.SykiPlatform.escapeHtml(str);
+    }
+    return str == null ? '' : String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   // Auto initialize on DOM ready

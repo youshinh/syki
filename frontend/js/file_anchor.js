@@ -66,19 +66,9 @@
     return /^(https?:|mailto:)/i.test(target);
   }
 
-  // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows device-namespace
-  // prefixes (`\??\`, `\\?\`, `\\.\`) name a remote SMB share or Win32 device path. Windows would contact
-  // that host over SMB (and offer the user's NTLM credentials), so nothing here fetches or opens one:
-  // not the hover preview, not the preview pane (preview_images.js keeps the same rule), and not
-  // Ctrl+click / Alt+click.
-  function isNetworkPath(p) {
-    const trimmed = String(p || '').trim();
-    return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed);
-  }
-
-  function hasParentTraversal(p) {
-    return String(p || '').split(/[\\/]/).includes('..');
-  }
+  const _plat = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+  const isNetworkPath = (p) => _plat.isNetworkPath(p);
+  const hasParentTraversal = (p) => _plat.hasParentTraversal(p);
 
   const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
     'exe', 'bat', 'cmd', 'com', 'ps1', 'ps2', 'psc1', 'psc2', 'psm1', 'psd1',
@@ -884,13 +874,8 @@
     if (force) invalidateLayer(layer);
     copyMetrics(editor, layer);
 
-    // Batch layout reads before any DOM writes.
-    const scrollTop = editor.scrollTop || 0;
-    const scrollLeft = editor.scrollLeft || 0;
-    const clientHeight = editor.clientHeight || 0;
-    const scrollHeight = editor.scrollHeight || 0;
-    const offsetWidth = editor.offsetWidth || 0;
-    const clientWidth = editor.clientWidth || 0;
+    const m = readEditorLayoutMetrics(editor);
+    const { scrollTop, scrollLeft, clientHeight, scrollHeight, offsetWidth, clientWidth } = m;
 
     let rows = null;
     if (global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
@@ -984,22 +969,27 @@
     });
   }
 
+  function readEditorLayoutMetrics(editor) {
+    return {
+      scrollTop: editor.scrollTop || 0,
+      scrollLeft: editor.scrollLeft || 0,
+      clientHeight: editor.clientHeight || 0,
+      scrollHeight: editor.scrollHeight || 0,
+      offsetWidth: editor.offsetWidth || 0,
+      clientWidth: editor.clientWidth || 0
+    };
+  }
+
   function handleEditorScrollFrame(editor) {
     scrollFrames.delete(editor);
     const layer = layers.get(editor);
     if (!layer || !layer.hasAnyLinks) return;
-    // Batch all layout reads first.
-    const scrollTop = editor.scrollTop || 0;
-    const scrollLeft = editor.scrollLeft || 0;
-    const clientHeight = editor.clientHeight || 0;
-    const scrollHeight = editor.scrollHeight || 0;
-    const offsetWidth = editor.offsetWidth || 0;
-    const clientWidth = editor.clientWidth || 0;
+    const m = readEditorLayoutMetrics(editor);
     const win = computeVisibleLineWindow({
       lineCount: layer.totalLines,
-      scrollTop: scrollTop,
-      clientHeight: clientHeight,
-      scrollHeight: scrollHeight,
+      scrollTop: m.scrollTop,
+      clientHeight: m.clientHeight,
+      scrollHeight: m.scrollHeight,
       lineHeight: layer.lineHeight,
       padTop: layer.padTop,
       padBottom: layer.padBottom,
@@ -1011,10 +1001,10 @@
       return;
     }
     syncLayerScroll(editor, layer, {
-      scrollLeft: scrollLeft,
-      scrollTop: scrollTop,
-      offsetWidth: offsetWidth,
-      clientWidth: clientWidth
+      scrollLeft: m.scrollLeft,
+      scrollTop: m.scrollTop,
+      offsetWidth: m.offsetWidth,
+      clientWidth: m.clientWidth
     });
   }
 

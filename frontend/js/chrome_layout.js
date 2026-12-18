@@ -228,7 +228,7 @@
     return d.getElementById('btn-header-overflow') || d.getElementById('btn-header-more');
   }
 
-  function getOverflowedToolbarButtons(doc) {
+  function collectToolbarButtons(doc, predicate) {
     const d = doc || global.document;
     const container = d && typeof d.getElementById === 'function' ? d.getElementById('header-actions') : null;
     if (!container) return [];
@@ -237,27 +237,18 @@
     const kids = container.children || [];
     for (let i = 0; i < kids.length; i++) {
       const el = kids[i];
-      if (!surface.isItem(el)) continue;
-      if (hasClass(el, HIDDEN_CLASS) || hasClass(el, 'hidden')) continue;
-      if (hasClass(el, OVERFLOW_CLASS)) out.push(el);
+      if (!surface.isItem(el) || hasClass(el, 'hidden')) continue;
+      if (predicate(el)) out.push(el);
     }
     return out;
   }
 
+  function getOverflowedToolbarButtons(doc) {
+    return collectToolbarButtons(doc, (el) => !hasClass(el, HIDDEN_CLASS) && hasClass(el, OVERFLOW_CLASS));
+  }
+
   function getLayoutHiddenToolbarButtons(doc) {
-    const d = doc || global.document;
-    const container = d && typeof d.getElementById === 'function' ? d.getElementById('header-actions') : null;
-    if (!container) return [];
-    const surface = SURFACES.toolbar;
-    const out = [];
-    const kids = container.children || [];
-    for (let i = 0; i < kids.length; i++) {
-      const el = kids[i];
-      if (!surface.isItem(el)) continue;
-      if (hasClass(el, 'hidden')) continue;
-      if (hasClass(el, HIDDEN_CLASS)) out.push(el);
-    }
-    return out;
+    return collectToolbarButtons(doc, (el) => hasClass(el, HIDDEN_CLASS));
   }
 
   // Measures available #header width and hides right-side #header-actions buttons that exceed it
