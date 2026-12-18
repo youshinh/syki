@@ -3974,7 +3974,15 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(true))
             }
             "startMeetingRecording" => {
-                match self.meeting.start_with_guard(self.acquire_task_guard()) {
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
+                match self
+                    .meeting
+                    .start_with_guard_and_sender(sender, self.acquire_task_guard())
+                {
                     Ok(info) => RpcResponse::ok(&req.id, info.to_json()),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
