@@ -388,13 +388,13 @@
 .voice-rescue-pill {
   position: fixed;
   right: 16px;
-  bottom: calc(var(--ov-bottom, 28px) + 14px);
+  bottom: calc(var(--ov-bottom, 28px) + 60px);
   z-index: var(--z-floating);
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  max-width: min(560px, calc(100% - 32px));
+  max-width: min(640px, calc(100% - 32px));
   padding: 7px 12px;
   background: var(--bg-modal);
   color: var(--text-main);
@@ -408,6 +408,7 @@
   font-weight: 500;
   color: var(--text-main);
   margin-right: 4px;
+  word-break: break-word;
 }
 
 .voice-rescue-pill-actions {

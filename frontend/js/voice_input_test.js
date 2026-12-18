@@ -638,9 +638,22 @@ function rescueAnchor(id) {
       const dog = timers.find((t) => t.ms === 55000);
       assert.ok(dog, 'a watchdog is armed: 30 s request timeout + 5 s for the second stage + 20 s grace');
       assert.deepStrictEqual(log.replaced.at(-1).slice(1), [VI.buildRecordingAnchor(id), VI.buildTranscribingAnchor(id)], 'the recording marker became the transcribing marker');
+      const realBodyAppend = global.document.body.appendChild;
+      const realCreate7a = global.document.createElement;
+      const appended7a = [];
+      global.document.createElement = () => {
+        const el = { id: '', className: '', textContent: '', style: {}, children: [], classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); }, querySelector: () => null };
+        return el;
+      };
+      global.document.body.appendChild = (el) => { appended7a.push(el); };
       dog.fn();
+      global.document.body.appendChild = realBodyAppend;
+      global.document.createElement = realCreate7a;
       assert.deepStrictEqual(log.replaced.at(-1), ['tab-1', VI.buildTranscribingAnchor(id), VI.buildRescueAnchor(id)], 'after the watchdog the note holds the retry marker');
-      assert.strictEqual(log.messages.at(-1)[0], 'T:voiceTranscribeTimeout');
+      const pill7a = appended7a.find((el) => el.id === 'voice-rescue-pill');
+      assert.ok(pill7a, 'timeout mounts the rescue pill');
+      assert.strictEqual(pill7a.children[0].textContent, 'T:voiceTranscribeTimeout', 'rescue pill shows timeout message');
+      assert.notStrictEqual(log.messages.at(-1)[0], 'T:voiceTranscribeTimeout', 'no duplicate timeout toast when rescue pill is mounted');
       const replacedBefore = log.replaced.length;
       dog.fn();
       assert.strictEqual(log.replaced.length, replacedBefore, 'a second firing is harmless');
@@ -679,11 +692,21 @@ function rescueAnchor(id) {
       useFakeTimers();
       calls = [];
       rejectNext = true;
+      const realBodyAppend = global.document.body.appendChild;
+      const realCreate7c = global.document.createElement;
+      const appended7c = [];
+      global.document.createElement = () => ({ id: '', className: '', textContent: '', style: {}, children: [], classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); }, querySelector: () => null });
+      global.document.body.appendChild = (el) => { appended7c.push(el); };
       const id = await recordOnce();
       await tick();
+      global.document.body.appendChild = realBodyAppend;
+      global.document.createElement = realCreate7c;
       rejectNext = false;
       assert.deepStrictEqual(log.replaced.at(-1), ['tab-1', VI.buildTranscribingAnchor(id), VI.buildRescueAnchor(id)], 'the marker becomes the retry marker');
-      assert.strictEqual(log.messages.at(-1)[0], 'T:voiceTranscribeUnavailable');
+      const pill7c = appended7c.find((el) => el.id === 'voice-rescue-pill');
+      assert.ok(pill7c, 'refused call mounts the rescue pill');
+      assert.strictEqual(pill7c.children[0].textContent, 'T:voiceTranscribeUnavailable', 'rescue pill shows unavailable message');
+      assert.notStrictEqual(log.messages.at(-1)[0], 'T:voiceTranscribeUnavailable', 'no duplicate unavailable toast when rescue pill is mounted');
       restore();
     }
 
@@ -1418,6 +1441,7 @@ function rescueAnchor(id) {
 
     const pill = appended.find((el) => el.id === 'voice-rescue-pill');
     assert.ok(pill, 'floating rescue pill is mounted on transcription failure');
+    assert.strictEqual(pill.children[0].textContent, 'T:voiceTranscribeFailed', 'rescue pill shows the failure reason directly');
     const buttons = pill.children[1].children;
     assert.deepStrictEqual(
       buttons.slice(0, 4).map((b) => b.textContent),
@@ -1425,14 +1449,11 @@ function rescueAnchor(id) {
       'rescue pill offers Retry, Save audio, Discard, and Voice Settings buttons'
     );
     const failToast = toastCalls.find((c) => c.text === 'T:voiceTranscribeFailed');
-    assert.ok(failToast && failToast.opts && failToast.opts.action, 'voiceTranscribeFailed toast carries Voice Settings action');
-    assert.strictEqual(failToast.opts.action.label, 'T:voiceOpenSettings');
-    failToast.opts.action.onClick();
-    assert.strictEqual(settingsOpened, 1, 'toast Voice Settings action opens voice settings');
+    assert.strictEqual(failToast, undefined, 'no duplicate voiceTranscribeFailed toast is shown when rescue pill is mounted');
 
     // Click Voice Settings in pill
     buttons[3].listeners.click[0]({ stopPropagation() {} });
-    assert.strictEqual(settingsOpened, 2);
+    assert.strictEqual(settingsOpened, 1);
 
     // Click Retry in pill -> calls retryVoiceCacheAsync and removes pill
     buttons[0].listeners.click[0]({ stopPropagation() {} });
@@ -1442,7 +1463,7 @@ function rescueAnchor(id) {
 
     global.document.createElement = realCreate;
     global.document.body = realBody;
-    console.log('PASS: failed transcription shows floating rescue pill and Voice Settings toast action.');
+    console.log('PASS: failed transcription shows consolidated floating rescue pill without duplicate toast.');
   }
 
   // 15. Floating rescue pill focus restoration on Retry, Keep, Discard, Close, Escape, IME guard, and Settings focus preservation.

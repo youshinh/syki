@@ -1959,6 +1959,42 @@ function makeMockEnv() {
     console.log('PASS: preset availability badges render localized Not installed indicators in EN and JA');
   }
 
+  // Test: ptyAvailablePresets object array payload ({ id, available }) normalizes properly
+  {
+    const env = makeMockEnv();
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify([
+        { id: 'cc', label: 'Claude Code', short: 'cc', available: false },
+        { id: 'codex', label: 'Codex', short: 'codex', available: true },
+        { id: 'agy', label: 'Agy', short: 'agy', available: false },
+        { id: 'shell', label: 'PS', short: 'ps', available: true },
+        { id: 'cmd', label: 'CMD', short: 'cmd', available: true }
+      ])
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend
+    });
+    await ctrl.openPane(env.root);
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const card = launcherEl.children[0];
+    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    const btns = cliRow.children;
+    const startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
+      .children.find((c) => c.className && c.className.includes('primary'));
+
+    assert.strictEqual(btns[0]._attrs['data-available'], 'false');
+    assert.strictEqual(btns[1]._attrs['data-available'], 'true');
+    assert.strictEqual(btns[2]._attrs['data-available'], 'false');
+    assert.strictEqual(btns[3]._attrs['data-available'], 'true');
+    assert.strictEqual(btns[4]._attrs['data-available'], 'true');
+    assert.strictEqual(startBtn.disabled, false);
+
+    passed++;
+    console.log('PASS: ptyAvailablePresets object array payload normalizes availability and enables launch');
+  }
+
   // Test: openOrReviveById surfaces error in launcher when no session active, and via toast when another session is running
   {
     const env = makeMockEnv();
