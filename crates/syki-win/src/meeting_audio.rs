@@ -1,7 +1,7 @@
 //! Meeting Recording via Windows WASAPI Loopback + Mic capture (#15).
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -218,6 +218,159 @@ fn decode_wasapi_packet(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamRole {
+    Loopback,
+    Microphone,
+}
+
+impl StreamRole {
+    fn from_loopback(is_loopback: bool) -> Self {
+        if is_loopback {
+            Self::Loopback
+        } else {
+            Self::Microphone
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Loopback => "loopback",
+            Self::Microphone => "microphone",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StreamFault {
+    stream: StreamRole,
+    hresult: Option<i32>,
+    error: String,
+}
+
+impl StreamFault {
+    fn from_wasapi_error(stream: StreamRole, err: &windows::core::Error) -> Self {
+        let code = err.code().0;
+        Self {
+            stream,
+            hresult: Some(code),
+            error: format!(
+                "{} capture failed (0x{:08X}): {}",
+                stream.as_str(),
+                code as u32,
+                err
+            ),
+        }
+    }
+
+    fn hresult_hex(&self) -> Option<String> {
+        self.hresult.map(|hr| format!("0x{:08X}", hr as u32))
+    }
+}
+
+struct StreamReadySignal {
+    role: StreamRole,
+    tx: Option<mpsc::Sender<(StreamRole, Result<(), String>)>>,
+}
+
+impl StreamReadySignal {
+    fn new(role: StreamRole, tx: mpsc::Sender<(StreamRole, Result<(), String>)>) -> Self {
+        Self { role, tx: Some(tx) }
+    }
+
+    fn send(mut self, res: Result<(), String>) -> Result<(), ()> {
+        if let Some(tx) = self.tx.take() {
+            tx.send((self.role, res)).map_err(|_| ())
+        } else {
+            Err(())
+        }
+    }
+}
+
+impl Drop for StreamReadySignal {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send((
+                self.role,
+                Err(format!("{} stream exited before ready", self.role.as_str())),
+            ));
+        }
+    }
+}
+
+enum ReadyReporter {
+    Sync(mpsc::SyncSender<Result<(), String>>),
+    Shared(StreamReadySignal),
+}
+
+impl ReadyReporter {
+    fn send(self, res: Result<(), String>) {
+        match self {
+            Self::Sync(tx) => {
+                let _ = tx.send(res);
+            }
+            Self::Shared(sig) => {
+                let _ = sig.send(res);
+            }
+        }
+    }
+}
+
+struct StreamFaultGuard {
+    stream: StreamRole,
+    stop: Arc<AtomicBool>,
+    fault_tx: Option<mpsc::Sender<StreamFault>>,
+    armed: bool,
+}
+
+impl StreamFaultGuard {
+    fn new(
+        stream: StreamRole,
+        stop: Arc<AtomicBool>,
+        fault_tx: Option<mpsc::Sender<StreamFault>>,
+    ) -> Self {
+        Self {
+            stream,
+            stop,
+            fault_tx,
+            armed: false,
+        }
+    }
+
+    fn arm(&mut self) {
+        self.armed = true;
+    }
+
+    fn report_and_disarm(&mut self, fault: StreamFault) {
+        self.armed = false;
+        if let Some(tx) = self.fault_tx.take() {
+            let _ = tx.send(fault);
+        }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for StreamFaultGuard {
+    fn drop(&mut self) {
+        if self.armed && !self.stop.load(Ordering::Acquire) {
+            if let Some(tx) = self.fault_tx.take() {
+                let _ = tx.send(StreamFault {
+                    stream: self.stream,
+                    hresult: None,
+                    error: format!(
+                        "{} capture stream exited unexpectedly",
+                        self.stream.as_str()
+                    ),
+                });
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CaptureLoopAction {
     Continue,
     Exit,
@@ -251,33 +404,48 @@ fn pad_loopback_silence_gap(samples: &mut Vec<f32>, rate: u32, channels: u16, ga
     }
 }
 
-fn drain_capture_packets<FNext, FRead>(
+fn drain_capture_packets_detail<FNext, FRead>(
     mut next_packet_size: FNext,
     mut read_packet: FRead,
-) -> CaptureLoopAction
+) -> Result<(), windows::core::Error>
 where
     FNext: FnMut() -> windows::core::Result<u32>,
     FRead: FnMut() -> windows::core::Result<()>,
 {
     loop {
         match next_packet_size() {
-            Ok(0) => return CaptureLoopAction::Continue,
+            Ok(0) => return Ok(()),
             Ok(_) => {}
             Err(e) => {
                 return if is_fatal_capture_error(e.code()) {
-                    CaptureLoopAction::Exit
+                    Err(e)
                 } else {
-                    CaptureLoopAction::Continue
+                    Ok(())
                 };
             }
         }
         if let Err(e) = read_packet() {
             return if is_fatal_capture_error(e.code()) {
-                CaptureLoopAction::Exit
+                Err(e)
             } else {
-                CaptureLoopAction::Continue
+                Ok(())
             };
         }
+    }
+}
+
+#[cfg(test)]
+fn drain_capture_packets<FNext, FRead>(
+    next_packet_size: FNext,
+    read_packet: FRead,
+) -> CaptureLoopAction
+where
+    FNext: FnMut() -> windows::core::Result<u32>,
+    FRead: FnMut() -> windows::core::Result<()>,
+{
+    match drain_capture_packets_detail(next_packet_size, read_packet) {
+        Ok(()) => CaptureLoopAction::Continue,
+        Err(_) => CaptureLoopAction::Exit,
     }
 }
 
@@ -289,6 +457,28 @@ pub(crate) fn capture_wasapi_stream(
     out_channels: Arc<Mutex<u16>>,
     ready_tx: Option<mpsc::SyncSender<Result<(), String>>>,
 ) {
+    capture_wasapi_stream_inner(
+        is_loopback,
+        stop,
+        out_samples,
+        out_rate,
+        out_channels,
+        ready_tx.map(ReadyReporter::Sync),
+        None,
+    );
+}
+
+fn capture_wasapi_stream_inner(
+    is_loopback: bool,
+    stop: Arc<AtomicBool>,
+    out_samples: Arc<Mutex<Vec<f32>>>,
+    out_rate: Arc<Mutex<u32>>,
+    out_channels: Arc<Mutex<u16>>,
+    ready_tx: Option<ReadyReporter>,
+    fault_tx: Option<mpsc::Sender<StreamFault>>,
+) {
+    let stream_role = StreamRole::from_loopback(is_loopback);
+    let mut fault_guard = StreamFaultGuard::new(stream_role, Arc::clone(&stop), fault_tx);
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         let enumerator: IMMDeviceEnumerator =
@@ -296,7 +486,7 @@ pub(crate) fn capture_wasapi_stream(
                 Ok(e) => e,
                 Err(e) => {
                     if let Some(tx) = ready_tx {
-                        let _ = tx.send(Err(format!("MMDeviceEnumerator unavailable: {e}")));
+                        tx.send(Err(format!("MMDeviceEnumerator unavailable: {e}")));
                     }
                     return;
                 }
@@ -306,7 +496,7 @@ pub(crate) fn capture_wasapi_stream(
             Ok(d) => d,
             Err(e) => {
                 if let Some(tx) = ready_tx {
-                    let _ = tx.send(Err(format!("GetDefaultAudioEndpoint failed: {e}")));
+                    tx.send(Err(format!("GetDefaultAudioEndpoint failed: {e}")));
                 }
                 return;
             }
@@ -315,7 +505,7 @@ pub(crate) fn capture_wasapi_stream(
             Ok(c) => c,
             Err(e) => {
                 if let Some(tx) = ready_tx {
-                    let _ = tx.send(Err(format!("IAudioClient activate failed: {e}")));
+                    tx.send(Err(format!("IAudioClient activate failed: {e}")));
                 }
                 return;
             }
@@ -324,7 +514,7 @@ pub(crate) fn capture_wasapi_stream(
             Ok(p) => p,
             Err(e) => {
                 if let Some(tx) = ready_tx {
-                    let _ = tx.send(Err(format!("GetMixFormat failed: {e}")));
+                    tx.send(Err(format!("GetMixFormat failed: {e}")));
                 }
                 return;
             }
@@ -349,7 +539,7 @@ pub(crate) fn capture_wasapi_stream(
             Err(e) => {
                 CoTaskMemFree(Some(fmt_ptr as *const _));
                 if let Some(tx) = ready_tx {
-                    let _ = tx.send(Err(e));
+                    tx.send(Err(e));
                 }
                 return;
             }
@@ -373,7 +563,7 @@ pub(crate) fn capture_wasapi_stream(
         CoTaskMemFree(Some(fmt_ptr as *const _));
         if let Err(e) = init_res {
             if let Some(tx) = ready_tx {
-                let _ = tx.send(Err(format!("IAudioClient initialize failed: {e}")));
+                tx.send(Err(format!("IAudioClient initialize failed: {e}")));
             }
             return;
         }
@@ -381,7 +571,7 @@ pub(crate) fn capture_wasapi_stream(
             Ok(c) => c,
             Err(e) => {
                 if let Some(tx) = ready_tx {
-                    let _ = tx.send(Err(format!("IAudioCaptureClient unavailable: {e}")));
+                    tx.send(Err(format!("IAudioCaptureClient unavailable: {e}")));
                 }
                 return;
             }
@@ -391,7 +581,7 @@ pub(crate) fn capture_wasapi_stream(
         }
         if let Err(e) = client.Start() {
             if let Some(tx) = ready_tx {
-                let _ = tx.send(Err(format!("IAudioClient start failed: {e}")));
+                tx.send(Err(format!("IAudioClient start failed: {e}")));
             }
             return;
         }
@@ -401,16 +591,18 @@ pub(crate) fn capture_wasapi_stream(
         }
 
         if let Some(tx) = ready_tx {
-            let _ = tx.send(Ok(()));
+            tx.send(Ok(()));
         }
+        fault_guard.arm();
 
         let mut last_packet_at = Instant::now();
+        let mut fatal_error: Option<windows::core::Error> = None;
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
             if stop.load(Ordering::Acquire) {
                 break;
             }
-            let action = drain_capture_packets(
+            let drain_res = drain_capture_packets_detail(
                 || capture.GetNextPacketSize(),
                 || {
                     let mut data_ptr: *mut u8 = std::ptr::null_mut();
@@ -454,11 +646,19 @@ pub(crate) fn capture_wasapi_stream(
                     Ok(())
                 },
             );
-            if action == CaptureLoopAction::Exit {
+            if let Err(err) = drain_res {
+                fatal_error = Some(err);
                 break;
             }
         }
         let _ = client.Stop();
+        if let Some(err) = fatal_error {
+            if !stop.load(Ordering::Acquire) {
+                fault_guard.report_and_disarm(StreamFault::from_wasapi_error(stream_role, &err));
+                return;
+            }
+        }
+        fault_guard.disarm();
     }
 }
 
@@ -492,6 +692,31 @@ fn emit_voice_result(
     }
 }
 
+fn emit_meeting_fault(
+    sender: Option<&EventSender>,
+    fault: &StreamFault,
+    loopback_live: bool,
+    microphone_live: bool,
+    stopped: bool,
+    has_buffered_audio: bool,
+) {
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "meeting:fault".to_string(),
+            payload: json!({
+                "stream": fault.stream.as_str(),
+                "hresult": fault.hresult_hex(),
+                "error": fault.error,
+                "loopbackLive": loopback_live,
+                "microphoneLive": microphone_live,
+                "degraded": !stopped && (loopback_live || microphone_live),
+                "stopped": stopped,
+                "hasBufferedAudio": has_buffered_audio
+            }),
+        });
+    }
+}
+
 fn transcribe_and_emit_snapshot(
     snapshot: AudioSnapshot,
     data_dir: &Path,
@@ -501,6 +726,37 @@ fn transcribe_and_emit_snapshot(
     filename_prefix: &str,
     timestamp_fmt: &str,
 ) {
+    transcribe_and_emit_snapshot_with_ops(
+        snapshot,
+        data_dir,
+        req_id,
+        voice_config_json,
+        sender,
+        filename_prefix,
+        timestamp_fmt,
+        write_atomic_bytes,
+        |dir, wav_path, cfg_json| {
+            speech::transcribe_cached_file_with_config(dir, wav_path, cfg_json, true)
+        },
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn transcribe_and_emit_snapshot_with_ops<FWrite, EWrite, FTranscribe>(
+    snapshot: AudioSnapshot,
+    data_dir: &Path,
+    req_id: &str,
+    voice_config_json: &str,
+    sender: Option<EventSender>,
+    filename_prefix: &str,
+    timestamp_fmt: &str,
+    write_wav: FWrite,
+    transcribe: FTranscribe,
+) where
+    FWrite: FnOnce(&Path, &[u8]) -> Result<(), EWrite>,
+    EWrite: std::fmt::Display,
+    FTranscribe: FnOnce(&Path, &Path, &str) -> Result<String, String>,
+{
     let wav = mix_streams_to_wav_16k(
         &snapshot.loopback,
         snapshot.loopback_rate,
@@ -510,10 +766,34 @@ fn transcribe_and_emit_snapshot(
         snapshot.mic_channels,
     );
     let cache_dir = speech::voice_cache_dir(data_dir);
-    let _ = std::fs::create_dir_all(&cache_dir);
+    if let Err(e) = std::fs::create_dir_all(&cache_dir) {
+        emit_voice_result(
+            sender,
+            req_id,
+            "",
+            &format!(
+                "failed to create voice cache directory {}: {e}",
+                cache_dir.display()
+            ),
+            "",
+        );
+        return;
+    }
     let stamp = chrono::Local::now().format(timestamp_fmt).to_string();
     let wav_path = cache_dir.join(format!("{filename_prefix}-{stamp}.wav"));
-    let _ = write_atomic_bytes(&wav_path, &wav);
+    if let Err(e) = write_wav(&wav_path, &wav) {
+        emit_voice_result(
+            sender,
+            req_id,
+            "",
+            &format!(
+                "failed to write meeting audio snapshot {}: {e}",
+                wav_path.display()
+            ),
+            "",
+        );
+        return;
+    }
 
     let trimmed_cfg = voice_config_json.trim();
     let effective_cfg_json = if trimmed_cfg.is_empty() || trimmed_cfg == "{}" {
@@ -521,21 +801,95 @@ fn transcribe_and_emit_snapshot(
     } else {
         trimmed_cfg.to_string()
     };
-    let (text, error, cache_out) = match speech::transcribe_cached_file_with_config(
-        data_dir,
-        &wav_path,
-        &effective_cfg_json,
-        true,
-    ) {
+    let (text, error, cache_out) = match transcribe(data_dir, &wav_path, &effective_cfg_json) {
         Ok(t) => (t, String::new(), String::new()),
         Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
     };
     emit_voice_result(sender, req_id, &text, &error, &cache_out);
 }
 
+const MAX_PENDING_REAPS: usize = 16;
+
+#[derive(Default)]
+struct ReaperQueue {
+    handles: Vec<std::thread::JoinHandle<()>>,
+    running: bool,
+}
+
+#[derive(Clone, Default)]
+struct TimedOutThreadReaper {
+    queue: Arc<Mutex<ReaperQueue>>,
+    reaped_count: Arc<AtomicUsize>,
+}
+
+impl TimedOutThreadReaper {
+    fn reap(&self, stop: Arc<AtomicBool>, handle: std::thread::JoinHandle<()>) {
+        stop.store(true, Ordering::Release);
+        if handle.is_finished() {
+            let _ = handle.join();
+            self.reaped_count.fetch_add(1, Ordering::AcqRel);
+            return;
+        }
+        let should_spawn = {
+            let mut guard = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.handles.len() >= MAX_PENDING_REAPS {
+                // Keep queue bounded even under repeated hardware hangs.
+                guard.handles.remove(0);
+            }
+            guard.handles.push(handle);
+            if !guard.running {
+                guard.running = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_spawn {
+            let queue = Arc::clone(&self.queue);
+            let reaped_count = Arc::clone(&self.reaped_count);
+            std::thread::spawn(move || {
+                let mut pending: Vec<std::thread::JoinHandle<()>> = Vec::new();
+                loop {
+                    {
+                        let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        pending.append(&mut guard.handles);
+                    }
+                    let mut i = 0;
+                    while i < pending.len() {
+                        if pending[i].is_finished() {
+                            let h = pending.swap_remove(i);
+                            let _ = h.join();
+                            reaped_count.fetch_add(1, Ordering::AcqRel);
+                        } else {
+                            i += 1;
+                        }
+                    }
+                    if pending.is_empty() {
+                        let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
+                        if guard.handles.is_empty() {
+                            guard.running = false;
+                            break;
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+            });
+        }
+    }
+
+    #[cfg(test)]
+    fn reaped_count(&self) -> usize {
+        self.reaped_count.load(Ordering::Acquire)
+    }
+}
+
 struct ActiveRecording {
+    session_id: u64,
     lb_stop: Arc<AtomicBool>,
     mic_stop: Arc<AtomicBool>,
+    lb_live: bool,
+    mic_live: bool,
     lb_samples: Arc<Mutex<Vec<f32>>>,
     lb_rate: Arc<Mutex<u32>>,
     lb_channels: Arc<Mutex<u16>>,
@@ -543,15 +897,35 @@ struct ActiveRecording {
     mic_rate: Arc<Mutex<u32>>,
     mic_channels: Arc<Mutex<u16>>,
     joins: Vec<std::thread::JoinHandle<()>>,
+    monitor_join: Option<std::thread::JoinHandle<()>>,
     _task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 }
 
 impl ActiveRecording {
+    fn take_snapshot(&self) -> AudioSnapshot {
+        AudioSnapshot {
+            loopback: std::mem::take(&mut *self.lb_samples.lock().expect("lb mutex")),
+            loopback_rate: *self.lb_rate.lock().expect("lb rate"),
+            loopback_channels: *self.lb_channels.lock().expect("lb ch"),
+            mic: std::mem::take(&mut *self.mic_samples.lock().expect("mic mutex")),
+            mic_rate: *self.mic_rate.lock().expect("mic rate"),
+            mic_channels: *self.mic_channels.lock().expect("mic ch"),
+        }
+    }
+
+    fn has_buffered_audio(&self) -> bool {
+        !self.lb_samples.lock().expect("lb mutex").is_empty()
+            || !self.mic_samples.lock().expect("mic mutex").is_empty()
+    }
+
     fn stop_and_take_snapshot(self) -> AudioSnapshot {
         self.lb_stop.store(true, Ordering::Release);
         self.mic_stop.store(true, Ordering::Release);
         for j in self.joins {
             let _ = j.join();
+        }
+        if let Some(monitor) = self.monitor_join {
+            let _ = monitor.join();
         }
 
         AudioSnapshot {
@@ -574,6 +948,7 @@ enum RecorderState {
         mic_stop: Arc<AtomicBool>,
     },
     Active(ActiveRecording),
+    Faulted(AudioSnapshot),
 }
 
 enum StreamInitOutcome {
@@ -583,18 +958,37 @@ enum StreamInitOutcome {
 }
 
 impl StreamInitOutcome {
-    fn wait(rx: &mpsc::Receiver<Result<(), String>>, deadline: Instant, stream_name: &str) -> Self {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        match rx.recv_timeout(remaining) {
-            Ok(Ok(())) => Self::Ready,
-            Ok(Err(e)) => Self::Failed(e),
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                Self::TimedOut(format!("{stream_name} init timed out"))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                Self::Failed(format!("{stream_name} stream exited before ready"))
+    fn from_result(res: Result<(), String>) -> Self {
+        match res {
+            Ok(()) => Self::Ready,
+            Err(e) => Self::Failed(e),
+        }
+    }
+
+    fn wait_concurrent(
+        rx: &mpsc::Receiver<(StreamRole, Result<(), String>)>,
+        deadline: Instant,
+    ) -> (Self, Self) {
+        let mut lb_outcome: Option<Self> = None;
+        let mut mic_outcome: Option<Self> = None;
+        while lb_outcome.is_none() || mic_outcome.is_none() {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match rx.recv_timeout(remaining) {
+                Ok((StreamRole::Loopback, res)) => {
+                    lb_outcome.get_or_insert_with(|| Self::from_result(res));
+                }
+                Ok((StreamRole::Microphone, res)) => {
+                    mic_outcome.get_or_insert_with(|| Self::from_result(res));
+                }
+                Err(mpsc::RecvTimeoutError::Timeout)
+                | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             }
         }
+        let lb =
+            lb_outcome.unwrap_or_else(|| Self::TimedOut("loopback init timed out".to_string()));
+        let mic =
+            mic_outcome.unwrap_or_else(|| Self::TimedOut("microphone init timed out".to_string()));
+        (lb, mic)
     }
 
     fn is_ready(&self) -> bool {
@@ -611,6 +1005,75 @@ impl StreamInitOutcome {
             Self::Failed(msg) | Self::TimedOut(msg) => msg.clone(),
         }
     }
+}
+
+fn spawn_fault_monitor(
+    active: Arc<Mutex<RecorderState>>,
+    session_id: u64,
+    fault_rx: mpsc::Receiver<StreamFault>,
+    sender: Option<EventSender>,
+) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        while let Ok(fault) = fault_rx.recv() {
+            let transition = {
+                let mut guard = active.lock().expect("recorder mutex");
+                let is_this_session = matches!(
+                    &*guard,
+                    RecorderState::Active(rec) if rec.session_id == session_id
+                );
+                if !is_this_session {
+                    break;
+                }
+                if let RecorderState::Active(rec) = &mut *guard {
+                    match fault.stream {
+                        StreamRole::Loopback => rec.lb_live = false,
+                        StreamRole::Microphone => rec.mic_live = false,
+                    }
+                    let lb_live = rec.lb_live;
+                    let mic_live = rec.mic_live;
+                    let has_audio = rec.has_buffered_audio();
+                    if lb_live || mic_live {
+                        Some((lb_live, mic_live, false, has_audio, Vec::new(), None))
+                    } else {
+                        let snapshot = rec.take_snapshot();
+                        let has_audio = !snapshot.loopback.is_empty() || !snapshot.mic.is_empty();
+                        let old = std::mem::replace(&mut *guard, RecorderState::Faulted(snapshot));
+                        let (joins, task_guard) = match old {
+                            RecorderState::Active(mut r) => {
+                                // Drop monitor_join without joining ourselves.
+                                let _ = r.monitor_join.take();
+                                (r.joins, r._task_guard)
+                            }
+                            _ => (Vec::new(), None),
+                        };
+                        Some((false, false, true, has_audio, joins, task_guard))
+                    }
+                } else {
+                    None
+                }
+            };
+
+            let Some((lb_live, mic_live, stopped, has_audio, joins, task_guard)) = transition
+            else {
+                break;
+            };
+            drop(task_guard);
+            for j in joins {
+                let _ = j.join();
+            }
+            emit_meeting_fault(
+                sender.as_ref(),
+                &fault,
+                lb_live,
+                mic_live,
+                stopped,
+                has_audio,
+            );
+            if stopped {
+                break;
+            }
+        }
+    })
 }
 
 struct StartingResetGuard<'a> {
@@ -640,7 +1103,9 @@ impl Drop for StartingResetGuard<'_> {
 /// Manages active WASAPI meeting recording session.
 #[derive(Default)]
 pub struct MeetingRecorder {
-    active: Mutex<RecorderState>,
+    active: Arc<Mutex<RecorderState>>,
+    next_session_id: AtomicU64,
+    reaper: TimedOutThreadReaper,
 }
 
 impl MeetingRecorder {
@@ -659,18 +1124,28 @@ impl MeetingRecorder {
         &self,
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) -> Result<MeetingStartInfo, String> {
+        self.start_with_guard_and_sender(None, task_guard)
+    }
+
+    pub fn start_with_guard_and_sender(
+        &self,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) -> Result<MeetingStartInfo, String> {
         self.start_with_spawner_timeout_and_guard(
             STREAM_INIT_TIMEOUT,
+            sender,
             task_guard,
-            |is_loopback, stop, samples, rate, channels, ready_tx| {
+            |is_loopback, stop, samples, rate, channels, ready_tx, fault_tx| {
                 std::thread::spawn(move || {
-                    capture_wasapi_stream(
+                    capture_wasapi_stream_inner(
                         is_loopback,
                         stop,
                         samples,
                         rate,
                         channels,
-                        Some(ready_tx),
+                        Some(ReadyReporter::Shared(ready_tx)),
+                        Some(fault_tx),
                     );
                 })
             },
@@ -681,7 +1156,7 @@ impl MeetingRecorder {
     fn start_with_spawner<F>(
         &self,
         timeout: Duration,
-        spawn_stream: F,
+        mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
         F: FnMut(
@@ -690,34 +1165,22 @@ impl MeetingRecorder {
             Arc<Mutex<Vec<f32>>>,
             Arc<Mutex<u32>>,
             Arc<Mutex<u16>>,
-            mpsc::SyncSender<Result<(), String>>,
+            StreamReadySignal,
         ) -> std::thread::JoinHandle<()>,
     {
-        self.start_with_spawner_timeout_and_guard(timeout, None, spawn_stream)
+        self.start_with_spawner_timeout_and_guard(
+            timeout,
+            None,
+            None,
+            |is_lb, stop, samples, rate, ch, ready_tx, _fault_tx| {
+                spawn_stream(is_lb, stop, samples, rate, ch, ready_tx)
+            },
+        )
     }
 
     #[cfg(test)]
     fn start_with_spawner_and_guard<F>(
         &self,
-        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
-        spawn_stream: F,
-    ) -> Result<MeetingStartInfo, String>
-    where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            mpsc::SyncSender<Result<(), String>>,
-        ) -> std::thread::JoinHandle<()>,
-    {
-        self.start_with_spawner_timeout_and_guard(STREAM_INIT_TIMEOUT, task_guard, spawn_stream)
-    }
-
-    fn start_with_spawner_timeout_and_guard<F>(
-        &self,
-        timeout: Duration,
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
@@ -728,14 +1191,64 @@ impl MeetingRecorder {
             Arc<Mutex<Vec<f32>>>,
             Arc<Mutex<u32>>,
             Arc<Mutex<u16>>,
-            mpsc::SyncSender<Result<(), String>>,
+            StreamReadySignal,
+        ) -> std::thread::JoinHandle<()>,
+    {
+        self.start_with_spawner_timeout_and_guard(
+            STREAM_INIT_TIMEOUT,
+            None,
+            task_guard,
+            |is_lb, stop, samples, rate, ch, ready_tx, _fault_tx| {
+                spawn_stream(is_lb, stop, samples, rate, ch, ready_tx)
+            },
+        )
+    }
+
+    #[cfg(test)]
+    fn start_with_fault_spawner<F>(
+        &self,
+        timeout: Duration,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+        spawn_stream: F,
+    ) -> Result<MeetingStartInfo, String>
+    where
+        F: FnMut(
+            bool,
+            Arc<AtomicBool>,
+            Arc<Mutex<Vec<f32>>>,
+            Arc<Mutex<u32>>,
+            Arc<Mutex<u16>>,
+            StreamReadySignal,
+            mpsc::Sender<StreamFault>,
+        ) -> std::thread::JoinHandle<()>,
+    {
+        self.start_with_spawner_timeout_and_guard(timeout, sender, task_guard, spawn_stream)
+    }
+
+    fn start_with_spawner_timeout_and_guard<F>(
+        &self,
+        timeout: Duration,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+        mut spawn_stream: F,
+    ) -> Result<MeetingStartInfo, String>
+    where
+        F: FnMut(
+            bool,
+            Arc<AtomicBool>,
+            Arc<Mutex<Vec<f32>>>,
+            Arc<Mutex<u32>>,
+            Arc<Mutex<u16>>,
+            StreamReadySignal,
+            mpsc::Sender<StreamFault>,
         ) -> std::thread::JoinHandle<()>,
     {
         let lb_stop = Arc::new(AtomicBool::new(false));
         let mic_stop = Arc::new(AtomicBool::new(false));
         {
             let mut guard = self.active.lock().expect("recorder mutex");
-            if !matches!(*guard, RecorderState::Idle) {
+            if !matches!(*guard, RecorderState::Idle | RecorderState::Faulted(_)) {
                 return Err("meeting recording already active".to_string());
             }
             *guard = RecorderState::Starting {
@@ -757,29 +1270,32 @@ impl MeetingRecorder {
         let mic_rate = Arc::new(Mutex::new(48_000u32));
         let mic_channels = Arc::new(Mutex::new(1u16));
 
-        let (lb_tx, lb_rx) = mpsc::sync_channel(1);
+        let (shared_ready_tx, shared_ready_rx) = mpsc::channel();
+        let (fault_tx, fault_rx) = mpsc::channel();
+
         let j1 = spawn_stream(
             true,
             Arc::clone(&lb_stop),
             Arc::clone(&lb_samples),
             Arc::clone(&lb_rate),
             Arc::clone(&lb_channels),
-            lb_tx,
+            StreamReadySignal::new(StreamRole::Loopback, shared_ready_tx.clone()),
+            fault_tx.clone(),
         );
 
-        let (mic_tx, mic_rx) = mpsc::sync_channel(1);
         let j2 = spawn_stream(
             false,
             Arc::clone(&mic_stop),
             Arc::clone(&mic_samples),
             Arc::clone(&mic_rate),
             Arc::clone(&mic_channels),
-            mic_tx,
+            StreamReadySignal::new(StreamRole::Microphone, shared_ready_tx),
+            fault_tx,
         );
 
         let deadline = Instant::now() + timeout;
-        let lb_outcome = StreamInitOutcome::wait(&lb_rx, deadline, "loopback");
-        let mic_outcome = StreamInitOutcome::wait(&mic_rx, deadline, "microphone");
+        let (lb_outcome, mic_outcome) =
+            StreamInitOutcome::wait_concurrent(&shared_ready_rx, deadline);
 
         let loopback_ok = lb_outcome.is_ready();
         let mic_ok = mic_outcome.is_ready();
@@ -804,10 +1320,14 @@ impl MeetingRecorder {
                 }
             }
             reset_guard.armed = false;
-            if !lb_outcome.is_timed_out() {
+            if lb_outcome.is_timed_out() {
+                self.reaper.reap(Arc::clone(&lb_stop), j1);
+            } else {
                 let _ = j1.join();
             }
-            if !mic_outcome.is_timed_out() {
+            if mic_outcome.is_timed_out() {
+                self.reaper.reap(Arc::clone(&mic_stop), j2);
+            } else {
                 let _ = j2.join();
             }
             return Err(format!(
@@ -817,17 +1337,23 @@ impl MeetingRecorder {
 
         let mut joins = Vec::with_capacity(2);
         let mut failed_joins = Vec::with_capacity(1);
+        let mut timed_out_handles = Vec::with_capacity(1);
         if loopback_ok {
             joins.push(j1);
-        } else if !lb_outcome.is_timed_out() {
+        } else if lb_outcome.is_timed_out() {
+            timed_out_handles.push((Arc::clone(&lb_stop), j1));
+        } else {
             failed_joins.push(j1);
         }
         if mic_ok {
             joins.push(j2);
-        } else if !mic_outcome.is_timed_out() {
+        } else if mic_outcome.is_timed_out() {
+            timed_out_handles.push((Arc::clone(&mic_stop), j2));
+        } else {
             failed_joins.push(j2);
         }
 
+        let session_id = self.next_session_id.fetch_add(1, Ordering::Relaxed) + 1;
         {
             let mut guard = self.active.lock().expect("recorder mutex");
             let still_starting = matches!(
@@ -842,11 +1368,19 @@ impl MeetingRecorder {
                 for j in joins.into_iter().chain(failed_joins) {
                     let _ = j.join();
                 }
+                for (stop_flag, handle) in timed_out_handles {
+                    self.reaper.reap(stop_flag, handle);
+                }
                 return Err("meeting recording aborted during startup".to_string());
             }
+            let monitor_join =
+                spawn_fault_monitor(Arc::clone(&self.active), session_id, fault_rx, sender);
             *guard = RecorderState::Active(ActiveRecording {
+                session_id,
                 lb_stop,
                 mic_stop,
+                lb_live: loopback_ok,
+                mic_live: mic_ok,
                 lb_samples,
                 lb_rate,
                 lb_channels,
@@ -854,12 +1388,16 @@ impl MeetingRecorder {
                 mic_rate,
                 mic_channels,
                 joins,
+                monitor_join: Some(monitor_join),
                 _task_guard: task_guard,
             });
         }
         reset_guard.armed = false;
         for j in failed_joins {
             let _ = j.join();
+        }
+        for (stop_flag, handle) in timed_out_handles {
+            self.reaper.reap(stop_flag, handle);
         }
         Ok(MeetingStartInfo {
             loopback: loopback_ok,
@@ -879,6 +1417,7 @@ impl MeetingRecorder {
                     mic_stop.store(true, Ordering::Release);
                     return true;
                 }
+                RecorderState::Faulted(_) => return true,
                 RecorderState::Active(r) => r,
             }
         };
@@ -886,6 +1425,9 @@ impl MeetingRecorder {
         rec.mic_stop.store(true, Ordering::Release);
         for j in rec.joins {
             let _ = j.join();
+        }
+        if let Some(monitor) = rec.monitor_join {
+            let _ = monitor.join();
         }
         true
     }
@@ -898,12 +1440,18 @@ impl MeetingRecorder {
         sender: Option<EventSender>,
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) {
-        let rec = {
+        enum StopTarget {
+            Active(ActiveRecording),
+            Faulted(AudioSnapshot),
+        }
+
+        let target = {
             let mut guard = self.active.lock().expect("recorder mutex");
             match &*guard {
-                RecorderState::Active(_) => {
+                RecorderState::Active(_) | RecorderState::Faulted(_) => {
                     match std::mem::replace(&mut *guard, RecorderState::Idle) {
-                        RecorderState::Active(r) => Some(r),
+                        RecorderState::Active(r) => Some(StopTarget::Active(r)),
+                        RecorderState::Faulted(s) => Some(StopTarget::Faulted(s)),
                         _ => None,
                     }
                 }
@@ -912,12 +1460,14 @@ impl MeetingRecorder {
         };
         std::thread::spawn(move || {
             let _task_guard = task_guard;
-            let Some(r) = rec else {
-                emit_voice_result(sender, &req_id, "", "no active meeting recording", "");
-                return;
+            let snapshot = match target {
+                Some(StopTarget::Active(r)) => r.stop_and_take_snapshot(),
+                Some(StopTarget::Faulted(s)) => s,
+                None => {
+                    emit_voice_result(sender, &req_id, "", "no active meeting recording", "");
+                    return;
+                }
             };
-
-            let snapshot = r.stop_and_take_snapshot();
 
             transcribe_and_emit_snapshot(
                 snapshot,
@@ -952,7 +1502,9 @@ impl MeetingRecorder {
                     mic_rate: *r.mic_rate.lock().expect("mic rate"),
                     mic_channels: *r.mic_channels.lock().expect("mic ch"),
                 }),
-                RecorderState::Idle | RecorderState::Starting { .. } => None,
+                RecorderState::Idle
+                | RecorderState::Starting { .. }
+                | RecorderState::Faulted(_) => None,
             }
         };
         std::thread::spawn(move || {
@@ -1101,8 +1653,11 @@ mod tests {
         let mic_weak = Arc::downgrade(&mic_samples);
 
         let recording = ActiveRecording {
+            session_id: 1,
             lb_stop: Arc::new(AtomicBool::new(false)),
             mic_stop: Arc::new(AtomicBool::new(false)),
+            lb_live: true,
+            mic_live: true,
             lb_samples,
             lb_rate: Arc::new(Mutex::new(48_000)),
             lb_channels: Arc::new(Mutex::new(2)),
@@ -1110,6 +1665,7 @@ mod tests {
             mic_rate: Arc::new(Mutex::new(48_000)),
             mic_channels: Arc::new(Mutex::new(1)),
             joins: Vec::new(),
+            monitor_join: None,
             _task_guard: None,
         };
 
@@ -1154,8 +1710,11 @@ mod tests {
 
         let recorder = MeetingRecorder::new();
         *recorder.active.lock().expect("recorder mutex") = RecorderState::Active(ActiveRecording {
+            session_id: 1,
             lb_stop: Arc::clone(&stop),
             mic_stop: stop,
+            lb_live: true,
+            mic_live: true,
             lb_samples,
             lb_rate: Arc::new(Mutex::new(48_000)),
             lb_channels: Arc::new(Mutex::new(2)),
@@ -1163,6 +1722,7 @@ mod tests {
             mic_rate: Arc::new(Mutex::new(48_000)),
             mic_channels: Arc::new(Mutex::new(1)),
             joins: vec![worker],
+            monitor_join: None,
             _task_guard: None,
         });
 
@@ -1779,5 +2339,372 @@ mod tests {
         // (1050 - 50) ms = 1000 ms @ 16kHz stereo = 32,000 samples
         assert_eq!(samples.len(), 4 + 32_000);
         assert!(samples[4..].iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn drain_capture_packets_detail_returns_device_invalidated_hresult() {
+        let err = drain_capture_packets_detail(
+            || {
+                Err(windows::core::Error::from_hresult(
+                    AUDCLNT_E_DEVICE_INVALIDATED,
+                ))
+            },
+            || Ok(()),
+        )
+        .expect_err("device invalidated must return error");
+        assert_eq!(err.code(), AUDCLNT_E_DEVICE_INVALIDATED);
+        let fault = StreamFault::from_wasapi_error(StreamRole::Loopback, &err);
+        assert_eq!(fault.stream, StreamRole::Loopback);
+        assert_eq!(fault.hresult, Some(AUDCLNT_E_DEVICE_INVALIDATED.0));
+        assert_eq!(fault.hresult_hex().as_deref(), Some("0x88890004"));
+        assert!(fault.error.contains("loopback"), "err={}", fault.error);
+        assert!(fault.error.contains("0x88890004"), "err={}", fault.error);
+    }
+
+    #[test]
+    fn runtime_fault_partial_degradation_keeps_recording_and_emits_fault_event() {
+        let recorder = MeetingRecorder::new();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = ev_tx.send(ev);
+        });
+        let (fault_trigger_tx, fault_trigger_rx) = mpsc::channel::<()>();
+        let trigger_slot = Mutex::new(Some(fault_trigger_rx));
+
+        let info = recorder
+            .start_with_fault_spawner(
+                Duration::from_secs(2),
+                Some(sender),
+                None,
+                |is_lb, stop, samples, _rate, _ch, ready_tx, fault_tx| {
+                    if is_lb {
+                        let gate = trigger_slot.lock().expect("gate").take().expect("rx");
+                        std::thread::spawn(move || {
+                            let _ = ready_tx.send(Ok(()));
+                            samples
+                                .lock()
+                                .expect("lb")
+                                .extend_from_slice(&[0.25f32; 96]);
+                            let _ = gate.recv();
+                            let err =
+                                windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED);
+                            let _ = fault_tx
+                                .send(StreamFault::from_wasapi_error(StreamRole::Loopback, &err));
+                        })
+                    } else {
+                        std::thread::spawn(move || {
+                            let _ = ready_tx.send(Ok(()));
+                            while !stop.load(Ordering::Acquire) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        })
+                    }
+                },
+            )
+            .expect("both streams ready");
+        assert!(info.loopback && info.microphone);
+        assert!(recorder.is_recording());
+
+        let _ = fault_trigger_tx.send(());
+        let ev = ev_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("partial degradation fault event");
+        assert_eq!(ev.topic, "meeting:fault");
+        assert_eq!(ev.payload["stream"], "loopback");
+        assert_eq!(ev.payload["hresult"], "0x88890004");
+        assert_eq!(ev.payload["loopbackLive"], false);
+        assert_eq!(ev.payload["microphoneLive"], true);
+        assert_eq!(ev.payload["degraded"], true);
+        assert_eq!(ev.payload["stopped"], false);
+        assert_eq!(ev.payload["hasBufferedAudio"], true);
+
+        // Microphone is still live, so recording remains active until aborted/stopped.
+        assert!(recorder.is_recording());
+        assert!(recorder.abort());
+        assert!(!recorder.is_recording());
+    }
+
+    #[test]
+    fn runtime_fault_all_streams_exit_transitions_out_of_active_and_preserves_buffered_audio() {
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let recorder = MeetingRecorder::new();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = ev_tx.send(ev);
+        });
+        let (lb_trig_tx, lb_trig_rx) = mpsc::channel::<()>();
+        let (mic_trig_tx, mic_trig_rx) = mpsc::channel::<()>();
+        let lb_slot = Mutex::new(Some(lb_trig_rx));
+        let mic_slot = Mutex::new(Some(mic_trig_rx));
+
+        let expected_lb = vec![0.25f32; 960];
+        let expected_mic = vec![0.125f32; 480];
+        let expected_wav =
+            mix_streams_to_wav_16k(&expected_lb, 48_000, 2, &expected_mic, 48_000, 1);
+
+        let info = recorder
+            .start_with_fault_spawner(
+                Duration::from_secs(2),
+                Some(Arc::clone(&sender)),
+                Some(guard.acquire()),
+                |is_lb, _stop, samples, _rate, _ch, ready_tx, fault_tx| {
+                    let gate = if is_lb {
+                        lb_slot.lock().expect("lb gate").take().expect("lb rx")
+                    } else {
+                        mic_slot.lock().expect("mic gate").take().expect("mic rx")
+                    };
+                    let data = if is_lb {
+                        expected_lb.clone()
+                    } else {
+                        expected_mic.clone()
+                    };
+                    std::thread::spawn(move || {
+                        let _ = ready_tx.send(Ok(()));
+                        samples.lock().expect("samples").extend_from_slice(&data);
+                        let _ = gate.recv();
+                        let err = windows::core::Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED);
+                        let role = StreamRole::from_loopback(is_lb);
+                        let _ = fault_tx.send(StreamFault::from_wasapi_error(role, &err));
+                    })
+                },
+            )
+            .expect("both streams ready");
+        assert!(info.loopback && info.microphone);
+        assert!(recorder.is_recording());
+        assert_eq!(guard.active_count(), 1);
+
+        // First stream faults -> degraded, still recording.
+        let _ = lb_trig_tx.send(());
+        let ev1 = ev_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("first fault event");
+        assert_eq!(ev1.topic, "meeting:fault");
+        assert_eq!(ev1.payload["stream"], "loopback");
+        assert_eq!(ev1.payload["degraded"], true);
+        assert_eq!(ev1.payload["stopped"], false);
+        assert!(recorder.is_recording());
+
+        // Second stream faults -> no live streams remain, transitions out of Active.
+        let _ = mic_trig_tx.send(());
+        let ev2 = ev_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second fault event");
+        assert_eq!(ev2.topic, "meeting:fault");
+        assert_eq!(ev2.payload["stream"], "microphone");
+        assert_eq!(ev2.payload["hresult"], "0x88890004");
+        assert_eq!(ev2.payload["loopbackLive"], false);
+        assert_eq!(ev2.payload["microphoneLive"], false);
+        assert_eq!(ev2.payload["degraded"], false);
+        assert_eq!(ev2.payload["stopped"], true);
+        assert_eq!(ev2.payload["hasBufferedAudio"], true);
+
+        assert!(!recorder.is_recording());
+        assert_eq!(guard.active_count(), 0);
+
+        // Preserved buffered audio can still be written and transcribed via stop_async_with_guard.
+        let temp_dir = std::env::temp_dir().join(format!(
+            "syki-meeting-fault-preserve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        recorder.stop_async_with_guard(
+            temp_dir.clone(),
+            "req-after-fault".to_string(),
+            r#"{"engine":"whisper-local","whisper":{"cloudFallback":false}}"#.to_string(),
+            Some(sender),
+            None,
+        );
+        let stop_ev = ev_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("voice:result after fault");
+        assert_eq!(stop_ev.topic, "voice:result");
+        assert_eq!(stop_ev.payload["reqId"], "req-after-fault");
+        let cache_path = stop_ev.payload["cachePath"]
+            .as_str()
+            .expect("cachePath string");
+        assert!(!cache_path.is_empty());
+        let written_wav = std::fs::read(cache_path).expect("read preserved wav");
+        assert_eq!(written_wav, expected_wav);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn concurrent_startup_isolates_loopback_timeout_and_reaps_timed_out_thread() {
+        let recorder = MeetingRecorder::new();
+        let (unblock_tx, unblock_rx) = mpsc::channel::<()>();
+        let rx_slot = Mutex::new(Some(unblock_rx));
+        let lb_stop_seen = Arc::new(AtomicBool::new(false));
+        let lb_stop_seen_bg = Arc::clone(&lb_stop_seen);
+
+        let info = recorder
+            .start_with_spawner(
+                Duration::from_millis(80),
+                |is_lb, stop, _samples, _rate, _ch, tx| {
+                    if is_lb {
+                        let gate = rx_slot.lock().expect("rx").take().expect("gate");
+                        let seen = Arc::clone(&lb_stop_seen_bg);
+                        std::thread::spawn(move || {
+                            let _hold_tx = tx;
+                            let _ = gate.recv();
+                            seen.store(stop.load(Ordering::Acquire), Ordering::Release);
+                        })
+                    } else {
+                        std::thread::spawn(move || {
+                            // Signal ready immediately while loopback stalls for the full timeout.
+                            let _ = tx.send(Ok(()));
+                            while !stop.load(Ordering::Acquire) {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        })
+                    }
+                },
+            )
+            .expect("mic ready must succeed even when loopback stalls for full timeout");
+
+        assert!(!info.loopback);
+        assert!(info.microphone);
+        assert_eq!(info.loopback_error, "loopback init timed out");
+        assert_eq!(info.microphone_error, "");
+        assert!(recorder.is_recording());
+
+        // Release the hung loopback thread and verify the bounded reaper joins it asynchronously.
+        let _ = unblock_tx.send(());
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while recorder.reaper.reaped_count() < 1 && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            recorder.reaper.reaped_count() >= 1,
+            "timed-out startup thread must be reaped asynchronously"
+        );
+        assert!(
+            lb_stop_seen.load(Ordering::Acquire),
+            "timed-out startup thread must observe stop signal"
+        );
+
+        assert!(recorder.abort());
+        assert!(!recorder.is_recording());
+    }
+
+    #[test]
+    fn transcribe_and_emit_snapshot_reports_create_dir_all_error_and_skips_transcription() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-mkdir-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+        // Block voice-cache directory creation with a regular file at the same path.
+        let blocking_file = speech::voice_cache_dir(&temp_dir);
+        std::fs::write(&blocking_file, b"not a directory").expect("write blocking file");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let transcribe_called = Arc::new(AtomicBool::new(false));
+        let transcribe_called_bg = Arc::clone(&transcribe_called);
+
+        let snapshot = AudioSnapshot {
+            loopback: vec![0.25f32; 96],
+            loopback_rate: 48_000,
+            loopback_channels: 2,
+            mic: vec![0.125f32; 48],
+            mic_rate: 48_000,
+            mic_channels: 1,
+        };
+
+        transcribe_and_emit_snapshot_with_ops(
+            snapshot,
+            &temp_dir,
+            "req-mkdir-err",
+            "{}",
+            Some(sender),
+            "meeting",
+            "%Y%m%d-%H%M%S",
+            write_atomic_bytes,
+            move |_dir, _wav, _cfg| {
+                transcribe_called_bg.store(true, Ordering::Release);
+                Ok("should not run".to_string())
+            },
+        );
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("error event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-mkdir-err");
+        assert_eq!(ev.payload["text"], "");
+        assert_eq!(ev.payload["cachePath"], "");
+        let err = ev.payload["error"].as_str().expect("error string");
+        assert!(
+            err.contains("failed to create voice cache directory"),
+            "err={err}"
+        );
+        assert!(
+            !transcribe_called.load(Ordering::Acquire),
+            "transcription must be skipped when create_dir_all fails"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn transcribe_and_emit_snapshot_reports_write_error_and_skips_transcription() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-write-err-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let transcribe_called = Arc::new(AtomicBool::new(false));
+        let transcribe_called_bg = Arc::clone(&transcribe_called);
+
+        let snapshot = AudioSnapshot {
+            loopback: vec![0.25f32; 96],
+            loopback_rate: 48_000,
+            loopback_channels: 2,
+            mic: vec![0.125f32; 48],
+            mic_rate: 48_000,
+            mic_channels: 1,
+        };
+
+        transcribe_and_emit_snapshot_with_ops(
+            snapshot,
+            &temp_dir,
+            "req-write-err",
+            "{}",
+            Some(sender),
+            "meeting",
+            "%Y%m%d-%H%M%S",
+            |_path, _bytes| Err(std::io::Error::other("disk full")),
+            move |_dir, _wav, _cfg| {
+                transcribe_called_bg.store(true, Ordering::Release);
+                Ok("should not run".to_string())
+            },
+        );
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("error event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-write-err");
+        assert_eq!(ev.payload["text"], "");
+        assert_eq!(ev.payload["cachePath"], "");
+        let err = ev.payload["error"].as_str().expect("error string");
+        assert!(
+            err.contains("failed to write meeting audio snapshot") && err.contains("disk full"),
+            "err={err}"
+        );
+        assert!(
+            !transcribe_called.load(Ordering::Acquire),
+            "transcription must be skipped when write_atomic_bytes fails"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }
