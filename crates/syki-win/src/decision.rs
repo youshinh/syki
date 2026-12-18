@@ -1043,11 +1043,10 @@ fn resolve_completion_endpoint(
     Ok((url, Some(lease)))
 }
 
-fn shared_http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+fn shared_http_agent() -> &'static crate::http_client::HttpClient {
+    static AGENT: OnceLock<crate::http_client::HttpClient> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
-            .no_delay(true)
+        crate::http_client::HttpClient::builder()
             .timeout_connect(Duration::from_millis(2000))
             .timeout_read(Duration::from_secs(30))
             .timeout_write(Duration::from_secs(5))

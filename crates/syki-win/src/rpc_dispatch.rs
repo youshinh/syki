@@ -3442,7 +3442,7 @@ impl CoreState {
                         },
                         Err(e) => RpcResponse::err(&req.id, format!("read response error: {e}")),
                     },
-                    Err(ureq::Error::Status(404, _)) => RpcResponse::ok(
+                    Err(crate::http_client::HttpError::Status(404, _)) => RpcResponse::ok(
                         &req.id,
                         json!({
                             "tag_name": syki_core::APP_VERSION,
@@ -3450,10 +3450,16 @@ impl CoreState {
                             "no_release": true
                         }),
                     ),
-                    Err(ureq::Error::Status(code, _)) => {
+                    Err(crate::http_client::HttpError::Status(code, _)) => {
                         RpcResponse::err(&req.id, format!("GitHub HTTP {code}"))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("GitHub check failed: {e}")),
+                    Err(e) => RpcResponse::err(
+                        &req.id,
+                        format!(
+                            "GitHub check failed: {}",
+                            crate::llm::redact_url_secrets(&e.to_string())
+                        ),
+                    ),
                 }
             }
 

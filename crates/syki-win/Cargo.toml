@@ -15,7 +15,6 @@ chrono.workspace = true
 flate2.workspace = true
 png.workspace = true
 sha2.workspace = true
-ureq.workspace = true
 webview2-com.workspace = true
 windows-core.workspace = true
 ort.workspace = true
@@ -29,6 +28,7 @@ features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",

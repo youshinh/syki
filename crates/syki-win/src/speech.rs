@@ -1024,7 +1024,7 @@ pub fn install_speech_part_async_with_guard(
             }
         };
 
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http_client::HttpClient::builder()
             .timeout_connect(std::time::Duration::from_secs(20))
             .build();
         let resp = match agent.get(&part.url).call() {
@@ -2061,7 +2061,7 @@ fn build_generate_content_url(base: &str, model: &str) -> String {
 }
 
 fn post_gemini_json(
-    agent: &ureq::Agent,
+    agent: &crate::http_client::HttpClient,
     url: &str,
     api_key_header: Option<&str>,
     body: &Value,
@@ -2088,7 +2088,7 @@ fn post_gemini_json(
                 return serde_json::from_str(&text)
                     .map_err(|e| format!("Gemini応答解析エラー: {e}"));
             }
-            Err(ureq::Error::Status(code, r)) => {
+            Err(crate::http_client::HttpError::Status(code, r)) => {
                 let msg = crate::llm::redact_url_secrets(&r.into_string().unwrap_or_default());
                 last_err = format!("Gemini APIエラー ({code}): {msg}");
                 if (code == 429 || code == 503 || code == 504) && attempt == 0 {
@@ -2097,7 +2097,7 @@ fn post_gemini_json(
                 }
                 return Err(last_err);
             }
-            Err(ureq::Error::Transport(t)) => {
+            Err(crate::http_client::HttpError::Transport(t)) => {
                 last_err = format_gemini_transport_error(&t.to_string());
                 if attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -3595,7 +3595,7 @@ mod tests {
             )
         }
 
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http_client::HttpClient::builder()
             .timeout_connect(std::time::Duration::from_secs(2))
             .timeout_read(std::time::Duration::from_secs(2))
             .timeout_write(std::time::Duration::from_secs(2))

@@ -193,7 +193,7 @@ where
         return Err("__CANCELED__".to_string());
     }
 
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::http_client::HttpClient::builder()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(60))
         .build();
@@ -201,14 +201,20 @@ where
     if let Some(tok) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
         req = req.set("Authorization", &format!("Bearer {tok}"));
     }
-    let resp = req.call().map_err(|e| match e {
-        ureq::Error::Status(code, resp) => {
-            format!(
-                "download failed ({url}): HTTP {code} {}",
-                resp.status_text()
-            )
+    let resp = req.call().map_err(|e| {
+        let safe_url = crate::llm::redact_url_secrets(url);
+        match e {
+            crate::http_client::HttpError::Status(code, resp) => {
+                format!(
+                    "download failed ({safe_url}): HTTP {code} {}",
+                    resp.status_text()
+                )
+            }
+            other => format!(
+                "download failed ({safe_url}): {}",
+                crate::llm::redact_url_secrets(&other.to_string())
+            ),
         }
-        other => format!("download failed ({url}): {other}"),
     })?;
     let total = resp
         .header("Content-Length")
