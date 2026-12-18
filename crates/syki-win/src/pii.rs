@@ -1,10 +1,7 @@
-//! Local Layer 2 PII span extraction engine using ONNX Runtime (`ort` load-dynamic) + `tokenizers`.
+//! Local Layer 2 PII span extraction engine using the ONNX Runtime C API + minimal Unigram tokenizer.
 //! Implements SPEC_SYKI_PII.md v0.3: UTF-8 canonical offsets, UTF-16 JS boundary conversion,
 //! sliding-window center-weighted logit merge, BIO repair, honorific trimming, and Fail-Closed errors.
 
-use ort::environment::Environment;
-use ort::session::Session;
-use ort::value::Tensor;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
@@ -12,9 +9,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use tokenizers::Tokenizer;
 
 use crate::model_installer::{self, InstallState, StepError, VerifiedFileStep, VerifiedZipStep};
+use crate::pii_ort::{OrtEnvironment, OrtSession};
+use crate::pii_tokenizer::Tokenizer;
 
 pub const PII_MODEL_ID: &str = "youshinh/syki-filter";
 
@@ -137,7 +135,7 @@ struct PiiManifest {
 }
 
 struct LoadedPiiEngine {
-    session: Session,
+    session: OrtSession,
     tokenizer: Tokenizer,
     _model_path: PathBuf,
     _tokenizer_path: PathBuf,
@@ -146,7 +144,7 @@ struct LoadedPiiEngine {
 }
 
 static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
-static ORT_ENV: OnceLock<Mutex<Option<Environment>>> = OnceLock::new();
+static ORT_ENV: OnceLock<Mutex<Option<OrtEnvironment>>> = OnceLock::new();
 static INSTALL_STATE: InstallState = InstallState::new();
 
 fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
@@ -174,7 +172,7 @@ fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn ensure_ort_env(data_dir: &Path) -> Result<Environment, String> {
+fn ensure_ort_env(data_dir: &Path) -> Result<OrtEnvironment, String> {
     let lock = ORT_ENV.get_or_init(|| Mutex::new(None));
     let mut guard = lock
         .lock()
@@ -188,15 +186,7 @@ fn ensure_ort_env(data_dir: &Path) -> Result<Environment, String> {
             .to_string()
     })?;
 
-    let builder = ort::init_from(&dll_path).map_err(|e| {
-        format!(
-            "Failed to load ONNX Runtime from {}: {e}",
-            dll_path.display()
-        )
-    })?;
-    let env = builder
-        .build()
-        .map_err(|e| format!("Failed to initialize ONNX Runtime environment: {e}"))?;
+    let env = OrtEnvironment::from_dll(&dll_path)?;
     *guard = Some(env.clone());
     Ok(env)
 }
@@ -349,12 +339,7 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         .map(|n| n.get().clamp(1, 8))
         .unwrap_or(4);
 
-    let session = Session::builder(&env)
-        .map_err(|e| format!("ORT session builder error: {e}"))?
-        .with_intra_threads(threads)
-        .map_err(|e| format!("ORT thread config error: {e}"))?
-        .commit_from_file(&resolved.model_path)
-        .map_err(|e| format!("Failed to load ONNX model: {e}"))?;
+    let session = OrtSession::from_file(&env, &resolved.model_path, threads)?;
 
     Ok(LoadedPiiEngine {
         session,
@@ -713,39 +698,20 @@ fn build_padded_batch(items: &[(&[u32], &[u32])], pad_token_id: u32) -> PaddedBa
     }
 }
 
-fn run_window_logits(
-    session: &mut Session,
-    ids: &[u32],
-    mask: &[u32],
+fn extract_window_logits_rows(
+    shape: &[i64],
+    data: &[f32],
+    seq_len: usize,
 ) -> Result<WindowLogits, String> {
-    let seq_len = ids.len();
-    let ids_i64: Vec<i64> = ids.iter().map(|&x| x as i64).collect();
-    let mask_i64: Vec<i64> = mask.iter().map(|&x| x as i64).collect();
-
-    let ids_tensor = Tensor::from_array(([1usize, seq_len], ids_i64))
-        .map_err(|e| format!("Tensor input_ids error: {e}"))?;
-    let mask_tensor = Tensor::from_array(([1usize, seq_len], mask_i64))
-        .map_err(|e| format!("Tensor attention_mask error: {e}"))?;
-
-    let outputs = session
-        .run(ort::inputs![
-            "input_ids" => ids_tensor,
-            "attention_mask" => mask_tensor,
-        ])
-        .map_err(|e| format!("ORT inference failed: {e}"))?;
-
-    let (shape, data) = outputs["logits"]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| format!("Failed to extract logits: {e}"))?;
-
+    let num_labels = ID2LABEL.len();
     if shape.len() != 3
         || shape[0] != 1
-        || shape[1] as usize != seq_len
-        || shape[2] as usize != ID2LABEL.len()
+        || shape[1] != seq_len as i64
+        || shape[2] != num_labels as i64
+        || data.len() < seq_len * num_labels
     {
         return Err(format!("Unexpected logits shape: {:?}", shape));
     }
-    let num_labels = ID2LABEL.len();
     let mut rows = Vec::with_capacity(seq_len);
     for t in 0..seq_len {
         let base = t * num_labels;
@@ -756,8 +722,56 @@ fn run_window_logits(
     Ok(rows)
 }
 
+fn run_window_logits(
+    session: &mut OrtSession,
+    ids: &[u32],
+    mask: &[u32],
+) -> Result<WindowLogits, String> {
+    let seq_len = ids.len();
+    let ids_i64: Vec<i64> = ids.iter().map(|&x| x as i64).collect();
+    let mask_i64: Vec<i64> = mask.iter().map(|&x| x as i64).collect();
+
+    let (shape, data) = session.run_logits(1, seq_len, &ids_i64, &mask_i64)?;
+    extract_window_logits_rows(&shape, &data, seq_len)
+}
+
+fn extract_batched_logits_rows(
+    shape: &[i64],
+    data: &[f32],
+    batch_size: usize,
+    max_len: usize,
+    seq_lens: &[usize],
+) -> Result<Vec<WindowLogits>, String> {
+    let num_labels = ID2LABEL.len();
+    if shape.len() != 3
+        || shape[0] != batch_size as i64
+        || shape[1] != max_len as i64
+        || shape[2] != num_labels as i64
+        || data.len() < batch_size * max_len * num_labels
+    {
+        return Err(format!(
+            "Unexpected batched logits shape: {:?} (expected [{}, {}, {}])",
+            shape, batch_size, max_len, num_labels
+        ));
+    }
+
+    let mut out = Vec::with_capacity(batch_size);
+    for (b, &seq_len) in seq_lens.iter().enumerate() {
+        let mut rows = Vec::with_capacity(seq_len);
+        let batch_base = b * max_len * num_labels;
+        for t in 0..seq_len {
+            let base = batch_base + t * num_labels;
+            let mut row = [0.0f32; ID2LABEL.len()];
+            row.copy_from_slice(&data[base..base + num_labels]);
+            rows.push(row);
+        }
+        out.push(rows);
+    }
+    Ok(out)
+}
+
 fn run_batched_window_logits(
-    session: &mut Session,
+    session: &mut OrtSession,
     items: &[(&[u32], &[u32])],
     pad_token_id: u32,
 ) -> Result<Vec<WindowLogits>, String> {
@@ -770,47 +784,22 @@ fn run_batched_window_logits(
         return Ok(vec![Vec::new(); batch.batch_size]);
     }
 
-    let ids_tensor = Tensor::from_array(([batch.batch_size, batch.max_len], batch.input_ids))
-        .map_err(|e| format!("Tensor input_ids error: {e}"))?;
-    let mask_tensor = Tensor::from_array(([batch.batch_size, batch.max_len], batch.attention_mask))
-        .map_err(|e| format!("Tensor attention_mask error: {e}"))?;
+    let (shape, data) = session
+        .run_logits(
+            batch.batch_size,
+            batch.max_len,
+            &batch.input_ids,
+            &batch.attention_mask,
+        )
+        .map_err(|e| e.replace("ORT inference failed:", "ORT batched inference failed:"))?;
 
-    let outputs = session
-        .run(ort::inputs![
-            "input_ids" => ids_tensor,
-            "attention_mask" => mask_tensor,
-        ])
-        .map_err(|e| format!("ORT batched inference failed: {e}"))?;
-
-    let (shape, data) = outputs["logits"]
-        .try_extract_tensor::<f32>()
-        .map_err(|e| format!("Failed to extract batched logits: {e}"))?;
-
-    let num_labels = ID2LABEL.len();
-    if shape.len() != 3
-        || shape[0] != batch.batch_size as i64
-        || shape[1] != batch.max_len as i64
-        || shape[2] != num_labels as i64
-    {
-        return Err(format!(
-            "Unexpected batched logits shape: {:?} (expected [{}, {}, {}])",
-            shape, batch.batch_size, batch.max_len, num_labels
-        ));
-    }
-
-    let mut out = Vec::with_capacity(batch.batch_size);
-    for (b, &seq_len) in batch.seq_lens.iter().enumerate() {
-        let mut rows = Vec::with_capacity(seq_len);
-        let batch_base = b * batch.max_len * num_labels;
-        for t in 0..seq_len {
-            let base = batch_base + t * num_labels;
-            let mut row = [0.0f32; ID2LABEL.len()];
-            row.copy_from_slice(&data[base..base + num_labels]);
-            rows.push(row);
-        }
-        out.push(rows);
-    }
-    Ok(out)
+    extract_batched_logits_rows(
+        &shape,
+        &data,
+        batch.batch_size,
+        batch.max_len,
+        &batch.seq_lens,
+    )
 }
 
 fn merge_sorted_intervals(spans: &[ByteSpan]) -> Vec<(usize, usize)> {
@@ -1648,11 +1637,40 @@ mod tests {
                 .iter()
                 .map(|x| x.as_u64().unwrap() as u32)
                 .collect();
+            let expected_offsets: Vec<(usize, usize)> = v["utf8_byte_offsets"]
+                .as_array()
+                .expect("utf8_byte_offsets")
+                .iter()
+                .map(|pair| {
+                    let arr = pair.as_array().expect("offset pair");
+                    (
+                        arr[0].as_u64().unwrap() as usize,
+                        arr[1].as_u64().unwrap() as usize,
+                    )
+                })
+                .collect();
             let enc = tokenizer.encode(text, false).expect("encode");
             assert_eq!(
                 enc.get_ids(),
                 expected_ids.as_slice(),
-                "mismatch for {text}"
+                "id mismatch for {text}"
+            );
+            assert_eq!(
+                enc.get_offsets(),
+                expected_offsets.as_slice(),
+                "utf8 offset mismatch for {text}"
+            );
+            let enc_special = tokenizer.encode(text, true).expect("encode special");
+            assert_eq!(enc_special.get_ids().len(), expected_ids.len() + 2);
+            assert_eq!(enc_special.get_offsets().first().copied(), Some((0, 0)));
+            assert_eq!(enc_special.get_offsets().last().copied(), Some((0, 0)));
+            assert_eq!(
+                &enc_special.get_ids()[1..expected_ids.len() + 1],
+                expected_ids.as_slice()
+            );
+            assert_eq!(
+                &enc_special.get_offsets()[1..expected_ids.len() + 1],
+                expected_offsets.as_slice()
             );
             count += 1;
         }
@@ -2922,5 +2940,21 @@ mod tests {
             !evict_engine_state(),
             "evict_engine_state must skip without blocking while inference holds the lock"
         );
+    }
+
+    #[test]
+    fn test_mismatched_logits_shape_returns_inference_failed_code() {
+        let data = vec![0.0f32; 2 * 9];
+        let err_single = extract_window_logits_rows(&[1, 3, 9], &data, 2).unwrap_err();
+        assert!(err_single.contains("Unexpected logits shape"));
+        assert_eq!(error_code(&err_single), "PII_INFERENCE_FAILED");
+
+        let err_labels = extract_window_logits_rows(&[1, 2, 7], &data, 2).unwrap_err();
+        assert_eq!(error_code(&err_labels), "PII_INFERENCE_FAILED");
+
+        let err_batched =
+            extract_batched_logits_rows(&[2, 2, 8], &data, 2, 2, &[2, 2]).unwrap_err();
+        assert!(err_batched.contains("Unexpected batched logits shape"));
+        assert_eq!(error_code(&err_batched), "PII_INFERENCE_FAILED");
     }
 }

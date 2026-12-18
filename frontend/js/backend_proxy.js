@@ -161,6 +161,7 @@
     'runProgramAsync',
     'getPolicyAuditLog',
     'listPlugins',
+    'openPluginsFolder',
     'evaluatePluginLoad',
     'approvePlugin',
     'revokePlugin',

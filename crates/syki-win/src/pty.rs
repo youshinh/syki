@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::windows::io::FromRawHandle;
+use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -58,6 +58,9 @@ const CTRL_TAG_STDIN: u8 = 0;
 const CTRL_TAG_RESIZE: u8 = 1;
 const CTRL_TAG_CLOSE: u8 = 2;
 const CTRL_TAG_AUTH: u8 = 3;
+
+const OUT_TAG_DATA: u8 = 0;
+const OUT_TAG_EXIT: u8 = 1;
 
 #[cfg(test)]
 pub(crate) const TEST_PTY_COALESCE_MAX_BYTES: usize = PTY_COALESCE_MAX_BYTES;
@@ -580,7 +583,7 @@ fn write_ctrl_frame<W: Write>(writer: &mut W, tag: u8, payload: &[u8]) -> std::i
     writer.flush()
 }
 
-fn read_ctrl_frame(reader: &mut File) -> std::io::Result<Option<(u8, Vec<u8>)>> {
+fn read_ctrl_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<(u8, Vec<u8>)>> {
     let mut hdr = [0u8; 5];
     match reader.read_exact(&mut hdr) {
         Ok(()) => {}
@@ -600,6 +603,101 @@ fn read_ctrl_frame(reader: &mut File) -> std::io::Result<Option<(u8, Vec<u8>)>> 
         reader.read_exact(&mut payload)?;
     }
     Ok(Some((tag, payload)))
+}
+
+struct FramedElevatedOutputReader<R: Read> {
+    inner: R,
+    buf: Vec<u8>,
+    pos: usize,
+    exit_code: Option<u32>,
+    eof: bool,
+}
+
+impl<R: Read> FramedElevatedOutputReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            buf: Vec::new(),
+            pos: 0,
+            exit_code: None,
+            eof: false,
+        }
+    }
+
+    fn exit_code(&self) -> Option<u32> {
+        self.exit_code
+    }
+}
+
+impl<R: Read> Read for FramedElevatedOutputReader<R> {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.pos < self.buf.len() {
+                let n = (self.buf.len() - self.pos).min(out.len());
+                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                if self.pos == self.buf.len() {
+                    self.buf.clear();
+                    self.pos = 0;
+                }
+                return Ok(n);
+            }
+            if self.eof {
+                return Ok(0);
+            }
+            match read_ctrl_frame(&mut self.inner)? {
+                None => {
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Some((OUT_TAG_DATA, payload)) => {
+                    if payload.is_empty() {
+                        continue;
+                    }
+                    self.buf = payload;
+                    self.pos = 0;
+                }
+                Some((OUT_TAG_EXIT, payload)) => {
+                    if payload.len() >= 4 {
+                        self.exit_code = Some(u32::from_le_bytes([
+                            payload[0], payload[1], payload[2], payload[3],
+                        ]));
+                    }
+                    self.eof = true;
+                    return Ok(0);
+                }
+                Some(_) => {}
+            }
+        }
+    }
+}
+
+fn run_elevated_session_output_loop<R: Read>(
+    reader: R,
+    id: String,
+    sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    session: Arc<PtySession>,
+    sender: Option<EventSender>,
+) {
+    let mut framed = FramedElevatedOutputReader::new(reader);
+    forward_pty_output(
+        &mut framed,
+        id.clone(),
+        Arc::clone(&session.history),
+        sender.clone(),
+    );
+    let exit_code = framed.exit_code().unwrap_or(0);
+    session.close_handles();
+    remove_session_if_current(&sessions, &id, &session);
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "pty:exit".to_string(),
+            payload: json!({ "id": id, "code": exit_code, "error": "" }),
+        });
+    }
 }
 
 struct LocalConPtyHandles {
@@ -1337,26 +1435,18 @@ impl PtyManager {
         let session_bg = Arc::clone(&session);
 
         std::thread::spawn(move || {
-            forward_pty_output(
+            run_elevated_session_output_loop(
                 reader,
-                id_bg.clone(),
-                Arc::clone(&session_bg.history),
-                sender.clone(),
+                id_bg,
+                sessions_bg,
+                Arc::clone(&session_bg),
+                sender,
             );
-            session_bg.closed.store(true, Ordering::Release);
-            if remove_session_if_current(&sessions_bg, &id_bg, &session_bg) {
-                upsert_recent_session_in_store(
-                    &recent_bg,
-                    recent_path_bg.as_deref(),
-                    session_bg.to_recent_entry("closed"),
-                );
-            }
-            if let Some(tx) = sender {
-                tx(RpcEvent {
-                    topic: "pty:exit".to_string(),
-                    payload: json!({ "id": id_bg, "code": 0, "error": "" }),
-                });
-            }
+            upsert_recent_session_in_store(
+                &recent_bg,
+                recent_path_bg.as_deref(),
+                session_bg.to_recent_entry("closed"),
+            );
         });
 
         Ok(json!({
@@ -1646,21 +1736,68 @@ fn run_elevated_pty_helper_inner(
         return 4;
     };
 
-    let pump = std::thread::spawn(move || {
+    let handles = Arc::new(Mutex::new(LocalConPtyHandles {
+        hpcon: Some(hpcon.0),
+        process_handle: Some(proc_handle.0 as isize),
+    }));
+    let child_exited = Arc::new(AtomicBool::new(false));
+    let proc_raw = proc_handle.0 as isize;
+    let ctrl_reader_raw = ctrl_reader.as_raw_handle() as isize;
+
+    let handles_waiter = Arc::clone(&handles);
+    let child_exited_waiter = Arc::clone(&child_exited);
+    let waiter = std::thread::spawn(move || {
+        let hproc = HANDLE(proc_raw as *mut _);
+        let mut exit_code = 0u32;
+        unsafe {
+            let _ = WaitForSingleObject(hproc, INFINITE);
+            let _ = GetExitCodeProcess(hproc, &mut exit_code);
+            if exit_code == STILL_ACTIVE_CODE {
+                exit_code = 0;
+            }
+        }
+
+        {
+            let mut guard = handles_waiter
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(hpcon_raw) = guard.hpcon.take() {
+                unsafe {
+                    ClosePseudoConsole(HPCON(hpcon_raw));
+                }
+            }
+            if let Some(hproc_raw) = guard.process_handle.take() {
+                unsafe {
+                    let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
+                }
+            }
+        }
+
+        child_exited_waiter.store(true, Ordering::Release);
+        unsafe {
+            let _ = CancelIoEx(HANDLE(ctrl_reader_raw as *mut _), None);
+        }
+        exit_code
+    });
+
+    let pump = std::thread::spawn(move || -> Option<File> {
         let mut buf = [0u8; 4096];
         loop {
             match pty_reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
+                Ok(0) | Err(_) => return Some(data_writer),
                 Ok(n) => {
-                    if data_writer.write_all(&buf[..n]).is_err() || data_writer.flush().is_err() {
-                        break;
+                    if write_ctrl_frame(&mut data_writer, OUT_TAG_DATA, &buf[..n]).is_err() {
+                        return None;
                     }
                 }
             }
         }
     });
 
-    while let Ok(Some((tag, payload))) = read_ctrl_frame(&mut ctrl_reader) {
+    while !child_exited.load(Ordering::Acquire) {
+        let Ok(Some((tag, payload))) = read_ctrl_frame(&mut ctrl_reader) else {
+            break;
+        };
         match tag {
             CTRL_TAG_STDIN => {
                 if pty_writer.write_all(&payload).is_err() || pty_writer.flush().is_err() {
@@ -1670,19 +1807,39 @@ fn run_elevated_pty_helper_inner(
             CTRL_TAG_RESIZE if payload.len() >= 4 => {
                 let c = u16::from_le_bytes([payload[0], payload[1]]).max(10) as i16;
                 let r = u16::from_le_bytes([payload[2], payload[3]]).max(4) as i16;
-                let _ = unsafe { ResizePseudoConsole(hpcon, COORD { X: c, Y: r }) };
+                let guard = handles
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                if let Some(hpcon_raw) = guard.hpcon {
+                    let _ = unsafe { ResizePseudoConsole(HPCON(hpcon_raw), COORD { X: c, Y: r }) };
+                }
             }
             CTRL_TAG_CLOSE => break,
             _ => {}
         }
     }
 
-    unsafe {
-        let _ = TerminateProcess(proc_handle, 1);
-        ClosePseudoConsole(hpcon);
-        let _ = CloseHandle(proc_handle);
+    drop(pty_writer);
+    {
+        let mut guard = handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(hproc_raw) = guard.process_handle {
+            unsafe {
+                let _ = TerminateProcess(HANDLE(hproc_raw as *mut _), 1);
+            }
+        }
+        if let Some(hpcon_raw) = guard.hpcon.take() {
+            unsafe {
+                ClosePseudoConsole(HPCON(hpcon_raw));
+            }
+        }
     }
-    let _ = pump.join();
+
+    let exit_code = waiter.join().unwrap_or(0);
+    if let Ok(Some(mut data_writer)) = pump.join() {
+        let _ = write_ctrl_frame(&mut data_writer, OUT_TAG_EXIT, &exit_code.to_le_bytes());
+    }
     0
 }
 
@@ -2228,8 +2385,11 @@ mod tests {
             .open("NUL")
             .expect("open NUL mock writer");
         Arc::new(PtySession {
-            _id: id.to_string(),
-            _label: id.to_string(),
+            id: id.to_string(),
+            preset: "shell".to_string(),
+            dir: String::new(),
+            label: Mutex::new(id.to_string()),
+            cli_session_id: String::new(),
             backend: PtyBackend::Local {
                 handles: Mutex::new(LocalConPtyHandles {
                     hpcon: None,
@@ -2368,9 +2528,10 @@ mod tests {
 
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         let reader_thread = std::thread::spawn(move || {
+            let mut framed = FramedElevatedOutputReader::new(data_r);
             let mut buf = [0u8; 4096];
             let mut acc = String::new();
-            while let Ok(n) = data_r.read(&mut buf) {
+            while let Ok(n) = framed.read(&mut buf) {
                 if n == 0 {
                     break;
                 }
@@ -2390,6 +2551,303 @@ mod tests {
         drop(ctrl_w);
         let _ = reader_thread.join();
         assert_eq!(helper.join().unwrap(), 0);
+    }
+
+    #[test]
+    fn elevated_bridge_natural_exit_reports_exit_code_and_releases_task_guard() {
+        let pipe_nonce = generate_token();
+        let auth_token = generate_token();
+        let pipe_base = format!(r"\\.\pipe\syki-test-elev-exit-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let in_sa = pipe_sec.as_security_attributes();
+        let in_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(format!("{pipe_base}-in")),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                65536,
+                65536,
+                0,
+                Some(&in_sa),
+            )
+        };
+        assert_ne!(in_h, INVALID_HANDLE_VALUE);
+        let out_sa = pipe_sec.as_security_attributes();
+        let out_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(format!("{pipe_base}-out")),
+                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                65536,
+                65536,
+                0,
+                Some(&out_sa),
+            )
+        };
+        assert_ne!(out_h, INVALID_HANDLE_VALUE);
+
+        let base_clone = pipe_base.clone();
+        let auth_clone = auth_token.clone();
+        let helper = std::thread::spawn(move || {
+            run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
+        connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
+
+        let mut ctrl_w = OverlappedPipeHandle::from_raw(in_h);
+        let mut data_r = OverlappedPipeHandle::from_raw(out_h);
+
+        verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
+        write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
+
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = Arc::new(PtySession {
+            id: "elev-exit".to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
+            backend: PtyBackend::ElevatedBridge {
+                ctrl_writer: Mutex::new(ctrl_w),
+            },
+            history: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            task_guard: Mutex::new(Some(guard.acquire())),
+        });
+        assert!(guard.is_active());
+        assert_eq!(guard.active_count(), 1);
+
+        mgr.sessions
+            .lock()
+            .expect("pty sessions mutex")
+            .insert("elev-exit".to_string(), Arc::clone(&session));
+
+        let (ev_tx, ev_rx) = mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = ev_tx.send(ev);
+        });
+        let sessions_bg = Arc::clone(&mgr.sessions);
+        let session_bg = Arc::clone(&session);
+        let bg = std::thread::spawn(move || {
+            run_elevated_session_output_loop(
+                data_r,
+                "elev-exit".to_string(),
+                sessions_bg,
+                session_bg,
+                Some(sender),
+            );
+        });
+
+        std::thread::sleep(Duration::from_millis(400));
+        mgr.write("elev-exit", "exit 7\r\n")
+            .expect("write exit 7 to elevated shell");
+
+        let wait_deadline = Instant::now() + Duration::from_secs(10);
+        let mut exit_code: Option<u64> = None;
+        while Instant::now() < wait_deadline {
+            if let Ok(ev) = ev_rx.recv_timeout(Duration::from_millis(100)) {
+                if ev.topic == "pty:exit" && ev.payload["id"].as_str() == Some("elev-exit") {
+                    exit_code = ev.payload["code"].as_u64();
+                    break;
+                }
+            }
+        }
+        assert_eq!(exit_code, Some(7), "expected elevated pty:exit code 7");
+
+        bg.join().expect("host output thread panicked");
+        assert_eq!(helper.join().expect("helper thread panicked"), 0);
+        assert!(session.closed.load(Ordering::Acquire));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
+        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn framed_elevated_output_reader_decodes_data_and_captures_exit_code() {
+        let mut wire = Vec::new();
+        write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"").unwrap();
+        write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"hello ").unwrap();
+        write_ctrl_frame(&mut wire, 99, b"ignored").unwrap();
+        write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"world").unwrap();
+        write_ctrl_frame(&mut wire, OUT_TAG_EXIT, &7u32.to_le_bytes()).unwrap();
+        write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"trailing").unwrap();
+
+        let mut reader = FramedElevatedOutputReader::new(std::io::Cursor::new(wire));
+        let mut out = Vec::new();
+        let mut small = [0u8; 3];
+        loop {
+            let n = reader.read(&mut small).unwrap();
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&small[..n]);
+        }
+        assert_eq!(out, b"hello world");
+        assert_eq!(reader.exit_code(), Some(7));
+        assert_eq!(reader.read(&mut small).unwrap(), 0);
+    }
+
+    #[test]
+    fn elevated_output_loop_reports_exit_code_and_releases_task_guard() {
+        let pipe_nonce = generate_token();
+        let pipe_name = format!(r"\\.\pipe\syki-test-loop-ctrl-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let sa = pipe_sec.as_security_attributes();
+        let in_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(pipe_name.as_str()),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            )
+        };
+        assert_ne!(in_h, INVALID_HANDLE_VALUE);
+        let pipe_name_client = pipe_name.clone();
+        let client = std::thread::spawn(move || {
+            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
+        });
+        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
+            .expect("connect mock ctrl pipe");
+        let _ = client.join();
+
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = Arc::new(PtySession {
+            id: "elev-unit".to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
+            backend: PtyBackend::ElevatedBridge {
+                ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
+            },
+            history: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            task_guard: Mutex::new(Some(guard.acquire())),
+        });
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-unit".to_string(), Arc::clone(&session));
+        assert_eq!(guard.active_count(), 1);
+
+        let mut wire = Vec::new();
+        write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"hi").unwrap();
+        write_ctrl_frame(&mut wire, OUT_TAG_EXIT, &7u32.to_le_bytes()).unwrap();
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        });
+
+        run_elevated_session_output_loop(
+            std::io::Cursor::new(wire),
+            "elev-unit".to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&session),
+            Some(sender),
+        );
+
+        assert!(session.closed.load(Ordering::Acquire));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
+        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
+
+        let evs = events.lock().unwrap();
+        let exit_ev = evs
+            .iter()
+            .find(|ev| ev.topic == "pty:exit")
+            .expect("expected pty:exit event");
+        assert_eq!(exit_ev.payload["id"], "elev-unit");
+        assert_eq!(exit_ev.payload["code"], 7);
+    }
+
+    #[test]
+    fn elevated_output_loop_unframed_eof_defaults_to_zero_and_releases_task_guard() {
+        let pipe_nonce = generate_token();
+        let pipe_name = format!(r"\\.\pipe\syki-test-loop-eof-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let sa = pipe_sec.as_security_attributes();
+        let in_h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(pipe_name.as_str()),
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            )
+        };
+        assert_ne!(in_h, INVALID_HANDLE_VALUE);
+        let pipe_name_client = pipe_name.clone();
+        let client = std::thread::spawn(move || {
+            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
+        });
+        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
+            .expect("connect mock ctrl pipe");
+        let _ = client.join();
+
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = Arc::new(PtySession {
+            id: "elev-eof".to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
+            backend: PtyBackend::ElevatedBridge {
+                ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
+            },
+            history: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            task_guard: Mutex::new(Some(guard.acquire())),
+        });
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-eof".to_string(), Arc::clone(&session));
+
+        let mut wire = Vec::new();
+        write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"partial").unwrap();
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        });
+
+        run_elevated_session_output_loop(
+            std::io::Cursor::new(wire),
+            "elev-eof".to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&session),
+            Some(sender),
+        );
+
+        assert!(session.closed.load(Ordering::Acquire));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
+        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
+
+        let evs = events.lock().unwrap();
+        let exit_ev = evs
+            .iter()
+            .find(|ev| ev.topic == "pty:exit")
+            .expect("expected pty:exit event");
+        assert_eq!(exit_ev.payload["id"], "elev-eof");
+        assert_eq!(exit_ev.payload["code"], 0);
     }
 
     #[test]

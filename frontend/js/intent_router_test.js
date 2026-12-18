@@ -177,3 +177,54 @@ test('routeIntent: low-confidence search_semantic without search hints falls bac
   assert.equal(highRes.route, 'search_semantic');
   assert.equal(highRes.by, 'model');
 });
+
+test('recordCorrection updates history entry and subsequent routeIntent payload includes correction hint', async () => {
+  const storage = makeMemoryStorage();
+  const first = await IntentRouter.routeIntent({
+    input: 'Explain what this paragraph implies about our rollout plan',
+    uiState: { source: 'bar_text', hasSelection: true, selectionChars: 50, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage,
+    queryDecision: async () => ({ choiceId: 'edit_note', by: 'decision', ok: true, topProb: 0.8 })
+  });
+  assert.equal(first.route, 'edit_note');
+  assert.ok(first.historyId);
+
+  // Reject invalid routes
+  assert.equal(IntentRouter.recordCorrection(first.historyId, 'nonexistent_route', storage), false);
+
+  // Record user override to ask_ai
+  assert.equal(IntentRouter.recordCorrection(first.historyId, 'ask_ai', storage), true);
+  const history = IntentRouter.loadHistory(storage);
+  const entry = history.find((h) => h.id === first.historyId);
+  assert.ok(entry);
+  assert.equal(entry.correctedTo, 'ask_ai');
+  assert.ok(typeof entry.correctedAt === 'number');
+
+  // Subsequent routing payload must include the recorded correction hint
+  let capturedPayload = '';
+  await IntentRouter.routeIntent({
+    input: 'What are the risks in this paragraph?',
+    uiState: { source: 'bar_text', hasSelection: true, selectionChars: 40, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage,
+    queryDecision: async (req) => {
+      capturedPayload = req.input;
+      return { choiceId: 'ask_ai', by: 'decision', ok: true, topProb: 0.92 };
+    }
+  });
+  assert.match(capturedPayload, /\[Recent History\]/);
+  assert.match(capturedPayload, /ask_ai \(corrected from edit_note\)/);
+
+  // Fallback creation when historyId is not found in storage
+  assert.equal(
+    IntentRouter.recordCorrection('missing_id', 'ask_ai', {
+      storage,
+      text: 'Summarize our discussion',
+      route: 'run_cli'
+    }),
+    true
+  );
+  const updated = IntentRouter.loadHistory(storage);
+  assert.ok(updated.some((h) => h.id === 'missing_id' && h.correctedTo === 'ask_ai' && h.route === 'run_cli'));
+});
