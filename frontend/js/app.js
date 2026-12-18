@@ -4340,6 +4340,30 @@
     window.addEventListener('keydown', onDragKey, true);
   }
 
+  // Reorders a note tab by one step (-1: up/left, +1: down/right), announces the new position for screen readers,
+  // and keeps keyboard focus on the moved tab when triggered from a strip.
+  function moveTabBy(tabId, delta, strip) {
+    if (!window.TabStrip || typeof window.TabStrip.moveBy !== 'function') return false;
+    const order = window.TabStrip.moveBy(tabs.map((x) => x.id), tabId, delta);
+    if (!order) return false;
+    const byId = new Map(tabs.map((x) => [x.id, x]));
+    tabs.splice(0, tabs.length, ...order.map((id) => byId.get(id)));
+    renderTabs();
+    saveSessionDebounced();
+    const movedTab = byId.get(tabId);
+    const newIndex = order.indexOf(tabId);
+    if (movedTab && newIndex >= 0 && typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+      const title = movedTab.title || t('untitled');
+      const msg = t('tabMovedAnnouncement', { title, index: newIndex + 1, count: order.length });
+      window.A11y.announce(msg, 'polite');
+    }
+    if (strip && strip.els) {
+      const movedEl = strip.els.get(tabId);
+      if (movedEl) focusTabItem(movedEl, { preventScroll: true });
+    }
+    return true;
+  }
+
   // The id of the tab a node of a strip belongs to (the tab itself, or something inside it), or null.
   function tabIdOfNode(node, strip) {
     const els = (strip || tabStrips[0]).els;
@@ -4363,7 +4387,20 @@
         handleTabClick(id, e.altKey, strip.pane);
         return;
       }
-      if (e.altKey) return;
+      if (e.altKey) {
+        if (e.shiftKey) {
+          let delta = 0;
+          if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') delta = -1;
+          else if (e.key === 'ArrowDown' || e.key === 'ArrowRight') delta = 1;
+          if (delta !== 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            moveTabBy(id, delta, strip);
+            return;
+          }
+        }
+        return;
+      }
       const ids = tabs.map((x) => x.id);
       if (e.key === 'Delete') {
         e.preventDefault();
@@ -18629,6 +18666,11 @@ OUTPUT FORMAT:
       const targetId = tabEl ? tabEl.dataset.tabId : (contextMenuTargetTabId || activeTabId);
       contextMenuTargetTabId = targetId || activeTabId;
       if (tabContextMenu) {
+        const targetIdx = tabs.findIndex((x) => x.id === contextMenuTargetTabId);
+        const btnMoveUp = document.getElementById('tab-ctx-move-up');
+        const btnMoveDown = document.getElementById('tab-ctx-move-down');
+        if (btnMoveUp) btnMoveUp.classList.toggle('disabled', targetIdx <= 0);
+        if (btnMoveDown) btnMoveDown.classList.toggle('disabled', targetIdx < 0 || targetIdx >= tabs.length - 1);
         positionContextMenu(tabContextMenu, x, y, resolvedOpener);
         return;
       }
@@ -18796,6 +18838,28 @@ OUTPUT FORMAT:
         const targetId = contextMenuTargetTabId || activeTabId;
         contextMenuTargetTabId = null;
         openSplitEditor(targetId);
+      };
+    }
+
+    const btnTabMoveUp = document.getElementById('tab-ctx-move-up');
+    if (btnTabMoveUp) {
+      btnTabMoveUp.onclick = () => {
+        if (btnTabMoveUp.classList.contains('disabled')) return;
+        hideAllContextMenus();
+        const targetId = contextMenuTargetTabId || activeTabId;
+        contextMenuTargetTabId = null;
+        moveTabBy(targetId, -1);
+      };
+    }
+
+    const btnTabMoveDown = document.getElementById('tab-ctx-move-down');
+    if (btnTabMoveDown) {
+      btnTabMoveDown.onclick = () => {
+        if (btnTabMoveDown.classList.contains('disabled')) return;
+        hideAllContextMenus();
+        const targetId = contextMenuTargetTabId || activeTabId;
+        contextMenuTargetTabId = null;
+        moveTabBy(targetId, 1);
       };
     }
 

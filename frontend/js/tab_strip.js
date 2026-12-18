@@ -7,6 +7,7 @@
 //   keyMove(key, index, count)    arrow keys, Home and End inside a strip (a vertical tablist: Up/Down, wraps around)
 //   dropTarget(rects, y, id)      where a tab dragged to height `y` would land
 //   reorder(ids, from, to, after) the new order of ids after that drop
+//   moveBy(ids, id, delta)        the new order of ids after moving `id` by one step (-1 or +1)
 //   pinnedWidth(raw)              the width a pinned strip takes for a dragged width: clamped, or 'unpin' when dragged past the least that holds its buttons
 //   reconcile(listEl, items, cache, hooks)
 //                                 keyed update of the tabs: an element per tab that is made once, kept in `cache`, and only written when
@@ -111,6 +112,17 @@
     list.splice(to, 0, fromId);
     for (let i = 0; i < list.length; i++) if (list[i] !== ids[i]) return list;
     return null;
+  }
+
+  // Moves `id` one step up/left (delta = -1) or down/right (delta = +1). Returns the new order, or null when nothing would change
+  // (missing/unknown id, fewer than 2 tabs, invalid delta, or already at an edge).
+  function moveBy(ids, id, delta) {
+    if (!Array.isArray(ids) || ids.length < 2 || (delta !== -1 && delta !== 1)) return null;
+    const from = ids.indexOf(id);
+    if (from < 0) return null;
+    const target = from + delta;
+    if (target < 0 || target >= ids.length) return null;
+    return reorder(ids, id, ids[target], delta > 0);
   }
 
   // ---- keyed update -------------------------------------------------------------------------------------------------------------
@@ -327,7 +339,7 @@
     MIX_FLOOR, MIX_BASE, MIX_STEP, MAX_DISTANCE,
     PINNED_DEFAULT, PINNED_MIN, PINNED_MAX, PINNED_UNPIN,
     HISTORY_MAX,
-    stripsFor, distanceOf, mixFor, keyMove, dropTarget, reorder, reconcile, pinnedWidth,
+    stripsFor, distanceOf, mixFor, keyMove, dropTarget, reorder, moveBy, reconcile, pinnedWidth,
     pushClosedTab, popClosedTab, recordRecentFile, normalizeClosedTabs, normalizeRecentFiles
   };
   global.TabStrip = api;

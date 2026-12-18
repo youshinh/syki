@@ -139,6 +139,27 @@ check('reorder: a move that changes nothing, onto itself or with an unknown id g
   assert.deepStrictEqual(ids, ['a', 'b', 'c']);
 });
 
+check('moveBy: moves a tab one step up (-1) or down (+1)', () => {
+  assert.deepStrictEqual(TS.moveBy(['a', 'b', 'c'], 'b', -1), ['b', 'a', 'c']);
+  assert.deepStrictEqual(TS.moveBy(['a', 'b', 'c'], 'c', -1), ['a', 'c', 'b']);
+  assert.deepStrictEqual(TS.moveBy(['a', 'b', 'c'], 'a', 1), ['b', 'a', 'c']);
+  assert.deepStrictEqual(TS.moveBy(['a', 'b', 'c'], 'b', 1), ['a', 'c', 'b']);
+});
+
+check('moveBy: edge moves, single-tab lists, unknown ids, and invalid inputs return null without mutating input', () => {
+  const ids = ['a', 'b', 'c'];
+  assert.strictEqual(TS.moveBy(ids, 'a', -1), null, 'first tab cannot move up');
+  assert.strictEqual(TS.moveBy(ids, 'c', 1), null, 'last tab cannot move down');
+  assert.strictEqual(TS.moveBy(['a'], 'a', -1), null, 'single tab cannot move up');
+  assert.strictEqual(TS.moveBy(['a'], 'a', 1), null, 'single tab cannot move down');
+  assert.strictEqual(TS.moveBy([], 'a', 1), null);
+  assert.strictEqual(TS.moveBy(null, 'a', 1), null);
+  assert.strictEqual(TS.moveBy(ids, 'x', -1), null, 'unknown id');
+  assert.strictEqual(TS.moveBy(ids, 'b', 0), null, 'zero delta');
+  assert.strictEqual(TS.moveBy(ids, 'b', 2), null, 'multi-step delta');
+  assert.deepStrictEqual(ids, ['a', 'b', 'c'], 'input array is not mutated');
+});
+
 // ---- keyed update ------------------------------------------------------------------------------------------
 // A list element that has only what the app's test doubles have: children, appendChild, and innerHTML = ''.
 function fakeList() {
@@ -378,7 +399,7 @@ check('loading the module defines TabStrip and starts nothing', () => {
   assert.deepStrictEqual(Object.keys(ctx.TabStrip).sort(), [
     'HISTORY_MAX', 'MAX_DISTANCE', 'MIX_BASE', 'MIX_FLOOR', 'MIX_STEP',
     'PINNED_DEFAULT', 'PINNED_MAX', 'PINNED_MIN', 'PINNED_UNPIN',
-    'distanceOf', 'dropTarget', 'keyMove', 'mixFor',
+    'distanceOf', 'dropTarget', 'keyMove', 'mixFor', 'moveBy',
     'normalizeClosedTabs', 'normalizeRecentFiles', 'pinnedWidth',
     'popClosedTab', 'pushClosedTab', 'reconcile', 'recordRecentFile', 'reorder', 'stripsFor'
   ]);
