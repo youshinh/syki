@@ -123,7 +123,7 @@ function makeDoc() {
 
 // The English and Japanese tables, evaluated straight from i18n.js, so the tests use the real strings.
 const i18nCtx = vm.createContext({});
-vm.runInContext(fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '; this.I18N = I18N;', i18nCtx);
+vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
 const EN = i18nCtx.I18N.en;
 const JA = i18nCtx.I18N.ja;
 const tOf = (dict) => (key, params) => {

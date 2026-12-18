@@ -1492,7 +1492,7 @@ async function runDomPointermoveTests() {
   const fs = require('fs');
   const path = require('path');
   const vm = require('vm');
-  const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+  const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const I18N = vm.runInNewContext(i18nSrc + '\n;I18N;', {});
 
   const requiredKeys = [

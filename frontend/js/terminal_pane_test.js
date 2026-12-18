@@ -1659,7 +1659,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
     const makeT = (lang) => (key, fallback, params) => {
       let text = (I18N[lang] && I18N[lang][key]) || fallback || key;
@@ -1849,7 +1849,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
 
     for (const [lang, expectedBadge] of [['en', 'Not installed'], ['ja', '未インストール']]) {
@@ -2548,7 +2548,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const i18nBox = { globalThis: {} };
     vm.runInNewContext(i18nSrc + '\nglobalThis.__I18N__ = I18N;', i18nBox);
     const dict = i18nBox.globalThis.__I18N__;

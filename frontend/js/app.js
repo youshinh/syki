@@ -767,6 +767,23 @@
     const deferHiddenModals = !!(opts && opts.deferHiddenModals);
     if (typeof window !== 'undefined') window.__sykiApplyLangRan = true;
     const lang = (config.general && config.general.language) || 'en';
+    if (
+      typeof window !== 'undefined' &&
+      window.SykiI18n &&
+      typeof window.SykiI18n.hasLocale === 'function' &&
+      typeof window.SykiI18n.ensureLocale === 'function' &&
+      !window.SykiI18n.hasLocale(lang)
+    ) {
+      window.SykiI18n.ensureLocale(lang)
+        .then(() => {
+          const activeLang = (config.general && config.general.language) || 'en';
+          if (activeLang === lang) {
+            applyLanguage();
+          }
+        })
+        .catch(() => {});
+      return;
+    }
     if (document.documentElement.lang !== lang) document.documentElement.lang = lang;
 
     if (deferHiddenModals) {
@@ -1300,6 +1317,47 @@
     return deferredBootCssPromise;
   }
 
+  let deferredBootJsPromise = null;
+  let deferredBootPostInitDone = false;
+  function onDeferredBootScriptsLoaded() {
+    if (deferredBootPostInitDone) return;
+    deferredBootPostInitDone = true;
+    if (typeof document !== 'undefined') {
+      if (deferredMenusHydrated) {
+        if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
+        if (typeof bindDeferredFormatSubmenu === 'function') bindDeferredFormatSubmenu();
+      }
+      if (window.A11y) {
+        if (typeof window.A11y.init === 'function') window.A11y.init(document);
+        if (typeof window.A11y.refresh === 'function') window.A11y.refresh();
+        if (typeof window.A11y.syncEditorExitHint === 'function') {
+          const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
+          window.A11y.syncEditorExitHint(document, exitKey);
+        }
+      } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+        window.MenuA11y.refresh(document);
+      }
+    }
+  }
+
+  function ensureDeferredBootScripts() {
+    const jsUrl = typeof window !== 'undefined' ? window.__bootDeferredURL : '';
+    if (!jsUrl || window.__bootDeferredJSLoaded) {
+      return Promise.resolve();
+    }
+    if (deferredBootJsPromise) return deferredBootJsPromise;
+    deferredBootJsPromise = loadScript(jsUrl)
+      .then(() => {
+        window.__bootDeferredJSLoaded = true;
+        onDeferredBootScriptsLoaded();
+      })
+      .catch((err) => {
+        deferredBootJsPromise = null;
+        throw err;
+      });
+    return deferredBootJsPromise;
+  }
+
   // 35 on-demand idle feature scripts grouped by feature area (removed from startup index.html)
   const FEATURE_SCRIPTS = {
     settings: [
@@ -1373,6 +1431,7 @@
     const scripts = FEATURE_SCRIPTS[featureName];
     if (!scripts || scripts.length === 0) return Promise.resolve();
     const promise = (async () => {
+      await ensureDeferredBootScripts();
       for (let i = 0; i < scripts.length; i++) {
         await loadScript(scripts[i]);
       }
@@ -1401,7 +1460,7 @@
     }
     if (modalHydrationPromises.has(modalId)) return modalHydrationPromises.get(modalId);
     const promise = (async () => {
-      await ensureDeferredBootCss();
+      await Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()]);
       const resp = await fetch(partialPath);
       if (!resp.ok) throw new Error(`Failed to load modal partial ${partialPath}: HTTP ${resp.status}`);
       const html = await resp.text();
@@ -18019,6 +18078,8 @@ OUTPUT FORMAT:
       window.A11y.refresh(document);
     } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
       window.MenuA11y.refresh(document);
+    } else if (typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+      ensureDeferredBootScripts().catch(() => {});
     }
   }
 
@@ -26461,18 +26522,45 @@ OUTPUT FORMAT:
     // Inject deferred panel/modal CSS and non-critical boot JS after app_ready.
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     const jsUrl = typeof window !== 'undefined' ? window.__bootDeferredURL : '';
+    if (jsUrl && !window.__bootDeferredJSLoaded && typeof document !== 'undefined') {
+      const statTasksEl = document.getElementById('stat-tasks');
+      if (statTasksEl && !statTasksEl.dataset.deferredTaskHook) {
+        statTasksEl.dataset.deferredTaskHook = '1';
+        statTasksEl.addEventListener('click', () => {
+          if (window.TaskManager) return;
+          ensureDeferredBootScripts()
+            .then(() => {
+              if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
+                window.TaskManager.togglePanel();
+              }
+            })
+            .catch(() => {});
+        });
+      }
+      if (!window.__sykiDeferredAltTHook) {
+        window.__sykiDeferredAltTHook = true;
+        document.addEventListener('keydown', (e) => {
+          if (window.TaskManager) return;
+          if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
+            e.preventDefault();
+            ensureDeferredBootScripts()
+              .then(() => {
+                if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
+                  window.TaskManager.togglePanel();
+                }
+              })
+              .catch(() => {});
+          }
+        });
+      }
+    }
     if ((!cssUrl || window.__bootDeferredCSSLoaded) && (!jsUrl || window.__bootDeferredJSLoaded)) return;
     if (window.__bootDeferredLoading) return;
     window.__bootDeferredLoading = true;
     const inject = () => {
       if (typeof document === 'undefined' || !document.head) return;
       ensureDeferredBootCss();
-      if (jsUrl && !window.__bootDeferredJSLoaded) {
-        window.__bootDeferredJSLoaded = true;
-        const s = document.createElement('script');
-        s.src = jsUrl;
-        document.head.appendChild(s);
-      }
+      ensureDeferredBootScripts().catch(() => {});
     };
     setTimeout(inject, Math.max(BOOT_POLICY.deferredScriptDelayMs, 3000));
   }

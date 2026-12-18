@@ -1847,6 +1847,26 @@ struct PreloadSeed {
     perf_params: Option<Option<serde_json::Value>>,
 }
 
+fn prepaint_preload_hooks_js() -> &'static str {
+    static HOOKS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    HOOKS.get_or_init(|| {
+        let mut out = String::with_capacity(4096);
+        for path in ["/__boot_head.js", "/js/boot_look.js"] {
+            if let Some(asset) = crate::assets::resolve_static_asset(path) {
+                let bytes = crate::assets::decode_asset_arc(asset);
+                if let Ok(src) = std::str::from_utf8(&bytes) {
+                    let trimmed = src.trim();
+                    if !trimmed.is_empty() {
+                        out.push_str(trimmed);
+                        out.push_str(";\n");
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
 fn build_preload_script_with_seed(
     data_dir: &std::path::Path,
     seed: Option<&PreloadSeed>,
@@ -1892,7 +1912,8 @@ fn build_preload_script_with_seed(
         "ext": ext_flags,
         "perf": perf_params
     });
-    format!("window.__sykiPreload = {payload};")
+    let hooks = prepaint_preload_hooks_js();
+    format!("window.__sykiPreload = {payload};\n{hooks}")
 }
 
 const WEB_RESOURCE_FILTER_PATTERNS: [&str; 4] = ["https://*", "http://*", "ws://*", "wss://*"];
@@ -4155,7 +4176,8 @@ mod tests {
         std::fs::write(dir.join("user.css"), b"body {}").unwrap();
 
         let script = build_preload_script_with_seed(&dir, None);
-        let json_str = script
+        let first_line = script.lines().next().unwrap_or("");
+        let json_str = first_line
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
@@ -4167,6 +4189,18 @@ mod tests {
         assert!(parsed["ext"]["hasPlugins"].is_boolean());
         assert!(parsed["ext"]["safeMode"].is_boolean());
         assert!(parsed["ext"]["isPortableCss"].is_boolean());
+        assert!(
+            script.contains("initUserCss"),
+            "preload script must include ext_css initialization"
+        );
+        assert!(
+            script.contains("__earlyKeys"),
+            "preload script must include early_key_hook"
+        );
+        assert!(
+            script.contains("syki_look"),
+            "preload script must include boot_look"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -4196,7 +4230,8 @@ mod tests {
             .expect("save delta");
 
         let script = build_preload_script_with_seed(&dir, None);
-        let json_str = script
+        let first_line = script.lines().next().unwrap_or("");
+        let json_str = first_line
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
@@ -5895,7 +5930,8 @@ mod tests {
             }))),
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
-        let json_str = script
+        let first_line = script.lines().next().unwrap_or("");
+        let json_str = first_line
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");

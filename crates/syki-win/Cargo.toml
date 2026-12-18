@@ -56,3 +56,8 @@ features = [
 
 [build-dependencies]
 flate2.workspace = true
+oxc_allocator = "0.163.0"
+oxc_codegen = "0.163.0"
+oxc_minifier = "0.163.0"
+oxc_parser = "0.163.0"
+oxc_span = "0.163.0"

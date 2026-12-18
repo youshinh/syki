@@ -8,6 +8,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const I18N_PATH = path.join(__dirname, 'i18n.js');
+const I18N_EN_PATH = path.join(__dirname, 'i18n_en.js');
+const I18N_JA_PATH = path.join(__dirname, 'i18n_ja.js');
 
 /**
  * Tokenize JS source into structural tokens while skipping whitespace and comments.
@@ -192,9 +194,18 @@ function findDuplicateLocaleKeys(source) {
   assert.equal(duplicates[1].key, 'baz');
 }
 
-// 1. Parse frontend/js/i18n.js and reject any duplicate keys in I18N.en / I18N.ja
-const source = fs.readFileSync(I18N_PATH, 'utf8');
-const { duplicates, localeKeys } = findDuplicateLocaleKeys(source);
+// 1. Parse frontend/js/i18n_en.js and frontend/js/i18n_ja.js and reject any duplicate keys
+const runtimeSource = fs.readFileSync(I18N_PATH, 'utf8');
+const enSource = fs.readFileSync(I18N_EN_PATH, 'utf8');
+const jaSource = fs.readFileSync(I18N_JA_PATH, 'utf8');
+const extractDictObject = (src, label) => {
+  const start = src.indexOf('const dict = {');
+  const end = src.indexOf('\n  };', start);
+  assert.ok(start >= 0 && end > start, `Expected "const dict = { ... };" in ${label}`);
+  return src.slice(start + 'const dict = '.length, end + '\n  }'.length);
+};
+const combinedForDupCheck = `const I18N = {\n  en: ${extractDictObject(enSource, 'i18n_en.js')},\n  ja: ${extractDictObject(jaSource, 'i18n_ja.js')}\n};`;
+const { duplicates, localeKeys } = findDuplicateLocaleKeys(combinedForDupCheck);
 assert.deepEqual(
   duplicates,
   [],
@@ -203,7 +214,8 @@ assert.deepEqual(
 assert.ok(localeKeys.en && localeKeys.en.size > 0, 'I18N.en must contain translation keys');
 assert.ok(localeKeys.ja && localeKeys.ja.size > 0, 'I18N.ja must contain translation keys');
 
-// 2. Evaluate frontend/js/i18n.js and verify equal key sets & string values
+// 2. Evaluate frontend/js/i18n.js + i18n_en.js + i18n_ja.js and verify equal key sets & string values
+const source = [runtimeSource, enSource, jaSource].join('\n');
 const I18N = vm.runInNewContext(`${source}\n;I18N;`, {});
 assert.ok(I18N && typeof I18N === 'object', 'I18N must evaluate to an object');
 
@@ -413,4 +425,34 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
   assert.equal(cjsI18n.translate('tabShortcuts', { doc: enDoc }), 'Shortcuts');
 }
 
-console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n & fallback verified)`);
+// 8. Verify lazy locale loading (i18n.js + i18n_en.js without i18n_ja.js, then ensureLocale('ja'))
+{
+  const appended = [];
+  const fakeDoc = {
+    documentElement: { lang: 'en' },
+    createElement: (tag) => ({ tagName: tag.toUpperCase(), src: '', async: true, onload: null, onerror: null }),
+    head: {
+      appendChild: (el) => {
+        appended.push(el);
+        if (el.src.includes('i18n_ja.js')) {
+          vm.runInContext(jaSource, lazyCtx);
+        }
+        if (typeof el.onload === 'function') el.onload();
+      },
+    },
+  };
+  const lazyWin = { document: fakeDoc };
+  const lazyCtx = vm.createContext({ window: lazyWin, document: fakeDoc, Promise, Object, Error, String });
+  vm.runInContext(`${runtimeSource}\n${enSource}`, lazyCtx);
+  assert.equal(lazyWin.SykiI18n.hasLocale('en'), true, 'en locale must be loaded initially');
+  assert.equal(lazyWin.SykiI18n.hasLocale('ja'), false, 'ja locale must not be loaded initially');
+  const p1 = lazyWin.SykiI18n.ensureLocale('ja');
+  const p2 = lazyWin.SykiI18n.ensureLocale('ja');
+  assert.equal(appended.length, 1, 'ensureLocale must deduplicate concurrent locale loads');
+  assert.ok(appended[0].src.includes('js/i18n_ja.js'), 'ensureLocale("ja") must load js/i18n_ja.js');
+  assert.equal(lazyWin.SykiI18n.hasLocale('ja'), true, 'ja locale must be registered after script load');
+  assert.equal(lazyWin.SykiI18n.translate('preview', { lang: 'ja' }), 'プレビュー');
+  assert.ok(p1 && p2);
+}
+
+console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n, lazy locale & fallback verified)`);

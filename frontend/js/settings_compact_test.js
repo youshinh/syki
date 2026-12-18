@@ -624,7 +624,7 @@ function createDoc(root) {
   const vm = require('vm');
   const i18nCtx = {};
   vm.runInNewContext(
-    fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '\nthis.I18N = I18N;',
+    ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nthis.I18N = I18N;',
     i18nCtx
   );
 
@@ -664,7 +664,7 @@ function createDoc(root) {
   const vm = require('vm');
   const i18nCtx = {};
   vm.runInNewContext(
-    fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '\nthis.I18N = I18N;',
+    ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nthis.I18N = I18N;',
     i18nCtx
   );
 

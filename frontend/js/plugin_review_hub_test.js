@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
-const i18nSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'i18n.js'), 'utf8');
+const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', f), 'utf8')).join('\n');
 const settingsHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'partials', 'settings-modal.html'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'index.html'), 'utf8');
 const proxySrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'backend_proxy.js'), 'utf8');

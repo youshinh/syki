@@ -12,7 +12,7 @@ const ModelLifecycle = require('./model_lifecycle.js');
 
 const i18nCtx = {};
 vm.createContext(i18nCtx);
-vm.runInContext(fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8') + '; this.I18N = I18N;', i18nCtx);
+vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
 const I18N = i18nCtx.I18N;
 
 function makeT(lang) {

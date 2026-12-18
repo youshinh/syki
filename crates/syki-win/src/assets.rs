@@ -271,14 +271,20 @@ mod tests {
             resolve_static_asset("/js/boot_look.js").expect("/js/boot_look.js must be bundled");
         assert!(decode_asset(look_js).contains("syki_look"));
 
-        assert!(
-            resolve_static_asset("/__boot_deferred.js").is_none(),
-            "/__boot_deferred.js must not be bundled"
-        );
+        let deferred_js = resolve_static_asset("/__boot_deferred.js")
+            .expect("/__boot_deferred.js must be bundled");
+        let deferred_src = decode_asset(deferred_js);
+        assert!(deferred_src.contains("TaskManager"));
+        assert!(deferred_src.contains("NerveRouter"));
+        assert!(deferred_src.contains("MenuA11y"));
+        assert!(deferred_src.contains("A11y"));
         assert!(
             resolve_static_asset("/__boot_deferred.css").is_some(),
             "/__boot_deferred.css must remain bundled"
         );
+        let ja_locale = resolve_static_asset("/js/i18n_ja.js")
+            .expect("/js/i18n_ja.js must be bundled as a lazy locale asset");
+        assert!(decode_asset(ja_locale).contains("プレビュー"));
     }
 
     #[test]
@@ -312,21 +318,28 @@ mod tests {
         let bundle = decode_asset(
             resolve_static_asset("/__boot_bundle.js").expect("/__boot_bundle.js must be bundled"),
         );
-        let pos_ext = bundle
-            .find("initUserCss")
-            .expect("bundle must include ext_css");
-        let pos_early = bundle
-            .find("__earlyKeys")
-            .expect("bundle must include early_key_hook");
-        let pos_look = bundle
-            .find("syki_look")
-            .expect("bundle must include boot_look");
-        let pos_app = bundle
-            .find("js_exec_start")
-            .expect("bundle must include app.js entrypoint");
         assert!(
-            pos_ext < pos_app && pos_early < pos_app && pos_look < pos_app,
-            "head/look boot scripts must execute before app.js in /__boot_bundle.js"
+            bundle.contains("window.__bootDeferredURL=\"/__boot_deferred.js?v="),
+            "bundle must expose window.__bootDeferredURL for deferred boot scripts"
+        );
+        assert!(
+            bundle.contains("js_exec_start"),
+            "bundle must include app.js entrypoint"
+        );
+        assert!(
+            !bundle.contains("initUserCss")
+                && !bundle.contains("__earlyKeyHookInstalled")
+                && !bundle.contains("__sykiBootLookApplied"),
+            "pre-paint hooks must run via WebView2 preload rather than deferred /__boot_bundle.js"
+        );
+        assert!(
+            !bundle.contains("プレビュー"),
+            "inactive ja locale dictionary must be excluded from /__boot_bundle.js"
+        );
+        assert!(
+            bundle.len() <= 868_963,
+            "critical /__boot_bundle.js must drop by at least 40% from 1,448,272-byte baseline (<= 868,963 bytes), got {} bytes",
+            bundle.len()
         );
     }
 
@@ -493,6 +506,7 @@ mod tests {
             "/index.html",
             "/__boot_head.js",
             "/__boot_bundle.js",
+            "/__boot_deferred.js",
             "/__boot_deferred.css",
             "/js/backend_proxy.js",
         ]

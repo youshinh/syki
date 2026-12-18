@@ -81,52 +81,52 @@ fn minify_css(src: &str) -> String {
     out
 }
 
-fn minify_js_safe(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut in_block_comment = false;
-    for raw_line in src.lines() {
-        let t = raw_line.trim();
-        if t.is_empty() {
-            continue;
-        }
-        if in_block_comment {
-            if let Some(end) = t.find("*/") {
-                in_block_comment = false;
-                let rest = t[end + 2..].trim();
-                if !rest.is_empty() && !rest.starts_with("//") {
-                    out.push_str(&rest.replace("</script>", "<\\/script>"));
-                    out.push('\n');
-                }
-            }
-            continue;
-        }
-        if t.starts_with("//") {
-            continue;
-        }
-        if let Some(after_open) = t.strip_prefix("/*") {
-            if let Some(end) = after_open.find("*/") {
-                let rest = after_open[end + 2..].trim();
-                if !rest.is_empty() && !rest.starts_with("//") {
-                    out.push_str(&rest.replace("</script>", "<\\/script>"));
-                    out.push('\n');
-                }
-            } else {
-                in_block_comment = true;
-            }
-            continue;
-        }
-        if t.contains("</script>") {
-            out.push_str(&t.replace("</script>", "<\\/script>"));
-        } else {
-            out.push_str(t);
-        }
-        out.push('\n');
+fn minify_js(src: &str) -> String {
+    let allocator = oxc_allocator::Allocator::default();
+    let source_type = oxc_span::SourceType::script();
+    let parsed = oxc_parser::Parser::new(&allocator, src, source_type).parse();
+    if !parsed.diagnostics.is_empty() {
+        panic!(
+            "oxc_parser failed to parse bundled JS: {:?}",
+            parsed.diagnostics
+        );
     }
-    out
+    let mut program = parsed.program;
+    let options = oxc_minifier::MinifierOptions {
+        mangle: Some(oxc_minifier::MangleOptions {
+            top_level: Some(false),
+            ..Default::default()
+        }),
+        compress: Some(oxc_minifier::CompressOptions::smallest()),
+        ..Default::default()
+    };
+    let ret = oxc_minifier::Minifier::new(options).minify(&allocator, &mut program);
+    let code = oxc_codegen::Codegen::new()
+        .with_options(oxc_codegen::CodegenOptions::minify())
+        .with_scoping(ret.scoping)
+        .build(&program)
+        .code;
+    if code.contains("</script>") {
+        code.replace("</script>", "<\\/script>")
+    } else {
+        code
+    }
 }
 
-// Scripts in <body> that must execute synchronously in-place before first paint (not deferred).
+// Scripts in <body> that execute via WebView2 preload (AddScriptToExecuteOnDocumentCreated)
+// before first paint, while staying standalone in frontend/index.html for direct browser serving.
 const SYNC_BODY_BOOT_JS: &[&str] = &["js/boot_look.js"];
+
+// Non-editor boot scripts deferred out of /__boot_bundle.js into /__boot_deferred.js and loaded
+// after app_ready (or immediately on demand when a user action targets a deferred feature).
+const DEFERRED_BOOT_JS: &[&str] = &[
+    "js/task_manager.js",
+    "js/nerve_router.js",
+    "js/go_text.js",
+    "js/menu_a11y.js",
+    "js/combobox_a11y.js",
+    "js/a11y.js",
+];
 
 const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
 
@@ -139,6 +139,7 @@ struct BundledAssets {
     index_html: Vec<u8>,
     boot_head_js: Vec<u8>,
     boot_bundle_js: Vec<u8>,
+    deferred_js: Vec<u8>,
     deferred_css: Vec<u8>,
     inlined_urls: HashSet<String>,
 }
@@ -338,8 +339,8 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let mut bundled_css = String::with_capacity(64 * 1024);
     let mut deferred_css = String::with_capacity(32 * 1024);
     let mut boot_head_js = String::with_capacity(8 * 1024);
-    let mut boot_body_sync_js = String::with_capacity(2 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
+    let mut deferred_js = String::with_capacity(128 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
     let mut js_slot_inserted = false;
@@ -394,21 +395,26 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
                     );
                 });
                 if in_head {
-                    // Fold <head> scripts into the top of /__boot_bundle.js (while also keeping
-                    // standalone /__boot_head.js in EMBEDDED_ASSETS) so HTML parsing never stalls
-                    // on synchronous WebResourceRequested COM round-trips under strict CSP.
+                    // Compiled into standalone /__boot_head.js and injected via WebView2
+                    // AddScriptToExecuteOnDocumentCreated preload so pre-paint hooks run
+                    // before first paint with zero WebResourceRequested COM round-trips.
                     inlined_urls.insert(format!("/{rel}"));
-                    boot_head_js.push_str(&minify_js_safe(&js));
+                    boot_head_js.push_str(&minify_js(&js));
                     boot_head_js.push_str(";\n");
                     continue;
                 }
                 if SYNC_BODY_BOOT_JS.contains(&rel.as_str()) {
-                    boot_body_sync_js.push_str(&minify_js_safe(&js));
-                    boot_body_sync_js.push_str(";\n");
+                    // Kept as standalone /js/boot_look.js in EMBEDDED_ASSETS and injected via
+                    // WebView2 AddScriptToExecuteOnDocumentCreated preload before first paint.
                     continue;
                 }
                 inlined_urls.insert(format!("/{rel}"));
-                bundled_js.push_str(&minify_js_safe(&js));
+                if DEFERRED_BOOT_JS.contains(&rel.as_str()) {
+                    deferred_js.push_str(&minify_js(&js));
+                    deferred_js.push_str(";\n");
+                    continue;
+                }
+                bundled_js.push_str(&minify_js(&js));
                 bundled_js.push_str(";\n");
                 if !js_slot_inserted {
                     out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
@@ -435,8 +441,13 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     } else {
         "window.__bootDeferredCSS=\"/__boot_deferred.css\";\n"
     };
-    let boot_bundle_js =
-        format!("{deferred_css_hint}{boot_head_js}{boot_body_sync_js}{bundled_js}");
+    let deferred_js_hint = if deferred_js.is_empty() {
+        String::new()
+    } else {
+        let deferred_hash = fnv1a_hex(deferred_js.as_bytes());
+        format!("window.__bootDeferredURL=\"/__boot_deferred.js?v={deferred_hash}\";\n")
+    };
+    let boot_bundle_js = format!("{deferred_css_hint}{deferred_js_hint}{bundled_js}");
     let bundle_hash = fnv1a_hex(boot_bundle_js.as_bytes());
     let style_tag = format!(
         "<style>{}</style>\n",
@@ -458,6 +469,7 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
         index_html: final_html.into_bytes(),
         boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
+        deferred_js: deferred_js.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
         inlined_urls,
     }
@@ -548,6 +560,13 @@ fn main() {
             String::new(),
         ));
     }
+    if !bundled.deferred_js.is_empty() {
+        entries.push((
+            "/__boot_deferred.js".to_string(),
+            "application/javascript; charset=utf-8",
+            String::new(),
+        ));
+    }
     if !bundled.deferred_css.is_empty() {
         entries.push((
             "/__boot_deferred.css".to_string(),
@@ -614,6 +633,11 @@ fn main() {
             next_idx += 1;
             continue;
         }
+        if url_path == "/__boot_deferred.js" {
+            emit_asset(next_idx, &url_path, mime, &bundled.deferred_js, None);
+            next_idx += 1;
+            continue;
+        }
         if url_path == "/__boot_deferred.css" {
             emit_asset(next_idx, &url_path, mime, &bundled.deferred_css, None);
             next_idx += 1;
@@ -622,7 +646,7 @@ fn main() {
         let raw_bytes = fs::read(&abs_path).expect("read asset bytes");
         if should_minify_standalone_js(&url_path) {
             if let Ok(src) = std::str::from_utf8(&raw_bytes) {
-                let minified = minify_js_safe(src);
+                let minified = minify_js(src);
                 emit_asset(next_idx, &url_path, mime, minified.as_bytes(), None);
                 next_idx += 1;
                 continue;

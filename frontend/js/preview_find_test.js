@@ -470,7 +470,7 @@ function createMockDocument() {
   const repoRoot = path.resolve(__dirname, '..', '..');
   const appJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'app.js'), 'utf8');
   const indexHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'index.html'), 'utf8');
-  const i18nJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'i18n.js'), 'utf8');
+  const i18nJs = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(repoRoot, 'frontend', 'js', f), 'utf8')).join('\n');
   const chromeCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'chrome.css'), 'utf8');
   const styleCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'style.css'), 'utf8');
   const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'tokens.css'), 'utf8');
