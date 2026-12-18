@@ -572,6 +572,32 @@
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;"><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
               </div>
               <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは端末内プライバシー検出を自動スキップします。</small>
+              <div id="cfg-pii-dict-section" class="pii-dict-section">
+                <div class="pii-dict-header">
+                  <strong class="pii-dict-title" data-i18n="piiDictTitle">カスタム辞書</strong>
+                  <small class="pii-dict-hint" data-i18n="piiDictHint">登録した語句はプリセットに関係なくクラウド送信前にマスクされます。</small>
+                </div>
+                <div class="pii-dict-add-row">
+                  <div class="pii-preset-field pii-dict-term-field">
+                    <label for="cfg-pii-dict-term" class="pii-preset-label" data-i18n="piiDictTermLabel">語句</label>
+                    <input type="text" id="cfg-pii-dict-term" class="pii-dict-term-input" data-i18n-placeholder="piiDictTermPlaceholder" placeholder="例: Project Apollo">
+                  </div>
+                  <div class="pii-preset-field pii-dict-cat-field">
+                    <label for="cfg-pii-dict-category" class="pii-preset-label" data-i18n="piiDictCategoryLabel">カテゴリ</label>
+                    <select id="cfg-pii-dict-category" class="form-select pii-dict-cat-select">
+                      <option value="custom" data-i18n="piiCatCustom">カスタム</option>
+                      <option value="project" data-i18n="piiCatProject">案件</option>
+                      <option value="org" data-i18n="piiCatOrg">組織</option>
+                      <option value="person" data-i18n="piiCatPerson">人物</option>
+                      <option value="id" data-i18n="piiCatId">番号</option>
+                      <option value="tech" data-i18n="piiCatTech">製造条件</option>
+                      <option value="fin" data-i18n="piiCatFin">金額</option>
+                    </select>
+                  </div>
+                  <button type="button" id="btn-cfg-pii-dict-add" class="btn-secondary pii-dict-add-btn" data-i18n="piiDictAddBtn">追加</button>
+                </div>
+                <div id="cfg-pii-dict-list" class="pii-dict-list" role="list"></div>
+              </div>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
                 <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">端末内プライバシー検出: 確認中...</span>
                 <div style="display: flex; gap: 6px;">

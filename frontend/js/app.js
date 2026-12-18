@@ -7047,6 +7047,8 @@
 
             if (res && res.hitCount > 0) {
               if (!settings || settings.confirmMode !== 'auto') {
+                const pausedMsg = typeof t === 'function' ? t('aiPopPredictPaused') : 'Personal data detected; cloud prediction paused.';
+                setPredictStatus('paused', pausedMsg);
                 return;
               }
               const splitIdx = res.maskedText.indexOf(sep);
@@ -7298,6 +7300,9 @@
     const summaryEl = document.getElementById('pii-confirm-summary');
     const listEl = document.getElementById('pii-confirm-list');
     const previewEl = document.getElementById('pii-confirm-preview');
+    const previewControlsEl = document.getElementById('pii-confirm-preview-controls');
+    const previewMetaEl = document.getElementById('pii-confirm-preview-meta');
+    const previewToggleBtn = document.getElementById('btn-pii-confirm-preview-toggle');
     const btnSend = document.getElementById('btn-pii-confirm-send');
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
@@ -7335,13 +7340,42 @@
       return { activeMappings, maskedHits, nextText };
     };
 
+    const PREVIEW_TRUNCATE_LIMIT = 1000;
+    let previewExpanded = false;
     let lastPreviewHash = '';
     const refreshPreview = () => {
       const sel = computeSelection();
       lastPreviewHash = computePayloadFnv1a64(sel.nextText);
       summaryEl.textContent = t('piiConfirmSummary', { masked: sel.maskedHits, total: res.hitCount });
-      previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
+      const totalLen = sel.nextText.length;
+      const isTruncatable = totalLen > PREVIEW_TRUNCATE_LIMIT;
+      if (!isTruncatable) {
+        previewExpanded = false;
+      }
+      previewEl.textContent = (isTruncatable && !previewExpanded)
+        ? sel.nextText.slice(0, PREVIEW_TRUNCATE_LIMIT) + '\n...'
+        : sel.nextText;
+      if (previewEl.style) {
+        previewEl.style.maxHeight = (isTruncatable && previewExpanded) ? '320px' : '160px';
+      }
+      if (previewControlsEl) {
+        previewControlsEl.classList.toggle('hidden', !isTruncatable);
+      }
+      if (previewMetaEl && isTruncatable) {
+        previewMetaEl.textContent = previewExpanded
+          ? t('piiConfirmPreviewFullMeta', { total: totalLen })
+          : t('piiConfirmPreviewTruncatedMeta', { shown: PREVIEW_TRUNCATE_LIMIT, total: totalLen });
+      }
+      if (previewToggleBtn) {
+        previewToggleBtn.setAttribute('aria-expanded', previewExpanded ? 'true' : 'false');
+        previewToggleBtn.textContent = t(previewExpanded ? 'piiConfirmShowExcerpt' : 'piiConfirmShowFull');
+      }
     };
+    const onTogglePreview = () => {
+      previewExpanded = !previewExpanded;
+      refreshPreview();
+    };
+    if (previewToggleBtn) previewToggleBtn.addEventListener('click', onTogglePreview);
 
     mappings.forEach((m, idx) => {
       const row = document.createElement('label');
@@ -7387,6 +7421,7 @@
         btnSend.removeEventListener('click', onSend);
         btnCancel.removeEventListener('click', onCancel);
         if (btnClose) btnClose.removeEventListener('click', onCancel);
+        if (previewToggleBtn) previewToggleBtn.removeEventListener('click', onTogglePreview);
         document.removeEventListener('keydown', onKey);
         if (!accepted) {
           resolve({ accepted: false });
@@ -7399,6 +7434,7 @@
             confirmMode: 'auto',
             groups: current.groups
           });
+          setPredictStatus('ok');
           syncPiiMaskSettingsUi();
         }
         const sel = computeSelection();
@@ -9676,7 +9712,7 @@
     if (dl) {
       trigger.textContent = t('statAiInstalling', { pct: dl.pct });
       trigger.title = t('statAiTitleInstalling', { pct: dl.pct });
-      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.classList.add('status-ai-downloading');
       if (trigger.style && typeof trigger.style.setProperty === 'function') {
         trigger.style.setProperty('--ai-download-pct', dl.pct + '%');
@@ -9694,7 +9730,7 @@
       trigger.textContent = t('statAiNotSet');
       trigger.title = t('statAiTitleNotSet');
       trigger.classList.add('status-ai-unset');
-      trigger.classList.remove('status-ai-error');
+      trigger.classList.remove('status-ai-error', 'status-ai-paused');
       trigger.removeAttribute('aria-haspopup');
     } else {
       const textCfg = (config && config.text) || {};
@@ -9702,7 +9738,7 @@
       const model = String(textCfg.model == null ? '' : textCfg.model).trim();
       trigger.textContent = t(local ? 'statAiLocal' : 'statAiCloud');
       trigger.title = t(local ? 'statAiTitleLocal' : 'statAiTitleCloud', { model });
-      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.setAttribute('aria-haspopup', 'dialog');
     }
     trigger.setAttribute('aria-expanded', 'false');
@@ -9801,6 +9837,7 @@
       confirmMode: current.confirmMode,
       groups: current.groups
     });
+    if (!nextEnabled) setPredictStatus('ok');
     renderPiiStatus();
     refreshStatusAI();
     syncPiiMaskSettingsUi();
@@ -10073,6 +10110,9 @@
         pii: togglePiiMask,
         openSettings: () => {
           openSettings('model');
+        },
+        openPiiSettings: () => {
+          openSettings('model', { scrollTo: 'cfg-pii-mask-box' });
         },
         openDownloadProgress: (kind) => {
           reopenAskBarForDownload(kind);
@@ -21989,16 +22029,82 @@ OUTPUT FORMAT:
   }
 
   let piiMaskUiBound = false;
+  let pendingPiiDictionary = [];
+
+  function renderPiiDictionaryList() {
+    const listEl = document.getElementById('cfg-pii-dict-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (!Array.isArray(pendingPiiDictionary) || pendingPiiDictionary.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'pii-dict-empty';
+      empty.textContent = t('piiDictEmpty');
+      listEl.appendChild(empty);
+      return;
+    }
+    pendingPiiDictionary.forEach((entry, idx) => {
+      const item = document.createElement('div');
+      item.className = 'pii-dict-item';
+      item.setAttribute('role', 'listitem');
+      const termSpan = document.createElement('span');
+      termSpan.className = 'pii-dict-item-term';
+      termSpan.textContent = entry.term;
+      const catSpan = document.createElement('span');
+      catSpan.className = 'pii-dict-item-cat';
+      catSpan.textContent = window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function'
+        ? window.PiiMasker.getCategoryLabel(entry.category, t)
+        : entry.category;
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'pii-dict-item-remove';
+      removeBtn.textContent = '×';
+      removeBtn.setAttribute('aria-label', t('piiDictRemoveAria', { term: entry.term }));
+      removeBtn.addEventListener('click', () => {
+        pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
+        renderPiiDictionaryList();
+      });
+      item.appendChild(termSpan);
+      item.appendChild(catSpan);
+      item.appendChild(removeBtn);
+      listEl.appendChild(item);
+    });
+  }
+
+  function addPendingPiiDictionaryEntry() {
+    const termEl = document.getElementById('cfg-pii-dict-term');
+    const catEl = document.getElementById('cfg-pii-dict-category');
+    if (!termEl) return;
+    const term = String(termEl.value || '').trim();
+    if (!term) {
+      if (typeof termEl.focus === 'function') termEl.focus();
+      return;
+    }
+    const category = catEl ? String(catEl.value || 'custom') : 'custom';
+    const filtered = pendingPiiDictionary.filter((item) => item && item.term !== term);
+    const next = filtered.concat([{ term, category }]);
+    pendingPiiDictionary = (window.PiiMasker && typeof window.PiiMasker.normalizeDictionary === 'function')
+      ? window.PiiMasker.normalizeDictionary(next)
+      : next;
+    termEl.value = '';
+    renderPiiDictionaryList();
+  }
+
   function applyPiiMaskDetailsState(enabled) {
     const detailsEl = document.getElementById('cfg-pii-details');
     const presetEl = document.getElementById('cfg-pii-preset');
     const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
+    const dictTermEl = document.getElementById('cfg-pii-dict-term');
+    const dictCatEl = document.getElementById('cfg-pii-dict-category');
+    const dictAddBtn = document.getElementById('btn-cfg-pii-dict-add');
     if (detailsEl) {
       detailsEl.style.opacity = enabled ? '1' : '0.45';
       detailsEl.style.pointerEvents = enabled ? '' : 'none';
     }
     if (presetEl) presetEl.disabled = !enabled;
     if (confirmModeEl) confirmModeEl.disabled = !enabled;
+    if (dictTermEl) dictTermEl.disabled = !enabled;
+    if (dictCatEl) dictCatEl.disabled = !enabled;
+    if (dictAddBtn) dictAddBtn.disabled = !enabled;
   }
 
   function syncPiiMaskSettingsUi() {
@@ -22025,6 +22131,10 @@ OUTPUT FORMAT:
     idEl.checked = loaded.groups.id;
     finEl.checked = loaded.groups.fin;
     techEl.checked = loaded.groups.tech;
+    pendingPiiDictionary = typeof window.PiiMasker.loadDictionary === 'function'
+      ? window.PiiMasker.loadDictionary(typeof window.localStorage !== 'undefined' ? window.localStorage : null)
+      : [];
+    renderPiiDictionaryList();
     applyPiiMaskDetailsState(isEnabled);
 
     if (!piiMaskUiBound) {
@@ -22059,6 +22169,20 @@ OUTPUT FORMAT:
           presetEl.value = norm.preset;
         });
       });
+      const dictAddBtn = document.getElementById('btn-cfg-pii-dict-add');
+      const dictTermEl = document.getElementById('cfg-pii-dict-term');
+      if (dictAddBtn) {
+        dictAddBtn.addEventListener('click', addPendingPiiDictionaryEntry);
+      }
+      if (dictTermEl) {
+        dictTermEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            addPendingPiiDictionaryEntry();
+          }
+        });
+      }
     }
   }
 
@@ -23284,7 +23408,7 @@ OUTPUT FORMAT:
       const finEl = document.getElementById('cfg-pii-fin');
       const techEl = document.getElementById('cfg-pii-tech');
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
-        window.PiiMasker.saveMaskSettings(window.localStorage, {
+        const savedPii = window.PiiMasker.saveMaskSettings(window.localStorage, {
           enabled: enabledEl ? enabledEl.checked : true,
           confirmMode: confirmModeEl ? confirmModeEl.value : 'ask',
           groups: {
@@ -23296,6 +23420,12 @@ OUTPUT FORMAT:
             tech: techEl.checked
           }
         });
+        if (typeof window.PiiMasker.saveDictionary === 'function' && document.getElementById('cfg-pii-dict-list')) {
+          pendingPiiDictionary = window.PiiMasker.saveDictionary(window.localStorage, pendingPiiDictionary);
+        }
+        if (!savedPii.enabled || savedPii.confirmMode === 'auto') {
+          setPredictStatus('ok');
+        }
         renderPiiStatus();
       }
     }
