@@ -2076,25 +2076,19 @@
               backdrop.className = 'modal-backdrop';
               backdrop.setAttribute('data-terminal-approve-modal', 'true');
               const card = doc.createElement('div');
-              card.className = 'modal-card';
+              card.className = 'modal-card terminal-approve-card';
               card.setAttribute('role', 'dialog');
               card.setAttribute('aria-modal', 'true');
               card.setAttribute('aria-labelledby', msgId);
-              card.style && (card.style.maxWidth = '420px');
               const body = doc.createElement('div');
               body.className = 'modal-body';
               const msgEl = doc.createElement('p');
               msgEl.id = msgId;
+              msgEl.className = 'terminal-approve-message';
               msgEl.textContent = promptMsg;
-              if (msgEl.style) msgEl.style.whiteSpace = 'pre-line';
               body.appendChild(msgEl);
               const footer = doc.createElement('div');
               footer.className = 'modal-footer';
-              if (footer.style) {
-                footer.style.display = 'flex';
-                footer.style.justifyContent = 'flex-end';
-                footer.style.gap = '8px';
-              }
               const btnCancel = doc.createElement('button');
               btnCancel.className = 'btn-secondary';
               btnCancel.type = 'button';

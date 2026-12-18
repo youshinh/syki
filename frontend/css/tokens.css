@@ -31,6 +31,8 @@
   --radius-pill: 999px;
   /* Shared WCAG 2.2 SC 2.5.8 minimum interactive target size */
   --target-min: 24px;
+  /* Shared monospace font stack */
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 :root.look-paper {
   --canvas-bg: #fbfbf9;

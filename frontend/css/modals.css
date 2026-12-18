@@ -337,7 +337,7 @@ details.ai-override-box > summary > span:first-child {
   padding: 36px 20px;
   margin: 12px 0;
   border: 1px dashed var(--border-color);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   background: var(--veil-03);
 }
 
@@ -367,7 +367,7 @@ details.ai-override-box > summary > span:first-child {
 /* AI Model Settings: Cognitive-friendly framing & tier tabs */
 .ai-frame-card {
   border: 1px solid var(--border-color);
-  border-radius: var(--radius-md, 8px);
+  border-radius: var(--radius-md);
   padding: 12px 14px;
   margin-bottom: 12px;
   background: var(--bg-field, rgba(255, 255, 255, 0.02));
@@ -1032,6 +1032,196 @@ details.ai-override-box > summary > span:first-child {
   color: var(--text-soft);
   cursor: pointer;
   user-select: none;
+}
+
+/* Shared modal close control (minimum --target-min 24px interactive hit box) */
+.btn-icon.modal-close,
+.modal-close {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.btn-icon.modal-close::before,
+.btn-icon.modal-close::after,
+.modal-close::before,
+.modal-close::after {
+  content: "";
+  position: absolute;
+  width: 14px;
+  height: 1.5px;
+  background: currentColor;
+  border-radius: 1px;
+  transform: rotate(45deg);
+}
+
+.btn-icon.modal-close::after,
+.modal-close::after {
+  transform: rotate(-45deg);
+}
+
+.btn-icon.modal-close:hover,
+.modal-close:hover {
+  background: var(--bg-icon-hover);
+  color: var(--text-active);
+}
+
+/* Shared modal body message and text/number inputs */
+.confirm-modal-message {
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-main);
+  margin: 4px 0;
+}
+
+.modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-input);
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+
+/* PII confirmation modal layout */
+#pii-confirm-modal .modal-card {
+  max-width: 560px;
+  width: 92vw;
+  max-height: 85vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.pii-confirm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pii-confirm-destination {
+  font-size: 12px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--text-main);
+}
+
+.pii-confirm-summary {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.pii-confirm-list {
+  max-height: 180px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  padding: 6px 8px;
+  background: var(--bg-input);
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pii-confirm-preview-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.pii-confirm-preview {
+  max-height: 160px;
+  overflow-y: auto;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.pii-confirm-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.pii-confirm-remember {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pii-confirm-remember-checkbox {
+  width: auto;
+  margin: 0;
+}
+
+.pii-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* JS-created modal layouts (#ai-activity-log-modal & terminal approval dialog) */
+.ai-activity-modal-card {
+  max-width: 680px;
+  width: 92vw;
+  max-height: 78vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ai-activity-modal-body {
+  overflow-y: auto;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.terminal-approve-card {
+  max-width: 420px;
+}
+
+.terminal-approve-message {
+  white-space: pre-line;
+  margin: 0;
 }
 
 
