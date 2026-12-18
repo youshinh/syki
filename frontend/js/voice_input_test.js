@@ -1091,8 +1091,12 @@ function rescueAnchor(id) {
     assert.strictEqual(host.classes.has('hidden'), true, 'and the item goes away');
     await VI.start();
     assert.strictEqual(host.classes.has('hidden'), false);
-    host.listeners.click.forEach((fn) => fn({}));
-    assert.strictEqual(global.VoiceInput.isRecording(), false, 'a click on host also stops the recording');
+    assert.strictEqual((host.listeners.click || []).length, 0, '#stat-recording host must not attach a click-to-stop listener');
+    (host.listeners.click || []).forEach((fn) => fn({}));
+    assert.strictEqual(global.VoiceInput.isRecording(), true, 'clicking #stat-recording outside .rec-stop does not stop recording');
+    assert.strictEqual(host.classes.has('hidden'), false, 'the item stays visible after clicking the non-button host area');
+    stopBtn.listeners.click.forEach((fn) => fn({ stopPropagation() {} }));
+    assert.strictEqual(global.VoiceInput.isRecording(), false, 'clicking .rec-stop stops the recording');
     assert.strictEqual(host.classes.has('hidden'), true, 'and the item goes away');
     assert.ok(log.replaced.length >= 2);
 

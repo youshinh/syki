@@ -749,9 +749,9 @@
     if (host.setAttribute) host.setAttribute('aria-label', tr(bridge, 'voiceRecordingLabel') + ' - ' + tr(bridge, 'voiceStopLabel'));
     if (!host.recWired) {
       host.recWired = true;
-      // A click ends the recording exactly as pressing the shortcut again does, and must not take the focus (and the caret) from the note.
+      // Keep focus (and the caret) in the note when pressing the recording pill;
+      // only .rec-stop stops recording so #stat-recording is a non-clickable group container.
       host.addEventListener('mousedown', (ev) => { ev.preventDefault(); });
-      host.addEventListener('click', () => { stop(); });
     }
     host.classList.remove('hidden');
     indicatorStartMs = Date.now();
