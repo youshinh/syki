@@ -117,6 +117,11 @@
   function invalidateCharPixelMirrors() {
     charMirrorGeneration++;
     clearCharPixelMirrorTexts();
+    for (const ed of [typeof editorEl !== 'undefined' ? editorEl : null, typeof editorSecondary !== 'undefined' ? editorSecondary : null]) {
+      if (ed && ed.__sykiVirtualEditor && typeof ed.__sykiVirtualEditor.invalidateMetrics === 'function') {
+        ed.__sykiVirtualEditor.invalidateMetrics();
+      }
+    }
   }
 
   let pendingLLMRequests = new Map();
@@ -870,7 +875,9 @@
   const workspaceEl = document.getElementById('workspace');
   const editorPane = document.getElementById('editor-pane');
   const previewPane = document.getElementById('preview-pane');
-  const editorEl = document.getElementById('editor');
+  const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
+    ? window.VirtualEditor.mount(document.getElementById('editor'))
+    : document.getElementById('editor');
   const cursorAuraEl = document.getElementById('cursor-aura');
   const ghostOverlayEl = document.getElementById('ghost-overlay');
   const lineNumbersEl = document.getElementById('line-numbers');
@@ -889,7 +896,9 @@
   const secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
   const secondaryEditorPane = document.getElementById('secondary-editor-pane');
   const secondaryLineNumbers = document.getElementById('secondary-line-numbers');
-  const editorSecondary = document.getElementById('editor-secondary');
+  const editorSecondary = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
+    ? window.VirtualEditor.mount(document.getElementById('editor-secondary'))
+    : document.getElementById('editor-secondary');
   const secondaryPreviewPane = document.getElementById('secondary-preview-pane');
   const secondaryAgentPane = document.getElementById('secondary-agent-pane');
   let agentController = null;
@@ -2221,6 +2230,23 @@
         selAfter: o.selAfter,
         dispatchInput: o.dispatchInput,
       });
+    }
+
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && typeof ve.applyTransaction === 'function') {
+      editor.__sykiBulkInsertAtomic = true;
+      editor.__sykiBulkInsertSelBefore = selBefore;
+      try {
+        ve.applyTransaction(s, e, text, {
+          selAfter: o.selAfter,
+          dispatchInput: o.dispatchInput !== false,
+          inputType: text.length > 0 ? 'insertText' : 'deleteContentBackward',
+        });
+      } finally {
+        editor.__sykiBulkInsertAtomic = false;
+        editor.__sykiBulkInsertSelBefore = null;
+      }
+      return true;
     }
 
     const doc = editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
@@ -4414,6 +4440,7 @@
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
+    if (editorEl && editorEl.__sykiVirtualEditor) editorEl.__sykiVirtualEditor.invalidateMetrics();
     const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
     cachedLineCount = lines;
     const gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
@@ -5413,6 +5440,7 @@
 
   function onSecondaryGutterReconcile(_editor, rows) {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
+    if (editorSecondary.__sykiVirtualEditor) editorSecondary.__sykiVirtualEditor.invalidateMetrics();
     const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
     cachedSecondaryLineCount = lines;
     const gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
@@ -11328,7 +11356,7 @@
   // until configure(): applyAppearance (Settings > Appearance > "Hide the header and status bar while writing") owns that switch, and
   // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   const chromeOverlay = window.ChromeOverlay && window.ChromeOverlay.create ? window.ChromeOverlay.create({
-    isEditor: (node) => node === editorEl || (!!editorSecondary && node === editorSecondary),
+    isEditor: (node) => node === editorEl || (!!editorEl && typeof editorEl.contains === 'function' && editorEl.contains(node)) || (!!editorSecondary && (node === editorSecondary || (typeof editorSecondary.contains === 'function' && editorSecondary.contains(node)))),
     scrollers: () => [
       editorEl,
       editorSecondary,
@@ -15585,6 +15613,9 @@ OUTPUT FORMAT:
   function getCharPixelCoords(charIndex, targetEditor) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return { top: 0, left: 0 };
+    if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.getCharPixelCoords === 'function') {
+      return editor.__sykiVirtualEditor.getCharPixelCoords(charIndex);
+    }
     try {
       let entry = charMirrors.get(editor);
       if (!entry) {
@@ -16581,6 +16612,23 @@ OUTPUT FORMAT:
     if (from === to) return;
     const span = changedSpan(from, to);
     const replacement = to.substring(span.from, span.newEnd);
+    const dstVe = dst.__sykiVirtualEditor;
+    if (dstVe && typeof dstVe.applyTransaction === 'function') {
+      const prevScrollTop = dst.scrollTop || 0;
+      isMirroringEditor = true;
+      suppressAutoHistoryDepth++;
+      try {
+        dstVe.applyTransaction(span.from, span.oldEnd, replacement, {
+          selectMode: 'preserve',
+          dispatchInput: false,
+        });
+      } finally {
+        suppressAutoHistoryDepth--;
+        isMirroringEditor = false;
+      }
+      dst.scrollTop = prevScrollTop;
+      return;
+    }
     const doc = dst.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (doc && doc.activeElement === dst && typeof doc.execCommand === 'function') {
       const prevStart = typeof dst.selectionStart === 'number' ? dst.selectionStart : 0;
