@@ -2111,6 +2111,32 @@ fn post_gemini_json(
 }
 
 const CLOUD_WAV_CHUNK_MAX_BYTES: usize = 8 * 1024 * 1024;
+const CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES: usize = 1_500_000;
+
+fn is_wav_bytes(bytes: &[u8]) -> bool {
+    bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE"
+}
+
+fn transcode_compressed_to_wav_16k(
+    audio_bytes: &[u8],
+    mime_type: &str,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
+    let ext = audio_ext_for_mime(mime_type);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let src_path = std::env::temp_dir().join(format!(
+        "syki_cloud_src_{}_{nanos}.{ext}",
+        std::process::id()
+    ));
+    std::fs::write(&src_path, audio_bytes).ok()?;
+    let src_guard = TempFileGuard::new(src_path);
+    let (wav_path, wav_guard) = ensure_wav_input_if_needed(src_guard.path(), timeout);
+    let _wav_guard = wav_guard?;
+    std::fs::read(&wav_path).ok()
+}
 
 /// Splits a PCM WAV buffer into valid smaller WAV chunks on `block_align` boundaries.
 /// Returns `None` if the input is not PCM WAV or already fits within `max_data_bytes`.
@@ -2283,25 +2309,54 @@ where
     Ok(parts.join("\n"))
 }
 
+fn transcribe_cloud_bytes_with<FTranscode, FSingle>(
+    audio_bytes: &[u8],
+    mime_type: &str,
+    transcode_fn: FTranscode,
+    single_fn: FSingle,
+) -> Result<String, String>
+where
+    FTranscode: FnOnce(&[u8], &str) -> Option<Vec<u8>>,
+    FSingle: Fn(&[u8], &str) -> Result<String, String> + Sync,
+{
+    if audio_bytes.is_empty() {
+        return Err("empty audio data".to_string());
+    }
+    if audio_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
+        if let Some(chunks) = split_wav_pcm_chunks(audio_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
+            return transcribe_cloud_chunks_parallel(chunks, |chunk| single_fn(chunk, "audio/wav"));
+        }
+    }
+    if !is_wav_bytes(audio_bytes) && audio_bytes.len() > CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES {
+        if let Some(wav_bytes) = transcode_fn(audio_bytes, mime_type) {
+            if wav_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
+                if let Some(chunks) = split_wav_pcm_chunks(&wav_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
+                    return transcribe_cloud_chunks_parallel(chunks, |chunk| {
+                        single_fn(chunk, "audio/wav")
+                    });
+                }
+            }
+        }
+    }
+    single_fn(audio_bytes, mime_type)
+}
+
 fn transcribe_cloud_bytes(
     data_dir: &Path,
     audio_bytes: &[u8],
     mime_type: &str,
     cfg: &Value,
 ) -> Result<String, String> {
-    if audio_bytes.is_empty() {
-        return Err("empty audio data".to_string());
-    }
-    if audio_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
-        if let Some(chunks) = split_wav_pcm_chunks(audio_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
-            return transcribe_cloud_chunks_parallel(chunks, |chunk| {
-                let b64 = STANDARD.encode(chunk);
-                transcribe_cloud_single(data_dir, &b64, "audio/wav", cfg)
-            });
-        }
-    }
-    let b64 = STANDARD.encode(audio_bytes);
-    transcribe_cloud_single(data_dir, &b64, mime_type, cfg)
+    let ffmpeg_timeout = resolve_subprocess_timeout(cfg, DEFAULT_FFMPEG_TIMEOUT_SECS);
+    transcribe_cloud_bytes_with(
+        audio_bytes,
+        mime_type,
+        |bytes, mime| transcode_compressed_to_wav_16k(bytes, mime, ffmpeg_timeout),
+        |bytes, mime| {
+            let b64 = STANDARD.encode(bytes);
+            transcribe_cloud_single(data_dir, &b64, mime, cfg)
+        },
+    )
 }
 
 fn transcribe_cloud_single(
@@ -2427,15 +2482,30 @@ fn transcribe_cloud_single(
     let body = build_generate_content_transcription_body(model, clean_b64, mime_clean, cfg);
     let api_key_header = (!api_key.is_empty()).then_some(api_key.as_str());
     let val = post_gemini_json(agent, &url, api_key_header, &body, timeout)?;
-    let text = val
-        .pointer("/candidates/0/content/parts/0/text")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("");
+    let text = extract_generate_content_text(&val);
     if text.is_empty() {
         return Err("文字起こし結果が空でした".to_string());
     }
-    Ok(text.to_string())
+    Ok(text)
+}
+
+fn extract_generate_content_text(val: &Value) -> String {
+    let Some(parts) = val
+        .pointer("/candidates/0/content/parts")
+        .and_then(|v| v.as_array())
+    else {
+        return String::new();
+    };
+    let mut combined = String::new();
+    for part in parts {
+        if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
+            continue;
+        }
+        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
+            combined.push_str(t);
+        }
+    }
+    combined.trim().to_string()
 }
 
 fn should_use_interactions_api(api_style: &str, model: &str) -> bool {
@@ -4653,5 +4723,72 @@ mod tests {
         assert!(String::from_utf8_lossy(&out.stdout).contains("recovered"));
 
         let _ = std::fs::remove_dir_all(work_dir);
+    }
+
+    #[test]
+    fn transcribe_cloud_bytes_splits_large_compressed_audio_via_transcode_and_falls_back() {
+        let compressed = vec![0x1A, 0x45, 0xDF, 0xA3];
+        let mut big_webm = Vec::with_capacity(CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES + 128);
+        big_webm.extend_from_slice(&compressed);
+        big_webm.resize(CLOUD_COMPRESSED_CHUNK_TRIGGER_BYTES + 128, 0x42);
+
+        let large_pcm = vec![100i16; (CLOUD_WAV_CHUNK_MAX_BYTES / 2) + 4000];
+        let large_wav = encode_wav_pcm16(&large_pcm, 16_000, 1);
+
+        let chunk_calls = std::sync::atomic::AtomicUsize::new(0);
+        let out = transcribe_cloud_bytes_with(
+            &big_webm,
+            "audio/webm",
+            |_, _| Some(large_wav.clone()),
+            |bytes, mime| {
+                assert_eq!(mime, "audio/wav");
+                assert!(is_wav_bytes(bytes));
+                let idx = chunk_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(format!("seg-{idx}"))
+            },
+        )
+        .expect("transcoded oversized webm must chunk and succeed");
+        assert_eq!(
+            chunk_calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "transcoded WAV > 8MB must be split into 2 chunks"
+        );
+        assert!(out.contains("seg-"));
+
+        // Fallback when ffmpeg/transcode is unavailable
+        let fallback_calls = std::sync::atomic::AtomicUsize::new(0);
+        let fallback_out = transcribe_cloud_bytes_with(
+            &big_webm,
+            "audio/webm",
+            |_, _| None,
+            |bytes, mime| {
+                fallback_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                assert_eq!(mime, "audio/webm");
+                assert_eq!(bytes.len(), big_webm.len());
+                Ok("single-shot".to_string())
+            },
+        )
+        .expect("fallback without transcoder must still send single shot");
+        assert_eq!(fallback_out, "single-shot");
+        assert_eq!(fallback_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn extract_generate_content_text_skips_thoughts_and_joins_multiple_parts() {
+        let resp = json!({
+            "candidates": [{
+                "content": {
+                    "parts": [
+                        { "thought": true, "text": "internal reasoning" },
+                        { "text": "前半の文字起こし。" },
+                        { "text": "後半の文字起こし。" }
+                    ]
+                }
+            }]
+        });
+        assert_eq!(
+            extract_generate_content_text(&resp),
+            "前半の文字起こし。後半の文字起こし。"
+        );
     }
 }
