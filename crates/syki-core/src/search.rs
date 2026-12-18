@@ -10,8 +10,9 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::fs_walk::{
-    is_dir_cache_fresh, is_path_under_root, resolved_path_key, walk_files_recursive,
-    MetadataErrorPolicy, WalkOptions, WalkedFile,
+    dir_mtime_ns, is_dir_cache_fresh, is_path_under_root, matches_allowed_extension,
+    meta_mtime_len, resolved_path_key, walk_files_recursive, MetadataErrorPolicy, WalkOptions,
+    WalkedFile,
 };
 pub use crate::fs_walk::{normalize_path_key, normalize_path_key_str};
 use crate::storage::{NoteFileStore, ScrapStore};
@@ -264,6 +265,138 @@ pub fn invalidate_search_cache_for_path(path: &Path) {
     }
 }
 
+/// Incrementally updates or inserts a single saved file in every matching cached `DirCache`
+/// root and refreshes its parent directory timestamp so `is_dir_cache_fresh` stays true
+/// without re-walking the directory tree.
+///
+/// If the file's parent directory is not yet tracked in a matching root's `dir_mtimes`
+/// (e.g. newly created subdirectory) or metadata/content cannot be loaded, falls back to
+/// invalidating that root so the next scan discovers the change.
+pub fn upsert_search_cache_file(path: &Path, content: Option<&str>) {
+    let resolved_path = ScrapStore::resolve_scrap_dir(path);
+    let path_key = normalize_path_key(&resolved_path);
+    if path_key.is_empty() {
+        return;
+    }
+
+    // Fast path: skip all filesystem I/O when no cached root covers `path`.
+    let has_matching_root = search_cache()
+        .read()
+        .map(|store| {
+            store.entries.keys().any(|root| {
+                let root_key = normalize_path_key(root);
+                is_path_under_root(&path_key, &root_key)
+            })
+        })
+        .unwrap_or(false);
+    if !has_matching_root {
+        return;
+    }
+
+    let parent_info = resolved_path.parent().and_then(|parent| {
+        let parent_key = normalize_path_key(parent);
+        if parent_key.is_empty() {
+            return None;
+        }
+        Some((parent_key, dir_mtime_ns(parent)))
+    });
+
+    let is_searchable =
+        matches_allowed_extension(&resolved_path, SEARCH_WALK_OPTIONS.allowed_extensions);
+    let rebuilt_entry: Option<Arc<CachedFile>> = if is_searchable {
+        let (mtime_ns, len) = std::fs::metadata(&resolved_path)
+            .ok()
+            .map(|meta| meta_mtime_len(&meta))
+            .unwrap_or((0, 0));
+        match content {
+            Some(text) => Some(build_cached_file_from_content(
+                resolved_path.clone(),
+                mtime_ns,
+                len,
+                text.to_string(),
+            )),
+            None => build_cached_file(resolved_path.clone(), mtime_ns, len),
+        }
+    } else {
+        None
+    };
+
+    let Ok(mut store) = search_cache().write() else {
+        return;
+    };
+
+    let mut oversized_roots: Vec<PathBuf> = Vec::new();
+    let mut total_bytes = store.total_bytes;
+    let max_bytes = store.max_bytes;
+
+    for (root, dc) in store.entries.iter_mut() {
+        let root_key = normalize_path_key(root);
+        if !is_path_under_root(&path_key, &root_key) {
+            continue;
+        }
+
+        let Some((ref parent_key, parent_mtime)) = parent_info else {
+            dc.dir_mtimes.clear();
+            continue;
+        };
+        if parent_mtime == 0 {
+            dc.dir_mtimes.clear();
+            continue;
+        }
+
+        let Some(dir_slot) = dc
+            .dir_mtimes
+            .iter_mut()
+            .find(|(tracked_dir, _)| normalize_path_key(tracked_dir) == *parent_key)
+        else {
+            // Parent subdirectory is not yet tracked (e.g. newly created subdir): fall back to invalidation.
+            dc.dir_mtimes.clear();
+            continue;
+        };
+
+        if is_searchable {
+            let Some(ref new_entry) = rebuilt_entry else {
+                dc.dir_mtimes.clear();
+                continue;
+            };
+
+            let old_bytes = dc.approx_bytes;
+            let mut updated_entries = dc.entries.as_ref().clone();
+            if let Some(existing) = updated_entries
+                .iter_mut()
+                .find(|entry| normalize_path_key(&entry.path) == path_key)
+            {
+                *existing = Arc::clone(new_entry);
+            } else {
+                updated_entries.push(Arc::clone(new_entry));
+                updated_entries.sort_by(|a, b| b.path.file_name().cmp(&a.path.file_name()));
+            }
+
+            dir_slot.1 = parent_mtime;
+            dc.entries = Arc::new(updated_entries);
+            let new_bytes = DirCache::estimate_bytes(root, &dc.dir_mtimes, &dc.entries);
+            dc.approx_bytes = new_bytes;
+            total_bytes = total_bytes
+                .saturating_sub(old_bytes)
+                .saturating_add(new_bytes);
+            if new_bytes > max_bytes {
+                oversized_roots.push(root.clone());
+            }
+        } else {
+            // Non-searchable file changed parent dir mtime; refresh tracked dir mtime only.
+            dir_slot.1 = parent_mtime;
+        }
+    }
+
+    store.total_bytes = total_bytes;
+    for root in oversized_roots {
+        if let Some(removed) = store.entries.remove(&root) {
+            store.total_bytes = store.total_bytes.saturating_sub(removed.approx_bytes);
+        }
+    }
+    store.evict_to_budget();
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchMatch {
@@ -325,8 +458,12 @@ pub struct ScrapFilterOptions {
     pub undated: usize,
 }
 
-fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<CachedFile>> {
-    let content = NoteFileStore::read_note_content(&path).ok()?;
+fn build_cached_file_from_content(
+    path: PathBuf,
+    mtime_ns: u128,
+    len: u64,
+    content: String,
+) -> Arc<CachedFile> {
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -347,7 +484,7 @@ fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<Cach
         }
     }
     let tag_counts = counts.into_iter().collect();
-    Some(Arc::new(CachedFile {
+    Arc::new(CachedFile {
         path,
         file_name,
         stem,
@@ -357,7 +494,62 @@ fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<Cach
         content_lower,
         tags_lower,
         tag_counts,
-    }))
+    })
+}
+
+fn build_cached_file(path: PathBuf, mtime_ns: u128, len: u64) -> Option<Arc<CachedFile>> {
+    let content = NoteFileStore::read_note_content(&path).ok()?;
+    Some(build_cached_file_from_content(path, mtime_ns, len, content))
+}
+
+fn load_cached_files_parallel<F>(
+    to_load: &[(usize, PathBuf, u128, u64)],
+    load_one: F,
+) -> Vec<(usize, Arc<CachedFile>)>
+where
+    F: Fn(&Path, u128, u64) -> Option<Arc<CachedFile>> + Sync,
+{
+    if to_load.is_empty() {
+        return Vec::new();
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().min(8))
+        .unwrap_or(4)
+        .min(to_load.len());
+    if workers <= 1 {
+        return to_load
+            .iter()
+            .filter_map(|(slot_idx, path, mtime_ns, len)| {
+                load_one(path, *mtime_ns, *len).map(|cf| (*slot_idx, cf))
+            })
+            .collect();
+    }
+
+    let pool = search_worker_pool();
+    let next_idx = AtomicUsize::new(0);
+    let loaded_parts: Mutex<Vec<(usize, Arc<CachedFile>)>> =
+        Mutex::new(Vec::with_capacity(to_load.len()));
+
+    let work = || {
+        let mut local = Vec::new();
+        loop {
+            let i = next_idx.fetch_add(1, Ordering::Relaxed);
+            if i >= to_load.len() {
+                break;
+            }
+            let (slot_idx, ref path, mtime_ns, len) = to_load[i];
+            if let Some(cf) = load_one(path, mtime_ns, len) {
+                local.push((slot_idx, cf));
+            }
+        }
+        if !local.is_empty() {
+            let mut guard = loaded_parts.lock().unwrap_or_else(|e| e.into_inner());
+            guard.extend(local);
+        }
+    };
+
+    pool.execute_scoped(workers, &work);
+    loaded_parts.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
 fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
@@ -422,35 +614,8 @@ fn load_cached_entries(scrap_dir: &Path) -> Arc<Vec<Arc<CachedFile>>> {
     }
 
     if !to_load.is_empty() {
-        let workers = std::thread::available_parallelism()
-            .map(|n| n.get().min(8))
-            .unwrap_or(4)
-            .min(to_load.len());
-        let next_idx = AtomicUsize::new(0);
-        let mut loaded_parts: Vec<(usize, Arc<CachedFile>)> = Vec::new();
-        std::thread::scope(|s| {
-            let mut handles = Vec::with_capacity(workers);
-            for _ in 0..workers {
-                handles.push(s.spawn(|| {
-                    let mut local = Vec::new();
-                    loop {
-                        let i = next_idx.fetch_add(1, Ordering::Relaxed);
-                        if i >= to_load.len() {
-                            break;
-                        }
-                        let (slot_idx, ref p, mtime_ns, len) = to_load[i];
-                        if let Some(cf) = build_cached_file(p.clone(), mtime_ns, len) {
-                            local.push((slot_idx, cf));
-                        }
-                    }
-                    local
-                }));
-            }
-            for h in handles {
-                if let Ok(part) = h.join() {
-                    loaded_parts.extend(part);
-                }
-            }
+        let loaded_parts = load_cached_files_parallel(&to_load, |p, mtime_ns, len| {
+            build_cached_file(p.to_path_buf(), mtime_ns, len)
         });
         for (slot_idx, cf) in loaded_parts {
             slots[slot_idx] = Some(cf);
@@ -2379,5 +2544,152 @@ mod tests {
             0,
             "workers must exit after draining in-flight jobs"
         );
+    }
+
+    #[test]
+    fn upsert_search_cache_file_updates_existing_and_new_entries_while_keeping_cache_fresh() {
+        let vault = temp_dir("upsert_existing");
+        let sub = vault.join("notes");
+        std::fs::create_dir_all(&sub).unwrap();
+        let existing_path = sub.join("2026-12-10.md");
+        std::fs::write(&existing_path, "## [09:00] #before\nold_body_token\n").unwrap();
+
+        // Populate SEARCH_CACHE for vault.
+        let initial = load_cached_entries(&vault);
+        assert_eq!(initial.len(), 1);
+        assert!(initial[0].tags_lower.contains("before"));
+
+        // Atomically overwrite existing note and upsert into SEARCH_CACHE.
+        let updated_content = "## [10:00] #after\nnew_body_token\n";
+        crate::storage::atomic::write_atomic_bytes(&existing_path, updated_content.as_bytes())
+            .unwrap();
+        upsert_search_cache_file(&existing_path, Some(updated_content));
+
+        // Cache snapshot must stay fresh (no directory walk) and contain updated content/tags/metadata.
+        let resolved = ScrapStore::resolve_scrap_dir(&vault);
+        let (last_scan, dir_mtimes, snap_after_update) = search_cache()
+            .read()
+            .unwrap()
+            .get_snapshot(&resolved)
+            .expect("cached root must remain present");
+        assert!(
+            is_dir_cache_fresh(last_scan, &dir_mtimes),
+            "upsert_search_cache_file must keep is_dir_cache_fresh true for unchanged directories"
+        );
+        let loaded_after_update = load_cached_entries(&vault);
+        assert!(
+            Arc::ptr_eq(&snap_after_update, &loaded_after_update),
+            "load_cached_entries must hit the fresh cache directly after upsert"
+        );
+        assert_eq!(loaded_after_update.len(), 1);
+        assert_eq!(loaded_after_update[0].content, updated_content);
+        assert!(loaded_after_update[0].tags_lower.contains("after"));
+        assert!(!loaded_after_update[0].tags_lower.contains("before"));
+        assert_eq!(loaded_after_update[0].len, updated_content.len() as u64);
+
+        let hits = search_roots_parallel(
+            std::slice::from_ref(&vault),
+            "new_body_token",
+            10,
+            &ScrapFilter::default(),
+        );
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].file_name, "2026-12-10.md");
+
+        // Creating a new note in an already-tracked subdirectory inserts it in sorted order without invalidating.
+        let new_file_path = sub.join("2026-12-11.md");
+        let new_file_content = "## [11:00] #brandnew\nfresh_note_token\n";
+        crate::storage::atomic::write_atomic_bytes(&new_file_path, new_file_content.as_bytes())
+            .unwrap();
+        upsert_search_cache_file(&new_file_path, Some(new_file_content));
+
+        let (last_scan2, dir_mtimes2, snap_after_insert) = search_cache()
+            .read()
+            .unwrap()
+            .get_snapshot(&resolved)
+            .expect("cached root must remain present after insert");
+        assert!(is_dir_cache_fresh(last_scan2, &dir_mtimes2));
+        let loaded_after_insert = load_cached_entries(&vault);
+        assert!(Arc::ptr_eq(&snap_after_insert, &loaded_after_insert));
+        assert_eq!(loaded_after_insert.len(), 2);
+        assert_eq!(loaded_after_insert[0].file_name, "2026-12-11.md");
+        assert_eq!(loaded_after_insert[1].file_name, "2026-12-10.md");
+
+        // Creating a note inside an untracked subdirectory falls back to invalidating that root.
+        let untracked_sub = vault.join("brand_new_subdir");
+        std::fs::create_dir_all(&untracked_sub).unwrap();
+        let untracked_file = untracked_sub.join("2026-12-12.md");
+        let untracked_content = "## [12:00] #subdir\nuntracked_subdir_token\n";
+        std::fs::write(&untracked_file, untracked_content).unwrap();
+        upsert_search_cache_file(&untracked_file, Some(untracked_content));
+
+        let (last_scan3, dir_mtimes3, _) = search_cache()
+            .read()
+            .unwrap()
+            .get_snapshot(&resolved)
+            .expect("cached root entry still exists until rescan");
+        assert!(
+            !is_dir_cache_fresh(last_scan3, &dir_mtimes3),
+            "saving into an untracked subdirectory must invalidate the root so it is discovered"
+        );
+        let hits_subdir = search_roots_parallel(
+            std::slice::from_ref(&vault),
+            "untracked_subdir_token",
+            10,
+            &ScrapFilter::default(),
+        );
+        assert_eq!(hits_subdir.len(), 1);
+        assert_eq!(hits_subdir[0].file_name, "2026-12-12.md");
+
+        let _ = std::fs::remove_dir_all(vault);
+    }
+
+    #[test]
+    fn load_cached_entries_reuses_search_worker_pool_without_spawning_threads() {
+        let dir = temp_dir("reload_pool_reuse");
+        let mut to_load = Vec::new();
+        for i in 0..48usize {
+            let file_path = dir.join(format!("note-{i:03}.md"));
+            let body = format!("## [09:00] #pool\nreload pool payload {i}\n");
+            std::fs::write(&file_path, &body).unwrap();
+            let meta = std::fs::metadata(&file_path).unwrap();
+            let (mtime_ns, len) = meta_mtime_len(&meta);
+            to_load.push((i, file_path, mtime_ns, len));
+        }
+
+        let ids_run1: Mutex<HashSet<std::thread::ThreadId>> = Mutex::new(HashSet::new());
+        let loaded1 = load_cached_files_parallel(&to_load, |path, mtime_ns, len| {
+            ids_run1.lock().unwrap().insert(std::thread::current().id());
+            build_cached_file(path.to_path_buf(), mtime_ns, len)
+        });
+        let ids_run2: Mutex<HashSet<std::thread::ThreadId>> = Mutex::new(HashSet::new());
+        let loaded2 = load_cached_files_parallel(&to_load, |path, mtime_ns, len| {
+            ids_run2.lock().unwrap().insert(std::thread::current().id());
+            build_cached_file(path.to_path_buf(), mtime_ns, len)
+        });
+
+        assert_eq!(loaded1.len(), to_load.len());
+        assert_eq!(loaded2.len(), to_load.len());
+
+        let caller_id = std::thread::current().id();
+        let ids1 = ids_run1.into_inner().unwrap();
+        let ids2 = ids_run2.into_inner().unwrap();
+        let max_expected_threads = search_worker_pool().worker_count + 1;
+        let mut union_ids: HashSet<std::thread::ThreadId> = ids1.union(&ids2).copied().collect();
+        union_ids.insert(caller_id);
+        assert!(
+            union_ids.len() <= max_expected_threads,
+            "repeated multi-file reloads must reuse SEARCH_WORKER_POOL threads without spawning new OS threads (saw {} unique threads, max {max_expected_threads})",
+            union_ids.len()
+        );
+
+        // End-to-end load_cached_entries reload produces all 48 files in descending filename order.
+        invalidate_search_cache(&dir);
+        let reloaded = load_cached_entries(&dir);
+        assert_eq!(reloaded.len(), 48);
+        assert_eq!(reloaded[0].file_name, "note-047.md");
+        assert_eq!(reloaded[47].file_name, "note-000.md");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
