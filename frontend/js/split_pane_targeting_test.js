@@ -15,6 +15,7 @@ const FN_SOURCES = [
   'function getActiveEditor(',
   'function getActiveTab(',
   'function getActivePaneTarget(',
+  'function getTabIdForEditor(',
   'function insertCancellableLLMAnchor(',
   'async function convertSelectionToMermaid(',
   'function extractMermaidAtCursor(',
@@ -22,7 +23,12 @@ const FN_SOURCES = [
   'async function generateImagePromptFromMermaid(',
   'async function renderMermaidToImage(',
   'function triggerAmbientContextImmediate(',
-  'function summarizeTerminalOutputToLeftNote('
+  'function summarizeTerminalOutputToLeftNote(',
+  'async function copyAsRichText(',
+  'async function triggerAICorrection(',
+  'async function triggerClipboardImageOCR(',
+  'function updateStatusBar(',
+  'async function openAgentPane('
 ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
 
 function makeEditor(value, selStart = 0, selEnd = 0) {
@@ -39,6 +45,7 @@ function makeEditor(value, selStart = 0, selEnd = 0) {
 
 function makePreviewPane(mermaidSrc) {
   return {
+    classList: { add() {}, remove() {} },
     querySelector(sel) {
       if (sel === '[data-mermaid-src]' && mermaidSrc) {
         return { dataset: { mermaidSrc } };
@@ -83,6 +90,19 @@ function createSplitHarness(opts = {}) {
   const dispatchedQueries = [];
   const generatedImages = [];
   const ambientChildren = [];
+  const copiedRichText = [];
+  const visionQueries = [];
+  const statCursor = { textContent: '' };
+  const statChars = { textContent: '' };
+  const statSelection = {
+    textContent: '',
+    hidden: true,
+    classList: {
+      add(cls) { if (cls === 'hidden') statSelection.hidden = true; },
+      remove(cls) { if (cls === 'hidden') statSelection.hidden = false; }
+    }
+  };
+  const statEncoding = { textContent: '' };
 
   const statAmbientContainer = {
     hidden: true,
@@ -119,6 +139,9 @@ function createSplitHarness(opts = {}) {
       queryLLMAsync: true,
       generateImageAsync(reqId, prompt, cfgJson, tabPath) {
         generatedImages.push({ reqId, prompt, tabPath });
+      },
+      queryVisionAsync(reqId, prompt, base64, mimeType, cfgJson) {
+        visionQueries.push({ reqId, prompt, base64, mimeType, cfgJson });
       },
       async saveAsset(noteDir, ext, base64Data) {
         calls.push(['saveAsset', noteDir, ext]);
@@ -176,18 +199,32 @@ function createSplitHarness(opts = {}) {
     previewPane,
     secondaryPreviewPane,
     statAmbientContainer,
+    statCursor,
+    statChars,
+    statSelection,
+    statEncoding,
+    lastLineCountText: null,
+    lastLineCountStart: 0,
+    lastLineCountVal: 0,
+    lastStatCursorStr: '',
+    lastStatusText: null,
+    lastStatusCharCount: 0,
+    lastStatCharsStr: '',
+    lastStatSelStr: '',
+    lastStatSelHidden: true,
+    lastStatEncStr: '',
     workspaceNotes: opts.workspaceNotes || [],
     config: {
       general: { diagramDetail: 'balanced', diagramStyle: 'material', language: 'en' },
       text: { baseUrl: 'http://localhost:11434', apiKey: '' },
       image: { baseUrl: 'https://generativelanguage.googleapis.com', apiKey: 'test-key', model: 'gemini-test' },
-      vision: {}
+      vision: { prompt: 'ocr' }
     },
     DEGRAM_MERMAID_SYSTEM_PROMPT: 'sys',
     async ensureFeature() {},
     clearGhostText() {},
     showMessage(msg) { calls.push(['showMessage', msg]); },
-    t: (k) => k,
+    t: (k, params) => (params ? `${k}:${JSON.stringify(params)}` : k),
     genReqId: (prefix) => `${prefix}1`,
     uniqueAnchorLabel: (_tabId, label) => label,
     escapeHtml: (s) => String(s),
@@ -200,6 +237,60 @@ function createSplitHarness(opts = {}) {
     },
     async writeCanvasPngToClipboard() { return true; },
     downloadCanvasAsPng() {},
+    async ensureHtmlExport() {
+      return {
+        async copyRichTextToClipboard(html, text) {
+          copiedRichText.push({ html, text });
+          return true;
+        }
+      };
+    },
+    async renderMarkdownForExport(raw) {
+      return `<p>${raw}</p>`;
+    },
+    trimmedSpan(text, start, end) {
+      let s = start;
+      let e = end;
+      while (s < e && /\s/.test(text[s])) s++;
+      while (e > s && /\s/.test(text[e - 1])) e--;
+      return { start: s, end: e };
+    },
+    holdsWaitingAnchor: () => false,
+    visionTargetLabel: () => 'Vision',
+    visionPromptWithNoText: (p) => p || 'ocr',
+    async convertBlobToBase64() {
+      return { base64: 'QUFB', mimeType: 'image/png' };
+    },
+    async getClipboardImage() {
+      return { base64: 'QUFB', mimeType: 'image/png' };
+    },
+    countNewlines(text, upTo) {
+      const slice = upTo !== undefined ? text.slice(0, upTo) : text;
+      let n = 0;
+      for (let i = 0; i < slice.length; i++) if (slice[i] === '\n') n++;
+      return n;
+    },
+    countNewlinesRange(text, from, to) {
+      let n = 0;
+      for (let i = from; i < to; i++) if (text[i] === '\n') n++;
+      return n;
+    },
+    countChars(text) {
+      return Array.from(text).length;
+    },
+    workspaceEl: { classList: { add() {}, remove() {} } },
+    secondaryPane: { classList: { add() {}, remove() {} } },
+    paneResizer: { classList: { add() {}, remove() {} } },
+    btnToggleSplit: { classList: { add() {}, remove() {} } },
+    btnTogglePreview: { classList: { add() {}, remove() {} } },
+    editorPane: { classList: { add() {}, remove() {} } },
+    secondaryEditorPane: { classList: { add() {}, remove() {} } },
+    secondaryAgentPane: { classList: { add() {}, remove() {} } },
+    applyViewMode() { calls.push(['applyViewMode']); },
+    updateSecondaryPane() { calls.push(['updateSecondaryPane']); },
+    updatePaneFocusClasses() { calls.push(['updatePaneFocusClasses']); },
+    ensureAgentBridge() {},
+    ensureAgentController: () => ({ async openPane() { calls.push(['agent.openPane']); } }),
     async getNoteDir(tab) {
       return tab && tab.path ? tab.path.replace(/[\\/][^\\/]+$/, '') : '';
     },
@@ -242,7 +333,7 @@ function createSplitHarness(opts = {}) {
 
   vm.createContext(sandbox);
   vm.runInContext(
-    `${FN_SOURCES}\nObject.assign(this, { getActivePaneTarget, extractMermaidAtCursor, convertSelectionToMermaid, generateImageFromMermaid, generateImagePromptFromMermaid, renderMermaidToImage, triggerAmbientContextImmediate, summarizeTerminalOutputToLeftNote });`,
+    `${FN_SOURCES}\nObject.assign(this, { getActiveTab, getActiveEditor, getActivePaneTarget, extractMermaidAtCursor, convertSelectionToMermaid, generateImageFromMermaid, generateImagePromptFromMermaid, renderMermaidToImage, triggerAmbientContextImmediate, summarizeTerminalOutputToLeftNote, copyAsRichText, triggerAICorrection, triggerClipboardImageOCR, updateStatusBar, openAgentPane });`,
     sandbox
   );
 
@@ -256,7 +347,13 @@ function createSplitHarness(opts = {}) {
     pendingRequests,
     dispatchedQueries,
     generatedImages,
+    copiedRichText,
+    visionQueries,
     statAmbientContainer,
+    statCursor,
+    statChars,
+    statSelection,
+    statEncoding,
     ambientChildren
   };
 }
@@ -280,6 +377,15 @@ function createSplitHarness(opts = {}) {
     assert.strictEqual(priFromPreview.editor, h.editorEl);
     assert.strictEqual(priFromPreview.tab, h.tabA);
     assert.strictEqual(priFromPreview.previewPane, h.sandbox.previewPane);
+    assert.strictEqual(h.sandbox.getActiveTab(), h.tabA, 'getActiveTab must return primary tab during secondary preview focus');
+
+    // When secondary pane is in agent mode, fall back to primary pair even with stale secondaryTabId
+    h.sandbox.secondaryViewMode = 'agent';
+    const priFromAgent = h.sandbox.getActivePaneTarget();
+    assert.equal(priFromAgent.pane, 'primary');
+    assert.strictEqual(priFromAgent.editor, h.editorEl);
+    assert.strictEqual(priFromAgent.tab, h.tabA);
+    assert.strictEqual(h.sandbox.getActiveTab(), h.tabA, 'getActiveTab must return primary tab during secondary agent focus');
 
     // When secondaryTabId does not exist, fall back to primary pair
     h.sandbox.secondaryViewMode = 'editor';
@@ -288,6 +394,7 @@ function createSplitHarness(opts = {}) {
     assert.equal(priMissing.pane, 'primary');
     assert.strictEqual(priMissing.editor, h.editorEl);
     assert.strictEqual(priMissing.tab, h.tabA);
+    assert.strictEqual(h.sandbox.getActiveTab(), h.tabA);
   }
 
   // 2. extractMermaidAtCursor(targetEditor) reads secondary editor without touching primary
@@ -681,6 +788,235 @@ function createSplitHarness(opts = {}) {
       'C:\\notes\\alpha',
       'missing tab in getNoteDirForEditor must fall back to getNoteDir()'
     );
+  }
+
+  // 11. copyAsRichText under secondary preview/agent focus copies Note A and never overwrites Note B
+  for (const mode of ['preview', 'agent']) {
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: mode,
+      tabA: { content: 'Stored A', isDirty: false },
+      tabB: { content: 'Stored B', isDirty: false },
+      primaryValue: 'Live Primary A',
+      secondaryValue: 'Live Secondary B'
+    });
+
+    await h.sandbox.copyAsRichText();
+
+    assert.equal(h.copiedRichText.length, 1);
+    assert.equal(h.copiedRichText[0].text, 'Live Primary A', `copyAsRichText in ${mode} mode must copy Note A`);
+    assert.equal(h.tabA.content, 'Live Primary A');
+    assert.equal(h.tabB.content, 'Stored B', `copyAsRichText in ${mode} mode must not overwrite Note B`);
+    assert.equal(h.tabB.isDirty, false, `copyAsRichText in ${mode} mode must leave Note B clean`);
+  }
+
+  // 11b. copyAsRichText in dual-editor secondary focus copies Note B and leaves Note A untouched
+  {
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'editor',
+      tabA: { content: 'Stored A', isDirty: false },
+      tabB: { content: 'Stored B', isDirty: false },
+      primaryValue: 'Live Primary A',
+      secondaryValue: 'Live Secondary B'
+    });
+
+    await h.sandbox.copyAsRichText();
+
+    assert.equal(h.copiedRichText.length, 1);
+    assert.equal(h.copiedRichText[0].text, 'Live Secondary B');
+    assert.equal(h.tabB.content, 'Live Secondary B');
+    assert.equal(h.tabA.content, 'Stored A');
+  }
+
+  // 12. triggerAICorrection under secondary preview/agent focus mutates Note A only and registers on tabA
+  for (const mode of ['preview', 'agent']) {
+    const primaryBefore = 'Primary typo sentence';
+    const secondaryBefore = 'Secondary untouched note';
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: mode,
+      tabA: { content: primaryBefore, isDirty: false },
+      tabB: { content: secondaryBefore, isDirty: false },
+      primaryValue: primaryBefore,
+      secondaryValue: secondaryBefore,
+      primarySelStart: 0,
+      primarySelEnd: primaryBefore.length
+    });
+
+    await h.sandbox.triggerAICorrection();
+    await new Promise((r) => setImmediate(r));
+
+    assert.ok(h.editorEl.value.includes('[aiCorrectingAnchor]'), `AI correction in ${mode} mode must insert anchor in primary editor`);
+    assert.equal(h.tabA.content, h.editorEl.value);
+    assert.equal(h.tabA.isDirty, true);
+    assert.equal(h.pendingRequests[0].info.tabId, 'tab-a');
+    assert.equal(h.editorSecondary.value, secondaryBefore);
+    assert.equal(h.tabB.content, secondaryBefore, `AI correction in ${mode} mode must not overwrite Note B`);
+    assert.equal(h.tabB.isDirty, false);
+    assert.ok(h.calls.some((c) => c[0] === 'updateLineNumbers'));
+    assert.ok(!h.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
+  }
+
+  // 12b. triggerAICorrection in dual-editor secondary focus mutates Note B only
+  {
+    const primaryBefore = 'Primary untouched';
+    const secondaryBefore = 'Secondary typo sentence';
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'editor',
+      tabA: { content: primaryBefore, isDirty: false },
+      tabB: { content: secondaryBefore, isDirty: false },
+      primaryValue: primaryBefore,
+      secondaryValue: secondaryBefore,
+      secondarySelStart: 0,
+      secondarySelEnd: secondaryBefore.length
+    });
+
+    await h.sandbox.triggerAICorrection();
+    await new Promise((r) => setImmediate(r));
+
+    assert.ok(h.editorSecondary.value.includes('[aiCorrectingAnchor]'));
+    assert.equal(h.tabB.content, h.editorSecondary.value);
+    assert.equal(h.tabB.isDirty, true);
+    assert.equal(h.pendingRequests[0].info.tabId, 'tab-b');
+    assert.equal(h.editorEl.value, primaryBefore);
+    assert.equal(h.tabA.content, primaryBefore);
+    assert.equal(h.tabA.isDirty, false);
+    assert.ok(h.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
+    assert.ok(!h.calls.some((c) => c[0] === 'updateLineNumbers'));
+  }
+
+  // 13. triggerClipboardImageOCR under secondary preview/agent focus targets Note A only
+  for (const mode of ['preview', 'agent']) {
+    const primaryBefore = 'Primary note';
+    const secondaryBefore = 'Secondary note';
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: mode,
+      tabA: { content: primaryBefore, isDirty: false },
+      tabB: { content: secondaryBefore, isDirty: false },
+      primaryValue: primaryBefore,
+      secondaryValue: secondaryBefore,
+      primarySelStart: primaryBefore.length,
+      primarySelEnd: primaryBefore.length
+    });
+
+    await h.sandbox.triggerClipboardImageOCR();
+
+    assert.ok(h.editorEl.value.includes('ocrTranscribingAnchor'), `OCR in ${mode} mode must insert anchor in primary editor`);
+    assert.equal(h.tabA.content, h.editorEl.value);
+    assert.equal(h.tabA.isDirty, true);
+    assert.equal(h.pendingRequests[0].info.tabId, 'tab-a');
+    assert.equal(h.editorSecondary.value, secondaryBefore);
+    assert.equal(h.tabB.content, secondaryBefore, `OCR in ${mode} mode must not overwrite Note B`);
+    assert.equal(h.tabB.isDirty, false);
+    assert.ok(h.calls.some((c) => c[0] === 'updateLineNumbers'));
+    assert.ok(!h.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
+  }
+
+  // 13b. triggerClipboardImageOCR in dual-editor secondary focus and with explicit targetEditor
+  {
+    const primaryBefore = 'Primary note';
+    const secondaryBefore = 'Secondary note';
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'primary',
+      secondaryViewMode: 'editor',
+      tabA: { content: primaryBefore, isDirty: false },
+      tabB: { content: secondaryBefore, isDirty: false },
+      primaryValue: primaryBefore,
+      secondaryValue: secondaryBefore,
+      secondarySelStart: secondaryBefore.length,
+      secondarySelEnd: secondaryBefore.length
+    });
+
+    // Explicit targetEditor = editorSecondary while activePane === 'primary'
+    await h.sandbox.triggerClipboardImageOCR(null, h.editorSecondary);
+
+    assert.ok(h.editorSecondary.value.includes('ocrTranscribingAnchor'));
+    assert.equal(h.tabB.content, h.editorSecondary.value);
+    assert.equal(h.tabB.isDirty, true);
+    assert.equal(h.pendingRequests[0].info.tabId, 'tab-b');
+    assert.equal(h.editorEl.value, primaryBefore);
+    assert.equal(h.tabA.content, primaryBefore);
+    assert.equal(h.tabA.isDirty, false);
+    assert.ok(h.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
+    assert.ok(!h.calls.some((c) => c[0] === 'updateLineNumbers'));
+  }
+
+  // 14. updateStatusBar displays cursor, char count, and encoding from the same active pane
+  for (const mode of ['preview', 'agent']) {
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: mode,
+      tabA: { content: 'abc\ndef', encoding: 'UTF-8' },
+      tabB: { content: '0123456789', encoding: 'Shift_JIS' },
+      primaryValue: 'abc\ndef',
+      primarySelStart: 5,
+      primarySelEnd: 5,
+      secondaryValue: '0123456789',
+      secondarySelStart: 2,
+      secondarySelEnd: 2
+    });
+
+    h.sandbox.updateStatusBar();
+
+    assert.equal(h.statCursor.textContent, 'lineCol:{"line":2,"col":2}');
+    assert.equal(h.statChars.textContent, 'charCount:{"count":7}');
+    assert.equal(h.statEncoding.textContent, 'UTF-8', `updateStatusBar in ${mode} mode must show Note A encoding`);
+  }
+  {
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'editor',
+      tabA: { content: 'abc\ndef', encoding: 'UTF-8' },
+      tabB: { content: '0123456789', encoding: 'Shift_JIS' },
+      primaryValue: 'abc\ndef',
+      primarySelStart: 5,
+      primarySelEnd: 5,
+      secondaryValue: '0123456789',
+      secondarySelStart: 2,
+      secondarySelEnd: 2
+    });
+
+    h.sandbox.updateStatusBar();
+
+    assert.equal(h.statCursor.textContent, 'lineCol:{"line":1,"col":3}');
+    assert.equal(h.statChars.textContent, 'charCount:{"count":10}');
+    assert.equal(h.statEncoding.textContent, 'Shift_JIS', 'updateStatusBar in dual-editor secondary focus must show Note B encoding');
+  }
+
+  // 15. openAgentPane transitioning from dual-editor split leaves getActiveTab/getActivePaneTarget on primary Note A
+  {
+    const h = createSplitHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'editor',
+      tabA: { content: 'Primary A', encoding: 'UTF-8' },
+      tabB: { content: 'Secondary B', encoding: 'Shift_JIS' },
+      primaryValue: 'Primary A',
+      secondaryValue: 'Secondary B edited'
+    });
+
+    await h.sandbox.openAgentPane();
+
+    assert.equal(h.sandbox.secondaryViewMode, 'agent');
+    assert.equal(h.sandbox.activePane, 'secondary');
+    assert.equal(h.tabB.content, 'Secondary B edited', 'openAgentPane must flush secondary editor before switching to agent');
+    assert.strictEqual(h.sandbox.getActiveTab(), h.tabA, 'getActiveTab must resolve to primary tab in agent mode');
+    const target = h.sandbox.getActivePaneTarget();
+    assert.equal(target.pane, 'primary');
+    assert.strictEqual(target.editor, h.editorEl);
+    assert.strictEqual(target.tab, h.tabA);
+    assert.equal(h.statEncoding.textContent, 'UTF-8', 'openAgentPane must refresh status bar to primary tab');
   }
 
   console.log('All split-pane targeting regression tests passed.');
