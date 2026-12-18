@@ -1,0 +1,576 @@
+// Regression tests for interactive intent override toasts, rollback, correction learning loop,
+// staged CLI/Agent execution, plain-language EN/JA copy, and localized diagram instructions.
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8');
+const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+const IntentRouter = require('./intent_router.js');
+
+function extractFunction(src, headerRe) {
+  const m = headerRe.exec(src);
+  assert.ok(m, `Could not find function matching ${headerRe}`);
+  const openIdx = src.indexOf('{', m.index);
+  let depth = 0;
+  for (let i = openIdx; i < src.length; i++) {
+    if (src[i] === '{') depth++;
+    else if (src[i] === '}') {
+      depth--;
+      if (depth === 0) return src.slice(m.index, i + 1);
+    }
+  }
+  throw new Error(`Unclosed function for ${headerRe}`);
+}
+
+const presetsMatch = appSrc.match(/const\s+INLINE_REWRITE_PRESETS\s*=\s*\[[\s\S]*?\];/);
+assert.ok(presetsMatch, 'INLINE_REWRITE_PRESETS must exist in app.js');
+
+const isJaFnSrc = extractFunction(appSrc, /function\s+isJapanesePromptContext\s*\(/);
+const resolvePresetFnSrc = extractFunction(appSrc, /function\s+resolveInlineRewritePresetInstruction\s*\(/);
+const execFnSrc = extractFunction(appSrc, /async\s+function\s+executeInlinePromptQuery\s*\(/);
+
+function makeMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem: (k) => (map.has(k) ? map.get(k) : null),
+    setItem: (k, v) => map.set(k, String(v))
+  };
+}
+
+function makeHarness({
+  lang = 'en',
+  targetText = 'The launch timeline depends on API stability.',
+  inputValue = '',
+  semanticEnabled = true,
+  hasActiveAgentSession = true,
+  agentAlreadyOpen = false,
+  routeResponse = null,
+  storage = makeMemoryStorage(),
+} = {}) {
+  const shownMessages = [];
+  const queryLLMCalls = [];
+  const startLlmCalls = [];
+  const searchOpenCalls = [];
+  const agentSendCalls = [];
+  const cancelledRewriteIds = [];
+  const cancelledTaskIds = [];
+  const cancelledImageIds = [];
+  const pendingRequests = new Map();
+  let searchCloseCalls = 0;
+  let agentOpenCalls = 0;
+  let secondaryCloseCalls = 0;
+  let cliOpenCalls = 0;
+  let cliCloseCalls = 0;
+  let cliGenerateCalls = 0;
+  let infographicCalls = 0;
+  let routerCalls = 0;
+  let reqSeq = 0;
+
+  const editor = {
+    value: targetText,
+    selectionStart: 0,
+    selectionEnd: targetText.length,
+    setSelectionRange(s, e) {
+      this.selectionStart = s;
+      this.selectionEnd = e;
+    }
+  };
+
+  const inlinePromptInput = {
+    value: inputValue,
+    focus() {}
+  };
+
+  const cliFilterInput = {
+    value: '',
+    focused: false,
+    focus() { this.focused = true; }
+  };
+
+  const curTab = {
+    id: 1,
+    title: 'notes.md',
+    path: '/tmp/notes.md',
+    content: targetText,
+    isDirty: false,
+    isAutoTitle: false,
+    encoding: 'UTF-8'
+  };
+
+  const searchWb = {
+    openForRpc(opts) { searchOpenCalls.push(opts); },
+    close() { searchCloseCalls++; }
+  };
+
+  const agentCtrl = {
+    getActiveSession() {
+      return hasActiveAgentSession ? { id: 'sess_1', running: true } : null;
+    },
+    sendTextToActive(text) {
+      agentSendCalls.push(text);
+      return hasActiveAgentSession;
+    }
+  };
+
+  const wrappedRouter = {
+    routeIntent: async (opts) => {
+      routerCalls++;
+      if (typeof routeResponse === 'function') {
+        return routeResponse(opts);
+      }
+      return IntentRouter.routeIntent(Object.assign({}, opts, { storage }));
+    },
+    recordCorrection: (historyId, correctedTo, opts) => {
+      return IntentRouter.recordCorrection(historyId, correctedTo, Object.assign({}, opts, { storage }));
+    }
+  };
+
+  const ctx = {
+    config: {
+      general: { language: lang, aiChoiceMade: true, sykiDiagramEnabled: false },
+      action: { enabled: true, intentRouter: true },
+      semantic: { enabled: semanticEnabled },
+      text: { provider: 'openai', model: 'gpt-4o-mini' }
+    },
+    currentInlinePromptContext: {
+      tabId: 1,
+      mode: 'ask',
+      target: {
+        kind: targetText ? 'selection' : 'none',
+        text: targetText,
+        start: 0,
+        end: targetText.length
+      },
+      insertPos: targetText.length
+    },
+    inlinePromptInput,
+    inlinePromptBar: { classList: { remove() {}, add() {}, contains() { return false; } } },
+    cliFilterInput,
+    cliBarFade: { markTyped() {} },
+    isSplitMode: agentAlreadyOpen,
+    secondaryViewMode: agentAlreadyOpen ? 'agent' : 'closed',
+    btnAgentSide: null,
+    lastInlineBarVoiceAt: 0,
+    diagramDownloading: false,
+    liteDownloading: false,
+    activeTabId: 1,
+    isPreviewMode: false,
+    secondaryTabId: null,
+    editorSecondary: null,
+    window: {
+      backend: {
+        getScrapDir: async () => '',
+        queryLLMAsync: (reqId, prompt, cfgJson) => {
+          queryLLMCalls.push({ reqId, prompt, cfgJson });
+        }
+      },
+      IntentRouter: wrappedRouter,
+      SykiDiagram: null,
+      SecretStrip: null,
+      NoteTitle: null
+    },
+    t: (key, params) => {
+      let s = (I18N[lang] && I18N[lang][key]) || key;
+      if (params && typeof params === 'object') {
+        for (const [k, v] of Object.entries(params)) {
+          s = s.replace(`{${k}}`, String(v));
+        }
+      }
+      return s;
+    },
+    ensureFeature: async () => {},
+    getTab: (id) => (id === 1 ? curTab : null),
+    closeInlinePromptBar: () => { ctx.currentInlinePromptContext = null; },
+    showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+    isLlmConfigured: () => true,
+    refreshAskContext: () => true,
+    markAiChoiceMade: () => {},
+    needsCloudConsent: () => false,
+    editorForTab: () => editor,
+    ensureSearchWorkbench: () => searchWb,
+    openAgentPane: async () => {
+      agentOpenCalls++;
+      ctx.isSplitMode = true;
+      ctx.secondaryViewMode = 'agent';
+    },
+    closeSecondaryPane: () => {
+      secondaryCloseCalls++;
+      ctx.isSplitMode = false;
+      ctx.secondaryViewMode = 'closed';
+    },
+    ensureAgentController: () => agentCtrl,
+    openCommandBar: () => { cliOpenCalls++; },
+    closeCliFilterBar: () => { cliCloseCalls++; },
+    generateAiCliCommand: () => { cliGenerateCalls++; },
+    generateImageFromMermaid: async () => {
+      infographicCalls++;
+      return 'img_1';
+    },
+    cancelImageRead: (reqId, opts) => {
+      cancelledImageIds.push({ reqId, opts });
+      return true;
+    },
+    cancelRewriteRequest: (reqId, opts) => {
+      cancelledRewriteIds.push({ reqId, opts });
+      const info = pendingRequests.get(reqId);
+      if (!info) return false;
+      pendingRequests.delete(reqId);
+      editor.value = editor.value.replace(info.anchorId, info.originalText);
+      curTab.content = editor.value;
+      curTab.isDirty = info.baseline ? info.baseline.dirty : false;
+      return true;
+    },
+    cancelLlmTask: (reqId, opts) => {
+      cancelledTaskIds.push({ reqId, opts });
+      const info = pendingRequests.get(reqId);
+      if (!info) return false;
+      pendingRequests.delete(reqId);
+      editor.value = editor.value.replace(info.anchorId, '');
+      curTab.content = editor.value;
+      return true;
+    },
+    applyAnchorReplacement: (tabId, anchor, replacement) => {
+      if (tabId !== 1) return false;
+      editor.value = editor.value.replace(anchor, replacement);
+      curTab.content = editor.value;
+      return true;
+    },
+    resolveRoutedTextModelAsync: async ({ promptPayload }) => ({
+      prompt: promptPayload,
+      cfg: { provider: 'openai', model: 'gpt-4o-mini' },
+      by: 'default'
+    }),
+    resolveSlotForCfg: () => 'text',
+    applyNerveRoutingToPrompt: async ({ promptPayload }) => ({
+      promptPayload,
+      injectedNerves: [],
+      nerveVersion: null,
+      slot: 'text'
+    }),
+    preparePromptWithPiiMaskAsync: async (prompt) => ({
+      cancelled: false,
+      prompt,
+      mappings: [],
+      piiSummary: null
+    }),
+    genReqId: (prefix) => `${prefix}${++reqSeq}`,
+    uniqueAnchorLabel: (_tabId, label) => label,
+    trimmedSpan: (_val, start, end) => ({ start, end }),
+    holdsWaitingAnchor: () => false,
+    insertTextWithUndo: (text, ed) => {
+      const s = ed.selectionStart;
+      const e = ed.selectionEnd;
+      ed.value = ed.value.slice(0, s) + text + ed.value.slice(e);
+      ed.selectionStart = s + text.length;
+      ed.selectionEnd = s + text.length;
+    },
+    renderTabs: () => {},
+    updateSecondaryLineNumbers: () => {},
+    updateLineNumbers: () => {},
+    updateStatusBar: () => {},
+    registerPendingLLMRequest: (reqId, info) => { pendingRequests.set(reqId, info); },
+    updateLLMIndicator: () => {},
+    queryDecisionModel: async () => ({ choiceId: 'ask_ai', by: 'decision', ok: true }),
+    startLlmTask: async (opts) => {
+      const reqId = `llm_${++reqSeq}`;
+      startLlmCalls.push(Object.assign({ reqId }, opts));
+      pendingRequests.set(reqId, { tabId: opts.tabId, anchorId: opts.anchorText, isTask: true });
+      return reqId;
+    },
+    console
+  };
+
+  vm.createContext(ctx);
+  vm.runInContext(
+    `${presetsMatch[0]}\n${isJaFnSrc}\n${resolvePresetFnSrc}\n${execFnSrc}\nthis.executeInlinePromptQuery = executeInlinePromptQuery;`,
+    ctx
+  );
+
+  return {
+    run: () => ctx.executeInlinePromptQuery(),
+    getState: () => ({
+      shownMessages,
+      queryLLMCalls,
+      startLlmCalls,
+      searchOpenCalls,
+      searchCloseCalls,
+      agentOpenCalls,
+      agentSendCalls,
+      secondaryCloseCalls,
+      cliOpenCalls,
+      cliCloseCalls,
+      cliGenerateCalls,
+      infographicCalls,
+      cancelledRewriteIds,
+      cancelledTaskIds,
+      cancelledImageIds,
+      routerCalls,
+      editorValue: editor.value,
+      selectionStart: editor.selectionStart,
+      selectionEnd: editor.selectionEnd,
+      cliValue: cliFilterInput.value,
+      cliFocused: cliFilterInput.focused,
+      isDirty: curTab.isDirty,
+      history: IntentRouter.loadHistory(storage)
+    })
+  };
+}
+
+function findAction(toast, label) {
+  const opts = toast && toast.opts;
+  if (!opts) return null;
+  if (opts.action && opts.action.label === label) return opts.action;
+  if (Array.isArray(opts.actions)) {
+    return opts.actions.find((a) => a && a.label === label) || null;
+  }
+  return null;
+}
+
+test('i18n routing toast strings have zero Intent -> / 意図判定 -> jargon in EN and JA', () => {
+  const keys = [
+    'intentRoutedSearchSemantic',
+    'intentRoutedSearchGrep',
+    'intentRoutedDiagram',
+    'intentRoutedEditNote',
+    'intentRoutedSendAgent',
+    'intentRoutedSendAgentNoSession',
+    'intentRoutedRunCli',
+    'intentRoutedInfographic',
+    'intentOverrideAskAi',
+    'intentSendToAgentConfirm'
+  ];
+  for (const lang of ['en', 'ja']) {
+    for (const k of keys) {
+      const val = I18N[lang][k];
+      assert.equal(typeof val, 'string', `${lang}.${k} must exist`);
+      assert.ok(val.trim().length > 0, `${lang}.${k} must be non-empty`);
+      assert.doesNotMatch(val, /Intent\s*->/i, `${lang}.${k} must not contain Intent -> jargon`);
+      assert.doesNotMatch(val, /意図判定\s*->/, `${lang}.${k} must not contain 意図判定 -> jargon`);
+    }
+  }
+});
+
+test('edit_note override cancels rewrite, restores original text/selection with no anchor, records correction, and runs Ask AI without re-routing', async () => {
+  const storage = makeMemoryStorage();
+  const original = 'The launch timeline depends on API stability.';
+  const h = makeHarness({
+    lang: 'en',
+    targetText: original,
+    inputValue: 'summarize the risks here',
+    storage
+  });
+
+  await h.run();
+  let st = h.getState();
+  assert.equal(st.routerCalls, 1);
+  assert.equal(st.queryLLMCalls.length, 1, 'Rewrite dispatched initially');
+  assert.notEqual(st.editorValue, original, 'Waiting anchor temporarily replaced selection');
+
+  const toast = st.shownMessages[st.shownMessages.length - 1];
+  assert.equal(toast.msg, I18N.en.intentRoutedEditNote);
+  assert.equal(toast.duration, 0, 'Interactive toast must not auto-dismiss');
+  const overrideBtn = findAction(toast, I18N.en.intentOverrideAskAi);
+  assert.ok(overrideBtn, 'Toast must offer Ask AI instead button');
+
+  overrideBtn.onClick();
+  await new Promise((r) => setTimeout(r, 20));
+
+  st = h.getState();
+  assert.equal(st.cancelledRewriteIds.length, 1, 'Pending rewrite must be cancelled');
+  assert.equal(st.cancelledRewriteIds[0].opts.silent, true);
+  assert.equal(st.routerCalls, 1, 'Override must bypass IntentRouter');
+  assert.equal(st.startLlmCalls.length, 1, 'Original prompt must run as standard Ask AI');
+  assert.ok(st.editorValue.startsWith(original), 'Original text must be restored cleanly');
+  assert.ok(!st.editorValue.includes(I18N.en.aiCorrectingAnchor), 'No rewrite waiting anchor left behind');
+  assert.equal(st.history.length, 1);
+  assert.equal(st.history[0].route, 'edit_note');
+  assert.equal(st.history[0].correctedTo, 'ask_ai');
+});
+
+test('run_cli stages prompt without auto-generating/executing command and supports Ask AI override', async () => {
+  const storage = makeMemoryStorage();
+  const h = makeHarness({
+    lang: 'en',
+    inputValue: 'ping 8.8.8.8 and check latency',
+    storage
+  });
+
+  await h.run();
+  let st = h.getState();
+  assert.equal(st.cliOpenCalls, 1);
+  assert.equal(st.cliGenerateCalls, 0, 'Must NOT auto-run generateAiCliCommand on routed prompt');
+  assert.equal(st.cliValue, 'ping 8.8.8.8 and check latency');
+  assert.equal(st.cliFocused, true);
+
+  const toast = st.shownMessages[st.shownMessages.length - 1];
+  assert.equal(toast.msg, I18N.en.intentRoutedRunCli);
+  const overrideBtn = findAction(toast, I18N.en.intentOverrideAskAi);
+  assert.ok(overrideBtn);
+
+  overrideBtn.onClick();
+  await new Promise((r) => setTimeout(r, 20));
+
+  st = h.getState();
+  assert.equal(st.cliCloseCalls, 1, 'Override closes staged CLI bar');
+  assert.equal(st.routerCalls, 1, 'Override bypasses IntentRouter');
+  assert.equal(st.startLlmCalls.length, 1, 'Runs as standard Ask AI');
+  assert.equal(st.history[0].correctedTo, 'ask_ai');
+});
+
+test('send_agent stages prompt without auto-injecting into PTY, supports confirm and Ask AI override', async () => {
+  const storage = makeMemoryStorage();
+  const h = makeHarness({
+    lang: 'en',
+    inputValue: 'エージェントにテスト修正を依頼',
+    hasActiveAgentSession: true,
+    agentAlreadyOpen: false,
+    storage
+  });
+
+  await h.run();
+  let st = h.getState();
+  assert.equal(st.agentOpenCalls, 1);
+  assert.equal(st.agentSendCalls.length, 0, 'Must NOT auto-inject text into PTY without user confirmation');
+
+  const toast = st.shownMessages[st.shownMessages.length - 1];
+  assert.equal(toast.msg, I18N.en.intentRoutedSendAgent);
+  const confirmBtn = findAction(toast, I18N.en.intentSendToAgentConfirm);
+  const overrideBtn = findAction(toast, I18N.en.intentOverrideAskAi);
+  assert.ok(confirmBtn, 'Must offer Send to Agent confirmation button');
+  assert.ok(overrideBtn, 'Must offer Ask AI instead override button');
+
+  // Confirming explicitly sends text to active session
+  confirmBtn.onClick();
+  assert.equal(h.getState().agentSendCalls.length, 1);
+  assert.equal(h.getState().agentSendCalls[0], 'エージェントにテスト修正を依頼');
+
+  // Overriding closes newly opened agent pane, records correction, and runs Ask AI
+  overrideBtn.onClick();
+  await new Promise((r) => setTimeout(r, 20));
+  st = h.getState();
+  assert.equal(st.secondaryCloseCalls, 1);
+  assert.equal(st.routerCalls, 1);
+  assert.equal(st.startLlmCalls.length, 1);
+  assert.equal(st.history[0].correctedTo, 'ask_ai');
+});
+
+test('diagram route localizes Mermaid instruction for EN vs JA and supports Ask AI override', async () => {
+  // English prompt under EN UI -> English Mermaid instruction
+  {
+    const storage = makeMemoryStorage();
+    const h = makeHarness({
+      lang: 'en',
+      targetText: 'Login workflow steps',
+      inputValue: 'draw a diagram of login sequence',
+      storage
+    });
+    await h.run();
+    let st = h.getState();
+    assert.equal(st.startLlmCalls.length, 1);
+    assert.match(st.startLlmCalls[0].prompt, /Create a concise Mermaid diagram/i);
+    assert.doesNotMatch(st.startLlmCalls[0].prompt, /簡潔に図解してください/);
+
+    const toast = st.shownMessages[st.shownMessages.length - 1];
+    assert.equal(toast.msg, I18N.en.intentRoutedDiagram);
+    const overrideBtn = findAction(toast, I18N.en.intentOverrideAskAi);
+    assert.ok(overrideBtn);
+
+    overrideBtn.onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    st = h.getState();
+    assert.equal(st.cancelledTaskIds.length, 1, 'Original diagram task must be cancelled');
+    assert.equal(st.startLlmCalls.length, 2, 'Override runs standard Ask AI');
+    assert.doesNotMatch(st.startLlmCalls[1].prompt, /Create a concise Mermaid diagram/i);
+    assert.equal(st.history[0].correctedTo, 'ask_ai');
+  }
+
+  // Japanese prompt -> Japanese Mermaid instruction
+  {
+    const storage = makeMemoryStorage();
+    const h = makeHarness({
+      lang: 'en',
+      targetText: 'Login workflow steps',
+      inputValue: '認証フローを図にして',
+      storage
+    });
+    await h.run();
+    const st = h.getState();
+    assert.equal(st.startLlmCalls.length, 1);
+    assert.match(st.startLlmCalls[0].prompt, /Mermaid図.*簡潔に図解してください/);
+  }
+});
+
+test('search_semantic, search_grep, and infographic routes show interactive override toasts and roll back cleanly', async () => {
+  // search_semantic
+  {
+    const storage = makeMemoryStorage();
+    const h = makeHarness({
+      lang: 'en',
+      inputValue: 'semantic search auth timeout',
+      semanticEnabled: true,
+      storage
+    });
+    await h.run();
+    let st = h.getState();
+    assert.equal(st.searchOpenCalls.length, 1);
+    const toast = st.shownMessages[st.shownMessages.length - 1];
+    assert.equal(toast.msg, I18N.en.intentRoutedSearchSemantic);
+    findAction(toast, I18N.en.intentOverrideAskAi).onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    st = h.getState();
+    assert.equal(st.searchCloseCalls, 1);
+    assert.equal(st.startLlmCalls.length, 1);
+    assert.equal(st.history[0].correctedTo, 'ask_ai');
+  }
+
+  // search_grep
+  {
+    const storage = makeMemoryStorage();
+    const h = makeHarness({
+      lang: 'en',
+      inputValue: 'grep rpc_dispatch',
+      storage
+    });
+    await h.run();
+    let st = h.getState();
+    assert.equal(st.searchOpenCalls.length, 1);
+    const toast = st.shownMessages[st.shownMessages.length - 1];
+    assert.equal(toast.msg, I18N.en.intentRoutedSearchGrep);
+    findAction(toast, I18N.en.intentOverrideAskAi).onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    st = h.getState();
+    assert.equal(st.searchCloseCalls, 1);
+    assert.equal(st.startLlmCalls.length, 1);
+    assert.equal(st.history[0].correctedTo, 'ask_ai');
+  }
+
+  // infographic
+  {
+    const storage = makeMemoryStorage();
+    const h = makeHarness({
+      lang: 'en',
+      inputValue: 'turn this into an infographic',
+      storage
+    });
+    await h.run();
+    let st = h.getState();
+    assert.equal(st.infographicCalls, 1);
+    const toast = st.shownMessages[st.shownMessages.length - 1];
+    assert.equal(toast.msg, I18N.en.intentRoutedInfographic);
+    findAction(toast, I18N.en.intentOverrideAskAi).onClick();
+    await new Promise((r) => setTimeout(r, 20));
+    st = h.getState();
+    assert.equal(st.cancelledImageIds.length, 1);
+    assert.equal(st.cancelledImageIds[0].reqId, 'img_1');
+    assert.equal(st.startLlmCalls.length, 1);
+    assert.equal(st.history[0].correctedTo, 'ask_ai');
+  }
+});

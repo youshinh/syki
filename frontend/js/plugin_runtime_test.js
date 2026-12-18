@@ -1176,12 +1176,14 @@ export default {
       const spoofedEvents = [];
       hostPlatform.syki.sys.on('file:save', (ev) => spoofedEvents.push(ev));
 
-      const statuses = await hostPlatform.pluginManager.loadAll([
+      const trustedStatuses = await hostPlatform.pluginManager.loadAll([
         { id: 'trusted-plugin', name: 'Trusted Plugin', url: pathToFileURL(trustedPath).href },
+      ]);
+      const statuses = await hostPlatform.pluginManager.loadAll([
         { id: 'untrusted-plugin', name: 'Untrusted Plugin', url: pathToFileURL(untrustedPath).href },
       ]);
-      assert.strictEqual(statuses[0].status, 'active', 'trusted-plugin failed: ' + statuses[0].lastError);
-      assert.strictEqual(statuses[1].status, 'active', 'untrusted-plugin failed: ' + statuses[1].lastError);
+      assert.strictEqual(trustedStatuses[0].status, 'active', 'trusted-plugin failed: ' + trustedStatuses[0].lastError);
+      assert.strictEqual(statuses.find((s) => s.id === 'untrusted-plugin').status, 'active', 'untrusted-plugin failed: ' + (statuses.find((s) => s.id === 'untrusted-plugin').lastError || ''));
 
       // Give fire-and-forget worker registerCommand message a tick to be processed by host
       await new Promise((r) => setTimeout(r, 30));
@@ -1521,6 +1523,567 @@ export default {
       assert.strictEqual(unhandled.length, 0, 'no unhandled rejections during crash teardown');
 
       platform.dispose();
+    } finally {
+      process.removeListener('unhandledRejection', onUnhandled);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  // Per-plugin lifecycle tokens, concurrent cancellation, init timeout, bounded parallel loadAll,
+  // declarative panel rejection handling, and worker callback cleanup
+  {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
+    const { pathToFileURL } = require('url');
+    const wt = require('worker_threads');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-lifecycle-hardening-'));
+    const unhandled = [];
+    const onUnhandled = (reason) => { unhandled.push(reason); };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      // 1) Concurrent unload / remove / disposeAll during policyCheck never starts plugin or leaves stale scopes
+      {
+        const host = makeFakeHost();
+        const gates = {
+          'p-unload': deferred(),
+          'p-remove': deferred(),
+          'p-dispose': deferred(),
+        };
+        const imported = [];
+        const mgr = Runtime.createPluginManager({
+          hostApi: host.hostApi,
+          policyCheck: async (entry) => {
+            await gates[entry.id].promise;
+            return { allowed: true, permissions: [] };
+          },
+          importer: async (url) => {
+            imported.push(url);
+            return { init() {} };
+          },
+        });
+
+        const loadPromise = mgr.loadAll([
+          { id: 'p-unload', name: 'Unload Policy' },
+          { id: 'p-remove', name: 'Remove Policy' },
+          { id: 'p-dispose', name: 'Dispose Policy' },
+        ]);
+
+        // Wait a microtask so all three enter policyCheck
+        await Promise.resolve();
+        mgr.unload('p-unload');
+        mgr.remove('p-remove');
+        mgr.disposeAll();
+
+        gates['p-unload'].resolve();
+        gates['p-remove'].resolve();
+        gates['p-dispose'].resolve();
+        await loadPromise;
+
+        assert.strictEqual(imported.length, 0, 'cancelled loads during policyCheck must not invoke importer');
+        assert.strictEqual(mgr.getScope('p-unload'), null);
+        assert.strictEqual(mgr.getScope('p-remove'), null);
+        assert.strictEqual(mgr.getScope('p-dispose'), null);
+        const statuses = mgr.getStatus();
+        assert.strictEqual(statuses.find((s) => s.id === 'p-unload').status, 'unloaded');
+        assert.strictEqual(statuses.find((s) => s.id === 'p-remove'), undefined);
+        assert.strictEqual(statuses.find((s) => s.id === 'p-dispose').status, 'unloaded');
+      }
+
+      // 2) Superseded load finally must NOT clear startup circuit breaker for a newer reload
+      {
+        const host = makeFakeHost();
+        const storage = makeFakeStorage();
+        const breaker = Runtime.createCircuitBreaker(storage);
+        const rev1Gate = deferred();
+        const rev2Gate = deferred();
+        const rev2Started = deferred();
+
+        const mgr = Runtime.createPluginManager({
+          policyCheck: () => ({ allowed: true, permissions: [] }),
+          breaker,
+          hostApi: host.hostApi,
+          initTimeoutMs: 5000,
+          importer: async (url) => {
+            if (url.includes('/r/1/')) {
+              return {
+                async init(api) {
+                  api.registerAction({ id: 'race-act', label: 'Rev 1', run: () => 'r1' });
+                  await rev1Gate.promise;
+                },
+              };
+            }
+            return {
+              async init(api) {
+                rev2Started.resolve();
+                await rev2Gate.promise;
+                api.registerAction({ id: 'race-act', label: 'Rev 2', run: () => 'r2' });
+              },
+            };
+          },
+        });
+
+        const load1 = mgr.loadAll([{ id: 'race-p', rev: 1 }]);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.strictEqual(breaker.isTripped('race-p'), true, 'breaker must be active during rev 1 init');
+
+        // Start reload(2) while rev 1 is still in init
+        const load2 = mgr.reload('race-p', 2);
+        await rev2Started.promise;
+        assert.strictEqual(breaker.isTripped('race-p'), true, 'breaker must remain active during rev 2 init');
+
+        // Let rev 1 settle/exit while rev 2 is STILL initializing
+        rev1Gate.resolve();
+        await load1;
+        assert.strictEqual(breaker.isTripped('race-p'), true, 'superseded rev 1 finally must NOT clear rev 2 breaker');
+
+        // Finish rev 2
+        rev2Gate.resolve();
+        const rec2 = await load2;
+        assert.strictEqual(rec2.status, 'active');
+        assert.strictEqual(breaker.isTripped('race-p'), false, 'rev 2 completion must clear breaker');
+        assert.strictEqual(host.actions.get('race-act').label, 'Rev 2');
+        mgr.disposeAll();
+      }
+
+      // 3) Real worker concurrent unload / remove / reload / disposeAll during initPromise + initTimeoutMs
+      {
+        const slowWorkerPath = path.join(tmpDir, 'slow_init.mjs');
+        fs.writeFileSync(slowWorkerPath, `
+export default {
+  id: 'slow-worker',
+  name: 'Slow Worker',
+  apiVersion: 1,
+  async init(api) {
+    await api.editor.getText();
+    await new Promise(() => {});
+  },
+};
+`, 'utf8');
+
+        const fastWorkerPath = path.join(tmpDir, 'fast_init.mjs');
+        fs.writeFileSync(fastWorkerPath, `
+export default {
+  id: 'fast-worker',
+  name: 'Fast Worker',
+  apiVersion: 1,
+  init(api) {
+    api.registerAction({ id: 'fast-act', label: 'Fast', run: () => 'fast-ok' });
+  },
+};
+`, 'utf8');
+
+        // 3a. Unload, remove, disposeAll while worker is awaiting initPromise
+        for (const mode of ['unload', 'remove', 'disposeAll']) {
+          const workerEnteredInit = deferred();
+          const host = makeFakeHost();
+          const storage = makeFakeStorage();
+          const breaker = Runtime.createCircuitBreaker(storage);
+          const customHostApi = Object.assign({}, host.hostApi, {
+            editor: {
+              async getText() {
+                workerEnteredInit.resolve();
+                return 'ok';
+              },
+            },
+          });
+
+          const mgr = Runtime.createPluginManager({
+            policyCheck: () => ({ allowed: true, permissions: [] }),
+            breaker,
+            hostApi: customHostApi,
+            initTimeoutMs: 5000,
+          });
+
+          const loadP = mgr.loadAll([
+            { id: 'slow-worker', url: pathToFileURL(slowWorkerPath).href },
+          ]);
+          await workerEnteredInit.promise;
+
+          if (mode === 'unload') mgr.unload('slow-worker');
+          else if (mode === 'remove') mgr.remove('slow-worker');
+          else mgr.disposeAll();
+
+          await loadP;
+          assert.strictEqual(mgr.getScope('slow-worker'), null, mode + ' must leave zero active scopes');
+          assert.strictEqual(breaker.isTripped('slow-worker'), false, mode + ' must clear breaker lock');
+          if (mode === 'remove') {
+            assert.strictEqual(mgr.getStatus().find((s) => s.id === 'slow-worker'), undefined);
+          } else {
+            assert.strictEqual(mgr.getStatus().find((s) => s.id === 'slow-worker').status, 'unloaded');
+          }
+        }
+
+        // 3b. Hung worker times out after initTimeoutMs, terminates worker, sets error, clears breaker,
+        //     and does NOT block parallel valid plugins in loadAll
+        {
+          const host = makeFakeHost();
+          const storage = makeFakeStorage();
+          const breaker = Runtime.createCircuitBreaker(storage);
+          const mgr = Runtime.createPluginManager({
+            policyCheck: () => ({ allowed: true, permissions: [] }),
+            breaker,
+            hostApi: host.hostApi,
+            initTimeoutMs: 350,
+            maxConcurrentLoads: 2,
+          });
+
+          let fastActiveBeforeTimeout = false;
+          const loadAllP = mgr.loadAll([
+            { id: 'hung-w', url: pathToFileURL(slowWorkerPath).href },
+            { id: 'fast-w1', url: pathToFileURL(fastWorkerPath).href },
+          ]);
+
+          // Poll briefly to verify fast-w1 becomes active well before hung-w times out
+          const pollStart = Date.now();
+          while (Date.now() - pollStart < 280) {
+            if (mgr.getScope('fast-w1')) {
+              fastActiveBeforeTimeout = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 15));
+          }
+          assert.strictEqual(fastActiveBeforeTimeout, true, 'valid plugin must become active without waiting for hung plugin timeout');
+
+          const statuses = await loadAllP;
+          assert.strictEqual(statuses[0].id, 'hung-w');
+          assert.strictEqual(statuses[0].status, 'error');
+          assert.ok(/timed out/i.test(statuses[0].lastError || ''), 'hung worker lastError must mention timeout');
+          assert.strictEqual(mgr.getScope('hung-w'), null, 'timed-out worker must not remain in activeScopes');
+          assert.strictEqual(breaker.isTripped('hung-w'), false, 'timed-out worker must release breaker lock');
+
+          assert.strictEqual(statuses[1].id, 'fast-w1');
+          assert.strictEqual(statuses[1].status, 'active');
+          mgr.disposeAll();
+        }
+      }
+
+      // 4) Bounded concurrency in loadAll respects maxConcurrentLoads
+      {
+        const host = makeFakeHost();
+        let activeCount = 0;
+        let peakActive = 0;
+        const mgr = Runtime.createPluginManager({
+          policyCheck: () => ({ allowed: true, permissions: [] }),
+          hostApi: host.hostApi,
+          maxConcurrentLoads: 2,
+          importer: async () => ({
+            async init() {
+              activeCount += 1;
+              if (activeCount > peakActive) peakActive = activeCount;
+              await new Promise((r) => setTimeout(r, 25));
+              activeCount -= 1;
+            },
+          }),
+        });
+
+        const entries = [
+          { id: 'c1' }, { id: 'c2' }, { id: 'c3' }, { id: 'c4' }, { id: 'c5' },
+        ];
+        const statuses = await mgr.loadAll(entries);
+        assert.strictEqual(statuses.length, 5);
+        assert.deepStrictEqual(statuses.map((s) => s.id), ['c1', 'c2', 'c3', 'c4', 'c5']);
+        assert.strictEqual(statuses.every((s) => s.status === 'active'), true);
+        assert.strictEqual(peakActive, 2, 'loadAll must bound concurrency to maxConcurrentLoads (got ' + peakActive + ')');
+        mgr.disposeAll();
+      }
+
+      // 5) Declarative panel click, input, and submit rejections record errors with zero unhandledRejection,
+      //    while disposal AbortError is ignored
+      {
+        const panelErrPath = path.join(tmpDir, 'panel_errors.mjs');
+        fs.writeFileSync(panelErrPath, `
+export default {
+  id: 'panel-err',
+  name: 'Panel Error Plugin',
+  apiVersion: 1,
+  init(api) {
+    api.mountPanel({
+      id: 'err-panel',
+      slot: 'side-panel',
+      nodes: [
+        {
+          tag: 'button',
+          className: 'btn-throw',
+          textContent: 'Throw',
+          onClick() {
+            throw new Error('click boom');
+          },
+        },
+        {
+          tag: 'input',
+          className: 'inp-throw',
+          name: 'q',
+          value: 'abc',
+          onInput() {
+            return Promise.reject(new Error('input boom'));
+          },
+        },
+        {
+          tag: 'form',
+          className: 'frm-timeout',
+          onSubmit() {
+            return new Promise(() => {});
+          },
+          children: [
+            { tag: 'input', name: 'title', value: 'hello' },
+          ],
+        },
+        {
+          tag: 'button',
+          className: 'btn-abort',
+          textContent: 'Abort',
+          onClick() {
+            return new Promise(() => {});
+          },
+        },
+      ],
+    });
+  },
+};
+`, 'utf8');
+
+        function makeInteractiveElement(tag) {
+          const eventListeners = new Map();
+          const el = {
+            tagName: tag.toUpperCase(),
+            attrs: {},
+            children: [],
+            textContent: '',
+            value: '',
+            name: '',
+            className: '',
+            shadowRoot: null,
+            removed: false,
+            ownerDocument: {
+              createElement(t) { return makeInteractiveElement(t); },
+            },
+            setAttribute(k, v) { this.attrs[k] = v; },
+            getAttribute(k) { return this.attrs[k]; },
+            appendChild(child) { this.children.push(child); return child; },
+            remove() { this.removed = true; },
+            addEventListener(type, fn) {
+              if (!eventListeners.has(type)) eventListeners.set(type, []);
+              eventListeners.get(type).push(fn);
+            },
+            dispatch(type, ev) {
+              const list = eventListeners.get(type) || [];
+              for (const fn of list) fn(ev);
+            },
+            querySelectorAll(selector) {
+              const tags = new Set(selector.split(',').map((s) => s.trim().toUpperCase()));
+              const out = [];
+              const walk = (node) => {
+                for (const c of node.children || []) {
+                  if (tags.has(c.tagName)) out.push(c);
+                  walk(c);
+                }
+              };
+              walk(this);
+              return out;
+            },
+            attachShadow(opts) {
+              const sr = {
+                mode: opts && opts.mode,
+                host: this,
+                children: [],
+                appendChild(child) { this.children.push(child); return child; },
+                replaceChildren() { this.children.length = 0; },
+              };
+              this.shadowRoot = sr;
+              return sr;
+            },
+          };
+          return el;
+        }
+
+        const mountedPanels = new Map();
+        const host = makeFakeHost();
+        const interactiveHostApi = Object.assign({}, host.hostApi, {
+          mountPanel(slot, opts) {
+            const hostEl = makeInteractiveElement('div');
+            mountedPanels.set(opts.id, hostEl);
+            return {
+              host: hostEl,
+              dispose() {
+                hostEl.remove();
+                mountedPanels.delete(opts.id);
+              },
+            };
+          },
+        });
+
+        const mgr = Runtime.createPluginManager({
+          policyCheck: () => ({ allowed: true, permissions: [] }),
+          hostApi: interactiveHostApi,
+          callbackTimeoutMs: 80,
+        });
+
+        const statuses = await mgr.loadAll([
+          { id: 'panel-err', url: pathToFileURL(panelErrPath).href },
+        ]);
+        assert.strictEqual(statuses[0].status, 'active', statuses[0].lastError || '');
+        await new Promise((r) => setTimeout(r, 40));
+
+        const panelHost = mountedPanels.get('err-panel');
+        assert.ok(panelHost && panelHost.shadowRoot, 'declarative error panel must mount');
+        const nodes = panelHost.shadowRoot.children;
+        const btnThrow = nodes.find((n) => n.className === 'btn-throw');
+        const inpThrow = nodes.find((n) => n.className === 'inp-throw');
+        const frmTimeout = nodes.find((n) => n.className === 'frm-timeout');
+        const btnAbort = nodes.find((n) => n.className === 'btn-abort');
+        assert.ok(btnThrow && inpThrow && frmTimeout && btnAbort);
+
+        btnThrow.dispatch('click', {});
+        inpThrow.dispatch('input', {});
+        frmTimeout.dispatch('submit', { preventDefault() {} });
+
+        // Wait for click/input errors and submit timeout (80ms)
+        await new Promise((r) => setTimeout(r, 150));
+
+        const scope = mgr.getScope('panel-err');
+        const errs = scope.getErrors();
+        assert.ok(errs.some((e) => e.message.includes('click boom')), 'click rejection must be recorded');
+        assert.ok(errs.some((e) => e.message.includes('input boom')), 'input rejection must be recorded');
+        assert.ok(errs.some((e) => e.error && e.error.code === 'CALLBACK_TIMEOUT'), 'submit timeout must be recorded');
+        const countBeforeAbort = errs.length;
+
+        // Trigger hanging click then immediately dispose -> AbortError must be ignored
+        btnAbort.dispatch('click', {});
+        await new Promise((r) => setTimeout(r, 10));
+        mgr.disposeAll();
+        await new Promise((r) => setTimeout(r, 40));
+
+        assert.strictEqual(scope.getErrors().length, countBeforeAbort, 'AbortError on panel disposal must not record error');
+        assert.strictEqual(unhandled.length, 0, 'declarative panel callback failures must produce zero unhandledRejection');
+      }
+
+      // 6) Worker panel callback cleanup on repeated panel.update() and panel.dispose()
+      {
+        const panelCleanupPath = path.join(tmpDir, 'panel_cleanup.mjs');
+        fs.writeFileSync(panelCleanupPath, `
+export default {
+  id: 'panel-cleanup',
+  name: 'Panel Cleanup Plugin',
+  apiVersion: 1,
+  init(api) {
+    let rev = 0;
+    const panel = api.mountPanel({
+      id: 'dyn-panel',
+      slot: 'side-panel',
+      nodes: [
+        { tag: 'button', textContent: 'v0', onClick: () => 'v0' },
+      ],
+    });
+    api.registerCommand({
+      id: 'panel-cleanup:update',
+      exposeRpc: true,
+      run() {
+        rev += 1;
+        const cur = rev;
+        panel.update({
+          nodes: [
+            { tag: 'button', textContent: 'v' + cur, onClick: () => 'v' + cur },
+          ],
+        });
+        return cur;
+      },
+    });
+    api.registerCommand({
+      id: 'panel-cleanup:dispose',
+      exposeRpc: true,
+      run() {
+        panel.dispose();
+        return 'disposed';
+      },
+    });
+  },
+};
+`, 'utf8');
+
+        const worker = new wt.Worker(path.resolve(__dirname, 'plugin_worker.js'));
+        const channel = new wt.MessageChannel();
+        const observedClickIds = [];
+        const commandCallbacks = new Map();
+        const pending = new Map();
+        let seq = 0;
+
+        const loaded = deferred();
+        channel.port1.on('message', (msg) => {
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'loaded') loaded.resolve();
+          else if (msg.type === 'loadError') loaded.reject(new Error(msg.error && msg.error.message || 'loadError'));
+          else if (msg.type === 'mountPanel' && msg.spec && Array.isArray(msg.spec.nodes) && msg.spec.nodes[0]) {
+            observedClickIds.push(msg.spec.nodes[0].onClickId);
+          } else if (msg.type === 'panelUpdate' && msg.descriptor && Array.isArray(msg.descriptor.nodes) && msg.descriptor.nodes[0]) {
+            observedClickIds.push(msg.descriptor.nodes[0].onClickId);
+          } else if (msg.type === 'registerCommand' && msg.spec && msg.spec.id) {
+            commandCallbacks.set(msg.spec.id, msg.callbackId);
+          } else if (msg.type === 'callbackResult') {
+            const p = pending.get(msg.callId);
+            if (p) {
+              pending.delete(msg.callId);
+              if (msg.ok) p.resolve(msg.value);
+              else p.reject(new Error(msg.error && msg.error.message || 'callback error'));
+            }
+          }
+        });
+
+        function invoke(callbackId) {
+          const callId = 't:' + (++seq);
+          return new Promise((resolve, reject) => {
+            pending.set(callId, { resolve, reject });
+            channel.port1.postMessage({ type: 'invokeCallback', callId, callbackId, args: [] });
+          });
+        }
+
+        try {
+          worker.postMessage(
+            {
+              type: 'init',
+              pluginId: 'panel-cleanup',
+              url: pathToFileURL(panelCleanupPath).href,
+              capabilities: {},
+              locale: 'en',
+              port: channel.port2,
+            },
+            [channel.port2]
+          );
+          await loaded.promise;
+          await new Promise((r) => setTimeout(r, 20));
+
+          assert.strictEqual(observedClickIds.length, 1);
+          assert.strictEqual(await invoke(observedClickIds[0]), 'v0');
+
+          // Perform 20 panel updates
+          const updateCmdId = commandCallbacks.get('panel-cleanup:update');
+          assert.ok(updateCmdId);
+          for (let i = 1; i <= 20; i += 1) {
+            const cur = await invoke(updateCmdId);
+            assert.strictEqual(cur, i);
+          }
+          await new Promise((r) => setTimeout(r, 20));
+          assert.strictEqual(observedClickIds.length, 21);
+
+          // Latest callback works; ALL 20 older callbacks were deleted from worker callbacks Map
+          assert.strictEqual(await invoke(observedClickIds[20]), 'v20');
+          for (let i = 0; i < 20; i += 1) {
+            const staleRes = await invoke(observedClickIds[i]);
+            assert.strictEqual(staleRes, undefined, 'old panel callback ' + observedClickIds[i] + ' must be deleted after update');
+          }
+
+          // Dispose panel: final callback must also be deleted
+          const disposeCmdId = commandCallbacks.get('panel-cleanup:dispose');
+          assert.strictEqual(await invoke(disposeCmdId), 'disposed');
+          assert.strictEqual(await invoke(observedClickIds[20]), undefined, 'active panel callback must be deleted after panel.dispose()');
+        } finally {
+          channel.port1.close();
+          await worker.terminate();
+        }
+      }
+
+      assert.strictEqual(unhandled.length, 0, 'zero unhandled rejections across all lifecycle tests');
     } finally {
       process.removeListener('unhandledRejection', onUnhandled);
       fs.rmSync(tmpDir, { recursive: true, force: true });

@@ -3125,6 +3125,236 @@ function makeMockEnv() {
     console.log('PASS: left-note loop execution reuses active running session without spawning a new terminal');
   }
 
+  // Test: concurrent loops never share PTY sessions across maker or checker phases and route PTY output exclusively
+  {
+    const env = makeMockEnv();
+    const spawned = [];
+    const writes = [];
+    const worktrees = [];
+    const ctxStartBtn = { onclick: null };
+    const fakeDoc = {
+      ...env.doc,
+      getElementById: (id) => {
+        if (id === 'ctx-harness-start') return ctxStartBtn;
+        return env.doc.getElementById ? env.doc.getElementById(id) : null;
+      }
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['agy', 'codex', 'shell']),
+        ptySuggestDirs: async () => JSON.stringify([{ path: '/repo' }]),
+        ptyPrepareWorktree: async (dir, loopId) => {
+          const wtDir = `${dir}/.worktrees/${loopId}`;
+          worktrees.push({ dir, loopId, wtDir });
+          return JSON.stringify({ dir: wtDir, isolated: true });
+        },
+        ptyDetectGate: async () => 'cargo test',
+        ptyStartWithOptions: async (_e, preset, dir) => {
+          const id = `${preset}-${spawned.length + 1}`;
+          spawned.push({ id, preset, dir });
+          return JSON.stringify({ id, preset, dir });
+        },
+        ptyWrite: async (id, b64) => {
+          writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') });
+        },
+        ptyResize: async () => {}
+      }
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    // Start an idle, unowned agent session in /repo
+    const idleAgent = await ctrl.startSession('agy', '/repo');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(idleAgent.id), false);
+
+    const tab1 = {
+      id: 'tab-conc-1',
+      path: '/repo/task1.md',
+      content: '## [ ] Task One\n- Criteria:\n  - finish task one\n---'
+    };
+    const tab2 = {
+      id: 'tab-conc-2',
+      path: '/repo/task2.md',
+      content: '## [ ] Task Two\n- Criteria:\n  - finish task two\n---'
+    };
+    const tab3 = {
+      id: 'tab-conc-3',
+      path: '/repo/task3.md',
+      content: '## [ ] Task Three\n- Criteria:\n  - finish task three\n---'
+    };
+    let activeTab = tab1;
+    const editorEl = { value: tab1.content, selectionStart: 0, selectionEnd: 0 };
+    const bridge = TP.createWorkspaceBridge({
+      doc: fakeDoc,
+      win: env.win,
+      editorEl,
+      secondaryAgentPane: env.root,
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      getActiveTab: () => activeTab,
+      getTab: (id) => [tab1, tab2, tab3].find((t) => t.id === id) || null,
+      getTabs: () => [tab1, tab2, tab3],
+      getActiveTabId: () => activeTab.id,
+      onTabTextReplaced: (t, res) => { t.content = res.text; if (activeTab === t) editorEl.value = res.text; }
+    });
+
+    // 1. Loop 1 reuses idle unowned agent terminal in matching directory without creating a worktree
+    const loop1 = await bridge.startHarnessLoop({ tabId: tab1.id, line: 1 });
+    assert.strictEqual(loop1.phase, 'maker');
+    assert.strictEqual(loop1.makerSessionId, idleAgent.id, 'Loop 1 should reuse idle unowned agent session');
+    assert.strictEqual(spawned.length, 1, 'Loop 1 must not spawn an extra terminal');
+    assert.strictEqual(worktrees.length, 0, 'Loop 1 must not create a worktree when reusing idle session');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(idleAgent.id), true);
+
+    // 2. While Loop 1 is active in maker phase, starting Loop 2 via startHarnessLoop must skip reuse and isolate
+    const loop2 = await bridge.startHarnessLoop({ tabId: tab2.id, line: 1 });
+    assert.strictEqual(loop2.phase, 'maker');
+    assert.notStrictEqual(loop2.makerSessionId, loop1.makerSessionId, 'Loop 2 must never hijack Loop 1 makerSessionId');
+    assert.strictEqual(loop2.makerPreset, 'agy');
+    assert.strictEqual(worktrees.length, 1, 'Loop 2 must create an isolated worktree');
+    assert.strictEqual(spawned.length, 2, 'Loop 2 must spawn its own dedicated agent session');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(loop2.makerSessionId), true);
+
+    // 3. Advance Loop 1 into checker phase; verify both makerSessionId and checkerSessionId are owned
+    env.win.__onPtyData(loop1.makerSessionId, TP.encodeUtf8Base64('\nSTAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 30));
+    const loop1CheckerSnap = ctrl.getLoopsMeta().find((l) => l.id === loop1.id);
+    const loop2StillMaker = ctrl.getLoopsMeta().find((l) => l.id === loop2.id);
+    assert.strictEqual(loop1CheckerSnap.phase, 'checker', 'PTY output on Loop 1 must advance Loop 1 to checker');
+    assert.ok(loop1CheckerSnap.checkerSessionId, 'Loop 1 must have a checkerSessionId');
+    assert.strictEqual(loop2StillMaker.phase, 'maker', 'PTY output on Loop 1 must not affect Loop 2');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(loop1CheckerSnap.makerSessionId), true, 'Loop 1 in checker phase still owns makerSessionId');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(loop1CheckerSnap.checkerSessionId), true, 'Loop 1 in checker phase owns checkerSessionId');
+
+    // 4. Focus Loop 1's makerSessionId (while Loop 1 is in checker phase) and trigger ctx-harness-start for Task 3
+    ctrl.selectSession(loop1CheckerSnap.makerSessionId);
+    activeTab = tab3;
+    editorEl.value = tab3.content;
+    editorEl.selectionStart = 0;
+    editorEl.selectionEnd = 0;
+    await ctxStartBtn.onclick();
+    const loop3Snap = ctrl.getLoopsMeta().find((l) => l.title === 'Task Three');
+    assert.ok(loop3Snap, 'ctx-harness-start should start Loop 3');
+    assert.strictEqual(loop3Snap.phase, 'maker');
+    assert.notStrictEqual(loop3Snap.makerSessionId, loop1CheckerSnap.makerSessionId, 'Loop 3 must not hijack Loop 1 makerSessionId while Loop 1 is in checker phase');
+    assert.notStrictEqual(loop3Snap.makerSessionId, loop1CheckerSnap.checkerSessionId, 'Loop 3 must not hijack Loop 1 checkerSessionId');
+    assert.notStrictEqual(loop3Snap.makerSessionId, loop2.makerSessionId, 'Loop 3 must not hijack Loop 2 makerSessionId');
+
+    // 5. Direct startLoop explicitly targeting Loop 1's checkerSessionId must also refuse reuse
+    const loop4 = await ctrl.startLoop(
+      { title: 'Task Four', criteria: ['isolate checker'] },
+      { makerSessionId: loop1CheckerSnap.checkerSessionId, workDir: '/repo', submitDelayMs: 0, verdictDebounceMs: 0 }
+    );
+    assert.strictEqual(loop4.phase, 'maker');
+    assert.notStrictEqual(loop4.makerSessionId, loop1CheckerSnap.checkerSessionId, 'startLoop must reject loop-owned checkerSessionId');
+    assert.notStrictEqual(loop4.makerSessionId, loop1CheckerSnap.makerSessionId);
+
+    // 6. Complete Loop 1 and Loop 2 independently via PTY output
+    env.win.__onPtyData(loop1CheckerSnap.checkerSessionId, TP.encodeUtf8Base64('\nVERDICT: PASS\n'));
+    await new Promise((r) => setTimeout(r, 30));
+    const loop1Done = ctrl.getLoopsMeta().find((l) => l.id === loop1.id);
+    assert.strictEqual(loop1Done.phase, 'done');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(loop1Done.makerSessionId), false, 'finished loop releases makerSessionId ownership');
+    assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(loop1Done.checkerSessionId), false, 'finished loop releases checkerSessionId ownership');
+
+    env.win.__onPtyData(loop2.makerSessionId, TP.encodeUtf8Base64('\nSTAGE_DONE: READY\n'));
+    await new Promise((r) => setTimeout(r, 30));
+    const loop2Checker = ctrl.getLoopsMeta().find((l) => l.id === loop2.id);
+    assert.strictEqual(loop2Checker.phase, 'checker');
+    env.win.__onPtyData(loop2Checker.checkerSessionId, TP.encodeUtf8Base64('\nVERDICT: PASS\n'));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.strictEqual(ctrl.getLoopsMeta().find((l) => l.id === loop2.id).phase, 'done');
+
+    ctrl.stopLoop(loop3Snap.id, true);
+    ctrl.stopLoop(loop4.id, true);
+    passed++;
+    console.log('PASS: concurrent loops never share PTY sessions across maker or checker phases and route PTY output exclusively');
+  }
+
+  // Test: directory mismatch with active shell terminal enforces AI preset selection, worktree isolation, and missing-agent guard
+  {
+    const env = makeMockEnv();
+    const spawned = [];
+    const worktrees = [];
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['agy', 'codex', 'shell']),
+        ptyPrepareWorktree: async (dir, loopId) => {
+          const wtDir = `${dir}/.worktrees/${loopId}`;
+          worktrees.push({ dir, loopId, wtDir });
+          return JSON.stringify({ dir: wtDir, isolated: true });
+        },
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir) => {
+          const id = `${preset}-${spawned.length + 1}`;
+          spawned.push({ id, preset, dir });
+          return JSON.stringify({ id, preset, dir });
+        },
+        ptyWrite: async () => {},
+        ptyResize: async () => {}
+      }
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    const shellSess = await ctrl.startSession('shell', '/repo-a');
+    assert.strictEqual(spawned.length, 1);
+
+    // Start loop for /repo-b while shell terminal is active in /repo-a
+    const loop = await ctrl.startLoop(
+      { title: 'Dir Mismatch Task', criteria: ['never spawn shell'] },
+      { makerSessionId: shellSess.id, workDir: '/repo-b', submitDelayMs: 0 }
+    );
+    assert.strictEqual(loop.phase, 'maker');
+    assert.notStrictEqual(loop.makerSessionId, shellSess.id, 'must not reuse shell session from different directory');
+    assert.strictEqual(loop.makerPreset, 'agy', 'must resolve makerPreset to available AI agent preset');
+    assert.strictEqual(worktrees.length, 1, 'must prepare a git worktree when reuse is rejected');
+    assert.strictEqual(worktrees[0].dir, '/repo-b');
+    assert.strictEqual(spawned.length, 2);
+    assert.strictEqual(spawned[1].preset, 'agy', 'must never spawn a raw shell session on directory mismatch');
+    assert.strictEqual(spawned[1].dir, worktrees[0].wtDir, 'new agent session must run inside the prepared worktree');
+    ctrl.stopLoop(loop.id, true);
+
+    // When no AI agent preset is available during a directory mismatch, startLoop must fail cleanly without spawning a shell
+    const envNoAi = makeMockEnv();
+    const spawnedNoAi = [];
+    const ctrlNoAi = TP.createController({
+      doc: envNoAi.doc,
+      win: envNoAi.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['shell']),
+        ptyStartWithOptions: async (_e, preset, dir) => {
+          const id = `${preset}-${spawnedNoAi.length + 1}`;
+          spawnedNoAi.push({ id, preset, dir });
+          return JSON.stringify({ id, preset, dir });
+        },
+        ptyWrite: async () => {},
+        ptyResize: async () => {}
+      }
+    });
+    await ctrlNoAi.openPane(envNoAi.root, { skipLauncher: true });
+    const shellSessNoAi = await ctrlNoAi.startSession('shell', '/repo-a');
+    assert.strictEqual(spawnedNoAi.length, 1);
+
+    const failed = await ctrlNoAi.startLoop(
+      { title: 'No AI Mismatch', criteria: ['fail cleanly'] },
+      { makerSessionId: shellSessNoAi.id, workDir: '/repo-b', submitDelayMs: 0 }
+    );
+    assert.strictEqual(failed.phase, 'failed', 'must fail cleanly when no AI agent preset is available on directory mismatch');
+    assert.strictEqual(failed.makerSessionId, '', 'failed loop must not bind a makerSessionId');
+    assert.strictEqual(spawnedNoAi.length, 1, 'must not spawn a raw shell session when no AI agent is available');
+    assert.match(failed.statusText, /AI|agent|エージェント/i);
+
+    passed++;
+    console.log('PASS: directory mismatch with active shell terminal enforces AI preset selection, worktree isolation, and missing-agent guard');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
