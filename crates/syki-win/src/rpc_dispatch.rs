@@ -1,9 +1,9 @@
 //! Core RPC dispatcher for `#04` (config, session, note I/O, folder scan,
 //! conflict-checked saves, active file watcher push events, and shell/dialogs).
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use serde_json::{json, Value};
@@ -273,6 +273,73 @@ const MAX_PENDING_SEMANTIC_REFRESHES: usize = 16;
 const MAX_CACHED_DISK_SIGS: usize = 128;
 const MAX_CHECK_FILES_DISK_SIG_BATCH: usize = 30;
 
+/// Thread-safe registry that allocates an isolated cancellation token per semantic
+/// indexing job so cancellation only aborts active work and never sticks globally.
+struct SemanticCancelRegistry {
+    next_id: AtomicU64,
+    tokens: Mutex<HashMap<u64, Arc<AtomicBool>>>,
+}
+
+impl SemanticCancelRegistry {
+    fn new() -> Self {
+        Self {
+            next_id: AtomicU64::new(1),
+            tokens: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn register(self: &Arc<Self>) -> SemanticCancelGuard {
+        let id = self.next_id.fetch_add(1, AtomicOrdering::Relaxed);
+        let token = Arc::new(AtomicBool::new(false));
+        self.tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, Arc::clone(&token));
+        SemanticCancelGuard {
+            registry: Arc::clone(self),
+            id,
+            token,
+        }
+    }
+
+    fn cancel_all(&self) {
+        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        for token in tokens.values() {
+            token.store(true, AtomicOrdering::SeqCst);
+        }
+    }
+
+    fn unregister(&self, id: u64) {
+        self.tokens
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+    }
+
+    #[cfg(test)]
+    fn active_count(&self) -> usize {
+        self.tokens.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+}
+
+struct SemanticCancelGuard {
+    registry: Arc<SemanticCancelRegistry>,
+    id: u64,
+    token: Arc<AtomicBool>,
+}
+
+impl SemanticCancelGuard {
+    fn token(&self) -> &AtomicBool {
+        &self.token
+    }
+}
+
+impl Drop for SemanticCancelGuard {
+    fn drop(&mut self) {
+        self.registry.unregister(self.id);
+    }
+}
+
 struct SemanticRefreshState {
     pending: VecDeque<(PathBuf, PathBuf, (String, String))>,
     pending_keys: HashSet<(String, String)>,
@@ -288,14 +355,14 @@ struct SemanticRefreshCoordinator {
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
     semantic_index: Arc<Mutex<SemanticIndexCache>>,
     event_sender: Arc<Mutex<Option<EventSender>>>,
-    cancel: Arc<AtomicBool>,
+    cancel_registry: Arc<SemanticCancelRegistry>,
 }
 
 impl SemanticRefreshCoordinator {
     fn new(
         semantic_index: Arc<Mutex<SemanticIndexCache>>,
         event_sender: Arc<Mutex<Option<EventSender>>>,
-        cancel: Arc<AtomicBool>,
+        cancel_registry: Arc<SemanticCancelRegistry>,
     ) -> Self {
         Self {
             inner: Arc::new((
@@ -311,7 +378,7 @@ impl SemanticRefreshCoordinator {
             worker: Mutex::new(None),
             semantic_index,
             event_sender,
-            cancel,
+            cancel_registry,
         }
     }
 
@@ -370,10 +437,10 @@ impl SemanticRefreshCoordinator {
             let inner = Arc::clone(&self.inner);
             let cache = Arc::clone(&self.semantic_index);
             let event_sender = Arc::clone(&self.event_sender);
-            let cancel = Arc::clone(&self.cancel);
+            let cancel_registry = Arc::clone(&self.cancel_registry);
             match std::thread::Builder::new()
                 .name("syki-semindex-sync".to_string())
-                .spawn(move || Self::worker_loop(inner, cache, event_sender, cancel))
+                .spawn(move || Self::worker_loop(inner, cache, event_sender, cancel_registry))
             {
                 Ok(handle) => {
                     *self.worker.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
@@ -391,7 +458,7 @@ impl SemanticRefreshCoordinator {
         inner: Arc<(Mutex<SemanticRefreshState>, Condvar)>,
         semantic_index: Arc<Mutex<SemanticIndexCache>>,
         event_sender: Arc<Mutex<Option<EventSender>>>,
-        cancel: Arc<AtomicBool>,
+        cancel_registry: Arc<SemanticCancelRegistry>,
     ) {
         let mut batch_updated = false;
         let mut batch_cancelled = false;
@@ -400,7 +467,7 @@ impl SemanticRefreshCoordinator {
         let mut last_files_total = 0usize;
 
         loop {
-            let (root_dir, index_dir) = {
+            let (root_dir, index_dir, cancel_guard) = {
                 let (lock, cvar) = &*inner;
                 let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
@@ -410,7 +477,8 @@ impl SemanticRefreshCoordinator {
                     if let Some((root_dir, index_dir, key)) = state.pending.pop_front() {
                         state.pending_keys.remove(&key);
                         state.active_jobs += 1;
-                        break (root_dir, index_dir);
+                        let cancel_guard = cancel_registry.register();
+                        break (root_dir, index_dir, cancel_guard);
                     }
                     state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
                 }
@@ -424,7 +492,7 @@ impl SemanticRefreshCoordinator {
                 let updated = sync_local_semantic_index_if_stale_with_progress(
                     &root_dir,
                     &index_dir,
-                    Some(&cancel),
+                    Some(cancel_guard.token()),
                     move || {
                         cache_for_before
                             .lock()
@@ -464,6 +532,7 @@ impl SemanticRefreshCoordinator {
                     Err(_) => {}
                 }
             }
+            drop(cancel_guard);
 
             let batch_done = {
                 let (lock, _) = &*inner;
@@ -515,7 +584,6 @@ impl SemanticRefreshCoordinator {
 
 impl Drop for SemanticRefreshCoordinator {
     fn drop(&mut self) {
-        self.cancel.store(true, AtomicOrdering::SeqCst);
         {
             let (lock, cvar) = &*self.inner;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -524,6 +592,7 @@ impl Drop for SemanticRefreshCoordinator {
             state.pending_keys.clear();
             cvar.notify_all();
         }
+        self.cancel_registry.cancel_all();
         if let Some(handle) = self.worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = handle.join();
         }
@@ -776,8 +845,7 @@ pub struct CoreState {
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
     semantic_index: Arc<Mutex<SemanticIndexCache>>,
-    semantic_cancel: Arc<AtomicBool>,
-    semantic_update_running: Arc<AtomicBool>,
+    semantic_cancel: Arc<SemanticCancelRegistry>,
     semantic_refresh: SemanticRefreshCoordinator,
     disk_sig_cache: Arc<Mutex<DiskSigCache>>,
     #[cfg(test)]
@@ -802,8 +870,7 @@ impl CoreState {
             .map(Path::to_path_buf);
         let event_sender = Arc::new(Mutex::new(None));
         let semantic_index = Arc::new(Mutex::new(SemanticIndexCache::new()));
-        let semantic_cancel = Arc::new(AtomicBool::new(false));
-        let semantic_update_running = Arc::new(AtomicBool::new(false));
+        let semantic_cancel = Arc::new(SemanticCancelRegistry::new());
         let semantic_refresh = SemanticRefreshCoordinator::new(
             Arc::clone(&semantic_index),
             Arc::clone(&event_sender),
@@ -828,7 +895,6 @@ impl CoreState {
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
             semantic_index,
             semantic_cancel,
-            semantic_update_running,
             semantic_refresh,
             disk_sig_cache: Arc::new(Mutex::new(DiskSigCache::new())),
             #[cfg(test)]
@@ -2467,13 +2533,6 @@ impl CoreState {
             }
 
             "semanticUpdate" => {
-                struct FlagResetGuard<'a>(&'a AtomicBool);
-                impl Drop for FlagResetGuard<'_> {
-                    fn drop(&mut self) {
-                        self.0.store(false, AtomicOrdering::SeqCst);
-                    }
-                }
-
                 let sec = param_value(&req.params, 0, "section").unwrap_or_else(|| json!({}));
                 if sec.get("enabled").and_then(|b| b.as_bool()) == Some(false) {
                     return RpcResponse::err(&req.id, "not_enabled");
@@ -2481,10 +2540,7 @@ impl CoreState {
                 let rebuild = param_bool(&req.params, 1, "rebuild").unwrap_or(false);
                 let scrap_dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
                 let index_dir = self.env.data_dir.join("semindex");
-                self.semantic_cancel.store(false, AtomicOrdering::SeqCst);
-                self.semantic_update_running
-                    .store(true, AtomicOrdering::SeqCst);
-                let _running_guard = FlagResetGuard(&self.semantic_update_running);
+                let cancel_guard = self.semantic_cancel.register();
                 invalidate_semantic_freshness_cache(&scrap_dir);
                 let sender_for_progress = Arc::clone(&self.event_sender);
                 let t0 = std::time::Instant::now();
@@ -2492,7 +2548,7 @@ impl CoreState {
                     &scrap_dir,
                     &index_dir,
                     rebuild,
-                    Some(&self.semantic_cancel),
+                    Some(cancel_guard.token()),
                     move |files_done, files_total, chunks_done, chunks_total| {
                         SemanticRefreshCoordinator::emit_event(
                             &sender_for_progress,
@@ -2540,8 +2596,8 @@ impl CoreState {
             }
 
             "cancelSemanticUpdate" => {
-                self.semantic_cancel.store(true, AtomicOrdering::SeqCst);
                 self.semantic_refresh.cancel_pending();
+                self.semantic_cancel.cancel_all();
                 RpcResponse::ok(&req.id, json!(true))
             }
 
@@ -2589,9 +2645,6 @@ impl CoreState {
                         root_index_dir(&self.env.data_dir, &default_dir, &resolved_root);
 
                     if !is_semantic_index_fresh_cached(&resolved_root, &index_dir) {
-                        if !self.semantic_update_running.load(AtomicOrdering::SeqCst) {
-                            self.semantic_cancel.store(false, AtomicOrdering::SeqCst);
-                        }
                         self.semantic_refresh
                             .schedule(resolved_root, index_dir.clone());
                         pending_roots += 1;
@@ -8542,10 +8595,236 @@ mod tests {
         assert_eq!(corrupt_val["corrupt"], true);
         assert_eq!(corrupt_val["exists"], false);
 
-        // cancelSemanticUpdate sets the shared atomic cancellation flag.
+        // cancelSemanticUpdate cancels active per-job tokens without leaving a sticky global flag.
+        let active_job = state.semantic_cancel.register();
+        assert!(!active_job.token().load(AtomicOrdering::SeqCst));
         let cancel_res = state.dispatch(&req("cancelSemanticUpdate", json!({})));
         assert!(cancel_res.ok);
-        assert!(state.semantic_cancel.load(AtomicOrdering::SeqCst));
+        assert!(active_job.token().load(AtomicOrdering::SeqCst));
+        drop(active_job);
+        assert_eq!(state.semantic_cancel.active_count(), 0);
+        let next_job = state.semantic_cancel.register();
+        assert!(!next_job.token().load(AtomicOrdering::SeqCst));
+        drop(next_job);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn semantic_cancel_registry_isolates_tokens_and_unregisters_on_drop_and_panic() {
+        let registry = Arc::new(SemanticCancelRegistry::new());
+        let g1 = registry.register();
+        let g2 = registry.register();
+        assert_eq!(registry.active_count(), 2);
+        assert!(!g1.token().load(AtomicOrdering::SeqCst));
+        assert!(!g2.token().load(AtomicOrdering::SeqCst));
+
+        // Dropping g1 unregisters only g1.
+        drop(g1);
+        assert_eq!(registry.active_count(), 1);
+
+        // cancel_all sets active tokens to true without retaining a sticky flag.
+        registry.cancel_all();
+        assert!(g2.token().load(AtomicOrdering::SeqCst));
+
+        let g3 = registry.register();
+        assert!(!g3.token().load(AtomicOrdering::SeqCst));
+        assert_eq!(registry.active_count(), 2);
+
+        drop(g2);
+        drop(g3);
+        assert_eq!(registry.active_count(), 0);
+
+        // Unwinding on panic still unregisters the guard.
+        let reg_for_panic = Arc::clone(&registry);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _guard = reg_for_panic.register();
+            assert_eq!(reg_for_panic.active_count(), 1);
+            panic!("simulated semantic worker panic");
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn search_scraps_semantic_does_not_uncancel_active_background_refresh() {
+        let (root, state) = temp_env("sem-bg-no-uncancel");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(
+            scrap_dir.join("2026-12-14.md"),
+            "## [10:00]\nPer-job semantic cancellation token isolation\n",
+        )
+        .unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        state.set_event_sender(Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        }));
+
+        // Simulate an active background refresh job that gets cancelled.
+        let active_bg_guard = state.semantic_cancel.register();
+        let cancel_res = state.dispatch(&req("cancelSemanticUpdate", json!({})));
+        assert!(cancel_res.ok);
+        assert!(active_bg_guard.token().load(AtomicOrdering::SeqCst));
+
+        // Concurrent searchScrapsSemantic must NOT un-cancel the already-cancelled job.
+        let search_res = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["cancellation token", 5]),
+        ));
+        assert!(search_res.ok);
+        assert!(
+            active_bg_guard.token().load(AtomicOrdering::SeqCst),
+            "searchScrapsSemantic must not reset cancellation on an active background refresh"
+        );
+
+        // The newly scheduled refresh still gets its own fresh token and completes cleanly.
+        state.semantic_refresh.wait_idle();
+        let captured = events.lock().unwrap().clone();
+        assert!(
+            captured.iter().any(|e| {
+                e.topic == "semantic:idleComplete"
+                    && e.payload["updated"] == true
+                    && e.payload["cancelled"] == false
+            }),
+            "newly scheduled background refresh must complete without spurious cancellation: {captured:?}"
+        );
+
+        drop(active_bg_guard);
+        assert_eq!(state.semantic_cancel.active_count(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn search_scraps_semantic_after_cancel_schedules_fresh_refresh_while_update_unwinds() {
+        let (root, state) = temp_env("sem-post-cancel-refresh");
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(
+            scrap_dir.join("2026-12-15.md"),
+            "## [11:00]\nPost-cancel refresh scheduling with fresh tokens\n",
+        )
+        .unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        state.set_event_sender(Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        }));
+
+        // Simulate an explicit semanticUpdate that was cancelled and is still unwinding.
+        let unwinding_update = state.semantic_cancel.register();
+        let cancel_res = state.dispatch(&req("cancelSemanticUpdate", json!({})));
+        assert!(cancel_res.ok);
+        assert!(unwinding_update.token().load(AtomicOrdering::SeqCst));
+
+        // While the cancelled update is still unwinding, searchScrapsSemantic queues a refresh.
+        let search_res = state.dispatch(&req("searchScrapsSemantic", json!(["fresh tokens", 5])));
+        assert!(search_res.ok);
+        assert!(search_res.result.unwrap()["pending"].as_u64().unwrap_or(0) >= 1);
+
+        state.semantic_refresh.wait_idle();
+
+        // The queued refresh must succeed with its own fresh token, while the unwinding update stays cancelled.
+        assert!(unwinding_update.token().load(AtomicOrdering::SeqCst));
+        let captured = events.lock().unwrap().clone();
+        assert!(
+            captured.iter().any(|e| {
+                e.topic == "semantic:idleComplete"
+                    && e.payload["updated"] == true
+                    && e.payload["cancelled"] == false
+            }),
+            "post-cancel background refresh must not inherit stale cancel state: {captured:?}"
+        );
+
+        drop(unwinding_update);
+        assert_eq!(state.semantic_cancel.active_count(), 0);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn overlapping_semantic_updates_preserve_cancellation_for_remaining_job() {
+        let (root, state) = temp_env("sem-overlapping-updates");
+        let state = Arc::new(state);
+        let scrap_dir = root.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::write(
+            scrap_dir.join("2026-12-16.md"),
+            "## [12:00]\nOverlapping semantic updates keep independent tokens\n",
+        )
+        .unwrap();
+        state.dispatch(&req(
+            "saveConfig",
+            json!([{ "general": { "scrapDir": scrap_dir.to_string_lossy() } }]),
+        ));
+
+        // Two overlapping semanticUpdate jobs register independent tokens.
+        let job1 = state.semantic_cancel.register();
+        let job2 = state.semantic_cancel.register();
+        assert_eq!(state.semantic_cancel.active_count(), 2);
+
+        // First job exits early; second job remains tracked and cancellable.
+        drop(job1);
+        assert_eq!(state.semantic_cancel.active_count(), 1);
+
+        let cancel_res = state.dispatch(&req("cancelSemanticUpdate", json!({})));
+        assert!(cancel_res.ok);
+        assert!(job2.token().load(AtomicOrdering::SeqCst));
+
+        // A concurrent searchScrapsSemantic after job1 exited cannot clear job2's cancellation.
+        let search_res = state.dispatch(&req(
+            "searchScrapsSemantic",
+            json!(["independent tokens", 5]),
+        ));
+        assert!(search_res.ok);
+        assert!(
+            job2.token().load(AtomicOrdering::SeqCst),
+            "second overlapping semanticUpdate must remain cancelled even after first exits and search runs"
+        );
+        state.semantic_refresh.wait_idle();
+        drop(job2);
+        assert_eq!(state.semantic_cancel.active_count(), 0);
+
+        // Concurrent overlapping semanticUpdate calls + cancelSemanticUpdate + searchScrapsSemantic
+        // leave zero leaked tokens and allow a subsequent semanticUpdate to succeed cleanly.
+        std::thread::scope(|s| {
+            let s1 = Arc::clone(&state);
+            let s2 = Arc::clone(&state);
+            let s3 = Arc::clone(&state);
+            s.spawn(move || {
+                let _ = s1.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true])));
+            });
+            s.spawn(move || {
+                let _ = s2.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, false])));
+            });
+            s.spawn(move || {
+                let _ = s3.dispatch(&req("cancelSemanticUpdate", json!({})));
+                let _ = s3.dispatch(&req(
+                    "searchScrapsSemantic",
+                    json!(["independent tokens", 5]),
+                ));
+            });
+        });
+        state.semantic_refresh.wait_idle();
+        assert_eq!(state.semantic_cancel.active_count(), 0);
+
+        let final_upd = state.dispatch(&req("semanticUpdate", json!([{ "enabled": true }, true])));
+        assert!(
+            final_upd.ok,
+            "semanticUpdate after prior cancellation must start with a fresh token: {:?}",
+            final_upd.error
+        );
+        assert_eq!(state.semantic_cancel.active_count(), 0);
 
         let _ = std::fs::remove_dir_all(root);
     }
