@@ -59,7 +59,7 @@ pub fn is_managed_ghost_target(base_url: &str, model: &str) -> bool {
 fn portable_ghost_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.join("ghost");
-    if dir.join(GHOST_RUNTIME_FILE).is_file() && dir.join(GHOST_MODEL_FILE).is_file() {
+    if dir.join(GHOST_MODEL_FILE).is_file() {
         Some(dir)
     } else {
         None
@@ -73,11 +73,16 @@ pub fn ghost_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("ghost")
 }
 
+/// Resolves `llama-server.exe` from `<data_dir>/runtime`, portable `<exe_dir>/runtime`,
+/// and legacy feature folders.
+pub fn resolve_ghost_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
+    model_installer::resolve_llama_runtime_path(data_dir)
+}
+
 pub fn get_ghost_status(data_dir: &Path) -> Value {
     let dir = ghost_dir(data_dir);
-    let runtime_path = dir.join(GHOST_RUNTIME_FILE);
+    let runtime_installed = resolve_ghost_runtime_path(Some(data_dir)).is_some();
     let model_path = dir.join(GHOST_MODEL_FILE);
-    let runtime_installed = runtime_path.is_file();
     let model_installed = model_path.is_file();
     let installed = runtime_installed && model_installed;
 
@@ -98,7 +103,7 @@ pub fn get_ghost_status(data_dir: &Path) -> Value {
         "modelSha256": GHOST_MODEL_SHA256,
         "modelSize": GHOST_MODEL_SIZE,
         "runtimeSize": GHOST_RUNTIME_SIZE,
-        "totalSize": GHOST_MODEL_SIZE + GHOST_RUNTIME_SIZE,
+        "totalSize": GHOST_MODEL_SIZE + if runtime_installed { 0 } else { GHOST_RUNTIME_SIZE },
         "presetBaseUrl": GHOST_PRESET_BASE_URL,
         "license": "MIT",
         "recommended": {
@@ -131,23 +136,26 @@ pub fn install_ghost_async(
         task_guard,
         move |ctx| {
             let dir = ctx.dir();
-            let need_runtime = !dir.join(GHOST_RUNTIME_FILE).is_file();
+            let need_runtime = resolve_ghost_runtime_path(Some(&data_dir)).is_none();
             let need_model = !dir.join(GHOST_MODEL_FILE).is_file();
             let grand_total = (if need_runtime { GHOST_RUNTIME_SIZE } else { 0 })
                 + (if need_model { GHOST_MODEL_SIZE } else { 0 });
             let mut base_done = 0u64;
 
-            // 1. Download and extract llama-server CPU runtime (MIT)
+            // 1. Download and extract llama-server CPU runtime (MIT) into `<data_dir>/runtime`
             if need_runtime {
-                if !ctx.run_llama_runtime_step(&LlamaRuntimeStep {
-                    done: base_done,
-                    total: grand_total,
-                    error_total: grand_total,
-                    use_stream_total: false,
-                    label: "llama-server",
-                    user_agent: "syki-ghost-installer/0.1",
-                    error_prefix: "",
-                }) {
+                if !ctx.run_shared_llama_runtime_step(
+                    &data_dir,
+                    &LlamaRuntimeStep {
+                        done: base_done,
+                        total: grand_total,
+                        error_total: grand_total,
+                        use_stream_total: false,
+                        label: "llama-server",
+                        user_agent: "syki-ghost-installer/0.1",
+                        error_prefix: "",
+                    },
+                ) {
                     return;
                 }
                 base_done += GHOST_RUNTIME_SIZE;
@@ -208,8 +216,14 @@ pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     stop_ghost_server();
     let dir = data_dir.join("ghost");
     if dir.exists() {
+        let model_file = dir.join(GHOST_MODEL_FILE);
+        if model_file.is_file() {
+            std::fs::remove_file(&model_file).map_err(|e| e.to_string())?;
+        }
+        model_installer::preserve_legacy_runtime_if_needed(data_dir, &dir)?;
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
+    model_installer::cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
@@ -223,20 +237,20 @@ fn optimal_cpu_threads() -> usize {
 /// Ensures the managed `syki-ghost` sidecar is running and returns an active [`crate::llama_sidecar::SidecarLease`] for its `/v1/completions` URL.
 pub fn ensure_running_url(data_dir: &Path) -> Result<crate::llama_sidecar::SidecarLease, String> {
     let dir = ghost_dir(data_dir);
-    let runtime = dir.join(GHOST_RUNTIME_FILE);
     let model = dir.join(GHOST_MODEL_FILE);
-    if !runtime.is_file() || !model.is_file() {
+    let runtime = resolve_ghost_runtime_path(Some(data_dir));
+    let (Some(runtime), true) = (runtime, model.is_file()) else {
         return Err(
             "syki-ghost is not installed yet. Install it from Settings > AI Models > Autocomplete."
                 .to_string(),
         );
-    }
+    };
 
     let threads = optimal_cpu_threads();
 
     SIDECAR.ensure_running(model, |model, port| {
         let mut cmd = Command::new(&runtime);
-        cmd.current_dir(&dir)
+        cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
             .arg("-m")
             .arg(model)
             .arg("--host")

@@ -564,20 +564,27 @@ pub fn get_config_value(root: &serde_json::Value, key: &str) -> Result<serde_jso
     Ok(cur.clone())
 }
 
+/// Validates `key` and `value` against the config schema without loading `config.json`.
+pub fn validate_config_value(key: &str, value: &serde_json::Value) -> Result<(), String> {
+    let _ = split_config_key(key)?;
+    let kind = config_key_kind(key.trim()).ok_or_else(|| format!("unknown config key: {key}"))?;
+    if !kind.matches(value) {
+        return Err(format!(
+            "invalid value type for {key}: expected {}",
+            kind.label()
+        ));
+    }
+    Ok(())
+}
+
 /// Validates `key` and `value` against the config schema and updates `root` at the nested path.
 pub fn set_config_value(
     root: &mut serde_json::Value,
     key: &str,
     value: serde_json::Value,
 ) -> Result<(), String> {
+    validate_config_value(key, &value)?;
     let parts = split_config_key(key)?;
-    let kind = config_key_kind(key.trim()).ok_or_else(|| format!("unknown config key: {key}"))?;
-    if !kind.matches(&value) {
-        return Err(format!(
-            "invalid value type for {key}: expected {}",
-            kind.label()
-        ));
-    }
     if !root.is_object() {
         *root = serde_json::Value::Object(serde_json::Map::new());
     }
@@ -864,5 +871,31 @@ mod tests {
             .save_raw(r#"{"scraps":{"maxPipeSizeMB":25}}"#)
             .expect("save");
         assert_eq!(store.max_pipe_size_bytes(), 25 * 1024 * 1024);
+    }
+
+    #[test]
+    fn validate_config_value_accepts_valid_and_rejects_invalid_without_disk_io() {
+        assert!(validate_config_value("general.cursorAura", &serde_json::json!(true)).is_ok());
+        assert!(validate_config_value("scraps.maxPipeSizeMB", &serde_json::json!(16)).is_ok());
+        assert!(
+            validate_config_value("voice.customVocabulary", &serde_json::json!(["syki"])).is_ok()
+        );
+        assert!(validate_config_value("shortcuts.toggle", &serde_json::json!("Alt+Space")).is_ok());
+
+        let err_empty = validate_config_value("   ", &serde_json::json!(true))
+            .expect_err("empty key must fail");
+        assert!(err_empty.contains("empty key"));
+
+        let err_malformed = validate_config_value("general..cursorAura", &serde_json::json!(true))
+            .expect_err("malformed key must fail");
+        assert!(err_malformed.contains("invalid config key"));
+
+        let err_unknown = validate_config_value("nosuch.key", &serde_json::json!(1))
+            .expect_err("unknown key must fail");
+        assert!(err_unknown.contains("unknown config key"));
+
+        let err_type = validate_config_value("scraps.maxPipeSizeMB", &serde_json::json!("abc"))
+            .expect_err("wrong type must fail");
+        assert!(err_type.contains("invalid value type"));
     }
 }

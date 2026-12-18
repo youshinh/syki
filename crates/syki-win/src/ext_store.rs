@@ -95,6 +95,18 @@ impl ExtRoots {
         self.data_dir.join("plugins").is_dir()
     }
 
+    /// Resolves the active `plugins/` directory, preferring an existing portable
+    /// `<exe_dir>/plugins` directory and otherwise falling back to `<data_dir>/plugins`.
+    pub fn active_plugins_dir(&self) -> PathBuf {
+        if let Some(ref portable) = self.portable_dir {
+            let p = portable.join("plugins");
+            if p.is_dir() {
+                return p;
+            }
+        }
+        self.data_dir.join("plugins")
+    }
+
     pub fn resolve_user_css(&self) -> Option<ResolvedFile> {
         if self.safe_mode {
             return None;
@@ -905,5 +917,19 @@ mod tests {
         let listed = roots.list_plugins();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["id"], "deferred-demo");
+    }
+
+    #[test]
+    fn active_plugins_dir_prefers_portable_and_falls_back_to_data_dir() {
+        let tmp = TempRoots::new("active_plugins_dir");
+        let roots = ExtRoots::new(Some(tmp.portable.clone()), tmp.data.clone(), false);
+        assert_eq!(roots.active_plugins_dir(), tmp.data.join("plugins"));
+
+        let portable_plugins = tmp.portable.join("plugins");
+        std::fs::create_dir_all(&portable_plugins).unwrap();
+        assert_eq!(roots.active_plugins_dir(), portable_plugins);
+
+        let no_portable = ExtRoots::new(None, tmp.data.clone(), false);
+        assert_eq!(no_portable.active_plugins_dir(), tmp.data.join("plugins"));
     }
 }

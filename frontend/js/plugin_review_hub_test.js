@@ -62,6 +62,7 @@ function makeTranslator(lang) {
   assert.ok(pluginsIdx > toolsIdx && pluginsIdx < shortcutsIdx, '#plugins-section must be inside #pane-tools');
   assert.ok(indexHtml.includes('id="stat-plugin-pill"'), 'index.html must include #stat-plugin-pill');
   assert.ok(proxySrc.includes("'revokePlugin'"), 'backend_proxy.js must expose revokePlugin');
+  assert.ok(proxySrc.includes("'openPluginsFolder'"), 'backend_proxy.js must expose openPluginsFolder');
 }
 
 // 3. Plain-language permission descriptions in both EN and JA for all ALLOWED_EXACT_PERMISSIONS + shell:
@@ -208,6 +209,15 @@ function makeTranslator(lang) {
     pluginsHeaderHtml.includes('class="settings-immediate-note"') &&
       pluginsHeaderHtml.includes('data-i18n="settingsAppliesImmediately"'),
     '#plugins-section must include .settings-immediate-note with data-i18n="settingsAppliesImmediately"'
+  );
+  assert.ok(
+    pluginsHeaderHtml.includes('id="btn-plugins-open-folder"') &&
+      pluginsHeaderHtml.includes('id="btn-plugins-rescan"'),
+    '#plugins-section header must include #btn-plugins-open-folder and #btn-plugins-rescan'
+  );
+  assert.ok(
+    settingsHtml.includes('id="plugins-hub-status"'),
+    '#plugins-hub must include #plugins-hub-status'
   );
   assert.ok(
     settingsHtml.includes('id="plugins-hub-error"'),
@@ -373,9 +383,16 @@ function buildPluginsHubHarness(lang, overrides) {
   listEl.id = 'plugins-list';
   const emptyEl = makeMockElement('div', doc);
   emptyEl.id = 'plugins-empty-state';
+  const statusEl = makeMockElement('div', doc);
+  statusEl.id = 'plugins-hub-status';
+  statusEl.className = 'plugins-hub-status hidden';
   const errorEl = makeMockElement('div', doc);
   errorEl.id = 'plugins-hub-error';
   errorEl.className = 'plugins-hub-error hidden';
+  const openFolderBtn = makeMockElement('button', doc);
+  openFolderBtn.id = 'btn-plugins-open-folder';
+  const rescanBtn = makeMockElement('button', doc);
+  rescanBtn.id = 'btn-plugins-rescan';
   const countEl = makeMockElement('span', doc);
   countEl.id = 'plugins-count-badge';
   const pillEl = makeMockElement('button', doc);
@@ -383,6 +400,9 @@ function buildPluginsHubHarness(lang, overrides) {
   pillEl.className = 'plugin-status-pill hidden';
   const pillTextEl = makeMockElement('span', doc);
   pillTextEl.id = 'stat-plugin-pill-text';
+  sectionEl.appendChild(openFolderBtn);
+  sectionEl.appendChild(rescanBtn);
+  hubEl.appendChild(statusEl);
   hubEl.appendChild(errorEl);
   hubEl.appendChild(emptyEl);
   hubEl.appendChild(listEl);
@@ -392,7 +412,10 @@ function buildPluginsHubHarness(lang, overrides) {
     'plugins-section': sectionEl,
     'plugins-list': listEl,
     'plugins-empty-state': emptyEl,
+    'plugins-hub-status': statusEl,
     'plugins-hub-error': errorEl,
+    'btn-plugins-open-folder': openFolderBtn,
+    'btn-plugins-rescan': rescanBtn,
     'plugins-count-badge': countEl,
     'stat-plugin-pill': pillEl,
     'stat-plugin-pill-text': pillTextEl,
@@ -421,6 +444,13 @@ function buildPluginsHubHarness(lang, overrides) {
   const updatePillSrc = extractFunction(appSrc, /function\s+updatePluginStatusPill\s*\(/);
   const formatErrSrc = extractFunction(appSrc, /function\s+formatPluginErrorDetail\s*\(/);
   const setFeedbackSrc = extractFunction(appSrc, /function\s+setPluginCardFeedback\s*\(/);
+  const setHubStatusSrc = extractFunction(appSrc, /function\s+setPluginsHubStatus\s*\(/);
+  const setHubErrorSrc = extractFunction(appSrc, /function\s+setPluginsHubError\s*\(/);
+  const isSafeModeSrc = extractFunction(appSrc, /function\s+isPluginsSafeMode\s*\(/);
+  const syncToolbarSrc = extractFunction(appSrc, /function\s+syncPluginsHubToolbarState\s*\(/);
+  const openFolderSrc = extractFunction(appSrc, /async\s+function\s+openPluginsFolder\s*\(/);
+  const rescanSrc = extractFunction(appSrc, /async\s+function\s+rescanPlugins\s*\(/);
+  const bindToolbarSrc = extractFunction(appSrc, /function\s+bindPluginsHubToolbarOnce\s*\(/);
   const refreshHubSrc = extractFunction(appSrc, /async\s+function\s+refreshPluginsHub\s*\(/);
 
   const platform = {
@@ -430,6 +460,26 @@ function buildPluginsHubHarness(lang, overrides) {
       resetBreaker: opts.resetBreaker || (() => {}),
       setDevMode: opts.setDevMode || (() => {}),
       unload: opts.unload || (() => {}),
+      prune: opts.prune || ((validIds) => {
+        const keep = new Set(Array.isArray(validIds) ? validIds.map(String) : []);
+        statuses = statuses.filter((s) => keep.has(String(s.id)));
+      }),
+      loadAll: opts.loadAll || (async (entries) => {
+        for (const e of entries || []) {
+          const idx = statuses.findIndex((s) => s.id === e.id);
+          const rec = {
+            id: e.id,
+            name: e.name || e.id,
+            status: e.status || 'pending_approval',
+            sha256: e.sha256 || 'discovered-sha',
+            requestedPermissions: e.requestedPermissions || [],
+            grantedPermissions: e.grantedPermissions || [],
+          };
+          if (idx >= 0) statuses[idx] = rec;
+          else statuses.push(rec);
+        }
+        return statuses;
+      }),
     },
     syki: {
       ui: {
@@ -440,7 +490,9 @@ function buildPluginsHubHarness(lang, overrides) {
   };
 
   const win = {
-    __sykiPreload: { ext: { safeMode: false, plugins: [{ id: 'placeholder' }] } },
+    __sykiPreload: {
+      ext: opts.preloadExt || { safeMode: false, plugins: [{ id: 'placeholder' }] },
+    },
     backend: opts.backend || {},
   };
   if (!opts.disableA11y) {
@@ -469,8 +521,13 @@ function buildPluginsHubHarness(lang, overrides) {
     dismissedPluginNotices: dismissed,
     bindPluginStatusPillOnce: () => {},
     getCachedPluginStatuses: () => statuses,
-    pluginPlatformState: { platform },
-    ensurePluginPlatform: opts.ensurePluginPlatform || (async () => ({ platform })),
+    pluginPlatformState: Object.prototype.hasOwnProperty.call(opts, 'initialPlatformState')
+      ? opts.initialPlatformState
+      : { platform },
+    ensurePluginPlatform: opts.ensurePluginPlatform || (async () => {
+      ctx.pluginPlatformState = { platform };
+      return ctx.pluginPlatformState;
+    }),
     setPluginDevModeFlag: opts.setPluginDevModeFlag || (async () => true),
   };
 
@@ -489,6 +546,13 @@ function buildPluginsHubHarness(lang, overrides) {
     updatePillSrc,
     formatErrSrc,
     setFeedbackSrc,
+    setHubStatusSrc,
+    setHubErrorSrc,
+    isSafeModeSrc,
+    syncToolbarSrc,
+    openFolderSrc,
+    rescanSrc,
+    bindToolbarSrc,
     refreshHubSrc,
   ];
   if (!opts.approveAndReloadPlugin) sources.push(approveSrc);
@@ -506,7 +570,10 @@ function buildPluginsHubHarness(lang, overrides) {
     hubEl,
     listEl,
     emptyEl,
+    statusEl,
     errorEl,
+    openFolderBtn,
+    rescanBtn,
     countEl,
     pillEl,
     dismissed,
@@ -965,7 +1032,239 @@ function buildPluginsHubHarness(lang, overrides) {
     }
   }
 
-  console.log('PASS: plugin_review_hub_test (all 9 checks passed)');
+  // 10. Active cards render granted permission badges (or pluginPermNone), SHA-256 details, and Dev mode tooltip + aria-describedby help (EN + JA)
+  for (const lang of ['en', 'ja']) {
+    const hub = buildPluginsHubHarness(lang, {
+      statuses: [
+        {
+          id: 'perm-plug',
+          name: 'Perm Plug',
+          status: 'active',
+          sha256: 'feedface1234',
+          devMode: false,
+          grantedPermissions: ['llm', 'shell:git'],
+        },
+        {
+          id: 'noperm-plug',
+          name: 'No Perm Plug',
+          status: 'active',
+          sha256: 'cafebabe5678',
+          devMode: true,
+          grantedPermissions: [],
+        },
+      ],
+    });
+    await hub.ctx.refreshPluginsHub();
+
+    const permCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'perm-plug');
+    const permBadges = permCard.findAll((el) => el.classList.contains('plugin-perm-badge'));
+    assert.equal(permBadges.length, 2, `${lang}: active card must render 2 granted permission badges`);
+    assert.equal(permBadges[0].textContent, I18N[lang].pluginPermLlm);
+    assert.equal(permBadges[1].textContent, I18N[lang].pluginPermShell.replace('{program}', 'git'));
+
+    const permDetails = permCard.findOne((el) => el.tagName === 'DETAILS');
+    assert.ok(permDetails, `${lang}: active card with sha256 must render collapsible <details>`);
+    const permSummary = permDetails.findOne((el) => el.tagName === 'SUMMARY');
+    assert.equal(permSummary.textContent, I18N[lang].pluginTechDetails);
+    assert.equal(permSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Perm Plug`);
+    const permTechBody = permDetails.findOne((el) => el.classList.contains('plugin-tech-body'));
+    assert.equal(permTechBody.textContent, 'sha256:feedface1234');
+
+    const devInput = permCard.findOne((el) => el.dataset.pluginAction === 'dev-mode');
+    assert.equal(devInput.getAttribute('title'), I18N[lang].pluginDevModeTooltip, `${lang}: dev mode input must have tooltip`);
+    const describedBy = devInput.getAttribute('aria-describedby');
+    assert.ok(describedBy, `${lang}: dev mode input must reference aria-describedby helper`);
+    const devHelpEl = permCard.findOne((el) => el.id === describedBy);
+    assert.ok(devHelpEl, `${lang}: aria-describedby target must exist inside active card`);
+    assert.equal(devHelpEl.textContent, I18N[lang].pluginDevModeHelp);
+
+    const noPermCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'noperm-plug');
+    const noPermBadges = noPermCard.findAll((el) => el.classList.contains('plugin-perm-badge'));
+    assert.equal(noPermBadges.length, 0, `${lang}: empty grantedPermissions must not render badges`);
+    const noPermDesc = noPermCard.findOne((el) => el.classList.contains('plugin-card-desc'));
+    assert.ok(noPermDesc && noPermDesc.textContent === I18N[lang].pluginPermNone, `${lang}: empty grantedPermissions must show pluginPermNone`);
+  }
+
+  // 11. Isolated cards render lastError, collapsible SHA-256 details, Reset & Reload, and Revoke trust wired to revokeAndUnloadPlugin (EN + JA)
+  for (const lang of ['en', 'ja']) {
+    const revokedIds = [];
+    let shouldFailRevoke = false;
+    const hub = buildPluginsHubHarness(lang, {
+      statuses: [
+        {
+          id: 'crashed-plug',
+          name: 'Crashed Plug',
+          status: 'isolated',
+          sha256: 'deadbeef0001',
+          lastError: 'ReferenceError: boom is not defined',
+        },
+      ],
+      revokeAndUnloadPlugin: async (id) => {
+        if (shouldFailRevoke) throw new Error('revoke failed');
+        revokedIds.push(id);
+        hub.setStatuses([{ id, name: 'Crashed Plug', status: 'pending_approval', sha256: 'deadbeef0001', requestedPermissions: [] }]);
+        await hub.ctx.refreshPluginsHub();
+      },
+    });
+    await hub.ctx.refreshPluginsHub();
+
+    const isoCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'crashed-plug');
+    const isoErr = isoCard.findOne((el) => el.classList.contains('plugin-isolated-error'));
+    assert.ok(isoErr && isoErr.textContent.includes('ReferenceError: boom is not defined'), `${lang}: isolated card must show rec.lastError`);
+
+    const isoDetails = isoCard.findOne((el) => el.tagName === 'DETAILS');
+    assert.ok(isoDetails, `${lang}: isolated card with sha256 must render collapsible <details>`);
+    const isoSummary = isoDetails.findOne((el) => el.tagName === 'SUMMARY');
+    assert.equal(isoSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Crashed Plug`);
+    assert.equal(isoDetails.findOne((el) => el.classList.contains('plugin-tech-body')).textContent, 'sha256:deadbeef0001');
+
+    const resetBtn = isoCard.findOne((el) => el.dataset.pluginAction === 'reset-reload');
+    const revokeBtn = isoCard.findOne((el) => el.dataset.pluginAction === 'revoke');
+    assert.ok(resetBtn && revokeBtn, `${lang}: isolated card must render both Reset & Reload and Revoke trust`);
+    assert.equal(revokeBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnRevoke}: Crashed Plug`);
+
+    // Failure path surfaces inline alert and re-enables Revoke button
+    shouldFailRevoke = true;
+    await revokeBtn.trigger('click');
+    assert.equal(revokeBtn.disabled, false);
+    const isoFeedback = isoCard.findOne((el) => el.dataset.pluginFeedback === 'true');
+    assert.equal(isoFeedback.getAttribute('role'), 'alert');
+    assert.ok(isoFeedback.textContent.includes('revoke failed'));
+
+    // Success path revokes trust and restores focus inside card
+    shouldFailRevoke = false;
+    revokeBtn.focus();
+    await revokeBtn.trigger('click');
+    assert.deepEqual(revokedIds, ['crashed-plug']);
+    const updatedCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'crashed-plug');
+    assert.equal(updatedCard.dataset.pluginStatus, 'pending_approval');
+    assert.equal(updatedCard.contains(hub.doc.activeElement), true);
+  }
+
+  // 12. Open plugins folder & Rescan (discovery from empty boot state, pruning deleted plugins, preserving active plugins, safe mode gating)
+  for (const lang of ['en', 'ja']) {
+    // 12a. Cold start with hasPlugins=false -> Rescan discovers new plugin live, then prunes deleted plugin without reloading healthy active plugin
+    let diskPlugins = [
+      { id: 'brand-new', name: 'Brand New', status: 'pending_approval', sha256: 'newsha1', requestedPermissions: ['llm'] },
+    ];
+    let listCalls = 0;
+    let openCalls = 0;
+    let openShouldFail = false;
+    const loadedBatches = [];
+    const prunedBatches = [];
+
+    const hub = buildPluginsHubHarness(lang, {
+      preloadExt: { safeMode: false, hasPlugins: false, plugins: [] },
+      initialPlatformState: null,
+      statuses: [],
+      backend: {
+        listPlugins: async () => {
+          listCalls += 1;
+          return diskPlugins.slice();
+        },
+        openPluginsFolder: async () => {
+          openCalls += 1;
+          if (openShouldFail) throw new Error('shell unavailable');
+          return true;
+        },
+      },
+      prune: (validIds) => {
+        prunedBatches.push(validIds.slice());
+        const keep = new Set(validIds.map(String));
+        const next = hub.ctx.pluginPlatformState.platform.pluginManager.getStatus().filter((s) => keep.has(String(s.id)));
+        hub.setStatuses(next);
+      },
+      loadAll: async (entries) => {
+        loadedBatches.push(entries.map((e) => e.id));
+        const cur = hub.ctx.pluginPlatformState.platform.pluginManager.getStatus().slice();
+        for (const e of entries) {
+          const idx = cur.findIndex((s) => s.id === e.id);
+          const rec = {
+            id: e.id,
+            name: e.name || e.id,
+            status: e.status || 'pending_approval',
+            sha256: e.sha256 || 'sha',
+            requestedPermissions: e.requestedPermissions || [],
+            grantedPermissions: e.grantedPermissions || [],
+          };
+          if (idx >= 0) cur[idx] = rec;
+          else cur.push(rec);
+        }
+        hub.setStatuses(cur);
+        return cur;
+      },
+    });
+
+    // Initial refresh with hasPlugins=false must NOT call listPlugins()
+    await hub.ctx.refreshPluginsHub();
+    assert.equal(listCalls, 0, `${lang}: cold start refreshPluginsHub must not call listPlugins when hasPlugins=false`);
+    assert.equal(hub.emptyEl.classList.contains('hidden'), false);
+
+    // Open plugins folder button invokes backend.openPluginsFolder()
+    await hub.openFolderBtn.trigger('click');
+    assert.equal(openCalls, 1, `${lang}: clicking Open plugins folder must invoke backend.openPluginsFolder`);
+    assert.equal(hub.errorEl.classList.contains('hidden'), true);
+
+    // Open plugins folder failure surfaces assertive error
+    openShouldFail = true;
+    hub.announcements.length = 0;
+    await hub.openFolderBtn.trigger('click');
+    assert.equal(hub.errorEl.classList.contains('hidden'), false);
+    assert.ok(hub.errorEl.textContent.includes('shell unavailable'));
+    assert.ok(hub.announcements.some((a) => a.politeness === 'assertive' && a.message.includes('shell unavailable')));
+    openShouldFail = false;
+
+    // Rescan discovers brand-new plugin even though hasPlugins was false at boot
+    hub.announcements.length = 0;
+    await hub.rescanBtn.trigger('click');
+    assert.equal(listCalls, 1, `${lang}: Rescan must call listPlugins even when hasPlugins=false at boot`);
+    assert.deepEqual(Array.from(loadedBatches[0]), ['brand-new']);
+    assert.ok(hub.listEl.findOne((el) => el.dataset.pluginId === 'brand-new'), `${lang}: discovered plugin card must render`);
+    assert.equal(hub.pillEl.classList.contains('hidden'), false, `${lang}: status pill must update for newly discovered pending plugin`);
+    assert.equal(hub.statusEl.classList.contains('hidden'), false);
+    assert.ok(hub.announcements.some((a) => a.politeness === 'polite' && a.message === I18N[lang].pluginRescanFound.replace('{count}', '1')));
+
+    // Simulate brand-new becoming active, plus a deleted plugin and a second newly added plugin
+    hub.setStatuses([
+      { id: 'brand-new', name: 'Brand New', status: 'active', sha256: 'newsha1', grantedPermissions: ['llm'] },
+      { id: 'removed-plug', name: 'Removed', status: 'active', sha256: 'oldsha', grantedPermissions: [] },
+    ]);
+    diskPlugins = [
+      { id: 'brand-new', name: 'Brand New', sha256: 'newsha1' },
+      { id: 'second-plug', name: 'Second Plug', status: 'pending_approval', sha256: 'newsha2', requestedPermissions: [] },
+    ];
+    await hub.rescanBtn.trigger('click');
+    assert.deepEqual(Array.from(prunedBatches[prunedBatches.length - 1]), ['brand-new', 'second-plug']);
+    assert.deepEqual(Array.from(loadedBatches[loadedBatches.length - 1]), ['second-plug'], `${lang}: Rescan must NOT reload already-active healthy plugin`);
+    assert.equal(hub.listEl.findOne((el) => el.dataset.pluginId === 'removed-plug'), null, `${lang}: deleted plugin must be pruned`);
+    assert.ok(hub.listEl.findOne((el) => el.dataset.pluginId === 'brand-new'));
+    assert.ok(hub.listEl.findOne((el) => el.dataset.pluginId === 'second-plug'));
+
+    // 12b. Safe mode disables Rescan button and blocks rescanPlugins() with zero listPlugins calls
+    let safeListCalls = 0;
+    const safeHub = buildPluginsHubHarness(lang, {
+      preloadExt: { safeMode: true, hasPlugins: true, plugins: [] },
+      initialPlatformState: null,
+      statuses: [],
+      backend: {
+        listPlugins: async () => {
+          safeListCalls += 1;
+          return [{ id: 'should-not-load' }];
+        },
+      },
+    });
+    await safeHub.ctx.refreshPluginsHub();
+    assert.equal(safeHub.rescanBtn.disabled, true, `${lang}: Rescan button must be disabled in Safe Mode`);
+    assert.equal(safeHub.rescanBtn.getAttribute('title'), I18N[lang].pluginRescanSafeMode);
+    safeHub.announcements.length = 0;
+    const safeRes = await safeHub.ctx.rescanPlugins();
+    assert.deepEqual(Array.from(safeRes), []);
+    assert.equal(safeListCalls, 0, `${lang}: rescanPlugins must never call listPlugins in Safe Mode`);
+    assert.equal(safeHub.statusEl.textContent, I18N[lang].pluginRescanSafeMode);
+    assert.ok(safeHub.announcements.some((a) => a.politeness === 'polite' && a.message === I18N[lang].pluginRescanSafeMode));
+  }
+
+  console.log('PASS: plugin_review_hub_test (all 12 checks passed)');
 })().catch((err) => {
   console.error(err);
   process.exit(1);

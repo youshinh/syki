@@ -234,11 +234,20 @@ function makeFakeDom() {
     assert.match(indexHtml, /id="stat-high-contrast"[^>]*class="[^"]*\bhidden\b/, '#stat-high-contrast must start hidden in index.html');
     assert.match(indexHtml, /id="stat-pii"[^>]*class="[^"]*\bhidden\b/, '#stat-pii must start hidden in index.html');
 
-    // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with both options
+    // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with all five options
     assert.match(indexHtml, /id="stat-encoding"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="encoding-popover"/, '#stat-encoding must expose popover ARIA attributes');
     assert.match(indexHtml, /id="encoding-popover"[^>]*role="dialog"/, '#encoding-popover dialog must exist in index.html');
     assert.match(indexHtml, /id="encoding-opt-utf8"[^>]*data-encoding="UTF-8"/, '#encoding-opt-utf8 must exist');
     assert.match(indexHtml, /id="encoding-opt-sjis"[^>]*data-encoding="Shift_JIS"/, '#encoding-opt-sjis must exist');
+    assert.match(indexHtml, /id="encoding-opt-eucjp"[^>]*data-encoding="EUC-JP"/, '#encoding-opt-eucjp must exist');
+    assert.match(indexHtml, /id="encoding-opt-utf16le"[^>]*data-encoding="UTF-16LE"/, '#encoding-opt-utf16le must exist');
+    assert.match(indexHtml, /id="encoding-opt-utf16be"[^>]*data-encoding="UTF-16BE"/, '#encoding-opt-utf16be must exist');
+
+    // bindDeferredPopovers queries all .encoding-popover-opt buttons dynamically and focuses active encoding
+    const bindPopMatch = appJs.match(/function bindDeferredPopovers\(\)\s*\{[\s\S]*?\n  \}/);
+    assert.ok(bindPopMatch, 'bindDeferredPopovers() must exist in app.js');
+    assert.match(bindPopMatch[0], /encodingPopover\.querySelectorAll\(['"]\.encoding-popover-opt['"]\)/, 'bindDeferredPopovers must query all .encoding-popover-opt buttons');
+    assert.match(bindPopMatch[0], /encodingOpts\.find\(/, 'bindDeferredPopovers initialFocus must match active encoding from encodingOpts');
 
     // Direct one-click toggleEncoding() binding on #stat-encoding must be removed
     assert.ok(!/statEncoding\.onclick\s*=\s*\(\)\s*=>\s*toggleEncoding\(\)/.test(appJs), 'statEncoding must not bind one-click toggleEncoding()');
@@ -276,15 +285,87 @@ function makeFakeDom() {
     assert.strictEqual(renderCalls, 0);
     assert.strictEqual(toasts.length, 0);
 
-    // Selecting different encoding mutates tab.encoding and marks tab dirty
-    assert.strictEqual(setEncoding('Shift_JIS'), true, 'picking Shift_JIS must switch encoding');
-    assert.strictEqual(tab.encoding, 'Shift_JIS');
-    assert.strictEqual(tab.isDirty, true, 'tab.isDirty must become true when encoding changed');
-    assert.strictEqual(statEncoding.textContent, 'Shift_JIS');
-    assert.strictEqual(renderCalls, 1);
-    assert.strictEqual(toasts.length, 1);
+    // Selecting unsupported encodings is a complete no-op without mutating tab
+    for (const invalid of ['ISO-8859-1', 'utf-8', '', null, undefined, 123]) {
+      assert.strictEqual(setEncoding(invalid), false, `unsupported encoding ${String(invalid)} must be a no-op`);
+    }
+    assert.strictEqual(tab.encoding, 'UTF-8');
+    assert.strictEqual(tab.isDirty, false, 'tab.isDirty must remain false after unsupported encodings');
+    assert.strictEqual(statEncoding.textContent, 'UTF-8');
+    assert.strictEqual(renderCalls, 0);
+    assert.strictEqual(toasts.length, 0);
+
+    // Selecting each supported encoding mutates tab.encoding, updates #stat-encoding, and marks tab dirty
+    const transitions = ['Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE', 'UTF-8'];
+    transitions.forEach((enc, i) => {
+      tab.isDirty = false;
+      assert.strictEqual(setEncoding(enc), true, `picking ${enc} must switch encoding`);
+      assert.strictEqual(tab.encoding, enc);
+      assert.strictEqual(tab.isDirty, true, `tab.isDirty must become true when switching to ${enc}`);
+      assert.strictEqual(statEncoding.textContent, enc);
+      assert.strictEqual(renderCalls, i + 1);
+      assert.strictEqual(toasts.length, i + 1);
+      assert.strictEqual(toasts[i], `encodingSwitched:${enc}`);
+      // Picking the now-active encoding again is a no-op
+      assert.strictEqual(setEncoding(enc), false, `picking active ${enc} again must be a no-op`);
+      assert.strictEqual(renderCalls, i + 1);
+      assert.strictEqual(toasts.length, i + 1);
+    });
 
     console.log('PASS: contextual status bar toggles and guarded encoding selection behave as expected');
+  }
+
+  // 4. StatusAI paused prediction state: neutral styling, tooltip, popover explanation, and PII settings button
+  {
+    const { doc, win, trigger } = makeFakeDom();
+    const cfg = {
+      text: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' },
+      autocomplete: { enabled: true },
+      voice: { refine: { enabled: true } }
+    };
+    let openPiiSettingsCalls = 0;
+
+    const ctrl = StatusAI.create({
+      doc,
+      win,
+      t: (k) => k,
+      getConfig: () => cfg,
+      isConfigured: () => true,
+      isPiiActive: () => true,
+      actions: {
+        prediction: () => {},
+        voice: () => {},
+        pii: () => {},
+        openPiiSettings: () => { openPiiSettingsCalls += 1; }
+      }
+    });
+
+    ctrl.refresh();
+    ctrl.setPredict('paused', 'Paused due to personal data');
+    assert.strictEqual(trigger.textContent, 'statAiPaused');
+    assert.strictEqual(trigger.title, 'statAiTitlePaused');
+    assert.ok(trigger.classList.contains('status-ai-paused'), 'trigger must have neutral status-ai-paused class');
+    assert.ok(!trigger.classList.contains('status-ai-error'), 'paused state must not use error styling');
+
+    ctrl.open();
+    const pop = doc.getElementById('status-ai-pop');
+    const piiBtn = doc.getElementById('btn-status-ai-pii-settings');
+    assert.ok(pop && !pop.classList.contains('hidden'), 'popover opens in paused state');
+    assert.ok(piiBtn && !piiBtn.classList.contains('hidden'), 'PII settings action button is visible when paused');
+    assert.ok(piiBtn.parentNode && !piiBtn.parentNode.classList.contains('hidden'), 'paused explanation container is visible');
+    assert.strictEqual(piiBtn.parentNode.children[0].textContent, 'Paused due to personal data');
+
+    piiBtn.click();
+    assert.strictEqual(openPiiSettingsCalls, 1, 'clicking PII settings button must invoke openPiiSettings');
+    assert.strictEqual(ctrl.isOpen(), false, 'clicking PII settings button closes popover');
+
+    ctrl.setPredict('ok');
+    assert.ok(!trigger.classList.contains('status-ai-paused'), 'resetting to ok removes status-ai-paused');
+    assert.strictEqual(trigger.textContent, 'statAiCloud');
+    assert.ok(piiBtn.classList.contains('hidden'), 'PII settings action button hides when cleared');
+    assert.ok(piiBtn.parentNode.classList.contains('hidden'), 'paused explanation hides when cleared');
+
+    console.log('PASS: StatusAI paused state renders neutral badge, popover explanation, and PII settings button');
   }
 
   console.log('\nAll status bar controls tests PASSED!');

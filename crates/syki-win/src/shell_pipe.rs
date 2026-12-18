@@ -4,21 +4,72 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::json;
 use syki_core::rpc::RpcEvent;
+use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::System::JobObjects::{
+    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+};
 
 use crate::rpc_dispatch::EventSender;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_CLI_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// RAII wrapper around a per-command Windows Job Object configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so the direct child and all descendant
+/// processes are terminated on cancel, timeout, or guard drop.
+struct ProcessJobGuard {
+    handle: HANDLE,
+}
+
+impl ProcessJobGuard {
+    fn new() -> windows::core::Result<Self> {
+        unsafe {
+            let handle = CreateJobObjectW(None, None)?;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            if let Err(err) = SetInformationJobObject(
+                handle,
+                JobObjectExtendedLimitInformation,
+                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            ) {
+                let _ = CloseHandle(handle);
+                return Err(err);
+            }
+            Ok(Self { handle })
+        }
+    }
+
+    fn assign(&self, child: &Child) -> windows::core::Result<()> {
+        let proc_handle = HANDLE(child.as_raw_handle());
+        unsafe { AssignProcessToJobObject(self.handle, proc_handle) }
+    }
+
+    fn terminate(&self, exit_code: u32) {
+        let _ = unsafe { TerminateJobObject(self.handle, exit_code) };
+    }
+}
+
+impl Drop for ProcessJobGuard {
+    fn drop(&mut self) {
+        let _ = unsafe { CloseHandle(self.handle) };
+    }
+}
 
 /// Built-in commands handled internally by `cmd.exe` (no standalone executable).
 const CMD_BUILTINS: &[&str] = &[
@@ -327,6 +378,23 @@ fn read_capped<R: Read>(mut reader: R, cap: usize) -> String {
     text
 }
 
+fn spawn_pipe_reader<R: Read + Send + 'static>(reader: R) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let text = read_capped(reader, MAX_CLI_OUTPUT_BYTES);
+        let _ = tx.send(text);
+    });
+    rx
+}
+
+fn collect_pipe_output(rx: Option<Receiver<String>>, deadline: Instant) -> String {
+    let Some(rx) = rx else {
+        return String::new();
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    rx.recv_timeout(remaining).unwrap_or_default()
+}
+
 fn run_child_process(
     mut command: Command,
     spawn_label: &str,
@@ -350,6 +418,10 @@ fn run_child_process(
         }
     };
 
+    let job_guard = ProcessJobGuard::new()
+        .ok()
+        .and_then(|job| job.assign(&child).ok().map(|()| job));
+
     if let Some(mut stdin) = child.stdin.take() {
         let input_bytes = input.as_bytes().to_vec();
         std::thread::spawn(move || {
@@ -357,14 +429,8 @@ fn run_child_process(
         });
     }
 
-    let stdout_handle = child
-        .stdout
-        .take()
-        .map(|out| std::thread::spawn(move || read_capped(out, MAX_CLI_OUTPUT_BYTES)));
-    let stderr_handle = child
-        .stderr
-        .take()
-        .map(|err| std::thread::spawn(move || read_capped(err, MAX_CLI_OUTPUT_BYTES)));
+    let stdout_rx = child.stdout.take().map(spawn_pipe_reader);
+    let stderr_rx = child.stderr.take().map(spawn_pipe_reader);
 
     let start = Instant::now();
     let mut timed_out = false;
@@ -373,6 +439,9 @@ fn run_child_process(
         if let Some(flag) = cancel_flag.as_ref() {
             if flag.load(Ordering::Acquire) {
                 cancelled = true;
+                if let Some(job) = job_guard.as_ref() {
+                    job.terminate(130);
+                }
                 let _ = child.kill();
                 let _ = child.wait();
                 break 130;
@@ -383,6 +452,9 @@ fn run_child_process(
             Ok(None) => {
                 if start.elapsed() >= DEFAULT_TIMEOUT {
                     timed_out = true;
+                    if let Some(job) = job_guard.as_ref() {
+                        job.terminate(124);
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     break 124;
@@ -393,12 +465,13 @@ fn run_child_process(
         }
     };
 
-    let output = stdout_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
-    let mut error = stderr_handle
-        .and_then(|h| h.join().ok())
-        .unwrap_or_default();
+    // Close the Job Object before draining pipes so JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    // terminates any lingering grandchild processes still holding stdout/stderr open.
+    drop(job_guard);
+
+    let drain_deadline = Instant::now() + PIPE_DRAIN_TIMEOUT;
+    let output = collect_pipe_output(stdout_rx, drain_deadline);
+    let mut error = collect_pipe_output(stderr_rx, drain_deadline);
 
     if timed_out {
         if !error.is_empty() {
@@ -764,5 +837,74 @@ mod tests {
         assert_eq!(ev.payload["error"], "");
         assert!(!mgr.cancel("cli-parsed-1"));
         assert!(mgr.cancels.lock().expect("cancels mutex").is_empty());
+    }
+
+    #[test]
+    fn collect_pipe_output_returns_empty_when_reader_exceeds_deadline() {
+        let (_tx, rx) = mpsc::channel::<String>();
+        let start = Instant::now();
+        let out = collect_pipe_output(Some(rx), start + Duration::from_millis(50));
+        assert!(out.is_empty());
+        assert!(
+            start.elapsed() < Duration::from_secs(1),
+            "bounded pipe drain took unexpectedly long: {:?}",
+            start.elapsed()
+        );
+    }
+
+    #[test]
+    fn shell_pipe_manager_cancel_terminates_cmd_grandchild_and_cleans_up() {
+        let mgr = ShellPipeManager::new();
+        let (tx, rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let parsed =
+            parse_cli_command("echo started && ping -n 30 127.0.0.1").expect("parse shell command");
+        assert!(matches!(parsed, ParsedCommand::Shell { .. }));
+
+        mgr.run_parsed_async_with_guard(
+            "cli-cancel-grandchild".to_string(),
+            parsed,
+            String::new(),
+            Some(Arc::new(move |ev| {
+                let _ = tx.send(ev);
+            })),
+            None,
+        );
+
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(mgr.cancel("cli-cancel-grandchild"));
+
+        let ev = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cli:result after cancelling cmd grandchild");
+        assert_eq!(ev.topic, "cli:result");
+        assert_eq!(ev.payload["reqId"], "cli-cancel-grandchild");
+        assert_eq!(ev.payload["result"]["exitCode"], 130);
+        assert!(ev.payload["result"]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("command cancelled"));
+        assert!(ev.payload["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("command cancelled"));
+        assert!(!mgr.cancel("cli-cancel-grandchild"));
+        assert!(mgr.cancels.lock().expect("cancels mutex").is_empty());
+    }
+
+    #[test]
+    fn run_parsed_command_reaps_detached_grandchild_on_exit() {
+        let parsed = parse_cli_command(r#"start "" /b ping -n 30 127.0.0.1 && echo done"#)
+            .expect("parse detached grandchild command");
+        assert!(matches!(parsed, ParsedCommand::Shell { .. }));
+
+        let start = Instant::now();
+        let res = run_parsed_command(&parsed, "", None);
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "detached grandchild blocked teardown for {:?}",
+            start.elapsed()
+        );
+        assert_eq!(res.exit_code, 0);
+        assert!(res.output.contains("done"));
     }
 }

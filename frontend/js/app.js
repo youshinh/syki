@@ -117,6 +117,11 @@
   function invalidateCharPixelMirrors() {
     charMirrorGeneration++;
     clearCharPixelMirrorTexts();
+    for (const ed of [typeof editorEl !== 'undefined' ? editorEl : null, typeof editorSecondary !== 'undefined' ? editorSecondary : null]) {
+      if (ed && ed.__sykiVirtualEditor && typeof ed.__sykiVirtualEditor.invalidateMetrics === 'function') {
+        ed.__sykiVirtualEditor.invalidateMetrics();
+      }
+    }
   }
 
   let pendingLLMRequests = new Map();
@@ -622,6 +627,12 @@
       if (typeof applySplitRatio === 'function') applySplitRatio();
     }
     if (changed.look) refreshDiagramsForLook();
+    if (!appearancePreviewing && (changed.look || changed.accent || changed.highContrast)) {
+      syncQcThemeCacheIfNeeded();
+      if (agentController && typeof agentController.syncTheme === 'function') {
+        agentController.syncTheme();
+      }
+    }
     return changed;
   }
 
@@ -678,16 +689,22 @@
   }
 
   function applyTheme() {
+    const wasPreviewing = appearancePreviewing;
     appearancePreviewing = false;
     applyTabBarTop();
     applyTabDock();
     applyTabStripWidth();
+    let changed = null;
     if (window.Appearance) {
       const ap = window.Appearance.fromConfig(config);
-      applyAppearance(ap);
+      changed = applyAppearance(ap);
       rememberLook(ap);
     } else if (typeof invalidateCharPixelMirrors === 'function') invalidateCharPixelMirrors();
-    if (agentController && typeof agentController.syncTheme === 'function') {
+    const syncedInApply = !!(changed && (changed.look || changed.accent || changed.highContrast));
+    if (wasPreviewing && !syncedInApply) {
+      syncQcThemeCacheIfNeeded();
+    }
+    if (!syncedInApply && agentController && typeof agentController.syncTheme === 'function') {
       agentController.syncTheme();
     }
   }
@@ -880,7 +897,9 @@
   const workspaceEl = document.getElementById('workspace');
   const editorPane = document.getElementById('editor-pane');
   const previewPane = document.getElementById('preview-pane');
-  const editorEl = document.getElementById('editor');
+  const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
+    ? window.VirtualEditor.mount(document.getElementById('editor'))
+    : document.getElementById('editor');
   const cursorAuraEl = document.getElementById('cursor-aura');
   const ghostOverlayEl = document.getElementById('ghost-overlay');
   const lineNumbersEl = document.getElementById('line-numbers');
@@ -899,7 +918,9 @@
   const secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
   const secondaryEditorPane = document.getElementById('secondary-editor-pane');
   const secondaryLineNumbers = document.getElementById('secondary-line-numbers');
-  const editorSecondary = document.getElementById('editor-secondary');
+  const editorSecondary = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
+    ? window.VirtualEditor.mount(document.getElementById('editor-secondary'))
+    : document.getElementById('editor-secondary');
   const secondaryPreviewPane = document.getElementById('secondary-preview-pane');
   const secondaryAgentPane = document.getElementById('secondary-agent-pane');
   let agentController = null;
@@ -2231,6 +2252,23 @@
         selAfter: o.selAfter,
         dispatchInput: o.dispatchInput,
       });
+    }
+
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && typeof ve.applyTransaction === 'function') {
+      editor.__sykiBulkInsertAtomic = true;
+      editor.__sykiBulkInsertSelBefore = selBefore;
+      try {
+        ve.applyTransaction(s, e, text, {
+          selAfter: o.selAfter,
+          dispatchInput: o.dispatchInput !== false,
+          inputType: text.length > 0 ? 'insertText' : 'deleteContentBackward',
+        });
+      } finally {
+        editor.__sykiBulkInsertAtomic = false;
+        editor.__sykiBulkInsertSelBefore = null;
+      }
+      return true;
     }
 
     const doc = editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
@@ -3724,7 +3762,7 @@
 
   // Get the tab corresponding to the currently active pane
   function getActiveTab() {
-    if (isSplitMode && activePane === 'secondary' && secondaryTabId) {
+    if (isSplitMode && activePane === 'secondary' && secondaryViewMode === 'editor' && secondaryTabId) {
       return getTab(secondaryTabId) || getTab(activeTabId);
     }
     return getTab(activeTabId);
@@ -4440,6 +4478,7 @@
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
+    if (editorEl && editorEl.__sykiVirtualEditor) editorEl.__sykiVirtualEditor.invalidateMetrics();
     const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
     cachedLineCount = lines;
     const gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
@@ -4699,7 +4738,7 @@
   }
 
   function updateStatusBar() {
-    const editor = getActiveEditor();
+    const { editor, tab: curTab } = getActivePaneTarget();
     if (!editor) return;
     const text = editor.value;
     const start = editor.selectionStart;
@@ -4772,7 +4811,6 @@
       statSelection.classList.add('hidden');
     }
 
-    const curTab = getActiveTab();
     if (curTab && statEncoding) {
       const enc = curTab.encoding || 'UTF-8';
       if (lastStatEncStr !== enc) {
@@ -5204,6 +5242,7 @@
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
+    updateStatusBar();
 
     await ensureFeature('terminal');
     ensureAgentBridge();
@@ -5439,6 +5478,7 @@
 
   function onSecondaryGutterReconcile(_editor, rows) {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
+    if (editorSecondary.__sykiVirtualEditor) editorSecondary.__sykiVirtualEditor.invalidateMetrics();
     const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
     cachedSecondaryLineCount = lines;
     const gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
@@ -7073,6 +7113,8 @@
 
             if (res && res.hitCount > 0) {
               if (!settings || settings.confirmMode !== 'auto') {
+                const pausedMsg = typeof t === 'function' ? t('aiPopPredictPaused') : 'Personal data detected; cloud prediction paused.';
+                setPredictStatus('paused', pausedMsg);
                 return;
               }
               const splitIdx = res.maskedText.indexOf(sep);
@@ -7324,6 +7366,9 @@
     const summaryEl = document.getElementById('pii-confirm-summary');
     const listEl = document.getElementById('pii-confirm-list');
     const previewEl = document.getElementById('pii-confirm-preview');
+    const previewControlsEl = document.getElementById('pii-confirm-preview-controls');
+    const previewMetaEl = document.getElementById('pii-confirm-preview-meta');
+    const previewToggleBtn = document.getElementById('btn-pii-confirm-preview-toggle');
     const btnSend = document.getElementById('btn-pii-confirm-send');
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
@@ -7361,13 +7406,42 @@
       return { activeMappings, maskedHits, nextText };
     };
 
+    const PREVIEW_TRUNCATE_LIMIT = 1000;
+    let previewExpanded = false;
     let lastPreviewHash = '';
     const refreshPreview = () => {
       const sel = computeSelection();
       lastPreviewHash = computePayloadFnv1a64(sel.nextText);
       summaryEl.textContent = t('piiConfirmSummary', { masked: sel.maskedHits, total: res.hitCount });
-      previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
+      const totalLen = sel.nextText.length;
+      const isTruncatable = totalLen > PREVIEW_TRUNCATE_LIMIT;
+      if (!isTruncatable) {
+        previewExpanded = false;
+      }
+      previewEl.textContent = (isTruncatable && !previewExpanded)
+        ? sel.nextText.slice(0, PREVIEW_TRUNCATE_LIMIT) + '\n...'
+        : sel.nextText;
+      if (previewEl.style) {
+        previewEl.style.maxHeight = (isTruncatable && previewExpanded) ? '320px' : '160px';
+      }
+      if (previewControlsEl) {
+        previewControlsEl.classList.toggle('hidden', !isTruncatable);
+      }
+      if (previewMetaEl && isTruncatable) {
+        previewMetaEl.textContent = previewExpanded
+          ? t('piiConfirmPreviewFullMeta', { total: totalLen })
+          : t('piiConfirmPreviewTruncatedMeta', { shown: PREVIEW_TRUNCATE_LIMIT, total: totalLen });
+      }
+      if (previewToggleBtn) {
+        previewToggleBtn.setAttribute('aria-expanded', previewExpanded ? 'true' : 'false');
+        previewToggleBtn.textContent = t(previewExpanded ? 'piiConfirmShowExcerpt' : 'piiConfirmShowFull');
+      }
     };
+    const onTogglePreview = () => {
+      previewExpanded = !previewExpanded;
+      refreshPreview();
+    };
+    if (previewToggleBtn) previewToggleBtn.addEventListener('click', onTogglePreview);
 
     mappings.forEach((m, idx) => {
       const row = document.createElement('label');
@@ -7413,6 +7487,7 @@
         btnSend.removeEventListener('click', onSend);
         btnCancel.removeEventListener('click', onCancel);
         if (btnClose) btnClose.removeEventListener('click', onCancel);
+        if (previewToggleBtn) previewToggleBtn.removeEventListener('click', onTogglePreview);
         document.removeEventListener('keydown', onKey);
         if (!accepted) {
           resolve({ accepted: false });
@@ -7425,6 +7500,7 @@
             confirmMode: 'auto',
             groups: current.groups
           });
+          setPredictStatus('ok');
           syncPiiMaskSettingsUi();
         }
         const sel = computeSelection();
@@ -7933,6 +8009,8 @@
       wrapError: o.wrapError,
       cancelReplacement: typeof o.cancelReplacement === 'string' ? o.cancelReplacement : '',
       restoreOnError: !!o.restoreOnError,
+      keepInteractiveToast: !!o.keepInteractiveToast,
+      onResultApplied: typeof o.onResultApplied === 'function' ? o.onResultApplied : undefined,
       onFailure: o.onFailure,
       onFinish: o.onFinish
     });
@@ -7984,7 +8062,7 @@
 
   // The request itself cannot be aborted on the Go side, so cancelling forgets it: the anchor goes away and the
   // late answer finds nothing waiting for it (see the pendingLLMRequests guard in __onLLMResult).
-  function cancelLlmTask(reqId) {
+  function cancelLlmTask(reqId, opts) {
     const info = pendingLLMRequests.get(reqId);
     if (!info || !info.isTask) return false;
     pendingLLMRequests.delete(reqId);
@@ -7996,7 +8074,23 @@
       applyAnchorReplacement(info.tabId, info.anchorId, info.cancelReplacement || '', info.baseline);
     }
     finishLlmTask(reqId, info, 'canceled');
-    showMessage(t('llmTaskCanceled'), 2500);
+    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
+    return true;
+  }
+
+  function cancelRewriteRequest(reqId, opts) {
+    const info = pendingLLMRequests.get(reqId);
+    if (!info || !info.isRewrite) return false;
+    pendingLLMRequests.delete(reqId);
+    clearPendingLLMTimer(reqId);
+    updateLLMIndicator();
+
+    const text = getTabText(info.tabId);
+    if (text !== null && text.indexOf(info.anchorId) !== -1) {
+      applyAnchorReplacement(info.tabId, info.anchorId, info.originalText, info.baseline);
+    }
+    finishLlmTask(reqId, info, 'canceled');
+    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
   }
 
@@ -8053,7 +8147,10 @@
   }
 
   async function triggerClipboardImageOCR(imageFileOrBlob, targetEditor) {
-    const editor = targetEditor || getActiveEditor();
+    const target = targetEditor
+      ? { editor: targetEditor, tab: getTab(getTabIdForEditor(targetEditor)) }
+      : getActivePaneTarget();
+    const editor = target.editor;
     let imgData = null;
 
     if (imageFileOrBlob) {
@@ -8067,8 +8164,8 @@
       return;
     }
 
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const curTab = target.tab;
+    if (!editor || !curTab) return;
 
     const reqId = genReqId('vision_');
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('ocrTranscribingAnchor', { target: visionTargetLabel() }))}]`;
@@ -8081,7 +8178,11 @@
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
-    updateLineNumbers();
+    if (editor === editorSecondary) {
+      updateSecondaryLineNumbers();
+    } else {
+      updateLineNumbers();
+    }
     updateStatusBar();
 
     registerPendingLLMRequest(reqId, {
@@ -8118,7 +8219,7 @@
 
   // Stops waiting for an image being read (cancel in the task panel). Like cancelLlmTask: the request cannot be aborted on the Go side,
   // so it is forgotten; the waiting text goes with the line breaks it came with, and the late answer finds nothing waiting for it.
-  function cancelImageRead(reqId) {
+  function cancelImageRead(reqId, opts) {
     const info = pendingLLMRequests.get(reqId);
     if (!info || !info.listed) return false;
     pendingLLMRequests.delete(reqId);
@@ -8129,7 +8230,7 @@
     const landOn = whole && text !== null && text.indexOf(whole) !== -1 ? whole : info.anchorId;
     if (text !== null && text.indexOf(landOn) !== -1) applyAnchorReplacement(info.tabId, landOn, '', info.baseline);
     finishLlmTask(reqId, info, 'canceled');
-    showMessage(t('llmTaskCanceled'), 2500);
+    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
   }
 
@@ -8873,6 +8974,9 @@
     const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || shouldRestoreNonTask;
     const nothingToRestore = restoreOnly && liveText !== null && liveText.indexOf(landOn) === -1;
     if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline);
+    if (!nothingToRestore && !errorText && !isRollback && !emptyAnswer && typeof reqInfo.onResultApplied === 'function') {
+      try { reqInfo.onResultApplied(replacement); } catch (_) {}
+    }
     if (!nothingToRestore && window.EditLedger && config.general && config.general.editLedger === true) {
       const cfg = reqCfg;
       const edEl = reqInfo.tabId === activeTabId ? editorEl : (isSplitMode && reqInfo.tabId === secondaryTabId ? editorSecondary : null);
@@ -8932,24 +9036,25 @@
     }
 
     const elsewhere = () => t('llmInsertedInOther', { title: notViewedTitle });
+    const completionToastOpts = reqInfo.keepInteractiveToast ? { quiet: true } : undefined;
     if (reqInfo.isCorrection) {
       if (isRollback) {
         showMessage(t('aiCorrectionRestored'), 4000);
       } else {
-        showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000);
+        showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000, completionToastOpts);
       }
     } else if (reqInfo.isRewrite) {
       if (isRollback) {
         showMessage(t('aiCorrectionRestored'), 4000);
       } else {
-        showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000);
+        showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000, completionToastOpts);
       }
     } else if (errorText) {
       showMessage(`${t('llmError')}${plainLlmError(errorText, reqCfg)}`, 5000, { important: true });
     } else if (emptyAnswer) {
       showMessage(`${t('llmError')}${t('llmEmptyAnswer')}`, 5000, { important: true });
     } else {
-      showMessage(notViewedTitle ? elsewhere() : t('llmResponseInserted'), 3000);
+      showMessage(notViewedTitle ? elsewhere() : t('llmResponseInserted'), 3000, completionToastOpts);
     }
   };
 
@@ -9530,9 +9635,8 @@
   }
 
   async function exportPlainText() {
-    const tab = getActiveTab();
+    const { editor, tab } = getActivePaneTarget();
     if (!tab) return;
-    const editor = getActiveEditor();
     const content = editor ? editor.value : (tab.content || '');
 
     if (!window.backend) {
@@ -9581,9 +9685,8 @@
 
 
   async function copyAsRichText() {
-    const tab = getActiveTab();
+    const { editor, tab } = getActivePaneTarget();
     if (!tab) return;
-    const editor = getActiveEditor();
     if (editor) tab.content = editor.value;
 
     const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
@@ -9664,13 +9767,18 @@
     }
   }
 
+  const SUPPORTED_ENCODINGS = ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
+
   function setEncoding(nextEncoding) {
     const tab = getActiveTab();
     if (!tab) return false;
-    const target = nextEncoding === 'Shift_JIS' ? 'Shift_JIS' : 'UTF-8';
+    const supported = typeof SUPPORTED_ENCODINGS !== 'undefined'
+      ? SUPPORTED_ENCODINGS
+      : ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
+    if (typeof nextEncoding !== 'string' || !supported.includes(nextEncoding)) return false;
     const current = tab.encoding || 'UTF-8';
-    if (current === target) return false;
-    tab.encoding = target;
+    if (current === nextEncoding) return false;
+    tab.encoding = nextEncoding;
     if (statEncoding) statEncoding.textContent = tab.encoding;
     tab.isDirty = true;
     renderTabs();
@@ -9702,7 +9810,7 @@
     if (dl) {
       trigger.textContent = t('statAiInstalling', { pct: dl.pct });
       trigger.title = t('statAiTitleInstalling', { pct: dl.pct });
-      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.classList.add('status-ai-downloading');
       if (trigger.style && typeof trigger.style.setProperty === 'function') {
         trigger.style.setProperty('--ai-download-pct', dl.pct + '%');
@@ -9720,7 +9828,7 @@
       trigger.textContent = t('statAiNotSet');
       trigger.title = t('statAiTitleNotSet');
       trigger.classList.add('status-ai-unset');
-      trigger.classList.remove('status-ai-error');
+      trigger.classList.remove('status-ai-error', 'status-ai-paused');
       trigger.removeAttribute('aria-haspopup');
     } else {
       const textCfg = (config && config.text) || {};
@@ -9728,7 +9836,7 @@
       const model = String(textCfg.model == null ? '' : textCfg.model).trim();
       trigger.textContent = t(local ? 'statAiLocal' : 'statAiCloud');
       trigger.title = t(local ? 'statAiTitleLocal' : 'statAiTitleCloud', { model });
-      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.setAttribute('aria-haspopup', 'dialog');
     }
     trigger.setAttribute('aria-expanded', 'false');
@@ -9827,6 +9935,7 @@
       confirmMode: current.confirmMode,
       groups: current.groups
     });
+    if (!nextEnabled) setPredictStatus('ok');
     renderPiiStatus();
     refreshStatusAI();
     syncPiiMaskSettingsUi();
@@ -10100,6 +10209,9 @@
         openSettings: () => {
           openSettings('model');
         },
+        openPiiSettings: () => {
+          openSettings('model', { scrollTo: 'cfg-pii-mask-box' });
+        },
         openDownloadProgress: (kind) => {
           reopenAskBarForDownload(kind);
         },
@@ -10245,6 +10357,13 @@
     if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
       const r = statusOverflowMenu.getBoundingClientRect();
       if (r && r.height > 0) {
+        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
+        return;
+      }
+    }
+    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden')) {
+      const r = cliFilterBar.getBoundingClientRect();
+      if (r && r.height > 0 && (window.innerHeight - r.top) < 220) {
         floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
         return;
       }
@@ -11354,7 +11473,7 @@
   // until configure(): applyAppearance (Settings > Appearance > "Hide the header and status bar while writing") owns that switch, and
   // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   const chromeOverlay = window.ChromeOverlay && window.ChromeOverlay.create ? window.ChromeOverlay.create({
-    isEditor: (node) => node === editorEl || (!!editorSecondary && node === editorSecondary),
+    isEditor: (node) => node === editorEl || (!!editorEl && typeof editorEl.contains === 'function' && editorEl.contains(node)) || (!!editorSecondary && (node === editorSecondary || (typeof editorSecondary.contains === 'function' && editorSecondary.contains(node)))),
     scrollers: () => [
       editorEl,
       editorSecondary,
@@ -12556,14 +12675,47 @@
     }
   }
 
-  async function executeInlinePromptQuery() {
+  async function executeInlinePromptQuery(overrideOpts) {
     if (!currentInlinePromptContext) return;
     await ensureFeature('ai');
 
     const ctx = currentInlinePromptContext;
+    const bypassIntentRouter = !!(overrideOpts && typeof overrideOpts === 'object' && overrideOpts.bypassIntentRouter === true) || !!ctx.bypassIntentRouter;
     const rawInstruction = inlinePromptInput.value.trim();
     let instruction = rawInstruction;
     let isDiagramRoute = false;
+    let routedIntentMeta = null;
+    const originalCtxSnapshot = {
+      tabId: ctx.tabId,
+      target: ctx.target ? Object.assign({}, ctx.target) : null,
+      insertPos: ctx.insertPos,
+      textAtOpen: ctx.textAtOpen,
+      targetRaw: ctx.targetRaw,
+      caret: ctx.caret,
+      seenStart: ctx.seenStart,
+      seenEnd: ctx.seenEnd,
+      recordInstruction: !!ctx.recordInstruction,
+      onSubmit: ctx.onSubmit || null,
+      mode: 'ask',
+      diagramMode: false,
+      bypassIntentRouter: true
+    };
+    const runIntentOverride = (historyId, routedFrom, undoFn) => {
+      if (typeof undoFn === 'function') {
+        try { undoFn(); } catch (e) { console.warn('Intent override undo failed:', e); }
+      }
+      if (window.IntentRouter && typeof window.IntentRouter.recordCorrection === 'function') {
+        window.IntentRouter.recordCorrection(historyId, 'ask_ai', {
+          text: rawInstruction,
+          route: routedFrom
+        });
+      }
+      currentInlinePromptContext = Object.assign({}, originalCtxSnapshot, {
+        target: originalCtxSnapshot.target ? Object.assign({}, originalCtxSnapshot.target) : null
+      });
+      if (inlinePromptInput) inlinePromptInput.value = rawInstruction;
+      executeInlinePromptQuery({ bypassIntentRouter: true });
+    };
     const forceSykiDiagram = !ctx.onSubmit && ctx.mode !== 'rewrite' && Boolean(ctx.diagramMode);
     if (forceSykiDiagram) {
       isDiagramRoute = true;
@@ -12618,7 +12770,7 @@
     }
 
     // Intent Router (Decision Model + UI State + History): fast-route natural language before LLM checks
-    if (!forceSykiDiagram && !ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
+    if (!bypassIntentRouter && !forceSykiDiagram && !ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
       const routerEnabled = !!(config && config.action && config.action.enabled !== false && config.action.intentRouter !== false);
       if (routerEnabled) {
         const uiState = {
@@ -12644,22 +12796,68 @@
           const wb = ensureSearchWorkbench();
           const canMeaning = !!(config && config.semantic && config.semantic.enabled);
           if (wb) wb.openForRpc({ mode: canMeaning ? 'meaning' : 'exact', query: routed.query || rawInstruction });
-          showMessage(t(canMeaning ? 'intentRoutedSearchSemantic' : 'intentRoutedSearchGrep'), 2500);
+          showMessage(t(canMeaning ? 'intentRoutedSearchSemantic' : 'intentRoutedSearchGrep'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (wb && typeof wb.close === 'function') wb.close();
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'search_grep') {
           closeInlinePromptBar();
           const wb = ensureSearchWorkbench();
           if (wb) wb.openForRpc({ mode: 'exact', query: routed.query || rawInstruction });
-          showMessage(t('intentRoutedSearchGrep'), 2500);
+          showMessage(t('intentRoutedSearchGrep'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (wb && typeof wb.close === 'function') wb.close();
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'send_agent') {
+          const wasAgentOpen = isSplitMode && secondaryViewMode === 'agent';
           closeInlinePromptBar();
           await openAgentPane();
           const ctrl = ensureAgentController();
-          const sent = ctrl && typeof ctrl.sendTextToActive === 'function' ? ctrl.sendTextToActive(rawInstruction) : false;
-          showMessage(t(sent ? 'intentRoutedSendAgent' : 'intentRoutedSendAgentNoSession'), 3000);
+          const activeSession = ctrl && typeof ctrl.getActiveSession === 'function' ? ctrl.getActiveSession() : null;
+          const hasActiveSession = !!(activeSession && activeSession.running);
+          const undoAgent = () => {
+            if (!wasAgentOpen && isSplitMode && secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') {
+              closeSecondaryPane();
+            }
+          };
+          if (hasActiveSession) {
+            showMessage(t('intentRoutedSendAgent'), 0, {
+              actions: [
+                {
+                  label: t('intentSendToAgentConfirm'),
+                  onClick: () => {
+                    if (ctrl && typeof ctrl.sendTextToActive === 'function') {
+                      ctrl.sendTextToActive(rawInstruction);
+                    }
+                  }
+                },
+                {
+                  label: t('intentOverrideAskAi'),
+                  secondary: true,
+                  onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+                }
+              ]
+            });
+          } else {
+            showMessage(t('intentRoutedSendAgentNoSession'), 0, {
+              action: {
+                label: t('intentOverrideAskAi'),
+                onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+              }
+            });
+          }
           return;
         }
         if (routed.route === 'run_cli') {
@@ -12668,24 +12866,44 @@
           if (cliFilterInput) {
             cliFilterInput.value = rawInstruction;
             if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped();
+            if (typeof cliFilterInput.focus === 'function') cliFilterInput.focus();
           }
-          showMessage(t('intentRoutedRunCli'), 2500);
-          generateAiCliCommand();
+          showMessage(t('intentRoutedRunCli'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (typeof closeCliFilterBar === 'function') closeCliFilterBar();
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'infographic') {
           closeInlinePromptBar();
-          showMessage(t('intentRoutedInfographic'), 2500);
-          generateImageFromMermaid();
+          const imgReqId = await generateImageFromMermaid();
+          showMessage(t('intentRoutedInfographic'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (imgReqId && typeof cancelImageRead === 'function') {
+                  cancelImageRead(imgReqId, { silent: true });
+                }
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'edit_note' && ctx.target && ctx.target.kind !== 'note' && ctx.target.kind !== 'none' && ctx.target.text) {
           ctx.mode = 'rewrite';
-          showMessage(t('intentRoutedEditNote'), 2200);
+          routedIntentMeta = { route: 'edit_note', historyId: routed.historyId };
         } else if (routed.route === 'diagram') {
           isDiagramRoute = true;
-          instruction = `Mermaid図（flowchart / sequenceDiagram / erDiagram 等）で簡潔に図解してください。コードブロック \`\`\`mermaid ... \`\`\` を含めてください。\n\n${rawInstruction}`;
-          showMessage(t('intentRoutedDiagram'), 2200);
+          routedIntentMeta = { route: 'diagram', historyId: routed.historyId };
+          const targetHint = (ctx.target && ctx.target.text) || '';
+          const isJaDiagram = isJapanesePromptContext(`${targetHint}\n${rawInstruction}`);
+          instruction = isJaDiagram
+            ? `Mermaid図（flowchart / sequenceDiagram / erDiagram 等）で簡潔に図解してください。コードブロック \`\`\`mermaid ... \`\`\` を含めてください。\n\n${rawInstruction}`
+            : `Create a concise Mermaid diagram (such as flowchart, sequenceDiagram, or erDiagram) illustrating the request. Include a \`\`\`mermaid ... \`\`\` code block.\n\n${rawInstruction}`;
         }
       }
     }
@@ -12703,6 +12921,9 @@
     }
     if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
       if (liteDownloading) return;
+      if (bypassIntentRouter && typeof inlinePromptBar !== 'undefined' && inlinePromptBar) {
+        inlinePromptBar.classList.remove('hidden');
+      }
       setInlinePromptChoiceState(false);
       setInlinePromptSetupState(true);
       if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
@@ -12746,6 +12967,9 @@
 
     // The first request to a cloud host asks once, here in the bar (general.cloudConsent); nothing is written into the note before the answer.
     if (!forceSykiDiagram && needsCloudConsent()) {
+      if (bypassIntentRouter && typeof inlinePromptBar !== 'undefined' && inlinePromptBar) {
+        inlinePromptBar.classList.remove('hidden');
+      }
       setInlinePromptConsent(true);
       if (btnInlinePromptConsentAllow) btnInlinePromptConsentAllow.focus();
       return;
@@ -12831,6 +13055,8 @@
       }
       updateStatusBar();
 
+      let landedRewriteText = null;
+      const isRoutedEditNote = !!(routedIntentMeta && routedIntentMeta.route === 'edit_note');
       registerPendingLLMRequest(reqId, {
         tabId: curTab.id,
         tabPath: curTab.path || '',
@@ -12847,6 +13073,8 @@
         baseline: baseline,
         persistRestore: originalText,
         isRewrite: true,
+        keepInteractiveToast: isRoutedEditNote,
+        onResultApplied: isRoutedEditNote ? (text) => { landedRewriteText = text; } : undefined,
         injectedNerves: nerveApplied.injectedNerves,
         nerveVersion: nerveApplied.nerveVersion,
         slot: nerveApplied.slot,
@@ -12856,7 +13084,30 @@
       });
 
       updateLLMIndicator();
-      showMessage(t('rewriteInProgress'), 3000);
+      if (isRoutedEditNote) {
+        const editHistoryId = routedIntentMeta.historyId;
+        showMessage(t('intentRoutedEditNote'), 0, {
+          action: {
+            label: t('intentOverrideAskAi'),
+            onClick: () => runIntentOverride(editHistoryId, 'edit_note', () => {
+              const cancelled = typeof cancelRewriteRequest === 'function' ? cancelRewriteRequest(reqId, { silent: true }) : false;
+              if (!cancelled && typeof landedRewriteText === 'string' && landedRewriteText && typeof applyAnchorReplacement === 'function') {
+                applyAnchorReplacement(curTab.id, landedRewriteText, originalText, baseline);
+              }
+              const ed = editorForTab(curTab.id);
+              if (ed && typeof ed.setSelectionRange === 'function') {
+                const restoreStart = span.start;
+                const restoreEnd = span.start + originalText.length;
+                if (ed.value.substring(restoreStart, restoreEnd) === originalText) {
+                  ed.setSelectionRange(restoreStart, restoreEnd);
+                }
+              }
+            })
+          }
+        });
+      } else {
+        showMessage(t('rewriteInProgress'), 3000);
+      }
 
       if (window.backend && window.backend.queryLLMAsync) {
         window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(routedRewrite.cfg));
@@ -12973,7 +13224,9 @@
     updateStatusBar();
     closeInlinePromptBar();
 
-    const askReqId = startLlmTask({
+    let landedDiagramText = null;
+    const isRoutedDiagram = !!(routedIntentMeta && routedIntentMeta.route === 'diagram');
+    const askReqId = await startLlmTask({
       tabId: curTab.id,
       prompt: askPromptToSend,
       piiMappings: askPiiMappings,
@@ -12988,6 +13241,8 @@
       wrapResult: wrapResult,
       wrapError: wrapError,
       restoreOnError: true,
+      keepInteractiveToast: isRoutedDiagram,
+      onResultApplied: isRoutedDiagram ? (text) => { landedDiagramText = text; } : undefined,
       baseline: baseline,
       persistRestore: '',
       onFailure: (errorText) => showAskFailure({
@@ -13011,14 +13266,27 @@
         }
       } : undefined
     });
+    if (isRoutedDiagram) {
+      const diagramHistoryId = routedIntentMeta.historyId;
+      showMessage(t('intentRoutedDiagram'), 0, {
+        action: {
+          label: t('intentOverrideAskAi'),
+          onClick: () => runIntentOverride(diagramHistoryId, 'diagram', () => {
+            const cancelled = askReqId && typeof cancelLlmTask === 'function' ? cancelLlmTask(askReqId, { silent: true }) : false;
+            if (!cancelled && typeof landedDiagramText === 'string' && landedDiagramText && typeof applyAnchorReplacement === 'function') {
+              applyAnchorReplacement(curTab.id, landedDiagramText, '', baseline);
+            }
+          })
+        }
+      });
+    }
   }
 
   // AI Typo, Mistake & Context Correction (Alt+C / Cmd+Shift+C)
   async function triggerAICorrection() {
     await ensureFeature('ai');
     clearGhostText();
-    const curTab = getActiveTab();
-    const editor = getActiveEditor();
+    const { editor, tab: curTab } = getActivePaneTarget();
     if (!curTab || !editor) return;
 
     let targetText = '';
@@ -13627,11 +13895,25 @@
       barVoice = window.BarVoice.create({
         document: document, window: window, navigator: navigator, VoiceInput: window.VoiceInput,
         getConfig: () => config, getBackend: () => window.backend, t: (key, params) => t(key, params),
+        openVoiceSettings: () => openSettings('media'),
+        formatError: (err, cfg) => {
+          const rawText = err && typeof err === 'object' ? String(err.message != null ? err.message : err) : String(err == null ? '' : err);
+          const structured = formatStructuredBackendError(err);
+          const redacted = redactLlmSecrets((structured && structured.message) || rawText);
+          if (structured && structured.code && structured.message && structured.message !== rawText) {
+            return redacted;
+          }
+          return plainLlmError(redacted, cfg || (config && config.voice));
+        },
         onSetupNeeded: (preflight) => {
-          const key = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+          const helpers = window.VoiceInput && window.VoiceInput.helpers;
+          const fallbackKey = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+          const text = (helpers && typeof helpers.formatPreflightSetupMessage === 'function')
+            ? helpers.formatPreflightSetupMessage(preflight, (k, p) => t(k, p))
+            : t(fallbackKey);
           showVoiceBanner({
             kind: 'setup',
-            text: t(key),
+            text: text,
             showInstallLocal: !(preflight && preflight.localReady),
             showSettings: true,
             showCheckAudio: false
@@ -14436,7 +14718,7 @@ OUTPUT FORMAT:
   async function generateImageFromMermaid() {
     clearGhostText();
     const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
-    if (!curTab || !editor) return;
+    if (!curTab || !editor) return null;
 
     const selStart = editor.selectionStart;
     const selEnd = editor.selectionEnd;
@@ -14465,7 +14747,7 @@ OUTPUT FORMAT:
     }
     if (!sourceText) {
       showMessage(t('noMermaidFound'), 4000);
-      return;
+      return null;
     }
 
     // Ensure Gemini endpoint is used for image generation (do not inherit local vision baseUrl)
@@ -14486,18 +14768,18 @@ OUTPUT FORMAT:
     ]);
     if (!apiKey && (!window.backend || !window.backend.generateImageAsync)) {
       showMessage(t('geminiKeyRequired'), 4000);
-      return;
+      return null;
     }
 
     if (!window.InfographicPrompt) {
       try {
         await ensureFeature('ai');
       } catch (e) {
-        return;
+        return null;
       }
     }
     const infoPromptMod = window.InfographicPrompt;
-    if (!infoPromptMod) return;
+    if (!infoPromptMod) return null;
 
     const reqId = genReqId('img_');
     const anchorId = `[${t('generatingImageAnchor')}]`;
@@ -14574,6 +14856,7 @@ OUTPUT FORMAT:
         window.__onLLMResult(reqId, `![Generated Diagram](https://placehold.co/800x450/252526/ffffff?text=Gemini+Infographic)`, '');
       }, 2500);
     }
+    return reqId;
   }
 
   async function generateImagePromptFromMermaid() {
@@ -16607,6 +16890,23 @@ OUTPUT FORMAT:
     if (from === to) return;
     const span = changedSpan(from, to);
     const replacement = to.substring(span.from, span.newEnd);
+    const dstVe = dst.__sykiVirtualEditor;
+    if (dstVe && typeof dstVe.applyTransaction === 'function') {
+      const prevScrollTop = dst.scrollTop || 0;
+      isMirroringEditor = true;
+      suppressAutoHistoryDepth++;
+      try {
+        dstVe.applyTransaction(span.from, span.oldEnd, replacement, {
+          selectMode: 'preserve',
+          dispatchInput: false,
+        });
+      } finally {
+        suppressAutoHistoryDepth--;
+        isMirroringEditor = false;
+      }
+      dst.scrollTop = prevScrollTop;
+      return;
+    }
     const doc = dst.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (doc && doc.activeElement === dst && typeof doc.execCommand === 'function') {
       const prevStart = typeof dst.selectionStart === 'number' ? dst.selectionStart : 0;
@@ -17025,6 +17325,8 @@ OUTPUT FORMAT:
       backendErrorCode: backendErrorCode,
       getActiveEditor: getActiveEditor,
       getActiveTab: getActiveTab,
+      getTab: getTab,
+      getTabIdForEditor: getTabIdForEditor,
       getSearchSeed: getSearchSeed,
       insertTextWithUndo: insertTextWithUndo,
       onEditorInput: onEditorInput,
@@ -18837,9 +19139,7 @@ OUTPUT FORMAT:
     if (!encodingPopover && !zoomPopover) return;
     deferredPopoversBound = true;
     if (statEncoding && encodingPopover) {
-    const encodingOptUtf8 = document.getElementById('encoding-opt-utf8');
-    const encodingOptSjis = document.getElementById('encoding-opt-sjis');
-    const encodingOpts = [encodingOptUtf8, encodingOptSjis].filter(Boolean);
+    const encodingOpts = Array.from(encodingPopover.querySelectorAll('.encoding-popover-opt'));
 
     const renderEncodingPopover = () => {
       const tab = getActiveTab();
@@ -18865,8 +19165,8 @@ OUTPUT FORMAT:
         popover: encodingPopover,
         initialFocus: () => {
           const tab = getActiveTab();
-          const cur = (tab && tab.encoding) || 'UTF-8';
-          return cur === 'Shift_JIS' ? encodingOptSjis : encodingOptUtf8;
+          const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
+          return encodingOpts.find((btn) => btn.getAttribute('data-encoding') === cur) || encodingOpts[0] || null;
         },
         onOpen: () => renderEncodingPopover(),
         position: positionEncodingPopover
@@ -19679,8 +19979,11 @@ OUTPUT FORMAT:
       }
     );
 
-    // Encoding (UTF-8 / Shift_JIS)
+    // Encoding (UTF-8 / Shift_JIS / EUC-JP / UTF-16LE / UTF-16BE)
     if (statEncoding) {
+      const supportedEncodings = typeof SUPPORTED_ENCODINGS !== 'undefined'
+        ? SUPPORTED_ENCODINGS
+        : ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
       const row = document.createElement('div');
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
@@ -19692,10 +19995,15 @@ OUTPUT FORMAT:
       group.setAttribute('role', 'group');
       group.setAttribute('aria-labelledby', label.id);
 
-      const makeEncBtn = (enc) => {
+      const syncEncButtons = [];
+      const syncAllEncodings = () => {
+        syncEncButtons.forEach((sync) => sync());
+      };
+      supportedEncodings.forEach((enc) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'status-overflow-action';
+        b.setAttribute('data-encoding', enc);
         b.textContent = enc;
         const sync = () => {
           const cur = (statEncoding && statEncoding.textContent) || 'UTF-8';
@@ -19705,17 +20013,11 @@ OUTPUT FORMAT:
         b.onclick = (e) => {
           e.stopPropagation();
           setEncoding(enc);
-          syncUtf8();
-          syncSjis();
+          syncAllEncodings();
         };
-        return { btn: b, sync };
-      };
-      const u = makeEncBtn('UTF-8');
-      const s = makeEncBtn('Shift_JIS');
-      const syncUtf8 = u.sync;
-      const syncSjis = s.sync;
-      group.appendChild(u.btn);
-      group.appendChild(s.btn);
+        syncEncButtons.push(sync);
+        group.appendChild(b);
+      });
       row.appendChild(label);
       row.appendChild(group);
       statusOverflowMenu.appendChild(row);
@@ -20794,14 +21096,14 @@ OUTPUT FORMAT:
     if (urlEl) urlEl.value = 'syki-ghost://local';
     if (modEl) modEl.value = 'syki-ghost';
     if (keyEl) keyEl.value = '';
-    if (!config.autocomplete) config.autocomplete = {};
-    config.autocomplete.enabled = true;
-    config.autocomplete.baseUrl = 'syki-ghost://local';
-    config.autocomplete.model = 'syki-ghost';
-    config.autocomplete.apiKey = '';
-    config.autocomplete.delayMs = 350;
-    config.autocomplete.maxTokens = 24;
     if (persistNow) {
+      if (!config.autocomplete) config.autocomplete = {};
+      config.autocomplete.enabled = true;
+      config.autocomplete.baseUrl = 'syki-ghost://local';
+      config.autocomplete.model = 'syki-ghost';
+      config.autocomplete.apiKey = '';
+      config.autocomplete.delayMs = 350;
+      config.autocomplete.maxTokens = 24;
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
@@ -20816,6 +21118,13 @@ OUTPUT FORMAT:
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
+    }
+    if (typeof ensureSettingsModal === 'function') {
+      const ctrl = ensureSettingsModal();
+      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
+    }
+    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
+      window.SettingsCompact.refreshBadges(document);
     }
     return true;
   }
@@ -20834,8 +21143,14 @@ OUTPUT FORMAT:
       ghostLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = ghostDownloading || !!(st && st.installing);
-      const isActivePreset = !!(config.autocomplete && config.autocomplete.enabled &&
-        String(config.autocomplete.baseUrl || '').toLowerCase().startsWith('syki-ghost://'));
+      const enEl = document.getElementById('cfg-auto-enabled');
+      const urlEl = document.getElementById('cfg-auto-base-url');
+      const modalEl = document.getElementById('settings-modal');
+      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+      const useForm = !!(enEl && urlEl && (modalOpen || String(urlEl.value || '').trim()));
+      const autoEnabled = useForm ? !!enEl.checked : !!(config.autocomplete && config.autocomplete.enabled);
+      const autoBaseUrl = useForm ? String(urlEl.value || '') : String((config.autocomplete && config.autocomplete.baseUrl) || '');
+      const isActivePreset = !!(autoEnabled && autoBaseUrl.toLowerCase().startsWith('syki-ghost://'));
       if (installBtn) {
         installBtn.hidden = installed || installing;
         installBtn.disabled = false;
@@ -20975,8 +21290,8 @@ OUTPUT FORMAT:
     }
     if (useBtn) {
       useBtn.onclick = async () => {
-        const saved = await applySykiGhostPreset(true);
-        if (saved) showMessage(t('ghostSwitched'), 2500);
+        const applied = await applySykiGhostPreset(false);
+        if (applied) showMessage(t('ghostSwitched'), 2500);
         await refreshGhostLocalUi();
       };
     }
@@ -21022,12 +21337,12 @@ OUTPUT FORMAT:
     if (urlEl) urlEl.value = 'syki-decision://local';
     if (modEl) modEl.value = 'syki-decision-v2';
     if (keyEl) keyEl.value = '';
-    if (!config.action) config.action = {};
-    config.action.intentRouter = true;
-    config.action.baseUrl = 'syki-decision://local';
-    config.action.model = 'syki-decision-v2';
-    config.action.apiKey = '';
     if (persistNow) {
+      if (!config.action) config.action = {};
+      config.action.intentRouter = true;
+      config.action.baseUrl = 'syki-decision://local';
+      config.action.model = 'syki-decision-v2';
+      config.action.apiKey = '';
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
@@ -21042,6 +21357,13 @@ OUTPUT FORMAT:
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
+    }
+    if (typeof ensureSettingsModal === 'function') {
+      const ctrl = ensureSettingsModal();
+      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
+    }
+    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
+      window.SettingsCompact.refreshBadges(document);
     }
     return true;
   }
@@ -21101,9 +21423,15 @@ OUTPUT FORMAT:
       decisionLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = decisionDownloading || !!(st && st.installing);
-      const isActivePreset = !!(config.action &&
-        (String(config.action.baseUrl || '').toLowerCase().startsWith('syki-decision://') ||
-          String(config.action.model || '').toLowerCase().startsWith('syki-decision')));
+      const urlEl = document.getElementById('cfg-action-base-url');
+      const modEl = document.getElementById('cfg-action-model');
+      const modalEl = document.getElementById('settings-modal');
+      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+      const useForm = !!(urlEl && modEl && (modalOpen || String(urlEl.value || '').trim() || String(modEl.value || '').trim()));
+      const actionBaseUrl = useForm ? String(urlEl.value || '') : String((config.action && config.action.baseUrl) || '');
+      const actionModel = useForm ? String(modEl.value || '') : String((config.action && config.action.model) || '');
+      const isActivePreset = !!(actionBaseUrl.toLowerCase().startsWith('syki-decision://') ||
+        actionModel.toLowerCase().startsWith('syki-decision'));
       if (installBtn) {
         installBtn.hidden = installed || installing;
         installBtn.disabled = false;
@@ -21241,8 +21569,8 @@ OUTPUT FORMAT:
     }
     if (useBtn) {
       useBtn.onclick = async () => {
-        const saved = await applySykiDecisionPreset(true);
-        if (saved) showMessage(t('decisionSwitched'), 2500);
+        const applied = await applySykiDecisionPreset(false);
+        if (applied) showMessage(t('decisionSwitched'), 2500);
         await refreshDecisionLocalUi();
       };
     }
@@ -22015,16 +22343,82 @@ OUTPUT FORMAT:
   }
 
   let piiMaskUiBound = false;
+  let pendingPiiDictionary = [];
+
+  function renderPiiDictionaryList() {
+    const listEl = document.getElementById('cfg-pii-dict-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (!Array.isArray(pendingPiiDictionary) || pendingPiiDictionary.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'pii-dict-empty';
+      empty.textContent = t('piiDictEmpty');
+      listEl.appendChild(empty);
+      return;
+    }
+    pendingPiiDictionary.forEach((entry, idx) => {
+      const item = document.createElement('div');
+      item.className = 'pii-dict-item';
+      item.setAttribute('role', 'listitem');
+      const termSpan = document.createElement('span');
+      termSpan.className = 'pii-dict-item-term';
+      termSpan.textContent = entry.term;
+      const catSpan = document.createElement('span');
+      catSpan.className = 'pii-dict-item-cat';
+      catSpan.textContent = window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function'
+        ? window.PiiMasker.getCategoryLabel(entry.category, t)
+        : entry.category;
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'pii-dict-item-remove';
+      removeBtn.textContent = '×';
+      removeBtn.setAttribute('aria-label', t('piiDictRemoveAria', { term: entry.term }));
+      removeBtn.addEventListener('click', () => {
+        pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
+        renderPiiDictionaryList();
+      });
+      item.appendChild(termSpan);
+      item.appendChild(catSpan);
+      item.appendChild(removeBtn);
+      listEl.appendChild(item);
+    });
+  }
+
+  function addPendingPiiDictionaryEntry() {
+    const termEl = document.getElementById('cfg-pii-dict-term');
+    const catEl = document.getElementById('cfg-pii-dict-category');
+    if (!termEl) return;
+    const term = String(termEl.value || '').trim();
+    if (!term) {
+      if (typeof termEl.focus === 'function') termEl.focus();
+      return;
+    }
+    const category = catEl ? String(catEl.value || 'custom') : 'custom';
+    const filtered = pendingPiiDictionary.filter((item) => item && item.term !== term);
+    const next = filtered.concat([{ term, category }]);
+    pendingPiiDictionary = (window.PiiMasker && typeof window.PiiMasker.normalizeDictionary === 'function')
+      ? window.PiiMasker.normalizeDictionary(next)
+      : next;
+    termEl.value = '';
+    renderPiiDictionaryList();
+  }
+
   function applyPiiMaskDetailsState(enabled) {
     const detailsEl = document.getElementById('cfg-pii-details');
     const presetEl = document.getElementById('cfg-pii-preset');
     const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
+    const dictTermEl = document.getElementById('cfg-pii-dict-term');
+    const dictCatEl = document.getElementById('cfg-pii-dict-category');
+    const dictAddBtn = document.getElementById('btn-cfg-pii-dict-add');
     if (detailsEl) {
       detailsEl.style.opacity = enabled ? '1' : '0.45';
       detailsEl.style.pointerEvents = enabled ? '' : 'none';
     }
     if (presetEl) presetEl.disabled = !enabled;
     if (confirmModeEl) confirmModeEl.disabled = !enabled;
+    if (dictTermEl) dictTermEl.disabled = !enabled;
+    if (dictCatEl) dictCatEl.disabled = !enabled;
+    if (dictAddBtn) dictAddBtn.disabled = !enabled;
   }
 
   function syncPiiMaskSettingsUi() {
@@ -22051,6 +22445,10 @@ OUTPUT FORMAT:
     idEl.checked = loaded.groups.id;
     finEl.checked = loaded.groups.fin;
     techEl.checked = loaded.groups.tech;
+    pendingPiiDictionary = typeof window.PiiMasker.loadDictionary === 'function'
+      ? window.PiiMasker.loadDictionary(typeof window.localStorage !== 'undefined' ? window.localStorage : null)
+      : [];
+    renderPiiDictionaryList();
     applyPiiMaskDetailsState(isEnabled);
 
     if (!piiMaskUiBound) {
@@ -22085,6 +22483,20 @@ OUTPUT FORMAT:
           presetEl.value = norm.preset;
         });
       });
+      const dictAddBtn = document.getElementById('btn-cfg-pii-dict-add');
+      const dictTermEl = document.getElementById('cfg-pii-dict-term');
+      if (dictAddBtn) {
+        dictAddBtn.addEventListener('click', addPendingPiiDictionaryEntry);
+      }
+      if (dictTermEl) {
+        dictTermEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            addPendingPiiDictionaryEntry();
+          }
+        });
+      }
     }
   }
 
@@ -23018,6 +23430,9 @@ OUTPUT FORMAT:
     bindSettingsProviderControls();
     bindSettingsModelListControls();
     wireAppearanceControls();
+    if (typeof bindPluginsHubToolbarOnce === 'function') {
+      bindPluginsHubToolbarOnce();
+    }
 
     modal.querySelectorAll('.btn-get-gemini-key').forEach(btn => {
       btn.onclick = () => {
@@ -23310,7 +23725,7 @@ OUTPUT FORMAT:
       const finEl = document.getElementById('cfg-pii-fin');
       const techEl = document.getElementById('cfg-pii-tech');
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
-        window.PiiMasker.saveMaskSettings(window.localStorage, {
+        const savedPii = window.PiiMasker.saveMaskSettings(window.localStorage, {
           enabled: enabledEl ? enabledEl.checked : true,
           confirmMode: confirmModeEl ? confirmModeEl.value : 'ask',
           groups: {
@@ -23322,6 +23737,12 @@ OUTPUT FORMAT:
             tech: techEl.checked
           }
         });
+        if (typeof window.PiiMasker.saveDictionary === 'function' && document.getElementById('cfg-pii-dict-list')) {
+          pendingPiiDictionary = window.PiiMasker.saveDictionary(window.localStorage, pendingPiiDictionary);
+        }
+        if (!savedPii.enabled || savedPii.confirmMode === 'auto') {
+          setPredictStatus('ok');
+        }
         renderPiiStatus();
       }
     }
@@ -24723,22 +25144,24 @@ OUTPUT FORMAT:
       window.__earlyPendingNewTab = false;
       createTab();
     }
-    if (window.__earlyPendingVoice) {
-      window.__earlyPendingVoice = false;
-      triggerVoiceToggle();
-    } else if (window.__earlyKeys && window.__earlyKeys.length > 0 && editorEl) {
+    if (window.__earlyKeys && window.__earlyKeys.length > 0 && editorEl) {
       const earlyChars = window.__earlyKeys.join('');
       window.__earlyKeys = [];
       insertTextWithUndo(earlyChars, editorEl);
+    }
+    if (window.__earlyPendingVoice) {
+      window.__earlyPendingVoice = false;
+      triggerVoiceToggle();
     }
     if (window.backend && typeof window.backend.onEvent === 'function') {
       window.backend.onEvent('startup:early_input', (payload) => {
         if (!payload) return;
         if (payload.newTab) createTab();
+        if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
+          insertTextWithUndo(payload.chars, editorEl);
+        }
         if (payload.voice && !isVoiceRecordingNow()) {
           triggerVoiceToggle();
-        } else if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
-          insertTextWithUndo(payload.chars, editorEl);
         }
       });
     }
@@ -27251,12 +27674,223 @@ OUTPUT FORMAT:
     }
   }
 
+  function setPluginsHubStatus(message, options) {
+    const statusEl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('plugins-hub-status')
+      : null;
+    const text = message ? String(message) : '';
+    const canAnnounce = hasA11yAnnounce();
+    const shouldAnnounce = !options || options.announce !== false;
+    if (statusEl) {
+      if (!text) {
+        statusEl.textContent = '';
+        statusEl.classList.add('hidden');
+      } else {
+        statusEl.setAttribute('role', 'status');
+        statusEl.setAttribute('aria-live', canAnnounce ? 'off' : 'polite');
+        statusEl.textContent = text;
+        statusEl.classList.remove('hidden');
+      }
+    }
+    if (text && shouldAnnounce && canAnnounce) {
+      announcePluginsHub(text, 'polite');
+    }
+  }
+
+  function setPluginsHubError(message, options) {
+    const errorEl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('plugins-hub-error')
+      : null;
+    const text = message ? String(message) : '';
+    const canAnnounce = hasA11yAnnounce();
+    const shouldAnnounce = !options || options.announce !== false;
+    if (errorEl) {
+      if (!text) {
+        errorEl.textContent = '';
+        errorEl.classList.add('hidden');
+      } else {
+        errorEl.setAttribute('role', 'alert');
+        errorEl.setAttribute('aria-live', canAnnounce ? 'off' : 'assertive');
+        errorEl.textContent = text;
+        errorEl.classList.remove('hidden');
+      }
+    }
+    if (text && shouldAnnounce && canAnnounce) {
+      announcePluginsHub(text, 'assertive');
+    }
+  }
+
+  function isPluginsSafeMode() {
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    return !!(preloadExt && preloadExt.safeMode);
+  }
+
+  function syncPluginsHubToolbarState() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const openBtn = document.getElementById('btn-plugins-open-folder');
+    const rescanBtn = document.getElementById('btn-plugins-rescan');
+    if (openBtn) {
+      openBtn.setAttribute('aria-label', t('pluginBtnOpenFolder'));
+    }
+    if (rescanBtn) {
+      const safeMode = isPluginsSafeMode();
+      if (safeMode) {
+        const notice = t('pluginRescanSafeMode');
+        rescanBtn.disabled = true;
+        rescanBtn.setAttribute('title', notice);
+        rescanBtn.setAttribute('aria-label', t('pluginBtnRescan') + ': ' + notice);
+      } else {
+        if (rescanBtn.dataset.rescanning !== 'true') {
+          rescanBtn.disabled = false;
+        }
+        rescanBtn.removeAttribute('title');
+        rescanBtn.setAttribute('aria-label', t('pluginBtnRescan'));
+      }
+    }
+  }
+
+  async function openPluginsFolder() {
+    setPluginsHubError('', { announce: false });
+    try {
+      if (!window.backend || typeof window.backend.openPluginsFolder !== 'function') {
+        throw new Error(t('pluginActionErrorGenericDetail'));
+      }
+      await window.backend.openPluginsFolder();
+      return true;
+    } catch (err) {
+      const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+      setPluginsHubError(t('pluginOpenFolderError', { detail }), { announce: true });
+      console.warn('openPluginsFolder failed:', err);
+      return false;
+    }
+  }
+
+  async function rescanPlugins() {
+    if (isPluginsSafeMode()) {
+      setPluginsHubError('', { announce: false });
+      setPluginsHubStatus(t('pluginRescanSafeMode'), { announce: true });
+      return [];
+    }
+    setPluginsHubError('', { announce: false });
+    try {
+      const discovered = (window.backend && typeof window.backend.listPlugins === 'function')
+        ? await window.backend.listPlugins()
+        : [];
+      const entries = Array.isArray(discovered) ? discovered : [];
+      const validIds = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        if (entries[i] && entries[i].id) {
+          validIds.push(String(entries[i].id));
+        }
+      }
+      const validSet = new Set(validIds);
+      for (const id of Array.from(dismissedPluginNotices)) {
+        if (!validSet.has(id)) {
+          dismissedPluginNotices.delete(id);
+        }
+      }
+
+      let statuses = [];
+      if (pluginPlatformState || entries.length > 0) {
+        const { platform } = await ensurePluginPlatform();
+        if (typeof platform.pluginManager.prune === 'function') {
+          platform.pluginManager.prune(validIds);
+        }
+        const existingStatuses = typeof platform.pluginManager.getStatus === 'function'
+          ? platform.pluginManager.getStatus()
+          : [];
+        const existingById = new Map();
+        for (let i = 0; i < existingStatuses.length; i += 1) {
+          const item = existingStatuses[i];
+          if (item && item.id) {
+            existingById.set(String(item.id), item);
+          }
+        }
+        const toLoad = [];
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          if (!entry || !entry.id) continue;
+          const existing = existingById.get(String(entry.id));
+          if (!existing || (existing.status !== 'active' && existing.status !== 'isolated')) {
+            toLoad.push(entry);
+          }
+        }
+        if (toLoad.length > 0 && typeof platform.pluginManager.loadAll === 'function') {
+          await platform.pluginManager.loadAll(toLoad);
+        }
+        statuses = typeof platform.pluginManager.getStatus === 'function'
+          ? platform.pluginManager.getStatus()
+          : [];
+      }
+
+      updatePluginStatusPill(statuses);
+      await refreshPluginsHub();
+      const statusMsg = statuses.length > 0
+        ? t('pluginRescanFound', { count: statuses.length })
+        : t('pluginRescanNone');
+      setPluginsHubStatus(statusMsg, { announce: true });
+      return statuses;
+    } catch (err) {
+      const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+      setPluginsHubError(t('pluginRescanError', { detail }), { announce: true });
+      console.warn('rescanPlugins failed:', err);
+      return null;
+    }
+  }
+
+  function bindPluginsHubToolbarOnce() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const openBtn = document.getElementById('btn-plugins-open-folder');
+    const rescanBtn = document.getElementById('btn-plugins-rescan');
+    syncPluginsHubToolbarState();
+
+    if (openBtn && openBtn.dataset.pluginsToolbarBound !== 'true') {
+      openBtn.dataset.pluginsToolbarBound = 'true';
+      openBtn.addEventListener('click', async () => {
+        const hadFocus = typeof document !== 'undefined' && document.activeElement === openBtn;
+        openBtn.disabled = true;
+        try {
+          await openPluginsFolder();
+        } finally {
+          openBtn.disabled = false;
+          if (hadFocus && isPluginsHubFocusLost() && typeof openBtn.focus === 'function') {
+            openBtn.focus();
+          }
+        }
+      });
+    }
+
+    if (rescanBtn && rescanBtn.dataset.pluginsToolbarBound !== 'true') {
+      rescanBtn.dataset.pluginsToolbarBound = 'true';
+      rescanBtn.addEventListener('click', async () => {
+        const hadFocus = typeof document !== 'undefined' && document.activeElement === rescanBtn;
+        rescanBtn.dataset.rescanning = 'true';
+        rescanBtn.disabled = true;
+        rescanBtn.textContent = t('pluginBtnRescanning');
+        try {
+          await rescanPlugins();
+        } finally {
+          rescanBtn.dataset.rescanning = 'false';
+          rescanBtn.textContent = t('pluginBtnRescan');
+          syncPluginsHubToolbarState();
+          if (hadFocus && !rescanBtn.disabled && isPluginsHubFocusLost() && typeof rescanBtn.focus === 'function') {
+            rescanBtn.focus();
+          }
+        }
+      });
+    }
+  }
+
   async function refreshPluginsHub() {
     const listEl = document.getElementById('plugins-list');
     const emptyEl = document.getElementById('plugins-empty-state');
     const errorEl = document.getElementById('plugins-hub-error');
     const countEl = document.getElementById('plugins-count-badge');
     if (!listEl || !emptyEl) return;
+
+    if (typeof bindPluginsHubToolbarOnce === 'function') {
+      bindPluginsHubToolbarOnce();
+    }
 
     const liveFocus = capturePluginsHubFocus(listEl);
     const pendingFocus = listEl.__pendingPluginsHubFocus || null;
@@ -27489,6 +28123,27 @@ OUTPUT FORMAT:
         actions.appendChild(allowBtn);
         card.appendChild(actions);
       } else if (rec.status === 'active') {
+        const grantedPerms = Array.isArray(rec.grantedPermissions) ? rec.grantedPermissions : [];
+        if (grantedPerms.length === 0) {
+          const noPermEl = document.createElement('p');
+          noPermEl.className = 'plugin-card-desc';
+          noPermEl.textContent = t('pluginPermNone');
+          card.appendChild(noPermEl);
+        } else {
+          const permWrap = document.createElement('div');
+          permWrap.className = 'plugin-perm-badges';
+          permWrap.setAttribute('role', 'list');
+          permWrap.setAttribute('aria-label', t('pluginGrantedPermsLabel') + ': ' + pluginDisplayName);
+          for (let j = 0; j < grantedPerms.length; j += 1) {
+            const permBadge = document.createElement('span');
+            permBadge.className = 'plugin-perm-badge';
+            permBadge.setAttribute('role', 'listitem');
+            permBadge.textContent = formatPluginPermission(grantedPerms[j]);
+            permWrap.appendChild(permBadge);
+          }
+          card.appendChild(permWrap);
+        }
+
         const row = document.createElement('div');
         row.className = 'plugin-card-row';
 
@@ -27565,14 +28220,19 @@ OUTPUT FORMAT:
         const actions = document.createElement('div');
         actions.className = 'plugin-card-actions';
 
+        const devHelpId = 'plugin-dev-help-' + safeId + '-' + i;
+        const devTooltip = t('pluginDevModeTooltip');
         const devLabel = document.createElement('label');
         devLabel.className = 'plugin-dev-toggle';
+        devLabel.setAttribute('title', devTooltip);
         const devInput = document.createElement('input');
         devInput.type = 'checkbox';
         devInput.checked = Boolean(rec.devMode);
         devInput.dataset.pluginAction = 'dev-mode';
         const devModeLabel = t('pluginDevMode');
         devInput.setAttribute('aria-label', devModeLabel + ': ' + pluginDisplayName);
+        devInput.setAttribute('title', devTooltip);
+        devInput.setAttribute('aria-describedby', devHelpId);
         devInput.addEventListener('change', async () => {
           const hadFocus = typeof document !== 'undefined' && document.activeElement === devInput;
           const desired = Boolean(devInput.checked);
@@ -27633,6 +28293,27 @@ OUTPUT FORMAT:
 
         row.appendChild(actions);
         card.appendChild(row);
+
+        const devHelpEl = document.createElement('p');
+        devHelpEl.id = devHelpId;
+        devHelpEl.className = 'plugin-dev-help';
+        devHelpEl.textContent = t('pluginDevModeHelp');
+        card.appendChild(devHelpEl);
+
+        if (rec.sha256) {
+          const details = document.createElement('details');
+          details.className = 'plugin-tech-details';
+          const summary = document.createElement('summary');
+          const techDetailsLabel = t('pluginTechDetails');
+          summary.textContent = techDetailsLabel;
+          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
+          const techBody = document.createElement('div');
+          techBody.className = 'plugin-tech-body';
+          techBody.textContent = 'sha256:' + rec.sha256;
+          details.appendChild(summary);
+          details.appendChild(techBody);
+          card.appendChild(details);
+        }
       } else if (rec.status === 'isolated') {
         const row = document.createElement('div');
         row.className = 'plugin-card-row';
@@ -27671,8 +28352,60 @@ OUTPUT FORMAT:
           }
         });
         actions.appendChild(resetBtn);
+
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn-secondary';
+        revokeBtn.dataset.pluginAction = 'revoke';
+        const revokeLabel = t('pluginBtnRevoke');
+        revokeBtn.textContent = revokeLabel;
+        revokeBtn.setAttribute('aria-label', revokeLabel + ': ' + pluginDisplayName);
+        revokeBtn.addEventListener('click', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === revokeBtn;
+          if (hadFocus) {
+            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+          }
+          revokeBtn.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
+          try {
+            await revokeAndUnloadPlugin(rec.id);
+          } catch (err) {
+            listEl.__pendingPluginsHubFocus = null;
+            revokeBtn.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof revokeBtn.focus === 'function') {
+              revokeBtn.focus();
+            }
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
+            console.warn('revokeAndUnloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(revokeBtn);
+
         row.appendChild(actions);
         card.appendChild(row);
+
+        if (rec.lastError) {
+          const errDesc = document.createElement('p');
+          errDesc.className = 'plugin-isolated-error';
+          errDesc.textContent = t('pluginIsolatedErrorLabel', { detail: rec.lastError });
+          card.appendChild(errDesc);
+        }
+
+        if (rec.sha256) {
+          const details = document.createElement('details');
+          details.className = 'plugin-tech-details';
+          const summary = document.createElement('summary');
+          const techDetailsLabel = t('pluginTechDetails');
+          summary.textContent = techDetailsLabel;
+          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
+          const techBody = document.createElement('div');
+          techBody.className = 'plugin-tech-body';
+          techBody.textContent = 'sha256:' + rec.sha256;
+          details.appendChild(summary);
+          details.appendChild(techBody);
+          card.appendChild(details);
+        }
       } else {
         if (rec.lastError || rec.policyReason) {
           const desc = document.createElement('p');
@@ -27840,6 +28573,12 @@ OUTPUT FORMAT:
         async refreshUi() {
           updatePluginStatusPill();
           await refreshPluginsHub();
+        },
+        async rescan() {
+          return await rescanPlugins();
+        },
+        async openFolder() {
+          return await openPluginsFolder();
         },
         async remove(pluginId) {
           if (!pluginPlatformState) return;

@@ -145,6 +145,43 @@
     return id;
   }
 
+  function recordCorrection(historyId, correctedTo, storageOrOpts) {
+    const target = String(correctedTo || '').trim();
+    if (!VALID_ROUTES.has(target)) return false;
+    const isStorageObj = storageOrOpts && typeof storageOrOpts.getItem === 'function' && typeof storageOrOpts.setItem === 'function';
+    const opts = (!isStorageObj && storageOrOpts && typeof storageOrOpts === 'object') ? storageOrOpts : {};
+    const storage = isStorageObj ? storageOrOpts : opts.storage;
+    const list = loadHistory(storage);
+    const idStr = historyId ? String(historyId) : '';
+    let updated = false;
+    if (idStr) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i] && list[i].id === idStr) {
+          list[i].correctedTo = target;
+          list[i].correctedAt = Date.now();
+          updated = true;
+          break;
+        }
+      }
+    }
+    if (!updated && opts.text && opts.route) {
+      list.push({
+        id: idStr || ('ih_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6)),
+        text: String(opts.text).trim().slice(0, 60),
+        route: String(opts.route),
+        by: 'correction',
+        ts: Date.now(),
+        correctedTo: target,
+        correctedAt: Date.now()
+      });
+      updated = true;
+    }
+    if (updated) {
+      saveHistory(list.slice(-HISTORY_MAX), storage);
+    }
+    return updated;
+  }
+
   function formatHistoryHint(history, maxItems) {
     const limit = typeof maxItems === 'number' && maxItems > 0 ? maxItems : 5;
     if (!Array.isArray(history) || history.length === 0) return '';
@@ -260,6 +297,7 @@
     matchFastRule,
     loadHistory,
     recordIntent,
+    recordCorrection,
     formatHistoryHint,
     buildDecisionPayload,
     routeIntent

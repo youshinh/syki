@@ -1,0 +1,429 @@
+// Unit tests for frontend/js/virtual_editor.js:
+// - LineBuffer O(log N) offset<->line/col mapping, CRLF normalization, O(changed lines) splice
+// - Recycled DOM line pool bounded to O(visible lines + 2 * OVERSCAN) on 3,000-line documents
+// - Compatibility facade (value, selectionStart/End/Direction, setSelectionRange, setRangeText,
+//   scrollTop, scrollHeight, focus, blur, beforeinput, input, composition*)
+// - Coalesced single-frame rAF rendering across multiple edits in one tick
+// - Integration with BulkInsert.exec and TabUndoHistory
+const assert = require('node:assert/strict');
+const VirtualEditor = require('./virtual_editor.js');
+const BulkInsert = require('./bulk_insert.js');
+const TabUndoHistory = require('./tab_undo_history.js');
+
+// ---- Minimal DOM harness for VirtualEditor.mount ----
+class FakeEvent {
+  constructor(type, init) {
+    this.type = type;
+    this.bubbles = !!(init && init.bubbles);
+    this.cancelable = !!(init && init.cancelable);
+    this.defaultPrevented = false;
+    this._stopped = false;
+    this.target = null;
+    if (init) Object.assign(this, init);
+  }
+  preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+  stopImmediatePropagation() { this._stopped = true; }
+  stopPropagation() { this._stopped = true; }
+}
+
+class FakeElement {
+  constructor(tagName, doc) {
+    this.tagName = String(tagName || 'DIV').toUpperCase();
+    this.ownerDocument = doc;
+    this.id = '';
+    this.className = '';
+    this.style = {};
+    this.attrs = new Map();
+    this.children = [];
+    this.parentNode = null;
+    this.listeners = new Map();
+    this._textContent = '';
+    this.clientWidth = 800;
+    this.clientHeight = 448; // 20 lines at 22.4px lineHeight
+    this._veScrollTop = 0;
+    this.value = '';
+    this.disabled = false;
+    this.readOnly = false;
+    this.classList = {
+      _set: new Set(),
+      add: (c) => this.classList._set.add(c),
+      remove: (c) => this.classList._set.delete(c),
+      contains: (c) => this.classList._set.has(c)
+    };
+  }
+  get parentElement() { return this.parentNode; }
+  get textContent() { return this._textContent; }
+  set textContent(v) {
+    this._textContent = String(v == null ? '' : v);
+    this.children = [];
+  }
+  setAttribute(k, v) {
+    this.attrs.set(k, String(v));
+    if (k === 'id') this.id = String(v);
+  }
+  getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
+  removeAttribute(k) { this.attrs.delete(k); }
+  appendChild(child) {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+  replaceChild(newChild, oldChild) {
+    const idx = this.children.indexOf(oldChild);
+    if (idx === -1) throw new Error('oldChild not found');
+    oldChild.parentNode = null;
+    newChild.parentNode = this;
+    this.children[idx] = newChild;
+    return oldChild;
+  }
+  contains(node) {
+    let cur = node;
+    while (cur) {
+      if (cur === this) return true;
+      cur = cur.parentNode;
+    }
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel === '.syki-ve' && cur.className.includes('syki-ve')) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  removeEventListener(type, fn) {
+    const arr = this.listeners.get(type);
+    if (!arr) return;
+    const i = arr.indexOf(fn);
+    if (i >= 0) arr.splice(i, 1);
+  }
+  dispatchEvent(ev) {
+    if (!ev.target) ev.target = this;
+    let cur = this;
+    while (cur) {
+      const arr = cur.listeners.get(ev.type);
+      if (arr) {
+        for (const fn of arr.slice()) {
+          fn(ev);
+          if (ev._stopped) return !ev.defaultPrevented;
+        }
+      }
+      if (!ev.bubbles) break;
+      cur = cur.parentNode;
+    }
+    return !ev.defaultPrevented;
+  }
+  focus() {
+    this.ownerDocument.activeElement = this;
+    this.dispatchEvent(new FakeEvent('focus', { bubbles: false }));
+  }
+  blur() {
+    if (this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
+    this.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+  }
+  getBoundingClientRect() {
+    return { top: 0, left: 0, width: this.clientWidth, height: this.clientHeight };
+  }
+}
+
+function createFakeEnv() {
+  const rafQueue = [];
+  let rafSeq = 1;
+  const win = {
+    Event: FakeEvent,
+    InputEvent: FakeEvent,
+    FocusEvent: FakeEvent,
+    requestAnimationFrame(cb) {
+      const id = rafSeq++;
+      rafQueue.push({ id, cb });
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      const i = rafQueue.findIndex((x) => x.id === id);
+      if (i >= 0) rafQueue.splice(i, 1);
+    },
+    getComputedStyle() {
+      return {
+        fontSize: '14px',
+        lineHeight: '22.4px',
+        paddingTop: '16px',
+        paddingBottom: '16px',
+        paddingLeft: '8px',
+        paddingRight: '8px',
+        tabSize: '4',
+        fontStyle: 'normal',
+        fontWeight: '400',
+        fontFamily: 'monospace'
+      };
+    },
+    addEventListener() {},
+    removeEventListener() {}
+  };
+  const doc = {
+    defaultView: win,
+    activeElement: null,
+    createElement(tag) { return new FakeElement(tag, doc); },
+    createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
+    querySelector() { return null; }
+  };
+  const wrapper = new FakeElement('div', doc);
+  const ta = new FakeElement('textarea', doc);
+  ta.id = 'editor';
+  ta.setAttribute('aria-describedby', 'stat-editor-exit-hint');
+  ta.setAttribute('placeholder', 'Type markdown here...');
+  wrapper.appendChild(ta);
+
+  function flushRaf() {
+    let count = 0;
+    while (rafQueue.length > 0) {
+      const item = rafQueue.shift();
+      count++;
+      item.cb(16);
+    }
+    return count;
+  }
+
+  return { win, doc, wrapper, ta, flushRaf, rafQueue };
+}
+
+// 1. LineBuffer unit tests
+{
+  const buf = new VirtualEditor.LineBuffer('alpha\r\nbeta\rgamma');
+  assert.equal(buf.getLineCount(), 3);
+  assert.equal(buf.getValue(), 'alpha\nbeta\ngamma');
+  assert.deepEqual(buf.offsetToLineCol(0), { line: 0, col: 0 });
+  assert.deepEqual(buf.offsetToLineCol(5), { line: 0, col: 5 });
+  assert.deepEqual(buf.offsetToLineCol(6), { line: 1, col: 0 });
+  assert.deepEqual(buf.offsetToLineCol(11), { line: 2, col: 0 });
+  assert.equal(buf.lineColToOffset(2, 5), 16);
+
+  buf.replaceRange(6, 10, 'BETA\nLINE2');
+  assert.equal(buf.getLineCount(), 4);
+  assert.equal(buf.getValue(), 'alpha\nBETA\nLINE2\ngamma');
+  assert.equal(buf.slice(6, 16), 'BETA\nLINE2');
+
+  // Large 5,000-line document splice
+  const big = Array.from({ length: 5000 }, (_, i) => `Line ${i}`).join('\n');
+  buf.setValue(big);
+  assert.equal(buf.getLineCount(), 5000);
+  const midOff = buf.lineColToOffset(2500, 0);
+  assert.deepEqual(buf.offsetToLineCol(midOff), { line: 2500, col: 0 });
+  buf.replaceRange(midOff, midOff, 'INSERTED\n');
+  assert.equal(buf.getLineCount(), 5001);
+  assert.equal(buf.getLine(2500), 'INSERTED');
+  assert.equal(buf.getLine(2501), 'Line 2500');
+}
+
+// 2. Virtualized rendering bounds DOM line nodes to O(visible lines) on 3,000-line note
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  assert.ok(ed && ed.__sykiVirtualEditor, 'VirtualEditor.mount should return mounted host');
+  assert.equal(ed.id, 'editor');
+  assert.equal(ed.getAttribute('role'), 'textbox');
+  assert.equal(ed.getAttribute('aria-multiline'), 'true');
+  assert.equal(ed.getAttribute('aria-describedby'), 'stat-editor-exit-hint');
+  env.flushRaf();
+
+  const note3000 = Array.from({ length: 3000 }, (_, i) => `Row ${i}: markdown content`).join('\n');
+  ed.value = note3000;
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const maxExpectedPool = 20 + 2 * VirtualEditor.OVERSCAN_LINES + 2;
+  assert.ok(ve._linePool.length <= maxExpectedPool, `Expected line pool <= ${maxExpectedPool}, got ${ve._linePool.length}`);
+  assert.ok(ve._linePool.length >= 20, `Expected at least 20 visible line nodes, got ${ve._linePool.length}`);
+
+  // Scroll to middle (line 1500) and verify recycling keeps pool bounded
+  ed.scrollTop = Math.round(1500 * 22.4);
+  env.flushRaf();
+  assert.ok(ve._linePool.length <= maxExpectedPool, `Pool must stay bounded after scroll: ${ve._linePool.length}`);
+  const renderedTexts = ve._linePool.filter((n) => !n._hidden).map((n) => n.textContent);
+  assert.ok(renderedTexts.some((t) => t.startsWith('Row 1500:')), 'Middle line 1500 should be rendered after scroll');
+}
+
+// 3. Coalesced single-frame render across multiple mutations in one tick
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  let renders = 0;
+  const ve = ed.__sykiVirtualEditor;
+  const origRender = ve.renderNow.bind(ve);
+  ve.renderNow = function () {
+    renders++;
+    return origRender();
+  };
+
+  ed.value = 'hello world';
+  ed.setSelectionRange(5, 5);
+  ed.applyTransaction(5, 5, ' beautiful', { dispatchInput: false });
+  ed.applyTransaction(21, 21, '!', { dispatchInput: false });
+  assert.equal(ed.value, 'hello beautiful world!');
+  assert.equal(env.rafQueue.length, 1, 'Multiple edits in one tick should coalesce into 1 rAF');
+  env.flushRaf();
+  assert.equal(renders, 1, 'Only 1 render pass should execute');
+}
+
+// 4. BulkInsert.exec + TabUndoHistory integration via atomic transaction
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const undo = TabUndoHistory.createManager({ now: () => 1000 });
+  const initial = Array.from({ length: 100 }, (_, i) => `Base ${i}`).join('\n');
+  ed.value = initial;
+  undo.syncBaseline('tab-1', ed.value);
+
+  const inputs = [];
+  ed.addEventListener('input', (e) => {
+    inputs.push(e);
+    undo.record('tab-1', ed.value, {
+      selBefore: ed.__sykiBulkInsertSelBefore,
+      selAfter: { start: ed.selectionStart, end: ed.selectionEnd },
+      atomic: !!ed.__sykiBulkInsertAtomic
+    });
+  });
+
+  const pos = ed.value.indexOf('Base 50');
+  ed.setSelectionRange(pos, pos);
+  const payload = Array.from({ length: 1500 }, (_, i) => `Bulk ${i}`).join('\n') + '\n';
+  const ok = BulkInsert.exec(ed, payload);
+  assert.equal(ok, true);
+  assert.equal(inputs.length, 1, 'BulkInsert.exec must emit exactly one input event');
+  assert.equal(ed.__sykiVirtualEditor.buffer.getLineCount(), 1600);
+  assert.equal(ed.__sykiBulkInsertAtomic, false, 'Atomic flag must be cleaned up');
+
+  // Undo restores exact initial text in one step
+  const undone = undo.undo('tab-1', ed.value);
+  assert.ok(undone);
+  assert.equal(undone.text, initial);
+  ed.applyTransaction(undone.pos, undone.oldEnd, undone.replacement, {
+    selAfter: { start: undone.selStart, end: undone.selEnd },
+    dispatchInput: false
+  });
+  assert.equal(ed.value, initial);
+  assert.equal(ed.selectionStart, pos);
+}
+
+// 5. Japanese IME composition lifecycle
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  let compStartSeen = false;
+  let compEndData = null;
+  ed.addEventListener('compositionstart', () => { compStartSeen = true; });
+  ed.addEventListener('compositionend', (e) => { compEndData = e.data; });
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  assert.equal(compStartSeen, true);
+
+  inputEl.value = 'にほんご';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
+  env.flushRaf();
+  assert.equal(ed.__sykiVirtualEditor._compText, 'にほんご');
+
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(compEndData, '日本語');
+  assert.equal(ed.value, 'Hello 日本語');
+  assert.equal(ed.selectionStart, 9);
+  assert.equal(inputEl.value, '', 'Hidden input sink must stay empty after compositionend');
+}
+
+// 6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  let focused = false;
+  let blurred = false;
+  ed.addEventListener('focus', () => { focused = true; });
+  ed.addEventListener('blur', () => { blurred = true; });
+
+  ed.focus();
+  assert.equal(focused, true);
+  assert.equal(env.doc.activeElement, ed.__sykiVirtualEditor.inputEl);
+
+  ed.value = 'abc';
+  ed.setSelectionRange(3, 3);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace' }));
+  assert.equal(ed.value, 'ab');
+  assert.equal(ed.selectionStart, 2);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+  assert.equal(ed.value, 'ab\n');
+  assert.equal(ed.selectionStart, 3);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp' }));
+  assert.equal(ed.selectionStart, 0);
+
+  ed.blur();
+  assert.equal(blurred, true);
+}
+
+// 7. Shadow DOM delegatesFocus + slot mounting & LayoutUnit spacer rounding
+{
+  const env = createFakeEnv();
+  const origCreate = env.doc.createElement.bind(env.doc);
+  let shadowOpts = null;
+  let shadowRoot = null;
+  env.doc.createElement = function (tag) {
+    const el = origCreate(tag);
+    if (String(tag).toLowerCase() === 'div') {
+      el.attachShadow = function (opts) {
+        shadowOpts = opts;
+        shadowRoot = origCreate('shadow-root');
+        el.shadowRoot = shadowRoot;
+        return shadowRoot;
+      };
+    }
+    return el;
+  };
+
+  let receivedMaxChars = null;
+  const prevLineGutter = global.LineGutter;
+  global.LineGutter = {
+    rowsFor(_host, maxChars) {
+      receivedMaxChars = maxChars;
+      const lineCount = _host.value.split('\n').length;
+      return new Uint32Array(lineCount).fill(1);
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    env.flushRaf();
+    assert.deepEqual(shadowOpts, { mode: 'open', delegatesFocus: true });
+    assert.equal(ed.getAttribute('tabindex'), null, 'host omits tabindex=-1 when delegatesFocus Shadow DOM is active');
+    assert.ok(shadowRoot.children.includes(ed.__sykiVirtualEditor.inputEl), 'hidden inputEl is mounted inside shadowRoot');
+    assert.ok(shadowRoot.children.some((c) => c.tagName === 'SLOT'), 'shadowRoot projects light DOM children via <slot>');
+    assert.equal(receivedMaxChars, 150000, 'LineGutter.rowsFor receives 150000 maxChars limit');
+
+    // Verify 200 lines at Blink 1/64px quantized line-height (22.390625px) uses exact float spacer & Math.round scrollHeight
+    ed.value = Array.from({ length: 200 }, (_, i) => 'Line ' + i).join('\n');
+    env.flushRaf();
+    const expectedH = 200 * (Math.floor(22.4 * 64) / 64); // 4478.125
+    assert.equal(ed.__sykiVirtualEditor.spacerEl.style.height, expectedH + 'px');
+    assert.equal(ed.scrollHeight, Math.round(expectedH + 32)); // + 16px padTop + 16px padBottom
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+  }
+}
+
+console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade)');

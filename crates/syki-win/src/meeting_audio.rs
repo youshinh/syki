@@ -230,6 +230,27 @@ fn is_fatal_capture_error(hr: HRESULT) -> bool {
     hr == AUDCLNT_E_DEVICE_INVALIDATED || hr.is_err()
 }
 
+const LOOPBACK_SILENCE_GAP_MS: u128 = 250;
+const LOOPBACK_JITTER_MARGIN_MS: u128 = 50;
+
+/// Appends zero-filled silence when WASAPI loopback pauses packet delivery during playback silence,
+/// keeping the loopback timeline aligned with real elapsed time across silent gaps.
+fn pad_loopback_silence_gap(samples: &mut Vec<f32>, rate: u32, channels: u16, gap: Duration) {
+    if rate == 0 || channels == 0 {
+        return;
+    }
+    let gap_ms = gap.as_millis();
+    if gap_ms <= LOOPBACK_SILENCE_GAP_MS {
+        return;
+    }
+    let pad_ms = gap_ms.saturating_sub(LOOPBACK_JITTER_MARGIN_MS);
+    let pad_frames = ((pad_ms * (rate as u128)) / 1000) as usize;
+    let pad_samples = pad_frames.saturating_mul(channels as usize);
+    if pad_samples > 0 {
+        samples.resize(samples.len().saturating_add(pad_samples), 0.0);
+    }
+}
+
 fn drain_capture_packets<FNext, FRead>(
     mut next_packet_size: FNext,
     mut read_packet: FRead,
@@ -383,6 +404,7 @@ pub(crate) fn capture_wasapi_stream(
             let _ = tx.send(Ok(()));
         }
 
+        let mut last_packet_at = Instant::now();
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
             if stop.load(Ordering::Acquire) {
@@ -411,6 +433,14 @@ pub(crate) fn capture_wasapi_stream(
                             None
                         };
                         let mut guard = out_samples.lock().expect("samples mutex");
+                        if is_loopback {
+                            pad_loopback_silence_gap(
+                                &mut guard,
+                                rate,
+                                channels,
+                                last_packet_at.elapsed(),
+                            );
+                        }
                         decode_wasapi_packet(
                             sample_format,
                             data_slice,
@@ -418,6 +448,7 @@ pub(crate) fn capture_wasapi_stream(
                             buf_flags,
                             &mut guard,
                         );
+                        last_packet_at = Instant::now();
                     }
                     let _ = capture.ReleaseBuffer(num_frames);
                     Ok(())
@@ -1736,5 +1767,17 @@ mod tests {
         );
         assert_eq!(action, CaptureLoopAction::Continue);
         assert_eq!(read_count, 1);
+    }
+
+    #[test]
+    fn pad_loopback_silence_gap_ignores_short_jitter_and_pads_long_gaps() {
+        let mut samples = vec![0.25f32; 4];
+        pad_loopback_silence_gap(&mut samples, 16_000, 2, Duration::from_millis(120));
+        assert_eq!(samples.len(), 4, "short polling jitter must not pad");
+
+        pad_loopback_silence_gap(&mut samples, 16_000, 2, Duration::from_millis(1050));
+        // (1050 - 50) ms = 1000 ms @ 16kHz stereo = 32,000 samples
+        assert_eq!(samples.len(), 4 + 32_000);
+        assert!(samples[4..].iter().all(|&s| s == 0.0));
     }
 }
