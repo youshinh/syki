@@ -36,6 +36,13 @@ const PRUNED_APP_JS_CALLS = [
   'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
   'ActionPlan', 'sykiActionPlan', 'executeSykiActionPlan',
   'buildFallbackSykiApi', 'isActionPlan', 'getCurrentTabPath', 'getActiveEditorEl',
+  'onDeepDialogChange', 'deepDialogOpen', 'closeScrapsSearchModal', 'setScrapsSearchMode',
+  'lastCursorAuraPos', '__sykiAgentController', '__testHelper',
+];
+
+const PRUNED_IME_GUARDIAN_SYMBOLS = [
+  'zenkakuAlnumToAscii',
+  'normalizeZenkakuMarkdown',
 ];
 
 const PRUNED_CSS_IDS = [
@@ -114,7 +121,7 @@ function checkHtmlPrunedIds(repoRoot) {
   };
 }
 
-function checkAppJsPrunedCalls(repoRoot) {
+export function checkAppJsPrunedCalls(repoRoot) {
   const appPath = path.join(repoRoot, 'frontend', 'js', 'app.js');
   if (!fs.existsSync(appPath)) return { ok: false, status: 'fail', detail: 'frontend/js/app.js missing' };
   const src = fs.readFileSync(appPath, 'utf8');
@@ -123,6 +130,18 @@ function checkAppJsPrunedCalls(repoRoot) {
     ok: hits.length === 0,
     status: hits.length === 0 ? 'pass' : 'fail',
     detail: hits.length === 0 ? '0 pruned backend calls in app.js' : `still present (${hits.length}): ${hits.join(', ')}`,
+  };
+}
+
+export function checkImeGuardianPrunedSymbols(repoRoot) {
+  const imePath = path.join(repoRoot, 'frontend', 'js', 'ime_guardian.js');
+  if (!fs.existsSync(imePath)) return { ok: false, status: 'fail', detail: 'frontend/js/ime_guardian.js missing' };
+  const src = fs.readFileSync(imePath, 'utf8');
+  const hits = PRUNED_IME_GUARDIAN_SYMBOLS.filter((sym) => new RegExp(`\\b${sym}\\b`).test(src));
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail: hits.length === 0 ? '0 pruned symbols in ime_guardian.js' : `still present (${hits.length}): ${hits.join(', ')}`,
   };
 }
 
@@ -1682,6 +1701,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
+    'prune.ime_guardian_pruned_symbols': checkImeGuardianPrunedSymbols(repoRoot),
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
     'frontend.css_duplicate_selectors': checkCssDuplicateSelectors(repoRoot),
     'prune.unused_css_tokens': checkUnusedCssTokens(repoRoot),

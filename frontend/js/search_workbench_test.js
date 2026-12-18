@@ -32,7 +32,6 @@ function makeDeps() {
       flashEditorLine: () => {},
       openAiModelsSettings: () => {},
       rememberCloudConsent: () => {},
-      onDeepDialogChange: (open) => events.push({ type: 'deep', open }),
       dom: {}
     }
   };

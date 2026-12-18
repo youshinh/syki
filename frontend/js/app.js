@@ -73,7 +73,6 @@
   const SPECIAL_PASTE_WINDOW_MS = 1000;
   let cursorAuraTimer = null;
   let cursorAuraFadeTimer = null;
-  let lastCursorAuraPos = -1;
   const CURSOR_AURA_IDLE_DELAY = 700;
 
   // Hidden off-screen caret-measurement mirrors, one per editor (see
@@ -5261,7 +5260,6 @@
     });
     return agentController;
   }
-  window.__sykiAgentController = ensureAgentController;
 
   function syncAgentRunningBadge() {
     const has = !!(agentController && agentController.hasRunningSession());
@@ -17408,7 +17406,6 @@ OUTPUT FORMAT:
       getWorkspaceRootPath: function () { return workspaceRootPath; },
       openAiModelsSettings: openAiModelsSettings,
       rememberCloudConsent: rememberCloudConsent,
-      onDeepDialogChange: function (open) { deepDialogOpen = open; },
       dom: {
         scrapsSearchModal: getScrapsSearchModal(),
         scrapsSearchInput: getScrapsSearchInput(),
@@ -17418,7 +17415,6 @@ OUTPUT FORMAT:
     });
     return searchWorkbench;
   }
-  let deepDialogOpen = false;
   if (btnSearchScraps) btnSearchScraps.onclick = () => openScrapsSearchModal();
   async function openScrapsSearchModal() {
     await Promise.all([
@@ -17427,15 +17423,6 @@ OUTPUT FORMAT:
     ]);
     const wb = ensureSearchWorkbench();
     return wb ? wb.open() : undefined;
-  }
-  function closeScrapsSearchModal() { const wb = ensureSearchWorkbench(); return wb ? wb.close() : undefined; }
-  async function setScrapsSearchMode(mode) {
-    await Promise.all([
-      ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
-      ensureFeature('search')
-    ]);
-    const wb = ensureSearchWorkbench();
-    return wb ? wb.setMode(mode) : undefined;
   }
 
   // Brings the tab that shows a scrap file up to date after something appended to that file (CLI pipe, Quick Capture, hot folder,
@@ -17660,7 +17647,7 @@ OUTPUT FORMAT:
   function isDialogOpen() {
     const shown = (el) => !!el && !el.classList.contains('hidden');
     return shown(getSettingsModal()) || shown(getGotoLineModal()) || shown(getQuickPickModal()) || shown(getConfirmModal()) ||
-      shown(getScrapsSearchModal()) || deepDialogOpen || printPanelOpen ||
+      shown(getScrapsSearchModal()) || printPanelOpen ||
       !!(window.AboutDialog && window.AboutDialog.isOpen && window.AboutDialog.isOpen());
   }
 
@@ -26951,28 +26938,6 @@ OUTPUT FORMAT:
     openVoiceSettings: function () { return openSettings('media'); },
     showVoiceBanner: showVoiceBanner,
     hideVoiceBanner: hideVoiceBanner
-  };
-
-  // Expose test and screenshot automation helpers safely
-  window.__testHelper = {
-    toggleSplitMode,
-    openSplitEditor,
-    openPreviewToSide,
-    closeSecondaryPane,
-    openQuickPick,
-    openInlinePromptBar,
-    convertSelectionToMermaid,
-    renderMermaidToImage,
-    generateImageFromMermaid,
-    generateImagePromptFromMermaid,
-    triggerAICorrection,
-    createTab,
-    getActiveEditor,
-    applyLanguage,
-    openAboutDialog,
-    checkForAppUpdates,
-    askDestination,
-    config
   };
 
   function scheduleDeferredBootScripts() {
