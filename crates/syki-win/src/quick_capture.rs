@@ -3455,7 +3455,10 @@ mod tests {
             &scrap_path,
             marker_ja,
             Some(&asset_a.to_string_lossy()),
-            Err("ureq::Error::Transport(ConnectionRefused: 127.0.0.1:11434)".to_string()),
+            Err(
+                "HTTP request failed: WinHttpSendRequest: connection refused / cannot connect (winhttp error 12029): 127.0.0.1:11434"
+                    .to_string(),
+            ),
             UiLocale::Ja,
             None,
         )
@@ -3475,8 +3478,9 @@ mod tests {
 
         let body = std::fs::read_to_string(&scrap_path).unwrap();
         assert!(!body.contains("⏳"));
-        assert!(!body.contains("ureq"));
-        assert!(!body.contains("ConnectionRefused"));
+        assert!(!body.contains("winhttp"));
+        assert!(!body.contains("12029"));
+        assert!(!body.contains("127.0.0.1"));
         assert!(!body.contains("invalid_api_key"));
 
         let expected_ja = format_vision_ocr_error(
@@ -3792,6 +3796,18 @@ mod tests {
         );
         assert_eq!(
             classify_vision_ocr_error("ConnectionRefused: 127.0.0.1:11434"),
+            VisionOcrErrorKind::Network
+        );
+        assert_eq!(
+            classify_vision_ocr_error(
+                "HTTP request failed: WinHttpSendRequest: connection refused / cannot connect (winhttp error 12029)"
+            ),
+            VisionOcrErrorKind::Network
+        );
+        assert_eq!(
+            classify_vision_ocr_error(
+                "HTTP request timed out: WinHttpReceiveResponse: request timed out (winhttp error 12002)"
+            ),
             VisionOcrErrorKind::Network
         );
         assert_eq!(

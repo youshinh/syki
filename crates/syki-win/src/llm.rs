@@ -332,25 +332,27 @@ pub fn detect_llm_provider() -> Value {
 
 const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub(crate) fn shared_http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+pub(crate) fn shared_http_agent() -> &'static crate::http_client::HttpClient {
+    static AGENT: OnceLock<crate::http_client::HttpClient> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
+        crate::http_client::HttpClient::builder()
             .timeout_connect(Duration::from_secs(30))
-            .max_idle_connections_per_host(8)
             .build()
     })
 }
 
-fn http_get_with_timeout(url: &str, timeout: Duration) -> ureq::Request {
+fn http_get_with_timeout(url: &str, timeout: Duration) -> crate::http_client::HttpRequest<'static> {
     shared_http_agent().get(url).timeout(timeout)
 }
 
-fn http_post_with_timeout(url: &str, timeout: Duration) -> ureq::Request {
+fn http_post_with_timeout(
+    url: &str,
+    timeout: Duration,
+) -> crate::http_client::HttpRequest<'static> {
     shared_http_agent().post(url).timeout(timeout)
 }
 
-fn http_post(url: &str) -> ureq::Request {
+fn http_post(url: &str) -> crate::http_client::HttpRequest<'static> {
     http_post_with_timeout(url, DEFAULT_HTTP_TIMEOUT)
 }
 
@@ -479,7 +481,7 @@ fn resolve_gemini_root(base: &str) -> &str {
         .unwrap_or(b)
 }
 
-fn send_json_post(req: ureq::Request, body: &Value) -> Result<Value, String> {
+fn send_json_post(req: crate::http_client::HttpRequest<'_>, body: &Value) -> Result<Value, String> {
     let resp = req
         .set("Content-Type", "application/json")
         .send_string(&body.to_string())
@@ -503,14 +505,13 @@ fn send_json_post(req: ureq::Request, body: &Value) -> Result<Value, String> {
 
 const LOCAL_STREAM_READ_TIMEOUT: Duration = Duration::from_millis(200);
 
-fn local_stream_http_agent() -> &'static ureq::Agent {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+fn local_stream_http_agent() -> &'static crate::http_client::HttpClient {
+    static AGENT: OnceLock<crate::http_client::HttpClient> = OnceLock::new();
     AGENT.get_or_init(|| {
-        ureq::AgentBuilder::new()
+        crate::http_client::HttpClient::builder()
             .timeout_connect(Duration::from_secs(5))
             .timeout_read(LOCAL_STREAM_READ_TIMEOUT)
             .timeout_write(Duration::from_secs(5))
-            .max_idle_connections_per_host(8)
             .build()
     })
 }
@@ -2538,7 +2539,7 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
             serde_json::from_str::<Value>(&body)
                 .map_err(|e| format!("Invalid JSON in models response: {e}"))
         }
-        Err(ureq::Error::Status(code, resp)) => {
+        Err(crate::http_client::HttpError::Status(code, resp)) => {
             let body = resp.into_string().unwrap_or_default();
             let snippet = redact_url_secrets(&body.trim().chars().take(200).collect::<String>());
             if snippet.is_empty() {
@@ -2547,7 +2548,7 @@ pub fn fetch_models_sync(base_url: &str, api_key: &str) -> Result<Value, String>
                 Err(format!("HTTP {code}: {snippet}"))
             }
         }
-        Err(ureq::Error::Transport(t)) => Err(format!(
+        Err(crate::http_client::HttpError::Transport(t)) => Err(format!(
             "Network error: {}",
             redact_url_secrets(&t.to_string())
         )),
