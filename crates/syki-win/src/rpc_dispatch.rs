@@ -1049,15 +1049,21 @@ impl CoreState {
     }
 
     /// Evicts all rebuildable caches, shuts down idle search worker threads,
-    /// and drops the active file watcher when transitioning to idle detached state.
+    /// reaps unleased local AI sidecars (`syki-ghost`, `syki-decision`,
+    /// `syki-lite`, `syki-diagram`), and drops the active file watcher when
+    /// transitioning to idle detached state.
     ///
     /// Attached `trimMemory` calls `evict_caches` instead so `ActiveFileWatcher`
     /// continues delivering external edits to the open editor. Reattach
-    /// transparently reloads caches, respawns search workers on demand, and
-    /// recreates `ActiveFileWatcher` on the next `watchActiveFile` RPC.
+    /// transparently reloads caches, respawns search workers on demand,
+    /// restarts local AI sidecars on the next AI request, and recreates
+    /// `ActiveFileWatcher` on the next `watchActiveFile` RPC.
     pub fn evict_on_detach(&self) {
         self.evict_caches();
         syki_core::search::evict_search_worker_pool();
+        crate::ghost::reap_ghost_server_if_idle_async();
+        crate::decision::reap_decision_server_if_idle_async();
+        crate::lite_sidecar::reap_lite_server_if_idle_async();
         let mut watcher_guard = self.watcher.lock().unwrap_or_else(|e| e.into_inner());
         *watcher_guard = None;
     }
@@ -3974,7 +3980,15 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(true))
             }
             "startMeetingRecording" => {
-                match self.meeting.start_with_guard(self.acquire_task_guard()) {
+                let sender = self
+                    .event_sender
+                    .lock()
+                    .expect("event_sender mutex")
+                    .clone();
+                match self
+                    .meeting
+                    .start_with_guard_and_sender(sender, self.acquire_task_guard())
+                {
                     Ok(info) => RpcResponse::ok(&req.id, info.to_json()),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }

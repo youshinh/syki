@@ -127,6 +127,7 @@ function createMermaidTestDom() {
   // decorate() wraps existing SVG in .mermaid-card-body and prepends .mermaid-card-header
   const { doc, container, makeEl } = makeFakeDom();
   container.classList.add('tone-dark');
+  container.setAttribute('tabindex', '0');
   const existingSvg = makeEl('svg');
   container.appendChild(existingSvg);
 
@@ -159,6 +160,8 @@ function createMermaidTestDom() {
   assert.strictEqual(container.children.length, 2, 'header followed by body');
   assert.strictEqual(container.children[0].className, 'mermaid-card-header');
   assert.strictEqual(container.children[1].className, 'mermaid-card-body');
+  assert.strictEqual(container.getAttribute('tabindex'), null, 'promoted pre.mermaid-card must not keep tabindex');
+  assert.strictEqual(container.children[1].getAttribute('tabindex'), '0', '.mermaid-card-body must have tabindex="0" for keyboard scrolling');
   assert.strictEqual(container.children[1].children[0], existingSvg, 'existing SVG moved into .mermaid-card-body');
 
   const header = container.children[0];

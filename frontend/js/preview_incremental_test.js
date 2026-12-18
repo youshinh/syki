@@ -538,4 +538,189 @@ class MockDocument {
   assert.strictEqual(secondaryPane.lastChild, notice);
 })();
 
+(function testFallbackFootnoteTailRendererAriaLabel() {
+  const mdInst = newMd();
+  // Remove custom footnote_section rule to exercise preview_incremental.js fallback tail renderer
+  const savedRule = mdInst.renderer.rules.footnote_section;
+  delete mdInst.renderer.rules.footnote_section;
+  try {
+    const doc = new MockDocument();
+    const pane = doc.createElement('div');
+    const src = '# Title\n\nBody[^a].\n\n[^a]: Fallback footnote body';
+    PI.renderPane(pane, src, { mdInstance: mdInst, baseDir: '' });
+    assert.ok(
+      pane.innerHTML.includes('<a href="#fnref-1" class="footnote-backref" aria-label="Back to footnote reference 1">\u21A9</a>'),
+      'Fallback footnote tail renderer must emit localized aria-label: ' + pane.innerHTML
+    );
+  } finally {
+    mdInst.renderer.rules.footnote_section = savedRule;
+  }
+})();
+
+// ---- 5. Chunked mounting, cancellation, flush, and pane reusability ----------------------
+
+(function testChunkedMountingFootnotesAndReuse() {
+  const mdInst = newMd();
+  const doc = new MockDocument();
+  const pane = doc.createElement('div');
+
+  const parts = ['# Chunked Doc'];
+  for (let i = 1; i <= 30; i++) {
+    if (i === 2) {
+      parts.push(`## Heading ${i}\n\nEarly ref[^second] and [link][ref-a].`);
+    } else if (i === 25) {
+      parts.push(`## Heading ${i}\n\nLate ref[^first] and [link][ref-a].`);
+    } else {
+      parts.push(`## Heading ${i}\n\nBody paragraph ${i} with **bold** text.`);
+    }
+  }
+  parts.push('[ref-a]: https://example.com/a "Ref A"');
+  parts.push('[^first]: First def body');
+  parts.push('[^second]: Second def body');
+  const mdText = parts.join('\n\n');
+
+  const frames = new Map();
+  let nextFrameId = 1;
+  const scheduleFrame = (cb) => {
+    const id = nextFrameId++;
+    frames.set(id, cb);
+    return id;
+  };
+  const cancelFrame = (id) => {
+    frames.delete(id);
+  };
+
+  const batches = [];
+  const initRes = PI.renderPane(pane, mdText, {
+    mdInstance: mdInst,
+    baseDir: '',
+    chunked: true,
+    initialMinSections: 6,
+    initialMaxSections: 8,
+    initialBudgetMs: 0.0001,
+    chunkBudgetMs: 0.0001,
+    scheduleFrame: scheduleFrame,
+    cancelFrame: cancelFrame,
+    onBatch: (info) => batches.push(info)
+  });
+
+  assert.strictEqual(initRes.pending, true, 'Large doc should schedule remaining sections');
+  assert.strictEqual(initRes.mountedSections, 6, 'Initial batch should mount initialMinSections');
+  assert.strictEqual(pane.childNodes.length, 6, 'Only initial batch should be in DOM synchronously');
+  assert.strictEqual(PI.hasPendingMount(pane), true);
+  assert.strictEqual(PI.isPaneReusable(pane), false, 'Incomplete chunked mount must not be reusable');
+  assert.strictEqual(frames.size, 1, 'Exactly one frame should be queued');
+
+  // Drain all scheduled frames
+  let steps = 0;
+  while (frames.size > 0 && steps < 100) {
+    const [id, cb] = frames.entries().next().value;
+    frames.delete(id);
+    cb();
+    steps++;
+  }
+
+  assert.ok(steps >= 2, 'Should take multiple animation frames to mount remaining sections');
+  assert.strictEqual(PI.hasPendingMount(pane), false);
+  assert.strictEqual(PI.isPaneReusable(pane), true, 'Completed chunked mount should be reusable');
+  assert.strictEqual(batches[batches.length - 1].done, true);
+  assert.strictEqual(pane.innerHTML, PI.linkifyVsCodePathsHtml(mdInst.render(mdText), ''), 'Chunked HTML must match full render including footnote numbering and reference links');
+  assert.ok(pane.innerHTML.includes('<li id="fn-1">Second def body'), 'Document-order footnote numbering must be preserved');
+  assert.ok(pane.innerHTML.includes('<li id="fn-2">First def body'), 'Second footnote must appear as fn-2');
+
+  // Re-rendering unchanged note reuses all DOM nodes and patches zero sections
+  const nodesBefore = pane.childNodes.slice();
+  const reuseRes = PI.renderPane(pane, mdText, {
+    mdInstance: mdInst,
+    baseDir: '',
+    chunked: true,
+    scheduleFrame: scheduleFrame,
+    cancelFrame: cancelFrame
+  });
+  assert.strictEqual(reuseRes.pending, false);
+  assert.strictEqual(reuseRes.dirtyElements.length, 0);
+  assert.strictEqual(reuseRes.renderedSections, 0);
+  assert.strictEqual(pane.childNodes.length, nodesBefore.length);
+  for (let i = 0; i < nodesBefore.length; i++) {
+    assert.strictEqual(pane.childNodes[i], nodesBefore[i], 'Re-opening unchanged note must reuse exact DOM node at ' + i);
+  }
+})();
+
+(function testChunkedMountCancellationAndFlush() {
+  const mdInst = newMd();
+  const doc = new MockDocument();
+  const pane = doc.createElement('div');
+
+  const sections = [];
+  for (let i = 1; i <= 25; i++) {
+    sections.push(`## Sec ${i}\n\nParagraph ${i}.`);
+  }
+  const mdText = sections.join('\n\n');
+
+  const queuedCallbacks = [];
+  let cancelledIds = [];
+  let nextFrameId = 1;
+  const scheduleFrame = (cb) => {
+    const id = nextFrameId++;
+    queuedCallbacks.push({ id, cb });
+    return id;
+  };
+  const cancelFrame = (id) => {
+    cancelledIds.push(id);
+  };
+
+  let batchCount = 0;
+  PI.renderPane(pane, mdText, {
+    mdInstance: mdInst,
+    baseDir: '',
+    chunked: true,
+    initialMinSections: 5,
+    initialMaxSections: 5,
+    chunkBudgetMs: 0.0001,
+    scheduleFrame: scheduleFrame,
+    cancelFrame: cancelFrame,
+    onBatch: () => { batchCount++; }
+  });
+
+  assert.strictEqual(pane.childNodes.length, 5);
+  assert.strictEqual(PI.hasPendingMount(pane), true);
+
+  // Cancel and clear (simulating closing preview or switching tabs mid-mount)
+  const staleCallback = queuedCallbacks[0].cb;
+  PI.resetPaneState(pane);
+  pane.innerHTML = '';
+  assert.strictEqual(PI.hasPendingMount(pane), false);
+  assert.strictEqual(cancelledIds.length, 1, 'Pending frame must be cancelled');
+
+  // Even if a stale RAF callback still fires, it must be a complete no-op
+  staleCallback();
+  assert.strictEqual(pane.childNodes.length, 0, 'Stale frame must not append orphaned .md-section nodes');
+  assert.strictEqual(batchCount, 0, 'Stale frame must not invoke onBatch');
+
+  // Now test synchronous flushPendingMount with a trailing .preview-large-notice
+  const flushBatches = [];
+  PI.renderPane(pane, mdText, {
+    mdInstance: mdInst,
+    baseDir: '',
+    chunked: true,
+    initialMinSections: 5,
+    initialMaxSections: 5,
+    chunkBudgetMs: 0.0001,
+    scheduleFrame: scheduleFrame,
+    cancelFrame: cancelFrame,
+    onBatch: (info) => flushBatches.push(info)
+  });
+  const notice = doc.createElement('div');
+  notice.className = 'preview-large-notice';
+  pane.appendChild(notice);
+
+  const flushed = PI.flushPendingMount(pane);
+  assert.strictEqual(flushed.flushed, true);
+  assert.strictEqual(PI.hasPendingMount(pane), false);
+  assert.strictEqual(PI.isPaneReusable(pane), true);
+  assert.strictEqual(flushBatches.length, 1);
+  assert.strictEqual(flushBatches[0].done, true);
+  assert.strictEqual(pane.lastChild, notice, '.preview-large-notice must remain last after flush');
+  assert.strictEqual(pane.childNodes.length, 51, '50 sections + 1 notice');
+})();
 console.log('preview_incremental tests passed');

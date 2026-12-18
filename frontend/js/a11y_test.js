@@ -11,6 +11,17 @@ console.log('=== a11y.js ===');
 
 const FRONTEND_DIR = path.resolve(__dirname, '..');
 
+function readAllFrontendHtml() {
+  const partialsDir = path.join(FRONTEND_DIR, 'partials');
+  return [
+    fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8'),
+    ...fs.readdirSync(partialsDir)
+      .filter((name) => name.endsWith('.html'))
+      .sort()
+      .map((name) => fs.readFileSync(path.join(partialsDir, name), 'utf8')),
+  ].join('\n');
+}
+
 function loadI18n() {
   const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(FRONTEND_DIR, 'js', f), 'utf8')).join('\n');
   const ctx = { window: {} };
@@ -171,10 +182,12 @@ function makeButton(text, title) {
 
   // 3b. Verify distinct SVG glyphs across #header-actions and #secondary-pane-header
   const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const secondaryPaneHtml = fs.readFileSync(path.join(partialsDir, 'secondary-pane.html'), 'utf8');
+  const combinedHeaderHtml = indexHtml + '\n' + secondaryPaneHtml;
   const extractButtonSvg = (id) => {
     const re = new RegExp('<button[^>]*id="' + id + '"[^>]*>([\\s\\S]*?)<\\/button>');
-    const m = indexHtml.match(re);
-    assert.ok(m, 'Expected button #' + id + ' in index.html');
+    const m = combinedHeaderHtml.match(re);
+    assert.ok(m, 'Expected button #' + id + ' in index.html or partials/secondary-pane.html');
     const svgMatch = m[1].match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/);
     assert.ok(svgMatch, 'Expected <svg> inside #' + id);
     return svgMatch[1].replace(/\s+/g, ' ').trim();
@@ -183,9 +196,9 @@ function makeButton(text, title) {
   assert.notStrictEqual(extractButtonSvg('btn-pty-link-to-left'), extractButtonSvg('btn-secondary-sync'), '#btn-pty-link-to-left must not duplicate #btn-secondary-sync link icon');
 
   const headerSection = indexHtml.slice(indexHtml.indexOf('id="header-actions"'), indexHtml.indexOf('</header>'));
-  const secondaryHeaderStart = indexHtml.indexOf('id="secondary-pane-header"');
-  const secondaryHeaderEnd = indexHtml.indexOf('id="secondary-editor-pane"', secondaryHeaderStart);
-  const secondarySection = indexHtml.slice(secondaryHeaderStart, secondaryHeaderEnd);
+  const secondaryHeaderStart = secondaryPaneHtml.indexOf('id="secondary-pane-header"');
+  const secondaryHeaderEnd = secondaryPaneHtml.indexOf('id="secondary-editor-pane"', secondaryHeaderStart);
+  const secondarySection = secondaryPaneHtml.slice(secondaryHeaderStart, secondaryHeaderEnd);
   for (const [label, section] of [['#header-actions', headerSection], ['#secondary-pane-header', secondarySection]]) {
     const seenSvgs = new Map();
     const btnRe = /<button\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g;
@@ -287,9 +300,9 @@ function makeFakeDom(lang) {
   return { doc, html, body, editor, editorSecondary, hint, termHint, agentPane, xtermInput, helpBtn };
 }
 
-// 4. Markup wiring in frontend/index.html for editor exit hint
+// 4. Markup wiring in frontend/index.html + partials for editor exit hint
 {
-  const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const html = readAllFrontendHtml();
   assert.match(
     html,
     /<textarea\b[^>]*id="editor"[^>]*aria-describedby="stat-editor-exit-hint"/,
@@ -571,7 +584,7 @@ function makeFakeDom(lang) {
 
 // 8. Markup assertions for #stat-zoom, #zoom-popover, and partials/pii-confirm-modal.html
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   assert.match(
     indexHtml,
     /<button\b[^>]*id="stat-zoom"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="zoom-popover"/,
@@ -1106,7 +1119,7 @@ function makeFakeDom(lang) {
 
 // 10. Static live regions, skip link, heading hierarchy, and localized voice recovery markup
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
   const combinedHtml = indexHtml + '\n' + settingsHtml;
 
@@ -1366,7 +1379,7 @@ function makeFakeDom(lang) {
 
 // 13. Native button markup for floating-bar badges, native Tab order for scraps filter, and updated EN/JA hints
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   const scrapsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'scraps-search-modal.html'), 'utf8');
 
   assert.match(indexHtml, /<button\b[^>]*type="button"[^>]*id="inline-prompt-badge"[^>]*aria-pressed="false"/, '#inline-prompt-badge must be a native button with aria-pressed');
@@ -1898,7 +1911,7 @@ console.log('a11y_test: all assertions passed');
 
 // 19. Deferred zoom popover buttons declare ARIA labels, localize with skipTitles=true, and hydration refreshes A11y once
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
 
   // 19a. Static markup in #deferred-menus-template
@@ -1970,75 +1983,76 @@ console.log('a11y_test: all assertions passed');
   assert.strictEqual(zoomPopOut.getAttribute('aria-label'), I18N.en.zoomOutTitle, 'EN switch must restore #zoom-pop-out aria-label');
   assert.strictEqual(zoomPopIn.getAttribute('aria-label'), I18N.en.zoomInTitle, 'EN switch must restore #zoom-pop-in aria-label');
 
-  // 19c. ensureDeferredMenusHydrated() calls window.A11y.refresh(document) without duplicating MenuA11y.refresh(document),
+  // 19c. ensureModalHydrated() calls window.A11y.refresh(document) without duplicating MenuA11y.refresh(document),
   //      and falls back to window.MenuA11y.refresh(document) only when window.A11y.refresh is unavailable.
-  const hStart = appSrc.indexOf('  function ensureDeferredMenusHydrated() {');
-  const hEnd = appSrc.indexOf('\n  function isAnyContextMenuOpen()', hStart);
-  assert.ok(hStart > 0 && hEnd > hStart, 'should locate ensureDeferredMenusHydrated in app.js');
+  const hStart = appSrc.indexOf('  function ensureModalHydrated(');
+  const hEnd = appSrc.indexOf('\n  if (window.TaskManager &&', hStart);
+  assert.ok(hStart > 0 && hEnd > hStart, 'should locate ensureModalHydrated in app.js');
   const hydrateSrc = appSrc.slice(hStart, hEnd);
 
-  function runHydrateCase({ hasA11yRefresh, lang: caseLang }) {
+  async function runHydrateCase({ hasA11yRefresh, lang: caseLang }) {
     const calls = { a11y: [], menuA11y: [], translated: [] };
+    let hydratedEl = null;
     const fakeDoc = {
       getElementById: (id) => {
-        if (id === 'deferred-menus-template') {
+        if (id === 'zoom-popover') return hydratedEl;
+        if (id === 'app') {
           return {
-            parentNode: { insertBefore: () => {} },
-            content: {},
-            remove: () => {},
+            appendChild: () => { hydratedEl = { id: 'zoom-popover' }; },
           };
         }
-        return { id };
+        return null;
       },
+      createElement: () => ({ innerHTML: '', content: {} }),
     };
     const fakeWindow = {
-      ChromeLayout: { applyAll: () => {} },
       MenuA11y: { refresh: (d) => calls.menuA11y.push(d) },
       A11y: hasA11yRefresh ? { refresh: (d) => calls.a11y.push(d) } : {},
     };
     const hCtx = {
-      deferredMenusHydrated: false,
-      contextMenu: null,
-      tabContextMenu: null,
-      agentTabContextMenu: null,
-      statusContextMenu: null,
-      ctxOpenToSide: null,
-      ctxPreviewSide: null,
-      ctxSaveAs: null,
+      Promise,
+      Map,
+      modalHydrationPromises: new Map(),
+      ensureDeferredBootCss: async () => {},
+      ensureDeferredBootScripts: async () => {},
+      fetch: async () => ({ ok: true, status: 200, text: async () => '<div id="zoom-popover"></div>' }),
       document: fakeDoc,
       window: fakeWindow,
       config: { general: { language: caseLang } },
-      bindDeferredMenuSubmenus: () => {},
-      bindDeferredFormatSubmenu: () => {},
-      bindDeferredContextMenuActions: () => {},
-      bindDeferredPopovers: () => {},
-      bindZoomPopover: () => {},
+      updateShortcutLabels: () => {},
       translateDomSubtree: (el, skipTitles) => calls.translated.push({ id: el.id, skipTitles }),
     };
-    vm.runInNewContext(hydrateSrc + '\nensureDeferredMenusHydrated();\nensureDeferredMenusHydrated();', hCtx);
+    vm.runInNewContext(hydrateSrc, hCtx);
+    await hCtx.ensureModalHydrated('zoom-popover', 'partials/zoom-popover.html', () => {}, { skipTitles: true });
+    await hCtx.ensureModalHydrated('zoom-popover', 'partials/zoom-popover.html', () => {}, { skipTitles: true });
     return { calls, fakeDoc };
   }
 
-  const withA11y = runHydrateCase({ hasA11yRefresh: true, lang: 'ja' });
-  assert.strictEqual(withA11y.calls.a11y.length, 1, 'ensureDeferredMenusHydrated must call window.A11y.refresh(document) once');
-  assert.strictEqual(withA11y.calls.a11y[0], withA11y.fakeDoc, 'window.A11y.refresh must receive document');
-  assert.strictEqual(withA11y.calls.menuA11y.length, 0, 'ensureDeferredMenusHydrated must not directly duplicate MenuA11y.refresh when A11y.refresh is available');
-  assert.ok(
-    withA11y.calls.translated.some((t) => t.id === 'zoom-popover' && t.skipTitles === true),
-    'JA hydration must call translateDomSubtree on zoom-popover with skipTitles=true'
-  );
+  (async () => {
+    const withA11y = await runHydrateCase({ hasA11yRefresh: true, lang: 'ja' });
+    assert.strictEqual(withA11y.calls.a11y.length, 1, 'ensureModalHydrated must call window.A11y.refresh(document) once');
+    assert.strictEqual(withA11y.calls.a11y[0], withA11y.fakeDoc, 'window.A11y.refresh must receive document');
+    assert.strictEqual(withA11y.calls.menuA11y.length, 0, 'ensureModalHydrated must not directly duplicate MenuA11y.refresh when A11y.refresh is available');
+    assert.ok(
+      withA11y.calls.translated.some((t) => t.id === 'zoom-popover' && t.skipTitles === true),
+      'JA hydration must call translateDomSubtree on zoom-popover with skipTitles=true'
+    );
 
-  const withoutA11y = runHydrateCase({ hasA11yRefresh: false, lang: 'en' });
-  assert.strictEqual(withoutA11y.calls.a11y.length, 0);
-  assert.strictEqual(withoutA11y.calls.menuA11y.length, 1, 'ensureDeferredMenusHydrated must fall back to window.MenuA11y.refresh(document) when A11y.refresh is unavailable');
-  assert.strictEqual(withoutA11y.calls.menuA11y[0], withoutA11y.fakeDoc);
+    const withoutA11y = await runHydrateCase({ hasA11yRefresh: false, lang: 'en' });
+    assert.strictEqual(withoutA11y.calls.a11y.length, 0);
+    assert.strictEqual(withoutA11y.calls.menuA11y.length, 1, 'ensureModalHydrated must fall back to window.MenuA11y.refresh(document) when A11y.refresh is unavailable');
+    assert.strictEqual(withoutA11y.calls.menuA11y[0], withoutA11y.fakeDoc);
 
-  console.log('PASS: Deferred zoom button ARIA labels, EN/JA translation, and A11y.refresh hydration verified.');
+    console.log('PASS: Deferred zoom button ARIA labels, EN/JA translation, and A11y.refresh hydration verified.');
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 }
 
 // 20. Ask Bar progress bar accessible names and Diagram mode missing-model status announcements
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
 
   const diagramBarMatch = indexHtml.match(/<progress\b[^>]*\bid="inline-prompt-diagram-bar"[^>]*>/);
   assert.ok(diagramBarMatch, 'Missing #inline-prompt-diagram-bar in frontend/index.html');
@@ -2098,7 +2112,7 @@ console.log('a11y_test: all assertions passed');
 
   // Extract and exercise the #btn-inline-diagram-mode click handler from app.js
   const clickStart = appSrc.indexOf('  if (btnInlineDiagramMode) {');
-  const clickEnd = appSrc.indexOf('\n  function setInlineDiagramInstallUi(opts) {', clickStart);
+  const clickEnd = appSrc.indexOf('\n  if (btnInlineDiagramInstall) {', clickStart);
   assert.ok(clickStart > 0 && clickEnd > clickStart, 'should locate #btn-inline-diagram-mode click handler in app.js');
   const clickHandlerSrc = appSrc.slice(clickStart, clickEnd);
 
@@ -2538,7 +2552,7 @@ console.log('a11y_test: all assertions passed');
     }
 
     // ---- Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8) ----
-    const indexHtmlSrc = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const indexHtmlSrc = readAllFrontendHtml();
     const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
 
     const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
@@ -2570,7 +2584,7 @@ console.log('a11y_test: all assertions passed');
     // 22. Shared bindRecoverySurface controller, #voice-inline-banner landmark & live announcements, and #voice-recovery-bar focus handoff
     {
       // 21a. Markup contract: #voice-inline-banner uses role="region" without aria-live
-      const voiceBannerTag = indexHtml.match(/<div\b[^>]*\bid="voice-inline-banner"[^>]*>/);
+      const voiceBannerTag = indexHtmlSrc.match(/<div\b[^>]*\bid="voice-inline-banner"[^>]*>/);
       assert.ok(voiceBannerTag, 'Missing #voice-inline-banner in frontend/index.html');
       assert.match(voiceBannerTag[0], /\brole="region"/, '#voice-inline-banner must declare role="region"');
       assert.ok(!/\baria-live=/.test(voiceBannerTag[0]), '#voice-inline-banner must not declare aria-live');
@@ -2834,6 +2848,11 @@ console.log('a11y_test: all assertions passed');
             settingsCalls.push(tab);
             dom.settingsInput.focus();
           },
+          ensureModalHydrated: async (id, _p, cb) => {
+            const el = dom.doc.getElementById(id);
+            if (typeof cb === 'function') cb(el);
+            return el;
+          },
           console
         };
         vm.runInNewContext(
@@ -3010,6 +3029,8 @@ console.log('a11y_test: all assertions passed');
           get isPreviewMode() { return isPreviewModeState; },
           set isPreviewMode(v) { isPreviewModeState = v; },
           ensureFeature: async () => {},
+          ensureModalHydrated: async () => findReplaceBar,
+          bindFindReplaceBarOnce: () => {},
           getSearchSeed: () => '',
           togglePreview: async () => { togglePreviewCalls++; isPreviewModeState = !isPreviewModeState; },
           syncFindScopeIndicator: () => {},
@@ -3068,7 +3089,7 @@ console.log('a11y_test: all assertions passed');
         const cliSyncEnd = appSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
         assert.ok(cliSyncStart !== -1 && cliSyncEnd !== -1, 'should locate syncCliFilterPreviewExpanded and toggleCliFilterPreview in app.js');
 
-        const openCmdStart = appSrc.indexOf('  function openCommandBar(mode) {');
+        const openCmdStart = appSrc.indexOf('  async function openCommandBar(mode) {');
         const openCmdEnd = appSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
         assert.ok(openCmdStart !== -1 && openCmdEnd !== -1, 'should locate openCommandBar in app.js');
 
@@ -3108,6 +3129,7 @@ console.log('a11y_test: all assertions passed');
           btnCliFilterExpand,
           cliFilterInput,
           findReplaceBar,
+          ensureCliFilterBarHydrated: async () => true,
           cliBadgeVerdict: '',
           isAiCliMode: false,
           isCliFilterRunning: false,
@@ -3156,7 +3178,7 @@ console.log('a11y_test: all assertions passed');
         // openCommandBar() resets preview hidden & aria-expanded="false"
         cliFilterPreview.classList.remove('hidden');
         btnCliFilterExpand.setAttribute('aria-expanded', 'true');
-        cliSandbox.openCommandBar('cli');
+        await cliSandbox.openCommandBar('cli');
         assert.strictEqual(cliFilterPreview.classList.contains('hidden'), true, 'openCommandBar() hides #cli-filter-preview');
         assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'false', 'openCommandBar() sets aria-expanded="false"');
 
@@ -3400,7 +3422,7 @@ console.log('a11y_test: all assertions passed');
 
     // Agent loop status badge & stop button ARIA semantics (WCAG 2.2 SC 4.1.3 / SC 4.1.2)
     {
-      const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+      const indexHtml = readAllFrontendHtml();
 
       // 1. Markup contract for #pty-loop-badge
       const badgeMatch = indexHtml.match(/<span\b[^>]*\bid="pty-loop-badge"[^>]*>/);
@@ -3494,9 +3516,458 @@ console.log('a11y_test: all assertions passed');
       console.log('PASS: #pty-loop-badge live region semantics and #btn-pty-loop-stop ARIA label contracts verified.');
     }
 
+    // Mermaid preview overlay dialog semantics, Tab trap, Escape dismissal, localization, and focus lifecycle
+    // (WCAG 2.2 SC 4.1.2, SC 2.1.1, SC 2.4.3)
+    {
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+      // 1. Verify EN/JA localized i18n strings exist and are distinct
+      for (const key of ['agentMermaidOverlayTitle', 'agentMermaidOverlayTitleMulti', 'agentMermaidCloseBtn']) {
+        assert.ok(I18N.en[key] && typeof I18N.en[key] === 'string', `Missing EN i18n key ${key}`);
+        assert.ok(I18N.ja[key] && typeof I18N.ja[key] === 'string', `Missing JA i18n key ${key}`);
+      }
+      assert.ok(I18N.en.agentMermaidOverlayTitleMulti.includes('{count}'), 'EN multi title must include {count}');
+      assert.ok(I18N.ja.agentMermaidOverlayTitleMulti.includes('{count}'), 'JA multi title must include {count}');
+      assert.notStrictEqual(I18N.en.agentMermaidCloseBtn, '×', 'EN close label must be descriptive, not raw glyph');
+      assert.notStrictEqual(I18N.ja.agentMermaidCloseBtn, '×', 'JA close label must be descriptive, not raw glyph');
+
+      // 2. Build a lightweight DOM environment supporting data-a11y-dialog="true"
+      function createMermaidDom() {
+        const byId = Object.create(null);
+        const docListeners = Object.create(null);
+        let doc = null;
+
+        function matchesPart(el, p) {
+          if (p === '.modal-backdrop') return el.classList.contains('modal-backdrop');
+          if (p === '[data-a11y-dialog="true"]') return el.getAttribute('data-a11y-dialog') === 'true';
+          if (p === '.modal-card') return el.classList.contains('modal-card');
+          if (p === '.agent-mermaid-overlay') return el.classList.contains('agent-mermaid-overlay');
+          if (p === '.mermaid-card') return el.classList.contains('mermaid-card');
+          if (p === '.mermaid-style-btn') return el.classList.contains('mermaid-style-btn');
+          if (p === '.hidden') return el.classList.contains('hidden');
+          if (p === 'h1' || p === 'h2' || p === 'h3' || p === 'h4') return el.tagName === p.toUpperCase();
+          if (p === '[id$="-title"]') return !!(el.id && el.id.endsWith('-title'));
+          if (p.startsWith('button')) return el.tagName === 'BUTTON' && (!p.includes(':not([disabled])') || !el.disabled);
+          if (p.startsWith('textarea')) return el.tagName === 'TEXTAREA' && (!p.includes(':not([disabled])') || !el.disabled);
+          if (p.startsWith('input')) return el.tagName === 'INPUT' && (!p.includes(':not([disabled])') || !el.disabled);
+          if (p.startsWith('select')) return el.tagName === 'SELECT' && (!p.includes(':not([disabled])') || !el.disabled);
+          if (p.startsWith('a[href]')) return el.tagName === 'A' && el.hasAttribute('href');
+          if (p.startsWith('[tabindex]')) return el.hasAttribute('tabindex') && el.getAttribute('tabindex') !== '-1';
+          if (p.startsWith('#')) return el.id === p.slice(1);
+          return false;
+        }
+
+        function matchesSel(el, sel) {
+          if (!sel) return false;
+          return sel.split(',').map((s) => s.trim()).some((p) => matchesPart(el, p));
+        }
+
+        function makeEl(tag, id = '', classes = []) {
+          const attrs = {};
+          const cls = new Set(classes);
+          const dataset = {};
+          let nodeId = id;
+          const node = {
+            nodeType: 1,
+            tagName: tag.toUpperCase(),
+            get id() { return nodeId; },
+            set id(v) {
+              if (nodeId && byId[nodeId] === node) delete byId[nodeId];
+              nodeId = String(v || '');
+              if (nodeId) byId[nodeId] = node;
+            },
+            dataset,
+            children: [],
+            parentNode: null,
+            get parentElement() { return this.parentNode; },
+            textContent: '',
+            innerHTML: '',
+            disabled: false,
+            visible: true,
+            style: {},
+            ownerDocument: null,
+            get isConnected() {
+              let cur = this;
+              while (cur) {
+                if (cur === body) return true;
+                cur = cur.parentNode;
+              }
+              return false;
+            },
+            classList: {
+              add: (...cs) => cs.forEach((c) => cls.add(c)),
+              remove: (...cs) => cs.forEach((c) => cls.delete(c)),
+              contains: (c) => cls.has(c),
+              toggle: (c, force) => {
+                const want = force === undefined ? !cls.has(c) : !!force;
+                if (want) cls.add(c); else cls.delete(c);
+                return want;
+              },
+            },
+            set className(v) {
+              cls.clear();
+              String(v || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c));
+            },
+            get className() { return Array.from(cls).join(' '); },
+            getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+            setAttribute: (k, v) => { attrs[k] = String(v); },
+            hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+            removeAttribute: (k) => { delete attrs[k]; },
+            getBoundingClientRect() {
+              return this.visible && !this.classList.contains('hidden') && !this.closest('.hidden')
+                ? { width: 100, height: 32 }
+                : { width: 0, height: 0 };
+            },
+            checkVisibility() {
+              return this.visible && !this.classList.contains('hidden') && !this.closest('.hidden');
+            },
+            focus() {
+              doc.activeElement = this;
+              doc.dispatch('focusin', { target: this });
+            },
+            appendChild(child) {
+              if (child.parentNode) child.parentNode.removeChild(child);
+              child.parentNode = this;
+              child.ownerDocument = doc;
+              this.children.push(child);
+              return child;
+            },
+            removeChild(child) {
+              const idx = this.children.indexOf(child);
+              if (idx >= 0) {
+                this.children.splice(idx, 1);
+                child.parentNode = null;
+                if (doc.activeElement && (doc.activeElement === child || child.contains(doc.activeElement))) {
+                  doc.activeElement = body;
+                }
+              }
+              return child;
+            },
+            contains(other) {
+              let cur = other;
+              while (cur) {
+                if (cur === this) return true;
+                cur = cur.parentNode;
+              }
+              return false;
+            },
+            closest(sel) {
+              let cur = this;
+              while (cur) {
+                if (matchesSel(cur, sel)) return cur;
+                cur = cur.parentNode;
+              }
+              return null;
+            },
+            get firstElementChild() { return this.children[0] || null; },
+            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+            querySelectorAll(sel) {
+              const out = [];
+              const walk = (n) => {
+                for (const c of n.children) {
+                  if (matchesSel(c, sel)) out.push(c);
+                  walk(c);
+                }
+              };
+              walk(this);
+              return out;
+            },
+          };
+          if (nodeId) byId[nodeId] = node;
+          return node;
+        }
+
+        const html = makeEl('HTML');
+        html.lang = 'en';
+        const body = makeEl('BODY');
+        const editor = makeEl('TEXTAREA', 'editor');
+        const previewBtn = makeEl('BUTTON', 'btn-pty-mermaid-preview');
+        const secondaryAgentPane = makeEl('DIV', 'secondary-agent-pane');
+        body.appendChild(editor);
+        body.appendChild(previewBtn);
+        body.appendChild(secondaryAgentPane);
+
+        doc = {
+          documentElement: html,
+          body,
+          activeElement: body,
+          createElement: (tag) => makeEl(tag),
+          getElementById: (id) => byId[id] || null,
+          querySelectorAll: (sel) => body.querySelectorAll(sel),
+          querySelector: (sel) => body.querySelector(sel),
+          addEventListener(type, fn) {
+            (docListeners[type] = docListeners[type] || []).push(fn);
+          },
+          dispatch(type, ev) {
+            const event = Object.assign({
+              preventDefault() { this.defaultPrevented = true; },
+              stopPropagation() { this.propagationStopped = true; },
+            }, ev || {});
+            (docListeners[type] || []).slice().forEach((fn) => fn(event));
+            return event;
+          },
+        };
+        body.ownerDocument = doc;
+        editor.ownerDocument = doc;
+        previewBtn.ownerDocument = doc;
+        secondaryAgentPane.ownerDocument = doc;
+        return { doc, body, editor, previewBtn, secondaryAgentPane, makeEl };
+      }
+
+      // 3. Unit-test A11y non-backdrop data-a11y-dialog="true" role wiring, Tab trap, and unregisterDialog
+      {
+        const prevRAF = globalThis.requestAnimationFrame;
+        try {
+          globalThis.requestAnimationFrame = (fn) => fn();
+          const env = createMermaidDom();
+          const overlay = env.makeEl('DIV', '', ['agent-mermaid-overlay']);
+          overlay.setAttribute('data-a11y-dialog', 'true');
+          const bar = env.makeEl('DIV', '', ['agent-mermaid-bar']);
+          const title = env.makeEl('SPAN', 'mermaid-overlay-title');
+          title.textContent = 'Mermaid Preview';
+          const btnInsert = env.makeEl('BUTTON');
+          btnInsert.textContent = 'Insert to Note';
+          const btnClose = env.makeEl('BUTTON');
+          btnClose.textContent = '×';
+          bar.appendChild(title);
+          bar.appendChild(btnInsert);
+          bar.appendChild(btnClose);
+          overlay.appendChild(bar);
+          env.secondaryAgentPane.appendChild(overlay);
+
+          env.previewBtn.focus();
+          A11y.registerDialog(overlay, {
+            doc: env.doc,
+            opener: env.previewBtn,
+            fallbackFocus: () => env.doc.getElementById('btn-pty-mermaid-preview'),
+            initialFocus: btnInsert,
+          });
+
+          // Overlay itself is the dialog container, not .agent-mermaid-bar
+          assert.strictEqual(overlay.getAttribute('role'), 'dialog');
+          assert.strictEqual(overlay.getAttribute('aria-modal'), 'true');
+          assert.strictEqual(overlay.getAttribute('aria-labelledby'), 'mermaid-overlay-title');
+          assert.strictEqual(bar.getAttribute('role'), null, '.agent-mermaid-bar must not receive role="dialog"');
+          assert.strictEqual(env.doc.activeElement, btnInsert, 'registerDialog focuses initialFocus inside non-backdrop dialog');
+
+          // Tab and Shift+Tab wrap inside the overlay
+          btnClose.focus();
+          const tabEv = { key: 'Tab', shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, preventDefault() { this.defaultPrevented = true; } };
+          A11y.trapTab(env.doc, tabEv);
+          assert.strictEqual(tabEv.defaultPrevented, true);
+          assert.strictEqual(env.doc.activeElement, btnInsert, 'Tab from last control wraps to first');
+
+          const shiftTabEv = { key: 'Tab', shiftKey: true, altKey: false, ctrlKey: false, metaKey: false, preventDefault() { this.defaultPrevented = true; } };
+          A11y.trapTab(env.doc, shiftTabEv);
+          assert.strictEqual(shiftTabEv.defaultPrevented, true);
+          assert.strictEqual(env.doc.activeElement, btnClose, 'Shift+Tab from first control wraps to last');
+
+          // unregisterDialog restores focus to opener
+          env.secondaryAgentPane.removeChild(overlay);
+          A11y.unregisterDialog(overlay, { doc: env.doc, restoreFocus: true });
+          assert.strictEqual(env.doc.activeElement, env.previewBtn, 'unregisterDialog restores focus to opener');
+
+          // Fallback to #btn-pty-mermaid-preview when original opener is removed
+          const tempOpener = env.makeEl('BUTTON', 'temp-opener');
+          env.body.appendChild(tempOpener);
+          tempOpener.focus();
+          env.secondaryAgentPane.appendChild(overlay);
+          A11y.registerDialog(overlay, {
+            doc: env.doc,
+            opener: tempOpener,
+            fallbackFocus: () => env.doc.getElementById('btn-pty-mermaid-preview'),
+            initialFocus: btnInsert,
+          });
+          env.body.removeChild(tempOpener);
+          env.secondaryAgentPane.removeChild(overlay);
+          A11y.unregisterDialog(overlay, { doc: env.doc, restoreFocus: true });
+          assert.strictEqual(env.doc.activeElement, env.previewBtn, 'Falls back to #btn-pty-mermaid-preview when opener is removed');
+
+          // Fallback to #editor when both opener and fallback button are hidden
+          env.previewBtn.classList.add('hidden');
+          env.secondaryAgentPane.appendChild(overlay);
+          A11y.registerDialog(overlay, {
+            doc: env.doc,
+            opener: tempOpener,
+            fallbackFocus: () => env.doc.getElementById('btn-pty-mermaid-preview'),
+            initialFocus: btnInsert,
+          });
+          env.secondaryAgentPane.removeChild(overlay);
+          A11y.unregisterDialog(overlay, { doc: env.doc, restoreFocus: true });
+          assert.strictEqual(env.doc.activeElement, env.editor, 'Falls back to #editor when opener and preview button are hidden');
+          env.previewBtn.classList.remove('hidden');
+
+          // unregisterDialog with restoreFocus: false leaves focus untouched
+          env.secondaryAgentPane.appendChild(overlay);
+          A11y.registerDialog(overlay, { doc: env.doc, opener: env.previewBtn, initialFocus: btnInsert });
+          env.secondaryAgentPane.removeChild(overlay);
+          A11y.unregisterDialog(overlay, { doc: env.doc, restoreFocus: false });
+          assert.strictEqual(env.doc.activeElement, env.body, 'restoreFocus: false does not restore focus to opener');
+        } finally {
+          globalThis.requestAnimationFrame = prevRAF;
+        }
+      }
+
+      // 4. Integration test of showAgentMermaidOverlay, closeAgentMermaidOverlay, redrawAllMermaidPreviews,
+      //    and global Escape handler extracted from app.js
+      {
+        const prevRAF = globalThis.requestAnimationFrame;
+        try {
+          globalThis.requestAnimationFrame = (fn) => fn();
+          const env = createMermaidDom();
+
+          // Extract helper functions from app.js
+          const focusStart = appSrc.indexOf('  let pendingMermaidFocusRestore = null;');
+          const focusEnd = appSrc.indexOf('\n  // (Re)initialises Mermaid', focusStart);
+          assert.ok(focusStart >= 0 && focusEnd > focusStart, 'Could not locate mermaid focus restore & redraw functions in app.js');
+
+          const overlayStart = appSrc.indexOf('  let agentMermaidOverlayOpener = null;');
+          const overlayEnd = appSrc.indexOf('\n  function syncSecondaryPrintButton()', overlayStart);
+          assert.ok(overlayStart >= 0 && overlayEnd > overlayStart, 'Could not locate showAgentMermaidOverlay in app.js');
+
+          // Verify Escape handler and closeSecondaryPane wire closeAgentMermaidOverlay
+          assert.match(
+            appSrc,
+            /function closeSecondaryPane\(\)[\s\S]*?closeAgentMermaidOverlay\(\{\s*restoreFocus:\s*false\s*\}\);/,
+            'closeSecondaryPane must call closeAgentMermaidOverlay({ restoreFocus: false })'
+          );
+          assert.match(
+            appSrc,
+            /if \(secondaryAgentPane && secondaryAgentPane\.querySelector\('\.agent-mermaid-overlay'\)\) \{\s*e\.preventDefault\(\);\s*closeAgentMermaidOverlay\(\{\s*restoreFocus:\s*true\s*\}\);\s*return;\s*\}/,
+            'Global Escape handler must close .agent-mermaid-overlay and restore focus'
+          );
+          assert.match(
+            appSrc,
+            /isTerminalElement\(document\.activeElement\)\s*&&\s*!activeInMermaidOverlay/,
+            'Terminal focus isolation must not swallow Escape when focus is inside .agent-mermaid-overlay'
+          );
+
+          let lang = 'ja';
+          let insertedText = '';
+          const t = (key, params) => {
+            let text = (I18N[lang] && I18N[lang][key]) || (I18N.en && I18N.en[key]) || (typeof params === 'string' ? params : key);
+            if (params && typeof params === 'object') {
+              for (const [k, v] of Object.entries(params)) {
+                text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
+              }
+            }
+            return text;
+          };
+
+          const ctx = {
+            document: env.doc,
+            window: {
+              A11y,
+              mermaid: { render: async () => ({ svg: '<svg></svg>' }) },
+              MermaidTone: {
+                decorate: (pre) => {
+                  const styleBtn = env.doc.createElement('button');
+                  styleBtn.className = 'mermaid-style-btn';
+                  styleBtn.textContent = 'Style';
+                  pre.appendChild(styleBtn);
+                },
+              },
+            },
+            config: { general: {} },
+            secondaryAgentPane: env.secondaryAgentPane,
+            previewPane: null,
+            secondaryPreviewPane: null,
+            editorEl: env.editor,
+            mermaidAppliedTone: null,
+            renderPreview: () => {},
+            renderSecondaryPreview: () => {},
+            ensureAgentController: () => ({ getLatestMermaids: () => ['graph TD; A-->B;'] }),
+            ensureMermaidLibraries: async () => {},
+            applyMermaidTone: () => 'light',
+            currentLook: () => 'paper',
+            buildMermaidCardActions: () => ({}),
+            sanitizeMermaidSubgraphs: (s) => s,
+            removeMermaidLeftovers: () => {},
+            escapeHtml: (s) => String(s),
+            showToast: () => {},
+            agentBridge: {
+              insertTextIntoLeftNote: (md) => {
+                insertedText = md;
+                env.editor.focus();
+              },
+            },
+            t,
+          };
+
+          vm.runInNewContext(
+            appSrc.slice(focusStart, focusEnd) + '\n' +
+            appSrc.slice(overlayStart, overlayEnd) + '\n' +
+            'this.showAgentMermaidOverlay = showAgentMermaidOverlay;\n' +
+            'this.closeAgentMermaidOverlay = closeAgentMermaidOverlay;\n' +
+            'this.redrawAllMermaidPreviews = redrawAllMermaidPreviews;\n',
+            ctx
+          );
+
+          // Open overlay from #btn-pty-mermaid-preview in JA
+          env.previewBtn.focus();
+          await ctx.showAgentMermaidOverlay();
+
+          const overlay = env.secondaryAgentPane.querySelector('.agent-mermaid-overlay');
+          assert.ok(overlay, 'Overlay must be appended to secondaryAgentPane');
+          assert.strictEqual(overlay.getAttribute('role'), 'dialog');
+          assert.strictEqual(overlay.getAttribute('aria-modal'), 'true');
+          assert.strictEqual(overlay.getAttribute('data-a11y-dialog'), 'true');
+          const labelledBy = overlay.getAttribute('aria-labelledby');
+          assert.ok(labelledBy, 'Overlay must set aria-labelledby');
+          const titleEl = env.doc.getElementById(labelledBy);
+          assert.ok(titleEl, 'aria-labelledby must resolve to title element');
+          assert.strictEqual(titleEl.textContent, I18N.ja.agentMermaidOverlayTitle);
+
+          const buttons = overlay.querySelectorAll('button');
+          const insertBtn = buttons[0];
+          const closeBtn = buttons[1];
+          const styleBtn = overlay.querySelector('.mermaid-style-btn');
+          assert.ok(insertBtn && closeBtn && styleBtn, 'Overlay must contain insert, close, and mermaid style buttons');
+          assert.strictEqual(closeBtn.getAttribute('aria-label'), I18N.ja.agentMermaidCloseBtn);
+          assert.strictEqual(closeBtn.getAttribute('title'), I18N.ja.agentMermaidCloseBtn);
+          assert.strictEqual(env.doc.activeElement, insertBtn, 'Opening overlay moves focus to insert button');
+
+          // Tone redraw while focused on .mermaid-style-btn keeps focus on the new .mermaid-style-btn
+          // and preserves the original opener (#btn-pty-mermaid-preview)
+          styleBtn.focus();
+          assert.strictEqual(env.doc.activeElement, styleBtn);
+          ctx.redrawAllMermaidPreviews();
+          // Flush async showAgentMermaidOverlay microtasks
+          await new Promise((r) => setImmediate(r));
+          await new Promise((r) => setImmediate(r));
+
+          const redrawnOverlay = env.secondaryAgentPane.querySelector('.agent-mermaid-overlay');
+          assert.ok(redrawnOverlay && redrawnOverlay !== overlay, 'Redraw replaces overlay element');
+          const redrawnStyleBtn = redrawnOverlay.querySelector('.mermaid-style-btn');
+          assert.strictEqual(env.doc.activeElement, redrawnStyleBtn, 'Redraw restores focus to .mermaid-style-btn instead of resetting to insertBtn');
+
+          // Closing after redraw restores focus to the original opener (#btn-pty-mermaid-preview)
+          assert.strictEqual(ctx.closeAgentMermaidOverlay({ restoreFocus: true }), true);
+          assert.strictEqual(env.secondaryAgentPane.querySelector('.agent-mermaid-overlay'), null);
+          assert.strictEqual(env.doc.activeElement, env.previewBtn, 'Closing after redraw restores focus to original opener');
+
+          // Re-open in EN, click insertBtn -> inserts into note and keeps focus on #editor
+          lang = 'en';
+          env.previewBtn.focus();
+          await ctx.showAgentMermaidOverlay();
+          const enOverlay = env.secondaryAgentPane.querySelector('.agent-mermaid-overlay');
+          const enCloseBtn = enOverlay.querySelectorAll('button')[1];
+          assert.strictEqual(enCloseBtn.getAttribute('aria-label'), I18N.en.agentMermaidCloseBtn);
+          enOverlay.querySelectorAll('button')[0].onclick();
+          assert.ok(insertedText.includes('graph TD; A-->B;'), 'Insert button inserts mermaid block');
+          assert.strictEqual(env.secondaryAgentPane.querySelector('.agent-mermaid-overlay'), null);
+          assert.strictEqual(env.doc.activeElement, env.editor, 'Insert keeps focus on #editor');
+        } finally {
+          globalThis.requestAnimationFrame = prevRAF;
+        }
+      }
+
+      console.log('PASS: Mermaid overlay dialog ARIA, Tab trap, Escape dismissal, localized labels, opener restore, and redraw focus preservation verified.');
+    }
+
     // 23. Help menu dialog semantics, A11y.bindPopover wiring, and focus restoration
     {
-      const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+      const indexHtml = readAllFrontendHtml();
       const helpBtnMatch = indexHtml.match(/<button\b[^>]*id="btn-help"[^>]*>[\s\S]*?<\/button>/);
       assert.ok(helpBtnMatch, 'index.html must contain #btn-help button');
       const helpBtnBlock = helpBtnMatch[0];
@@ -3712,6 +4183,7 @@ console.log('a11y_test: all assertions passed');
           openSettings: (tab) => { calls.settingsTab = tab; },
           openExternalUrl: (url) => { calls.externalUrls.push({ url, activeElement: doc.activeElement }); },
           releaseNotesUrlFor: (ver) => `https://github.com/youshinh/syki/releases/tag/v${ver}`,
+          ensureModalHydrated: async () => helpMenu,
         };
 
         vm.runInNewContext(
@@ -3802,10 +4274,109 @@ console.log('a11y_test: all assertions passed');
         const h = makeHelpHarness({ omitHelpMenu: true });
         assert.strictEqual(h.ctx.helpMenuController, null);
         h.btnHelp.click();
+        await new Promise((r) => setImmediate(r));
         assert.strictEqual(h.calls.aboutOpened, 1, 'clicking #btn-help without #help-menu must fall back to openAboutDialog');
       }
 
       console.log('PASS: #btn-help and #help-menu dialog semantics, A11y.bindPopover wiring, and focus restoration verified.');
+    }
+
+    // 24. Shared preview accessibility helper: focusable scroll regions, Mermaid tab-stop dedupe,
+    // localized footnote backref labels, and HTML preview iframe titles across language switches.
+    {
+      function makePreviewEl(tag, opts) {
+        const o = opts || {};
+        const attrs = Object.assign({}, o.attrs || {});
+        const classes = new Set(o.classes || []);
+        const dataset = Object.assign({}, o.dataset || {});
+        return {
+          tagName: tag.toUpperCase(),
+          id: o.id || '',
+          title: o.title || '',
+          dataset,
+          classList: {
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+            contains: (c) => classes.has(c),
+          },
+          getAttribute: (k) => (k in attrs ? attrs[k] : null),
+          setAttribute: (k, v) => {
+            attrs[k] = String(v);
+            if (k === 'title') this.title = String(v);
+          },
+          removeAttribute: (k) => { delete attrs[k]; },
+          closest: (sel) => (sel === 'li[id^="fn-"]' ? (o.parentLi || null) : null),
+          parentElement: o.parentLi || null,
+          _attrs: attrs,
+        };
+      }
+
+      const codePre = makePreviewEl('pre');
+      const mermaidPre = makePreviewEl('pre', { classes: ['mermaid-card'], attrs: { tabindex: '0' } });
+      const mermaidBody = makePreviewEl('div', { classes: ['mermaid-card-body'] });
+      const backref1 = makePreviewEl('a', { classes: ['footnote-backref'], attrs: { href: '#fnref-1' } });
+      const backref2 = makePreviewEl('a', { classes: ['footnote-backref'], parentLi: { id: 'fn-2' } });
+      const primaryFrame = makePreviewEl('iframe', {
+        id: 'html-preview-frame-primary',
+        classes: ['html-preview-frame'],
+        dataset: { noteTitle: 'Report.html' },
+      });
+      const secondaryFrame = makePreviewEl('iframe', {
+        id: 'html-preview-frame-secondary',
+        classes: ['html-preview-frame'],
+        dataset: { noteTitle: '' },
+      });
+
+      const primaryPane = {
+        querySelectorAll: (sel) => {
+          if (sel === 'pre') return [codePre, mermaidPre];
+          if (sel === '.mermaid-card-body') return [mermaidBody];
+          if (sel === 'a.footnote-backref') return [backref1, backref2];
+          if (sel === 'iframe.html-preview-frame') return [primaryFrame];
+          return [];
+        },
+      };
+      const secondaryPane = {
+        querySelectorAll: (sel) => (sel === 'iframe.html-preview-frame' ? [secondaryFrame] : []),
+      };
+      const fakeDoc = {
+        documentElement: { lang: 'en' },
+        getElementById: (id) => {
+          if (id === 'preview-pane') return primaryPane;
+          if (id === 'secondary-preview-pane') return secondaryPane;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+
+      A11y.refreshPreviewAccessibility(fakeDoc);
+      assert.strictEqual(codePre.getAttribute('tabindex'), '0', 'standard <pre> receives tabindex="0"');
+      assert.strictEqual(codePre.getAttribute('role'), null, 'standard <pre> preserves native semantics without role="region"');
+      assert.strictEqual(mermaidPre.getAttribute('tabindex'), null, 'promoted pre.mermaid-card removes tabindex to avoid duplicate tab stops');
+      assert.strictEqual(mermaidBody.getAttribute('tabindex'), '0', '.mermaid-card-body receives tabindex="0"');
+      assert.strictEqual(backref1.getAttribute('aria-label'), 'Back to footnote reference 1');
+      assert.strictEqual(backref2.getAttribute('aria-label'), 'Back to footnote reference 2');
+      assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML preview: Report.html');
+      assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML preview');
+
+      // Switching UI language to Japanese updates cached footnote labels and iframe titles via A11y.refresh
+      fakeDoc.documentElement.lang = 'ja';
+      A11y.refresh(fakeDoc);
+      assert.strictEqual(backref1.getAttribute('aria-label'), '脚注参照 1 に戻る');
+      assert.strictEqual(backref2.getAttribute('aria-label'), '脚注参照 2 に戻る');
+      assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML プレビュー: Report.html');
+      assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML プレビュー');
+
+      // Static contract checks for app.js and style.css
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      assert.ok(!appSrc.includes('#html-preview-frame'), 'app.js must not query duplicate #html-preview-frame ID');
+      assert.ok(appSrc.includes('html-preview-frame-primary') && appSrc.includes('html-preview-frame-secondary'), 'app.js must assign pane-specific iframe IDs');
+      assert.ok(appSrc.includes("sandbox', 'allow-scripts allow-modals allow-forms'"), 'HTML preview iframe sandbox must remain unchanged');
+      assert.ok(appSrc.includes('enhancePreviewRoot(root, document)'), 'renderMarkdownContentTo must invoke enhancePreviewRoot on dirtyRoots');
+      assert.match(cssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .markdown-body pre:focus-visible outline');
+      assert.match(cssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .mermaid-card-body:focus-visible outline');
+      console.log('PASS: Shared preview accessibility helper, iframe IDs/titles, and focus-visible CSS verified.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

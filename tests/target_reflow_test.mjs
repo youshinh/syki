@@ -315,4 +315,57 @@ assert.match(
   'panels.css must give .voice-recovery-body full row width below 520px'
 );
 
+// 14. Status bar recording/plugin controls and tab conflict indicator target sizes (WCAG 2.2 SC 2.5.8 / C42)
+assert.match(
+  cleanStyle,
+  /#stat-recording\s*\{[^}]*cursor:\s*default/s,
+  '#stat-recording must set cursor: default as a non-clickable group container'
+);
+assert.ok(
+  !/#stat-recording\s+\.rec-split,\s*#stat-recording\s+\.rec-stop\s*\{[^}]*(?<!min-)height:\s*18px/s.test(cleanStyle),
+  '#stat-recording .rec-split and .rec-stop must not clamp height to 18px'
+);
+assert.match(
+  cleanStyle,
+  /#stat-recording\s+\.rec-split,\s*#stat-recording\s+\.rec-stop\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '#stat-recording .rec-split and .rec-stop must set min-width and min-height to var(--target-min)'
+);
+assert.match(
+  cleanStyle,
+  /#stat-recording\s+\.rec-split:focus-visible,\s*#stat-recording\s+\.rec-stop:focus-visible\s*\{[^}]*outline:/s,
+  '#stat-recording .rec-split and .rec-stop must define visible focus-visible outlines'
+);
+assert.ok(
+  !/\.plugin-status-pill\s*\{[^}]*border:\s*1px/s.test(cleanStyle),
+  '.plugin-status-pill must not use a 1px border that shrinks inner child height below var(--target-min)'
+);
+assert.match(
+  cleanStyle,
+  /\.plugin-status-pill\s*\{[^}]*height:\s*var\(--target-min\)[^}]*box-shadow:\s*inset\s+0\s+0\s+0\s+1px/s,
+  '.plugin-status-pill must preserve var(--target-min) inner height using an inset box-shadow border'
+);
+assert.ok(
+  !/\.plugin-status-dismiss-btn\s*\{[^}]*width:\s*22px/s.test(cleanStyle),
+  '.plugin-status-dismiss-btn must not clamp width to 22px'
+);
+assert.match(
+  cleanStyle,
+  /\.plugin-status-dismiss-btn\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.plugin-status-dismiss-btn must set min-width and min-height to var(--target-min)'
+);
+assert.ok(
+  !/\.tab-item\s+\.tab-conflict-mark\s*\{[^}]*(?:min-width:\s*18px|height:\s*18px)/s.test(cleanStyle),
+  '.tab-item .tab-conflict-mark must not clamp width or height to 18px'
+);
+assert.match(
+  cleanStyle,
+  /\.tab-item\s+\.tab-conflict-mark\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.tab-item .tab-conflict-mark must set min-width and min-height to var(--target-min)'
+);
+assert.match(
+  cleanStyle,
+  /\.tab-index\[data-side="right"\]\s+\.tab-item\s+\.tab-conflict-mark\s*\{[^}]*margin:\s*0\s+0\s+0\s+6px/s,
+  '.tab-index[data-side="right"] .tab-item .tab-conflict-mark must preserve mirrored left margin'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

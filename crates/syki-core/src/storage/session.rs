@@ -256,6 +256,18 @@ impl SessionStore {
     /// content without loading or reassembling inactive tabs. Used by the native Boot Membrane
     /// to paint the restored note within ~10 ms while the full Editor Canvas warms up.
     pub fn load_active_tab_preview(&self, max_bytes: usize) -> Option<(String, String)> {
+        self.load_active_tab_preview_with_metadata(max_bytes).0
+    }
+
+    /// Same as [`Self::load_active_tab_preview`], while also returning `std::fs::Metadata`
+    /// captured from the already-open `session.json` file handle so callers avoid an extra
+    /// path-based `stat` syscall on the UI thread.
+    pub fn load_active_tab_preview_with_metadata(
+        &self,
+        max_bytes: usize,
+    ) -> (Option<(String, String)>, Option<std::fs::Metadata>) {
+        use std::io::Read as _;
+
         fn truncate_utf8_str(s: &str, max_bytes: usize) -> String {
             let mut end = max_bytes.min(s.len());
             while end > 0 && !s.is_char_boundary(end) {
@@ -286,15 +298,26 @@ impl SessionStore {
         }
 
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let text = std::fs::read_to_string(&self.path).ok()?;
+        let Ok(mut file) = std::fs::File::open(&self.path) else {
+            return (None, None);
+        };
+        let meta = file.metadata().ok();
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_err() {
+            return (None, meta);
+        }
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return None;
+            return (None, meta);
         }
-        let parsed: Value = serde_json::from_str(trimmed).ok()?;
-        let tabs = parsed.get("tabs").and_then(Value::as_array)?;
+        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            return (None, meta);
+        };
+        let Some(tabs) = parsed.get("tabs").and_then(Value::as_array) else {
+            return (None, meta);
+        };
         if tabs.is_empty() {
-            return None;
+            return (None, meta);
         }
         let active_id = parsed.get("activeTabId").and_then(|v| match v {
             Value::String(s) if !s.is_empty() => Some(s.clone()),
@@ -355,7 +378,7 @@ impl SessionStore {
             String::new()
         };
 
-        Some((title, content))
+        (Some((title, content)), meta)
     }
 
     /// Incremental delta save with explicit buffer durability:
@@ -1237,6 +1260,29 @@ mod tests {
             .load_active_tab_preview(7)
             .expect("truncated preview should load");
         assert_eq!(truncated, "起動");
+
+        // Handle-based metadata capture returns both preview and matching file length.
+        let (preview_with_meta, meta) = store.load_active_tab_preview_with_metadata(1024);
+        assert_eq!(
+            preview_with_meta,
+            Some((
+                "2026-12-17.md".to_string(),
+                "起動速度2倍テスト\n2行目メモ".to_string()
+            ))
+        );
+        let meta = meta.expect("session.json metadata should be captured from open handle");
+        assert_eq!(
+            meta.len(),
+            std::fs::metadata(dir.path().join("session.json"))
+                .expect("disk metadata")
+                .len()
+        );
+
+        let missing_store = SessionStore::new(dir.path().join("missing-session.json"));
+        let (missing_preview, missing_meta) =
+            missing_store.load_active_tab_preview_with_metadata(256);
+        assert!(missing_preview.is_none());
+        assert!(missing_meta.is_none());
     }
 
     #[test]

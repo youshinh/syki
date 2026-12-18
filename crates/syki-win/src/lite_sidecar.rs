@@ -296,6 +296,12 @@ pub fn stop_lite_server_async() {
     DIAGRAM_SIDECAR.stop_async();
 }
 
+/// Non-blocking, lease-safe idle reclamation for both `syki-lite` and `syki-diagram` on detach.
+pub fn reap_lite_server_if_idle_async() {
+    let _ = LITE_SIDECAR.reap_if_idle_async();
+    let _ = DIAGRAM_SIDECAR.reap_if_idle_async();
+}
+
 /// Returns installation & running status for `syki-lite` and `syki-diagram` models and runtime.
 pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
     let runtime_path = resolve_lite_runtime_path(data_dir);
@@ -1259,5 +1265,44 @@ mod tests {
             .is_file());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reap_lite_server_if_idle_async_reaps_unleased_lite_and_diagram_sidecars() {
+        let _serial = test_serial_lock();
+        stop_lite_server();
+        let _cleanup = StopOnDrop;
+
+        let lite_lease = LITE_SIDECAR
+            .ensure_running_with(
+                PathBuf::from("test-reap-lite.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("lite startup should succeed");
+        let diagram_lease = DIAGRAM_SIDECAR
+            .ensure_running_with(
+                PathBuf::from("test-reap-diagram.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("diagram startup should succeed");
+
+        assert!(LITE_SIDECAR.status().0);
+        assert!(DIAGRAM_SIDECAR.status().0);
+
+        // Drop only the lite lease; diagram remains leased.
+        drop(lite_lease);
+        reap_lite_server_if_idle_async();
+        assert_eq!(LITE_SIDECAR.status(), (false, 0));
+        assert!(
+            DIAGRAM_SIDECAR.status().0,
+            "leased diagram sidecar must remain running across detach reap"
+        );
+
+        // Drop diagram lease and reap again.
+        drop(diagram_lease);
+        reap_lite_server_if_idle_async();
+        assert_eq!(DIAGRAM_SIDECAR.status(), (false, 0));
     }
 }

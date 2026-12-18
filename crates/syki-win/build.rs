@@ -564,9 +564,20 @@ fn main() {
         "static EMBEDDED_ASSETS: &[(&str, &str, bool, &[u8])] = &["
     )
     .unwrap();
-    let lzma_opts = LzmaOptions::with_preset(6);
+    const MIN_LZMA_DICT_SIZE: u32 = 4 * 1024;
+    const MAX_LZMA_DICT_SIZE: u32 = 8 * 1024 * 1024;
+    let clamped_dict_size = |raw_len: usize| -> u32 {
+        let clamped =
+            raw_len.clamp(MIN_LZMA_DICT_SIZE as usize, MAX_LZMA_DICT_SIZE as usize) as u32;
+        clamped
+            .next_power_of_two()
+            .clamp(MIN_LZMA_DICT_SIZE, MAX_LZMA_DICT_SIZE)
+    };
+    let base_lzma_opts = LzmaOptions::with_preset(6);
     let mut emit_asset =
         |idx: usize, url_path: &str, mime: &str, raw_bytes: &[u8], fallback_path: Option<&str>| {
+            let mut lzma_opts = base_lzma_opts.clone();
+            lzma_opts.dict_size = clamped_dict_size(raw_bytes.len());
             let mut compressed = Vec::new();
             {
                 let mut encoder = LzmaWriter::new_use_header(
