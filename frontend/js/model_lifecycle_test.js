@@ -1,122 +1,21 @@
 // Unit tests for model_lifecycle.js: clearContainer, inline error strip (message, Details toggle, Retry),
 // and inline two-step removal confirmation (without window.confirm).
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
 const ModelLifecycle = require('./model_lifecycle.js');
 
-const i18nCtx = {};
-vm.createContext(i18nCtx);
-vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
-const I18N = i18nCtx.I18N;
-const makeT = (lang) => (key, params) => {
-  let s = I18N[lang][key] !== undefined ? I18N[lang][key] : key;
-  if (params && typeof params === 'object') {
-    for (const k of Object.keys(params)) {
-      s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-    }
-  }
-  return s;
-};
-
-function makeNode(tag, docRef) {
-  const classes = new Set();
-  const attrs = {};
-  const listeners = {};
-  const node = {
-    tagName: String(tag || 'DIV').toUpperCase(),
-    id: '',
-    textContent: '',
-    disabled: false,
-    isConnected: true,
-    ownerDocument: docRef || null,
-    parentElement: null,
-    childNodes: [],
-    classList: {
-      add(c) { classes.add(c); },
-      remove(c) { classes.delete(c); },
-      toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
-      contains(c) { return classes.has(c); }
-    },
-    setAttribute(k, v) {
-      attrs[k] = String(v);
-      if (k === 'id') node.id = String(v);
-    },
-    getAttribute(k) { return attrs[k]; },
-    removeAttribute(k) { delete attrs[k]; },
-    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-    click() { (listeners.click || []).forEach((fn) => fn()); },
-    dispatch(ev, evt) {
-      const e = Object.assign({
-        defaultPrevented: false,
-        propagationStopped: false,
-        preventDefault() { this.defaultPrevented = true; },
-        stopPropagation() { this.propagationStopped = true; }
-      }, evt || {});
-      (listeners[ev] || []).forEach((fn) => fn(e));
-      return e;
-    },
-    focus() {
-      node.focused = true;
-      if (node.ownerDocument) node.ownerDocument.activeElement = node;
-    },
-    contains(other) {
-      let cur = other;
-      while (cur) {
-        if (cur === node) return true;
-        cur = cur.parentElement;
-      }
-      return false;
-    },
-    appendChild(child) {
-      child.parentElement = node;
-      node.childNodes.push(child);
-      return child;
-    },
-    replaceChildren(...children) {
-      node.childNodes.forEach((c) => { c.parentElement = null; });
-      node.childNodes = children;
-      children.forEach((c) => { c.parentElement = node; });
-    }
-  };
-  Object.defineProperty(node, 'className', {
-    get() { return Array.from(classes).join(' '); },
-    set(v) {
-      classes.clear();
-      String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
-    }
-  });
-  Object.defineProperty(node, 'innerHTML', {
-    get() { return ''; },
-    set(v) { if (v === '') node.childNodes = []; }
-  });
-  return node;
-}
-
-function makeFakeDoc() {
-  const doc = {
-    body: null,
-    activeElement: null,
-    createElement(tag) { return makeNode(tag, doc); }
-  };
-  doc.body = makeNode('body', doc);
+const I18N = loadI18n(__dirname);
+const makeT = (lang) => createTranslator(I18N, lang);
+const makeNode = (tag, docRef) => createMockNode(tag, docRef);
+const makeFakeDoc = () => {
+  const doc = createMockDocument();
   doc.activeElement = doc.body;
   return doc;
-}
-
-function findByClass(root, cls) {
-  if (!root) return null;
-  if (String(root.className || '').split(/\s+/).includes(cls)) return root;
-  for (const c of root.childNodes || []) {
-    const hit = findByClass(c, cls);
-    if (hit) return hit;
-  }
-  return null;
-}
-
+};
+const findByClass = (root, cls) => (root ? (root.classList && root.classList.contains(cls) ? root : root.querySelector(`.${cls}`)) : null);
 const fakeDoc = { createElement: (tag) => makeNode(tag) };
 
 (async () => {

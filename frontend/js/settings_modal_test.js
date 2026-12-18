@@ -4,30 +4,12 @@ const path = require('path');
 const SykiSettingsModal = require('./settings_modal.js');
 const {
   createMockClassList: makeClassList,
+  createMockControl: makeEl,
   createSettingsControlHarness,
 } = require('../../tests/helpers/mock_dom.js');
 
-function makeEl(initialClasses = []) {
+function makeTabElements() {
   return {
-    value: '',
-    checked: false,
-    disabled: false,
-    textContent: '',
-    dataset: {},
-    focused: false,
-    classList: makeClassList(initialClasses),
-    addEventListener: () => {},
-    focus() { this.focused = true; },
-    querySelector: () => null,
-    contains: () => false,
-    closest: () => null,
-  };
-}
-
-// 1. Tab switching normalizes legacy names, clears recording action, and defers per-tab IPC init
-{
-  let recording = 'save';
-  const els = {
     settingsModal: makeEl(['hidden']),
     tabBtnGeneral: makeEl(),
     tabBtnModel: makeEl(),
@@ -40,6 +22,30 @@ function makeEl(initialClasses = []) {
     paneTools: makeEl(['hidden']),
     paneShortcuts: makeEl(['hidden']),
   };
+}
+
+function makeAutoDocHarness(config, extra = {}) {
+  const docEls = { 'settings-modal': makeEl(['hidden']) };
+  const getOrCreateEl = (id) => {
+    if (!docEls[id]) docEls[id] = makeEl();
+    return docEls[id];
+  };
+  const modal = SykiSettingsModal.create(Object.assign({
+    document: Object.assign({
+      getElementById: (id) => getOrCreateEl(id),
+      activeElement: null,
+    }, extra.document || {}),
+    window: {},
+    getConfig: () => config,
+    getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
+  }, extra.modalOpts || {}));
+  return { docEls, getOrCreateEl, modal };
+}
+
+// 1. Tab switching normalizes legacy names, clears recording action, and defers per-tab IPC init
+{
+  let recording = 'save';
+  const els = makeTabElements();
   els.settingsModal.querySelector = () => ({ classList: makeClassList() });
   const modal = SykiSettingsModal.create({
     document: { getElementById: () => null, activeElement: null },
@@ -183,23 +189,10 @@ function makeEl(initialClasses = []) {
 
   // 5. open() infers baseUrl for text/vision when saved config leaves baseUrl empty
   {
-    const docEls = { 'settings-modal': makeEl(['hidden']) };
-    const getOrCreateEl = (id) => {
-      if (!docEls[id]) docEls[id] = makeEl();
-      return docEls[id];
-    };
-    const modal = SykiSettingsModal.create({
-      document: {
-        getElementById: (id) => getOrCreateEl(id),
-        activeElement: null,
-      },
-      window: {},
-      getConfig: () => ({
-        general: {},
-        text: { model: 'gemini-4-argon', baseUrl: '' },
-        vision: { model: 'qwen3-vl:latest', baseUrl: '' },
-      }),
-      getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
+    const { docEls, modal } = makeAutoDocHarness({
+      general: {},
+      text: { model: 'gemini-4-argon', baseUrl: '' },
+      vision: { model: 'qwen3-vl:latest', baseUrl: '' },
     });
     modal.open();
     assert.strictEqual(docEls['cfg-base-url'].value, 'https://generativelanguage.googleapis.com');
@@ -208,25 +201,12 @@ function makeEl(initialClasses = []) {
 
   // 6. open() restores textFast and textThinking provider/model/url
   {
-    const docEls = { 'settings-modal': makeEl(['hidden']) };
-    const getOrCreateEl = (id) => {
-      if (!docEls[id]) docEls[id] = makeEl();
-      return docEls[id];
-    };
-    const modal = SykiSettingsModal.create({
-      document: {
-        getElementById: (id) => getOrCreateEl(id),
-        activeElement: null,
-      },
-      window: {},
-      getConfig: () => ({
-        general: {},
-        text: { model: 'gemini-4-argon', baseUrl: 'https://generativelanguage.googleapis.com' },
-        textFast: { baseUrl: 'syki-lite://local', model: 'syki-lite-v5', apiKey: '', maxOutputChars: 300 },
-        textThinking: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner', apiKey: 'sk-test', maxOutputChars: 0 },
-        vision: { model: 'qwen3-vl:latest', baseUrl: '' },
-      }),
-      getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
+    const { docEls, modal } = makeAutoDocHarness({
+      general: {},
+      text: { model: 'gemini-4-argon', baseUrl: 'https://generativelanguage.googleapis.com' },
+      textFast: { baseUrl: 'syki-lite://local', model: 'syki-lite-v5', apiKey: '', maxOutputChars: 300 },
+      textThinking: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-reasoner', apiKey: 'sk-test', maxOutputChars: 0 },
+      vision: { model: 'qwen3-vl:latest', baseUrl: '' },
     });
     modal.open();
     assert.strictEqual(docEls['cfg-fast-provider'].value, 'syki-lite');
@@ -239,26 +219,17 @@ function makeEl(initialClasses = []) {
 
   // 7. open() captures invoking trigger and close() restores focus to it when visible
   {
-    const docEls = { 'settings-modal': makeEl(['hidden']) };
-    const getOrCreateEl = (id) => {
-      if (!docEls[id]) docEls[id] = makeEl();
-      return docEls[id];
-    };
     const triggerBtn = makeEl();
     triggerBtn.isConnected = true;
     triggerBtn.getBoundingClientRect = () => ({ width: 28, height: 28 });
     const editor = makeEl();
-    const modal = SykiSettingsModal.create({
-      document: {
-        getElementById: (id) => getOrCreateEl(id),
-        activeElement: triggerBtn,
-        body: makeEl(),
-      },
-      window: {},
-      getConfig: () => ({ general: {}, text: {}, vision: {} }),
-      getElements: () => ({ settingsModal: getOrCreateEl('settings-modal') }),
-      getActiveEditor: () => editor,
-    });
+    const { modal } = makeAutoDocHarness(
+      { general: {}, text: {}, vision: {} },
+      {
+        document: { activeElement: triggerBtn, body: makeEl() },
+        modalOpts: { getActiveEditor: () => editor },
+      }
+    );
     modal.open();
     modal.close();
     assert.strictEqual(triggerBtn.focused, true, 'close() restores focus to invoking trigger');
@@ -268,19 +239,7 @@ function makeEl(initialClasses = []) {
   // 8. Deferred per-tab IPC init: AI only refreshes PII filter; SpeechSettings waits for media; SemanticSettings waits for tools
   {
     const events = [];
-    const els = {
-      settingsModal: makeEl(['hidden']),
-      tabBtnGeneral: makeEl(),
-      tabBtnModel: makeEl(),
-      tabBtnMedia: makeEl(),
-      tabBtnTools: makeEl(),
-      tabBtnShortcuts: makeEl(),
-      paneGeneral: makeEl(['hidden']),
-      paneModel: makeEl(['hidden']),
-      paneMedia: makeEl(['hidden']),
-      paneTools: makeEl(['hidden']),
-      paneShortcuts: makeEl(['hidden']),
-    };
+    const els = makeTabElements();
     const modal = SykiSettingsModal.create({
       document: { getElementById: () => null, activeElement: null },
       window: {

@@ -5,42 +5,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const { extractFunctionSource: extractFunction } = require('../../tests/helpers/source_extract.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
+
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
-const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', f), 'utf8')).join('\n');
 const settingsHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'partials', 'settings-modal.html'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'index.html'), 'utf8');
 const proxySrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'backend_proxy.js'), 'utf8');
 
-const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+const I18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
 const { createSykiCoreApi } = require('./syki_api_core.js');
 
-function extractFunction(src, headerRe) {
-  const m = headerRe.exec(src);
-  assert.ok(m, `Could not find function matching ${headerRe}`);
-  const openIdx = src.indexOf('{', m.index);
-  let depth = 0;
-  for (let i = openIdx; i < src.length; i += 1) {
-    if (src[i] === '{') depth += 1;
-    else if (src[i] === '}') {
-      depth -= 1;
-      if (depth === 0) return src.slice(m.index, i + 1);
-    }
-  }
-  throw new Error(`Unclosed function for ${headerRe}`);
-}
-
-function makeTranslator(lang) {
-  return (key, vars) => {
-    let s = (I18N[lang] && I18N[lang][key]) || key;
-    if (vars) {
-      for (const [k, v] of Object.entries(vars)) {
-        s = s.split(`{${k}}`).join(String(v));
-      }
-    }
-    return s;
-  };
-}
+const makeTranslator = (lang) => createTranslator(I18N, lang);
 
 // 1. No window.confirm remains in plugin policyCheck in app.js
 {
@@ -584,38 +561,42 @@ function buildPluginsHubHarness(lang, overrides) {
   };
 }
 
+function makeSamplePluginStatuses(erroredExtra = {}) {
+  return [
+    {
+      id: 'translate-bar',
+      name: 'Translate Bar',
+      status: 'pending_approval',
+      sha256: 'abc123',
+      requestedPermissions: ['llm'],
+    },
+    {
+      id: 'active-plug',
+      name: 'Active Plug',
+      status: 'active',
+      devMode: false,
+    },
+    {
+      id: 'isolated-plug',
+      name: 'Isolated Plug',
+      status: 'isolated',
+    },
+    Object.assign({
+      id: 'errored-plug',
+      name: 'Errored Plug',
+      status: 'error',
+      lastError: 'syntax boom',
+    }, erroredExtra),
+  ];
+}
+
 (async () => {
   // 7. Dismiss feedback, inline action errors, and hub load error in EN and JA
   for (const lang of ['en', 'ja']) {
     // 7a. Dismiss + Allow failure + Dev mode false/reject + Revoke failure + Reset failure + Reload failure
     let devModeBehavior = 'false';
     const harness = buildPluginsHubHarness(lang, {
-      statuses: [
-        {
-          id: 'translate-bar',
-          name: 'Translate Bar',
-          status: 'pending_approval',
-          sha256: 'abc123',
-          requestedPermissions: ['llm'],
-        },
-        {
-          id: 'active-plug',
-          name: 'Active Plug',
-          status: 'active',
-          devMode: false,
-        },
-        {
-          id: 'isolated-plug',
-          name: 'Isolated Plug',
-          status: 'isolated',
-        },
-        {
-          id: 'errored-plug',
-          name: 'Errored Plug',
-          status: 'error',
-          lastError: 'syntax boom',
-        },
-      ],
+      statuses: makeSamplePluginStatuses(),
       approveAndReloadPlugin: async () => {
         throw new Error('trust store is read-only');
       },
@@ -817,33 +798,7 @@ function buildPluginsHubHarness(lang, overrides) {
     assert.ok(nameCssMatch && nameCssMatch[0].includes('margin: 0;'), '.plugin-card-name must reset h4 margin: 0');
 
     for (const lang of ['en', 'ja']) {
-      let currentStatuses = [
-        {
-          id: 'translate-bar',
-          name: 'Translate Bar',
-          status: 'pending_approval',
-          sha256: 'abc123',
-          requestedPermissions: ['llm'],
-        },
-        {
-          id: 'active-plug',
-          name: 'Active Plug',
-          status: 'active',
-          devMode: false,
-        },
-        {
-          id: 'isolated-plug',
-          name: 'Isolated Plug',
-          status: 'isolated',
-        },
-        {
-          id: 'errored-plug',
-          name: 'Errored Plug',
-          status: 'error',
-          sha256: 'deadbeef',
-          lastError: 'syntax boom',
-        },
-      ];
+      let currentStatuses = makeSamplePluginStatuses({ sha256: 'deadbeef' });
 
       let devModeShouldFail = false;
       const hub = buildPluginsHubHarness(lang, {

@@ -1386,13 +1386,16 @@ function rescueAnchor(id) {
       showMessage: (text, ms, opts) => toastCalls.push({ text, ms, opts }),
       openVoiceSettings: () => { settingsOpened++; }
     });
-    class RescueRecorder {
-      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+    class BasicTestRecorder {
+      constructor(_stream, opts) {
+        this.state = 'inactive';
+        this.mimeType = (opts && opts.mimeType) || 'audio/webm';
+      }
       start() { this.state = 'recording'; }
       stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
       static isTypeSupported() { return true; }
     }
-    global.MediaRecorder = RescueRecorder;
+    global.MediaRecorder = BasicTestRecorder;
     global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
     global.FileReader = function () {
       this.readAsDataURL = () => {
@@ -1500,13 +1503,12 @@ function rescueAnchor(id) {
       getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'AIza-key' } }),
       openVoiceSettings: () => { settingsField.focus(); }
     });
-    class PillFocusRecorder {
+    global.MediaRecorder = class PillFocusRecorder {
       constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
       start() { this.state = 'recording'; }
       stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
       static isTypeSupported() { return true; }
-    }
-    global.MediaRecorder = PillFocusRecorder;
+    };
     global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
     global.FileReader = function () {
       this.readAsDataURL = () => { this.result = 'data:audio/webm;base64,AAAA'; if (this.onload) this.onload(); };
@@ -1584,24 +1586,26 @@ function rescueAnchor(id) {
     const seenVoiceMimes = [];
     const seenVoiceConfigs = [];
 
-    class TrackingRecorder {
-      constructor(_stream, opts) {
-        this.state = 'inactive';
-        this.mimeType = (opts && opts.mimeType) || '';
-        seenVoiceMimes.push(this.mimeType);
-      }
-      start() { this.state = 'recording'; }
-      stop() {
-        this.state = 'inactive';
-        if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-        if (this.onstop) this.onstop();
-      }
-      static isTypeSupported(t) {
-        return t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus';
-      }
+    function makeMimeTrackingRecorder(sink) {
+      return class MimeTrackingRecorder {
+        constructor(_stream, opts) {
+          this.state = 'inactive';
+          this.mimeType = (opts && opts.mimeType) || '';
+          sink.push(this.mimeType);
+        }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+          if (this.onstop) this.onstop();
+        }
+        static isTypeSupported(t) {
+          return t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus';
+        }
+      };
     }
 
-    global.MediaRecorder = TrackingRecorder;
+    global.MediaRecorder = makeMimeTrackingRecorder(seenVoiceMimes);
     global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
     global.FileReader = function () {
       this.readAsDataURL = () => { this.result = 'data:audio/webm;base64,AAAA'; if (this.onload) this.onload(); };
@@ -1647,22 +1651,7 @@ function rescueAnchor(id) {
     // BarVoice.start: localReady=false + cloudFallback=true -> chooses webm/opus, sends noCache=true & engine='whisper-local'
     const barMimes = [];
     const barConfigs = [];
-    class BarTrackingRecorder {
-      constructor(_stream, opts) {
-        this.state = 'inactive';
-        this.mimeType = (opts && opts.mimeType) || '';
-        barMimes.push(this.mimeType);
-      }
-      start() { this.state = 'recording'; }
-      stop() {
-        this.state = 'inactive';
-        if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-        if (this.onstop) this.onstop();
-      }
-      static isTypeSupported(t) {
-        return t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus';
-      }
-    }
+    const BarTrackingRecorder = makeMimeTrackingRecorder(barMimes);
     const makeEl = () => {
       const classes = new Set();
       return {
@@ -1928,7 +1917,7 @@ function rescueAnchor(id) {
         let resolveMic = null;
         let tracksStopped = 0;
         let lastReqId = '';
-        class CancelTestRecorder {
+        class BasicTestRecorder {
           constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
           start() { this.state = 'recording'; }
           stop() {
@@ -1938,6 +1927,7 @@ function rescueAnchor(id) {
           }
           static isTypeSupported() { return true; }
         }
+        const CancelTestRecorder = BasicTestRecorder;
         const bv = BarVoice.create({
           document: fakeDoc,
           window: global,
@@ -2023,8 +2013,8 @@ function rescueAnchor(id) {
         const timers = [];
         let micStarts = 0;
 
-        class RecoveryRecorder {
-          constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
+        const RecoveryRecorder = class extends Object {
+          constructor(_stream, opts) { super(); this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
           start() { this.state = 'recording'; }
           stop() {
             this.state = 'inactive';
@@ -2032,7 +2022,7 @@ function rescueAnchor(id) {
             if (this.onstop) this.onstop();
           }
           static isTypeSupported() { return true; }
-        }
+        };
 
         const bv = BarVoice.create({
           document: fakeDoc,
