@@ -133,16 +133,22 @@
     }
   }
 
-  function renderInlineError(container, opts) {
+  function prepareInlineStrip(container, opts) {
     if (!container) return null;
     const o = opts || {};
     const doc = o.doc || container.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (!doc || typeof doc.createElement !== 'function') return null;
     const tr = typeof o.t === 'function' ? o.t : defaultTranslate;
     const opener = captureOpener(doc, o.returnFocusEl, container);
-
     clearContainer(container);
     showContainer(container);
+    return { o, doc, tr, opener };
+  }
+
+  function renderInlineError(container, opts) {
+    const ctx = prepareInlineStrip(container, opts);
+    if (!ctx) return null;
+    const { o, doc, tr, opener } = ctx;
 
     const strip = doc.createElement('div');
     strip.className = 'model-error-strip';
@@ -209,15 +215,9 @@
   }
 
   function renderRemoveConfirm(container, opts) {
-    if (!container) return null;
-    const o = opts || {};
-    const doc = o.doc || container.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    if (!doc || typeof doc.createElement !== 'function') return null;
-    const tr = typeof o.t === 'function' ? o.t : defaultTranslate;
-    const opener = captureOpener(doc, o.returnFocusEl, container);
-
-    clearContainer(container);
-    showContainer(container);
+    const ctx = prepareInlineStrip(container, opts);
+    if (!ctx) return null;
+    const { o, doc, tr, opener } = ctx;
 
     const promptId = nextId('model-remove-confirm-msg');
 

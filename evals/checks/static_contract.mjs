@@ -36,6 +36,13 @@ const PRUNED_APP_JS_CALLS = [
   'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
   'ActionPlan', 'sykiActionPlan', 'executeSykiActionPlan',
   'buildFallbackSykiApi', 'isActionPlan', 'getCurrentTabPath', 'getActiveEditorEl',
+  'onDeepDialogChange', 'deepDialogOpen', 'closeScrapsSearchModal', 'setScrapsSearchMode',
+  'lastCursorAuraPos', '__sykiAgentController', '__testHelper',
+];
+
+const PRUNED_IME_GUARDIAN_SYMBOLS = [
+  'zenkakuAlnumToAscii',
+  'normalizeZenkakuMarkdown',
 ];
 
 const PRUNED_CSS_IDS = [
@@ -114,7 +121,7 @@ function checkHtmlPrunedIds(repoRoot) {
   };
 }
 
-function checkAppJsPrunedCalls(repoRoot) {
+export function checkAppJsPrunedCalls(repoRoot) {
   const appPath = path.join(repoRoot, 'frontend', 'js', 'app.js');
   if (!fs.existsSync(appPath)) return { ok: false, status: 'fail', detail: 'frontend/js/app.js missing' };
   const src = fs.readFileSync(appPath, 'utf8');
@@ -123,6 +130,18 @@ function checkAppJsPrunedCalls(repoRoot) {
     ok: hits.length === 0,
     status: hits.length === 0 ? 'pass' : 'fail',
     detail: hits.length === 0 ? '0 pruned backend calls in app.js' : `still present (${hits.length}): ${hits.join(', ')}`,
+  };
+}
+
+export function checkImeGuardianPrunedSymbols(repoRoot) {
+  const imePath = path.join(repoRoot, 'frontend', 'js', 'ime_guardian.js');
+  if (!fs.existsSync(imePath)) return { ok: false, status: 'fail', detail: 'frontend/js/ime_guardian.js missing' };
+  const src = fs.readFileSync(imePath, 'utf8');
+  const hits = PRUNED_IME_GUARDIAN_SYMBOLS.filter((sym) => new RegExp(`\\b${sym}\\b`).test(src));
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail: hits.length === 0 ? '0 pruned symbols in ime_guardian.js' : `still present (${hits.length}): ${hits.join(', ')}`,
   };
 }
 
@@ -279,24 +298,33 @@ export function findDuplicateCssSelectors(cssText) {
 }
 
 export function checkCssDuplicateSelectors(repoRoot) {
-  const stylePath = path.join(repoRoot, 'frontend', 'css', 'style.css');
-  if (!fs.existsSync(stylePath)) {
-    return { ok: false, status: 'fail', detail: 'frontend/css/style.css missing' };
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css missing' };
   }
-  const src = fs.readFileSync(stylePath, 'utf8');
-  const duplicates = findDuplicateCssSelectors(src);
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  if (cssFiles.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no .css files in frontend/css' };
+  }
+  const allDuplicates = [];
+  for (const p of cssFiles) {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const duplicates = findDuplicateCssSelectors(fs.readFileSync(p, 'utf8'));
+    for (const d of duplicates) {
+      allDuplicates.push({ file: rel, selector: d.selector, lines: d.lines });
+    }
+  }
   return {
-    ok: duplicates.length === 0,
-    status: duplicates.length === 0 ? 'pass' : 'fail',
-    detail: duplicates.length === 0
-      ? '0 duplicate top-level selectors in frontend/css/style.css'
-      : `duplicate top-level selectors (${duplicates.length}) in frontend/css/style.css: ${duplicates.slice(0, 8).map((d) => `${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
+    ok: allDuplicates.length === 0,
+    status: allDuplicates.length === 0 ? 'pass' : 'fail',
+    detail: allDuplicates.length === 0
+      ? `0 duplicate top-level selectors across ${cssFiles.length} CSS file(s) in frontend/css`
+      : `duplicate top-level selectors (${allDuplicates.length}): ${allDuplicates.slice(0, 8).map((d) => `${d.file}: ${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
   };
 }
 
 // Public user.css semantic hooks (frontend/resources/syki/references/config-and-css.md)
-// and contrast-test-pinned tokens (tests/contrast_tokens_test.mjs) that must remain defined
-// even if no stylesheet references them via var().
+// that must remain defined even if no stylesheet references them via var().
 export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
   // Documented user.css semantic variables — Background
   '--bg-main',
@@ -327,12 +355,9 @@ export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
   '--radius-md',
   '--radius-lg',
   '--radius-pill',
-  // Test-pinned tokens verified by tests/contrast_tokens_test.mjs
-  '--bg-line-num',
-  '--border-statusbar-badge',
 ]);
 
-const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates', 'tests'];
+const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates'];
 
 export function checkUnusedCssTokens(repoRoot) {
   const cssDir = path.join(repoRoot, 'frontend', 'css');
@@ -1677,11 +1702,80 @@ export function checkI18nContract(repoRoot) {
   };
 }
 
+const DISALLOWED_TEST_HELPER_PATTERNS = [
+  {
+    id: 'inline extractFunction',
+    re: /\b(?:function\s+extractFunction\b|(?:const|let|var)\s+extractFunction\s*=)/,
+    hint: 'use tests/helpers/source_extract.js (extractFunctionSource)',
+  },
+  {
+    id: 'inline createGuardTracker',
+    re: /\b(?:function\s+createGuardTracker\b|(?:const|let|var)\s+createGuardTracker\s*=)/,
+    hint: 'use tests/helpers/vm_harness.js (createGuardTracker)',
+  },
+  {
+    id: 'inline richEl',
+    re: /\b(?:function\s+richEl\b|(?:const|let|var)\s+richEl\s*=)/,
+    hint: 'use tests/helpers/mock_dom.js (createMockNode)',
+  },
+  {
+    id: 'inline fakeEditor with setRangeText',
+    re: /\b(?:function\s+fakeEditor\b|(?:const|let|var)\s+fakeEditor\s*=)/,
+    extraRe: /\bsetRangeText\s*\(/,
+    hint: 'use tests/helpers/mock_dom.js (createMockTextarea)',
+  },
+  {
+    id: 'inline class MockClassList',
+    re: /\bclass\s+MockClassList\b/,
+    hint: 'use tests/helpers/mock_dom.js (createMockClassList)',
+  },
+  {
+    id: 'standalone class MockElement',
+    re: /\bclass\s+MockElement\s*\{/,
+    hint: 'use tests/helpers/mock_dom.js (createMockNode)',
+  },
+];
+
+export function findDisallowedTestHelperBoilerplate(src) {
+  const hits = [];
+  for (const rule of DISALLOWED_TEST_HELPER_PATTERNS) {
+    if (rule.re.test(src) && (!rule.extraRe || rule.extraRe.test(src))) {
+      hits.push(`${rule.id} (${rule.hint})`);
+    }
+  }
+  return hits;
+}
+
+export function checkFrontendTestHelperContract(repoRoot) {
+  const jsDir = path.join(repoRoot, 'frontend', 'js');
+  if (!fs.existsSync(jsDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/js missing' };
+  }
+  const testFiles = walkFiles(jsDir, (n) => n.endsWith('_test.js')).sort();
+  const offending = [];
+  for (const p of testFiles) {
+    const src = fs.readFileSync(p, 'utf8');
+    const hits = findDisallowedTestHelperBoilerplate(src);
+    if (hits.length > 0) {
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${hits.join(', ')}`);
+    }
+  }
+  return {
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 disallowed inline test helper clones across ${testFiles.length} frontend/js/*_test.js file(s)`
+      : `disallowed test helper boilerplate in ${offending.length} file(s): ${offending.join('; ')}`,
+  };
+}
+
 export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
   const checks = {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
     'prune.html_pruned_ids': checkHtmlPrunedIds(repoRoot),
     'prune.app_js_pruned_calls': checkAppJsPrunedCalls(repoRoot),
+    'prune.ime_guardian_pruned_symbols': checkImeGuardianPrunedSymbols(repoRoot),
     'prune.css_pruned_selectors': checkCssPrunedSelectors(repoRoot),
     'frontend.css_duplicate_selectors': checkCssDuplicateSelectors(repoRoot),
     'prune.unused_css_tokens': checkUnusedCssTokens(repoRoot),
@@ -1692,6 +1786,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.asset_manifest': checkFrontendAssetManifest(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
+    'frontend.test_helper_contract': checkFrontendTestHelperContract(repoRoot),
     'plugins.js_syntax': checkPluginJsSyntax(repoRoot),
     'scripts.js_syntax': checkScriptsJsSyntax(repoRoot),
     'frontend.i18n_contract': checkI18nContract(repoRoot),

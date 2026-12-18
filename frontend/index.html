@@ -139,13 +139,13 @@
             <circle cx="15" cy="16" r="2.5"></circle>
           </svg>
         </button>
-        <button id="btn-help" class="btn-header-icon btn-header-help header-action-secondary" data-i18n-title="helpTitle" title="Help & Documentation">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+        <button type="button" id="btn-help" class="btn-header-icon btn-header-help header-action-secondary" aria-haspopup="dialog" aria-expanded="false" aria-controls="help-menu" data-i18n-title="helpTitle" title="Help & Documentation">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="10"></circle>
             <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
             <line x1="12" y1="17" x2="12.01" y2="17"></line>
           </svg>
-          <span id="help-update-badge" class="update-badge hidden" data-i18n-title="helpUpdateAvailable" title="New update available"></span>
+          <span id="help-update-badge" class="update-badge hidden" aria-hidden="true" data-i18n-title="helpUpdateAvailable" title="New update available"></span>
         </button>
         <button type="button" id="btn-header-overflow" class="btn-header-icon header-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="header-overflow-menu" data-i18n-title="headerMoreActionsTitle" data-i18n-aria-label="headerMoreActionsTitle" title="More actions" aria-label="More actions">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1044,7 +1044,7 @@
 
 
     <!-- Help menu (the ? button): Welcome note, keyboard shortcuts, release notes when an update is known, and About. app.js shows it under the button. -->
-    <div id="help-menu" class="help-menu hidden" role="group" aria-label="Help &amp; Documentation">
+    <div id="help-menu" class="help-menu hidden" role="dialog" aria-modal="false" aria-label="Help &amp; Documentation">
       <div id="help-menu-update" class="help-menu-update hidden">
         <div class="help-menu-label" data-i18n="helpMenuUpdateLabel">Update available</div>
         <div id="help-menu-update-text" class="help-menu-update-text"></div>

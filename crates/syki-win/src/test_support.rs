@@ -1,12 +1,6 @@
 //! Shared crate-internal test fixtures and sidecar helpers.
 
-use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Barrier;
-use std::time::Duration;
-
-use crate::llama_sidecar::LlamaSidecar;
 
 /// Builds a valid uncompressed (STORE) ZIP archive in memory from `(name, bytes)` pairs.
 pub(crate) fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -82,60 +76,4 @@ pub(crate) fn spawn_dummy_child() -> Result<Child, String> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("failed to spawn dummy child: {e}"))
-}
-
-/// Verifies that two concurrent cold-start callers spawn only one child process and receive the same URL.
-pub(crate) fn assert_concurrent_sidecar_startup(
-    sidecar: &LlamaSidecar,
-    model_path: &str,
-) -> String {
-    let spawn_count = AtomicUsize::new(0);
-    let start_barrier = Barrier::new(2);
-    let model = PathBuf::from(model_path);
-
-    let (lease1, lease2) = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(2);
-        for _ in 0..2 {
-            let mp = model.clone();
-            let spawn_ref = &spawn_count;
-            let barrier_ref = &start_barrier;
-            handles.push(s.spawn(move || {
-                barrier_ref.wait();
-                sidecar.ensure_running_with(
-                    mp,
-                    |_, _| {
-                        spawn_ref.fetch_add(1, Ordering::SeqCst);
-                        spawn_dummy_child()
-                    },
-                    |_, _, _| {
-                        std::thread::sleep(Duration::from_millis(150));
-                        Ok(())
-                    },
-                )
-            }));
-        }
-        let lease1 = handles
-            .remove(0)
-            .join()
-            .expect("thread 1 panicked")
-            .unwrap();
-        let lease2 = handles
-            .remove(0)
-            .join()
-            .expect("thread 2 panicked")
-            .unwrap();
-        (lease1, lease2)
-    });
-
-    assert_eq!(
-        lease1.url(),
-        lease2.url(),
-        "both concurrent callers must receive the same URL"
-    );
-    assert_eq!(
-        spawn_count.load(Ordering::SeqCst),
-        1,
-        "concurrent cold starts must spawn only one child process"
-    );
-    lease1.url().to_string()
 }

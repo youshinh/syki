@@ -1100,6 +1100,58 @@ impl Drop for StartingResetGuard<'_> {
     }
 }
 
+trait StreamSpawner:
+    FnMut(
+    bool,
+    Arc<AtomicBool>,
+    Arc<Mutex<Vec<f32>>>,
+    Arc<Mutex<u32>>,
+    Arc<Mutex<u16>>,
+    StreamReadySignal,
+    mpsc::Sender<StreamFault>,
+) -> std::thread::JoinHandle<()>
+{
+}
+
+impl<F> StreamSpawner for F where
+    F: FnMut(
+        bool,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<f32>>>,
+        Arc<Mutex<u32>>,
+        Arc<Mutex<u16>>,
+        StreamReadySignal,
+        mpsc::Sender<StreamFault>,
+    ) -> std::thread::JoinHandle<()>
+{
+}
+
+#[cfg(test)]
+trait TestStreamSpawner:
+    FnMut(
+    bool,
+    Arc<AtomicBool>,
+    Arc<Mutex<Vec<f32>>>,
+    Arc<Mutex<u32>>,
+    Arc<Mutex<u16>>,
+    StreamReadySignal,
+) -> std::thread::JoinHandle<()>
+{
+}
+
+#[cfg(test)]
+impl<F> TestStreamSpawner for F where
+    F: FnMut(
+        bool,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<f32>>>,
+        Arc<Mutex<u32>>,
+        Arc<Mutex<u16>>,
+        StreamReadySignal,
+    ) -> std::thread::JoinHandle<()>
+{
+}
+
 /// Manages active WASAPI meeting recording session.
 #[derive(Default)]
 pub struct MeetingRecorder {
@@ -1159,14 +1211,7 @@ impl MeetingRecorder {
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            StreamReadySignal,
-        ) -> std::thread::JoinHandle<()>,
+        F: TestStreamSpawner,
     {
         self.start_with_spawner_timeout_and_guard(
             timeout,
@@ -1185,14 +1230,7 @@ impl MeetingRecorder {
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            StreamReadySignal,
-        ) -> std::thread::JoinHandle<()>,
+        F: TestStreamSpawner,
     {
         self.start_with_spawner_timeout_and_guard(
             STREAM_INIT_TIMEOUT,
@@ -1213,15 +1251,7 @@ impl MeetingRecorder {
         spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            StreamReadySignal,
-            mpsc::Sender<StreamFault>,
-        ) -> std::thread::JoinHandle<()>,
+        F: StreamSpawner,
     {
         self.start_with_spawner_timeout_and_guard(timeout, sender, task_guard, spawn_stream)
     }
@@ -1234,15 +1264,7 @@ impl MeetingRecorder {
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            StreamReadySignal,
-            mpsc::Sender<StreamFault>,
-        ) -> std::thread::JoinHandle<()>,
+        F: StreamSpawner,
     {
         let lb_stop = Arc::new(AtomicBool::new(false));
         let mic_stop = Arc::new(AtomicBool::new(false));

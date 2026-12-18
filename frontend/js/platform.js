@@ -60,13 +60,79 @@
     return '';
   }
 
-  global.SykiPlatform = {
+  // Strict HTML escaper shared across boot and lazy modules.
+  function escapeHtml(str) {
+    if (str == null) return '';
+    var s = String(str);
+    if (!s) return '';
+    return s
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows
+  // device-namespace prefixes (`\??\`, `\\?\`, `\\.\`) name a remote SMB share or Win32 device path.
+  function isNetworkPath(p) {
+    var trimmed = String(p || '').trim();
+    return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed);
+  }
+
+  function hasParentTraversal(p) {
+    return String(p || '').split(/[\\/]/).indexOf('..') !== -1;
+  }
+
+  // Normalized path key for deduplication and tab lookup: forward slashes, stripped Win32
+  // extended-length prefixes, no trailing slash, and case-folded Windows drive/UNC paths.
+  function normalizePathKey(p) {
+    var key = String(p || '').replace(/\\/g, '/');
+    if (/^\/\/\?\/UNC\//i.test(key)) key = '//' + key.slice(8);
+    else if (key.slice(0, 4) === '//?/') key = key.slice(4);
+    key = key.replace(/\/+$/, '');
+    if (/^[A-Za-z]:\//.test(key) || key.indexOf('//') === 0) key = key.toLowerCase();
+    return key;
+  }
+
+  // Resolves a relative or absolute file path + line number into a VS Code file URI.
+  function resolveVscodeFileLink(cleanPath, line, normalizedBase) {
+    var absPath = cleanPath;
+    var isWindowsAbs = /^[a-zA-Z]:[\\\/]/.test(cleanPath);
+    var isUnixAbs = cleanPath.charAt(0) === '/';
+    if (!isWindowsAbs && !isUnixAbs && normalizedBase) {
+      absPath = normalizedBase + '/' + cleanPath.replace(/\\/g, '/');
+    }
+    return {
+      absPath: absPath,
+      vscodeUri: 'vscode://file/' + absPath.replace(/\\/g, '/') + ':' + line
+    };
+  }
+
+  // Normalizes Mermaid / syki-diagram flowchart direction ('auto' | 'TD' | 'LR').
+  function normalizeFlowDirection(value) {
+    var v = String(value || '').trim().toUpperCase();
+    if (v === 'TD' || v === 'TB') return 'TD';
+    if (v === 'LR') return 'LR';
+    return 'auto';
+  }
+
+  var api = {
     isMac: isMac,
     isWindows: isWindows,
     modLabel: isMac ? 'Cmd' : 'Ctrl',
     altLabel: isMac ? 'Option' : 'Alt',
     isModKey: isModKey,
     codeLetter: codeLetter,
-    codeDigit: codeDigit
+    codeDigit: codeDigit,
+    escapeHtml: escapeHtml,
+    isNetworkPath: isNetworkPath,
+    hasParentTraversal: hasParentTraversal,
+    normalizePathKey: normalizePathKey,
+    resolveVscodeFileLink: resolveVscodeFileLink,
+    normalizeFlowDirection: normalizeFlowDirection
   };
-})(typeof window !== 'undefined' ? window : this);
+
+  global.SykiPlatform = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

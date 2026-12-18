@@ -970,6 +970,7 @@
     fanchorDropLabel: "リンクとして挿入",
     fanchorHintLocal: "{mod}+クリックで開く / Alt+クリックで場所を表示",
     fanchorHintRemote: "{mod}+クリックでブラウザで開く",
+    fanchorImagePreviewAlt: "画像プレビュー",
 
     // General Tab
     lookLabel: "見た目:",
@@ -1621,9 +1622,11 @@
     ghostLocalDesc: "日本語入力予測専用モデル (178 MB + CPU ランタイム 24 MB・MIT / 約85ms・自動休眠)",
     ghostBtnInstall: "ダウンロードして使う",
     ghostBtnUse: "syki-ghost に切替",
+    ghostLocalProgressLabel: "syki-ghost のダウンロード進捗",
     decisionLocalDescPrefix: "意図ルーティング専用ローカルモデル (163.9 MB / ",
     decisionLocalDescSuffix: " / 約18–68ms・自動休眠)",
     decisionBtnUse: "syki-decision に切替",
+    decisionLocalProgressLabel: "syki-decision のダウンロード進捗",
     cancel: "キャンセル",
     localRemoveBtn: "削除",
     localCheckingStatus: "確認中...",
