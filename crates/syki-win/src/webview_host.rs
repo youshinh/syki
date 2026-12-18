@@ -1089,6 +1089,136 @@ struct ComEventTokens {
     web_message_received: i64,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct PartialComEventTokens {
+    web_resource_requested: Option<i64>,
+    navigation_starting: Option<i64>,
+    new_window_requested: Option<i64>,
+    web_message_received: Option<i64>,
+}
+
+impl PartialComEventTokens {
+    fn into_complete(self) -> Option<ComEventTokens> {
+        Some(ComEventTokens {
+            web_resource_requested: self.web_resource_requested?,
+            navigation_starting: self.navigation_starting?,
+            new_window_requested: self.new_window_requested?,
+            web_message_received: self.web_message_received?,
+        })
+    }
+}
+
+fn close_webview_controller(controller: ICoreWebView2Controller) {
+    let _ = unsafe { controller.Close() };
+}
+
+fn close_controller_result(res: Result<ICoreWebView2Controller, windows::core::Error>) {
+    if let Ok(controller) = res {
+        close_webview_controller(controller);
+    }
+}
+
+fn remove_partial_com_event_tokens(webview: &ICoreWebView2, tokens: PartialComEventTokens) {
+    unsafe {
+        if let Some(token) = tokens.web_resource_requested {
+            let _ = webview.remove_WebResourceRequested(token);
+        }
+        if let Some(token) = tokens.navigation_starting {
+            let _ = webview.remove_NavigationStarting(token);
+        }
+        if let Some(token) = tokens.new_window_requested {
+            let _ = webview.remove_NewWindowRequested(token);
+        }
+        if let Some(token) = tokens.web_message_received {
+            let _ = webview.remove_WebMessageReceived(token);
+        }
+    }
+}
+
+struct AttachRollbackGuard<'a> {
+    state: &'a WindowState,
+    controller: Option<ICoreWebView2Controller>,
+    webview: Option<ICoreWebView2>,
+    tokens: PartialComEventTokens,
+    committed: bool,
+}
+
+impl<'a> AttachRollbackGuard<'a> {
+    fn new(state: &'a WindowState, controller: ICoreWebView2Controller) -> Self {
+        Self {
+            state,
+            controller: Some(controller),
+            webview: None,
+            tokens: PartialComEventTokens::default(),
+            committed: false,
+        }
+    }
+
+    fn controller(&self) -> &ICoreWebView2Controller {
+        self.controller
+            .as_ref()
+            .expect("AttachRollbackGuard controller missing before commit")
+    }
+
+    fn set_webview(&mut self, webview: ICoreWebView2) {
+        self.webview = Some(webview);
+    }
+
+    fn webview(&self) -> &ICoreWebView2 {
+        self.webview
+            .as_ref()
+            .expect("AttachRollbackGuard webview accessed before initialization")
+    }
+
+    fn commit(mut self, webview_3: Option<ICoreWebView2_3>, webview_19: Option<ICoreWebView2_19>) {
+        let controller = self
+            .controller
+            .take()
+            .expect("AttachRollbackGuard controller missing at commit");
+        let webview = self
+            .webview
+            .take()
+            .expect("AttachRollbackGuard webview missing at commit");
+        let com_tokens = self
+            .tokens
+            .into_complete()
+            .expect("AttachRollbackGuard com_tokens incomplete at commit");
+        *self.state.controller.borrow_mut() = Some(controller);
+        *self.state.webview.borrow_mut() = Some(webview);
+        *self.state.webview_3.borrow_mut() = webview_3;
+        *self.state.webview_19.borrow_mut() = webview_19;
+        *self.state.com_tokens.borrow_mut() = Some(com_tokens);
+        self.committed = true;
+    }
+}
+
+impl Drop for AttachRollbackGuard<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        if let Some(webview) = self.webview.as_ref() {
+            remove_partial_com_event_tokens(webview, self.tokens);
+        }
+        self.state.nav_ready.store(false, Ordering::Release);
+        self.state.frontend_ready.set_ready(false);
+        complete_and_clear_pending_resources(
+            &self.state.pending_resources,
+            &self.state.completed_resources,
+            &self.state.resource_pump_scheduled,
+        );
+        *self.state.com_tokens.borrow_mut() = None;
+        *self.state.webview.borrow_mut() = None;
+        *self.state.webview_3.borrow_mut() = None;
+        *self.state.webview_19.borrow_mut() = None;
+        *self.state.controller.borrow_mut() = None;
+        self.webview = None;
+        if let Some(controller) = self.controller.take() {
+            close_webview_controller(controller);
+        }
+    }
+}
+
 struct PreloadReady {
     generation: u64,
     script: String,
@@ -1098,7 +1228,7 @@ struct PreloadReady {
 #[derive(Default)]
 struct PreloadState {
     generation: u64,
-    attach_in_progress: bool,
+    active_attach_generation: Option<u64>,
     attach_visible: bool,
     attach_ready_generation: u64,
     pending: VecDeque<PreloadReady>,
@@ -1129,15 +1259,15 @@ impl PreloadCoordinator {
 
     fn try_begin_attach(&self, visible: bool) -> Option<u64> {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if st.attach_in_progress {
+        if st.active_attach_generation.is_some() {
             if visible {
                 st.attach_visible = true;
             }
             return None;
         }
-        st.attach_in_progress = true;
-        st.attach_visible = visible;
         st.generation = st.generation.wrapping_add(1);
+        st.active_attach_generation = Some(st.generation);
+        st.attach_visible = visible;
         st.attach_ready_generation = 0;
         st.pending.clear();
         Some(st.generation)
@@ -1145,12 +1275,14 @@ impl PreloadCoordinator {
 
     fn is_current_attach_generation(&self, generation: u64) -> bool {
         let st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.attach_in_progress && st.generation == generation
+        st.active_attach_generation == Some(generation) && st.generation == generation
     }
 
     fn finish_attach(&self, generation: u64, succeeded: bool) {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        st.attach_in_progress = false;
+        if st.active_attach_generation == Some(generation) {
+            st.active_attach_generation = None;
+        }
         if !succeeded && st.generation == generation {
             st.generation = st.generation.wrapping_add(1);
             st.attach_ready_generation = 0;
@@ -1180,6 +1312,7 @@ impl PreloadCoordinator {
     fn invalidate(&self) -> u64 {
         let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
         st.generation = st.generation.wrapping_add(1);
+        st.active_attach_generation = None;
         st.attach_ready_generation = 0;
         st.pending.clear();
         st.generation
@@ -2851,9 +2984,8 @@ fn attach_webview_controller(
                 )
             };
             if posted.is_err() {
-                unsafe {
-                    drop(Box::from_raw(boxed));
-                }
+                let res = unsafe { *Box::from_raw(boxed) };
+                close_controller_result(res);
                 cb_preload.finish_attach(preload_gen, false);
             }
             Ok(())
@@ -2884,6 +3016,7 @@ fn finish_attach_webview_controller(
         generation: preload_gen,
         succeeded: false,
     };
+    let mut rollback_guard = AttachRollbackGuard::new(state, controller);
     let rpc_pool = {
         let slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(
@@ -2893,7 +3026,9 @@ fn finish_attach_webview_controller(
     };
 
     unsafe {
-        if let Ok(ctrl2) = windows::core::Interface::cast::<ICoreWebView2Controller2>(&controller) {
+        if let Ok(ctrl2) =
+            windows::core::Interface::cast::<ICoreWebView2Controller2>(rollback_guard.controller())
+        {
             let bg = state
                 .reattach_cache
                 .lock()
@@ -2904,21 +3039,24 @@ fn finish_attach_webview_controller(
             let _ = ctrl2.SetDefaultBackgroundColor(bg);
         }
         let effective_visible = state.preload.effective_visible(preload_gen);
-        controller.SetBounds(client_rect_of(hwnd))?;
-        controller.SetIsVisible(effective_visible)?;
+        rollback_guard
+            .controller()
+            .SetBounds(client_rect_of(hwnd))?;
+        rollback_guard
+            .controller()
+            .SetIsVisible(effective_visible)?;
     }
-    *state.controller.borrow_mut() = Some(controller.clone());
 
-    let webview = unsafe { controller.CoreWebView2()? };
-    *state.webview.borrow_mut() = Some(webview.clone());
-    *state.webview_3.borrow_mut() =
-        windows::core::Interface::cast::<ICoreWebView2_3>(&webview).ok();
-    *state.webview_19.borrow_mut() =
-        windows::core::Interface::cast::<ICoreWebView2_19>(&webview).ok();
+    let webview = unsafe { rollback_guard.controller().CoreWebView2()? };
+    rollback_guard.set_webview(webview);
+    let webview_3 =
+        windows::core::Interface::cast::<ICoreWebView2_3>(rollback_guard.webview()).ok();
+    let webview_19 =
+        windows::core::Interface::cast::<ICoreWebView2_19>(rollback_guard.webview()).ok();
 
     if !state.debug {
         unsafe {
-            let settings = webview.Settings()?;
+            let settings = rollback_guard.webview().Settings()?;
             settings.SetAreDefaultContextMenusEnabled(false)?;
             settings.SetAreDevToolsEnabled(false)?;
             if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
@@ -2937,7 +3075,7 @@ fn finish_attach_webview_controller(
     for pat in WEB_RESOURCE_FILTER_PATTERNS {
         let filter_pattern = CoTaskMemPWSTR::from(pat);
         unsafe {
-            webview.AddWebResourceRequestedFilter(
+            rollback_guard.webview().AddWebResourceRequestedFilter(
                 *filter_pattern.as_ref().as_pcwstr(),
                 COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
             )?;
@@ -2981,7 +3119,7 @@ fn finish_attach_webview_controller(
     let startup_t0_for_res = state.startup_t0;
     let mut res_token: i64 = 0;
     unsafe {
-        webview.add_WebResourceRequested(
+        rollback_guard.webview().add_WebResourceRequested(
             &WebResourceRequestedEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else {
                     return Ok(());
@@ -3120,10 +3258,11 @@ fn finish_attach_webview_controller(
             &mut res_token,
         )?;
     }
+    rollback_guard.tokens.web_resource_requested = Some(res_token);
 
     let mut nav_token: i64 = 0;
     unsafe {
-        webview.add_NavigationStarting(
+        rollback_guard.webview().add_NavigationStarting(
             &NavigationStartingEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else {
                     return Ok(());
@@ -3143,10 +3282,11 @@ fn finish_attach_webview_controller(
             &mut nav_token,
         )?;
     }
+    rollback_guard.tokens.navigation_starting = Some(nav_token);
 
     let mut new_win_token: i64 = 0;
     unsafe {
-        webview.add_NewWindowRequested(
+        rollback_guard.webview().add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |_sender, args| {
                 if let Some(args) = args {
                     let _ = args.SetHandled(true);
@@ -3156,6 +3296,7 @@ fn finish_attach_webview_controller(
             &mut new_win_token,
         )?;
     }
+    rollback_guard.tokens.new_window_requested = Some(new_win_token);
 
     let startup_t0_for_msg = state.startup_t0;
     let frontend_ready_for_msg = Arc::clone(&state.frontend_ready);
@@ -3164,7 +3305,7 @@ fn finish_attach_webview_controller(
     let hwnd_raw_for_msg = hwnd.0 as isize;
     let mut msg_token: i64 = 0;
     unsafe {
-        webview.add_WebMessageReceived(
+        rollback_guard.webview().add_WebMessageReceived(
             &WebMessageReceivedEventHandler::create(Box::new(move |_sender, args| {
                 let Some(args) = args else {
                     return Ok(());
@@ -3256,13 +3397,8 @@ fn finish_attach_webview_controller(
             &mut msg_token,
         )?;
     }
+    rollback_guard.tokens.web_message_received = Some(msg_token);
 
-    *state.com_tokens.borrow_mut() = Some(ComEventTokens {
-        web_resource_requested: res_token,
-        navigation_starting: nav_token,
-        new_window_requested: new_win_token,
-        web_message_received: msg_token,
-    });
     write_perf_trace_event(
         "com_events_registered",
         state.startup_t0.elapsed().as_secs_f64() * 1000.0,
@@ -3274,12 +3410,13 @@ fn finish_attach_webview_controller(
         apply_preload_and_navigate(
             hwnd,
             state,
-            &webview,
-            Some(&controller),
+            rollback_guard.webview(),
+            Some(rollback_guard.controller()),
             &ready.script,
             ready.visible,
         )?;
     }
+    rollback_guard.commit(webview_3, webview_19);
     attach_guard.succeeded = true;
     write_perf_trace_event(
         "controller_ready",
@@ -3518,7 +3655,9 @@ extern "system" fn host_wnd_proc(
                 let res = unsafe { *Box::from_raw(boxed) };
                 let preload_gen = w_param.0 as u64;
                 let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
-                if !ptr.is_null() {
+                if ptr.is_null() {
+                    close_controller_result(res);
+                } else {
                     let state = unsafe { &*ptr };
                     let env_opt = state.environment.borrow().clone();
                     match (res, env_opt) {
@@ -3538,7 +3677,8 @@ extern "system" fn host_wnd_proc(
                                 state.preload.finish_attach(preload_gen, false);
                             }
                         }
-                        _ => {
+                        (other_res, _) => {
+                            close_controller_result(other_res);
                             state.preload.finish_attach(preload_gen, false);
                         }
                     }
@@ -6682,6 +6822,75 @@ mod tests {
         assert!(coord.is_current_attach_generation(g3));
         coord.finish_attach(g3, true);
         assert!(!coord.is_current_attach_generation(g3));
+    }
+
+    #[test]
+    fn stale_finish_attach_does_not_clear_newer_generation_guard() {
+        let coord = PreloadCoordinator::new();
+
+        // 1. Start generation G1, then invalidate (idle detach / shutdown) before G1 finishes.
+        let g1 = coord.try_begin_attach(false).expect("attach G1 starts");
+        assert!(coord.is_current_attach_generation(g1));
+        coord.invalidate();
+        assert!(!coord.is_current_attach_generation(g1));
+
+        // 2. Rapid reactivation immediately starts G2 while G1 callback is still in flight.
+        let g2 = coord
+            .try_begin_attach(false)
+            .expect("attach G2 starts immediately after invalidate");
+        assert_ne!(g1, g2);
+        assert!(!coord.is_current_attach_generation(g1));
+        assert!(coord.is_current_attach_generation(g2));
+
+        // 3. Late G1 completion calls finish_attach(G1, false); G2 must stay active and block G3.
+        coord.finish_attach(g1, false);
+        assert!(!coord.is_current_attach_generation(g1));
+        assert!(
+            coord.is_current_attach_generation(g2),
+            "stale finish_attach(G1, false) must not clear active generation G2"
+        );
+        assert!(
+            coord.try_begin_attach(true).is_none(),
+            "concurrent third attach G3 must be blocked while G2 is in progress"
+        );
+
+        // 4. Even a stale finish_attach(G1, true) must not clear G2.
+        coord.finish_attach(g1, true);
+        assert!(coord.is_current_attach_generation(g2));
+        assert!(coord.try_begin_attach(false).is_none());
+
+        // 5. Finishing G2 clears the guard cleanly and allows the next attach.
+        coord.finish_attach(g2, true);
+        assert!(!coord.is_current_attach_generation(g2));
+        let g3 = coord
+            .try_begin_attach(false)
+            .expect("attach G3 starts after G2 completes");
+        assert!(coord.is_current_attach_generation(g3));
+        coord.finish_attach(g3, true);
+    }
+
+    #[test]
+    fn partial_com_event_tokens_requires_all_four_tokens_to_commit() {
+        let mut partial = PartialComEventTokens::default();
+        assert!(partial.into_complete().is_none());
+
+        partial.web_resource_requested = Some(11);
+        assert!(partial.into_complete().is_none());
+
+        partial.navigation_starting = Some(22);
+        assert!(partial.into_complete().is_none());
+
+        partial.new_window_requested = Some(33);
+        assert!(partial.into_complete().is_none());
+
+        partial.web_message_received = Some(44);
+        let complete = partial
+            .into_complete()
+            .expect("all four COM event tokens should commit");
+        assert_eq!(complete.web_resource_requested, 11);
+        assert_eq!(complete.navigation_starting, 22);
+        assert_eq!(complete.new_window_requested, 33);
+        assert_eq!(complete.web_message_received, 44);
     }
 
     #[test]
