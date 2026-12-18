@@ -96,7 +96,7 @@
     imgDrawShorter: "高さを低くする",
     imgDrawTaller: "高さを高くする",
     togglePaneModeTitle: "エディタ・プレビュー切替",
-    agentPaneTitle: "エージェントターミナル (Ctrl+Alt+T)",
+    agentPaneTitle: "エージェントターミナル",
     agentModeTitle: "エージェントターミナルへ切替",
     agentPasteToNoteTitle: "ターミナル出力を左ノートへ挿入",
     agentSummarizeToNoteTitle: "ターミナル出力を要約して左ノートへ挿入",

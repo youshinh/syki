@@ -96,7 +96,7 @@
     imgDrawShorter: "Decrease height",
     imgDrawTaller: "Increase height",
     togglePaneModeTitle: "Toggle Editor / Preview",
-    agentPaneTitle: "Agent Terminal (Ctrl+Alt+T)",
+    agentPaneTitle: "Agent Terminal",
     agentModeTitle: "Switch to Agent Terminal",
     agentPasteToNoteTitle: "Insert Terminal Output to Left Note",
     agentSummarizeToNoteTitle: "Summarize Output to Left Note",
