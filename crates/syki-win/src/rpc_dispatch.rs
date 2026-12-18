@@ -3038,6 +3038,22 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(roots.list_plugins()))
             }
 
+            "openPluginsFolder" => {
+                let roots = crate::ext_store::ExtRoots::new(
+                    crate::ext_store::portable_dir_from_exe(),
+                    self.env.data_dir.clone(),
+                    crate::ext_store::safe_mode_from_args(),
+                );
+                let plugins_dir = roots.active_plugins_dir();
+                match std::fs::create_dir_all(&plugins_dir)
+                    .map_err(|e| format!("failed to create plugins directory: {e}"))
+                    .and_then(|()| dialogs::open_path_in_shell(&plugins_dir))
+                {
+                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Err(e) => RpcResponse::err(&req.id, e),
+                }
+            }
+
             "evaluatePluginLoad" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let id = plugin_id.trim();
@@ -8274,6 +8290,7 @@ mod tests {
     #[test]
     fn list_plugins_rpc_verifies_trust_and_uses_blocking_lane() {
         assert_eq!(classify_rpc_lane("listPlugins"), RpcLane::Blocking);
+        assert_eq!(classify_rpc_lane("openPluginsFolder"), RpcLane::Blocking);
         let (root, state) = temp_env("list_plugins_rpc");
 
         let empty_resp = state.dispatch(&req("listPlugins", json!({})));
