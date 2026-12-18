@@ -48,6 +48,41 @@ const GITATTRIBUTES_PATH = path.join(REPO_ROOT, '.gitattributes');
   );
   assert.match(
     script,
+    /^node evals\/checks\/bug_hunt_round3_converge\.mjs$/m,
+    '.githooks/pre-commit must invoke node evals/checks/bug_hunt_round3_converge.mjs directly'
+  );
+  assert.match(
+    script,
+    /git diff --cached --name-only --diff-filter=ACMR -- 'tools\/pii\/\*\.py'/,
+    '.githooks/pre-commit must check staged tools/pii/ Python files with git diff --cached'
+  );
+  assert.match(
+    script,
+    /command -v python3/,
+    '.githooks/pre-commit must check for python3 when tools/pii/ Python files are staged'
+  );
+  assert.match(
+    script,
+    /command -v py\b/,
+    '.githooks/pre-commit must check for py (-3) fallback when tools/pii/ Python files are staged'
+  );
+  assert.match(
+    script,
+    /command -v python\b/,
+    '.githooks/pre-commit must check for python fallback when tools/pii/ Python files are staged'
+  );
+  assert.match(
+    script,
+    /-m py_compile\b/,
+    '.githooks/pre-commit must run -m py_compile on staged tools/pii/ Python files'
+  );
+  assert.match(
+    script,
+    /tools\/pii\/evaluate\.py/,
+    '.githooks/pre-commit must run tools/pii/evaluate.py when tools/pii/ Python files are staged'
+  );
+  assert.match(
+    script,
     /git diff --cached --name-only --diff-filter=ACMR -- '\*\.rs'/,
     '.githooks/pre-commit must check staged Rust files with git diff --cached'
   );
@@ -129,22 +164,41 @@ if (process.platform !== 'win32') {
   }
 }
 
-// 6. On POSIX, verify staged .rs handling (missing/failing/passing cargo) and JS-only commits without cargo.
+// 6. On POSIX, verify staged .rs and tools/pii/*.py handling (missing/failing/passing tools, fallbacks, spaces).
 if (process.platform !== 'win32') {
-  const runPreCommitWithStubs = ({ stagedRs = '', cargoExitCode = null }) => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-hooks-cargo-'));
+  const shSingleQuote = (value) => `'${String(value).replace(/'/g, "'\\''")}'`;
+
+  const runPreCommitWithStubs = ({
+    stagedRs = '',
+    stagedPy = [],
+    cargoExitCode = null,
+    pythonBins = {},
+  }) => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-hooks-stubs-'));
     const tmpBin = path.join(tmpDir, 'bin');
     const logFile = path.join(tmpDir, 'calls.log');
+    const pyArgvFile = path.join(tmpDir, 'py-argv.log');
     fs.mkdirSync(tmpBin, { recursive: true });
     try {
+      const stagedPyList = Array.isArray(stagedPy) ? stagedPy : stagedPy ? [stagedPy] : [];
+      const stagedPyBlock = stagedPyList.length
+        ? stagedPyList.map((file) => `printf '%s\\n' ${shSingleQuote(file)}`).join('; ')
+        : ':';
+
       const stubGit = path.join(tmpBin, 'git');
       fs.writeFileSync(
         stubGit,
         [
           '#!/bin/sh',
           'case "$1" in',
-          `  rev-parse) printf '%s\\n' '${REPO_ROOT}' ;;`,
-          `  diff) ${stagedRs ? `printf '%s\\n' '${stagedRs}'` : ':'} ;;`,
+          `  rev-parse) printf '%s\\n' ${shSingleQuote(REPO_ROOT)} ;;`,
+          '  diff)',
+          '    case "$*" in',
+          `      *'tools/pii/*.py'*) ${stagedPyBlock} ;;`,
+          `      *'*.rs'*) ${stagedRs ? `printf '%s\\n' ${shSingleQuote(stagedRs)}` : ':'} ;;`,
+          '      *) : ;;',
+          '    esac',
+          '    ;;',
           '  *) exit 1 ;;',
           'esac',
           '',
@@ -155,9 +209,45 @@ if (process.platform !== 'win32') {
       const stubNode = path.join(tmpBin, 'node');
       fs.writeFileSync(
         stubNode,
-        `#!/bin/sh\nprintf 'node %s\\n' "$*" >> '${logFile}'\nexit 0\n`,
+        `#!/bin/sh\nprintf 'node %s\\n' "$*" >> ${shSingleQuote(logFile)}\nexit 0\n`,
         { mode: 0o755 }
       );
+
+      for (const [binName, config] of Object.entries(pythonBins)) {
+        if (config === null || config === undefined) continue;
+        const pyCompileExit = typeof config === 'number' ? config : (config.pyCompileExit ?? 0);
+        const evalExit = typeof config === 'number' ? config : (config.evalExit ?? 0);
+        const stubPy = path.join(tmpBin, binName);
+        fs.writeFileSync(
+          stubPy,
+          [
+            '#!/bin/sh',
+            `printf '%s %s\\n' ${shSingleQuote(binName)} "$*" >> ${shSingleQuote(logFile)}`,
+            `printf '%s' ${shSingleQuote(binName)} >> ${shSingleQuote(pyArgvFile)}`,
+            'for arg in "$@"; do',
+            `  printf '\\t%s' "$arg" >> ${shSingleQuote(pyArgvFile)}`,
+            'done',
+            `printf '\\n' >> ${shSingleQuote(pyArgvFile)}`,
+            'case " $* " in',
+            '  *" -m py_compile "*)',
+            pyCompileExit === 0
+              ? '    exit 0'
+              : `    printf 'SyntaxError in staged Python file\\n' >&2\n    exit ${pyCompileExit}`,
+            '    ;;',
+            '  *" tools/pii/evaluate.py "*)',
+            evalExit === 0
+              ? '    exit 0'
+              : `    printf 'PII evaluation failed\\n' >&2\n    exit ${evalExit}`,
+            '    ;;',
+            '  *)',
+            '    exit 0',
+            '    ;;',
+            'esac',
+            '',
+          ].join('\n'),
+          { mode: 0o755 }
+        );
+      }
 
       if (cargoExitCode !== null) {
         const stubCargo = path.join(tmpBin, 'cargo');
@@ -165,10 +255,10 @@ if (process.platform !== 'win32') {
           stubCargo,
           [
             '#!/bin/sh',
-            `printf 'cargo %s\\n' "$*" >> '${logFile}'`,
+            `printf 'cargo %s\\n' "$*" >> ${shSingleQuote(logFile)}`,
             cargoExitCode === 0
               ? 'exit 0'
-              : `printf 'Diff in %s\\n' '${stagedRs || 'src/lib.rs'}' >&2\nexit ${cargoExitCode}`,
+              : `printf 'Diff in %s\\n' ${shSingleQuote(stagedRs || 'src/lib.rs')} >&2\nexit ${cargoExitCode}`,
             '',
           ].join('\n'),
           { mode: 0o755 }
@@ -183,7 +273,15 @@ if (process.platform !== 'win32') {
       const calls = fs.existsSync(logFile)
         ? fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)
         : [];
-      return { runRes, calls };
+      const pyArgvCalls = fs.existsSync(pyArgvFile)
+        ? fs
+            .readFileSync(pyArgvFile, 'utf8')
+            .trim()
+            .split('\n')
+            .filter(Boolean)
+            .map((line) => line.split('\t'))
+        : [];
+      return { runRes, calls, pyArgvCalls };
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -193,6 +291,7 @@ if (process.platform !== 'win32') {
     'node evals/checks/static_contract.mjs',
     'node tools/run_js_tests.mjs',
     'node evals/checks/plugin_scenarios_random20_test.mjs',
+    'node evals/checks/bug_hunt_round3_converge.mjs',
   ];
 
   // 6a. Staged .rs commit with missing cargo must fail closed with a clear message.
@@ -216,7 +315,7 @@ if (process.platform !== 'win32') {
     assert.deepEqual(calls, [...expectedNodeCalls, 'cargo fmt --all -- --check']);
   }
 
-  // 6c. Staged .rs commit with passing cargo fmt must succeed.
+  // 6c. Staged .rs commit with passing cargo fmt must succeed (even when Python is absent).
   {
     const { runRes, calls } = runPreCommitWithStubs({
       stagedRs: 'crates/syki-core/src/lib.rs',
@@ -226,14 +325,110 @@ if (process.platform !== 'win32') {
     assert.deepEqual(calls, [...expectedNodeCalls, 'cargo fmt --all -- --check']);
   }
 
-  // 6d. JS-only commit (no staged .rs files) without cargo must succeed.
+  // 6d. JS-only commit (no staged .rs or tools/pii/*.py files) without cargo or Python must succeed.
   {
     const { runRes, calls } = runPreCommitWithStubs({
       stagedRs: '',
+      stagedPy: [],
       cargoExitCode: null,
+      pythonBins: {},
     });
-    assert.equal(runRes.status, 0, `pre-commit must succeed for JS-only commits without cargo: ${runRes.stderr}`);
+    assert.equal(runRes.status, 0, `pre-commit must succeed for JS-only commits without cargo/Python: ${runRes.stderr}`);
     assert.deepEqual(calls, expectedNodeCalls);
+  }
+
+  // 6e. Staged tools/pii/*.py commit with missing Python must fail closed with a clear message.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py'],
+      pythonBins: {},
+    });
+    assert.notEqual(
+      runRes.status,
+      0,
+      'pre-commit must exit non-zero when tools/pii/*.py files are staged and Python is missing'
+    );
+    assert.match(runRes.stderr, /python/i, 'pre-commit error message must mention Python');
+    assert.deepEqual(calls, expectedNodeCalls);
+  }
+
+  // 6f. Staged tools/pii/*.py commit prefers python3 when available.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py'],
+      pythonBins: { python3: 0, py: 0, python: 0 },
+    });
+    assert.equal(runRes.status, 0, `pre-commit must succeed when python3 checks pass: ${runRes.stderr}`);
+    assert.deepEqual(calls, [
+      ...expectedNodeCalls,
+      'python3 -m py_compile tools/pii/evaluate.py',
+      'python3 tools/pii/evaluate.py',
+    ]);
+  }
+
+  // 6g. Staged tools/pii/*.py commit falls back to py -3 when python3 is absent.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py'],
+      pythonBins: { py: 0, python: 0 },
+    });
+    assert.equal(runRes.status, 0, `pre-commit must succeed when py -3 checks pass: ${runRes.stderr}`);
+    assert.deepEqual(calls, [
+      ...expectedNodeCalls,
+      'py -3 -m py_compile tools/pii/evaluate.py',
+      'py -3 tools/pii/evaluate.py',
+    ]);
+  }
+
+  // 6h. Staged tools/pii/*.py commit falls back to python when python3 and py are absent.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py'],
+      pythonBins: { python: 0 },
+    });
+    assert.equal(runRes.status, 0, `pre-commit must succeed when python checks pass: ${runRes.stderr}`);
+    assert.deepEqual(calls, [
+      ...expectedNodeCalls,
+      'python -m py_compile tools/pii/evaluate.py',
+      'python tools/pii/evaluate.py',
+    ]);
+  }
+
+  // 6i. Staged tools/pii/*.py commit with failing py_compile must abort before evaluate.py.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py'],
+      pythonBins: { python3: { pyCompileExit: 1, evalExit: 0 } },
+    });
+    assert.notEqual(runRes.status, 0, 'pre-commit must exit non-zero when py_compile fails');
+    assert.deepEqual(calls, [...expectedNodeCalls, 'python3 -m py_compile tools/pii/evaluate.py']);
+  }
+
+  // 6j. Staged tools/pii/*.py commit with failing evaluate.py must abort the commit.
+  {
+    const { runRes, calls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py'],
+      pythonBins: { python3: { pyCompileExit: 0, evalExit: 1 } },
+    });
+    assert.notEqual(runRes.status, 0, 'pre-commit must exit non-zero when tools/pii/evaluate.py fails');
+    assert.deepEqual(calls, [
+      ...expectedNodeCalls,
+      'python3 -m py_compile tools/pii/evaluate.py',
+      'python3 tools/pii/evaluate.py',
+    ]);
+  }
+
+  // 6k. Staged tools/pii/*.py filenames with spaces must be passed intact to -m py_compile.
+  {
+    const { runRes, pyArgvCalls } = runPreCommitWithStubs({
+      stagedPy: ['tools/pii/evaluate.py', 'tools/pii/with spaces.py'],
+      pythonBins: { py: 0 },
+    });
+    assert.equal(runRes.status, 0, `pre-commit must handle Python filenames with spaces: ${runRes.stderr}`);
+    assert.deepEqual(pyArgvCalls, [
+      ['py', '-3', '-m', 'py_compile', 'tools/pii/evaluate.py', 'tools/pii/with spaces.py'],
+      ['py', '-3', 'tools/pii/evaluate.py'],
+    ]);
   }
 }
 

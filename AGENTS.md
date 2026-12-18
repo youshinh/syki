@@ -18,10 +18,10 @@ Git はセキュリティ上クローン時にフックを自動有効化しな�
 node tools/install_hooks.mjs
 ```
 
-有効化後は `git commit` ごとに `.githooks/pre-commit` が `node evals/checks/static_contract.mjs`、`node tools/run_js_tests.mjs`、`node evals/checks/plugin_scenarios_random20_test.mjs`、および `.rs` ファイルがステージされている場合は `cargo fmt --all -- --check` を自動実行し、いずれかが失敗するとコミットを中止する（Windows 専用・低速な Rust ビルドやベンチマークは含まない）。`git commit --no-verify` 等でフックをバイパスする行為は「1. 絶対禁止事項（ゲート改変の禁止）」に違反するため禁止する。
+有効化後は `git commit` ごとに `.githooks/pre-commit` が `node evals/checks/static_contract.mjs`、`node tools/run_js_tests.mjs`、`node evals/checks/plugin_scenarios_random20_test.mjs`、`node evals/checks/bug_hunt_round3_converge.mjs` を自動実行し、`tools/pii/` 配下の `.py` ファイルがステージされている場合は `py_compile` と `tools/pii/evaluate.py`、`.rs` ファイルがステージされている場合は `cargo fmt --all -- --check` を自動実行し、いずれかが失敗するとコミットを中止する（Windows 専用・低速な Rust ビルドやベンチマークは含まない）。`git commit --no-verify` 等でフックをバイパスする行為は「1. 絶対禁止事項（ゲート改変の禁止）」に違反するため禁止する。
 
 ```powershell
-# 1. 静的契約（frontend/js/*.js, examples/plugins/**/*.js, tools/tests/evals 配下の全 .js/.mjs の node --check を含む）& JS ユニットテスト & プラグイン基本シナリオ (20件)（pre-commit フックでも自動実行）& フロントエンド評価 (160件) & PII 自己テスト
+# 1. 静的契約（frontend/js/*.js, examples/plugins/**/*.js, tools/tests/evals 配下の全 .js/.mjs の node --check を含む）& JS ユニットテスト & プラグイン基本シナリオ (20件) & フロントエンド評価 (160件)（pre-commit フックでも自動実行）& PII 自己テスト（tools/pii/*.py ステージ時は pre-commit フックでも py_compile と併せて自動実行）
 node evals/checks/static_contract.mjs
 node tools/run_js_tests.mjs
 node evals/checks/plugin_scenarios_random20_test.mjs

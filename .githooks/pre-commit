@@ -19,6 +19,45 @@ node tools/run_js_tests.mjs
 echo "pre-commit: running plugin scenario tests..."
 node evals/checks/plugin_scenarios_random20_test.mjs
 
+echo "pre-commit: running frontend convergence checks..."
+node evals/checks/bug_hunt_round3_converge.mjs
+
+STAGED_PY="$(git diff --cached --name-only --diff-filter=ACMR -- 'tools/pii/*.py')"
+if [ -n "$STAGED_PY" ]; then
+  PY_BIN=""
+  PY_ARG=""
+  if command -v python3 >/dev/null 2>&1; then
+    PY_BIN="python3"
+  elif command -v py >/dev/null 2>&1; then
+    PY_BIN="py"
+    PY_ARG="-3"
+  elif command -v python >/dev/null 2>&1; then
+    PY_BIN="python"
+  else
+    echo "pre-commit: error: Python 3 ('python3', 'py -3', or 'python') was not found on PATH while tools/pii/ Python (.py) files are staged." >&2
+    echo "pre-commit: install Python 3 (https://www.python.org/) and ensure 'python3', 'py', or 'python' is on PATH before committing." >&2
+    exit 1
+  fi
+  echo "pre-commit: running Python syntax check..."
+  (
+    IFS='
+'
+    set -f
+    set -- $STAGED_PY
+    if [ -n "$PY_ARG" ]; then
+      exec "$PY_BIN" "$PY_ARG" -m py_compile "$@"
+    else
+      exec "$PY_BIN" -m py_compile "$@"
+    fi
+  )
+  echo "pre-commit: running PII evaluation self-test..."
+  if [ -n "$PY_ARG" ]; then
+    "$PY_BIN" "$PY_ARG" tools/pii/evaluate.py
+  else
+    "$PY_BIN" tools/pii/evaluate.py
+  fi
+fi
+
 STAGED_RS="$(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')"
 if [ -n "$STAGED_RS" ]; then
   if ! command -v cargo >/dev/null 2>&1; then
