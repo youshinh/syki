@@ -362,7 +362,7 @@
       // Normalize legacy tab names
       if (tabName === 'text' || tabName === 'sync' || tabName === 'scraps') tabName = 'general';
       if (tabName === 'autocomplete' || tabName === 'ai' || tabName === 'models') tabName = 'model';
-      if (tabName === 'voice' || tabName === 'vision' || tabName === 'image') tabName = 'media';
+      if (tabName === 'voice' || tabName === 'vision' || tabName === 'image' || tabName === 'diagram' || tabName === 'diagrams') tabName = 'media';
       if (tabName === 'agent' || tabName === 'cli' || tabName === 'semantic' || tabName === 'search') tabName = 'tools';
       if (tabName === 'keys') tabName = 'shortcuts';
 

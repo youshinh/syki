@@ -4,8 +4,16 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const NoteTitle = require('./note_title.js');
+
+const PANE_TARGET_SRC = [
+  'function getTab(',
+  'function getActiveEditor(',
+  'function getActiveTab(',
+  'function getActivePaneTarget(',
+].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
 
 function extractSlice(src, startMarker, endMarker) {
   const start = src.indexOf(startMarker);
@@ -48,6 +56,7 @@ function createHarness(opts = {}) {
     },
     getActiveTab: () => tab,
     getActiveEditor: () => editor,
+    getActivePaneTarget: () => ({ pane: 'primary', editor, tab, previewPane: null }),
     withNativeDialog: async (fn) => fn(),
     ensureRendererLibraries: async () => { rendererLoaded = true; },
     t: (key) => ({
@@ -67,6 +76,66 @@ function createHarness(opts = {}) {
     messages,
     wasRendererLoaded: () => rendererLoaded,
   };
+}
+
+function createSplitExportHarness(opts = {}) {
+  const calls = [];
+  const messages = [];
+  const tabA = Object.assign({
+    id: 'tab-a',
+    title: 'Note A.md',
+    content: '# Stored A',
+    encoding: 'UTF-8',
+    isDirty: false,
+    path: 'C:\\notes\\Note A.md',
+  }, opts.tabA || {});
+  const tabB = Object.assign({
+    id: 'tab-b',
+    title: 'Note B.md',
+    content: '# Stored B',
+    encoding: 'Shift_JIS',
+    isDirty: false,
+    path: 'C:\\notes\\Note B.md',
+  }, opts.tabB || {});
+  const editorEl = { value: opts.primaryValue !== undefined ? opts.primaryValue : '# Live A' };
+  const editorSecondary = { value: opts.secondaryValue !== undefined ? opts.secondaryValue : '# Live B' };
+
+  const sandbox = {
+    window: {
+      NoteTitle,
+      backend: {
+        exportPlainTextAs: async (...args) => {
+          calls.push(args);
+          return { path: `C:\\export\\${args[2]}`, title: args[2] };
+        },
+      },
+    },
+    tabs: [tabA, tabB],
+    isSplitMode: opts.isSplitMode !== undefined ? opts.isSplitMode : true,
+    activePane: opts.activePane || 'secondary',
+    secondaryViewMode: opts.secondaryViewMode || 'preview',
+    activeTabId: tabA.id,
+    secondaryTabId: tabB.id,
+    editorEl,
+    editorSecondary,
+    previewPane: null,
+    secondaryPreviewPane: null,
+    withNativeDialog: async (fn) => fn(),
+    ensureRendererLibraries: async () => {},
+    t: (key) => ({
+      untitled: 'Untitled',
+      exportPlainTextSuccess: 'Exported plain text: ',
+      exportPlainTextError: 'Export error: ',
+    }[key] || key),
+    goErr: (e) => String(e),
+    showMessage: (msg, ms, extra) => messages.push({ msg, ms, extra }),
+  };
+
+  vm.runInNewContext(
+    `${PANE_TARGET_SRC}\n${EXPORT_PLAIN_TEXT_SRC}\nthis.__exports = { exportPlainText, getActiveTab, getActivePaneTarget };`,
+    sandbox
+  );
+  return { ...sandbox.__exports, sandbox, tabA, tabB, editorEl, editorSecondary, calls, messages };
 }
 
 async function run() {
@@ -116,6 +185,47 @@ async function run() {
     assert.equal(h.messages.length, 1);
     assert.ok(h.messages[0].msg.includes('Export error: '));
     assert.equal(h.messages[0].extra && h.messages[0].extra.important, true);
+  }
+
+  // 5. Split preview and agent focus export Note A's body, encoding, and filename without touching Note B
+  for (const mode of ['preview', 'agent']) {
+    const h = createSplitExportHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: mode,
+      primaryValue: '# Primary Body A',
+      secondaryValue: '# Secondary Body B',
+    });
+    await h.exportPlainText();
+    assert.equal(h.calls.length, 1);
+    assert.deepEqual(
+      h.calls[0],
+      ['# Primary Body A', 'UTF-8', 'Note A.txt'],
+      `exportPlainText in secondary ${mode} focus must export Note A content, encoding, and filename`
+    );
+    assert.equal(h.tabA.content, '# Stored A', 'must not mutate primary tab');
+    assert.equal(h.tabB.content, '# Stored B', 'must not mutate secondary tab');
+    assert.equal(h.tabB.isDirty, false);
+  }
+
+  // 6. Dual-editor secondary focus exports Note B's body, encoding, and filename
+  {
+    const h = createSplitExportHarness({
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'editor',
+      primaryValue: '# Primary Body A',
+      secondaryValue: '# Secondary Body B',
+    });
+    await h.exportPlainText();
+    assert.equal(h.calls.length, 1);
+    assert.deepEqual(
+      h.calls[0],
+      ['# Secondary Body B', 'Shift_JIS', 'Note B.txt'],
+      'exportPlainText in dual-editor secondary focus must export Note B content, encoding, and filename'
+    );
+    assert.equal(h.tabA.content, '# Stored A');
+    assert.equal(h.tabB.content, '# Stored B');
   }
 
   console.log('export_plain_text_test.js: all assertions passed');

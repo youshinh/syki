@@ -627,6 +627,12 @@
       if (typeof applySplitRatio === 'function') applySplitRatio();
     }
     if (changed.look) refreshDiagramsForLook();
+    if (!appearancePreviewing && (changed.look || changed.accent || changed.highContrast)) {
+      syncQcThemeCacheIfNeeded();
+      if (agentController && typeof agentController.syncTheme === 'function') {
+        agentController.syncTheme();
+      }
+    }
     return changed;
   }
 
@@ -673,16 +679,22 @@
   }
 
   function applyTheme() {
+    const wasPreviewing = appearancePreviewing;
     appearancePreviewing = false;
     applyTabBarTop();
     applyTabDock();
     applyTabStripWidth();
+    let changed = null;
     if (window.Appearance) {
       const ap = window.Appearance.fromConfig(config);
-      applyAppearance(ap);
+      changed = applyAppearance(ap);
       rememberLook(ap);
     } else if (typeof invalidateCharPixelMirrors === 'function') invalidateCharPixelMirrors();
-    if (agentController && typeof agentController.syncTheme === 'function') {
+    const syncedInApply = !!(changed && (changed.look || changed.accent || changed.highContrast));
+    if (wasPreviewing && !syncedInApply) {
+      syncQcThemeCacheIfNeeded();
+    }
+    if (!syncedInApply && agentController && typeof agentController.syncTheme === 'function') {
       agentController.syncTheme();
     }
   }
@@ -3737,7 +3749,7 @@
 
   // Get the tab corresponding to the currently active pane
   function getActiveTab() {
-    if (isSplitMode && activePane === 'secondary' && secondaryTabId) {
+    if (isSplitMode && activePane === 'secondary' && secondaryViewMode === 'editor' && secondaryTabId) {
       return getTab(secondaryTabId) || getTab(activeTabId);
     }
     return getTab(activeTabId);
@@ -4700,7 +4712,7 @@
   }
 
   function updateStatusBar() {
-    const editor = getActiveEditor();
+    const { editor, tab: curTab } = getActivePaneTarget();
     if (!editor) return;
     const text = editor.value;
     const start = editor.selectionStart;
@@ -4773,7 +4785,6 @@
       statSelection.classList.add('hidden');
     }
 
-    const curTab = getActiveTab();
     if (curTab && statEncoding) {
       const enc = curTab.encoding || 'UTF-8';
       if (lastStatEncStr !== enc) {
@@ -5205,6 +5216,7 @@
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
+    updateStatusBar();
 
     await ensureFeature('terminal');
     ensureAgentBridge();
@@ -7091,6 +7103,8 @@
 
             if (res && res.hitCount > 0) {
               if (!settings || settings.confirmMode !== 'auto') {
+                const pausedMsg = typeof t === 'function' ? t('aiPopPredictPaused') : 'Personal data detected; cloud prediction paused.';
+                setPredictStatus('paused', pausedMsg);
                 return;
               }
               const splitIdx = res.maskedText.indexOf(sep);
@@ -7342,6 +7356,9 @@
     const summaryEl = document.getElementById('pii-confirm-summary');
     const listEl = document.getElementById('pii-confirm-list');
     const previewEl = document.getElementById('pii-confirm-preview');
+    const previewControlsEl = document.getElementById('pii-confirm-preview-controls');
+    const previewMetaEl = document.getElementById('pii-confirm-preview-meta');
+    const previewToggleBtn = document.getElementById('btn-pii-confirm-preview-toggle');
     const btnSend = document.getElementById('btn-pii-confirm-send');
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
@@ -7379,13 +7396,42 @@
       return { activeMappings, maskedHits, nextText };
     };
 
+    const PREVIEW_TRUNCATE_LIMIT = 1000;
+    let previewExpanded = false;
     let lastPreviewHash = '';
     const refreshPreview = () => {
       const sel = computeSelection();
       lastPreviewHash = computePayloadFnv1a64(sel.nextText);
       summaryEl.textContent = t('piiConfirmSummary', { masked: sel.maskedHits, total: res.hitCount });
-      previewEl.textContent = sel.nextText.length > 1000 ? sel.nextText.slice(0, 1000) + '\n...' : sel.nextText;
+      const totalLen = sel.nextText.length;
+      const isTruncatable = totalLen > PREVIEW_TRUNCATE_LIMIT;
+      if (!isTruncatable) {
+        previewExpanded = false;
+      }
+      previewEl.textContent = (isTruncatable && !previewExpanded)
+        ? sel.nextText.slice(0, PREVIEW_TRUNCATE_LIMIT) + '\n...'
+        : sel.nextText;
+      if (previewEl.style) {
+        previewEl.style.maxHeight = (isTruncatable && previewExpanded) ? '320px' : '160px';
+      }
+      if (previewControlsEl) {
+        previewControlsEl.classList.toggle('hidden', !isTruncatable);
+      }
+      if (previewMetaEl && isTruncatable) {
+        previewMetaEl.textContent = previewExpanded
+          ? t('piiConfirmPreviewFullMeta', { total: totalLen })
+          : t('piiConfirmPreviewTruncatedMeta', { shown: PREVIEW_TRUNCATE_LIMIT, total: totalLen });
+      }
+      if (previewToggleBtn) {
+        previewToggleBtn.setAttribute('aria-expanded', previewExpanded ? 'true' : 'false');
+        previewToggleBtn.textContent = t(previewExpanded ? 'piiConfirmShowExcerpt' : 'piiConfirmShowFull');
+      }
     };
+    const onTogglePreview = () => {
+      previewExpanded = !previewExpanded;
+      refreshPreview();
+    };
+    if (previewToggleBtn) previewToggleBtn.addEventListener('click', onTogglePreview);
 
     mappings.forEach((m, idx) => {
       const row = document.createElement('label');
@@ -7431,6 +7477,7 @@
         btnSend.removeEventListener('click', onSend);
         btnCancel.removeEventListener('click', onCancel);
         if (btnClose) btnClose.removeEventListener('click', onCancel);
+        if (previewToggleBtn) previewToggleBtn.removeEventListener('click', onTogglePreview);
         document.removeEventListener('keydown', onKey);
         if (!accepted) {
           resolve({ accepted: false });
@@ -7443,6 +7490,7 @@
             confirmMode: 'auto',
             groups: current.groups
           });
+          setPredictStatus('ok');
           syncPiiMaskSettingsUi();
         }
         const sel = computeSelection();
@@ -8089,7 +8137,10 @@
   }
 
   async function triggerClipboardImageOCR(imageFileOrBlob, targetEditor) {
-    const editor = targetEditor || getActiveEditor();
+    const target = targetEditor
+      ? { editor: targetEditor, tab: getTab(getTabIdForEditor(targetEditor)) }
+      : getActivePaneTarget();
+    const editor = target.editor;
     let imgData = null;
 
     if (imageFileOrBlob) {
@@ -8103,8 +8154,8 @@
       return;
     }
 
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const curTab = target.tab;
+    if (!editor || !curTab) return;
 
     const reqId = genReqId('vision_');
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('ocrTranscribingAnchor', { target: visionTargetLabel() }))}]`;
@@ -8117,7 +8168,11 @@
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
-    updateLineNumbers();
+    if (editor === editorSecondary) {
+      updateSecondaryLineNumbers();
+    } else {
+      updateLineNumbers();
+    }
     updateStatusBar();
 
     registerPendingLLMRequest(reqId, {
@@ -9570,9 +9625,8 @@
   }
 
   async function exportPlainText() {
-    const tab = getActiveTab();
+    const { editor, tab } = getActivePaneTarget();
     if (!tab) return;
-    const editor = getActiveEditor();
     const content = editor ? editor.value : (tab.content || '');
 
     if (!window.backend) {
@@ -9621,9 +9675,8 @@
 
 
   async function copyAsRichText() {
-    const tab = getActiveTab();
+    const { editor, tab } = getActivePaneTarget();
     if (!tab) return;
-    const editor = getActiveEditor();
     if (editor) tab.content = editor.value;
 
     const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
@@ -9747,7 +9800,7 @@
     if (dl) {
       trigger.textContent = t('statAiInstalling', { pct: dl.pct });
       trigger.title = t('statAiTitleInstalling', { pct: dl.pct });
-      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.classList.add('status-ai-downloading');
       if (trigger.style && typeof trigger.style.setProperty === 'function') {
         trigger.style.setProperty('--ai-download-pct', dl.pct + '%');
@@ -9765,7 +9818,7 @@
       trigger.textContent = t('statAiNotSet');
       trigger.title = t('statAiTitleNotSet');
       trigger.classList.add('status-ai-unset');
-      trigger.classList.remove('status-ai-error');
+      trigger.classList.remove('status-ai-error', 'status-ai-paused');
       trigger.removeAttribute('aria-haspopup');
     } else {
       const textCfg = (config && config.text) || {};
@@ -9773,7 +9826,7 @@
       const model = String(textCfg.model == null ? '' : textCfg.model).trim();
       trigger.textContent = t(local ? 'statAiLocal' : 'statAiCloud');
       trigger.title = t(local ? 'statAiTitleLocal' : 'statAiTitleCloud', { model });
-      trigger.classList.remove('status-ai-unset', 'status-ai-error');
+      trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.setAttribute('aria-haspopup', 'dialog');
     }
     trigger.setAttribute('aria-expanded', 'false');
@@ -9872,6 +9925,7 @@
       confirmMode: current.confirmMode,
       groups: current.groups
     });
+    if (!nextEnabled) setPredictStatus('ok');
     renderPiiStatus();
     refreshStatusAI();
     syncPiiMaskSettingsUi();
@@ -10144,6 +10198,9 @@
         pii: togglePiiMask,
         openSettings: () => {
           openSettings('model');
+        },
+        openPiiSettings: () => {
+          openSettings('model', { scrollTo: 'cfg-pii-mask-box' });
         },
         openDownloadProgress: (kind) => {
           reopenAskBarForDownload(kind);
@@ -13219,8 +13276,7 @@
   async function triggerAICorrection() {
     await ensureFeature('ai');
     clearGhostText();
-    const curTab = getActiveTab();
-    const editor = getActiveEditor();
+    const { editor, tab: curTab } = getActivePaneTarget();
     if (!curTab || !editor) return;
 
     let targetText = '';
@@ -17259,6 +17315,8 @@ OUTPUT FORMAT:
       backendErrorCode: backendErrorCode,
       getActiveEditor: getActiveEditor,
       getActiveTab: getActiveTab,
+      getTab: getTab,
+      getTabIdForEditor: getTabIdForEditor,
       getSearchSeed: getSearchSeed,
       insertTextWithUndo: insertTextWithUndo,
       onEditorInput: onEditorInput,
@@ -21028,14 +21086,14 @@ OUTPUT FORMAT:
     if (urlEl) urlEl.value = 'syki-ghost://local';
     if (modEl) modEl.value = 'syki-ghost';
     if (keyEl) keyEl.value = '';
-    if (!config.autocomplete) config.autocomplete = {};
-    config.autocomplete.enabled = true;
-    config.autocomplete.baseUrl = 'syki-ghost://local';
-    config.autocomplete.model = 'syki-ghost';
-    config.autocomplete.apiKey = '';
-    config.autocomplete.delayMs = 350;
-    config.autocomplete.maxTokens = 24;
     if (persistNow) {
+      if (!config.autocomplete) config.autocomplete = {};
+      config.autocomplete.enabled = true;
+      config.autocomplete.baseUrl = 'syki-ghost://local';
+      config.autocomplete.model = 'syki-ghost';
+      config.autocomplete.apiKey = '';
+      config.autocomplete.delayMs = 350;
+      config.autocomplete.maxTokens = 24;
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
@@ -21050,6 +21108,13 @@ OUTPUT FORMAT:
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
+    }
+    if (typeof ensureSettingsModal === 'function') {
+      const ctrl = ensureSettingsModal();
+      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
+    }
+    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
+      window.SettingsCompact.refreshBadges(document);
     }
     return true;
   }
@@ -21068,8 +21133,14 @@ OUTPUT FORMAT:
       ghostLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = ghostDownloading || !!(st && st.installing);
-      const isActivePreset = !!(config.autocomplete && config.autocomplete.enabled &&
-        String(config.autocomplete.baseUrl || '').toLowerCase().startsWith('syki-ghost://'));
+      const enEl = document.getElementById('cfg-auto-enabled');
+      const urlEl = document.getElementById('cfg-auto-base-url');
+      const modalEl = document.getElementById('settings-modal');
+      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+      const useForm = !!(enEl && urlEl && (modalOpen || String(urlEl.value || '').trim()));
+      const autoEnabled = useForm ? !!enEl.checked : !!(config.autocomplete && config.autocomplete.enabled);
+      const autoBaseUrl = useForm ? String(urlEl.value || '') : String((config.autocomplete && config.autocomplete.baseUrl) || '');
+      const isActivePreset = !!(autoEnabled && autoBaseUrl.toLowerCase().startsWith('syki-ghost://'));
       if (installBtn) {
         installBtn.hidden = installed || installing;
         installBtn.disabled = false;
@@ -21209,8 +21280,8 @@ OUTPUT FORMAT:
     }
     if (useBtn) {
       useBtn.onclick = async () => {
-        const saved = await applySykiGhostPreset(true);
-        if (saved) showMessage(t('ghostSwitched'), 2500);
+        const applied = await applySykiGhostPreset(false);
+        if (applied) showMessage(t('ghostSwitched'), 2500);
         await refreshGhostLocalUi();
       };
     }
@@ -21256,12 +21327,12 @@ OUTPUT FORMAT:
     if (urlEl) urlEl.value = 'syki-decision://local';
     if (modEl) modEl.value = 'syki-decision-v2';
     if (keyEl) keyEl.value = '';
-    if (!config.action) config.action = {};
-    config.action.intentRouter = true;
-    config.action.baseUrl = 'syki-decision://local';
-    config.action.model = 'syki-decision-v2';
-    config.action.apiKey = '';
     if (persistNow) {
+      if (!config.action) config.action = {};
+      config.action.intentRouter = true;
+      config.action.baseUrl = 'syki-decision://local';
+      config.action.model = 'syki-decision-v2';
+      config.action.apiKey = '';
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
@@ -21276,6 +21347,13 @@ OUTPUT FORMAT:
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
+    }
+    if (typeof ensureSettingsModal === 'function') {
+      const ctrl = ensureSettingsModal();
+      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
+    }
+    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
+      window.SettingsCompact.refreshBadges(document);
     }
     return true;
   }
@@ -21335,9 +21413,15 @@ OUTPUT FORMAT:
       decisionLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = decisionDownloading || !!(st && st.installing);
-      const isActivePreset = !!(config.action &&
-        (String(config.action.baseUrl || '').toLowerCase().startsWith('syki-decision://') ||
-          String(config.action.model || '').toLowerCase().startsWith('syki-decision')));
+      const urlEl = document.getElementById('cfg-action-base-url');
+      const modEl = document.getElementById('cfg-action-model');
+      const modalEl = document.getElementById('settings-modal');
+      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+      const useForm = !!(urlEl && modEl && (modalOpen || String(urlEl.value || '').trim() || String(modEl.value || '').trim()));
+      const actionBaseUrl = useForm ? String(urlEl.value || '') : String((config.action && config.action.baseUrl) || '');
+      const actionModel = useForm ? String(modEl.value || '') : String((config.action && config.action.model) || '');
+      const isActivePreset = !!(actionBaseUrl.toLowerCase().startsWith('syki-decision://') ||
+        actionModel.toLowerCase().startsWith('syki-decision'));
       if (installBtn) {
         installBtn.hidden = installed || installing;
         installBtn.disabled = false;
@@ -21475,8 +21559,8 @@ OUTPUT FORMAT:
     }
     if (useBtn) {
       useBtn.onclick = async () => {
-        const saved = await applySykiDecisionPreset(true);
-        if (saved) showMessage(t('decisionSwitched'), 2500);
+        const applied = await applySykiDecisionPreset(false);
+        if (applied) showMessage(t('decisionSwitched'), 2500);
         await refreshDecisionLocalUi();
       };
     }
@@ -22249,16 +22333,82 @@ OUTPUT FORMAT:
   }
 
   let piiMaskUiBound = false;
+  let pendingPiiDictionary = [];
+
+  function renderPiiDictionaryList() {
+    const listEl = document.getElementById('cfg-pii-dict-list');
+    if (!listEl) return;
+    listEl.innerHTML = '';
+    if (!Array.isArray(pendingPiiDictionary) || pendingPiiDictionary.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'pii-dict-empty';
+      empty.textContent = t('piiDictEmpty');
+      listEl.appendChild(empty);
+      return;
+    }
+    pendingPiiDictionary.forEach((entry, idx) => {
+      const item = document.createElement('div');
+      item.className = 'pii-dict-item';
+      item.setAttribute('role', 'listitem');
+      const termSpan = document.createElement('span');
+      termSpan.className = 'pii-dict-item-term';
+      termSpan.textContent = entry.term;
+      const catSpan = document.createElement('span');
+      catSpan.className = 'pii-dict-item-cat';
+      catSpan.textContent = window.PiiMasker && typeof window.PiiMasker.getCategoryLabel === 'function'
+        ? window.PiiMasker.getCategoryLabel(entry.category, t)
+        : entry.category;
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'pii-dict-item-remove';
+      removeBtn.textContent = '×';
+      removeBtn.setAttribute('aria-label', t('piiDictRemoveAria', { term: entry.term }));
+      removeBtn.addEventListener('click', () => {
+        pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
+        renderPiiDictionaryList();
+      });
+      item.appendChild(termSpan);
+      item.appendChild(catSpan);
+      item.appendChild(removeBtn);
+      listEl.appendChild(item);
+    });
+  }
+
+  function addPendingPiiDictionaryEntry() {
+    const termEl = document.getElementById('cfg-pii-dict-term');
+    const catEl = document.getElementById('cfg-pii-dict-category');
+    if (!termEl) return;
+    const term = String(termEl.value || '').trim();
+    if (!term) {
+      if (typeof termEl.focus === 'function') termEl.focus();
+      return;
+    }
+    const category = catEl ? String(catEl.value || 'custom') : 'custom';
+    const filtered = pendingPiiDictionary.filter((item) => item && item.term !== term);
+    const next = filtered.concat([{ term, category }]);
+    pendingPiiDictionary = (window.PiiMasker && typeof window.PiiMasker.normalizeDictionary === 'function')
+      ? window.PiiMasker.normalizeDictionary(next)
+      : next;
+    termEl.value = '';
+    renderPiiDictionaryList();
+  }
+
   function applyPiiMaskDetailsState(enabled) {
     const detailsEl = document.getElementById('cfg-pii-details');
     const presetEl = document.getElementById('cfg-pii-preset');
     const confirmModeEl = document.getElementById('cfg-pii-confirm-mode');
+    const dictTermEl = document.getElementById('cfg-pii-dict-term');
+    const dictCatEl = document.getElementById('cfg-pii-dict-category');
+    const dictAddBtn = document.getElementById('btn-cfg-pii-dict-add');
     if (detailsEl) {
       detailsEl.style.opacity = enabled ? '1' : '0.45';
       detailsEl.style.pointerEvents = enabled ? '' : 'none';
     }
     if (presetEl) presetEl.disabled = !enabled;
     if (confirmModeEl) confirmModeEl.disabled = !enabled;
+    if (dictTermEl) dictTermEl.disabled = !enabled;
+    if (dictCatEl) dictCatEl.disabled = !enabled;
+    if (dictAddBtn) dictAddBtn.disabled = !enabled;
   }
 
   function syncPiiMaskSettingsUi() {
@@ -22285,6 +22435,10 @@ OUTPUT FORMAT:
     idEl.checked = loaded.groups.id;
     finEl.checked = loaded.groups.fin;
     techEl.checked = loaded.groups.tech;
+    pendingPiiDictionary = typeof window.PiiMasker.loadDictionary === 'function'
+      ? window.PiiMasker.loadDictionary(typeof window.localStorage !== 'undefined' ? window.localStorage : null)
+      : [];
+    renderPiiDictionaryList();
     applyPiiMaskDetailsState(isEnabled);
 
     if (!piiMaskUiBound) {
@@ -22319,6 +22473,20 @@ OUTPUT FORMAT:
           presetEl.value = norm.preset;
         });
       });
+      const dictAddBtn = document.getElementById('btn-cfg-pii-dict-add');
+      const dictTermEl = document.getElementById('cfg-pii-dict-term');
+      if (dictAddBtn) {
+        dictAddBtn.addEventListener('click', addPendingPiiDictionaryEntry);
+      }
+      if (dictTermEl) {
+        dictTermEl.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+            addPendingPiiDictionaryEntry();
+          }
+        });
+      }
     }
   }
 
@@ -23547,7 +23715,7 @@ OUTPUT FORMAT:
       const finEl = document.getElementById('cfg-pii-fin');
       const techEl = document.getElementById('cfg-pii-tech');
       if (keyEl && entitiesEl && contactEl && idEl && finEl && techEl) {
-        window.PiiMasker.saveMaskSettings(window.localStorage, {
+        const savedPii = window.PiiMasker.saveMaskSettings(window.localStorage, {
           enabled: enabledEl ? enabledEl.checked : true,
           confirmMode: confirmModeEl ? confirmModeEl.value : 'ask',
           groups: {
@@ -23559,6 +23727,12 @@ OUTPUT FORMAT:
             tech: techEl.checked
           }
         });
+        if (typeof window.PiiMasker.saveDictionary === 'function' && document.getElementById('cfg-pii-dict-list')) {
+          pendingPiiDictionary = window.PiiMasker.saveDictionary(window.localStorage, pendingPiiDictionary);
+        }
+        if (!savedPii.enabled || savedPii.confirmMode === 'auto') {
+          setPredictStatus('ok');
+        }
         renderPiiStatus();
       }
     }
