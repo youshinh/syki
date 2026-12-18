@@ -813,6 +813,28 @@
       if (fg) theme.foreground = fg;
       if (cur) theme.cursor = cur;
       if (sel) theme.selectionBackground = sel;
+      const ansi = [
+        ['black', '--term-black'],
+        ['red', '--term-red'],
+        ['green', '--term-green'],
+        ['yellow', '--term-yellow'],
+        ['blue', '--term-blue'],
+        ['magenta', '--term-magenta'],
+        ['cyan', '--term-cyan'],
+        ['white', '--term-white'],
+        ['brightBlack', '--term-bright-black'],
+        ['brightRed', '--term-bright-red'],
+        ['brightGreen', '--term-bright-green'],
+        ['brightYellow', '--term-bright-yellow'],
+        ['brightBlue', '--term-bright-blue'],
+        ['brightMagenta', '--term-bright-magenta'],
+        ['brightCyan', '--term-bright-cyan'],
+        ['brightWhite', '--term-bright-white'],
+      ];
+      for (let i = 0; i < ansi.length; i++) {
+        const v = (cs.getPropertyValue(ansi[i][1]) || '').trim();
+        if (v) theme[ansi[i][0]] = v;
+      }
       return theme;
     } catch (_) {
       return theme;

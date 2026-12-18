@@ -627,6 +627,12 @@
       if (typeof applySplitRatio === 'function') applySplitRatio();
     }
     if (changed.look) refreshDiagramsForLook();
+    if (!appearancePreviewing && (changed.look || changed.accent || changed.highContrast)) {
+      syncQcThemeCacheIfNeeded();
+      if (agentController && typeof agentController.syncTheme === 'function') {
+        agentController.syncTheme();
+      }
+    }
     return changed;
   }
 
@@ -673,16 +679,22 @@
   }
 
   function applyTheme() {
+    const wasPreviewing = appearancePreviewing;
     appearancePreviewing = false;
     applyTabBarTop();
     applyTabDock();
     applyTabStripWidth();
+    let changed = null;
     if (window.Appearance) {
       const ap = window.Appearance.fromConfig(config);
-      applyAppearance(ap);
+      changed = applyAppearance(ap);
       rememberLook(ap);
     } else if (typeof invalidateCharPixelMirrors === 'function') invalidateCharPixelMirrors();
-    if (agentController && typeof agentController.syncTheme === 'function') {
+    const syncedInApply = !!(changed && (changed.look || changed.accent || changed.highContrast));
+    if (wasPreviewing && !syncedInApply) {
+      syncQcThemeCacheIfNeeded();
+    }
+    if (!syncedInApply && agentController && typeof agentController.syncTheme === 'function') {
       agentController.syncTheme();
     }
   }
@@ -3737,7 +3749,7 @@
 
   // Get the tab corresponding to the currently active pane
   function getActiveTab() {
-    if (isSplitMode && activePane === 'secondary' && secondaryTabId) {
+    if (isSplitMode && activePane === 'secondary' && secondaryViewMode === 'editor' && secondaryTabId) {
       return getTab(secondaryTabId) || getTab(activeTabId);
     }
     return getTab(activeTabId);
@@ -4700,7 +4712,7 @@
   }
 
   function updateStatusBar() {
-    const editor = getActiveEditor();
+    const { editor, tab: curTab } = getActivePaneTarget();
     if (!editor) return;
     const text = editor.value;
     const start = editor.selectionStart;
@@ -4773,7 +4785,6 @@
       statSelection.classList.add('hidden');
     }
 
-    const curTab = getActiveTab();
     if (curTab && statEncoding) {
       const enc = curTab.encoding || 'UTF-8';
       if (lastStatEncStr !== enc) {
@@ -5205,6 +5216,7 @@
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
+    updateStatusBar();
 
     await ensureFeature('terminal');
     ensureAgentBridge();
@@ -8073,7 +8085,10 @@
   }
 
   async function triggerClipboardImageOCR(imageFileOrBlob, targetEditor) {
-    const editor = targetEditor || getActiveEditor();
+    const target = targetEditor
+      ? { editor: targetEditor, tab: getTab(getTabIdForEditor(targetEditor)) }
+      : getActivePaneTarget();
+    const editor = target.editor;
     let imgData = null;
 
     if (imageFileOrBlob) {
@@ -8087,8 +8102,8 @@
       return;
     }
 
-    const curTab = getActiveTab();
-    if (!curTab) return;
+    const curTab = target.tab;
+    if (!editor || !curTab) return;
 
     const reqId = genReqId('vision_');
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('ocrTranscribingAnchor', { target: visionTargetLabel() }))}]`;
@@ -8101,7 +8116,11 @@
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
-    updateLineNumbers();
+    if (editor === editorSecondary) {
+      updateSecondaryLineNumbers();
+    } else {
+      updateLineNumbers();
+    }
     updateStatusBar();
 
     registerPendingLLMRequest(reqId, {
@@ -9554,9 +9573,8 @@
   }
 
   async function exportPlainText() {
-    const tab = getActiveTab();
+    const { editor, tab } = getActivePaneTarget();
     if (!tab) return;
-    const editor = getActiveEditor();
     const content = editor ? editor.value : (tab.content || '');
 
     if (!window.backend) {
@@ -9605,9 +9623,8 @@
 
 
   async function copyAsRichText() {
-    const tab = getActiveTab();
+    const { editor, tab } = getActivePaneTarget();
     if (!tab) return;
-    const editor = getActiveEditor();
     if (editor) tab.content = editor.value;
 
     const hasSelection = editor && editor.selectionStart !== editor.selectionEnd;
@@ -13203,8 +13220,7 @@
   async function triggerAICorrection() {
     await ensureFeature('ai');
     clearGhostText();
-    const curTab = getActiveTab();
-    const editor = getActiveEditor();
+    const { editor, tab: curTab } = getActivePaneTarget();
     if (!curTab || !editor) return;
 
     let targetText = '';
@@ -17243,6 +17259,8 @@ OUTPUT FORMAT:
       backendErrorCode: backendErrorCode,
       getActiveEditor: getActiveEditor,
       getActiveTab: getActiveTab,
+      getTab: getTab,
+      getTabIdForEditor: getTabIdForEditor,
       getSearchSeed: getSearchSeed,
       insertTextWithUndo: insertTextWithUndo,
       onEditorInput: onEditorInput,
