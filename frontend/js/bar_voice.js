@@ -102,11 +102,114 @@
       return !!(nav && nav.mediaDevices && typeof nav.mediaDevices.getUserMedia === 'function' && MR && b && typeof b.transcribeAudioAsync === 'function' && helpers());
     }
 
-    function setStatus(bar, text, kind) {
+    const KEY_PARAM_RE = /([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi;
+    const GOOGLE_KEY_RE = /AIza[0-9A-Za-z_-]{16,}/g;
+    const BEARER_RE = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+    const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]{16,}/g;
+
+    function collectConfigSecrets(cfg) {
+      const secrets = [];
+      const root = config();
+      Object.keys(root).forEach((group) => {
+        const entry = root[group];
+        if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) secrets.push(entry.apiKey);
+      });
+      if (cfg && typeof cfg.apiKey === 'string' && cfg.apiKey) secrets.push(cfg.apiKey);
+      return secrets;
+    }
+
+    function formatFailure(err, cfg) {
+      const raw = (err && typeof err === 'object' && err.message != null)
+        ? String(err.message)
+        : String(err == null ? '' : err);
+      if (typeof deps.formatError === 'function') {
+        try {
+          const out = deps.formatError(err, cfg);
+          if (typeof out === 'string' && out.trim()) return out.trim();
+        } catch (e) { /* fall back to local formatters */ }
+      }
+      let msg = raw;
+      const goText = deps.GoText || win.GoText || global.GoText;
+      if (goText && typeof goText.formatError === 'function') {
+        try {
+          const lang = (config().general && config().general.language) || 'en';
+          const formatted = goText.formatError(err, lang, t);
+          if (formatted && typeof formatted.message === 'string' && formatted.message.trim()) {
+            msg = formatted.message;
+          }
+        } catch (e) { /* ignore */ }
+      }
+      const secrets = collectConfigSecrets(cfg);
+      const llmErr = deps.LlmError || win.LlmError || global.LlmError;
+      if (llmErr && typeof llmErr.redact === 'function') {
+        msg = llmErr.redact(msg, secrets);
+      } else {
+        for (let i = 0; i < secrets.length; i++) {
+          if (secrets[i].length >= 6) msg = msg.split(secrets[i]).join('***');
+        }
+        msg = msg
+          .replace(KEY_PARAM_RE, '$1***')
+          .replace(GOOGLE_KEY_RE, '***')
+          .replace(BEARER_RE, '$1***')
+          .replace(SK_KEY_RE, '***');
+      }
+      if (llmErr && typeof llmErr.oneLine === 'function') {
+        return llmErr.oneLine(msg, 300);
+      }
+      const compact = String(msg || '').replace(/\s+/g, ' ').trim();
+      return compact.length > 300 ? compact.slice(0, 300) + '…' : compact;
+    }
+
+    function clearNodeChildren(el) {
+      if (!el) return;
+      if (typeof el.removeChild === 'function') {
+        while (el.firstChild) el.removeChild(el.firstChild);
+      }
+      el.textContent = '';
+    }
+
+    function setStatus(bar, text, kind, opts) {
       if (!bar.status) return;
       if (bar.statusTimer) { clearT(bar.statusTimer); bar.statusTimer = null; }
-      bar.status.textContent = text || '';
-      bar.status.classList.toggle('hidden', !text);
+      clearNodeChildren(bar.status);
+      const msg = text || '';
+      if (opts && opts.recovery && msg && typeof bar.status.appendChild === 'function' && doc && typeof doc.createElement === 'function') {
+        const span = doc.createElement('span');
+        span.className = 'bar-voice-status-text';
+        span.textContent = msg;
+        bar.status.appendChild(span);
+
+        const actions = doc.createElement('span');
+        actions.className = 'bar-voice-status-actions';
+
+        const retryBtn = doc.createElement('button');
+        retryBtn.type = 'button';
+        retryBtn.className = 'bar-voice-status-btn is-primary';
+        retryBtn.textContent = t('voiceRescueRetry');
+        retryBtn.addEventListener('click', (e) => {
+          if (e && typeof e.preventDefault === 'function') e.preventDefault();
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          retry(bar.id);
+        });
+        actions.appendChild(retryBtn);
+
+        if (typeof deps.openVoiceSettings === 'function') {
+          const settingsBtn = doc.createElement('button');
+          settingsBtn.type = 'button';
+          settingsBtn.className = 'bar-voice-status-btn';
+          settingsBtn.textContent = t('voiceOpenSettings');
+          settingsBtn.addEventListener('click', (e) => {
+            if (e && typeof e.preventDefault === 'function') e.preventDefault();
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            deps.openVoiceSettings();
+          });
+          actions.appendChild(settingsBtn);
+        }
+        bar.status.appendChild(actions);
+      } else {
+        bar.status.textContent = msg;
+      }
+      bar.status.classList.toggle('hidden', !msg);
       bar.status.classList.toggle('is-error', kind === 'error');
     }
 
@@ -119,15 +222,18 @@
       bar.btn.classList.toggle('is-recording', phase === 'listening');
       bar.btn.classList.toggle('is-busy', phase === 'starting' || phase === 'writing');
       bar.btn.setAttribute('aria-pressed', phase === 'listening' ? 'true' : 'false');
-      bar.btn.disabled = phase === 'writing' || phase === 'starting';
-      const label = t(phase === 'listening' ? 'barVoiceStop' : 'barVoiceStart');
+      bar.btn.disabled = false;
+      const labelKey = phase === 'listening'
+        ? 'barVoiceStop'
+        : ((phase === 'starting' || phase === 'writing') ? 'barVoiceCancel' : 'barVoiceStart');
+      const label = t(labelKey);
       bar.btn.title = label;
       bar.btn.setAttribute('aria-label', label);
       bar.btn.innerHTML = phase === 'listening' ? STOP_ICON : (phase === 'idle' ? MIC_ICON : BUSY_ICON);
     }
 
     function attach(id, spec) {
-      const bar = Object.assign({ statusTimer: null }, spec);
+      const bar = Object.assign({ id: id, statusTimer: null, lastPayload: null }, spec);
       bars[id] = bar;
       const btn = doc.createElement('button');
       btn.type = 'button';
@@ -180,12 +286,12 @@
       a.stream = null;
     }
 
-    function finish(id, text, kind) {
+    function finish(id, text, kind, opts) {
       const bar = bars[id];
       releaseMic(active); // the watchdog and the microphone, if anything is still held
       active = null;
       if (bar) {
-        setStatus(bar, text, kind);
+        setStatus(bar, text, kind, opts);
         paint(id);
       }
     }
@@ -205,13 +311,17 @@
       if (typeof h.checkSpeechPreflight === 'function') {
         preflight = await h.checkSpeechPreflight(cfg, backend());
         if (!preflight.ready) {
-          setStatus(bar, t('barVoiceSetupNeeded'), 'error');
+          const setupMsg = typeof h.formatPreflightSetupMessage === 'function'
+            ? h.formatPreflightSetupMessage(preflight, t)
+            : t('barVoiceSetupNeeded');
+          setStatus(bar, setupMsg, 'error');
           if (typeof deps.onSetupNeeded === 'function') {
             try { deps.onSetupNeeded(preflight); } catch (e) { /* ignore */ }
           }
           return;
         }
       }
+      bar.lastPayload = null;
       const preferLocalMime = cfg.engine === 'whisper-local' && (!preflight || preflight.localReady !== false);
       const a = { id: id, phase: 'starting', cfg: cfg, chunks: [], discard: false, reqId: '' };
       active = a;
@@ -295,6 +405,42 @@
       }
     }
 
+    function sendTranscription(a, b64) {
+      const h = helpers();
+      a.reqId = 'bar_' + a.id + '_' + (++seq);
+      // No second stage and nothing kept on disk: the recording is the person's words for this one box.
+      const req = Object.assign(JSON.parse(h.requestConfigJSON(a.cfg, null)), { noCache: true });
+      a.timer = setT(() => {
+        if (active === a && a.phase === 'writing') finish(a.id, t('barVoiceTimeout'), 'error', { recovery: true });
+      }, h.watchdogMs(a.cfg, null));
+      try {
+        const r = backend().transcribeAudioAsync(a.reqId, b64, a.mime, JSON.stringify(req));
+        if (r && typeof r.catch === 'function') {
+          r.catch((e) => {
+            if (active === a) finish(a.id, t('barVoiceFailed', { error: formatFailure(e, a.cfg) }), 'error', { recovery: true });
+          });
+        }
+      } catch (e) {
+        finish(a.id, t('barVoiceFailed', { error: formatFailure(e, a.cfg) }), 'error', { recovery: true });
+      }
+    }
+
+    function retry(id) {
+      const bar = bars[id];
+      if (!bar || active) return;
+      if (!enabled() || !canRecord() || (bar.available && !bar.available())) return;
+      const payload = bar.lastPayload;
+      if (payload && payload.b64) {
+        const a = { id: id, phase: 'writing', cfg: payload.cfg, mime: payload.mime, chunks: [], discard: false, reqId: '' };
+        active = a;
+        setStatus(bar, t('barVoiceWriting'));
+        paint(id);
+        sendTranscription(a, payload.b64);
+        return;
+      }
+      start(id);
+    }
+
     async function onRecorderStop(a) {
       releaseMic(a); // the microphone is let go the moment the recording stops, however it stopped
       if (active !== a || a.discard) return;
@@ -316,44 +462,50 @@
         });
         b64 = await encodeBlob(blob);
       } catch (e) {
-        if (active === a) finish(a.id, t('barVoiceFailed', { error: String((e && e.message) || e) }), 'error');
+        if (active === a) finish(a.id, t('barVoiceFailed', { error: formatFailure(e, a.cfg) }), 'error', { recovery: true });
         return;
       }
       if (active !== a || a.discard) return;
-      const h = helpers();
-      a.reqId = 'bar_' + a.id + '_' + (++seq);
-      // No second stage and nothing kept on disk: the recording is the person's words for this one box.
-      const req = Object.assign(JSON.parse(h.requestConfigJSON(a.cfg, null)), { noCache: true });
-      a.timer = setT(() => {
-        if (active === a && a.phase === 'writing') finish(a.id, t('barVoiceTimeout'), 'error');
-      }, h.watchdogMs(a.cfg, null));
-      try {
-        const r = backend().transcribeAudioAsync(a.reqId, b64, a.mime, JSON.stringify(req));
-        if (r && typeof r.catch === 'function') r.catch((e) => { if (active === a) finish(a.id, t('barVoiceFailed', { error: String((e && e.message) || e) }), 'error'); });
-      } catch (e) {
-        finish(a.id, t('barVoiceFailed', { error: String((e && e.message) || e) }), 'error');
-      }
+      const bar = bars[a.id];
+      if (bar) bar.lastPayload = { b64: b64, mime: a.mime, cfg: a.cfg };
+      sendTranscription(a, b64);
     }
 
     function toggle(id) {
       if (!bars[id]) return;
       if (active && active.id === id) {
         if (active.phase === 'listening') stop(id);
-        return; // starting / writing: it waits
+        else cancel(id);
+        return;
       }
       start(id);
     }
 
-    // Esc, the bar closing, the mode changing to CLI: everything about this bar's recording is thrown away.
+    // Esc, the bar closing, the mode changing to CLI, or clicking the busy mic button: throw away this bar's recording/payload.
     function cancel(id) {
       const a = active;
-      if (!a || (id && a.id !== id)) return false;
+      if (!a || (id && a.id !== id)) {
+        if (id && bars[id]) {
+          bars[id].lastPayload = null;
+          setStatus(bars[id], '');
+        } else if (!id) {
+          Object.keys(bars).forEach((barId) => {
+            bars[barId].lastPayload = null;
+            setStatus(bars[barId], '');
+          });
+        }
+        return false;
+      }
       a.discard = true;
       active = null;
       try { if (a.recorder && a.recorder.state !== 'inactive') a.recorder.stop(); } catch (e) { /* ignore */ }
       releaseMic(a);
       const bar = bars[a.id];
-      if (bar) { setStatus(bar, ''); paint(a.id); }
+      if (bar) {
+        bar.lastPayload = null;
+        setStatus(bar, '');
+        paint(a.id);
+      }
       return true;
     }
 
@@ -365,11 +517,12 @@
       if (typeof reqId !== 'string' || reqId.indexOf('bar_') !== 0) return false;
       const a = active;
       if (!a || a.reqId !== reqId || a.discard) return true; // cancelled, or an old one: ignored
-      if (err) { finish(a.id, t('barVoiceFailed', { error: String(err) }), 'error'); return true; }
+      if (err) { finish(a.id, t('barVoiceFailed', { error: formatFailure(err, a.cfg) }), 'error', { recovery: true }); return true; }
       const bar = bars[a.id];
       const said = String(text || '').trim();
       if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error'); return true; }
       if (a.timer) { clearT(a.timer); a.timer = null; }
+      if (bar) bar.lastPayload = null;
       if (bar && bar.input) insertText(bar.input, said);
       finish(a.id, '', '');
       if (bar) {

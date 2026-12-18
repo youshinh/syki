@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 /// before terminating a running child on a `model_path` switch.
 const DEFAULT_LEASE_DRAIN_TIMEOUT: Duration = Duration::from_secs(65);
 
+/// Maximum startup attempts when recovering from transient ephemeral port collisions
+/// or early child exits during sidecar startup.
+const MAX_STARTUP_ATTEMPTS: usize = 3;
+
 /// Win32 process creation flag: suppress console window creation.
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// Win32 process creation flag: run sidecar at below-normal CPU priority.
@@ -197,6 +201,23 @@ fn pick_ephemeral_port() -> Result<u16, String> {
         .port();
     drop(listener);
     Ok(port)
+}
+
+fn is_retryable_startup_error(err: &str, child_exited: bool) -> bool {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("cancelled") || lower.contains("canceled") || lower.contains("health timeout")
+    {
+        return false;
+    }
+    if child_exited {
+        return true;
+    }
+    lower.contains("exited early")
+        || lower.contains("port collision")
+        || lower.contains("port in use")
+        || lower.contains("address in use")
+        || lower.contains("addrinuse")
+        || lower.contains("bind")
 }
 
 impl LlamaSidecar {
@@ -451,20 +472,67 @@ impl LlamaSidecar {
             terminate_child(old);
         }
 
-        if self.stop_generation.load(Ordering::Acquire) != start_gen {
-            return Err(format!("{} sidecar startup cancelled", self.config.label));
-        }
+        let (port, mut child_guard) = {
+            let mut last_err: Option<String> = None;
+            let mut started: Option<(u16, ChildCleanupGuard)> = None;
+            for attempt in 1..=MAX_STARTUP_ATTEMPTS {
+                if self.stop_generation.load(Ordering::Acquire) != start_gen {
+                    return Err(format!("{} sidecar startup cancelled", self.config.label));
+                }
 
-        let port = pick_ephemeral_port()?;
-        let child = spawn_child(&model_path, port)?;
-        let mut child_guard = ChildCleanupGuard::new(child);
+                let port = pick_ephemeral_port()?;
+                let child = match spawn_child(&model_path, port) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        if self.stop_generation.load(Ordering::Acquire) != start_gen {
+                            return Err(format!("{} sidecar startup cancelled", self.config.label));
+                        }
+                        if attempt < MAX_STARTUP_ATTEMPTS && is_retryable_startup_error(&e, false) {
+                            last_err = Some(e);
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                };
+                let mut guard = ChildCleanupGuard::new(child);
 
-        {
-            let child_ref = child_guard
-                .as_mut()
-                .expect("child_guard must hold spawned child");
-            wait_health(child_ref, port, start_gen)?;
-        }
+                let health_res = {
+                    let child_ref = guard.as_mut().expect("child_guard must hold spawned child");
+                    wait_health(child_ref, port, start_gen)
+                };
+                match health_res {
+                    Ok(()) => {
+                        started = Some((port, guard));
+                        break;
+                    }
+                    Err(e) => {
+                        let child_exited = guard
+                            .as_mut()
+                            .map(|c| matches!(c.try_wait(), Ok(Some(_))))
+                            .unwrap_or(false);
+                        drop(guard);
+                        if self.stop_generation.load(Ordering::Acquire) != start_gen {
+                            return Err(format!("{} sidecar startup cancelled", self.config.label));
+                        }
+                        if attempt < MAX_STARTUP_ATTEMPTS
+                            && is_retryable_startup_error(&e, child_exited)
+                        {
+                            last_err = Some(e);
+                            continue;
+                        }
+                        return Err(e);
+                    }
+                }
+            }
+            match started {
+                Some(pair) => pair,
+                None => {
+                    return Err(last_err.unwrap_or_else(|| {
+                        format!("{} sidecar failed to start", self.config.label)
+                    }));
+                }
+            }
+        };
 
         let lease_epoch = {
             let mut st = self
@@ -1017,5 +1085,135 @@ mod tests {
             "assign_child_to_job should succeed on Windows: {:?}",
             res
         );
+    }
+
+    #[test]
+    fn early_child_exit_on_port_collision_retries_with_new_port_and_succeeds() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let attempts = Arc::new(AtomicU32::new(0));
+        let seen_ports = Arc::new(Mutex::new(Vec::new()));
+        let attempts_spawn = Arc::clone(&attempts);
+        let ports_spawn = Arc::clone(&seen_ports);
+
+        let lease = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-port-collision-retry.gguf"),
+                move |_, port| {
+                    let n = attempts_spawn.fetch_add(1, Ordering::SeqCst) + 1;
+                    ports_spawn.lock().unwrap().push(port);
+                    if n < 3 {
+                        spawn_exiting_child()
+                    } else {
+                        spawn_dummy_child()
+                    }
+                },
+                |child, port, _| {
+                    let deadline = Instant::now() + Duration::from_secs(2);
+                    loop {
+                        if let Ok(Some(status)) = child.try_wait() {
+                            return Err(format!(
+                                "test-sidecar sidecar exited early with status {status} on port {port}"
+                            ));
+                        }
+                        if Instant::now() >= deadline {
+                            return Ok(());
+                        }
+                        // For the dummy child (3rd attempt), succeed promptly.
+                        if attempts.load(Ordering::SeqCst) >= 3 {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                },
+            )
+            .expect("startup should retry and succeed on attempt 3");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+        let ports = seen_ports.lock().unwrap();
+        assert_eq!(ports.len(), 3);
+        assert!(
+            lease.url().contains(&format!(":{}", ports[2])),
+            "lease URL {} should use final successful port {}",
+            lease.url(),
+            ports[2]
+        );
+        assert_eq!(sidecar.status(), (true, ports[2]));
+    }
+
+    #[test]
+    fn retry_loop_stops_after_max_attempts_on_persistent_early_exit() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let attempts = Arc::new(AtomicU32::new(0));
+        let attempts_spawn = Arc::clone(&attempts);
+
+        let err = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-persistent-early-exit.gguf"),
+                move |_, _| {
+                    attempts_spawn.fetch_add(1, Ordering::SeqCst);
+                    spawn_exiting_child()
+                },
+                |_, _, _| Err("test-sidecar sidecar exited early with status 1".to_string()),
+            )
+            .expect_err("persistent early exit must fail after MAX_STARTUP_ATTEMPTS");
+
+        assert_eq!(attempts.load(Ordering::SeqCst), MAX_STARTUP_ATTEMPTS as u32);
+        assert!(err.contains("exited early"));
+        assert_eq!(sidecar.status(), (false, 0));
+    }
+
+    #[test]
+    fn stop_during_retry_loop_cancels_startup_immediately() {
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let attempt_started = Arc::new(Barrier::new(2));
+        let stop_called = Arc::new(Barrier::new(2));
+        let attempts = Arc::new(AtomicU32::new(0));
+
+        let attempt_started_bg = Arc::clone(&attempt_started);
+        let stop_called_bg = Arc::clone(&stop_called);
+        let attempts_bg = Arc::clone(&attempts);
+        let sidecar_bg = Arc::clone(&sidecar);
+
+        let handle = std::thread::spawn(move || {
+            sidecar_bg.ensure_running_with(
+                PathBuf::from("test-stop-during-retry.gguf"),
+                move |_, _| {
+                    attempts_bg.fetch_add(1, Ordering::SeqCst);
+                    spawn_exiting_child()
+                },
+                move |_, _, _| {
+                    attempt_started_bg.wait();
+                    stop_called_bg.wait();
+                    // Return a retryable early-exit error right after stop() fired.
+                    Err("test-sidecar sidecar exited early with status 1".to_string())
+                },
+            )
+        });
+
+        attempt_started.wait();
+        sidecar.stop();
+        stop_called.wait();
+
+        let err = handle
+            .join()
+            .expect("startup thread panicked")
+            .expect_err("stop() during retry loop must cancel startup immediately");
+
+        assert!(
+            err.contains("cancelled"),
+            "expected cancellation error, got: {err}"
+        );
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            1,
+            "stop() must prevent any further retry attempts"
+        );
+        assert_eq!(sidecar.status(), (false, 0));
     }
 }
