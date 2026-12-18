@@ -4092,13 +4092,13 @@ mod tests {
         assert_eq!(root.0, 200);
         assert_eq!(root.1, "text/html; charset=utf-8");
 
-        let proxy = resolve_virtual_request(
-            "https://app.syki.local/js/backend_proxy.js?v=1.0.0",
+        let bundle = resolve_virtual_request(
+            "https://app.syki.local/__boot_bundle.js?v=1.0.0",
             Some(&dynamic),
         )
-        .expect("backend_proxy.js serves");
-        assert_eq!(proxy.0, 200);
-        assert_eq!(proxy.1, "application/javascript; charset=utf-8");
+        .expect("__boot_bundle.js serves");
+        assert_eq!(bundle.0, 200);
+        assert_eq!(bundle.1, "application/javascript; charset=utf-8");
 
         let pdf = resolve_virtual_request(
             "https://app.syki.local/api/print/preview.pdf",

@@ -61,7 +61,6 @@ function makeTempRepo() {
     JSON.stringify({
       version: 1,
       assets: [
-        'js/boot_look.js',
         'js/lazy_feature.js',
         'partials/dialog.html',
         'vendor/fonts/KaTeX_Main-Regular.woff2',
