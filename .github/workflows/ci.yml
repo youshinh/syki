@@ -331,6 +331,39 @@ jobs:
             docs/autotune-history.jsonl
             docs/AUTOTUNE_HISTORY.md
 
+  ci-gate:
+    needs: [node-checks, build-and-test, smoke-tests, perf-and-cli-gates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always() && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]'))
+
+    steps:
+      - name: Verify All Required CI Jobs Succeeded
+        env:
+          NODE_CHECKS_RESULT: ${{ needs.node-checks.result }}
+          BUILD_AND_TEST_RESULT: ${{ needs.build-and-test.result }}
+          SMOKE_TESTS_RESULT: ${{ needs.smoke-tests.result }}
+          PERF_AND_CLI_GATES_RESULT: ${{ needs.perf-and-cli-gates.result }}
+        run: |
+          set -euo pipefail
+          failed=0
+          check_result() {
+            local job="$1"
+            local result="$2"
+            echo "${job}: ${result}"
+            if [ "${result}" != "success" ]; then
+              echo "::error title=CI Gate Failed::Required job '${job}' did not succeed (result: ${result})"
+              failed=1
+            fi
+          }
+          check_result "node-checks" "${NODE_CHECKS_RESULT:-}"
+          check_result "build-and-test" "${BUILD_AND_TEST_RESULT:-}"
+          check_result "smoke-tests" "${SMOKE_TESTS_RESULT:-}"
+          check_result "perf-and-cli-gates" "${PERF_AND_CLI_GATES_RESULT:-}"
+          if [ "${failed}" -ne 0 ]; then
+            exit 1
+          fi
+
   commit-perf-history:
     needs: [node-checks, build-and-test, smoke-tests, perf-and-cli-gates]
     if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'workflow_dispatch'

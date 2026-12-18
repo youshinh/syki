@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   checkWorkflowArtifactRerunSafe,
   checkWorkflowCargoLocked,
+  checkWorkflowCiGate,
   checkWorkflowNoInputInjection,
   checkWorkflowPwshNativeErrorHandling,
   checkWorkflowShaPinnedActions,
@@ -17,6 +18,7 @@ import {
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
+  validateCiGateJob,
   validateTopLevelPermissions,
 } from '../evals/checks/workflow_hardening.mjs';
 
@@ -38,6 +40,7 @@ const REPO_ROOT = path.resolve(HERE, '..');
     'ci.workflows_artifact_rerun_safe' in results,
     'expected ci.workflows_artifact_rerun_safe check'
   );
+  assert.ok('ci.workflows_ci_gate' in results, 'expected ci.workflows_ci_gate check');
   for (const [id, res] of Object.entries(results)) {
     assert.equal(res.ok, true, `${id} failed: ${res.detail}`);
   }
@@ -158,7 +161,13 @@ steps:
   const preWriteJobsMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-perf-history:)/m.exec(ci);
   assert.ok(preWriteJobsMatch, 'ci.yml must define verification jobs before commit-perf-history');
   const preWriteBlock = preWriteJobsMatch[1];
-  for (const jobName of ['node-checks', 'build-and-test', 'smoke-tests', 'perf-and-cli-gates']) {
+  for (const jobName of [
+    'node-checks',
+    'build-and-test',
+    'smoke-tests',
+    'perf-and-cli-gates',
+    'ci-gate',
+  ]) {
     assert.match(
       preWriteBlock,
       new RegExp(`^  ${jobName}:`, 'm'),
@@ -168,7 +177,7 @@ steps:
   assert.doesNotMatch(
     preWriteBlock,
     /(?:contents|id-token|attestations):\s*write/,
-    'all four verification jobs must remain read-only'
+    'all verification jobs and ci-gate must remain read-only'
   );
   const expectedRootSkipFilter =
     "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
@@ -212,6 +221,38 @@ steps:
     'smoke-tests must not download release-bins artifacts'
   );
   assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-and-test/);
+  const ciGateJobMatch = /^  ci-gate:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(ciGateJobMatch, 'ci.yml must define ci-gate job before commit-perf-history');
+  const ciGateBlock = ciGateJobMatch[1];
+  assert.match(
+    ciGateBlock,
+    /^    needs:\s*\[node-checks,\s*build-and-test,\s*smoke-tests,\s*perf-and-cli-gates\]$/m,
+    'ci-gate must depend on all four verification jobs'
+  );
+  assert.match(
+    ciGateBlock,
+    /^    runs-on:\s*ubuntu-latest$/m,
+    'ci-gate must run on ubuntu-latest'
+  );
+  assert.match(
+    ciGateBlock,
+    /^    timeout-minutes:\s*5$/m,
+    'ci-gate must set timeout-minutes: 5'
+  );
+  const ciGateIfMatch = /^    if:\s*(.+)$/m.exec(ciGateBlock);
+  assert.ok(ciGateIfMatch, 'ci-gate must define an if: condition');
+  assert.equal(
+    ciGateIfMatch[1].trim().replace(/^(['"])(.*)\1$/, '$2'),
+    `always() && (${expectedRootSkipFilter})`,
+    'ci-gate must use always() combined with the root [skip ci] guard'
+  );
+  assert.doesNotMatch(
+    ciGateBlock,
+    /actions\/checkout/,
+    'ci-gate must not check out the repository'
+  );
   assert.match(
     ci,
     /  commit-perf-history:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
@@ -759,6 +800,166 @@ jobs:
   assert.match(badCheck.detail, /\.github\/workflows\/bad\.yml:L6/);
   assert.match(badCheck.detail, /\.github\/workflows\/bad\.yml:L12/);
   assert.match(badCheck.detail, /\.github\/workflows\/bad\.yml:L18/);
+}
+
+// 9. Aggregate ci-gate validation rejects missing gate, wrong ordering, write scopes,
+//    missing always(), omitted or newly added unwired verification jobs, and weak checks.
+{
+  const validCiWorkflow = `
+name: CI
+permissions:
+  contents: read
+jobs:
+  node-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo node
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - run: echo build
+  smoke-tests:
+    runs-on: windows-latest
+    steps:
+      - run: echo smoke
+  perf-and-cli-gates:
+    needs: build-and-test
+    runs-on: windows-latest
+    steps:
+      - run: echo perf
+  ci-gate:
+    needs: [node-checks, build-and-test, smoke-tests, perf-and-cli-gates]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always() && !contains(github.event.head_commit.message, '[skip ci]')
+    steps:
+      - name: Verify
+        env:
+          NODE_RES: \${{ needs.node-checks.result }}
+          BUILD_RES: \${{ needs.build-and-test.result }}
+          SMOKE_RES: \${{ needs.smoke-tests.result }}
+          PERF_RES: \${{ needs.perf-and-cli-gates.result }}
+        run: |
+          for r in "$NODE_RES" "$BUILD_RES" "$SMOKE_RES" "$PERF_RES"; do
+            if [ "$r" != "success" ]; then
+              exit 1
+            fi
+          done
+  commit-perf-history:
+    needs: [node-checks, build-and-test, smoke-tests, perf-and-cli-gates]
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - run: echo commit
+`;
+  assert.deepEqual(validateCiGateJob(validCiWorkflow), []);
+  assert.equal(
+    checkWorkflowCiGate([{ name: '.github/workflows/ci.yml', content: validCiWorkflow }]).ok,
+    true
+  );
+
+  // Missing ci-gate job
+  const missingGate = validCiWorkflow.replace(/  ci-gate:[\s\S]*?(?=  commit-perf-history:)/, '');
+  assert.ok(validateCiGateJob(missingGate).some((p) => /missing aggregate 'ci-gate'/.test(p)));
+  assert.equal(
+    checkWorkflowCiGate([{ name: '.github/workflows/ci.yml', content: missingGate }]).ok,
+    false
+  );
+
+  // Omitted verification job in ci-gate needs:
+  const omittedJob = validCiWorkflow.replace(
+    'needs: [node-checks, build-and-test, smoke-tests, perf-and-cli-gates]',
+    'needs: [node-checks, build-and-test, smoke-tests]'
+  );
+  assert.ok(
+    validateCiGateJob(omittedJob).some((p) =>
+      /missing verification job\(s\): perf-and-cli-gates/.test(p)
+    )
+  );
+
+  // Newly added verification job not wired into ci-gate
+  const addedUnwiredJob = validCiWorkflow.replace(
+    '  ci-gate:',
+    '  extra-lint:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo lint\n  ci-gate:'
+  );
+  assert.ok(
+    validateCiGateJob(addedUnwiredJob).some((p) =>
+      /missing verification job\(s\): extra-lint/.test(p)
+    )
+  );
+
+  // ci-gate defined after write job
+  const gateAfterWrite = `
+permissions:
+  contents: read
+jobs:
+  node-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo node
+  commit-perf-history:
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - run: echo commit
+  ci-gate:
+    needs: [node-checks]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - env:
+          NODE_RES: \${{ needs.node-checks.result }}
+        run: |
+          if [ "$NODE_RES" != "success" ]; then exit 1; fi
+`;
+  assert.ok(
+    validateCiGateJob(gateAfterWrite).some((p) => /must be defined before write job/.test(p))
+  );
+
+  // ci-gate with write permission
+  const writableGate = validCiWorkflow.replace(
+    '  ci-gate:\n    needs:',
+    '  ci-gate:\n    permissions:\n      contents: write\n    needs:'
+  );
+  assert.ok(validateCiGateJob(writableGate).some((p) => /must remain read-only/.test(p)));
+
+  // ci-gate missing always()
+  const noAlwaysGate = validCiWorkflow.replace(
+    "if: always() && !contains(github.event.head_commit.message, '[skip ci]')",
+    "if: !contains(github.event.head_commit.message, '[skip ci]')"
+  );
+  assert.ok(validateCiGateJob(noAlwaysGate).some((p) => /must use always\(\)/.test(p)));
+
+  // ci-gate missing env mapping for one upstream job
+  const missingEnvBinding = validCiWorkflow.replace(
+    '          PERF_RES: ${{ needs.perf-and-cli-gates.result }}\n',
+    ''
+  );
+  assert.ok(
+    validateCiGateJob(missingEnvBinding).some((p) =>
+      /must pass needs\.perf-and-cli-gates\.result via env:/.test(p)
+    )
+  );
+
+  // ci-gate does not reject non-success results
+  const weakGate = validCiWorkflow.replace(
+    '          for r in "$NODE_RES" "$BUILD_RES" "$SMOKE_RES" "$PERF_RES"; do\n            if [ "$r" != "success" ]; then\n              exit 1\n            fi\n          done',
+    '          echo "$NODE_RES $BUILD_RES $SMOKE_RES $PERF_RES"'
+  );
+  assert.ok(
+    validateCiGateJob(weakGate).some((p) => /compare upstream results against "success"/.test(p))
+  );
+
+  // ci-gate checking out repo is rejected
+  const checkoutGate = validCiWorkflow.replace(
+    '    steps:\n      - name: Verify',
+    '    steps:\n      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n      - name: Verify'
+  );
+  assert.ok(
+    validateCiGateJob(checkoutGate).some((p) => /must not check out the repository/.test(p))
+  );
 }
 
 console.log('workflow_hardening_test.mjs: all assertions passed');

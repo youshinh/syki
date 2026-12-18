@@ -1022,6 +1022,378 @@ export function checkWorkflowArtifactRerunSafe(workflows) {
   };
 }
 
+function escapeRegExp(str) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function parseNeedsValue(rawVal, lines, startIdx, propIndent) {
+  const rest = stripYamlComment(rawVal);
+  if (rest) {
+    if (rest.startsWith('[') && rest.endsWith(']')) {
+      const inner = rest.slice(1, -1).trim();
+      if (!inner) return { needs: [], lastIdx: startIdx };
+      return {
+        needs: inner
+          .split(',')
+          .map((item) => unquoteYamlScalar(item))
+          .filter(Boolean),
+        lastIdx: startIdx,
+      };
+    }
+    return { needs: [unquoteYamlScalar(rest)].filter(Boolean), lastIdx: startIdx };
+  }
+
+  const needs = [];
+  let lastIdx = startIdx;
+  for (let j = startIdx + 1; j < lines.length; j++) {
+    const sub = lines[j];
+    const trimmed = sub.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      lastIdx = j;
+      continue;
+    }
+    if (leadingSpaces(sub) <= propIndent) break;
+    const itemMatch = /^\s*-\s+(.+)$/.exec(sub);
+    if (itemMatch) {
+      const val = unquoteYamlScalar(stripYamlComment(itemMatch[1]));
+      if (val) needs.push(val);
+    }
+    lastIdx = j;
+  }
+  return { needs, lastIdx };
+}
+
+function parseJobSteps(lines, startIdx, propIndent) {
+  const steps = [];
+  let lastIdx = startIdx;
+
+  for (let i = startIdx + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) {
+      lastIdx = i;
+      continue;
+    }
+    const indent = leadingSpaces(line);
+    if (indent <= propIndent) break;
+
+    const itemMatch = /^(\s*)-\s+(.*)$/.exec(line);
+    if (!itemMatch) {
+      lastIdx = i;
+      continue;
+    }
+
+    const itemIndent = itemMatch[1].length;
+    const firstKeyStart = line.indexOf(itemMatch[2], itemIndent + 1);
+    const stepPropIndent = firstKeyStart >= 0 ? firstKeyStart : itemIndent + 2;
+    const step = { name: '', uses: '', env: [], run: '' };
+    let cursor = i;
+
+    const parseStepProp = (key, rawVal, lineIdx) => {
+      if (key === 'name') {
+        step.name = unquoteYamlScalar(stripYamlComment(rawVal));
+        return lineIdx;
+      }
+      if (key === 'uses') {
+        step.uses = unquoteYamlScalar(stripYamlComment(rawVal));
+        return lineIdx;
+      }
+      if (key === 'env') {
+        let envChildIndent = null;
+        let envEnd = lineIdx;
+        for (let j = lineIdx + 1; j < lines.length; j++) {
+          const sub = lines[j];
+          const subTrim = sub.trim();
+          if (!subTrim || subTrim.startsWith('#')) {
+            envEnd = j;
+            continue;
+          }
+          const subIndent = leadingSpaces(sub);
+          if (subIndent <= stepPropIndent) break;
+          if (envChildIndent === null) envChildIndent = subIndent;
+          if (subIndent === envChildIndent) {
+            const ekv = /^\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(sub);
+            if (ekv) {
+              step.env.push({
+                key: ekv[1],
+                value: unquoteYamlScalar(stripYamlComment(ekv[2])),
+              });
+            }
+          }
+          envEnd = j;
+        }
+        return envEnd;
+      }
+      if (key === 'run') {
+        const rest = stripYamlComment(rawVal);
+        if (/^[|>][+-]?\d*$/.test(rest)) {
+          let blockIndent = null;
+          let runEnd = lineIdx;
+          const runLines = [];
+          for (let j = lineIdx + 1; j < lines.length; j++) {
+            const sub = lines[j];
+            if (!sub.trim()) {
+              runEnd = j;
+              continue;
+            }
+            const subIndent = leadingSpaces(sub);
+            if (blockIndent === null) {
+              if (subIndent <= stepPropIndent) break;
+              blockIndent = subIndent;
+            } else if (subIndent < blockIndent) {
+              break;
+            }
+            runLines.push(sub.slice(blockIndent));
+            runEnd = j;
+          }
+          step.run = runLines.join('\n');
+          return runEnd;
+        }
+        if (rest) {
+          step.run = unquoteYamlScalar(rest);
+        }
+      }
+      return lineIdx;
+    };
+
+    const firstKv = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(itemMatch[2]);
+    if (firstKv) {
+      cursor = parseStepProp(firstKv[1], firstKv[2], i);
+    }
+
+    for (let j = cursor + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      const subTrim = sub.trim();
+      if (!subTrim || subTrim.startsWith('#')) {
+        cursor = j;
+        continue;
+      }
+      const subIndent = leadingSpaces(sub);
+      if (subIndent <= itemIndent) break;
+      if (subIndent === stepPropIndent) {
+        const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+        if (kv) {
+          j = parseStepProp(kv[1], kv[2], j);
+        }
+      }
+      cursor = j;
+    }
+
+    steps.push(step);
+    i = cursor;
+    lastIdx = cursor;
+  }
+
+  return { steps, lastIdx };
+}
+
+function extractWorkflowJobs(content) {
+  const lines = content.split(/\r?\n/);
+  const jobs = [];
+  let jobsStart = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (leadingSpaces(line) === 0 && /^jobs\s*:/.test(line)) {
+      jobsStart = i;
+      break;
+    }
+  }
+  if (jobsStart === -1) return jobs;
+
+  let jobIndent = null;
+  for (let i = jobsStart + 1; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+
+    const indent = leadingSpaces(line);
+    if (indent === 0) break;
+    if (jobIndent === null) jobIndent = indent;
+    if (indent !== jobIndent) continue;
+
+    const jobMatch = /^\s*([A-Za-z0-9_-]+)\s*:\s*$/.exec(stripYamlComment(line));
+    if (!jobMatch) continue;
+
+    const job = {
+      name: jobMatch[1],
+      line: i + 1,
+      ifExpr: '',
+      runsOn: '',
+      timeoutMinutes: '',
+      needs: [],
+      hasWritePermission: false,
+      steps: [],
+    };
+
+    let propIndent = null;
+    let cursor = i;
+    for (let j = i + 1; j < lines.length; j++) {
+      const sub = lines[j];
+      const subTrim = sub.trim();
+      if (!subTrim || subTrim.startsWith('#')) {
+        cursor = j;
+        continue;
+      }
+      const subIndent = leadingSpaces(sub);
+      if (subIndent <= jobIndent) break;
+      if (propIndent === null) propIndent = subIndent;
+      if (subIndent === propIndent) {
+        const kv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(sub);
+        if (kv) {
+          const key = kv[1];
+          const rawVal = kv[2];
+          if (key === 'if') {
+            job.ifExpr = unquoteYamlScalar(stripYamlComment(rawVal));
+          } else if (key === 'runs-on') {
+            job.runsOn = unquoteYamlScalar(stripYamlComment(rawVal));
+          } else if (key === 'timeout-minutes') {
+            job.timeoutMinutes = unquoteYamlScalar(stripYamlComment(rawVal));
+          } else if (key === 'needs') {
+            const parsed = parseNeedsValue(rawVal, lines, j, propIndent);
+            job.needs = parsed.needs;
+            j = parsed.lastIdx;
+          } else if (key === 'permissions') {
+            const inlineVal = unquoteYamlScalar(stripYamlComment(rawVal));
+            if (inlineVal === 'write-all') {
+              job.hasWritePermission = true;
+            } else if (!inlineVal) {
+              for (let k = j + 1; k < lines.length; k++) {
+                const pLine = lines[k];
+                const pTrim = pLine.trim();
+                if (!pTrim || pTrim.startsWith('#')) {
+                  j = k;
+                  continue;
+                }
+                if (leadingSpaces(pLine) <= propIndent) break;
+                const pkv = /^\s*([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(pLine);
+                if (pkv && unquoteYamlScalar(stripYamlComment(pkv[2])) === 'write') {
+                  job.hasWritePermission = true;
+                }
+                j = k;
+              }
+            }
+          } else if (key === 'steps') {
+            const parsed = parseJobSteps(lines, j, propIndent);
+            job.steps = parsed.steps;
+            j = parsed.lastIdx;
+          }
+        }
+      }
+      cursor = j;
+    }
+
+    jobs.push(job);
+    i = cursor;
+  }
+
+  return jobs;
+}
+
+export function validateCiGateJob(content) {
+  const jobs = extractWorkflowJobs(content);
+  if (jobs.length === 0) {
+    return ["missing top-level 'jobs:' block"];
+  }
+
+  const problems = [];
+  const ciGateIdx = jobs.findIndex((j) => j.name === 'ci-gate');
+  if (ciGateIdx === -1) {
+    return ["missing aggregate 'ci-gate' job"];
+  }
+
+  const ciGate = jobs[ciGateIdx];
+  const firstWriteIdx = jobs.findIndex((j) => j.hasWritePermission);
+  if (firstWriteIdx !== -1 && ciGateIdx > firstWriteIdx) {
+    problems.push(
+      `ci-gate (line ${ciGate.line}) must be defined before write job '${jobs[firstWriteIdx].name}' (line ${jobs[firstWriteIdx].line})`
+    );
+  }
+
+  if (ciGate.hasWritePermission) {
+    problems.push(`ci-gate (line ${ciGate.line}) must remain read-only (no write permissions)`);
+  }
+
+  if (ciGate.steps.some((s) => /^actions\/checkout(?:@|$)/i.test(s.uses))) {
+    problems.push(`ci-gate (line ${ciGate.line}) must not check out the repository`);
+  }
+
+  if (!ciGate.ifExpr || !/\balways\s*\(\s*\)/.test(ciGate.ifExpr)) {
+    problems.push(`ci-gate (line ${ciGate.line}) must use always() in its if: condition`);
+  }
+
+  const verificationJobs = jobs.filter((j) => !j.hasWritePermission && j.name !== 'ci-gate');
+  if (verificationJobs.length === 0) {
+    problems.push('ci.yml must define at least one read-only verification job');
+  }
+
+  const needsSet = new Set(ciGate.needs);
+  const missingNeeds = verificationJobs.map((j) => j.name).filter((name) => !needsSet.has(name));
+  if (missingNeeds.length > 0) {
+    problems.push(`ci-gate needs: is missing verification job(s): ${missingNeeds.join(', ')}`);
+  }
+
+  const allJobNames = new Set(jobs.map((j) => j.name));
+  const unknownNeeds = ciGate.needs.filter((name) => !allJobNames.has(name));
+  if (unknownNeeds.length > 0) {
+    problems.push(`ci-gate needs: references unknown job(s): ${unknownNeeds.join(', ')}`);
+  }
+
+  const envResultByJob = new Map();
+  let combinedRun = '';
+  for (const step of ciGate.steps) {
+    if (step.run) {
+      combinedRun += `\n${step.run}`;
+    }
+    for (const entry of step.env) {
+      const m = /^\$\{\{\s*needs\.([A-Za-z0-9_-]+)\.result\s*\}\}$/.exec(entry.value);
+      if (m) {
+        envResultByJob.set(m[1], { envKey: entry.key, run: step.run });
+      }
+    }
+  }
+
+  for (const vj of verificationJobs) {
+    const binding = envResultByJob.get(vj.name);
+    if (!binding) {
+      problems.push(`ci-gate must pass needs.${vj.name}.result via env:`);
+    } else if (!new RegExp(`(?:\\$\\{?|\\$env:)${escapeRegExp(binding.envKey)}\\b`).test(binding.run)) {
+      problems.push(
+        `ci-gate must check env var '${binding.envKey}' (needs.${vj.name}.result) in its run: step`
+      );
+    }
+  }
+
+  const hasSuccessComparison = /(?:!=|==|-ne|-eq)\s*['"]?success['"]?/.test(combinedRun);
+  const hasNonZeroExit = /\bexit\s+[1-9]\d*\b/.test(combinedRun);
+  if (!hasSuccessComparison || !hasNonZeroExit) {
+    problems.push(
+      'ci-gate run: step must compare upstream results against "success" and exit non-zero on non-success'
+    );
+  }
+
+  return problems;
+}
+
+export function checkWorkflowCiGate(workflows) {
+  if (workflows.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
+  }
+  const ciWf = workflows.find((wf) => /(?:^|\/)ci\.ya?ml$/i.test(wf.name));
+  if (!ciWf) {
+    return { ok: false, status: 'fail', detail: 'missing .github/workflows/ci.yml' };
+  }
+  const problems = validateCiGateJob(ciWf.content);
+  return {
+    ok: problems.length === 0,
+    status: problems.length === 0 ? 'pass' : 'fail',
+    detail:
+      problems.length === 0
+        ? `${ciWf.name} defines read-only aggregate ci-gate covering all verification jobs`
+        : `${ciWf.name}: ${problems.join('; ')}`,
+  };
+}
+
 export function runWorkflowHardeningChecks(repoRoot) {
   const workflows = listWorkflowFiles(repoRoot);
   return {
@@ -1031,5 +1403,6 @@ export function runWorkflowHardeningChecks(repoRoot) {
     'ci.workflows_pwsh_native_error_handling': checkWorkflowPwshNativeErrorHandling(workflows),
     'ci.workflows_cargo_locked': checkWorkflowCargoLocked(workflows),
     'ci.workflows_artifact_rerun_safe': checkWorkflowArtifactRerunSafe(workflows),
+    'ci.workflows_ci_gate': checkWorkflowCiGate(workflows),
   };
 }
