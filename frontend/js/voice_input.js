@@ -368,6 +368,7 @@
         engine: 'whisper-local',
         localReady: false,
         reason: (status && status.local && status.local.reason) || '',
+        reasonCode: (status && status.local && typeof status.local.reasonCode === 'string') ? status.local.reasonCode : '',
         status: status
       };
     }
@@ -427,10 +428,50 @@
     };
   }
 
+  const PREFLIGHT_REASON_CODE_KEYS = {
+    model_missing: 'speechReasonModelMissing',
+    runtime_missing: 'speechReasonRuntimeMissing',
+    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
+    custom_url_empty: 'speechReasonCustomUrlEmpty',
+    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
+    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
+    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
+    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
+    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
+    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
+    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
+  };
+
+  function formatPreflightSetupMessage(preflight, trFn) {
+    const translate = typeof trFn === 'function'
+      ? (key, params) => {
+        try { return trFn(key, params); } catch (e) { return key; }
+      }
+      : (key, params) => tr(trFn, key, params);
+    const isLocal = !!(preflight && preflight.kind === 'local');
+    if (isLocal) {
+      const code = String(
+        (preflight.reasonCode || (preflight.status && preflight.status.local && preflight.status.local.reasonCode)) || ''
+      ).trim();
+      if (code && PREFLIGHT_REASON_CODE_KEYS[code]) {
+        const reasonKey = PREFLIGHT_REASON_CODE_KEYS[code];
+        const localized = translate(reasonKey);
+        if (localized && localized !== reasonKey) return localized;
+      }
+      const rawReason = String(
+        (preflight.reason || (preflight.status && preflight.status.local && preflight.status.local.reason)) || ''
+      ).trim();
+      if (rawReason) return rawReason;
+    }
+    const fallbackKey = isLocal ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+    const fallback = translate(fallbackKey);
+    if (fallback && fallback !== fallbackKey) return fallback;
+    return tr(null, fallbackKey);
+  }
+
   function notifySetupNeeded(bridge, preflight) {
     if (!bridge) return;
-    const key = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
-    const text = (preflight && preflight.reason) ? tr(bridge, key) : tr(bridge, key);
+    const text = formatPreflightSetupMessage(preflight, (k, p) => tr(bridge, k, p));
     if (typeof bridge.showVoiceBanner === 'function') {
       bridge.showVoiceBanner({
         kind: 'setup',
@@ -439,8 +480,10 @@
         showSettings: true,
         showCheckAudio: false
       });
-    } else {
-      toast(bridge, key, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
+    } else if (typeof bridge.showMessage === 'function') {
+      try {
+        bridge.showMessage(text, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
+      } catch (e) { /* ignore */ }
     }
   }
 
@@ -1679,7 +1722,8 @@
     helpers: {
       resolveVoiceConfig: resolveVoiceConfig, requestConfigJSON: requestConfigJSON, chooseMimeType: chooseMimeType,
       micErrorKey: micErrorKey, watchdogMs: watchdogMs, RMS_THRESHOLD: RMS_THRESHOLD,
-      checkSpeechPreflight: checkSpeechPreflight, hasCloudCredentials: hasCloudCredentials
+      checkSpeechPreflight: checkSpeechPreflight, hasCloudCredentials: hasCloudCredentials,
+      formatPreflightSetupMessage: formatPreflightSetupMessage
     },
     handleEditorClick: handleEditorClick,
     handleKeydown: handleKeydown
@@ -1702,6 +1746,7 @@
       requestConfigJSON: requestConfigJSON,
       configJSON: configJSON,
       checkSpeechPreflight: checkSpeechPreflight,
+      formatPreflightSetupMessage: formatPreflightSetupMessage,
       hasCloudCredentials: hasCloudCredentials,
       onStateChange: onStateChange,
       notifyState: notifyState,
