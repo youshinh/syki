@@ -7793,11 +7793,23 @@
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
     const rememberEl = document.getElementById('pii-confirm-remember');
+    const rememberLabelEl = document.getElementById('pii-confirm-remember-label');
+    const rememberNoteEl = document.getElementById('pii-confirm-remember-note');
     if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
       return Promise.resolve(null);
     }
     if (rememberEl) {
       rememberEl.checked = false;
+      rememberEl.disabled = false;
+      if (typeof rememberEl.removeAttribute === 'function') {
+        rememberEl.removeAttribute('aria-describedby');
+      }
+    }
+    if (rememberLabelEl && rememberLabelEl.classList) {
+      rememberLabelEl.classList.remove('is-disabled');
+    }
+    if (rememberNoteEl && rememberNoteEl.classList) {
+      rememberNoteEl.classList.add('hidden');
     }
     if (destEl) {
       destEl.textContent = formatPiiDestinationLabel(llmCfg);
@@ -7823,7 +7835,7 @@
       const nextText = (uncheckedMappings.length > 0 && window.PiiMasker)
         ? window.PiiMasker.unmaskText(res.maskedText, uncheckedMappings)
         : String(res.maskedText || '');
-      return { activeMappings, maskedHits, nextText };
+      return { activeMappings, maskedHits, nextText, uncheckedCount: uncheckedMappings.length };
     };
 
     const PREVIEW_TRUNCATE_LIMIT = 1000;
@@ -7855,6 +7867,28 @@
       if (previewToggleBtn) {
         previewToggleBtn.setAttribute('aria-expanded', previewExpanded ? 'true' : 'false');
         previewToggleBtn.textContent = t(previewExpanded ? 'piiConfirmShowExcerpt' : 'piiConfirmShowFull');
+      }
+      const hasUnchecked = sel.uncheckedCount > 0;
+      if (rememberEl) {
+        if (hasUnchecked) {
+          rememberEl.checked = false;
+        }
+        rememberEl.disabled = hasUnchecked;
+        if (rememberNoteEl) {
+          if (hasUnchecked) {
+            if (typeof rememberEl.setAttribute === 'function') {
+              rememberEl.setAttribute('aria-describedby', 'pii-confirm-remember-note');
+            }
+          } else if (typeof rememberEl.removeAttribute === 'function') {
+            rememberEl.removeAttribute('aria-describedby');
+          }
+        }
+      }
+      if (rememberLabelEl && rememberLabelEl.classList) {
+        rememberLabelEl.classList.toggle('is-disabled', hasUnchecked);
+      }
+      if (rememberNoteEl && rememberNoteEl.classList) {
+        rememberNoteEl.classList.toggle('hidden', !hasUnchecked);
       }
     };
     const onTogglePreview = () => {
@@ -7913,7 +7947,8 @@
           resolve({ accepted: false });
           return;
         }
-        if (rememberEl && rememberEl.checked && window.PiiMasker && typeof window.localStorage !== 'undefined') {
+        const sel = computeSelection();
+        if (rememberEl && rememberEl.checked && !rememberEl.disabled && sel.uncheckedCount === 0 && window.PiiMasker && typeof window.localStorage !== 'undefined') {
           const current = window.PiiMasker.loadMaskSettings(window.localStorage);
           window.PiiMasker.saveMaskSettings(window.localStorage, {
             enabled: current.enabled,
@@ -7923,7 +7958,6 @@
           setPredictStatus('ok');
           syncPiiMaskSettingsUi();
         }
-        const sel = computeSelection();
         const sendHash = computePayloadFnv1a64(sel.nextText);
         resolve({
           accepted: true,
@@ -20509,6 +20543,7 @@ OUTPUT FORMAT:
       refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
+      isPiiDictionaryDirty: () => isPiiDictionaryDirty(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -22732,6 +22767,17 @@ OUTPUT FORMAT:
   let piiMaskUiBound = false;
   let pendingPiiDictionary = [];
 
+  function isPiiDictionaryDirty() {
+    if (!window.PiiMasker || typeof window.PiiMasker.loadDictionary !== 'function') return false;
+    if (!document.getElementById('cfg-pii-dict-list')) return false;
+    const storage = typeof window.localStorage !== 'undefined' ? window.localStorage : null;
+    const saved = window.PiiMasker.loadDictionary(storage);
+    const current = typeof window.PiiMasker.normalizeDictionary === 'function'
+      ? window.PiiMasker.normalizeDictionary(pendingPiiDictionary)
+      : (Array.isArray(pendingPiiDictionary) ? pendingPiiDictionary : []);
+    return JSON.stringify(current) !== JSON.stringify(saved);
+  }
+
   function renderPiiDictionaryList() {
     const listEl = document.getElementById('cfg-pii-dict-list');
     if (!listEl) return;
@@ -22763,6 +22809,9 @@ OUTPUT FORMAT:
       removeBtn.addEventListener('click', () => {
         pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
         renderPiiDictionaryList();
+        if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
+          settingsModalController.updateDirtyUi();
+        }
       });
       item.appendChild(termSpan);
       item.appendChild(catSpan);
@@ -22788,6 +22837,9 @@ OUTPUT FORMAT:
       : next;
     termEl.value = '';
     renderPiiDictionaryList();
+    if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
+      settingsModalController.updateDirtyUi();
+    }
   }
 
   function applyPiiMaskDetailsState(enabled) {
