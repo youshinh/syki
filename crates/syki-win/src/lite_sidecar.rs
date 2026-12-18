@@ -553,7 +553,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::test_http::{MockHttpResponse, MockHttpServer};
-    use crate::test_support::{assert_concurrent_sidecar_startup, spawn_dummy_child};
+    use crate::test_support::spawn_dummy_child;
 
     #[test]
     fn target_detection_matches_provider_and_scheme() {
@@ -707,65 +707,23 @@ mod tests {
     }
 
     #[test]
-    fn get_lite_status_does_not_block_during_slow_startup() {
-        use std::sync::{Arc, Barrier};
-
-        let _serial = test_serial_lock();
-        stop_lite_server();
-        let _cleanup = StopOnDrop;
-
-        let poll_started = Arc::new(Barrier::new(2));
-        let poll_started_bg = Arc::clone(&poll_started);
-        let model_path = PathBuf::from("test-nonblocking-status.gguf");
-
-        let handle = std::thread::spawn(move || {
-            LITE_SIDECAR.ensure_running_with(
-                model_path,
-                |_, _| spawn_dummy_child(),
-                |_, _, _| {
-                    poll_started_bg.wait();
-                    std::thread::sleep(Duration::from_millis(500));
-                    Ok(())
-                },
-            )
-        });
-
-        poll_started.wait();
-        let t0 = Instant::now();
-        let status = get_lite_status(None);
-        let elapsed = t0.elapsed();
-
-        assert!(
-            elapsed < Duration::from_millis(50),
-            "get_lite_status blocked for {:?} during 500ms startup poll (expected < 50ms)",
-            elapsed
-        );
-        assert_eq!(status.get("running").and_then(|v| v.as_bool()), Some(false));
-
-        let lease = handle.join().expect("startup thread panicked").unwrap();
-        assert!(lease.url().starts_with("http://127.0.0.1:") && lease.url().ends_with("/v1"));
-        assert_eq!(
-            get_lite_status(None)
-                .get("running")
-                .and_then(|v| v.as_bool()),
-            Some(true)
-        );
-    }
-
-    #[test]
-    fn stop_lite_server_async_clears_running_status_within_50ms() {
+    fn lite_wrapper_delegates_status_and_stop_to_sidecar() {
         let _serial = test_serial_lock();
         stop_lite_server();
         let _cleanup = StopOnDrop;
 
         let lease = LITE_SIDECAR
             .ensure_running_with(
-                PathBuf::from("test-stop-lite-async.gguf"),
+                PathBuf::from("test-wrapper-delegation-sync.gguf"),
                 |_, _| spawn_dummy_child(),
                 |_, _, _| Ok(()),
             )
             .expect("startup should succeed");
-        assert!(lease.url().ends_with("/v1"));
+        assert!(
+            lease.url().starts_with("http://127.0.0.1:") && lease.url().ends_with("/v1"),
+            "unexpected lite sidecar URL: {}",
+            lease.url()
+        );
         assert_eq!(
             get_lite_status(None)
                 .get("running")
@@ -773,130 +731,43 @@ mod tests {
             Some(true)
         );
 
-        let t0 = Instant::now();
-        stop_lite_server_async();
-        let status = get_lite_status(None);
-        let elapsed = t0.elapsed();
-
-        assert!(
-            elapsed < Duration::from_millis(50),
-            "stop_lite_server_async + get_lite_status took {:?} (expected < 50ms)",
-            elapsed
-        );
-        assert_eq!(status.get("running").and_then(|v| v.as_bool()), Some(false));
-        drop(lease);
-    }
-
-    #[test]
-    fn concurrent_ensure_lite_server_spawns_only_once_and_shares_url() {
-        let _serial = test_serial_lock();
         stop_lite_server();
-        let _cleanup = StopOnDrop;
-
-        assert_concurrent_sidecar_startup(&LITE_SIDECAR, "test-concurrent-spawn.gguf");
-    }
-
-    #[test]
-    fn stop_lite_server_during_startup_cancels_and_cleans_up_child() {
-        use std::sync::{Arc, Barrier};
-
-        let _serial = test_serial_lock();
-        stop_lite_server();
-        let _cleanup = StopOnDrop;
-
-        let poll_started = Arc::new(Barrier::new(2));
-        let poll_started_bg = Arc::clone(&poll_started);
-        let child_pid = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let child_pid_bg = Arc::clone(&child_pid);
-        let model_path = PathBuf::from("test-stop-during-startup.gguf");
-
-        let handle = std::thread::spawn(move || {
-            LITE_SIDECAR.ensure_running_with(
-                model_path,
-                |_, _| {
-                    let c = spawn_dummy_child()?;
-                    child_pid_bg.store(c.id(), Ordering::Release);
-                    Ok(c)
-                },
-                |_, _, start_gen| {
-                    poll_started_bg.wait();
-                    let deadline = Instant::now() + Duration::from_millis(500);
-                    while Instant::now() < deadline {
-                        if LITE_SIDECAR.stop_generation() != start_gen {
-                            return Err("syki-lite sidecar startup cancelled".to_string());
-                        }
-                        std::thread::sleep(Duration::from_millis(10));
-                    }
-                    Ok(())
-                },
-            )
-        });
-
-        poll_started.wait();
-        let t0 = Instant::now();
-        stop_lite_server();
-        let stop_elapsed = t0.elapsed();
-
-        assert!(
-            stop_elapsed < Duration::from_millis(50),
-            "stop_lite_server blocked for {:?} during startup (expected < 50ms)",
-            stop_elapsed
-        );
-
-        let result = handle.join().expect("startup thread panicked");
-        assert!(
-            result.is_err(),
-            "startup must return cancelled error when stop_lite_server is called mid-startup"
-        );
-        assert!(
-            child_pid.load(Ordering::Acquire) > 0,
-            "dummy child should have been spawned before cancellation"
-        );
-
         assert_eq!(
-            LITE_SIDECAR.status(),
-            (false, 0),
-            "LITE_SIDECAR must hold no child after cancelled startup"
+            get_lite_status(None)
+                .get("running")
+                .and_then(|v| v.as_bool()),
+            Some(false)
         );
-    }
+        drop(lease);
 
-    #[test]
-    fn stop_lite_server_after_poll_but_before_commit_discards_child() {
-        use std::sync::{Arc, Barrier};
-
-        let _serial = test_serial_lock();
-        stop_lite_server();
-        let _cleanup = StopOnDrop;
-
-        let poll_started = Arc::new(Barrier::new(2));
-        let stop_done = Arc::new(Barrier::new(2));
-        let poll_started_bg = Arc::clone(&poll_started);
-        let stop_done_bg = Arc::clone(&stop_done);
-        let model_path = PathBuf::from("test-stop-before-commit.gguf");
-
-        let handle = std::thread::spawn(move || {
-            LITE_SIDECAR.ensure_running_with(
-                model_path,
+        let lease_async = LITE_SIDECAR
+            .ensure_running_with(
+                PathBuf::from("test-wrapper-delegation-async.gguf"),
                 |_, _| spawn_dummy_child(),
-                |_, _, _| {
-                    poll_started_bg.wait();
-                    stop_done_bg.wait();
-                    // Simulate poll returning Ok(()) right as stop_lite_server completed.
-                    Ok(())
-                },
+                |_, _, _| Ok(()),
             )
-        });
-
-        poll_started.wait();
-        stop_lite_server();
-        stop_done.wait();
-
-        let result = handle.join().expect("startup thread panicked");
+            .expect("restart should succeed");
         assert!(
-            result.is_err(),
-            "post-poll generation check must reject commit after stop_lite_server"
+            lease_async.url().starts_with("http://127.0.0.1:")
+                && lease_async.url().ends_with("/v1"),
+            "unexpected lite sidecar URL: {}",
+            lease_async.url()
         );
-        assert_eq!(LITE_SIDECAR.status(), (false, 0));
+        assert_eq!(
+            get_lite_status(None)
+                .get("running")
+                .and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        stop_lite_server_async();
+        assert_eq!(
+            get_lite_status(None)
+                .get("running")
+                .and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        drop(lease_async);
     }
 
     #[test]
