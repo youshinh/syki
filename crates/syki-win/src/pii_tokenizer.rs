@@ -222,6 +222,7 @@ enum Model {
 pub struct Tokenizer {
     padding: Option<PaddingParams>,
     added_tokens: Vec<AddedTokenEntry>,
+    added_token_first_bytes: [bool; 256],
     token_to_id: HashMap<String, u32>,
     pre_tokenizer: PreTokenizer,
     post_processor: PostProcessor,
@@ -303,11 +304,20 @@ impl Tokenizer {
         }
 
         // Fast check: scan for any added token occurrence (leftmost-longest).
-        // For the pinned modernbert-ja tokenizer, all 18 added tokens start with '<'.
+        // Because every non-empty added token is valid UTF-8, its first byte is
+        // always a UTF-8 leading byte (never a continuation byte 0x80..=0xBF),
+        // so any byte hit in `added_token_first_bytes` is a valid char boundary.
         let bytes = text.as_bytes();
+        let first_bytes = &self.added_token_first_bytes;
         let mut seg_start = 0usize;
         let mut pos = 0usize;
         while pos < bytes.len() {
+            while pos < bytes.len() && !first_bytes[bytes[pos] as usize] {
+                pos += 1;
+            }
+            if pos >= bytes.len() {
+                break;
+            }
             let mut matched: Option<&AddedTokenEntry> = None;
             for entry in &self.added_tokens {
                 let eb = entry.content.as_bytes();
@@ -328,7 +338,7 @@ impl Tokenizer {
                 pos = end;
                 seg_start = end;
             } else {
-                // Advance by one UTF-8 char.
+                // Advance by one UTF-8 char on a first-byte false positive.
                 let ch_len = text[pos..].chars().next().map_or(1, char::len_utf8);
                 pos += ch_len;
             }
@@ -625,6 +635,12 @@ impl FromStr for Tokenizer {
             .collect();
         // Sort descending by length for deterministic leftmost-longest matching.
         added_tokens.sort_by_key(|a| std::cmp::Reverse(a.content.len()));
+        let mut added_token_first_bytes = [false; 256];
+        for entry in &added_tokens {
+            if let Some(&first) = entry.content.as_bytes().first() {
+                added_token_first_bytes[first as usize] = true;
+            }
+        }
 
         let pre_tokenizer = match parsed.pre_tokenizer {
             None => PreTokenizer::None,
@@ -729,6 +745,7 @@ impl FromStr for Tokenizer {
         Ok(Self {
             padding,
             added_tokens,
+            added_token_first_bytes,
             token_to_id,
             pre_tokenizer,
             post_processor,
@@ -831,6 +848,162 @@ mod tests {
         let enc = tok.encode("a<s>b", false).unwrap();
         assert_eq!(enc.get_ids(), &[12, 1, 13]);
         assert_eq!(enc.get_offsets(), &[(0, 1), (1, 4), (4, 5)]);
+    }
+
+    fn extended_added_tokens_json() -> &'static str {
+        r#"{
+            "version": "1.0",
+            "padding": null,
+            "added_tokens": [
+                {"id": 0, "content": "<unk>", "special": true},
+                {"id": 1, "content": "<s>", "special": true},
+                {"id": 2, "content": "</s>", "special": true},
+                {"id": 3, "content": "<pad>", "special": true},
+                {"id": 15, "content": "<s", "special": false},
+                {"id": 16, "content": "<special>", "special": true},
+                {"id": 17, "content": "【秘】", "special": true}
+            ],
+            "normalizer": null,
+            "pre_tokenizer": {
+                "type": "Metaspace",
+                "replacement": "▁",
+                "prepend_scheme": "never",
+                "split": false
+            },
+            "post_processor": null,
+            "model": {
+                "type": "Unigram",
+                "unk_id": 0,
+                "byte_fallback": false,
+                "vocab": [
+                    ["<unk>", 0.0],
+                    ["<s>", 0.0],
+                    ["</s>", 0.0],
+                    ["<pad>", 0.0],
+                    ["田中", -1.0],
+                    ["太郎", -1.0],
+                    ["様", -1.0],
+                    ["こ", -1.0],
+                    ["ん", -1.0],
+                    ["<", -1.0],
+                    ["a", -1.0],
+                    ["b", -1.0],
+                    ["▁", -1.0],
+                    ["🚀", -1.0],
+                    ["!", -1.0]
+                ]
+            }
+        }"#
+    }
+
+    /// Reference brute-force added-token splitter (without first-byte table) for parity testing.
+    fn encode_reference_bruteforce(tok: &Tokenizer, text: &str) -> (Vec<u32>, Vec<(usize, usize)>) {
+        let bytes = text.as_bytes();
+        let mut out_ids = Vec::new();
+        let mut out_offsets = Vec::new();
+        let mut seg_start = 0usize;
+        let mut pos = 0usize;
+        while pos < bytes.len() {
+            let mut matched: Option<&AddedTokenEntry> = None;
+            for entry in &tok.added_tokens {
+                let eb = entry.content.as_bytes();
+                if !eb.is_empty()
+                    && bytes[pos..].starts_with(eb)
+                    && matched.is_none_or(|m| eb.len() > m.content.len())
+                {
+                    matched = Some(entry);
+                }
+            }
+            if let Some(entry) = matched {
+                if pos > seg_start {
+                    tok.encode_segment(
+                        &text[seg_start..pos],
+                        seg_start,
+                        &mut out_ids,
+                        &mut out_offsets,
+                    )
+                    .unwrap();
+                }
+                let end = pos + entry.content.len();
+                out_ids.push(entry.id);
+                out_offsets.push((pos, end));
+                pos = end;
+                seg_start = end;
+            } else {
+                let ch_len = text[pos..].chars().next().map_or(1, char::len_utf8);
+                pos += ch_len;
+            }
+        }
+        if seg_start < text.len() {
+            tok.encode_segment(
+                &text[seg_start..],
+                seg_start,
+                &mut out_ids,
+                &mut out_offsets,
+            )
+            .unwrap();
+        }
+        (out_ids, out_offsets)
+    }
+
+    #[test]
+    fn test_added_token_first_byte_filter_parity_and_utf8_boundaries() {
+        let tok = Tokenizer::from_str(extended_added_tokens_json()).unwrap();
+
+        // 1. Plain Japanese text (no added tokens, including chars sharing UTF-8 leading byte 0xE3 with "【秘】")
+        let plain_ja = "田中太郎様こん";
+        let enc_ja = tok.encode(plain_ja, false).unwrap();
+        let (ref_ids, ref_offsets) = encode_reference_bruteforce(&tok, plain_ja);
+        assert_eq!(enc_ja.get_ids(), ref_ids.as_slice());
+        assert_eq!(enc_ja.get_offsets(), ref_offsets.as_slice());
+        assert_eq!(enc_ja.get_ids(), &[4, 5, 6, 7, 8]);
+        assert_eq!(
+            enc_ja.get_offsets(),
+            &[(0, 6), (6, 12), (12, 15), (15, 18), (18, 21)]
+        );
+
+        // 2. False-positive '<' characters (literal '<', partial prefix, trailing '<')
+        let false_pos = "a < b <not_a_token> <";
+        let enc_fp = tok.encode(false_pos, false).unwrap();
+        let (ref_ids, ref_offsets) = encode_reference_bruteforce(&tok, false_pos);
+        assert_eq!(enc_fp.get_ids(), ref_ids.as_slice());
+        assert_eq!(enc_fp.get_offsets(), ref_offsets.as_slice());
+        // Verify every offset lands on valid UTF-8 char boundaries
+        for &(s, e) in enc_fp.get_offsets() {
+            assert!(false_pos.is_char_boundary(s) && false_pos.is_char_boundary(e));
+            assert!(s <= e && e <= false_pos.len());
+        }
+
+        // 3. Overlapping added tokens ("<s" vs "<s>" vs "<special>"): leftmost-longest wins
+        let overlap = "a<s><special><s!b";
+        let enc_ov = tok.encode(overlap, false).unwrap();
+        let (ref_ids, ref_offsets) = encode_reference_bruteforce(&tok, overlap);
+        assert_eq!(enc_ov.get_ids(), ref_ids.as_slice());
+        assert_eq!(enc_ov.get_offsets(), ref_offsets.as_slice());
+        assert_eq!(enc_ov.get_ids(), &[10, 1, 16, 15, 14, 11]);
+        assert_eq!(
+            enc_ov.get_offsets(),
+            &[(0, 1), (1, 4), (4, 13), (13, 15), (15, 16), (16, 17)]
+        );
+
+        // 4. Multi-byte UTF-8 boundaries surrounding both ASCII and multi-byte added tokens
+        // "こ" starts with 0xE3 (same first byte as "【秘】") and "🚀" is a 4-byte UTF-8 char
+        let multibyte = "こん🚀田中<s>【秘】太郎<b🚀<";
+        let enc_mb = tok.encode(multibyte, false).unwrap();
+        let (ref_ids, ref_offsets) = encode_reference_bruteforce(&tok, multibyte);
+        assert_eq!(enc_mb.get_ids(), ref_ids.as_slice());
+        assert_eq!(enc_mb.get_offsets(), ref_offsets.as_slice());
+        for &(s, e) in enc_mb.get_offsets() {
+            assert!(multibyte.is_char_boundary(s) && multibyte.is_char_boundary(e));
+            assert!(s <= e && e <= multibyte.len());
+        }
+        // Verify exact slices for the added tokens inside multibyte text
+        let s_idx = enc_mb.get_ids().iter().position(|&id| id == 1).unwrap();
+        let (s0, s1) = enc_mb.get_offsets()[s_idx];
+        assert_eq!(&multibyte[s0..s1], "<s>");
+        let hi_idx = enc_mb.get_ids().iter().position(|&id| id == 17).unwrap();
+        let (h0, h1) = enc_mb.get_offsets()[hi_idx];
+        assert_eq!(&multibyte[h0..h1], "【秘】");
     }
 
     #[test]
