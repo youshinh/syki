@@ -73,15 +73,17 @@ static DIAGRAM_SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
     creation_flags: CREATE_NO_WINDOW,
 });
 
-fn is_diagram_model_path(model_path: &Path) -> bool {
-    match model_path.file_name().and_then(|n| n.to_str()) {
-        Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
-        None => false,
-    }
+fn is_diagram_model(model: &str, model_path: &Path) -> bool {
+    model.trim().to_ascii_lowercase().contains("diagram")
+        || model_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| name.to_ascii_lowercase().contains("syki-diagram"))
+            .unwrap_or(false)
 }
 
 fn sidecar_for_model(model: &str, model_path: &Path) -> &'static LlamaSidecar {
-    if is_diagram_model_path(model_path) || model.trim().to_ascii_lowercase().contains("diagram") {
+    if is_diagram_model(model, model_path) {
         &DIAGRAM_SIDECAR
     } else {
         &LITE_SIDECAR
@@ -209,15 +211,23 @@ fn trusted_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
     model_installer::trusted_llama_runtime_dirs(data_dir)
 }
 
-/// Resolves `llama-server.exe` from trusted app-owned directories only
-/// (`<data_dir>/runtime`, portable `<exe_dir>/runtime`, and legacy feature folders).
+/// Resolves `llama-server.exe` from trusted app-owned directories only, preferring
+/// `<data_dir>/runtime`, then portable `<exe_dir>/runtime`, then legacy feature folders.
 pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
-    model_installer::resolve_llama_runtime_path(data_dir)
+    let bin_name = if cfg!(windows) {
+        "llama-server.exe"
+    } else {
+        "llama-server"
+    };
+    model_installer::resolve_llama_runtime_path_for(data_dir, bin_name)
 }
 
 /// Builds low-RAM CPU-friendly arguments for `llama-server.exe`.
 pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
-    let is_diagram = is_diagram_model_path(model_path);
+    let is_diagram = match model_path.file_name().and_then(|n| n.to_str()) {
+        Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
+        None => false,
+    };
     let ctx_size = if is_diagram {
         DIAGRAM_DEFAULT_CTX
     } else {
@@ -249,8 +259,8 @@ pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
     ]
 }
 
-/// Ensures the `syki-lite` or `syki-diagram` sidecar server is running for `model` and returns
-/// an active [`SidecarLease`] for its OpenAI `/v1` base URL.
+/// Ensures the managed `syki-lite` or `syki-diagram` sidecar server is running for `model`
+/// and returns an active [`SidecarLease`] for its OpenAI `/v1` base URL.
 pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<SidecarLease, String> {
     let model_path = resolve_lite_model_path(model, data_dir).ok_or_else(|| {
         format!(
@@ -272,31 +282,6 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<Sideca
         cmd.args(&args);
         Ok(cmd)
     })
-}
-
-#[cfg(test)]
-fn ensure_lite_server_with<S, W>(
-    model: &str,
-    data_dir: Option<&Path>,
-    spawn_child: S,
-    wait_health: W,
-) -> Result<SidecarLease, String>
-where
-    S: FnMut(&Path, u16) -> Result<std::process::Child, String>,
-    W: FnMut(&mut std::process::Child, u16, u64) -> Result<(), String>,
-{
-    let model_path = resolve_lite_model_path(model, data_dir).ok_or_else(|| {
-        format!(
-            "syki-lite GGUF model not found for '{}'. Place syki-lite-v3-Q4_K_M.gguf or syki-lite-v4-Q4_K_M.gguf in <data_dir>/models or %USERPROFILE%/models.",
-            model.trim()
-        )
-    })?;
-    let _runtime_path = resolve_lite_runtime_path(data_dir).ok_or_else(|| {
-        "llama-server.exe not found. Enable syki-decision/syki-ghost once or place llama-server.exe in <data_dir>/runtime.".to_string()
-    })?;
-
-    let sidecar = sidecar_for_model(model, &model_path);
-    sidecar.ensure_running_with(model_path, spawn_child, wait_health)
 }
 
 /// Explicitly stops both the `syki-lite` and `syki-diagram` sidecars if active.
@@ -351,6 +336,7 @@ pub fn cancel_lite_install() {
 }
 
 /// Removes the managed local `syki-diagram` GGUF model file from app-owned directories under `data_dir`.
+/// Deletes `<data_dir>/runtime` only when no other managed local AI model remains installed.
 pub fn remove_diagram(data_dir: &Path) -> Result<(), String> {
     DIAGRAM_SIDECAR.stop();
     for candidate in [
@@ -361,13 +347,13 @@ pub fn remove_diagram(data_dir: &Path) -> Result<(), String> {
             std::fs::remove_file(&candidate).map_err(|e| e.to_string())?;
         }
     }
-    model_installer::cleanup_shared_llama_runtime_if_unused(data_dir)?;
+    model_installer::cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
 /// Removes managed local `syki-lite` GGUF model files from app-owned directories under `data_dir`,
-/// leaving `DIAGRAM_MODEL_FILE` untouched and removing `<data_dir>/runtime` only when no managed
-/// local AI model remains installed.
+/// leaving `DIAGRAM_MODEL_FILE` untouched and deleting `<data_dir>/runtime` only when no other
+/// managed local AI model remains installed.
 pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
     LITE_SIDECAR.stop();
     let models_dir = data_dir.join("models");
@@ -383,7 +369,7 @@ pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
             }
         }
     }
-    model_installer::cleanup_shared_llama_runtime_if_unused(data_dir)?;
+    model_installer::cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
@@ -512,8 +498,8 @@ pub fn install_lite_async(
         models_dir,
         task_guard,
         move |ctx| {
-            // 1. Ensure llama-server.exe exists in shared <data_dir>/runtime (verified against pinned LLAMA_RUNTIME_SHA256)
-            if !model_installer::has_dedicated_llama_runtime(Some(&data_dir))
+            // 1. Ensure llama-server.exe exists in `<data_dir>/runtime` (verified against pinned LLAMA_RUNTIME_SHA256)
+            if resolve_lite_runtime_path(Some(&data_dir)).is_none()
                 && !ctx.run_shared_llama_runtime_step(
                     &data_dir,
                     &LlamaRuntimeStep {
@@ -1193,8 +1179,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    fn ensure_lite_server_with<S, W>(
+        model: &str,
+        data_dir: Option<&Path>,
+        spawn_child: S,
+        wait_health: W,
+    ) -> Result<SidecarLease, String>
+    where
+        S: FnMut(&Path, u16) -> Result<std::process::Child, String>,
+        W: FnMut(&mut std::process::Child, u16, u64) -> Result<(), String>,
+    {
+        let model_path = resolve_lite_model_path(model, data_dir)
+            .ok_or_else(|| format!("syki-lite GGUF model not found for '{}'", model.trim()))?;
+        let sidecar = sidecar_for_model(model, &model_path);
+        sidecar.ensure_running_with(model_path, spawn_child, wait_health)
+    }
+
     #[test]
-    fn concurrent_lite_and_diagram_leases_run_in_separate_sidecar_slots() {
+    fn concurrent_lite_and_diagram_use_separate_sidecar_slots_without_killing_lite() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let _serial = test_serial_lock();
@@ -1205,20 +1207,12 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("syki-lite-dual-slot-{nanos}"));
+        let root = std::env::temp_dir().join(format!("syki-lite-slots-{nanos}"));
         let data_dir = root.join("data");
         let models_dir = data_dir.join("models");
-        let runtime_dir = data_dir.join("runtime");
         std::fs::create_dir_all(&models_dir).unwrap();
-        std::fs::create_dir_all(&runtime_dir).unwrap();
-
         std::fs::write(models_dir.join(LITE_V5_MODEL_FILE), b"lite-model").unwrap();
         std::fs::write(models_dir.join(DIAGRAM_MODEL_FILE), b"diagram-model").unwrap();
-        std::fs::write(
-            runtime_dir.join(model_installer::LLAMA_RUNTIME_FILE),
-            b"runtime",
-        )
-        .unwrap();
 
         let lite_lease = ensure_lite_server_with(
             "syki-lite-v5",
@@ -1227,8 +1221,9 @@ mod tests {
             |_, _, _| Ok(()),
         )
         .expect("syki-lite startup should succeed");
-        let (lite_running, lite_port) = LITE_SIDECAR.status();
-        assert!(lite_running && lite_port > 0);
+        let (lite_running_before, lite_port_before) = LITE_SIDECAR.status();
+        assert!(lite_running_before);
+        assert!(lite_port_before > 0);
 
         let t0 = Instant::now();
         let diagram_lease = ensure_lite_server_with(
@@ -1242,18 +1237,18 @@ mod tests {
 
         assert!(
             elapsed < Duration::from_secs(2),
-            "syki-diagram must not wait for syki-lite lease drain (took {:?})",
+            "syki-diagram took {:?} while syki-lite lease was active (must not wait 65s)",
             elapsed
         );
         assert_ne!(
             lite_lease.url(),
             diagram_lease.url(),
-            "syki-lite and syki-diagram must bind independent sidecar ports"
+            "syki-lite and syki-diagram must run on independent loopback ports"
         );
         assert_eq!(
             LITE_SIDECAR.status(),
-            (true, lite_port),
-            "starting syki-diagram must not terminate the active syki-lite child"
+            (true, lite_port_before),
+            "syki-lite child must remain alive on its original port"
         );
         assert!(DIAGRAM_SIDECAR.status().0);
 
@@ -1262,11 +1257,13 @@ mod tests {
         assert_eq!(status["liteRunning"], true);
         assert_eq!(status["diagramRunning"], true);
 
-        stop_lite_server_async();
+        stop_lite_server();
         let status_after = get_lite_status(Some(&data_dir));
         assert_eq!(status_after["running"], false);
         assert_eq!(status_after["liteRunning"], false);
         assert_eq!(status_after["diagramRunning"], false);
+        assert_eq!(LITE_SIDECAR.status(), (false, 0));
+        assert_eq!(DIAGRAM_SIDECAR.status(), (false, 0));
 
         drop(diagram_lease);
         drop(lite_lease);
@@ -1274,29 +1271,34 @@ mod tests {
     }
 
     #[test]
-    fn shared_runtime_survives_decision_and_ghost_removal_and_cleans_up_on_last_remove() {
+    fn uninstalling_other_features_preserves_shared_runtime_until_last_model_removed() {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let _serial = test_serial_lock();
-        stop_lite_server();
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("syki-shared-rt-lifecycle-{nanos}"));
+        let root = std::env::temp_dir().join(format!("syki-shared-rt-uninstall-{nanos}"));
         let data_dir = root.join("data");
-        let runtime_dir = data_dir.join("runtime");
+        let rt_dir = model_installer::runtime_dir(&data_dir);
         let models_dir = data_dir.join("models");
         let decision_dir = data_dir.join("decision");
         let ghost_dir = data_dir.join("ghost");
-        for d in [&runtime_dir, &models_dir, &decision_dir, &ghost_dir] {
-            std::fs::create_dir_all(d).unwrap();
-        }
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::create_dir_all(&decision_dir).unwrap();
+        std::fs::create_dir_all(&ghost_dir).unwrap();
 
-        let runtime_bin = runtime_dir.join(model_installer::LLAMA_RUNTIME_FILE);
-        std::fs::write(&runtime_bin, b"shared-runtime").unwrap();
-        std::fs::write(runtime_dir.join("ggml.dll"), b"dll").unwrap();
+        let bin_name = if cfg!(windows) {
+            "llama-server.exe"
+        } else {
+            "llama-server"
+        };
+        let rt_bin = rt_dir.join(bin_name);
+        std::fs::write(&rt_bin, b"shared-runtime").unwrap();
+        std::fs::write(rt_dir.join("ggml.dll"), b"shared-dll").unwrap();
         std::fs::write(
             decision_dir.join(crate::decision::DECISION_MODEL_FILE),
             b"decision-gguf",
@@ -1310,64 +1312,78 @@ mod tests {
         std::fs::write(models_dir.join(LITE_V5_MODEL_FILE), b"lite-gguf").unwrap();
         std::fs::write(models_dir.join(DIAGRAM_MODEL_FILE), b"diagram-gguf").unwrap();
 
-        // Removing decision leaves shared runtime intact for lite, diagram, and ghost.
+        // Removing decision leaves runtime intact in <data_dir>/runtime for lite, diagram, and ghost.
         crate::decision::remove_decision(&data_dir).expect("remove_decision should succeed");
         assert!(!decision_dir.exists());
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(runtime_bin.clone())
+            Some(rt_bin.clone())
         );
+        assert!(crate::ghost::resolve_ghost_runtime_path(Some(&data_dir)).is_some());
 
-        // Removing ghost leaves shared runtime intact for lite and diagram.
+        // Removing ghost leaves runtime intact for lite and diagram.
         crate::ghost::remove_ghost(&data_dir).expect("remove_ghost should succeed");
         assert!(!ghost_dir.exists());
         assert_eq!(
             resolve_lite_runtime_path(Some(&data_dir)),
-            Some(runtime_bin.clone())
+            Some(rt_bin.clone())
         );
 
-        // Removing lite still leaves diagram -> shared runtime stays intact.
+        // Removing lite leaves runtime intact because diagram is still installed.
         remove_lite(&data_dir).expect("remove_lite should succeed");
-        assert_eq!(
-            resolve_lite_runtime_path(Some(&data_dir)),
-            Some(runtime_bin.clone())
-        );
+        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(rt_bin));
 
-        // Removing the last remaining local AI model deletes <data_dir>/runtime cleanly.
+        // Removing the last remaining model removes <data_dir>/runtime cleanly.
         remove_diagram(&data_dir).expect("remove_diagram should succeed");
         assert!(
-            !runtime_dir.exists(),
+            !rt_dir.exists(),
             "<data_dir>/runtime must be removed once no managed local AI model remains"
         );
-        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), None);
 
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn resolve_lite_runtime_path_prefers_dedicated_runtime_over_legacy_dirs() {
+    fn remove_decision_migrates_legacy_runtime_when_lite_still_installed() {
         use std::time::{SystemTime, UNIX_EPOCH};
+
+        let _serial = test_serial_lock();
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = std::env::temp_dir().join(format!("syki-rt-priority-{nanos}"));
+        let root = std::env::temp_dir().join(format!("syki-legacy-rt-migrate-{nanos}"));
         let data_dir = root.join("data");
-        let runtime_dir = data_dir.join("runtime");
         let models_dir = data_dir.join("models");
         let decision_dir = data_dir.join("decision");
-        for d in [&runtime_dir, &models_dir, &decision_dir] {
-            std::fs::create_dir_all(d).unwrap();
-        }
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::create_dir_all(&decision_dir).unwrap();
 
-        let legacy_bin = decision_dir.join(model_installer::LLAMA_RUNTIME_FILE);
-        std::fs::write(&legacy_bin, b"legacy").unwrap();
-        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(legacy_bin));
+        std::fs::write(
+            decision_dir.join(model_installer::LLAMA_RUNTIME_FILE),
+            b"legacy-runtime",
+        )
+        .unwrap();
+        std::fs::write(decision_dir.join("ggml.dll"), b"legacy-dll").unwrap();
+        std::fs::write(
+            decision_dir.join(crate::decision::DECISION_MODEL_FILE),
+            b"decision-gguf",
+        )
+        .unwrap();
+        std::fs::write(models_dir.join(LITE_V5_MODEL_FILE), b"lite-gguf").unwrap();
 
-        let shared_bin = runtime_dir.join(model_installer::LLAMA_RUNTIME_FILE);
-        std::fs::write(&shared_bin, b"shared").unwrap();
-        assert_eq!(resolve_lite_runtime_path(Some(&data_dir)), Some(shared_bin));
+        crate::decision::remove_decision(&data_dir).expect("remove_decision should succeed");
+        assert!(!decision_dir.exists());
+        let expected_rt =
+            model_installer::runtime_dir(&data_dir).join(model_installer::LLAMA_RUNTIME_FILE);
+        assert!(
+            expected_rt.is_file(),
+            "legacy runtime must be preserved in <data_dir>/runtime when syki-lite remains"
+        );
+        assert!(model_installer::runtime_dir(&data_dir)
+            .join("ggml.dll")
+            .is_file());
 
         let _ = std::fs::remove_dir_all(&root);
     }

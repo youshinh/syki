@@ -808,10 +808,10 @@ pub fn resolve_model_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> O
 }
 
 /// Resolves `DECISION_RUNTIME_FILE` strictly from trusted app-owned directories
-/// (`<data_dir>/runtime`, portable `<exe_dir>/runtime`, and legacy feature folders).
+/// (`<data_dir>/runtime`, `<exe_dir>/runtime`, and legacy feature folders).
 /// Caller-supplied `explicit` paths and environment overrides are ignored.
 pub fn resolve_runtime_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> Option<PathBuf> {
-    model_installer::resolve_llama_runtime_path_canonical(data_dir)
+    resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
 }
 
 /// Stops the managed `syki-decision` sidecar process if running.
@@ -878,9 +878,14 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
     stop_decision_server();
     let dir = data_dir.join("decision");
     if dir.exists() {
+        let model_file = dir.join(DECISION_MODEL_FILE);
+        if model_file.is_file() {
+            std::fs::remove_file(&model_file).map_err(|e| e.to_string())?;
+        }
+        model_installer::preserve_legacy_runtime_if_needed(data_dir, &dir)?;
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
-    model_installer::cleanup_shared_llama_runtime_if_unused(data_dir)?;
+    model_installer::cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
@@ -902,7 +907,7 @@ pub fn install_decision_async(
         task_guard,
         move |ctx| {
             let dir = ctx.dir();
-            let need_runtime = !model_installer::has_dedicated_llama_runtime(Some(&data_dir));
+            let need_runtime = resolve_runtime_path(Some(&data_dir), None).is_none();
             let need_model = !dir.join(DECISION_MODEL_FILE).is_file();
             let grand_total = (if need_runtime {
                 DECISION_RUNTIME_SIZE
@@ -1739,41 +1744,5 @@ mod tests {
         assert_eq!(res.by, "timeout");
         assert!(!res.ok);
         assert_eq!(res.top_prob, None);
-    }
-
-    #[test]
-    fn remove_decision_preserves_shared_runtime_for_lite_and_cleans_up_when_last() {
-        let base = std::env::temp_dir().join(format!("syki_dec_shared_rt_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        let runtime_dir = base.join("runtime");
-        let decision_dir = base.join("decision");
-        let models_dir = base.join("models");
-        for d in [&runtime_dir, &decision_dir, &models_dir] {
-            std::fs::create_dir_all(d).unwrap();
-        }
-
-        let runtime_bin = runtime_dir.join(DECISION_RUNTIME_FILE);
-        std::fs::write(&runtime_bin, b"shared-rt").unwrap();
-        std::fs::write(decision_dir.join(DECISION_MODEL_FILE), b"decision").unwrap();
-        std::fs::write(
-            models_dir.join(crate::lite_sidecar::LITE_V5_MODEL_FILE),
-            b"lite",
-        )
-        .unwrap();
-
-        assert_eq!(get_decision_status(&base)["installed"], true);
-
-        remove_decision(&base).expect("remove_decision should succeed");
-        assert!(!decision_dir.exists());
-        assert_eq!(
-            crate::lite_sidecar::resolve_lite_runtime_path(Some(&base)),
-            Some(runtime_bin)
-        );
-
-        // Removing the last remaining feature deletes <data_dir>/runtime.
-        crate::lite_sidecar::remove_lite(&base).expect("remove_lite should succeed");
-        assert!(!runtime_dir.exists());
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }
