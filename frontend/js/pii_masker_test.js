@@ -674,3 +674,59 @@ console.log('pii_masker_test: all assertions passed');
   );
   assert.equal(u.missingTokens.length, 0);
 })();
+
+// ---- saveDictionary persistence & custom dictionary masking under default standard preset ----------
+(function testSaveDictionaryAndStandardPresetMasking() {
+  const map = Object.create(null);
+  const mockStorage = {
+    getItem(k) { return Object.prototype.hasOwnProperty.call(map, k) ? map[k] : null; },
+    setItem(k, v) { map[k] = String(v); }
+  };
+
+  assert.equal(typeof PM.saveDictionary, 'function', 'PiiMasker.saveDictionary must be exported');
+  const saved = PM.saveDictionary(mockStorage, [
+    { term: '  Project Apollo  ', category: 'project' },
+    { term: 'Project Apollo', category: 'org' },
+    { term: 'Acme Secret', category: 'org' },
+    { term: 'Codename X', category: 'custom' },
+    { term: '   ', category: 'custom' }
+  ]);
+  assert.deepEqual(saved, [
+    { term: 'Project Apollo', category: 'project' },
+    { term: 'Acme Secret', category: 'org' },
+    { term: 'Codename X', category: 'custom' }
+  ]);
+  assert.deepEqual(PM.loadDictionary(mockStorage), saved, 'loadDictionary must return normalized saved entries');
+
+  // Under default standard preset (groups.entities === false), custom dictionary entries MUST still mask.
+  const standardSettings = PM.normalizeMaskSettings(null);
+  assert.equal(standardSettings.preset, 'standard');
+  assert.equal(standardSettings.groups.entities, false);
+  const standardEnabled = PM.resolveEnabledCategories(standardSettings);
+  assert.equal(standardEnabled.custom, true, 'custom dictionary category must stay enabled under standard preset');
+
+  const input = 'Discuss Project Apollo with Acme Secret about Codename X.';
+  const masked = PM.maskText(input, {
+    customEntries: PM.loadDictionary(mockStorage),
+    enabledCategories: standardEnabled
+  });
+  assert.equal(masked.hitCount, 3);
+  assert.ok(!masked.maskedText.includes('Project Apollo'), 'project custom term must be masked under standard preset');
+  assert.ok(!masked.maskedText.includes('Acme Secret'), 'org custom term must be masked under standard preset');
+  assert.ok(!masked.maskedText.includes('Codename X'), 'custom term must be masked under standard preset');
+  assert.equal(PM.unmaskText(masked.maskedText, masked.mappings), input);
+
+  // When master PII masking is disabled, custom entries must NOT be masked.
+  const disabledEnabled = PM.resolveEnabledCategories({ enabled: false });
+  const unmasked = PM.maskText(input, {
+    customEntries: PM.loadDictionary(mockStorage),
+    enabledCategories: disabledEnabled
+  });
+  assert.equal(unmasked.hitCount, 0);
+  assert.equal(unmasked.maskedText, input);
+
+  // Null storage must not throw.
+  assert.deepEqual(PM.saveDictionary(null, [{ term: 'SafeTerm', category: 'custom' }]), [
+    { term: 'SafeTerm', category: 'custom' }
+  ]);
+})();

@@ -315,6 +315,59 @@ function makeFakeDom() {
     console.log('PASS: contextual status bar toggles and guarded encoding selection behave as expected');
   }
 
+  // 4. StatusAI paused prediction state: neutral styling, tooltip, popover explanation, and PII settings button
+  {
+    const { doc, win, trigger } = makeFakeDom();
+    const cfg = {
+      text: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' },
+      autocomplete: { enabled: true },
+      voice: { refine: { enabled: true } }
+    };
+    let openPiiSettingsCalls = 0;
+
+    const ctrl = StatusAI.create({
+      doc,
+      win,
+      t: (k) => k,
+      getConfig: () => cfg,
+      isConfigured: () => true,
+      isPiiActive: () => true,
+      actions: {
+        prediction: () => {},
+        voice: () => {},
+        pii: () => {},
+        openPiiSettings: () => { openPiiSettingsCalls += 1; }
+      }
+    });
+
+    ctrl.refresh();
+    ctrl.setPredict('paused', 'Paused due to personal data');
+    assert.strictEqual(trigger.textContent, 'statAiPaused');
+    assert.strictEqual(trigger.title, 'statAiTitlePaused');
+    assert.ok(trigger.classList.contains('status-ai-paused'), 'trigger must have neutral status-ai-paused class');
+    assert.ok(!trigger.classList.contains('status-ai-error'), 'paused state must not use error styling');
+
+    ctrl.open();
+    const pop = doc.getElementById('status-ai-pop');
+    const piiBtn = doc.getElementById('btn-status-ai-pii-settings');
+    assert.ok(pop && !pop.classList.contains('hidden'), 'popover opens in paused state');
+    assert.ok(piiBtn && !piiBtn.classList.contains('hidden'), 'PII settings action button is visible when paused');
+    assert.ok(piiBtn.parentNode && !piiBtn.parentNode.classList.contains('hidden'), 'paused explanation container is visible');
+    assert.strictEqual(piiBtn.parentNode.children[0].textContent, 'Paused due to personal data');
+
+    piiBtn.click();
+    assert.strictEqual(openPiiSettingsCalls, 1, 'clicking PII settings button must invoke openPiiSettings');
+    assert.strictEqual(ctrl.isOpen(), false, 'clicking PII settings button closes popover');
+
+    ctrl.setPredict('ok');
+    assert.ok(!trigger.classList.contains('status-ai-paused'), 'resetting to ok removes status-ai-paused');
+    assert.strictEqual(trigger.textContent, 'statAiCloud');
+    assert.ok(piiBtn.classList.contains('hidden'), 'PII settings action button hides when cleared');
+    assert.ok(piiBtn.parentNode.classList.contains('hidden'), 'paused explanation hides when cleared');
+
+    console.log('PASS: StatusAI paused state renders neutral badge, popover explanation, and PII settings button');
+  }
+
   console.log('\nAll status bar controls tests PASSED!');
 })().catch((err) => {
   console.error(err);
