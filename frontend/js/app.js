@@ -22992,6 +22992,9 @@ OUTPUT FORMAT:
     bindSettingsProviderControls();
     bindSettingsModelListControls();
     wireAppearanceControls();
+    if (typeof bindPluginsHubToolbarOnce === 'function') {
+      bindPluginsHubToolbarOnce();
+    }
 
     modal.querySelectorAll('.btn-get-gemini-key').forEach(btn => {
       btn.onclick = () => {
@@ -27225,12 +27228,223 @@ OUTPUT FORMAT:
     }
   }
 
+  function setPluginsHubStatus(message, options) {
+    const statusEl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('plugins-hub-status')
+      : null;
+    const text = message ? String(message) : '';
+    const canAnnounce = hasA11yAnnounce();
+    const shouldAnnounce = !options || options.announce !== false;
+    if (statusEl) {
+      if (!text) {
+        statusEl.textContent = '';
+        statusEl.classList.add('hidden');
+      } else {
+        statusEl.setAttribute('role', 'status');
+        statusEl.setAttribute('aria-live', canAnnounce ? 'off' : 'polite');
+        statusEl.textContent = text;
+        statusEl.classList.remove('hidden');
+      }
+    }
+    if (text && shouldAnnounce && canAnnounce) {
+      announcePluginsHub(text, 'polite');
+    }
+  }
+
+  function setPluginsHubError(message, options) {
+    const errorEl = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? document.getElementById('plugins-hub-error')
+      : null;
+    const text = message ? String(message) : '';
+    const canAnnounce = hasA11yAnnounce();
+    const shouldAnnounce = !options || options.announce !== false;
+    if (errorEl) {
+      if (!text) {
+        errorEl.textContent = '';
+        errorEl.classList.add('hidden');
+      } else {
+        errorEl.setAttribute('role', 'alert');
+        errorEl.setAttribute('aria-live', canAnnounce ? 'off' : 'assertive');
+        errorEl.textContent = text;
+        errorEl.classList.remove('hidden');
+      }
+    }
+    if (text && shouldAnnounce && canAnnounce) {
+      announcePluginsHub(text, 'assertive');
+    }
+  }
+
+  function isPluginsSafeMode() {
+    const preloadExt = window.__sykiPreload && window.__sykiPreload.ext;
+    return !!(preloadExt && preloadExt.safeMode);
+  }
+
+  function syncPluginsHubToolbarState() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const openBtn = document.getElementById('btn-plugins-open-folder');
+    const rescanBtn = document.getElementById('btn-plugins-rescan');
+    if (openBtn) {
+      openBtn.setAttribute('aria-label', t('pluginBtnOpenFolder'));
+    }
+    if (rescanBtn) {
+      const safeMode = isPluginsSafeMode();
+      if (safeMode) {
+        const notice = t('pluginRescanSafeMode');
+        rescanBtn.disabled = true;
+        rescanBtn.setAttribute('title', notice);
+        rescanBtn.setAttribute('aria-label', t('pluginBtnRescan') + ': ' + notice);
+      } else {
+        if (rescanBtn.dataset.rescanning !== 'true') {
+          rescanBtn.disabled = false;
+        }
+        rescanBtn.removeAttribute('title');
+        rescanBtn.setAttribute('aria-label', t('pluginBtnRescan'));
+      }
+    }
+  }
+
+  async function openPluginsFolder() {
+    setPluginsHubError('', { announce: false });
+    try {
+      if (!window.backend || typeof window.backend.openPluginsFolder !== 'function') {
+        throw new Error(t('pluginActionErrorGenericDetail'));
+      }
+      await window.backend.openPluginsFolder();
+      return true;
+    } catch (err) {
+      const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+      setPluginsHubError(t('pluginOpenFolderError', { detail }), { announce: true });
+      console.warn('openPluginsFolder failed:', err);
+      return false;
+    }
+  }
+
+  async function rescanPlugins() {
+    if (isPluginsSafeMode()) {
+      setPluginsHubError('', { announce: false });
+      setPluginsHubStatus(t('pluginRescanSafeMode'), { announce: true });
+      return [];
+    }
+    setPluginsHubError('', { announce: false });
+    try {
+      const discovered = (window.backend && typeof window.backend.listPlugins === 'function')
+        ? await window.backend.listPlugins()
+        : [];
+      const entries = Array.isArray(discovered) ? discovered : [];
+      const validIds = [];
+      for (let i = 0; i < entries.length; i += 1) {
+        if (entries[i] && entries[i].id) {
+          validIds.push(String(entries[i].id));
+        }
+      }
+      const validSet = new Set(validIds);
+      for (const id of Array.from(dismissedPluginNotices)) {
+        if (!validSet.has(id)) {
+          dismissedPluginNotices.delete(id);
+        }
+      }
+
+      let statuses = [];
+      if (pluginPlatformState || entries.length > 0) {
+        const { platform } = await ensurePluginPlatform();
+        if (typeof platform.pluginManager.prune === 'function') {
+          platform.pluginManager.prune(validIds);
+        }
+        const existingStatuses = typeof platform.pluginManager.getStatus === 'function'
+          ? platform.pluginManager.getStatus()
+          : [];
+        const existingById = new Map();
+        for (let i = 0; i < existingStatuses.length; i += 1) {
+          const item = existingStatuses[i];
+          if (item && item.id) {
+            existingById.set(String(item.id), item);
+          }
+        }
+        const toLoad = [];
+        for (let i = 0; i < entries.length; i += 1) {
+          const entry = entries[i];
+          if (!entry || !entry.id) continue;
+          const existing = existingById.get(String(entry.id));
+          if (!existing || (existing.status !== 'active' && existing.status !== 'isolated')) {
+            toLoad.push(entry);
+          }
+        }
+        if (toLoad.length > 0 && typeof platform.pluginManager.loadAll === 'function') {
+          await platform.pluginManager.loadAll(toLoad);
+        }
+        statuses = typeof platform.pluginManager.getStatus === 'function'
+          ? platform.pluginManager.getStatus()
+          : [];
+      }
+
+      updatePluginStatusPill(statuses);
+      await refreshPluginsHub();
+      const statusMsg = statuses.length > 0
+        ? t('pluginRescanFound', { count: statuses.length })
+        : t('pluginRescanNone');
+      setPluginsHubStatus(statusMsg, { announce: true });
+      return statuses;
+    } catch (err) {
+      const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+      setPluginsHubError(t('pluginRescanError', { detail }), { announce: true });
+      console.warn('rescanPlugins failed:', err);
+      return null;
+    }
+  }
+
+  function bindPluginsHubToolbarOnce() {
+    if (typeof document === 'undefined' || typeof document.getElementById !== 'function') return;
+    const openBtn = document.getElementById('btn-plugins-open-folder');
+    const rescanBtn = document.getElementById('btn-plugins-rescan');
+    syncPluginsHubToolbarState();
+
+    if (openBtn && openBtn.dataset.pluginsToolbarBound !== 'true') {
+      openBtn.dataset.pluginsToolbarBound = 'true';
+      openBtn.addEventListener('click', async () => {
+        const hadFocus = typeof document !== 'undefined' && document.activeElement === openBtn;
+        openBtn.disabled = true;
+        try {
+          await openPluginsFolder();
+        } finally {
+          openBtn.disabled = false;
+          if (hadFocus && isPluginsHubFocusLost() && typeof openBtn.focus === 'function') {
+            openBtn.focus();
+          }
+        }
+      });
+    }
+
+    if (rescanBtn && rescanBtn.dataset.pluginsToolbarBound !== 'true') {
+      rescanBtn.dataset.pluginsToolbarBound = 'true';
+      rescanBtn.addEventListener('click', async () => {
+        const hadFocus = typeof document !== 'undefined' && document.activeElement === rescanBtn;
+        rescanBtn.dataset.rescanning = 'true';
+        rescanBtn.disabled = true;
+        rescanBtn.textContent = t('pluginBtnRescanning');
+        try {
+          await rescanPlugins();
+        } finally {
+          rescanBtn.dataset.rescanning = 'false';
+          rescanBtn.textContent = t('pluginBtnRescan');
+          syncPluginsHubToolbarState();
+          if (hadFocus && !rescanBtn.disabled && isPluginsHubFocusLost() && typeof rescanBtn.focus === 'function') {
+            rescanBtn.focus();
+          }
+        }
+      });
+    }
+  }
+
   async function refreshPluginsHub() {
     const listEl = document.getElementById('plugins-list');
     const emptyEl = document.getElementById('plugins-empty-state');
     const errorEl = document.getElementById('plugins-hub-error');
     const countEl = document.getElementById('plugins-count-badge');
     if (!listEl || !emptyEl) return;
+
+    if (typeof bindPluginsHubToolbarOnce === 'function') {
+      bindPluginsHubToolbarOnce();
+    }
 
     const liveFocus = capturePluginsHubFocus(listEl);
     const pendingFocus = listEl.__pendingPluginsHubFocus || null;
@@ -27463,6 +27677,27 @@ OUTPUT FORMAT:
         actions.appendChild(allowBtn);
         card.appendChild(actions);
       } else if (rec.status === 'active') {
+        const grantedPerms = Array.isArray(rec.grantedPermissions) ? rec.grantedPermissions : [];
+        if (grantedPerms.length === 0) {
+          const noPermEl = document.createElement('p');
+          noPermEl.className = 'plugin-card-desc';
+          noPermEl.textContent = t('pluginPermNone');
+          card.appendChild(noPermEl);
+        } else {
+          const permWrap = document.createElement('div');
+          permWrap.className = 'plugin-perm-badges';
+          permWrap.setAttribute('role', 'list');
+          permWrap.setAttribute('aria-label', t('pluginGrantedPermsLabel') + ': ' + pluginDisplayName);
+          for (let j = 0; j < grantedPerms.length; j += 1) {
+            const permBadge = document.createElement('span');
+            permBadge.className = 'plugin-perm-badge';
+            permBadge.setAttribute('role', 'listitem');
+            permBadge.textContent = formatPluginPermission(grantedPerms[j]);
+            permWrap.appendChild(permBadge);
+          }
+          card.appendChild(permWrap);
+        }
+
         const row = document.createElement('div');
         row.className = 'plugin-card-row';
 
@@ -27539,14 +27774,19 @@ OUTPUT FORMAT:
         const actions = document.createElement('div');
         actions.className = 'plugin-card-actions';
 
+        const devHelpId = 'plugin-dev-help-' + safeId + '-' + i;
+        const devTooltip = t('pluginDevModeTooltip');
         const devLabel = document.createElement('label');
         devLabel.className = 'plugin-dev-toggle';
+        devLabel.setAttribute('title', devTooltip);
         const devInput = document.createElement('input');
         devInput.type = 'checkbox';
         devInput.checked = Boolean(rec.devMode);
         devInput.dataset.pluginAction = 'dev-mode';
         const devModeLabel = t('pluginDevMode');
         devInput.setAttribute('aria-label', devModeLabel + ': ' + pluginDisplayName);
+        devInput.setAttribute('title', devTooltip);
+        devInput.setAttribute('aria-describedby', devHelpId);
         devInput.addEventListener('change', async () => {
           const hadFocus = typeof document !== 'undefined' && document.activeElement === devInput;
           const desired = Boolean(devInput.checked);
@@ -27607,6 +27847,27 @@ OUTPUT FORMAT:
 
         row.appendChild(actions);
         card.appendChild(row);
+
+        const devHelpEl = document.createElement('p');
+        devHelpEl.id = devHelpId;
+        devHelpEl.className = 'plugin-dev-help';
+        devHelpEl.textContent = t('pluginDevModeHelp');
+        card.appendChild(devHelpEl);
+
+        if (rec.sha256) {
+          const details = document.createElement('details');
+          details.className = 'plugin-tech-details';
+          const summary = document.createElement('summary');
+          const techDetailsLabel = t('pluginTechDetails');
+          summary.textContent = techDetailsLabel;
+          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
+          const techBody = document.createElement('div');
+          techBody.className = 'plugin-tech-body';
+          techBody.textContent = 'sha256:' + rec.sha256;
+          details.appendChild(summary);
+          details.appendChild(techBody);
+          card.appendChild(details);
+        }
       } else if (rec.status === 'isolated') {
         const row = document.createElement('div');
         row.className = 'plugin-card-row';
@@ -27645,8 +27906,60 @@ OUTPUT FORMAT:
           }
         });
         actions.appendChild(resetBtn);
+
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn-secondary';
+        revokeBtn.dataset.pluginAction = 'revoke';
+        const revokeLabel = t('pluginBtnRevoke');
+        revokeBtn.textContent = revokeLabel;
+        revokeBtn.setAttribute('aria-label', revokeLabel + ': ' + pluginDisplayName);
+        revokeBtn.addEventListener('click', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === revokeBtn;
+          if (hadFocus) {
+            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+          }
+          revokeBtn.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
+          try {
+            await revokeAndUnloadPlugin(rec.id);
+          } catch (err) {
+            listEl.__pendingPluginsHubFocus = null;
+            revokeBtn.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof revokeBtn.focus === 'function') {
+              revokeBtn.focus();
+            }
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
+            console.warn('revokeAndUnloadPlugin failed:', err);
+          }
+        });
+        actions.appendChild(revokeBtn);
+
         row.appendChild(actions);
         card.appendChild(row);
+
+        if (rec.lastError) {
+          const errDesc = document.createElement('p');
+          errDesc.className = 'plugin-isolated-error';
+          errDesc.textContent = t('pluginIsolatedErrorLabel', { detail: rec.lastError });
+          card.appendChild(errDesc);
+        }
+
+        if (rec.sha256) {
+          const details = document.createElement('details');
+          details.className = 'plugin-tech-details';
+          const summary = document.createElement('summary');
+          const techDetailsLabel = t('pluginTechDetails');
+          summary.textContent = techDetailsLabel;
+          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
+          const techBody = document.createElement('div');
+          techBody.className = 'plugin-tech-body';
+          techBody.textContent = 'sha256:' + rec.sha256;
+          details.appendChild(summary);
+          details.appendChild(techBody);
+          card.appendChild(details);
+        }
       } else {
         if (rec.lastError || rec.policyReason) {
           const desc = document.createElement('p');
@@ -27814,6 +28127,12 @@ OUTPUT FORMAT:
         async refreshUi() {
           updatePluginStatusPill();
           await refreshPluginsHub();
+        },
+        async rescan() {
+          return await rescanPlugins();
+        },
+        async openFolder() {
+          return await openPluginsFolder();
         },
         async remove(pluginId) {
           if (!pluginPlatformState) return;
