@@ -19,7 +19,6 @@
 
   const SECTION_TOGGLES = {
     sectionAutocomplete: 'cfg-auto-enabled',
-    sectionVisionOCR: 'cfg-paste-image-ocr',
     sectionSemantic: 'cfg-semantic-enabled'
   };
 
@@ -257,6 +256,15 @@
         const modelName = modelEl ? String(modelEl.value || '').trim() : '';
         if (modelName) {
           badge.textContent = modelName.length > 26 ? modelName.slice(0, 24) + '...' : modelName;
+          badge.classList.add('is-on');
+          badge.classList.remove('is-off', 'hidden');
+          return;
+        }
+      }
+      if (key === 'sectionDiagrams') {
+        const localCb = doc.getElementById('cfg-syki-diagram-enabled');
+        if (localCb && localCb.checked && !localCb.disabled) {
+          badge.textContent = tLabel(doc, 'sykiDiagramDestLocal', 'Local diagram model');
           badge.classList.add('is-on');
           badge.classList.remove('is-off', 'hidden');
           return;

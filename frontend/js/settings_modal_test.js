@@ -855,5 +855,90 @@ function makeEl(initialClasses = []) {
     }
   }
 
-  console.log('settings_modal_test: 17 passed');
+  // Test 18: Consolidated paste rules, deduplicated speech inputs, immediate-apply cues, plain-language copy, and diagram tab aliases
+  {
+    const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const paneGeneralStart = settingsHtml.indexOf('id="pane-general"');
+    const paneModelStart = settingsHtml.indexOf('id="pane-model"');
+    const subheadPasteIdx = settingsHtml.indexOf('data-i18n="subheadPaste"');
+    const pasteHtmlIdx = settingsHtml.indexOf('id="cfg-paste-html-md"');
+    const pasteOcrIdx = settingsHtml.indexOf('id="cfg-paste-image-ocr"');
+    const commentStyleIdx = settingsHtml.indexOf('id="cfg-comment-style"');
+
+    assert.ok(subheadPasteIdx > paneGeneralStart && subheadPasteIdx < paneModelStart, 'subheadPaste must be in #pane-general');
+    assert.ok(pasteHtmlIdx > subheadPasteIdx && pasteHtmlIdx < commentStyleIdx, '#cfg-paste-html-md must be under subheadPaste');
+    assert.ok(pasteOcrIdx > pasteHtmlIdx && pasteOcrIdx < commentStyleIdx, '#cfg-paste-image-ocr must sit next to #cfg-paste-html-md under subheadPaste');
+
+    assert.strictEqual(settingsHtml.includes('id="cfg-speech-language"'), false, 'duplicate #cfg-speech-language must be removed');
+    assert.strictEqual(settingsHtml.includes('id="cfg-speech-prompt"'), false, 'duplicate #cfg-speech-prompt must be removed');
+    assert.ok(settingsHtml.includes('id="cfg-voice-language"'), '#cfg-voice-language must remain');
+    assert.ok(settingsHtml.includes('id="cfg-voice-prompt"'), '#cfg-voice-prompt must remain');
+
+    const immediateGroups = [
+      'id="syki-lite-local-box"',
+      'id="syki-diagram-local-box"',
+      'id="btn-pii-filter-install"',
+      'id="ghost-local-box"',
+      'id="decision-local-box"',
+      'id="speech-model-actions-rt"',
+      'id="speech-model-actions-bt"',
+      'id="btn-speech-runtime-install"',
+      'id="speech-addon-row-diarize"',
+      'id="speech-addon-row-enhance"',
+      'id="speech-addon-row-vad"',
+      'id="sendto-card"',
+      'id="filetypes-card"',
+      'id="plugins-section"',
+    ];
+    for (const marker of immediateGroups) {
+      const idx = settingsHtml.indexOf(marker);
+      assert.ok(idx !== -1, `missing immediate group marker: ${marker}`);
+      const windowSlice = settingsHtml.slice(Math.max(0, idx - 250), idx + 1500);
+      assert.ok(
+        windowSlice.includes('data-i18n="settingsAppliesImmediately"'),
+        `expected settingsAppliesImmediately cue near ${marker}`
+      );
+    }
+
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nCtx = {};
+    require('vm').runInNewContext(i18nSrc + '\nthis.I18N = I18N;', i18nCtx);
+    for (const lang of ['en', 'ja']) {
+      const dict = i18nCtx.I18N[lang];
+      assert.ok(dict.sectionDiagrams && dict.sectionDiagrams.trim().length > 0, `${lang}.sectionDiagrams must be non-empty`);
+      assert.strictEqual(/ggml/i.test(dict.speechModelPathLabel), false, `${lang}.speechModelPathLabel must not contain ggml`);
+      assert.strictEqual(/SHA-?256/i.test(dict.speechModelShaLabel), false, `${lang}.speechModelShaLabel must not contain SHA-256`);
+      assert.strictEqual(/360\s*ms|output tokens|出力トークン/i.test(dict.actionIntentRouterHint), false, `${lang}.actionIntentRouterHint must not contain token/ms jargon`);
+    }
+
+    const makeStubEl = (id) => {
+      const classes = new Set();
+      return {
+        id,
+        classList: {
+          add: (c) => classes.add(c),
+          remove: (c) => classes.delete(c),
+          toggle: (c, on) => { if (on === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (on) classes.add(c); else classes.delete(c); },
+          contains: (c) => classes.has(c),
+        },
+      };
+    };
+    const paneGeneral = makeStubEl('pane-general');
+    const paneMedia = makeStubEl('pane-media');
+    const tabBtnGeneral = makeStubEl('tab-btn-general');
+    const tabBtnMedia = makeStubEl('tab-btn-media');
+    const byId = { 'pane-general': paneGeneral, 'pane-media': paneMedia, 'tab-btn-general': tabBtnGeneral, 'tab-btn-media': tabBtnMedia };
+    const doc = { getElementById: (id) => byId[id] || null };
+    const modal = SykiSettingsModal.create({
+      document: doc,
+      window: {},
+      getConfig: () => ({ general: {} }),
+      getElements: () => ({ paneGeneral, paneMedia, tabBtnGeneral, tabBtnMedia }),
+    });
+    modal.switchTab('diagrams');
+    assert.strictEqual(tabBtnMedia.classList.contains('active'), true, 'switchTab("diagrams") activates Media tab');
+    assert.strictEqual(paneMedia.classList.contains('hidden'), false, 'switchTab("diagrams") reveals #pane-media');
+  }
+
+  console.log('settings_modal_test: 18 passed');
 })();

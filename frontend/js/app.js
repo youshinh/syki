@@ -20768,14 +20768,14 @@ OUTPUT FORMAT:
     if (urlEl) urlEl.value = 'syki-ghost://local';
     if (modEl) modEl.value = 'syki-ghost';
     if (keyEl) keyEl.value = '';
-    if (!config.autocomplete) config.autocomplete = {};
-    config.autocomplete.enabled = true;
-    config.autocomplete.baseUrl = 'syki-ghost://local';
-    config.autocomplete.model = 'syki-ghost';
-    config.autocomplete.apiKey = '';
-    config.autocomplete.delayMs = 350;
-    config.autocomplete.maxTokens = 24;
     if (persistNow) {
+      if (!config.autocomplete) config.autocomplete = {};
+      config.autocomplete.enabled = true;
+      config.autocomplete.baseUrl = 'syki-ghost://local';
+      config.autocomplete.model = 'syki-ghost';
+      config.autocomplete.apiKey = '';
+      config.autocomplete.delayMs = 350;
+      config.autocomplete.maxTokens = 24;
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
@@ -20790,6 +20790,13 @@ OUTPUT FORMAT:
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
+    }
+    if (typeof ensureSettingsModal === 'function') {
+      const ctrl = ensureSettingsModal();
+      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
+    }
+    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
+      window.SettingsCompact.refreshBadges(document);
     }
     return true;
   }
@@ -20808,8 +20815,14 @@ OUTPUT FORMAT:
       ghostLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = ghostDownloading || !!(st && st.installing);
-      const isActivePreset = !!(config.autocomplete && config.autocomplete.enabled &&
-        String(config.autocomplete.baseUrl || '').toLowerCase().startsWith('syki-ghost://'));
+      const enEl = document.getElementById('cfg-auto-enabled');
+      const urlEl = document.getElementById('cfg-auto-base-url');
+      const modalEl = document.getElementById('settings-modal');
+      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+      const useForm = !!(enEl && urlEl && (modalOpen || String(urlEl.value || '').trim()));
+      const autoEnabled = useForm ? !!enEl.checked : !!(config.autocomplete && config.autocomplete.enabled);
+      const autoBaseUrl = useForm ? String(urlEl.value || '') : String((config.autocomplete && config.autocomplete.baseUrl) || '');
+      const isActivePreset = !!(autoEnabled && autoBaseUrl.toLowerCase().startsWith('syki-ghost://'));
       if (installBtn) {
         installBtn.hidden = installed || installing;
         installBtn.disabled = false;
@@ -20949,8 +20962,8 @@ OUTPUT FORMAT:
     }
     if (useBtn) {
       useBtn.onclick = async () => {
-        const saved = await applySykiGhostPreset(true);
-        if (saved) showMessage(t('ghostSwitched'), 2500);
+        const applied = await applySykiGhostPreset(false);
+        if (applied) showMessage(t('ghostSwitched'), 2500);
         await refreshGhostLocalUi();
       };
     }
@@ -20996,12 +21009,12 @@ OUTPUT FORMAT:
     if (urlEl) urlEl.value = 'syki-decision://local';
     if (modEl) modEl.value = 'syki-decision-v2';
     if (keyEl) keyEl.value = '';
-    if (!config.action) config.action = {};
-    config.action.intentRouter = true;
-    config.action.baseUrl = 'syki-decision://local';
-    config.action.model = 'syki-decision-v2';
-    config.action.apiKey = '';
     if (persistNow) {
+      if (!config.action) config.action = {};
+      config.action.intentRouter = true;
+      config.action.baseUrl = 'syki-decision://local';
+      config.action.model = 'syki-decision-v2';
+      config.action.apiKey = '';
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
@@ -21016,6 +21029,13 @@ OUTPUT FORMAT:
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
       return saved;
+    }
+    if (typeof ensureSettingsModal === 'function') {
+      const ctrl = ensureSettingsModal();
+      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
+    }
+    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
+      window.SettingsCompact.refreshBadges(document);
     }
     return true;
   }
@@ -21075,9 +21095,15 @@ OUTPUT FORMAT:
       decisionLastStatus = st || null;
       const installed = !!(st && st.installed);
       const installing = decisionDownloading || !!(st && st.installing);
-      const isActivePreset = !!(config.action &&
-        (String(config.action.baseUrl || '').toLowerCase().startsWith('syki-decision://') ||
-          String(config.action.model || '').toLowerCase().startsWith('syki-decision')));
+      const urlEl = document.getElementById('cfg-action-base-url');
+      const modEl = document.getElementById('cfg-action-model');
+      const modalEl = document.getElementById('settings-modal');
+      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+      const useForm = !!(urlEl && modEl && (modalOpen || String(urlEl.value || '').trim() || String(modEl.value || '').trim()));
+      const actionBaseUrl = useForm ? String(urlEl.value || '') : String((config.action && config.action.baseUrl) || '');
+      const actionModel = useForm ? String(modEl.value || '') : String((config.action && config.action.model) || '');
+      const isActivePreset = !!(actionBaseUrl.toLowerCase().startsWith('syki-decision://') ||
+        actionModel.toLowerCase().startsWith('syki-decision'));
       if (installBtn) {
         installBtn.hidden = installed || installing;
         installBtn.disabled = false;
@@ -21215,8 +21241,8 @@ OUTPUT FORMAT:
     }
     if (useBtn) {
       useBtn.onclick = async () => {
-        const saved = await applySykiDecisionPreset(true);
-        if (saved) showMessage(t('decisionSwitched'), 2500);
+        const applied = await applySykiDecisionPreset(false);
+        if (applied) showMessage(t('decisionSwitched'), 2500);
         await refreshDecisionLocalUi();
       };
     }

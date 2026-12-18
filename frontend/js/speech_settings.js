@@ -175,6 +175,16 @@
     return sel && sel.options && sel.options.length > 0 ? sel.value : savedModel[key];
   }
 
+  function extractWhisperLanguage(raw) {
+    const first = String(raw || '')
+      .split(/[\s,、，]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)[0] || '';
+    if (!first) return '';
+    const base = first.split(/[-_]/)[0].toLowerCase();
+    return base || first;
+  }
+
   // What the settings screen shows for one profile, in the shape config.voice stores it. The advanced options are shared: both profiles
   // carry the same.
   function readUI(key) {
@@ -188,9 +198,9 @@
         modelPath: get('cfg-speech-model-path' + sfx).trim(),
         customUrl: get('cfg-speech-model-url' + sfx).trim(),
         customSha256: get('cfg-speech-model-sha' + sfx).trim(),
-        language: get('cfg-speech-language').trim(),
+        language: extractWhisperLanguage(get('cfg-voice-language')),
         threads: savedThreads,
-        prompt: get('cfg-speech-prompt').trim(),
+        prompt: get('cfg-voice-prompt').trim(),
         cloudFallback: checked('cfg-speech-cloud-fallback'),
         diarize: checked('cfg-speech-diarize'),
         enhance: checked('cfg-speech-enhance'),
@@ -224,9 +234,20 @@
     });
     // the advanced options are shared; the batch profile's block is where a config saved before the profiles kept them
     const shared = profileOfConfig(voice, 'batch').whisper;
-    set('cfg-speech-language', shared.language);
+    const langEl = $('cfg-voice-language');
+    if (langEl && !String(langEl.value || '').trim()) {
+      const codes = Array.isArray(voice.languageCodes)
+        ? voice.languageCodes.map((s) => String(s || '').trim()).filter(Boolean)
+        : [];
+      langEl.value = codes.length > 0 ? codes.join(', ') : (shared.language || '');
+    }
     savedThreads = shared.threads;
-    set('cfg-speech-prompt', shared.prompt);
+    const promptEl = $('cfg-voice-prompt');
+    if (promptEl && !String(promptEl.value || '').trim()) {
+      promptEl.value = (typeof voice.prompt === 'string' && voice.prompt.trim())
+        ? voice.prompt
+        : (shared.prompt || '');
+    }
     const cf = $('cfg-speech-cloud-fallback');
     if (cf) cf.checked = shared.cloudFallback;
     const dia = $('cfg-speech-diarize');
@@ -919,7 +940,7 @@
       on('btn-speech-model-cancel' + p.sfx, 'click', () => cancelInstall('model' + p.sfx));
       on('btn-speech-model-remove' + p.sfx, 'click', () => removePart('model' + p.sfx));
     });
-    on('cfg-speech-language', 'input', scheduleRefresh);
+    on('cfg-voice-language', 'input', scheduleRefresh);
     on('cfg-speech-cloud-fallback', 'change', updatePanelVisibility);
     on('btn-speech-runtime-install', 'click', () => startInstall('runtime'));
     on('btn-speech-runtime-cancel', 'click', () => cancelInstall('runtime'));
