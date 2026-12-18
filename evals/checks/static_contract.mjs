@@ -298,24 +298,33 @@ export function findDuplicateCssSelectors(cssText) {
 }
 
 export function checkCssDuplicateSelectors(repoRoot) {
-  const stylePath = path.join(repoRoot, 'frontend', 'css', 'style.css');
-  if (!fs.existsSync(stylePath)) {
-    return { ok: false, status: 'fail', detail: 'frontend/css/style.css missing' };
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css missing' };
   }
-  const src = fs.readFileSync(stylePath, 'utf8');
-  const duplicates = findDuplicateCssSelectors(src);
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  if (cssFiles.length === 0) {
+    return { ok: false, status: 'fail', detail: 'no .css files in frontend/css' };
+  }
+  const allDuplicates = [];
+  for (const p of cssFiles) {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const duplicates = findDuplicateCssSelectors(fs.readFileSync(p, 'utf8'));
+    for (const d of duplicates) {
+      allDuplicates.push({ file: rel, selector: d.selector, lines: d.lines });
+    }
+  }
   return {
-    ok: duplicates.length === 0,
-    status: duplicates.length === 0 ? 'pass' : 'fail',
-    detail: duplicates.length === 0
-      ? '0 duplicate top-level selectors in frontend/css/style.css'
-      : `duplicate top-level selectors (${duplicates.length}) in frontend/css/style.css: ${duplicates.slice(0, 8).map((d) => `${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
+    ok: allDuplicates.length === 0,
+    status: allDuplicates.length === 0 ? 'pass' : 'fail',
+    detail: allDuplicates.length === 0
+      ? `0 duplicate top-level selectors across ${cssFiles.length} CSS file(s) in frontend/css`
+      : `duplicate top-level selectors (${allDuplicates.length}): ${allDuplicates.slice(0, 8).map((d) => `${d.file}: ${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
   };
 }
 
 // Public user.css semantic hooks (frontend/resources/syki/references/config-and-css.md)
-// and contrast-test-pinned tokens (tests/contrast_tokens_test.mjs) that must remain defined
-// even if no stylesheet references them via var().
+// that must remain defined even if no stylesheet references them via var().
 export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
   // Documented user.css semantic variables — Background
   '--bg-main',
@@ -346,12 +355,9 @@ export const UNUSED_CSS_TOKEN_ALLOWLIST = new Set([
   '--radius-md',
   '--radius-lg',
   '--radius-pill',
-  // Test-pinned tokens verified by tests/contrast_tokens_test.mjs
-  '--bg-line-num',
-  '--border-statusbar-badge',
 ]);
 
-const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates', 'tests'];
+const CSS_TOKEN_CONSUMER_DIRS = ['frontend', 'crates'];
 
 export function checkUnusedCssTokens(repoRoot) {
   const cssDir = path.join(repoRoot, 'frontend', 'css');
