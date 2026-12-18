@@ -900,7 +900,11 @@ function makeEl(initialClasses = []) {
       );
     }
 
-    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nSrc = [
+      fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8'),
+    ].join('\n');
     const i18nCtx = {};
     require('vm').runInNewContext(i18nSrc + '\nthis.I18N = I18N;', i18nCtx);
     for (const lang of ['en', 'ja']) {

@@ -990,6 +990,8 @@ export function checkFrontendJsReferences(repoRoot) {
   };
 }
 
+const SYNC_BODY_BOOT_JS = new Set(['js/boot_look.js']);
+
 function stripRustCfgTest(src) {
   const idx = src.search(/^[ \t]*#\[cfg\(test\)\]/m);
   return idx >= 0 ? src.slice(0, idx) : src;
@@ -1006,7 +1008,7 @@ function collectInlinedHtmlAssets(html) {
   const scriptRe = /<script\b[^>]*src=["'](js\/[^"']+)["'][^>]*>\s*<\/script>/gi;
   while ((m = scriptRe.exec(html))) {
     const rel = m[1].split(/[?#]/)[0];
-    inlined.add(rel);
+    if (!SYNC_BODY_BOOT_JS.has(rel)) inlined.add(rel);
   }
   return inlined;
 }
@@ -1420,6 +1422,8 @@ function walkNonBinaryFiles(dir, excludePaths, options = {}) {
 
 export function checkI18nContract(repoRoot) {
   const i18nPath = path.join(repoRoot, 'frontend', 'js', 'i18n.js');
+  const i18nEnPath = path.join(repoRoot, 'frontend', 'js', 'i18n_en.js');
+  const i18nJaPath = path.join(repoRoot, 'frontend', 'js', 'i18n_ja.js');
   if (!fs.existsSync(i18nPath)) {
     return { ok: false, status: 'fail', detail: 'frontend/js/i18n.js missing' };
   }
@@ -1427,7 +1431,10 @@ export function checkI18nContract(repoRoot) {
   let enKeys;
   let jaKeys;
   try {
-    const src = fs.readFileSync(i18nPath, 'utf8');
+    const parts = [fs.readFileSync(i18nPath, 'utf8')];
+    if (fs.existsSync(i18nEnPath)) parts.push(fs.readFileSync(i18nEnPath, 'utf8'));
+    if (fs.existsSync(i18nJaPath)) parts.push(fs.readFileSync(i18nJaPath, 'utf8'));
+    const src = parts.join('\n');
     const I18N = vm.runInNewContext(`${src}\n;I18N;`, {});
     if (!I18N || !I18N.en || !I18N.ja) {
       return { ok: false, status: 'fail', detail: 'I18N.en or I18N.ja missing' };

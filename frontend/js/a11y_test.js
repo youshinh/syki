@@ -12,7 +12,7 @@ console.log('=== a11y.js ===');
 const FRONTEND_DIR = path.resolve(__dirname, '..');
 
 function loadI18n() {
-  const src = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'i18n.js'), 'utf8');
+  const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(FRONTEND_DIR, 'js', f), 'utf8')).join('\n');
   const ctx = { window: {} };
   vm.runInNewContext(src + '\nwindow.I18N = I18N;', ctx);
   return ctx.window.I18N;
@@ -1682,7 +1682,7 @@ console.log('a11y_test: all assertions passed');
     const statEncoding = createDomNode('BUTTON', 'stat-encoding', [], {});
     statEncoding.textContent = 'UTF-8';
 
-    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
     const t = (key, vars) => {
       let s = (I18N.en && I18N.en[key]) || key;

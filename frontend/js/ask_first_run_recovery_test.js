@@ -457,7 +457,7 @@ function createHarness(opts = {}) {
   {
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
     const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
-    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     assert.match(indexHtml, /id="btn-ai-choice-lite"[^>]*>Install syki-lite \(~2\.5 GB\)<\/button>/);
     assert.match(settingsHtml, /id="btn-lite-install"[^>]*>モデルをダウンロード \(約2\.5 GB\)<\/button>/);
     assert.match(i18nSrc, /aiChoiceLite:\s*"Install syki-lite \(~2\.5 GB\)"/);

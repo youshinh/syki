@@ -80,445 +80,60 @@ fn minify_css(src: &str) -> String {
     out
 }
 
-fn is_js_ident_start(b: u8) -> bool {
-    b.is_ascii_alphabetic() || b == b'_' || b == b'$' || b >= 0x80
-}
-
-fn is_js_ident_part(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'$' || b >= 0x80
-}
-
-fn is_regex_preceding_keyword(ident: &str) -> bool {
-    matches!(
-        ident,
-        "return"
-            | "case"
-            | "throw"
-            | "in"
-            | "of"
-            | "instanceof"
-            | "typeof"
-            | "void"
-            | "delete"
-            | "new"
-            | "yield"
-            | "await"
-            | "else"
-            | "do"
-            | "export"
-            | "default"
-    )
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PrevToken {
-    RegexAllowed,
-    ExprEnd,
-}
-
-fn needs_space_between(prev: u8, next: u8, prev_was_number: bool) -> bool {
-    if is_js_ident_part(prev) && is_js_ident_part(next) {
-        return true;
-    }
-    if prev_was_number && next == b'.' {
-        return true;
-    }
-    matches!(
-        (prev, next),
-        (b'+', b'+') | (b'-', b'-') | (b'/', b'/') | (b'/', b'*') | (b'<', b'!') | (b'-', b'>')
-    )
-}
-
-fn can_drop_newline_after(last_byte: Option<u8>, last_was_inc_dec: bool) -> bool {
-    if last_was_inc_dec {
-        return false;
-    }
-    matches!(
-        last_byte,
-        None | Some(
-            b'{' | b'('
-                | b'['
-                | b','
-                | b';'
-                | b':'
-                | b'?'
-                | b'='
-                | b'&'
-                | b'|'
-                | b'^'
-                | b'!'
-                | b'~'
-                | b'<'
-                | b'>'
-                | b'*'
-                | b'%'
-                | b'.'
-        )
-    )
-}
-
-fn minify_js_safe(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let len = bytes.len();
-    let mut out = Vec::with_capacity(len);
-    let mut i = 0usize;
-    let mut prev_token = PrevToken::RegexAllowed;
-    let mut prev_was_number = false;
-    let mut prev_was_inc_dec = false;
-    let mut pending_ws = false;
-    let mut pending_nl = false;
-    let mut template_braces: Vec<usize> = Vec::new();
-    let mut in_template = false;
-
-    let emit_sep = |out: &mut Vec<u8>,
-                    next_byte: u8,
-                    pending_ws: &mut bool,
-                    pending_nl: &mut bool,
-                    prev_was_number: bool,
-                    prev_was_inc_dec: bool| {
-        let last = out.last().copied();
-        if *pending_nl {
-            if !can_drop_newline_after(last, prev_was_inc_dec)
-                && !matches!(next_byte, b';' | b',' | b')' | b']' | b'}')
-            {
-                out.push(b'\n');
-            } else if let Some(p) = last {
-                if needs_space_between(p, next_byte, prev_was_number) {
-                    out.push(b' ');
-                }
-            }
-        } else if *pending_ws {
-            if let Some(p) = last {
-                if needs_space_between(p, next_byte, prev_was_number) {
-                    out.push(b' ');
-                }
-            }
-        }
-        *pending_ws = false;
-        *pending_nl = false;
-    };
-
-    while i < len {
-        if in_template {
-            let b = bytes[i];
-            if b == b'\\' && i + 1 < len {
-                out.push(b);
-                out.push(bytes[i + 1]);
-                i += 2;
-                continue;
-            }
-            if b == b'`' {
-                out.push(b'`');
-                i += 1;
-                in_template = false;
-                prev_token = PrevToken::ExprEnd;
-                prev_was_number = false;
-                prev_was_inc_dec = false;
-                continue;
-            }
-            if b == b'$' && i + 1 < len && bytes[i + 1] == b'{' {
-                out.push(b'$');
-                out.push(b'{');
-                i += 2;
-                in_template = false;
-                template_braces.push(0);
-                prev_token = PrevToken::RegexAllowed;
-                prev_was_number = false;
-                prev_was_inc_dec = false;
-                continue;
-            }
-            out.push(b);
-            i += 1;
-            continue;
-        }
-
-        let b = bytes[i];
-
-        // Whitespace
-        if matches!(b, b' ' | b'\t' | b'\x0b' | b'\x0c') {
-            pending_ws = true;
-            i += 1;
-            continue;
-        }
-        if b == b'\n' || b == b'\r' {
-            pending_nl = true;
-            i += 1;
-            continue;
-        }
-
-        // Single-line comment
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'/' {
-            i += 2;
-            while i < len && bytes[i] != b'\n' && bytes[i] != b'\r' {
-                i += 1;
-            }
-            pending_nl = true;
-            continue;
-        }
-
-        // Block comment
-        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
-            i += 2;
-            let mut saw_nl = false;
-            while i + 1 < len && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
-                if bytes[i] == b'\n' || bytes[i] == b'\r' {
-                    saw_nl = true;
-                }
-                i += 1;
-            }
-            i = (i + 2).min(len);
-            if saw_nl {
-                pending_nl = true;
-            } else {
-                pending_ws = true;
-            }
-            continue;
-        }
-
-        // String literal
-        if b == b'\'' || b == b'"' {
-            emit_sep(
-                &mut out,
-                b,
-                &mut pending_ws,
-                &mut pending_nl,
-                prev_was_number,
-                prev_was_inc_dec,
-            );
-            let quote = b;
-            out.push(quote);
-            i += 1;
-            while i < len {
-                let c = bytes[i];
-                if c == b'\\' && i + 1 < len {
-                    out.push(c);
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                out.push(c);
-                i += 1;
-                if c == quote {
-                    break;
-                }
-            }
-            prev_token = PrevToken::ExprEnd;
-            prev_was_number = false;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        // Template literal start
-        if b == b'`' {
-            emit_sep(
-                &mut out,
-                b'`',
-                &mut pending_ws,
-                &mut pending_nl,
-                prev_was_number,
-                prev_was_inc_dec,
-            );
-            out.push(b'`');
-            i += 1;
-            in_template = true;
-            continue;
-        }
-
-        // Regex literal
-        if b == b'/' && prev_token == PrevToken::RegexAllowed {
-            emit_sep(
-                &mut out,
-                b'/',
-                &mut pending_ws,
-                &mut pending_nl,
-                prev_was_number,
-                prev_was_inc_dec,
-            );
-            out.push(b'/');
-            i += 1;
-            let mut in_class = false;
-            while i < len {
-                let c = bytes[i];
-                if c == b'\\' && i + 1 < len {
-                    out.push(c);
-                    out.push(bytes[i + 1]);
-                    i += 2;
-                    continue;
-                }
-                if c == b'[' {
-                    in_class = true;
-                } else if c == b']' {
-                    in_class = false;
-                } else if c == b'/' && !in_class {
-                    out.push(b'/');
-                    i += 1;
-                    break;
-                } else if c == b'\n' || c == b'\r' {
-                    break;
-                }
-                out.push(c);
-                i += 1;
-            }
-            while i < len && bytes[i].is_ascii_alphabetic() {
-                out.push(bytes[i]);
-                i += 1;
-            }
-            prev_token = PrevToken::ExprEnd;
-            prev_was_number = false;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        // Identifier / keyword
-        if is_js_ident_start(b) {
-            emit_sep(
-                &mut out,
-                b,
-                &mut pending_ws,
-                &mut pending_nl,
-                prev_was_number,
-                prev_was_inc_dec,
-            );
-            let start = i;
-            i += 1;
-            while i < len && is_js_ident_part(bytes[i]) {
-                i += 1;
-            }
-            let slice = &bytes[start..i];
-            out.extend_from_slice(slice);
-            let ident = std::str::from_utf8(slice).unwrap_or("");
-            prev_token = if is_regex_preceding_keyword(ident) {
-                PrevToken::RegexAllowed
-            } else {
-                PrevToken::ExprEnd
-            };
-            prev_was_number = false;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        // Numeric literal
-        if b.is_ascii_digit() || (b == b'.' && i + 1 < len && bytes[i + 1].is_ascii_digit()) {
-            emit_sep(
-                &mut out,
-                b,
-                &mut pending_ws,
-                &mut pending_nl,
-                prev_was_number,
-                prev_was_inc_dec,
-            );
-            let start = i;
-            i += 1;
-            while i < len {
-                let c = bytes[i];
-                if c.is_ascii_alphanumeric() || c == b'.' || c == b'_' {
-                    if matches!(c, b'e' | b'E')
-                        && i + 1 < len
-                        && matches!(bytes[i + 1], b'+' | b'-')
-                    {
-                        i += 2;
-                        continue;
-                    }
-                    i += 1;
-                } else {
-                    break;
-                }
-            }
-            out.extend_from_slice(&bytes[start..i]);
-            prev_token = PrevToken::ExprEnd;
-            prev_was_number = true;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        // Punctuators / operators
-        emit_sep(
-            &mut out,
-            b,
-            &mut pending_ws,
-            &mut pending_nl,
-            prev_was_number,
-            prev_was_inc_dec,
+fn minify_js(src: &str) -> String {
+    let allocator = oxc_allocator::Allocator::default();
+    let source_type = oxc_span::SourceType::script();
+    let parsed = oxc_parser::Parser::new(&allocator, src, source_type).parse();
+    if !parsed.diagnostics.is_empty() {
+        panic!(
+            "oxc_parser failed to parse bundled JS: {:?}",
+            parsed.diagnostics
         );
-
-        if b == b'{' {
-            if let Some(depth) = template_braces.last_mut() {
-                *depth += 1;
-            }
-            out.push(b'{');
-            i += 1;
-            prev_token = PrevToken::RegexAllowed;
-            prev_was_number = false;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        if b == b'}' {
-            out.push(b'}');
-            i += 1;
-            if let Some(depth) = template_braces.last_mut() {
-                if *depth == 0 {
-                    template_braces.pop();
-                    in_template = true;
-                    continue;
-                } else {
-                    *depth -= 1;
-                }
-            }
-            prev_token = PrevToken::RegexAllowed;
-            prev_was_number = false;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        // ++ or --
-        if (b == b'+' || b == b'-') && i + 1 < len && bytes[i + 1] == b {
-            out.push(b);
-            out.push(b);
-            i += 2;
-            prev_token = PrevToken::ExprEnd;
-            prev_was_number = false;
-            prev_was_inc_dec = true;
-            continue;
-        }
-
-        // =>
-        if b == b'=' && i + 1 < len && bytes[i + 1] == b'>' {
-            out.push(b'=');
-            out.push(b'>');
-            i += 2;
-            prev_token = PrevToken::RegexAllowed;
-            prev_was_number = false;
-            prev_was_inc_dec = false;
-            continue;
-        }
-
-        out.push(b);
-        i += 1;
-        prev_token = match b {
-            b')' | b']' => PrevToken::ExprEnd,
-            _ => PrevToken::RegexAllowed,
-        };
-        prev_was_number = false;
-        prev_was_inc_dec = false;
     }
-
-    let minified = String::from_utf8(out).unwrap_or_else(|_| src.to_string());
-    if minified.contains("</script>") {
-        minified.replace("</script>", "<\\/script>")
+    let mut program = parsed.program;
+    let options = oxc_minifier::MinifierOptions {
+        mangle: Some(oxc_minifier::MangleOptions {
+            top_level: Some(false),
+            ..Default::default()
+        }),
+        compress: Some(oxc_minifier::CompressOptions::smallest()),
+        ..Default::default()
+    };
+    let ret = oxc_minifier::Minifier::new(options).minify(&allocator, &mut program);
+    let code = oxc_codegen::Codegen::new()
+        .with_options(oxc_codegen::CodegenOptions::minify())
+        .with_scoping(ret.scoping)
+        .build(&program)
+        .code;
+    if code.contains("</script>") {
+        code.replace("</script>", "<\\/script>")
     } else {
-        minified
+        code
     }
 }
 
-// Scripts in <body> that must execute synchronously in-place before first paint (not deferred).
+// Scripts in <body> that execute via WebView2 preload (AddScriptToExecuteOnDocumentCreated)
+// before first paint, while staying standalone in frontend/index.html for direct browser serving.
 const SYNC_BODY_BOOT_JS: &[&str] = &["js/boot_look.js"];
+
+// Non-editor boot scripts deferred out of /__boot_bundle.js into /__boot_deferred.js and loaded
+// after app_ready (or immediately on demand when a user action targets a deferred feature).
+const DEFERRED_BOOT_JS: &[&str] = &[
+    "js/task_manager.js",
+    "js/nerve_router.js",
+    "js/go_text.js",
+    "js/menu_a11y.js",
+    "js/combobox_a11y.js",
+    "js/a11y.js",
+];
 
 const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
 
 struct BundledAssets {
     index_html: Vec<u8>,
+    boot_head_js: Vec<u8>,
     boot_bundle_js: Vec<u8>,
+    deferred_js: Vec<u8>,
     deferred_css: Vec<u8>,
     inlined_urls: HashSet<String>,
 }
@@ -718,8 +333,8 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let mut bundled_css = String::with_capacity(64 * 1024);
     let mut deferred_css = String::with_capacity(32 * 1024);
     let mut boot_head_js = String::with_capacity(8 * 1024);
-    let mut boot_body_sync_js = String::with_capacity(2 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
+    let mut deferred_js = String::with_capacity(128 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
     let mut js_slot_inserted = false;
@@ -774,21 +389,26 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
                     );
                 });
                 if in_head {
-                    // Fold <head> scripts into the top of /__boot_bundle.js so HTML parsing
-                    // never stalls on synchronous WebResourceRequested COM round-trips under strict CSP.
+                    // Compiled into standalone /__boot_head.js and injected via WebView2
+                    // AddScriptToExecuteOnDocumentCreated preload so pre-paint hooks run
+                    // before first paint with zero WebResourceRequested COM round-trips.
                     inlined_urls.insert(format!("/{rel}"));
-                    boot_head_js.push_str(&minify_js_safe(&js));
+                    boot_head_js.push_str(&minify_js(&js));
                     boot_head_js.push_str(";\n");
                     continue;
                 }
                 if SYNC_BODY_BOOT_JS.contains(&rel.as_str()) {
-                    inlined_urls.insert(format!("/{rel}"));
-                    boot_body_sync_js.push_str(&minify_js_safe(&js));
-                    boot_body_sync_js.push_str(";\n");
+                    // Kept as standalone /js/boot_look.js in EMBEDDED_ASSETS and injected via
+                    // WebView2 AddScriptToExecuteOnDocumentCreated preload before first paint.
                     continue;
                 }
                 inlined_urls.insert(format!("/{rel}"));
-                bundled_js.push_str(&minify_js_safe(&js));
+                if DEFERRED_BOOT_JS.contains(&rel.as_str()) {
+                    deferred_js.push_str(&minify_js(&js));
+                    deferred_js.push_str(";\n");
+                    continue;
+                }
+                bundled_js.push_str(&minify_js(&js));
                 bundled_js.push_str(";\n");
                 if !js_slot_inserted {
                     out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
@@ -815,8 +435,13 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     } else {
         "window.__bootDeferredCSS=\"/__boot_deferred.css\";\n"
     };
-    let boot_bundle_js =
-        format!("{deferred_css_hint}{boot_head_js}{boot_body_sync_js}{bundled_js}");
+    let deferred_js_hint = if deferred_js.is_empty() {
+        String::new()
+    } else {
+        let deferred_hash = fnv1a_hex(deferred_js.as_bytes());
+        format!("window.__bootDeferredURL=\"/__boot_deferred.js?v={deferred_hash}\";\n")
+    };
+    let boot_bundle_js = format!("{deferred_css_hint}{deferred_js_hint}{bundled_js}");
     let bundle_hash = fnv1a_hex(boot_bundle_js.as_bytes());
     let style_tag = format!(
         "<style>{}</style>\n",
@@ -836,7 +461,9 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
         .replace("  <!--SYKI_BUNDLED_JS-->\n", "");
     BundledAssets {
         index_html: final_html.into_bytes(),
+        boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
+        deferred_js: deferred_js.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
         inlined_urls,
     }
@@ -896,9 +523,23 @@ fn main() {
         "text/html; charset=utf-8",
         String::new(),
     ));
+    if !bundled.boot_head_js.is_empty() {
+        entries.push((
+            "/__boot_head.js".to_string(),
+            "application/javascript; charset=utf-8",
+            String::new(),
+        ));
+    }
     if !bundled.boot_bundle_js.is_empty() {
         entries.push((
             "/__boot_bundle.js".to_string(),
+            "application/javascript; charset=utf-8",
+            String::new(),
+        ));
+    }
+    if !bundled.deferred_js.is_empty() {
+        entries.push((
+            "/__boot_deferred.js".to_string(),
             "application/javascript; charset=utf-8",
             String::new(),
         ));
@@ -978,8 +619,18 @@ fn main() {
             next_idx += 1;
             continue;
         }
+        if url_path == "/__boot_head.js" {
+            emit_asset(next_idx, &url_path, mime, &bundled.boot_head_js, None);
+            next_idx += 1;
+            continue;
+        }
         if url_path == "/__boot_bundle.js" {
             emit_asset(next_idx, &url_path, mime, &bundled.boot_bundle_js, None);
+            next_idx += 1;
+            continue;
+        }
+        if url_path == "/__boot_deferred.js" {
+            emit_asset(next_idx, &url_path, mime, &bundled.deferred_js, None);
             next_idx += 1;
             continue;
         }
@@ -991,7 +642,7 @@ fn main() {
         let raw_bytes = fs::read(&abs_path).expect("read asset bytes");
         if should_minify_standalone_js(&url_path) {
             if let Ok(src) = std::str::from_utf8(&raw_bytes) {
-                let minified = minify_js_safe(src);
+                let minified = minify_js(src);
                 emit_asset(next_idx, &url_path, mime, minified.as_bytes(), None);
                 next_idx += 1;
                 continue;

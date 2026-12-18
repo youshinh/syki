@@ -18,6 +18,7 @@ const CORE_SCRIPTS = [
   'js/backend_proxy.js',
   'js/platform.js',
   'js/i18n.js',
+  'js/i18n_en.js',
   'js/ime_guardian.js',
   'js/task_manager.js',
   'js/bulk_insert.js',
@@ -130,8 +131,9 @@ assert.deepEqual(loadedScripts, CORE_SCRIPTS, 'Core script list or load order dr
 assert.ok(loadedScripts.indexOf('js/backend_proxy.js') < loadedScripts.indexOf('js/platform.js'), 'backend_proxy.js must precede platform.js');
 assert.ok(!/<script(?:\s[^>]*)?>[\s\S]*?<\/script>/i.test(indexHtml.replace(/<script\s+src="[^"]+"><\/script>/gi, '')), 'index.html must not contain inline <script> blocks');
 
-// 2. None of the 35 idle feature scripts are in index.html
+// 2. None of the 35 idle feature scripts or lazy ja locale are in index.html
 assert.equal(IDLE_FEATURE_SCRIPTS.length, 35, 'Expected 35 idle feature scripts');
+assert.ok(!loadedScripts.includes('js/i18n_ja.js'), 'Inactive locale js/i18n_ja.js must not be loaded eagerly in index.html');
 for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!loadedScripts.includes(s), `Idle feature script returned to index.html: ${s}`);
 }
@@ -153,10 +155,10 @@ for (const id of LAZY_MODAL_IDS) {
   assert.ok(bal.minDepth >= 0, `Negative <div> depth in ${id}.html (minDepth=${bal.minDepth})`);
 }
 
-// 5. build.rs omits the removed deferred boot script pipeline and all idle feature scripts
+// 5. build.rs splits non-editor boot scripts into /__boot_deferred.js and omits all idle feature scripts
 const buildRs = fs.readFileSync(BUILD_RS_PATH, 'utf8');
-assert.ok(!buildRs.includes('DEFERRED_BOOT_JS'), 'Removed DEFERRED_BOOT_JS returned to crates/syki-win/build.rs');
-assert.ok(!buildRs.includes('/__boot_deferred.js'), 'Removed /__boot_deferred.js returned to crates/syki-win/build.rs');
+assert.ok(buildRs.includes('DEFERRED_BOOT_JS'), 'Expected DEFERRED_BOOT_JS split boot pipeline in crates/syki-win/build.rs');
+assert.ok(buildRs.includes('/__boot_deferred.js'), 'Expected /__boot_deferred.js in crates/syki-win/build.rs');
 for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!buildRs.includes(`"${s}"`), `Idle feature script returned to crates/syki-win/build.rs: ${s}`);
 }

@@ -9,7 +9,9 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8')
+  + '\n' + fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8');
 const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
 const IntentRouter = require('./intent_router.js');
 

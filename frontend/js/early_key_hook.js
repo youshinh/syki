@@ -1,5 +1,7 @@
 // Early Key Hook: capture shortcuts and early keystrokes before heavy scripts finish loading (0ms feel)
 (function () {
+  if (window.__earlyKeyHookInstalled) return;
+  window.__earlyKeyHookInstalled = true;
   window.__earlyKeys = [];
   window.__earlyPendingVoice = false;
   window.__earlyPendingNewTab = false;
