@@ -3193,6 +3193,16 @@ console.log('a11y_test: all assertions passed');
 
       const progressSpecs = [
         {
+          id: 'ghost-local-progress',
+          i18nKey: 'ghostLocalProgressLabel',
+          describedBy: 'ghost-local-status',
+        },
+        {
+          id: 'decision-local-progress',
+          i18nKey: 'decisionLocalProgressLabel',
+          describedBy: 'decision-local-status',
+        },
+        {
           id: 'speech-model-progress-rt',
           i18nKey: 'speechModelProgressRealtimeLabel',
           describedBy: 'speech-model-status-rt',
@@ -3235,7 +3245,80 @@ console.log('a11y_test: all assertions passed');
         assert.ok(tag.includes(`aria-describedby="${spec.describedBy}"`), `#${spec.id} must declare aria-describedby="${spec.describedBy}"`);
       }
 
-      // Verify translateDomSubtree localizes all six speech progress bars across EN/JA switches
+      // Generalized scan: every <progress> in frontend/index.html and frontend/partials/*.html
+      // must declare a valid accessible name, matching EN/JA I18N keys, and resolvable ARIA ID refs.
+      {
+        const partialsDir = path.join(FRONTEND_DIR, 'partials');
+        const htmlFiles = [
+          path.join(FRONTEND_DIR, 'index.html'),
+          ...fs.readdirSync(partialsDir)
+            .filter((f) => f.endsWith('.html'))
+            .sort()
+            .map((f) => path.join(partialsDir, f)),
+        ];
+        let totalProgressCount = 0;
+        for (const filePath of htmlFiles) {
+          const relPath = path.relative(FRONTEND_DIR, filePath).replace(/\\/g, '/');
+          const html = fs.readFileSync(filePath, 'utf8');
+          const tags = html.match(/<progress\b[^>]*>/g) || [];
+          for (const tag of tags) {
+            totalProgressCount += 1;
+            const idMatch = tag.match(/\bid="([^"]+)"/);
+            const labelId = idMatch ? `#${idMatch[1]}` : '<progress>';
+            const ariaLabelMatch = tag.match(/\baria-label="([^"]+)"/);
+            const ariaLabelledByMatch = tag.match(/\baria-labelledby="([^"]+)"/);
+            const i18nAriaLabelMatch = tag.match(/\bdata-i18n-aria-label="([^"]+)"/);
+            const ariaDescribedByMatch = tag.match(/\baria-describedby="([^"]+)"/);
+
+            const hasAriaLabel = Boolean(ariaLabelMatch && ariaLabelMatch[1].trim().length > 0);
+            const hasAriaLabelledBy = Boolean(ariaLabelledByMatch && ariaLabelledByMatch[1].trim().length > 0);
+            assert.ok(
+              hasAriaLabel || hasAriaLabelledBy,
+              `${relPath} ${labelId} must declare a non-empty aria-label or aria-labelledby (WCAG 2.2 SC 4.1.2 / F68)`
+            );
+
+            if (hasAriaLabelledBy) {
+              for (const refId of ariaLabelledByMatch[1].trim().split(/\s+/)) {
+                assert.ok(
+                  html.includes(`id="${refId}"`),
+                  `${relPath} ${labelId} aria-labelledby target #${refId} not found in ${relPath}`
+                );
+              }
+            } else {
+              assert.ok(
+                i18nAriaLabelMatch && i18nAriaLabelMatch[1].trim().length > 0,
+                `${relPath} ${labelId} with aria-label must also declare data-i18n-aria-label`
+              );
+              const i18nKey = i18nAriaLabelMatch[1].trim();
+              assert.ok(
+                typeof I18N.en[i18nKey] === 'string' && I18N.en[i18nKey].length > 0,
+                `${relPath} ${labelId} missing EN key ${i18nKey}`
+              );
+              assert.ok(
+                typeof I18N.ja[i18nKey] === 'string' && I18N.ja[i18nKey].length > 0,
+                `${relPath} ${labelId} missing JA key ${i18nKey}`
+              );
+              assert.strictEqual(
+                ariaLabelMatch[1],
+                I18N.en[i18nKey],
+                `${relPath} ${labelId} static aria-label must match I18N.en.${i18nKey}`
+              );
+            }
+
+            if (ariaDescribedByMatch) {
+              for (const refId of ariaDescribedByMatch[1].trim().split(/\s+/)) {
+                assert.ok(
+                  html.includes(`id="${refId}"`),
+                  `${relPath} ${labelId} aria-describedby target #${refId} not found in ${relPath}`
+                );
+              }
+            }
+          }
+        }
+        assert.ok(totalProgressCount >= 11, `Expected at least 11 <progress> elements across frontend HTML, found ${totalProgressCount}`);
+      }
+
+      // Verify translateDomSubtree localizes all Settings progress bars across EN/JA switches
       const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
       const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
       const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
