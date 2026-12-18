@@ -14,12 +14,10 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::decision::{
-    decision_configs, percentile_ms, BothServersStopGuard, MODEL_PATH as DECISION_MODEL_PATH,
-    RUNTIME_PATH,
+    decision_configs, percentile_ms, standard_syki_choices, BothServersStopGuard,
+    MODEL_PATH as DECISION_MODEL_PATH, RUNTIME_PATH,
 };
-use syki_win::decision::{
-    build_syki_decision_prompt, standard_syki_choices, DecisionHistoryItem, DecisionUiContext,
-};
+use syki_win::decision::{build_syki_decision_prompt, DecisionHistoryItem, DecisionUiContext};
 use syki_win::lite_sidecar::{resolve_lite_model_path, resolve_lite_runtime_path};
 use syki_win::llm::{
     query_decision_sync_with_options, query_llm_sync_with_data_dir, DecisionChoice, DecisionConfig,

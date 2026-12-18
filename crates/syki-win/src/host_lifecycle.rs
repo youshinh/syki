@@ -126,7 +126,8 @@ impl ActiveTaskGuard {
     }
 
     /// Decrements the active task counter saturating at 0 and returns the new count.
-    pub fn release(&self) -> usize {
+    #[cfg(test)]
+    fn release(&self) -> usize {
         decrement_saturating(&self.count)
     }
 
@@ -145,16 +146,6 @@ impl ActiveTaskGuard {
 pub struct TaskGuardToken {
     count: Arc<AtomicUsize>,
     released: bool,
-}
-
-impl TaskGuardToken {
-    /// Explicitly releases the guard token before it goes out of scope.
-    pub fn release(mut self) {
-        if !self.released {
-            self.released = true;
-            decrement_saturating(&self.count);
-        }
-    }
 }
 
 impl Drop for TaskGuardToken {
@@ -439,7 +430,7 @@ mod tests {
             let t2 = guard.acquire();
             assert_eq!(guard.active_count(), 2);
 
-            t1.release();
+            drop(t1);
             assert!(guard.is_active());
             assert_eq!(guard.active_count(), 1);
             drop(t2);
