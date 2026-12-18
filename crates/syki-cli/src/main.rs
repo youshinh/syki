@@ -10,9 +10,9 @@ use std::process::exit;
 
 use serde_json::{json, Value};
 use syki_core::ipc::{
-    build_plugin_rpc_envelope, is_pipe_available, load_ipc_session, make_auth_envelope,
-    pipe_name_for, send_ipc_request, session_file_path, IpcEnvelope, METHOD_PLUGIN_LIST,
-    METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
+    allow_set_foreground_for_pid, build_plugin_rpc_envelope, is_pipe_available, load_ipc_session,
+    make_auth_envelope, pipe_name_for, send_ipc_request, session_file_path, IpcEnvelope,
+    METHOD_PLUGIN_LIST, METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
 };
 use syki_core::rpc::RuntimeEnv;
 use syki_core::storage::{ConfigStore, JsonConfigStore, ScrapStore};
@@ -237,6 +237,24 @@ fn read_capped_stdin(limit_bytes: usize) -> Result<PipeInput, String> {
     decode_pipe_bytes(&buf, limit_bytes)
 }
 
+fn should_grant_foreground_for_ipc(action: &str, method: &str) -> bool {
+    matches!(action, "activate" | "new-tab" | "open")
+        || matches!(method, "ui.activate" | "ui.new_tab" | "ui.open")
+}
+
+fn send_ipc_with_foreground_grant<T>(
+    action: &str,
+    method: &str,
+    pid: u32,
+    on_grant_foreground: impl FnOnce(u32),
+    on_send: impl FnOnce() -> T,
+) -> T {
+    if should_grant_foreground_for_ipc(action, method) {
+        on_grant_foreground(pid);
+    }
+    on_send()
+}
+
 fn try_send_ipc(
     env: &RuntimeEnv,
     action: &str,
@@ -251,7 +269,13 @@ fn try_send_ipc(
     let mut req = make_auth_envelope(&session, action, method, params);
     req.content = content;
     req.path = path;
-    let reply = send_ipc_request(&session.pipe_name, &req)?;
+    let reply = send_ipc_with_foreground_grant(
+        action,
+        method,
+        session.pid,
+        allow_set_foreground_for_pid,
+        || send_ipc_request(&session.pipe_name, &req),
+    )?;
     if reply.ok {
         Ok(reply.result.unwrap_or(Value::Null))
     } else {
@@ -377,6 +401,9 @@ fn try_send_plugin_ipc(env: &RuntimeEnv, args: &[String]) -> Result<Value, Strin
     let session = load_ipc_session(&session_file_path(env))
         .map_err(|_| format!("syki GUI instance is not running on {pipe}"))?;
     req.auth = session.token;
+    if !req.headless {
+        allow_set_foreground_for_pid(session.pid);
+    }
     let reply = send_ipc_request(&session.pipe_name, &req)?;
     if reply.ok {
         Ok(reply.result.unwrap_or(Value::Null))
@@ -974,5 +1001,54 @@ mod tests {
         assert!(body.contains("cached fallback line"));
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn foreground_grant_runs_before_ipc_for_window_activating_ui_commands() {
+        for (action, method) in [
+            ("activate", "ui.activate"),
+            ("new-tab", "ui.new_tab"),
+            ("open", "ui.open"),
+        ] {
+            assert!(should_grant_foreground_for_ipc(action, method));
+            let events = std::cell::RefCell::new(Vec::<String>::new());
+            let out = send_ipc_with_foreground_grant(
+                action,
+                method,
+                4242,
+                |pid| events.borrow_mut().push(format!("grant:{pid}")),
+                || {
+                    events.borrow_mut().push("send".to_string());
+                    "ok"
+                },
+            );
+            assert_eq!(out, "ok");
+            assert_eq!(*events.borrow(), vec!["grant:4242", "send"]);
+        }
+
+        for (action, method) in [
+            ("", "ui.state"),
+            ("hide", "ui.hide"),
+            ("", "ui.set"),
+            ("", "ui.panel"),
+            ("pipe", "scrap.append"),
+            ("", "config.set"),
+            ("", "buffer.get"),
+        ] {
+            assert!(!should_grant_foreground_for_ipc(action, method));
+            let events = std::cell::RefCell::new(Vec::<String>::new());
+            let out = send_ipc_with_foreground_grant(
+                action,
+                method,
+                4242,
+                |pid| events.borrow_mut().push(format!("grant:{pid}")),
+                || {
+                    events.borrow_mut().push("send".to_string());
+                    "ok"
+                },
+            );
+            assert_eq!(out, "ok");
+            assert_eq!(*events.borrow(), vec!["send"]);
+        }
     }
 }
