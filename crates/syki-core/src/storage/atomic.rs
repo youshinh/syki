@@ -113,6 +113,18 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
     write_atomic_bytes_with_options(path, data, true, true)
 }
 
+/// Writes `data` to `path` atomically without calling `file.sync_all()`:
+/// temp file, write, close, rename.
+///
+/// Parent directories are created on demand, transient Windows rename failures
+/// are retried up to five times with a `[5, 10, 20, 40, 80]` ms backoff, and
+/// temp files are removed best-effort on error. Intended for ephemeral runtime
+/// files (such as per-PID `ipc-session.json`) that require atomic replacement
+/// without an NTFS flush barrier.
+pub fn write_atomic_bytes_nosync(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, false, true)
+}
+
 /// Writes `data` to `path` atomically assuming its parent directory already
 /// exists, avoiding repeated `create_dir_all` calls in batch writes.
 pub(crate) fn write_atomic_bytes_in_existing_dir(
@@ -249,6 +261,63 @@ mod tests {
         let blocked = dir.path().join("blocked-nosync");
         std::fs::create_dir_all(&blocked).expect("blocking dir");
         let err = write_atomic_bytes_in_existing_dir(&blocked, b"data", false)
+            .expect_err("rename onto a directory must fail");
+        assert!(matches!(err, StorageError::Io(_)));
+        assert!(blocked.is_dir(), "blocking target must stay intact");
+        let blocked_leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(".syki-tmp-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(
+            blocked_leftovers.is_empty(),
+            "failed nosync write must clean its temp file"
+        );
+    }
+
+    #[test]
+    fn write_atomic_bytes_nosync_creates_parents_replaces_atomically_and_retries_transient_errors()
+    {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir
+            .path()
+            .join("nested")
+            .join("runtime")
+            .join("ipc-session.json");
+
+        // Creates missing parent directories on demand without calling sync_all().
+        write_atomic_bytes_nosync(&target, br#"{"pid":1}"#).expect("first nosync write");
+        assert_eq!(std::fs::read(&target).expect("read v1"), br#"{"pid":1}"#);
+
+        // Replaces existing file atomically and leaves no .syki-tmp-* files behind.
+        write_atomic_bytes_nosync(&target, br#"{"pid":2}"#).expect("second nosync write");
+        write_atomic_bytes_nosync(&target, br#"{"pid":3}"#).expect("third nosync write");
+        assert_eq!(std::fs::read(&target).expect("read v3"), br#"{"pid":3}"#);
+
+        let parent = target.parent().expect("parent dir");
+        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(parent)
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(".syki-tmp-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temp files must not survive");
+
+        // Retries transient rename failures (directory blocking target) and cleans up temp files.
+        let blocked = dir.path().join("blocked-nosync-public");
+        std::fs::create_dir_all(&blocked).expect("blocking dir");
+        let err = write_atomic_bytes_nosync(&blocked, b"data")
             .expect_err("rename onto a directory must fail");
         assert!(matches!(err, StorageError::Io(_)));
         assert!(blocked.is_dir(), "blocking target must stay intact");

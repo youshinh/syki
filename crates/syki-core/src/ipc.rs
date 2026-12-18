@@ -36,7 +36,7 @@ use windows::Win32::System::Pipes::{
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::rpc::RuntimeEnv;
-use crate::storage::atomic::write_atomic_bytes;
+use crate::storage::atomic::write_atomic_bytes_nosync;
 
 pub const MAX_IPC_LINE_BYTES: usize = 12 * 1024 * 1024;
 
@@ -217,7 +217,7 @@ unsafe impl Send for CurrentUserPipeSecurity {}
 pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_atomic_bytes(path, &bytes).map_err(std::io::Error::other)
+    write_atomic_bytes_nosync(path, &bytes).map_err(std::io::Error::other)
 }
 
 pub fn load_ipc_session(path: &Path) -> std::io::Result<IpcSession> {
@@ -578,6 +578,45 @@ mod tests {
             instance_id: "my/inst:01".to_string(),
         };
         assert_eq!(pipe_name_for(&env), r"\\.\pipe\syki-my_inst_01");
+    }
+
+    #[test]
+    fn save_ipc_session_roundtrips_cleanly_through_load_ipc_session() {
+        let (dir, _env) = temp_env("save-roundtrip");
+        let path = dir.join("nested").join("ipc-session.json");
+        let first = IpcSession {
+            pid: 4242,
+            pipe_name: r"\\.\pipe\syki-roundtrip-1".to_string(),
+            token: "0123456789abcdef0123456789abcdef".to_string(),
+        };
+        save_ipc_session(&path, &first).expect("save first session");
+        assert_eq!(load_ipc_session(&path).expect("load first session"), first);
+
+        let second = IpcSession {
+            pid: 9001,
+            pipe_name: r"\\.\pipe\syki-roundtrip-2".to_string(),
+            token: "fedcba9876543210fedcba9876543210".to_string(),
+        };
+        save_ipc_session(&path, &second).expect("overwrite session");
+        assert_eq!(
+            load_ipc_session(&path).expect("load second session"),
+            second
+        );
+
+        let parent = path.parent().expect("parent dir");
+        let leftovers: Vec<PathBuf> = std::fs::read_dir(parent)
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(".syki-tmp-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "temp files must not survive");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
