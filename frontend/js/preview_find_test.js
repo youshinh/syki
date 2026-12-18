@@ -763,6 +763,131 @@ function createMockDocument() {
     assert.ok(capturedOpts && capturedOpts.skipClear === true, 'searchMatches passes skipClear: true after clearPreviewFindHighlights');
   }
 
+  // 3f. searchMatches passes matches + activeIndex to editor.setSearchMatches, closeFindBar clears both editors, and replaceAll shows localized count toast
+  {
+    const h = makeHarness({
+      primaryText: 'alpha beta alpha gamma alpha',
+      query: 'alpha',
+      replace: 'omega',
+    });
+    const primaryCalls = [];
+    const secondaryCalls = [];
+    const messages = [];
+    h.editorEl.setSearchMatches = (ranges, activeIndex) => {
+      primaryCalls.push({ count: ranges.length, activeIndex });
+    };
+    h.editorSecondary.setSearchMatches = (ranges, activeIndex) => {
+      secondaryCalls.push({ count: ranges.length, activeIndex });
+    };
+    h.sandbox.showMessage = (msg) => messages.push(msg);
+    h.sandbox.t = (k, params) => {
+      if (k === 'replaceAllDone') return `Replaced ${params.count} matches`;
+      if (k === 'replaceAllDoneOne') return 'Replaced 1 match';
+      return k;
+    };
+
+    h.sandbox.searchMatches();
+    assert.deepStrictEqual(primaryCalls[primaryCalls.length - 1], { count: 3, activeIndex: 0 }, 'searchMatches highlights all 3 matches with activeIndex 0');
+
+    await h.sandbox.replaceAll();
+    assert.strictEqual(h.editorEl.value, 'omega beta omega gamma omega');
+    assert.strictEqual(h.findCount.textContent, '0/0');
+    assert.deepStrictEqual(messages, ['Replaced 3 matches'], 'replaceAll shows localized toast with exact replaced count');
+    assert.deepStrictEqual(primaryCalls[primaryCalls.length - 1], { count: 0, activeIndex: -1 }, 'searchMatches after replaceAll clears highlights');
+
+    // Single replacement uses singular message
+    h.sandbox.findInput.value = 'beta';
+    h.sandbox.replaceInput.value = 'delta';
+    h.sandbox.searchMatches();
+    await h.sandbox.replaceAll();
+    assert.strictEqual(messages[messages.length - 1], 'Replaced 1 match', 'replaceAll uses singular toast for 1 match');
+
+    // closeFindBar clears both primary and secondary editors
+    h.sandbox.closeFindBar();
+    assert.deepStrictEqual(primaryCalls[primaryCalls.length - 1], { count: 0, activeIndex: -1 }, 'closeFindBar clears primary highlights');
+    assert.deepStrictEqual(secondaryCalls[secondaryCalls.length - 1], { count: 0, activeIndex: -1 }, 'closeFindBar clears secondary highlights');
+  }
+
+  // 3g. syncFindScopeIndicator shows Preview in preview mode, Left/Right Pane in split-editor mode, and hides in single-pane editor mode
+  {
+    const scopeCode = extractFn(appJs, 'function syncFindScopeIndicator(');
+    const badgeAttrs = {};
+    const badgeClasses = new Set(['hidden']);
+    const barClasses = new Set();
+    const badge = {
+      textContent: '',
+      title: '',
+      setAttribute(k, v) { badgeAttrs[k] = String(v); },
+      classList: {
+        toggle(c, force) { if (force) badgeClasses.add(c); else badgeClasses.delete(c); },
+        contains(c) { return badgeClasses.has(c); },
+      },
+    };
+    const bar = {
+      classList: {
+        toggle(c, force) { if (force) barClasses.add(c); else barClasses.delete(c); },
+        contains(c) { return barClasses.has(c); },
+      },
+    };
+    const dict = {
+      findScopePreview: 'Preview',
+      findScopePreviewTitle: 'Searching rendered preview.',
+      findScopeLeftPane: 'Left Pane',
+      findScopeLeftPaneTitle: 'Searching the left pane',
+      findScopeRightPane: 'Right Pane',
+      findScopeRightPaneTitle: 'Searching the right pane',
+    };
+    const scopeSandbox = {
+      isSplitMode: false,
+      secondaryViewMode: 'editor',
+      activePane: 'primary',
+      editorSecondary: {},
+      findScopeBadge: badge,
+      findReplaceBar: bar,
+      _preview: false,
+      isPreviewFindActive() { return scopeSandbox._preview; },
+      t: (k) => dict[k] || k,
+    };
+    vm.createContext(scopeSandbox);
+    vm.runInContext(`${scopeCode}\nthis.syncFindScopeIndicator = syncFindScopeIndicator;`, scopeSandbox);
+
+    // Single-pane editor: hidden
+    scopeSandbox.syncFindScopeIndicator();
+    assert.strictEqual(badgeClasses.has('hidden'), true, 'hidden in single-pane editor');
+    assert.strictEqual(barClasses.has('has-scope-badge'), false);
+
+    // Split-editor mode, primary pane active: Left Pane
+    scopeSandbox.isSplitMode = true;
+    scopeSandbox.secondaryViewMode = 'editor';
+    scopeSandbox.activePane = 'primary';
+    scopeSandbox.syncFindScopeIndicator();
+    assert.strictEqual(badgeClasses.has('hidden'), false, 'visible in split-editor mode');
+    assert.strictEqual(badge.textContent, 'Left Pane');
+    assert.strictEqual(badgeAttrs['data-i18n'], 'findScopeLeftPane');
+    assert.strictEqual(barClasses.has('has-scope-badge'), true);
+    assert.strictEqual(barClasses.has('is-preview-scope'), false);
+
+    // Split-editor mode, secondary pane active: Right Pane
+    scopeSandbox.activePane = 'secondary';
+    scopeSandbox.syncFindScopeIndicator();
+    assert.strictEqual(badgeClasses.has('hidden'), false);
+    assert.strictEqual(badge.textContent, 'Right Pane');
+    assert.strictEqual(badgeAttrs['data-i18n'], 'findScopeRightPane');
+
+    // Split-preview mode (secondaryViewMode === 'preview'): hidden
+    scopeSandbox.secondaryViewMode = 'preview';
+    scopeSandbox.syncFindScopeIndicator();
+    assert.strictEqual(badgeClasses.has('hidden'), true, 'hidden when secondary pane is preview');
+
+    // Full preview mode: Preview
+    scopeSandbox._preview = true;
+    scopeSandbox.syncFindScopeIndicator();
+    assert.strictEqual(badgeClasses.has('hidden'), false);
+    assert.strictEqual(badge.textContent, 'Preview');
+    assert.strictEqual(barClasses.has('is-preview-scope'), true);
+    assert.strictEqual(barClasses.has('has-scope-badge'), true);
+  }
+
   console.log('All Preview Find tests passed.');
 })().catch((err) => {
   console.error(err);
