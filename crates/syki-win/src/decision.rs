@@ -1869,20 +1869,28 @@ mod tests {
 
     #[test]
     fn resolve_aot_paths_confine_to_trusted_dirs() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let decision_subdir = tmp.path().join("decision");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "syki_dec_aot_paths_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        let decision_subdir = tmp_dir.join("decision");
         std::fs::create_dir_all(&decision_subdir).expect("mkdir decision");
 
-        assert!(resolve_aot_runtime_path(Some(tmp.path())).is_none());
-        assert!(resolve_aot_weights_path(Some(tmp.path())).is_none());
+        assert!(resolve_aot_runtime_path(Some(&tmp_dir)).is_none());
+        assert!(resolve_aot_weights_path(Some(&tmp_dir)).is_none());
 
         let rt_file = decision_subdir.join(DECISION_AOT_RUNTIME_FILE);
         let wt_file = decision_subdir.join(DECISION_AOT_WEIGHTS_FILE);
         std::fs::write(&rt_file, b"stub").expect("write runtime");
         std::fs::write(&wt_file, b"weights").expect("write weights");
 
-        let resolved_rt = resolve_aot_runtime_path(Some(tmp.path()));
-        let resolved_wt = resolve_aot_weights_path(Some(tmp.path()));
+        let resolved_rt = resolve_aot_runtime_path(Some(&tmp_dir));
+        let resolved_wt = resolve_aot_weights_path(Some(&tmp_dir));
         assert!(resolved_rt.is_some());
         assert!(resolved_wt.is_some());
         assert_eq!(
@@ -1893,5 +1901,6 @@ mod tests {
             resolved_wt.unwrap().file_name().and_then(|n| n.to_str()),
             Some(DECISION_AOT_WEIGHTS_FILE)
         );
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
