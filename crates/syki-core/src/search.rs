@@ -192,6 +192,7 @@ impl SearchCacheStore {
         }
     }
 
+    #[cfg(test)]
     fn set_max_bytes(&mut self, max_bytes: usize) {
         self.max_bytes = max_bytes;
         self.evict_to_budget();
@@ -217,20 +218,14 @@ pub fn clear_search_cache() {
     }
 }
 
-/// Configures the approximate maximum byte budget retained by `SEARCH_CACHE`, immediately
-/// evicting least-recently-used directory snapshots if the current footprint exceeds `max_bytes`.
-pub fn set_search_cache_max_bytes(max_bytes: usize) {
-    if let Ok(mut store) = search_cache().write() {
-        store.set_max_bytes(max_bytes);
-    }
-}
-
 /// Returns the current approximate heap byte footprint retained by `SEARCH_CACHE`.
+#[cfg(test)]
 pub fn search_cache_bytes() -> usize {
     search_cache().read().map(|s| s.total_bytes).unwrap_or(0)
 }
 
 /// Returns `true` if `scrap_dir` currently has a cached snapshot in `SEARCH_CACHE`.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn is_dir_cached_in_search_cache(scrap_dir: &Path) -> bool {
     let resolved = ScrapStore::resolve_scrap_dir(scrap_dir);
     search_cache()

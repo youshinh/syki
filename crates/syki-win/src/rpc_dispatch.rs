@@ -5681,7 +5681,14 @@ mod tests {
         let idx_dir = root_index_dir(&state.env.data_dir, &scrap_dir, &ws_dir);
 
         // Seed the non-default root index first.
-        syki_core::semindex::update_local_semantic_index(&ws_dir, &idx_dir, true).unwrap();
+        syki_core::semindex::update_local_semantic_index_with_progress(
+            &ws_dir,
+            &idx_dir,
+            true,
+            None,
+            |_, _, _, _| {},
+        )
+        .unwrap();
 
         // Edit the note and invalidate freshness so the index is stale.
         let save = state.dispatch(&req(
@@ -5744,7 +5751,14 @@ mod tests {
         std::fs::write(scrap_dir.join("note.md"), "Startup prune active note\n").unwrap();
 
         let idx_dir = data_dir.join("semindex");
-        syki_core::semindex::update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        syki_core::semindex::update_local_semantic_index_with_progress(
+            &scrap_dir,
+            &idx_dir,
+            true,
+            None,
+            |_, _, _, _| {},
+        )
+        .unwrap();
         let active = resolve_active_index_info(&idx_dir).expect("active generation");
         let orphan = idx_dir.join("gen-00000000000000000000000000000001-42-1");
         std::fs::create_dir_all(&orphan).unwrap();
