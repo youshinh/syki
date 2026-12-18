@@ -642,7 +642,7 @@ checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
 name = "syki-cli"
-version = "0.4.16"
+version = "0.4.17"
 dependencies = [
  "serde_json",
  "syki-core",
@@ -651,7 +651,7 @@ dependencies = [
 
 [[package]]
 name = "syki-core"
-version = "0.4.16"
+version = "0.4.17"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -667,7 +667,7 @@ dependencies = [
 
 [[package]]
 name = "syki-gui"
-version = "0.4.16"
+version = "0.4.17"
 dependencies = [
  "base64",
  "serde_json",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "syki-win"
-version = "0.4.16"
+version = "0.4.17"
 dependencies = [
  "base64",
  "chrono",

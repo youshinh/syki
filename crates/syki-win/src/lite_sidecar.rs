@@ -1275,6 +1275,7 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let _serial = test_serial_lock();
+        let _dec_guard = crate::decision::decision_sidecar_test_lock();
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1348,6 +1349,7 @@ mod tests {
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let _serial = test_serial_lock();
+        let _dec_guard = crate::decision::decision_sidecar_test_lock();
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -92,13 +92,13 @@ PR / push では以下の読み取り専用 4 ジョブが独立したチェッ�
   - `attached.appPwsMb <= 15 MB`、`detached.appPwsMb <= 5 MB`（WR `0.51 MB`）
   - `attached.totalPwsMb`（WebView2 含む）を不要に増やさないこと（ベースライン `~105 MB`、CI 上限 `<= 140 MB`）
   - `detached` 遷移後は WebView2 プロセスおよび作業セットが解放されること（`detached.procs <= 1`, `detached.totalPwsMb <= 15 MB`）
-- **バイナリサイズ (`syki.exe`)**: `<= 8.3 MB`（現状 `7.52 MB` のため依存クレート・埋め込みアセット追加時は要注意）
+- **バイナリサイズ (`syki.exe`)**: `<= 8.3 MB`（現状・WR `3.64 MB` のため余裕あり、依存クレート・埋め込みアセット追加時は要注意）
 - **処理速度 / 応答性**:
-  - `typingP95Ms <= 30 ms`（目標 `<= 20 ms`・WR `17.50 ms`、現行 `19.39 ms`〜`20.61 ms`）
+  - `typingP95Ms <= 30 ms`（目標 `<= 20 ms`・WR `17.50 ms`、現行 `18.69 ms`）
   - `heartbeatMaxMs <= 50 ms`（WR `18 ms`）
-  - `bulkInsertMs <= 90 ms`（目標 `<= 50 ms`・WR `33.92 ms`）
+  - `bulkInsertMs <= 90 ms`（目標 `<= 50 ms`・WR `31.30 ms`）
   - `findMs <= 2 ms`（WR `0.18 ms`）
-  - `autotune` 総合指標: `composite` WR `1.64`、`anchorRoundtripMs` WR `4.4 ms`（`scriptMs` / `taskMs` はタイピング 40 回＋ウォームアップ 3 回の現行計測基準で評価し、`vadOvershootMs` は `perf_params.json` 下限に基づく `65.0 ms` を基準とする）
+  - `autotune` 総合指標: `composite` WR `0.51`、`anchorRoundtripMs` WR `0.5 ms`（`scriptMs` / `taskMs` はタイピング 40 回＋ウォームアップ 3 回の現行計測基準で評価し、`vadOvershootMs` は `perf_params.json` 下限に基づく `65.0 ms` を基準とする）
   - `onEditorInput` や `scroll` 等の高頻度イベント内に同期レイアウト計測・重い DOM 操作・同期 IPC を追加しない。
 
 ## 4. 設計・TDD・レビュー規約

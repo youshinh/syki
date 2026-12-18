@@ -1255,6 +1255,12 @@ pub fn query_syki_decision_sync(
 }
 
 #[cfg(test)]
+pub(crate) fn decision_sidecar_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::test_http::{MockHttpResponse, MockHttpServer};
@@ -1459,6 +1465,7 @@ mod tests {
 
     #[test]
     fn manifest_constants_and_status_lifecycle_in_temp_dir() {
+        let _dec_guard = decision_sidecar_test_lock();
         assert_eq!(DECISION_MODEL_SHA256.len(), 64);
         assert!(DECISION_MODEL_URL.starts_with("https://huggingface.co/youshinh/syki-decision/"));
 
@@ -1683,6 +1690,7 @@ mod tests {
 
     #[test]
     fn ensure_running_completion_url_always_enforces_sha256() {
+        let _dec_guard = decision_sidecar_test_lock();
         let base =
             std::env::temp_dir().join(format!("syki_dec_sha256_enforced_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
