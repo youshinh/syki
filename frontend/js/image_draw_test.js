@@ -2,7 +2,42 @@
 
 const assert = require('assert');
 const ImageDraw = require('./image_draw.js');
-const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+
+function createKeyDownMockDoc(opts = {}) {
+  const captureKeyDownListeners = [];
+  const doc = createMockDocument();
+  doc.captureKeyDownListeners = captureKeyDownListeners;
+  if (opts.getElementById) doc.getElementById = opts.getElementById;
+  doc.addEventListener = (type, fn, capture) => {
+    if (type === 'keydown' && capture) captureKeyDownListeners.push(fn);
+  };
+  doc.removeEventListener = (type, fn, capture) => {
+    if (type === 'keydown' && capture) {
+      const idx = captureKeyDownListeners.indexOf(fn);
+      if (idx !== -1) captureKeyDownListeners.splice(idx, 1);
+    }
+  };
+  doc.dispatchKeyDown = (evtOpts) => {
+    const evt = Object.assign({
+      key: '',
+      keyCode: 0,
+      isComposing: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      altKey: false,
+      target: doc.activeElement,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.propagationStopped = true; },
+    }, evtOpts);
+    for (const fn of captureKeyDownListeners.slice()) fn(evt);
+    return evt;
+  };
+  return doc;
+}
 
 // 1. Block arrow geometry returns 7 polygon vertices (shaft + triangular head)
 {
@@ -164,40 +199,8 @@ const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 {
   const prevDocument = global.document;
   try {
-    const captureKeyDownListeners = [];
-
-    const mockDoc = {
-      activeElement: null,
-      head: null,
-      getElementById: () => null,
-      createElement: (tag) => createMockNode(tag, mockDoc),
-      createElementNS: (_ns, tag) => createMockNode(tag, mockDoc),
-      addEventListener: (type, fn, capture) => {
-        if (type === 'keydown' && capture) captureKeyDownListeners.push(fn);
-      },
-      removeEventListener: (type, fn, capture) => {
-        if (type === 'keydown' && capture) {
-          const idx = captureKeyDownListeners.indexOf(fn);
-          if (idx !== -1) captureKeyDownListeners.splice(idx, 1);
-        }
-      },
-      dispatchKeyDown: (opts) => {
-        const evt = Object.assign({
-          key: '',
-          ctrlKey: false,
-          metaKey: false,
-          shiftKey: false,
-          altKey: false,
-          defaultPrevented: false,
-          propagationStopped: false,
-          preventDefault() { this.defaultPrevented = true; },
-          stopPropagation() { this.propagationStopped = true; }
-        }, opts);
-        for (const fn of captureKeyDownListeners.slice()) fn(evt);
-        return evt;
-      }
-    };
-    mockDoc.head = createMockNode('head', mockDoc);
+    const mockDoc = createKeyDownMockDoc();
+    const captureKeyDownListeners = mockDoc.captureKeyDownListeners;
     global.document = mockDoc;
 
     const root = createMockNode('div', mockDoc);
@@ -1053,151 +1056,26 @@ async function runDomPointermoveTests() {
     };
     let rectBox = { left: 0, top: 0, width: 800, height: 600 };
 
-    class MockClassList {
-      constructor(el) { this.el = el; this.set = new Set(); }
-      add(...cls) { cls.forEach(c => this.set.add(c)); this.el.className = [...this.set].join(' '); }
-      remove(...cls) { cls.forEach(c => this.set.delete(c)); this.el.className = [...this.set].join(' '); }
-      toggle(c, force) {
-        const on = force === undefined ? !this.set.has(c) : !!force;
-        if (on) this.set.add(c); else this.set.delete(c);
-        this.el.className = [...this.set].join(' ');
-        return on;
-      }
-      contains(c) { return this.set.has(c); }
-    }
-
-    class MockElement {
-      constructor(tag, ns) {
-        this.tagName = tag;
-        this.namespaceURI = ns || null;
-        this.children = [];
-        this.parentNode = null;
-        this.attrs = Object.create(null);
-        this.listeners = Object.create(null);
-        this.style = Object.create(null);
-        this.dataset = Object.create(null);
-        this.className = '';
-        this.classList = new MockClassList(this);
-        this.isConnected = true;
-        this.complete = true;
-        this.naturalWidth = 800;
-        this.naturalHeight = 600;
-        this.clientWidth = 800;
-        this.clientHeight = 600;
-        this.textContent = '';
-      }
-      get firstChild() { return this.children[0] || null; }
-      appendChild(child) {
-        if (child.parentNode) child.parentNode.removeChild(child);
-        child.parentNode = this;
-        this.children.push(child);
-        return child;
-      }
-      insertBefore(child, ref) {
-        if (child.parentNode) child.parentNode.removeChild(child);
-        child.parentNode = this;
-        const idx = ref ? this.children.indexOf(ref) : -1;
-        if (idx === -1) this.children.push(child);
-        else this.children.splice(idx, 0, child);
-        return child;
-      }
-      removeChild(child) {
-        counters.removeChild++;
-        const idx = this.children.indexOf(child);
-        if (idx !== -1) {
-          this.children.splice(idx, 1);
-          child.parentNode = null;
-        }
-        return child;
-      }
-      remove() {
-        if (this.parentNode) this.parentNode.removeChild(this);
-      }
-      setAttribute(k, v) {
-        counters.setAttribute++;
-        this.attrs[k] = String(v);
-        if (k === 'class') {
-          this.className = String(v);
-          this.classList.set = new Set(this.className.split(/\s+/).filter(Boolean));
-        }
-      }
-      getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
-      removeAttribute(k) { delete this.attrs[k]; }
-      addEventListener(type, fn) {
-        if (!this.listeners[type]) this.listeners[type] = [];
-        this.listeners[type].push(fn);
-      }
-      removeEventListener(type, fn) {
-        const list = this.listeners[type];
-        if (!list) return;
-        const idx = list.indexOf(fn);
-        if (idx !== -1) list.splice(idx, 1);
-      }
-      dispatchEvent(type, evt) {
-        const list = this.listeners[type] || [];
-        const e = Object.assign({
-          target: this,
-          preventDefault() {},
-          stopPropagation() {},
-          button: 0,
-          pointerId: 1
-        }, evt || {});
-        for (const fn of list.slice()) fn(e);
-      }
-      closest(sel) {
-        let cur = this;
-        const cls = sel.startsWith('.') ? sel.slice(1) : null;
-        while (cur) {
-          if (cls && cur.classList.contains(cls)) return cur;
-          cur = cur.parentNode;
-        }
-        return null;
-      }
-      querySelectorAll(tag) {
-        const out = [];
-        const walk = (n) => {
-          for (const c of n.children) {
-            if (c.tagName === tag) out.push(c);
-            walk(c);
-          }
-        };
-        walk(this);
-        return out;
-      }
-      getBoundingClientRect() {
-        counters.getBoundingClientRect++;
-        return Object.assign({}, rectBox);
-      }
-      setPointerCapture() {}
-      releasePointerCapture() {}
-    }
-
-    const docListeners = Object.create(null);
-    const winListeners = Object.create(null);
     let rafQueue = [];
     let nextRafId = 1;
+    const winListeners = Object.create(null);
 
-    const mockDoc = {
-      head: new MockElement('head'),
-      body: new MockElement('body'),
-      activeElement: null,
-      getElementById() { return null; },
-      createElement(tag) { return new MockElement(tag); },
-      createElementNS(ns, tag) {
-        counters.createElementNS++;
-        return new MockElement(tag, ns);
-      },
-      addEventListener(t, fn) {
-        if (!docListeners[t]) docListeners[t] = [];
-        docListeners[t].push(fn);
-      },
-      removeEventListener(t, fn) {
-        const l = docListeners[t];
-        if (!l) return;
-        const i = l.indexOf(fn);
-        if (i !== -1) l.splice(i, 1);
-      }
+    const mockDoc = createMockDocument({
+      counters,
+      nodeOpts: () => ({
+        counters,
+        rect: () => Object.assign({}, rectBox),
+        props: { naturalWidth: 800, naturalHeight: 600, clientWidth: 800, clientHeight: 600 },
+      }),
+    });
+    const origDispatchEvent = (node) => {
+      const base = node.dispatchEvent;
+      node.dispatchEvent = (type, evt) => base(type, Object.assign({ button: 0, pointerId: 1 }, evt || {}));
     };
+    const baseCreateElement = mockDoc.createElement;
+    mockDoc.createElement = (tag) => { const n = baseCreateElement(tag); origDispatchEvent(n); return n; };
+    const baseCreateElementNS = mockDoc.createElementNS;
+    mockDoc.createElementNS = (ns, tag) => { const n = baseCreateElementNS(ns, tag); origDispatchEvent(n); return n; };
 
     const mockWin = {
       addEventListener(t, fn) {
@@ -1250,7 +1128,8 @@ async function runDomPointermoveTests() {
     JSON.parse = function () { counters.jsonParse++; return origJsonParse.apply(this, arguments); };
     JSON.stringify = function () { counters.jsonStringify++; return origJsonStringify.apply(this, arguments); };
 
-    return { MockElement, counters, docListeners, winListeners, mockWin, flushRaf, resetCounters, setRectBox };
+    const createEl = (tag, ns) => (ns ? mockDoc.createElementNS(ns, tag) : mockDoc.createElement(tag));
+    return { createEl, counters, docListeners: mockDoc.listeners, winListeners, mockWin, flushRaf, resetCounters, setRectBox };
   }
 
   function restoreEnv() {
@@ -1266,8 +1145,8 @@ async function runDomPointermoveTests() {
     // 7a. Main rAF-coalesced drag tests: create (rect, ellipse, line, arrow, pen), move, resize, cancel, resize/scroll invalidation
     {
       const env = makeMockEnv();
-      const root = new env.MockElement('div');
-      const img = new env.MockElement('img');
+      const root = env.createEl('div');
+      const img = env.createEl('img');
       img.dataset.localImagePath = 'sample.png';
       root.appendChild(img);
 
@@ -1448,8 +1327,8 @@ async function runDomPointermoveTests() {
     // 7b. Synchronous fallback when requestAnimationFrame is absent & detached element safety
     {
       const env = makeMockEnv({ noRaf: true });
-      const root = new env.MockElement('div');
-      const img = new env.MockElement('img');
+      const root = env.createEl('div');
+      const img = env.createEl('img');
       img.dataset.localImagePath = 'sample.png';
       root.appendChild(img);
 
@@ -1731,44 +1610,12 @@ async function runDomPointermoveTests() {
 {
   const prevDocument = global.document;
   try {
-    const captureKeyDownListeners = [];
     let injectedStyleEl = null;
 
-    const mockDoc = {
-      activeElement: null,
-      body: null,
-      head: null,
+    const mockDoc = createKeyDownMockDoc({
       getElementById: (id) => (id === 'syki-img-draw-style' ? injectedStyleEl : null),
-      createElement: (tag) => createMockNode(tag, mockDoc),
-      createElementNS: (_ns, tag) => createMockNode(tag, mockDoc),
-      addEventListener: (type, fn, capture) => {
-        if (type === 'keydown' && capture) captureKeyDownListeners.push(fn);
-      },
-      removeEventListener: (type, fn, capture) => {
-        if (type === 'keydown' && capture) {
-          const idx = captureKeyDownListeners.indexOf(fn);
-          if (idx !== -1) captureKeyDownListeners.splice(idx, 1);
-        }
-      },
-      dispatchKeyDown: (opts) => {
-        const evt = Object.assign({
-          key: '',
-          keyCode: 0,
-          isComposing: false,
-          ctrlKey: false,
-          metaKey: false,
-          shiftKey: false,
-          altKey: false,
-          target: mockDoc.activeElement,
-          defaultPrevented: false,
-          propagationStopped: false,
-          preventDefault() { this.defaultPrevented = true; },
-          stopPropagation() { this.propagationStopped = true; }
-        }, opts);
-        for (const fn of captureKeyDownListeners.slice()) fn(evt);
-        return evt;
-      }
-    };
+    });
+    const captureKeyDownListeners = mockDoc.captureKeyDownListeners;
     mockDoc.body = createMockNode('body', mockDoc);
     mockDoc.head = createMockNode('head', mockDoc);
     const origAppend = mockDoc.head.appendChild;
@@ -2468,6 +2315,76 @@ async function runDomPointermoveTests() {
 
       wrapA.isConnected = false;
       await ImageDraw.flushActiveDrawings(paneA);
+    }
+
+    // 15. .img-draw-local-tooltip aria-describedby, hoverable CSS, Escape dismissal, and state reset
+    {
+      const root = new FakeEl('div');
+      const img1 = new FakeEl('img');
+      img1.src = 'https://example.com/a.png';
+      const img2 = new FakeEl('img');
+      img2.src = 'https://example.com/b.png';
+      root.appendChild(img1);
+      root.appendChild(img2);
+
+      const styleEl = fakeDoc.getElementById('syki-img-draw-style');
+      assert.ok(styleEl, 'style element must be injected');
+      assert.ok(styleEl.textContent.includes('visibility:hidden;pointer-events:none;opacity:0;'), 'closed local tooltip must be visibility:hidden and pointer-events:none');
+      assert.ok(styleEl.textContent.includes('.img-draw-local-tooltip::before{content:"";position:absolute;top:-6px;left:0;right:0;height:6px;}'), 'local tooltip must include 6px ::before hit-bridge');
+      assert.ok(styleEl.textContent.includes('.img-draw-btn-wrap:not(.is-tooltip-dismissed):hover .img-draw-local-tooltip,.img-draw-btn-wrap:not(.is-tooltip-dismissed):focus-within .img-draw-local-tooltip{opacity:1;visibility:visible;pointer-events:auto;}'), 'open local tooltip must be gated by :not(.is-tooltip-dismissed) and set visibility:visible;pointer-events:auto');
+
+      ImageDraw.enhancePreviewImages(root, { t });
+
+      const wraps = root.querySelectorAll('.img-draw-btn-wrap');
+      assert.strictEqual(wraps.length, 2, 'both non-local images must render .img-draw-btn-wrap');
+      const ids = new Set();
+      for (const drawWrap of wraps) {
+        assert.strictEqual(drawWrap.title, '', 'drawWrap must not have duplicate native title attribute');
+        const btnDraw = drawWrap.querySelector('button');
+        const tip = drawWrap.querySelector('.img-draw-local-tooltip');
+        assert.ok(tip && tip.id, 'local tooltip must have a unique id');
+        assert.strictEqual(tip.getAttribute('role'), 'tooltip', 'local tooltip must have role="tooltip"');
+        assert.strictEqual(btnDraw.getAttribute('aria-describedby'), tip.id, 'disabled Draw button must reference tooltip via aria-describedby');
+        ids.add(tip.id);
+      }
+      assert.strictEqual(ids.size, 2, 'each local tooltip must have a distinct id');
+
+      // Escape with no local tooltip open must NOT stop propagation or prevent default
+      const idleEsc = fakeDoc.dispatchEvent('keydown', {
+        key: 'Escape',
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; }
+      });
+      assert.strictEqual(idleEsc.defaultPrevented, false, 'Escape without open tooltip must not preventDefault');
+      assert.strictEqual(idleEsc.propagationStopped, false, 'Escape without open tooltip must not stopPropagation');
+
+      // Hovering drawWrap and pressing Escape adds .is-tooltip-dismissed
+      const drawWrap0 = wraps[0];
+      drawWrap0.dispatchEvent('mouseenter');
+      const hoverEsc = fakeDoc.dispatchEvent('keydown', {
+        key: 'Escape',
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; }
+      });
+      assert.strictEqual(drawWrap0.classList.contains('is-tooltip-dismissed'), true, 'Escape must dismiss hovered local tooltip via .is-tooltip-dismissed');
+      assert.strictEqual(hoverEsc.defaultPrevented, true, 'Escape dismissing open tooltip should preventDefault');
+      assert.strictEqual(hoverEsc.propagationStopped, true, 'Escape dismissing open tooltip should stopPropagation');
+
+      // mouseleave resets .is-tooltip-dismissed
+      drawWrap0.dispatchEvent('mouseleave');
+      assert.strictEqual(drawWrap0.classList.contains('is-tooltip-dismissed'), false, 'mouseleave must clear .is-tooltip-dismissed');
+
+      // focusin + Escape dismisses; focusout outside resets .is-tooltip-dismissed
+      const drawWrap1 = wraps[1];
+      drawWrap1.dispatchEvent('focusin');
+      fakeDoc.dispatchEvent('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      assert.strictEqual(drawWrap1.classList.contains('is-tooltip-dismissed'), true, 'Escape must dismiss focused local tooltip');
+      drawWrap1.dispatchEvent('focusout', { relatedTarget: null });
+      assert.strictEqual(drawWrap1.classList.contains('is-tooltip-dismissed'), false, 'focusout must clear .is-tooltip-dismissed');
     }
   } finally {
     global.document = prevDoc;

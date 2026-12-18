@@ -11,68 +11,14 @@ const BulkInsert = require('./bulk_insert.js');
 const LineOperations = require('./line_operations.js');
 const TabUndoHistory = require('./tab_undo_history.js');
 
+const {
+  FakeEvent,
+  FakeInputEvent,
+  createMockTextarea: fakeEditor,
+} = require('../../tests/helpers/mock_dom.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-
-class FakeEvent {
-  constructor(type, init) {
-    this.type = type;
-    Object.assign(this, init || {});
-  }
-}
-
-class FakeInputEvent extends FakeEvent {}
-
-function fakeEditor(opts) {
-  const cfg = opts || {};
-  const seen = [];
-  const handlers = [];
-  const rangeCalls = [];
-  const ed = {
-    value: typeof cfg.value === 'string' ? cfg.value : '',
-    selectionStart: typeof cfg.selectionStart === 'number' ? cfg.selectionStart : 0,
-    selectionEnd: typeof cfg.selectionEnd === 'number' ? cfg.selectionEnd : 0,
-    selectionDirection: 'none',
-    scrollTop: 0,
-    disabled: !!cfg.disabled,
-    readOnly: !!cfg.readOnly,
-    seen,
-    handlers,
-    rangeCalls,
-    focus() {},
-    blur() {},
-    addEventListener(type, fn, capture) {
-      if (type === 'input') handlers.push({ fn, capture });
-    },
-    removeEventListener(type, fn) {
-      const i = handlers.findIndex((h) => h.fn === fn);
-      if (i >= 0) handlers.splice(i, 1);
-    },
-    dispatchEvent(ev) {
-      seen.push(ev);
-      handlers.slice().forEach((h) => h.fn(ev));
-      return true;
-    },
-  };
-  if (cfg.withSetRangeText !== false) {
-    ed.setRangeText = function (replacement, start, end, selectMode) {
-      rangeCalls.push({ replacement, start, end, selectMode });
-      if (typeof cfg.onSetRangeText === 'function') cfg.onSetRangeText(replacement, start, end, selectMode);
-      ed.value = ed.value.slice(0, start) + replacement + ed.value.slice(end);
-      const caret = start + replacement.length;
-      ed.selectionStart = caret;
-      ed.selectionEnd = caret;
-    };
-  }
-  if (cfg.withSetSelectionRange !== false) {
-    ed.setSelectionRange = function (start, end) {
-      ed.selectionStart = start;
-      ed.selectionEnd = end;
-    };
-  }
-  return ed;
-}
 
 const FN_SOURCES = [
   'function recordAutoHistory(',
@@ -587,11 +533,14 @@ function createHarness(opts) {
   assert.strictEqual(dst.rangeCalls[0].selectMode, 'preserve');
 })();
 
-// 12. Static contract: app.js uses execCommand only in mutateEditorRange and ctxUndo/ctxRedo
+// 12. Static contract: app.js delegates range mutations to BulkInsert.mutateRange and uses execCommand only for insertText/undo/redo
 (function staticCheckExecCommandSitesInAppJs() {
   assert.ok(!/\bfunction\s+takesInsertCommand\b/.test(APP_SRC), 'takesInsertCommand should be removed');
   const matches = [...APP_SRC.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
-  assert.deepStrictEqual(matches, ['insertText', 'insertText', 'delete', 'undo', 'redo']);
+  assert.deepStrictEqual(matches, ['insertText', 'undo', 'redo']);
+  const bulkSrc = fs.readFileSync(path.join(__dirname, 'bulk_insert.js'), 'utf8').replace(/\/\/.*$/gm, '');
+  const bulkMatches = [...bulkSrc.matchAll(/\b(?:document|doc)\.execCommand\s*\(\s*['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  assert.deepStrictEqual(bulkMatches, ['insertHTML', 'insertText', 'delete']);
 })();
 
 // 13. execInsertTextExact handles CRLF normalization in <textarea> without false fallback and rebuilds on mismatch

@@ -215,70 +215,6 @@
     return prefix;
   }
 
-  function zenkakuAlnumToAscii(chunk) {
-    return chunk.replace(/[０-９ａ-ｚＡ-Ｚ]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0));
-  }
-
-  // Normalizes full-width markdown syntax triggers (headers, lists, blockquotes, code fences, wikilinks)
-  function normalizeZenkakuMarkdown(line) {
-    if (!line) return line;
-
-    // 1. Full-width backticks (``` and `)
-    // 1a. Code fence with full-width language identifier: ｀｀｀([ａ-ｚＡ-Ｚ0-9]+) -> ``` + asciiLang
-    line = line.replace(/｀｀｀([０-９ａ-ｚＡ-Ｚ]+)/g, (m, lang) => '```' + zenkakuAlnumToAscii(lang));
-    line = line.replace(/｀｀｀/g, '```');
-    line = line.replace(/｀/g, '`');
-
-    // 2. Full-width wikilinks brackets
-    line = line.replace(/［［/g, '[[').replace(/］］/g, ']]');
-    if (line.includes('｜')) line = line.replace(/｜/g, '|');
-
-    // 2b. Task checkboxes: - ［ ］ -> - [ ], - ［x］ -> - [x], - [　] -> - [ ]
-    line = line.replace(/^([ \t]*[-*+][ \t]+)［([xXｘＸ])］/, (m, pfx) => pfx + '[x]');
-    line = line.replace(/^([ \t]*[-*+][ \t]+)［([ \t　])］/, (m, pfx) => pfx + '[ ]');
-    line = line.replace(/^([ \t]*[-*+][ \t]+)\[([ \t　])\]/, (m, pfx) => pfx + '[ ]');
-
-    // 3. Line-start Markdown triggers:
-    // 3a. Headings:
-    // - Full-width hash: ＃見出し or ＃＃　見出し
-    line = line.replace(/^([ \t　]*)(＃+)([ \t　]+)/, (m, pfx, hashes) => {
-      return pfx.replace(/　/g, ' ') + '#'.repeat(hashes.length) + ' ';
-    });
-    // - Half-width hashes followed by full-width space: ###　見出し
-    line = line.replace(/^([ \t　]*)(#{1,6})[　]+/, (m, pfx, hashes) => {
-      return pfx.replace(/　/g, ' ') + hashes + ' ';
-    });
-
-    // 3b. Lists & bullets:
-    // - Katakana middle dot ・, prolonged sound ー, full-width hyphen －, dash ―
-    line = line.replace(/^([ \t　]*)[・ー－―][ \t　]+/, (m, pfx) => {
-      return pfx.replace(/　/g, ' ') + '- ';
-    });
-    // - Half-width bullet with full-width space: -　 or *　 or +　
-    line = line.replace(/^([ \t　]*)([-*+])[　]+/, (m, pfx, bullet) => {
-      return pfx.replace(/　/g, ' ') + bullet + ' ';
-    });
-    // - Ordered list: full-width digits e.g. １. or 1. with full-width space
-    line = line.replace(/^([ \t　]*)([０-９]+)[\.．][ \t　]+/, (m, pfx, digits) => {
-      const asciiDigits = digits.replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0));
-      return pfx.replace(/　/g, ' ') + asciiDigits + '. ';
-    });
-    line = line.replace(/^([ \t　]*\d+\.)[　]+/, (m, numPfx) => {
-      return numPfx.replace(/　/g, ' ') + ' ';
-    });
-
-    // 3c. Blockquotes:
-    // - Full-width ＞ or > with full-width space
-    line = line.replace(/^([ \t　]*)＞[ \t　]*/, (m, pfx) => {
-      return pfx.replace(/　/g, ' ') + '> ';
-    });
-    line = line.replace(/^([ \t　]*)>[　]+/, (m, pfx) => {
-      return pfx.replace(/　/g, ' ') + '> ';
-    });
-
-    return line;
-  }
-
   const WHITESPACE_RE = /\s/;
 
   class IMEGuardian {
@@ -618,6 +554,5 @@
   global.imeKeyLogPush = imeKeyLogPush;
   global.englishRetypeCandidate = englishRetypeCandidate;
   global.normalizeZenkakuCode = normalizeZenkakuCode;
-  global.normalizeZenkakuMarkdown = normalizeZenkakuMarkdown;
   global.normalizeZenkakuMarkdownPrefix = normalizeZenkakuMarkdownPrefix;
 })(typeof window !== 'undefined' ? window : this);

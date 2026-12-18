@@ -4,19 +4,9 @@
 (function (global) {
   'use strict';
 
-  const utils = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
-    ? require('./syki_api_utils.js')
-    : (global && global.SykiApiUtils);
-  if (!utils) {
-    throw new Error('SykiApiUtils module is not available');
-  }
-  const {
-    makeCodedError,
-    createAbortError,
-    isAbortError,
-    withDetachGuard,
-    raceWithSignal,
-  } = utils;
+  const utils = (typeof require === 'function' && typeof module !== 'undefined' && module.exports) ? require('./syki_api_utils.js') : (global && global.SykiApiUtils);
+  if (!utils) throw new Error('SykiApiUtils module is not available');
+  const { makeCodedError, createAbortError, isAbortError, withDetachGuard, raceWithSignal } = utils;
 
   function createAudioBusyError(activeMode) {
     const detail = activeMode ? ` (${activeMode} recording in progress)` : '';

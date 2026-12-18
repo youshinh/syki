@@ -47,64 +47,9 @@ const LITE_INSTALL_SRC = extractSlice(
   '  window.__onLiteInstall = function'
 );
 
-function makeNode(tag, id) {
-  const classes = new Set();
-  const attrs = {};
-  const listeners = {};
-  const node = {
-    id: id || '',
-    tagName: String(tag || 'DIV').toUpperCase(),
-    textContent: '',
-    value: '',
-    checked: false,
-    hidden: false,
-    disabled: false,
-    onclick: null,
-    childNodes: [],
-    classList: {
-      add(...cs) { cs.forEach((c) => classes.add(c)); },
-      remove(...cs) { cs.forEach((c) => classes.delete(c)); },
-      toggle(c, on) {
-        if (on === undefined ? !classes.has(c) : on) classes.add(c);
-        else classes.delete(c);
-      },
-      contains(c) { return classes.has(c); },
-    },
-    setAttribute(k, v) { attrs[k] = String(v); },
-    getAttribute(k) { return attrs[k]; },
-    addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-    click() {
-      const results = [];
-      if (typeof node.onclick === 'function') results.push(node.onclick());
-      for (const fn of listeners.click || []) results.push(fn());
-      return results.length === 1 ? results[0] : Promise.all(results);
-    },
-    appendChild(child) { node.childNodes.push(child); return child; },
-    replaceChildren(...children) { node.childNodes = children; },
-  };
-  Object.defineProperty(node, 'className', {
-    get() { return Array.from(classes).join(' '); },
-    set(v) {
-      classes.clear();
-      String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c));
-    },
-  });
-  Object.defineProperty(node, 'innerHTML', {
-    get() { return ''; },
-    set(v) { if (v === '') node.childNodes = []; },
-  });
-  return node;
-}
-
-function findByClass(root, cls) {
-  if (!root) return null;
-  if (String(root.className || '').split(/\s+/).includes(cls)) return root;
-  for (const c of root.childNodes || []) {
-    const hit = findByClass(c, cls);
-    if (hit) return hit;
-  }
-  return null;
-}
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const makeNode = (tag, id) => createMockNode(tag, null, { id: id || '' });
+const findByClass = (root, cls) => (root ? (root.classList && root.classList.contains(cls) ? root : root.querySelector(`.${cls}`)) : null);
 
 function createHarness(opts = {}) {
   const lang = opts.lang || 'en';

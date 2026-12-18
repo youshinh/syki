@@ -664,8 +664,9 @@
       '.img-draw-wrap:hover .img-draw-hover,.img-draw-wrap:focus-within .img-draw-hover{opacity:1;}',
       '.img-draw-wrap.is-editing .img-draw-hover{display:none;}',
       '.img-draw-btn-wrap{position:relative;display:inline-flex;align-items:center;}',
-      '.img-draw-local-tooltip{position:absolute;top:calc(100% + 6px);right:0;padding:4px 8px;border-radius:var(--radius-sm,4px);border:1px solid var(--border-color);background:var(--sheet);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;white-space:nowrap;box-shadow:var(--shadow-tooltip,0 4px 16px rgba(0,0,0,0.35));pointer-events:none;opacity:0;transition:opacity 0.12s ease;z-index:8;}',
-      '.img-draw-btn-wrap:hover .img-draw-local-tooltip,.img-draw-btn-wrap:focus-within .img-draw-local-tooltip{opacity:1;}',
+      '.img-draw-local-tooltip{position:absolute;top:calc(100% + 6px);right:0;padding:4px 8px;border-radius:var(--radius-sm,4px);border:1px solid var(--border-color);background:var(--sheet);color:var(--text-main);font-family:"Segoe UI",system-ui,sans-serif;font-size:11px;line-height:1.3;white-space:nowrap;box-shadow:var(--shadow-tooltip,0 4px 16px rgba(0,0,0,0.35));visibility:hidden;pointer-events:none;opacity:0;transition:opacity 0.12s ease,visibility 0.12s ease;z-index:8;}',
+      '.img-draw-local-tooltip::before{content:"";position:absolute;top:-6px;left:0;right:0;height:6px;}',
+      '.img-draw-btn-wrap:not(.is-tooltip-dismissed):hover .img-draw-local-tooltip,.img-draw-btn-wrap:not(.is-tooltip-dismissed):focus-within .img-draw-local-tooltip{opacity:1;visibility:visible;pointer-events:auto;}',
       '.img-draw-btn{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;min-width:var(--target-min,24px);min-height:var(--target-min,24px);padding:0;border:1px solid var(--border-button);border-radius:6px;background:var(--bg-btn);color:var(--text-main);cursor:pointer;box-shadow:var(--shadow-button);box-sizing:border-box;}',
       '.img-draw-btn:hover:not(:disabled){background:var(--bg-btn-hover);color:var(--text-active);}',
       '.img-draw-btn.active{background:var(--accent-color);border-color:var(--accent-color);color:var(--text-on-accent);}',
@@ -707,6 +708,61 @@
     return el;
   }
 
+  let localTooltipSeq = 0;
+  const openLocalTooltipWraps = new Set();
+  const localTooltipKeyDocs = new WeakSet();
+
+  function isLocalTooltipWrapOpen(wrap) {
+    if (!wrap || wrap.isConnected === false) return false;
+    if (wrap.classList && wrap.classList.contains('is-tooltip-dismissed')) return false;
+    if (openLocalTooltipWraps.has(wrap)) return true;
+    if (typeof wrap.matches === 'function') {
+      try {
+        if (wrap.matches(':hover') || wrap.matches(':focus-within')) return true;
+      } catch (e) { /* ignore */ }
+    }
+    if (typeof document !== 'undefined' && document && document.activeElement && typeof wrap.contains === 'function') {
+      if (wrap.contains(document.activeElement)) return true;
+    }
+    return false;
+  }
+
+  function onLocalTooltipKeyDown(e) {
+    if (!e || e.key !== 'Escape') return;
+    let dismissed = false;
+    openLocalTooltipWraps.forEach((wrap) => {
+      if (!wrap || wrap.isConnected === false) {
+        openLocalTooltipWraps.delete(wrap);
+        return;
+      }
+      if (wrap.classList && !wrap.classList.contains('is-tooltip-dismissed')) {
+        wrap.classList.add('is-tooltip-dismissed');
+        dismissed = true;
+      }
+    });
+    if (typeof document !== 'undefined' && document && typeof document.querySelectorAll === 'function') {
+      const wraps = document.querySelectorAll('.img-draw-btn-wrap:not(.is-tooltip-dismissed)');
+      for (let i = 0; i < wraps.length; i++) {
+        const wrap = wraps[i];
+        if (isLocalTooltipWrapOpen(wrap)) {
+          wrap.classList.add('is-tooltip-dismissed');
+          dismissed = true;
+        }
+      }
+    }
+    if (dismissed) {
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    }
+  }
+
+  function ensureLocalTooltipKeyHandler() {
+    if (typeof document === 'undefined' || !document || typeof document.addEventListener !== 'function') return;
+    if (localTooltipKeyDocs.has(document)) return;
+    localTooltipKeyDocs.add(document);
+    document.addEventListener('keydown', onLocalTooltipKeyDown);
+  }
+
   function enhancePreviewImages(root, helpers) {
     if (!root || typeof document === 'undefined') return;
     injectStyles();
@@ -741,19 +797,39 @@
         btnDraw.setAttribute('aria-label', t('imgDrawOpen'));
         hoverBar.appendChild(btnDraw);
       } else {
+        ensureLocalTooltipKeyHandler();
         const localOnlyLabel = t('imgDrawLocalOnly');
+        const tipId = 'img-draw-local-tooltip-' + (++localTooltipSeq);
         btnDraw.disabled = true;
         btnDraw.title = localOnlyLabel;
         btnDraw.setAttribute('aria-label', localOnlyLabel);
+        btnDraw.setAttribute('aria-describedby', tipId);
         const drawWrap = document.createElement('span');
         drawWrap.className = 'img-draw-btn-wrap';
-        drawWrap.title = localOnlyLabel;
         drawWrap.appendChild(btnDraw);
         const tip = document.createElement('span');
+        tip.id = tipId;
+        tip.setAttribute('id', tipId);
         tip.className = 'img-draw-local-tooltip';
         tip.setAttribute('role', 'tooltip');
         tip.textContent = localOnlyLabel;
         drawWrap.appendChild(tip);
+        drawWrap.addEventListener('mouseenter', () => {
+          openLocalTooltipWraps.add(drawWrap);
+        });
+        drawWrap.addEventListener('mouseleave', () => {
+          openLocalTooltipWraps.delete(drawWrap);
+          drawWrap.classList.remove('is-tooltip-dismissed');
+        });
+        drawWrap.addEventListener('focusin', () => {
+          openLocalTooltipWraps.add(drawWrap);
+        });
+        drawWrap.addEventListener('focusout', (e) => {
+          const next = e && e.relatedTarget;
+          if (next && typeof drawWrap.contains === 'function' && drawWrap.contains(next)) return;
+          openLocalTooltipWraps.delete(drawWrap);
+          drawWrap.classList.remove('is-tooltip-dismissed');
+        });
         hoverBar.appendChild(drawWrap);
       }
 

@@ -13,11 +13,10 @@
 
   const FLOW_DIRECTIONS = ['auto', 'TD', 'LR'];
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+
   function normalizeFlowDirection(value) {
-    const v = String(value || '').trim().toUpperCase();
-    if (v === 'TD' || v === 'TB') return 'TD';
-    if (v === 'LR') return 'LR';
-    return 'auto';
+    return _platform && typeof _platform.normalizeFlowDirection === 'function' ? _platform.normalizeFlowDirection(value) : 'auto';
   }
 
   function isEnabled(config) {

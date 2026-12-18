@@ -285,7 +285,37 @@ assert.match(
   'style.css must allow .scraps-mode to wrap below 520px'
 );
 
-// 13. Status bar recording/plugin controls and tab conflict indicator target sizes (WCAG 2.2 SC 2.5.8 / C42)
+// 13. Voice inline banner and recovery bar narrow-viewport reflow (WCAG 2.2 SC 1.4.10 / C31 / C32)
+for (const cls of ['.voice-inline-banner-actions', '.voice-recovery-actions']) {
+  const escaped = cls.replace('.', '\\.');
+  assert.match(
+    cleanPanels,
+    new RegExp(`${escaped}\\s*\\{[^}]*flex-wrap:\\s*wrap[^}]*flex-shrink:\\s*1[^}]*max-width:\\s*100%`, 's'),
+    `panels.css ${cls} must declare flex-wrap: wrap, flex-shrink: 1, and max-width: 100%`
+  );
+}
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.voice-inline-banner-main\s*\{[^}]*flex:\s*1\s+1\s+100%[^}]*flex-wrap:\s*wrap[^}]*align-items:\s*flex-start/s,
+  'panels.css must reflow .voice-inline-banner-main below 520px'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.voice-inline-banner-text,\s*\.voice-inline-banner-meta,\s*\.voice-recovery-text\s*\{[^}]*white-space:\s*normal[^}]*overflow:\s*visible[^}]*text-overflow:\s*clip[^}]*overflow-wrap:\s*anywhere/s,
+  'panels.css must unclip and wrap voice banner and recovery text below 520px'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.voice-inline-banner-meta\s*\{[^}]*flex-shrink:\s*1[^}]*max-width:\s*100%/s,
+  'panels.css must allow .voice-inline-banner-meta to shrink within 100% width below 520px'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.voice-recovery-body\s*\{[^}]*flex:\s*1\s+1\s+100%/s,
+  'panels.css must give .voice-recovery-body full row width below 520px'
+);
+
+// 14. Status bar recording/plugin controls and tab conflict indicator target sizes (WCAG 2.2 SC 2.5.8 / C42)
 assert.match(
   cleanStyle,
   /#stat-recording\s*\{[^}]*cursor:\s*default/s,

@@ -107,7 +107,10 @@ pub(crate) fn format_save_error_for_path(prefix: &str, err: &StorageError, path:
 pub enum RpcLane {
     /// Interactive editor RPCs that must stay responsive under blocking load.
     Fast,
-    /// Persistence and disk-write RPCs (session autosave, edit ledger, note saves)
+    /// Single-worker FIFO lane for session delta persistence (`saveSessionDelta`,
+    /// `saveSessionDeltaSync`) so overlapping saves execute strictly in order.
+    Session,
+    /// Persistence and disk-write RPCs (edit ledger, note saves)
     /// isolated from interactive fast RPCs so disk flushes cannot stall UI controls.
     Io,
     /// Interactive search, filter-option, and disk-signature RPCs isolated from
@@ -118,10 +121,11 @@ pub enum RpcLane {
     Blocking,
 }
 
+/// Session persistence RPC methods routed to the single-worker FIFO [`RpcLane::Session`].
+const SESSION_RPC_METHODS: &[&str] = &["saveSessionDelta", "saveSessionDeltaSync"];
+
 /// Persistence and note-save RPC methods routed to [`RpcLane::Io`].
 const IO_RPC_METHODS: &[&str] = &[
-    "saveSessionDelta",
-    "saveSessionDeltaSync",
     "appendEditLedger",
     "saveFile",
     "saveFileChecked",
@@ -244,16 +248,19 @@ const FAST_RPC_METHODS: &[&str] = &[
 ];
 
 /// Deterministically classifies an RPC method name into [`RpcLane::Fast`],
-/// [`RpcLane::Io`], [`RpcLane::Search`], or [`RpcLane::Blocking`].
+/// [`RpcLane::Session`], [`RpcLane::Io`], [`RpcLane::Search`], or [`RpcLane::Blocking`].
 ///
 /// Only methods explicitly present in [`FAST_RPC_METHODS`] route to [`RpcLane::Fast`],
-/// persistence and note-save methods in [`IO_RPC_METHODS`] route to [`RpcLane::Io`],
-/// interactive search/disk-freshness methods in [`SEARCH_RPC_METHODS`] route to
-/// [`RpcLane::Search`], and all other methods (including heavy RPCs and unknown future
-/// methods) default to [`RpcLane::Blocking`].
+/// session delta methods in [`SESSION_RPC_METHODS`] route to the single-worker FIFO
+/// [`RpcLane::Session`], persistence and note-save methods in [`IO_RPC_METHODS`] route
+/// to [`RpcLane::Io`], interactive search/disk-freshness methods in [`SEARCH_RPC_METHODS`]
+/// route to [`RpcLane::Search`], and all other methods (including heavy RPCs and unknown
+/// future methods) default to [`RpcLane::Blocking`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
     if FAST_RPC_METHODS.contains(&method) {
         RpcLane::Fast
+    } else if SESSION_RPC_METHODS.contains(&method) {
+        RpcLane::Session
     } else if IO_RPC_METHODS.contains(&method) {
         RpcLane::Io
     } else if SEARCH_RPC_METHODS.contains(&method) {
@@ -5674,7 +5681,14 @@ mod tests {
         let idx_dir = root_index_dir(&state.env.data_dir, &scrap_dir, &ws_dir);
 
         // Seed the non-default root index first.
-        syki_core::semindex::update_local_semantic_index(&ws_dir, &idx_dir, true).unwrap();
+        syki_core::semindex::update_local_semantic_index_with_progress(
+            &ws_dir,
+            &idx_dir,
+            true,
+            None,
+            |_, _, _, _| {},
+        )
+        .unwrap();
 
         // Edit the note and invalidate freshness so the index is stale.
         let save = state.dispatch(&req(
@@ -5737,7 +5751,14 @@ mod tests {
         std::fs::write(scrap_dir.join("note.md"), "Startup prune active note\n").unwrap();
 
         let idx_dir = data_dir.join("semindex");
-        syki_core::semindex::update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
+        syki_core::semindex::update_local_semantic_index_with_progress(
+            &scrap_dir,
+            &idx_dir,
+            true,
+            None,
+            |_, _, _, _| {},
+        )
+        .unwrap();
         let active = resolve_active_index_info(&idx_dir).expect("active generation");
         let orphan = idx_dir.join("gen-00000000000000000000000000000001-42-1");
         std::fs::create_dir_all(&orphan).unwrap();
@@ -6938,6 +6959,14 @@ mod tests {
             "expected empty method name to default to RpcLane::Blocking"
         );
 
+        for method in SESSION_RPC_METHODS {
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Session,
+                "expected {method} to classify as RpcLane::Session"
+            );
+        }
+
         for method in IO_RPC_METHODS {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -6993,6 +7022,23 @@ mod tests {
             );
         }
 
+        let mut session_seen = std::collections::HashSet::with_capacity(SESSION_RPC_METHODS.len());
+        for &method in SESSION_RPC_METHODS {
+            assert!(
+                session_seen.insert(method),
+                "duplicate method in SESSION_RPC_METHODS allowlist: {method}"
+            );
+            assert!(
+                !seen.contains(method),
+                "session-lane method {method} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Session,
+                "expected session-lane method {method} to classify as RpcLane::Session"
+            );
+        }
+
         let mut io_seen = std::collections::HashSet::with_capacity(IO_RPC_METHODS.len());
         for &method in IO_RPC_METHODS {
             assert!(
@@ -7002,6 +7048,10 @@ mod tests {
             assert!(
                 !seen.contains(method),
                 "io-lane method {method} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert!(
+                !session_seen.contains(method),
+                "io-lane method {method} must not appear in SESSION_RPC_METHODS allowlist"
             );
             assert_eq!(
                 classify_rpc_lane(method),
@@ -7021,6 +7071,10 @@ mod tests {
                 "search-lane method {method} must not appear in FAST_RPC_METHODS allowlist"
             );
             assert!(
+                !session_seen.contains(method),
+                "search-lane method {method} must not appear in SESSION_RPC_METHODS allowlist"
+            );
+            assert!(
                 !io_seen.contains(method),
                 "search-lane method {method} must not appear in IO_RPC_METHODS allowlist"
             );
@@ -7036,6 +7090,10 @@ mod tests {
             assert!(
                 !seen.contains(blocking),
                 "blocking method {blocking} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert!(
+                !session_seen.contains(blocking),
+                "blocking method {blocking} must not appear in SESSION_RPC_METHODS allowlist"
             );
             assert!(
                 !io_seen.contains(blocking),
@@ -8225,8 +8283,8 @@ mod tests {
 
         let (root, state) = temp_env("concurrent-session-delta");
         let state = Arc::new(state);
-        assert_eq!(classify_rpc_lane("saveSessionDelta"), RpcLane::Io);
-        assert_eq!(classify_rpc_lane("saveSessionDeltaSync"), RpcLane::Io);
+        assert_eq!(classify_rpc_lane("saveSessionDelta"), RpcLane::Session);
+        assert_eq!(classify_rpc_lane("saveSessionDeltaSync"), RpcLane::Session);
 
         let threads = 4usize;
         let max_rev = 30u64;

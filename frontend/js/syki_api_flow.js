@@ -3,18 +3,9 @@
 (function (global) {
   'use strict';
 
-  const utils = (typeof module !== 'undefined' && module.exports && typeof require === 'function')
-    ? require('./syki_api_utils.js')
-    : (global && global.SykiApiUtils);
-  if (!utils) {
-    throw new Error('SykiApiUtils module is not available');
-  }
-  const {
-    createAbortError,
-    isAbortError,
-    withDetachGuard,
-    raceWithSignal,
-  } = utils;
+  const utils = (typeof require === 'function' && typeof module !== 'undefined' && module.exports) ? require('./syki_api_utils.js') : (global && global.SykiApiUtils);
+  if (!utils) throw new Error('SykiApiUtils module is not available');
+  const { createAbortError, isAbortError, withDetachGuard, raceWithSignal } = utils;
 
   const DEFAULT_DECIDE_TIMEOUT_MS = 8000;
   let reqSeq = 0;

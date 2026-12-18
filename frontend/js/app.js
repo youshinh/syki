@@ -73,7 +73,6 @@
   const SPECIAL_PASTE_WINDOW_MS = 1000;
   let cursorAuraTimer = null;
   let cursorAuraFadeTimer = null;
-  let lastCursorAuraPos = -1;
   const CURSOR_AURA_IDLE_DELAY = 700;
 
   // Hidden off-screen caret-measurement mirrors, one per editor (see
@@ -601,6 +600,130 @@
   // True while the Settings dialog shows a look, accent or font that is not saved (Cancel puts the saved one back).
   let appearancePreviewing = false;
 
+  function refreshEditorFontMetrics() {
+    hideCursorAura(true);
+    triggerCursorAuraDebounced();
+    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.LineGutter && window.LineGutter.invalidate) {
+      window.LineGutter.invalidate(editorEl);
+      if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
+    }
+    scheduleUpdateLineNumbers();
+    scheduleUpdateSecondaryLineNumbers();
+  }
+
+  function syncAutoTitleFromHead(tab, headSlice) {
+    tab._lastTitleHead = headSlice;
+    const newTitle = deriveTitleFromContent(headSlice);
+    if (newTitle && tab.title !== `${newTitle}.md`) {
+      tab.title = `${newTitle}.md`;
+      syncSecondaryTitle(tab);
+      patchTabItem(tab.id);
+      updateHeaderTitle();
+    }
+  }
+
+  function exitPrimaryPreviewForSplit() {
+    if (isPreviewMode) {
+      isPreviewMode = false;
+      previewPane.classList.add('hidden');
+      editorPane.classList.remove('hidden');
+      if (btnTogglePreview) btnTogglePreview.classList.remove('active');
+    }
+    applyViewMode();
+  }
+
+  function stripPreviewOnlyMarkdown(raw) {
+    let text = raw == null ? '' : String(raw);
+    if (window.HtmlComments && text.indexOf('<!--') !== -1) {
+      text = window.HtmlComments.removeComments(text);
+    }
+    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
+      text = window.FileAnchor.stripHistoryLinks(text);
+    }
+    return text;
+  }
+
+  function reopenCliFilterAfterError(verdict, cmdStr) {
+    cliBadgeVerdict = verdict;
+    resetCliFilterUI();
+    if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+    if (cliFilterInput) {
+      cliFilterInput.disabled = false;
+      cliFilterInput.value = cmdStr;
+      cliFilterInput.focus();
+      cliFilterInput.select();
+    }
+    const activeEd = getActiveEditor();
+    if (activeEd) positionCliBar(activeEd);
+  }
+
+  function scrollEditorAndSyncGutter(editor, targetScroll) {
+    editor.scrollTop = targetScroll;
+    if (editor === editorSecondary) {
+      cachedSecondaryScrollTop = targetScroll;
+      if (secondaryLineNumbers) {
+        secondaryLineNumbers.scrollTop = targetScroll;
+        lastSyncedSecondaryGutterScrollTop = targetScroll;
+      }
+    } else {
+      cachedPrimaryScrollTop = targetScroll;
+      if (lineNumbersEl) {
+        lineNumbersEl.scrollTop = targetScroll;
+        lastSyncedPrimaryGutterScrollTop = targetScroll;
+      }
+    }
+  }
+
+  function positionAndOpenSubmenu(item, submenu, defaultWidth, defaultHeight, openOpts, opts) {
+    submenu.classList.remove('hidden');
+    item.setAttribute('aria-expanded', 'true');
+    const itemRect = item.getBoundingClientRect();
+    const subWidth = submenu.offsetWidth || defaultWidth;
+    const subHeight = submenu.offsetHeight || defaultHeight;
+    const pad = 8;
+
+    let left = itemRect.right - 2;
+    if (left + subWidth > window.innerWidth - pad) {
+      left = Math.max(pad, itemRect.left - subWidth + 2);
+    }
+
+    let top = itemRect.top - 4;
+    if (top + subHeight > window.innerHeight - pad) {
+      top = Math.max(pad, window.innerHeight - subHeight - pad);
+    }
+
+    submenu.style.left = `${left}px`;
+    submenu.style.top = `${top}px`;
+
+    if (window.MenuA11y) {
+      if (opts && opts.focus) {
+        window.MenuA11y.openMenu(submenu, openOpts);
+      } else {
+        window.MenuA11y.syncMenu(submenu);
+      }
+    }
+  }
+
+  function appendOverflowToolIconAndLabel(item, srcBtn) {
+    const svg = srcBtn.querySelector('svg');
+    if (svg) {
+      const iconClone = svg.cloneNode(true);
+      iconClone.classList.add('menu-icon');
+      iconClone.setAttribute('aria-hidden', 'true');
+      item.appendChild(iconClone);
+    }
+    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
+    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(rawTitle)
+      : rawTitle;
+    const labelSpan = document.createElement('span');
+    labelSpan.className = 'menu-label overflow-menu-label';
+    labelSpan.textContent = cleanLabel || srcBtn.id;
+    item.appendChild(labelSpan);
+    return rawTitle;
+  }
+
   function applyAppearance(appearance) {
     const A = window.Appearance;
     if (!A || !A.apply) return null;
@@ -611,17 +734,7 @@
     if (overlay) overlay.configure({ autoHide: !appearance || appearance.autoHide !== false });
     if (typeof invalidateCharPixelMirrors === 'function') invalidateCharPixelMirrors();
     if (changed.font) {
-      // The typeface changes every measurement that depends on it: the caret mirrors, the link underlines, the wrapped lines in the
-      // number gutter (the same steps as a change of the font size, applyFontSize).
-      hideCursorAura(true);
-      triggerCursorAuraDebounced();
-      if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
-      if (window.LineGutter && window.LineGutter.invalidate) {
-        window.LineGutter.invalidate(editorEl);
-        if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
-      }
-      scheduleUpdateLineNumbers();
-      scheduleUpdateSecondaryLineNumbers();
+      refreshEditorFontMetrics();
     }
     if (changed.boundary || changed.look) {
       if (typeof applySplitRatio === 'function') applySplitRatio();
@@ -1082,6 +1195,17 @@
   const getBtnLayoutReset = () => document.getElementById('btn-layout-reset');
 
   // Custom In-App Confirm Dialog (lazy — hydrated on first open)
+  function handleConfirmModalEnterKey(e, els, cleanup, actions) {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat) return;
+    const focused = document.activeElement;
+    if (focused === els.dontSave) cleanup(actions.dontSave);
+    else if (actions.ok && focused === els.ok) cleanup(actions.ok);
+    else if (focused === els.cancel || focused === els.close) cleanup('cancel');
+    else cleanup(actions.primary);
+  }
   const getConfirmModal = () => document.getElementById('confirm-modal');
   const getConfirmModalMessage = () => document.getElementById('confirm-modal-message');
   const getConfirmModalDiff = () => document.getElementById('confirm-modal-diff');
@@ -2215,22 +2339,15 @@
       if (tab.isAutoTitle && !tab.path) {
         const headSlice = res.text.slice(0, 1024);
         if (tab._lastTitleHead !== headSlice) {
-          tab._lastTitleHead = headSlice;
-          const newTitle = deriveTitleFromContent(headSlice);
-          if (newTitle && tab.title !== `${newTitle}.md`) {
-            tab.title = `${newTitle}.md`;
-            syncSecondaryTitle(tab);
-            patchTabItem(tab.id);
-            updateHeaderTitle();
-          }
+          syncAutoTitleFromHead(tab, headSlice);
         }
       }
 
       if (isSplitMode && secondaryViewMode === 'editor' && secondaryTabId === activeTabId) {
-        if (editor === editorEl && editorSecondary && editorSecondary.value !== editorEl.value) {
+        if (editor === editorEl && editorSecondary && editorSecondary.value !== editor.value) {
           mirrorEditorText(editorSecondary, editorEl);
           scheduleUpdateSecondaryLineNumbers();
-        } else if (editor === editorSecondary && editorEl && editorEl.value !== editorSecondary.value) {
+        } else if (editor === editorSecondary && editorEl && editorEl.value !== editor.value) {
           mirrorEditorText(editorEl, editorSecondary);
           scheduleUpdateLineNumbers();
         }
@@ -2275,157 +2392,15 @@
   // Deduplicates native `input` events, verifies exact value fidelity, falls back to setRangeText or
   // .value slicing on failure, and preserves TabUndoHistory atomic/selBefore hints in a finally block.
   function mutateEditorRange(editor, start, end, text, opts) {
-    if (typeof text !== 'string' || !editor || editor.disabled || editor.readOnly) {
-      return false;
-    }
-    const hasSetRangeText = typeof editor.setRangeText === 'function';
-    const hasVal = typeof editor.value === 'string';
-    if (!hasSetRangeText && !hasVal) {
-      return false;
-    }
-    const before = hasVal ? editor.value : '';
-    const len = before.length;
-    let s = typeof start === 'number' && !isNaN(start) ? start : len;
-    let e = typeof end === 'number' && !isNaN(end) ? end : s;
-    if (s < 0) s = 0;
-    if (hasVal && s > len) s = len;
-    if (e < s) e = s;
-    if (hasVal && e > len) e = len;
-
-    const o = opts || {};
-    const selBefore = (o.selBefore && typeof o.selBefore.start === 'number' && typeof o.selBefore.end === 'number')
-      ? { start: o.selBefore.start, end: o.selBefore.end }
-      : { start: s, end: e };
-
-    if (window.BulkInsert && typeof window.BulkInsert.wanted === 'function' && typeof window.BulkInsert.exec === 'function' && window.BulkInsert.wanted(text, before)) {
-      if (editor.selectionStart !== s || editor.selectionEnd !== e) {
-        if (typeof editor.setSelectionRange === 'function') {
-          editor.setSelectionRange(s, e);
-        } else {
-          editor.selectionStart = s;
-          editor.selectionEnd = e;
-        }
-      }
-      return window.BulkInsert.exec(editor, text, {
-        selBefore: selBefore,
-        selAfter: o.selAfter,
-        dispatchInput: o.dispatchInput,
-      });
-    }
-
-    const ve = editor.__sykiVirtualEditor;
-    if (ve && typeof ve.applyTransaction === 'function') {
-      editor.__sykiBulkInsertAtomic = true;
-      editor.__sykiBulkInsertSelBefore = selBefore;
-      try {
-        ve.applyTransaction(s, e, text, {
-          selAfter: o.selAfter,
-          dispatchInput: o.dispatchInput !== false,
-          inputType: text.length > 0 ? 'insertText' : 'deleteContentBackward',
-        });
-      } finally {
-        editor.__sykiBulkInsertAtomic = false;
-        editor.__sykiBulkInsertSelBefore = null;
-      }
-      return true;
-    }
-
-    const doc = editor.ownerDocument || (typeof document !== 'undefined' ? document : null);
-    const isFocused = !!(doc && typeof doc.execCommand === 'function' && doc.activeElement === editor);
-
-    editor.__sykiBulkInsertAtomic = true;
-    editor.__sykiBulkInsertSelBefore = selBefore;
-    try {
-      let seen = false;
-      let usedExec = false;
-
-      if (isFocused) {
-        if (editor.selectionStart !== s || editor.selectionEnd !== e) {
-          if (typeof editor.setSelectionRange === 'function') {
-            editor.setSelectionRange(s, e);
-          } else {
-            editor.selectionStart = s;
-            editor.selectionEnd = e;
-          }
-        }
-        if (text.length === 0 && s === e) {
-          usedExec = true;
-        } else {
-          const mark = function () { seen = true; };
-          const canListen = typeof editor.addEventListener === 'function' && typeof editor.removeEventListener === 'function';
-          if (canListen) editor.addEventListener('input', mark, true);
-          let ok = false;
-          try {
-            ok = text.length > 0
-              ? !!doc.execCommand('insertText', false, text)
-              : !!doc.execCommand('delete', false, null);
-          } catch (_) {
-            ok = false;
-          } finally {
-            if (canListen) editor.removeEventListener('input', mark, true);
-          }
-          if (ok) {
-            if (!hasVal) {
-              usedExec = true;
-            } else {
-              const after = editor.value;
-              const normText = text.indexOf('\r') === -1 ? text : text.replace(/\r\n?/g, '\n');
-              const baseLen = len - (e - s);
-              const matchedText = (after.length === baseLen + text.length && after.startsWith(text, s))
-                ? text
-                : (normText !== text && after.length === baseLen + normText.length && after.startsWith(normText, s) ? normText : null);
-              if (
-                matchedText !== null &&
-                (s === 0 || (after.charCodeAt(0) === before.charCodeAt(0) && after.charCodeAt(s - 1) === before.charCodeAt(s - 1))) &&
-                (e === len || (after.charCodeAt(after.length - 1) === before.charCodeAt(len - 1) && after.charCodeAt(s + matchedText.length) === before.charCodeAt(e)))
-              ) {
-                usedExec = true;
-              }
-            }
-          }
-        }
-      }
-
-      if (!usedExec) {
-        if (hasSetRangeText && (!hasVal || editor.value === before)) {
-          editor.setRangeText(text, s, e, 'end');
-        } else if (hasVal) {
-          editor.value = before.slice(0, s) + text + before.slice(e);
-        }
-      }
-
-      const nextLen = typeof editor.value === 'string' ? editor.value.length : (s + text.length);
-      let afterStart = s + text.length;
-      let afterEnd = afterStart;
-      if (o.selAfter && typeof o.selAfter.start === 'number' && typeof o.selAfter.end === 'number') {
-        afterStart = Math.max(0, Math.min(nextLen, o.selAfter.start));
-        afterEnd = Math.max(afterStart, Math.min(nextLen, o.selAfter.end));
-      } else {
-        afterStart = Math.max(0, Math.min(nextLen, afterStart));
-        afterEnd = afterStart;
-      }
-
-      if (!hasSetRangeText || o.selAfter || editor.selectionStart !== afterStart || editor.selectionEnd !== afterEnd) {
-        if (typeof editor.setSelectionRange === 'function') {
-          editor.setSelectionRange(afterStart, afterEnd);
-        } else {
-          editor.selectionStart = afterStart;
-          editor.selectionEnd = afterEnd;
-        }
-      }
-
-      if (!seen && o.dispatchInput !== false && typeof editor.dispatchEvent === 'function') {
-        const inputType = text.length > 0 ? 'insertText' : 'deleteContentBackward';
-        const Ev = typeof InputEvent === 'function' ? InputEvent : (typeof Event === 'function' ? Event : null);
-        if (Ev) {
-          editor.dispatchEvent(new Ev('input', { bubbles: true, inputType: inputType }));
-        }
-      }
-    } finally {
-      editor.__sykiBulkInsertAtomic = false;
-      editor.__sykiBulkInsertSelBefore = null;
-    }
-    return true;
+    if (!window.BulkInsert || typeof window.BulkInsert.mutateRange !== 'function') return false;
+    const o = Object.assign({}, opts, {
+      doc: typeof document !== 'undefined' ? document : undefined,
+      InputEvent: typeof InputEvent === 'function' ? InputEvent : undefined,
+      Event: typeof Event === 'function' ? Event : undefined,
+      bulkInsertWanted: typeof window.BulkInsert.wanted === 'function' ? window.BulkInsert.wanted : undefined,
+      bulkInsertExec: typeof window.BulkInsert.exec === 'function' ? window.BulkInsert.exec : undefined,
+    });
+    return window.BulkInsert.mutateRange(editor, start, end, text, o);
   }
 
   // Inserts `text` at the current selection of `editor` via BulkInsert.exec (for large multi-line
@@ -3478,14 +3453,7 @@
     }
   }
 
-  async function openRecentFileEntry(entry) {
-    if (!entry || !entry.path) return false;
-    const existing = findTabByPath(entry.path);
-    if (existing) {
-      createTab(entry.title, undefined, entry.path, entry.encoding);
-      return true;
-    }
-    if (!window.backend || typeof window.backend.readFileByPath !== 'function') return false;
+  async function restoreFileTabFromDisk(entry) {
     try {
       const res = await window.backend.readFileByPath(entry.path);
       if (res && res.content !== undefined) {
@@ -3499,6 +3467,17 @@
     saveSessionDebounced();
     showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
     return false;
+  }
+
+  async function openRecentFileEntry(entry) {
+    if (!entry || !entry.path) return false;
+    const existing = findTabByPath(entry.path);
+    if (existing) {
+      createTab(entry.title, undefined, entry.path, entry.encoding);
+      return true;
+    }
+    if (!window.backend || typeof window.backend.readFileByPath !== 'function') return false;
+    return restoreFileTabFromDisk(entry);
   }
 
   async function reopenClosedTab() {
@@ -3517,19 +3496,8 @@
           return true;
         }
         if (window.backend && typeof window.backend.readFileByPath === 'function') {
-          try {
-            const res = await window.backend.readFileByPath(entry.path);
-            if (res && res.content !== undefined) {
-              const tab = createTab(res.title || entry.title, res.content, res.path || entry.path, res.encoding || entry.encoding);
-              applyRestoredCursorPos(tab, entry.cursorPos);
-              saveSessionDebounced();
-              return true;
-            }
-          } catch (_) {}
-          dropRecentFileByPath(entry.path);
-          showMessage(t('reopenClosedTabMissing', { title: entry.title || entry.path }), 4000, { important: true });
+          if (await restoreFileTabFromDisk(entry)) return true;
           showedMissing = true;
-          saveSessionDebounced();
           continue;
         }
       } else if (typeof entry.content === 'string') {
@@ -5164,13 +5132,7 @@
     if (secondaryAgentPane) secondaryAgentPane.classList.add('hidden');
     if (secondaryPreviewPane) secondaryPreviewPane.classList.remove('hidden');
 
-    if (isPreviewMode) {
-      isPreviewMode = false;
-      previewPane.classList.add('hidden');
-      editorPane.classList.remove('hidden');
-      if (btnTogglePreview) btnTogglePreview.classList.remove('active');
-    }
-    applyViewMode();
+    exitPrimaryPreviewForSplit();
 
     await ensureRendererLibraries();
     activePane = 'primary';
@@ -5261,7 +5223,6 @@
     });
     return agentController;
   }
-  window.__sykiAgentController = ensureAgentController;
 
   function syncAgentRunningBadge() {
     const has = !!(agentController && agentController.hasRunningSession());
@@ -5923,18 +5884,7 @@
       previewSlice = slicePreviewForResponsiveness(text, PREVIEW_RESPONSIVE_CHAR_LIMIT);
     }
 
-    let rawText = previewSlice.text;
-
-    // 0. HTML comments are not shown (html_comments.js: outside code, syki markers left for stripMarkers). Taken out
-    //    before the code is set aside, so a fence inside a comment can never pair with a real one.
-    if (window.HtmlComments && rawText.indexOf('<!--') !== -1) {
-      rawText = window.HtmlComments.removeComments(rawText);
-    }
-
-    // 0b. The history link a rewrite leaves is for the editor: the preview does not show it (file_anchor.js stripHistoryLinks; code is left alone).
-    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
-      rawText = window.FileAnchor.stripHistoryLinks(rawText);
-    }
+    let rawText = stripPreviewOnlyMarkdown(previewSlice.text);
 
     const noteDir = (tabObj && tabObj.path) ? tabObj.path.replace(/[\\\/][^\\\/]+$/, '') : '';
     const baseDir = resolvePreviewBaseDir(tabObj);
@@ -6507,16 +6457,11 @@
     }
   });
 
-  // Kept byte-identical (aside from its name's casing) to jev_action.js's and
-  // task_manager.js's escapeHTML() — see tests/escape_html_parity_test.mjs.
   function escapeHtml(str) {
-    if (!str) return '';
-    return String(str)
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+    if (window.SykiPlatform && typeof window.SykiPlatform.escapeHtml === 'function') {
+      return window.SykiPlatform.escapeHtml(str);
+    }
+    return str == null ? '' : String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   }
 
   // Ghost Text & Autocomplete Engine
@@ -7755,44 +7700,9 @@
     if (!raw || !isCloudEndpoint(llmCfg)) {
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
-    if (!window.PiiMasker) {
-      let loadErr = null;
-      if (typeof loadScript === 'function') {
-        try {
-          await loadScript('js/pii_masker.js?v=1.0.0');
-        } catch (err) {
-          loadErr = err;
-        }
-      }
-      if (loadErr || !window.PiiMasker) {
-        const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
-        const failErr = {
-          code: 'PII_INFERENCE_FAILED',
-          message: loadErr ? 'Failed to load PII masker module' : 'PII masker module unavailable'
-        };
-        const notice = showPiiFailClosedNotice(failErr, { suppressToast });
-        return {
-          prompt: raw,
-          mappings: null,
-          cancelled: true,
-          failClosed: true,
-          alreadyNotified: !suppressToast,
-          error: notice.reason,
-          errorCode: notice.code,
-          detail: notice.detail,
-          noticeMsg: notice.noticeMsg
-        };
-      }
-    }
-    const { settings, enabledCategories } = getActivePiiMaskConfig();
-    if (settings && settings.enabled === false) {
-      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
-    }
-    const l2 = await extractLayer2PiiSpansAsync(raw, enabledCategories);
-    if (l2 && l2.error) {
-      // Fail-Closed: block cloud transmission if on-device privacy detector errored
+    const buildPiiFailClosedResult = (err) => {
       const suppressToast = Boolean(opts && opts.suppressFailClosedToast);
-      const notice = showPiiFailClosedNotice(l2.errorObj || l2.error, { suppressToast });
+      const notice = showPiiFailClosedNotice(err, { suppressToast });
       return {
         prompt: raw,
         mappings: null,
@@ -7804,6 +7714,32 @@
         detail: notice.detail,
         noticeMsg: notice.noticeMsg
       };
+    };
+    if (!window.PiiMasker) {
+      let loadErr = null;
+      if (typeof loadScript === 'function') {
+        try {
+          await loadScript('js/pii_masker.js?v=1.0.0');
+        } catch (err) {
+          loadErr = err;
+        }
+      }
+      if (loadErr || !window.PiiMasker) {
+        const failErr = {
+          code: 'PII_INFERENCE_FAILED',
+          message: loadErr ? 'Failed to load PII masker module' : 'PII masker module unavailable'
+        };
+        return buildPiiFailClosedResult(failErr);
+      }
+    }
+    const { settings, enabledCategories } = getActivePiiMaskConfig();
+    if (settings && settings.enabled === false) {
+      return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
+    }
+    const l2 = await extractLayer2PiiSpansAsync(raw, enabledCategories);
+    if (l2 && l2.error) {
+      // Fail-Closed: block cloud transmission if on-device privacy detector errored
+      return buildPiiFailClosedResult(l2.errorObj || l2.error);
     }
     const externalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
     const customEntries = typeof window.localStorage !== 'undefined'
@@ -8249,15 +8185,10 @@
     editor.setSelectionRange(insertPos, insertPos);
     const insertion = `\n\n${anchorId}\n\n`;
     insertTextWithUndo(insertion, editor);
-
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
-    if (editor === editorSecondary) {
-      updateSecondaryLineNumbers();
-    } else {
-      updateLineNumbers();
-    }
+    if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
     updateStatusBar();
 
     registerPendingLLMRequest(reqId, {
@@ -9299,15 +9230,7 @@
         if (els.ok) els.ok.onclick = () => cleanup('overwrite');
       },
       onKeyDown(e, els, cleanup) {
-        if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.repeat) return;
-        const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup(secondaryAction);
-        else if (focused === els.ok) cleanup('overwrite');
-        else if (focused === els.cancel || focused === els.close) cleanup('cancel');
-        else cleanup('saveas');
+        handleConfirmModalEnterKey(e, els, cleanup, { primary: 'saveas', dontSave: secondaryAction, ok: 'overwrite' });
       },
       onCleanup(els) {
         reorderConfirmFooterButtons([els.cancel, els.dontSave, els.save, els.ok]);
@@ -9410,14 +9333,7 @@
         if (els.dontSave) els.dontSave.onclick = () => cleanup(secondaryAction);
       },
       onKeyDown(e, els, cleanup) {
-        if (e.ctrlKey || e.altKey || e.metaKey || e.key !== 'Enter') return;
-        e.preventDefault();
-        e.stopPropagation();
-        if (e.repeat) return;
-        const focused = document.activeElement;
-        if (focused === els.dontSave) cleanup(secondaryAction);
-        else if (focused === els.cancel || focused === els.close) cleanup('cancel');
-        else cleanup(primaryAction);
+        handleConfirmModalEnterKey(e, els, cleanup, { primary: primaryAction, dontSave: secondaryAction });
       },
       onCleanup(els) {
         els.modal.classList.remove('confirm-save-failure');
@@ -9737,13 +9653,7 @@
 
   async function renderMarkdownForExport(rawContent) {
     await ensureRendererLibraries();
-    let rawText = rawContent == null ? '' : String(rawContent);
-    if (window.HtmlComments && rawText.indexOf('<!--') !== -1) {
-      rawText = window.HtmlComments.removeComments(rawText);
-    }
-    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
-      rawText = window.FileAnchor.stripHistoryLinks(rawText);
-    }
+    const rawText = stripPreviewOnlyMarkdown(rawContent);
     if (mdInstance) {
       return mdInstance.render(rawText);
     }
@@ -10617,15 +10527,7 @@
       if (tab.isAutoTitle && !tab.path && (!biActive || biStart < 1024 || typeof tab._lastTitleHead !== 'string')) {
         const headLen = cachedVal.length < 1024 ? cachedVal.length : 1024;
         if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !cachedVal.startsWith(tab._lastTitleHead)) {
-          const headSlice = cachedVal.slice(0, 1024);
-          tab._lastTitleHead = headSlice;
-          const newTitle = deriveTitleFromContent(headSlice);
-          if (newTitle && tab.title !== `${newTitle}.md`) {
-            tab.title = `${newTitle}.md`;
-            syncSecondaryTitle(tab);
-            patchTabItem(tab.id);
-            updateHeaderTitle();
-          }
+          syncAutoTitleFromHead(tab, cachedVal.slice(0, 1024));
         }
       }
 
@@ -11445,17 +11347,7 @@
       zoomMod.saveFontSize(currentFontSize);
     }
     invalidateCharPixelMirrors();
-    hideCursorAura(true);
-    triggerCursorAuraDebounced();
-    // The link underlines take the editor's font, so they follow a zoom. So do the wrapped lines
-    // in the line-number gutter: a bigger font wraps more.
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
-    if (window.LineGutter && window.LineGutter.invalidate) {
-      window.LineGutter.invalidate(editorEl);
-      if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
-    }
-    scheduleUpdateLineNumbers();
-    scheduleUpdateSecondaryLineNumbers();
+    refreshEditorFontMetrics();
     renderZoomStatus();
   }
 
@@ -12858,26 +12750,12 @@
           timeoutMs: 2500,
           stripSecrets: window.SecretStrip ? window.SecretStrip.stripURLSecrets : undefined
         });
-        if (routed.route === 'search_semantic') {
+        if (routed.route === 'search_semantic' || routed.route === 'search_grep') {
           closeInlinePromptBar();
           const wb = ensureSearchWorkbench();
-          const canMeaning = !!(config && config.semantic && config.semantic.enabled);
+          const canMeaning = routed.route === 'search_semantic' && !!(config && config.semantic && config.semantic.enabled);
           if (wb) wb.openForRpc({ mode: canMeaning ? 'meaning' : 'exact', query: routed.query || rawInstruction });
           showMessage(t(canMeaning ? 'intentRoutedSearchSemantic' : 'intentRoutedSearchGrep'), 0, {
-            action: {
-              label: t('intentOverrideAskAi'),
-              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
-                if (wb && typeof wb.close === 'function') wb.close();
-              })
-            }
-          });
-          return;
-        }
-        if (routed.route === 'search_grep') {
-          closeInlinePromptBar();
-          const wb = ensureSearchWorkbench();
-          if (wb) wb.openForRpc({ mode: 'exact', query: routed.query || rawInstruction });
-          showMessage(t('intentRoutedSearchGrep'), 0, {
             action: {
               label: t('intentOverrideAskAi'),
               onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
@@ -13101,12 +12979,7 @@
       // Only the words are replaced: the indentation before them and the line break after them stay in the note.
       const span = trimmedSpan(editor.value, ctx.target.start, ctx.target.end);
       const originalText = editor.value.substring(span.start, span.end);
-      // The span holds another request's waiting text: it would go into this request's original, a failure would put it back
-      // as plain text and the other answer would then have no place to land (it ended up at the end of the note).
-      if (holdsWaitingAnchor(curTab.id, originalText)) {
-        showMessage(t('rewriteOverWaiting'), 5000);
-        return;
-      }
+      if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
       const baseline = { content: editor.value, dirty: !!curTab.isDirty };
       const preRewriteTitle = (curTab.isAutoTitle && !curTab.path && window.NoteTitle ? window.NoteTitle.deriveTitle(baseline.content) : '') || curTab.title || 'untitled';
 
@@ -13115,11 +12988,7 @@
       curTab.content = editor.value;
       curTab.isDirty = true;
       renderTabs();
-      if (editor === editorSecondary) {
-        updateSecondaryLineNumbers();
-      } else {
-        updateLineNumbers();
-      }
+      if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
       updateStatusBar();
 
       let landedRewriteText = null;
@@ -13383,23 +13252,15 @@
     // Only the words are replaced: the indentation before them and the line break after them stay in the note.
     const span = trimmedSpan(editor.value, start, end);
     const originalText = editor.value.substring(span.start, span.end);
-    if (holdsWaitingAnchor(curTab.id, originalText)) { // see the rewrite in executeInlinePromptQuery
-      showMessage(t('rewriteOverWaiting'), 5000);
-      return;
-    }
+    if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
 
     editor.setSelectionRange(span.start, span.end);
     insertTextWithUndo(anchorId, editor);
-
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
-    if (editor === editorSecondary) {
-      updateSecondaryLineNumbers();
-    } else {
-      updateLineNumbers();
-    }
+    if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
     updateStatusBar();
 
     registerPendingLLMRequest(reqId, {
@@ -13425,20 +13286,11 @@
     }
 
     if (window.backend && window.backend.queryLLMAsync) {
-      resolveRoutedTextModelAsync({
-        inputText: targetText,
-        instruction: '',
-        opKind: 'correction',
-        promptPayload
-      }).then((routed) => {
-        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
-      }).catch(() => {
-        dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
-      });
+      resolveRoutedTextModelAsync({ inputText: targetText, instruction: '', opKind: 'correction', promptPayload })
+        .then((routed) => dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg))
+        .catch(() => dispatchProtectedQueryLLM(reqId, promptPayload, config.text));
     } else {
-      setTimeout(() => {
-        window.__onLLMResult(reqId, targetText, '');
-      }, 1500);
+      setTimeout(() => { window.__onLLMResult(reqId, targetText, ''); }, 1500);
     }
   }
 
@@ -14347,18 +14199,8 @@
             activeCliReqId = retryReqId;
             res = await invokeCliFilterOnce(retryReqId);
           } else {
-            cliBadgeVerdict = 'warn';
             showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
-            resetCliFilterUI();
-            if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-            if (cliFilterInput) {
-              cliFilterInput.disabled = false;
-              cliFilterInput.value = cmdStr;
-              cliFilterInput.focus();
-              cliFilterInput.select();
-            }
-            const activeEd = getActiveEditor();
-            if (activeEd) positionCliBar(activeEd);
+            reopenCliFilterAfterError('warn', cmdStr);
             return;
           }
         }
@@ -14368,18 +14210,8 @@
         const decision = res.decision || null;
         const verdict = decision && decision.verdict ? String(decision.verdict).toLowerCase() : 'deny';
         const reason = (decision && decision.reason) || res.error || 'Blocked by security policy';
-        cliBadgeVerdict = verdict === 'ask' ? 'warn' : 'blocked';
         showMessage(t('cliBlockedError', { reason }), 6000, { important: true });
-        resetCliFilterUI();
-        if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-        if (cliFilterInput) {
-          cliFilterInput.disabled = false;
-          cliFilterInput.value = cmdStr;
-          cliFilterInput.focus();
-          cliFilterInput.select();
-        }
-        const activeEd = getActiveEditor();
-        if (activeEd) positionCliBar(activeEd);
+        reopenCliFilterAfterError(verdict === 'ask' ? 'warn' : 'blocked', cmdStr);
         return;
       }
 
@@ -14418,17 +14250,7 @@ ${tipText}
           showMessage(t('cliError', { err: errDetail }), 5000, { important: true });
         }
 
-        cliBadgeVerdict = 'error';
-        resetCliFilterUI();
-        if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-        if (cliFilterInput) {
-          cliFilterInput.disabled = false;
-          cliFilterInput.value = cmdStr;
-          cliFilterInput.focus();
-          cliFilterInput.select();
-        }
-        const activeEd = getActiveEditor();
-        if (activeEd) positionCliBar(activeEd);
+        reopenCliFilterAfterError('error', cmdStr);
         return;
       }
 
@@ -14534,17 +14356,7 @@ ${tipText}
         showMessage(t('cliError', { err: e.message || String(e) }), 5000, { important: true });
       }
 
-      cliBadgeVerdict = 'error';
-      resetCliFilterUI();
-      if (cliFilterBar) cliFilterBar.classList.remove('hidden');
-      if (cliFilterInput) {
-        cliFilterInput.disabled = false;
-        cliFilterInput.value = cmdStr;
-        cliFilterInput.focus();
-        cliFilterInput.select();
-      }
-      const activeEd = getActiveEditor();
-      if (activeEd) positionCliBar(activeEd);
+      reopenCliFilterAfterError('error', cmdStr);
     }
   }
 
@@ -14743,7 +14555,7 @@ OUTPUT FORMAT:
     }
   }
 
-  function extractMermaidAtCursor(targetEditor) {
+  function extractMermaidAtCursor(targetEditor, targetPreviewPane) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return null;
     const val = editor.value;
@@ -14778,6 +14590,15 @@ OUTPUT FORMAT:
       return match[1].trim();
     }
 
+    if (targetPreviewPane !== undefined) {
+      const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
+        ? targetPreviewPane.querySelector('[data-mermaid-src]')
+        : null) || (typeof document !== 'undefined' && document.querySelector('[data-mermaid-src]'));
+      if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
+        return previewEl.dataset.mermaidSrc;
+      }
+    }
+
     return null;
   }
 
@@ -14797,16 +14618,7 @@ OUTPUT FORMAT:
     let isFromSelection = Boolean(selectedText);
     let isMarkdownSource = false;
     if (!sourceText) {
-      let mermaidCode = extractMermaidAtCursor(editor);
-      if (!mermaidCode) {
-        const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
-          ? targetPreviewPane.querySelector("[data-mermaid-src]")
-          : null) || document.querySelector("[data-mermaid-src]");
-        if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
-          mermaidCode = previewEl.dataset.mermaidSrc;
-        }
-      }
-      sourceText = mermaidCode || '';
+      sourceText = extractMermaidAtCursor(editor, targetPreviewPane) || '';
     }
     if (!sourceText && curTab && typeof curTab.content === 'string' && curTab.content.trim()) {
       sourceText = curTab.content.trim();
@@ -14866,14 +14678,7 @@ OUTPUT FORMAT:
       insertPos = val.length;
     }
 
-    insertCancellableLLMAnchor({
-      reqId,
-      anchorId,
-      tab: curTab,
-      selectionStart: insertPos,
-      selectionEnd: insertPos,
-      targetEditor: editor
-    });
+    insertCancellableLLMAnchor({ reqId, anchorId, tab: curTab, selectionStart: insertPos, selectionEnd: insertPos, targetEditor: editor });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const activeLang = (config.general && config.general.language) || 'en';
@@ -14953,14 +14758,7 @@ OUTPUT FORMAT:
     const anchorId = `[${t('extractingPromptAnchor')}]`;
 
     const insertPos = Math.min(capturedInsertPos, editor.value.length);
-    insertCancellableLLMAnchor({
-      reqId,
-      anchorId,
-      tab: curTab,
-      selectionStart: insertPos,
-      selectionEnd: insertPos,
-      targetEditor: editor
-    });
+    insertCancellableLLMAnchor({ reqId, anchorId, tab: curTab, selectionStart: insertPos, selectionEnd: insertPos, targetEditor: editor });
 
     const defaultStyle = (config.general && config.general.diagramStyle) || 'material';
     const activeLang = (config.general && config.general.language) || 'en';
@@ -14970,20 +14768,11 @@ OUTPUT FORMAT:
       : `Understand the structure and meaning of the Mermaid diagram below, and output an English image-generation prompt for a clean infographic diagram that strictly follows the selected "${defaultStyle}" style and the layout and negative constraints in the recommended base prompt.\n\n[Recommended Base Prompt]:\n${basePrompt}\n\n[Mermaid Diagram]:\n${mermaidCode}\n\nRespond with only the English prompt formatted as a blockquote.`;
 
     if (window.backend && window.backend.queryLLMAsync) {
-      resolveRoutedTextModelAsync({
-        inputText: mermaidCode,
-        instruction: 'infographic prompt',
-        opKind: 'ask',
-        promptPayload
-      }).then((routed) => {
-        dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
-      }).catch(() => {
-        dispatchProtectedQueryLLM(reqId, promptPayload, config.text);
-      });
+      resolveRoutedTextModelAsync({ inputText: mermaidCode, instruction: 'infographic prompt', opKind: 'ask', promptPayload })
+        .then((routed) => dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg))
+        .catch(() => dispatchProtectedQueryLLM(reqId, promptPayload, config.text));
     } else {
-      setTimeout(() => {
-        window.__onLLMResult(reqId, `> ${basePrompt}`, '');
-      }, 1500);
+      setTimeout(() => { window.__onLLMResult(reqId, `> ${basePrompt}`, ''); }, 1500);
     }
   }
 
@@ -14993,15 +14782,7 @@ OUTPUT FORMAT:
     const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
     if (!curTab || !editor) return;
 
-    let mermaidCode = extractMermaidAtCursor(editor);
-    if (!mermaidCode) {
-      const previewEl = (targetPreviewPane && typeof targetPreviewPane.querySelector === 'function'
-        ? targetPreviewPane.querySelector("[data-mermaid-src]")
-        : null) || document.querySelector("[data-mermaid-src]");
-      if (previewEl && previewEl.dataset && previewEl.dataset.mermaidSrc) {
-        mermaidCode = previewEl.dataset.mermaidSrc;
-      }
-    }
+    const mermaidCode = extractMermaidAtCursor(editor, targetPreviewPane) || '';
 
     if (!mermaidCode) {
       showMessage(t("noMermaidFound") || "No Mermaid diagram found near cursor", 4000);
@@ -15075,16 +14856,12 @@ OUTPUT FORMAT:
             }
             editor.setSelectionRange(insertPos, insertPos);
             insertTextWithUndo(imgMarkdown, editor);
+            const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
+            if (!isSecondary && typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
             curTab.content = editor.value;
             curTab.isDirty = true;
             renderTabs();
-            const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
-            if (isSecondary) {
-              updateSecondaryLineNumbers();
-            } else {
-              if (typeof cachedLineCount !== 'undefined') cachedLineCount = 0;
-              updateLineNumbers();
-            }
+            if (isSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
             updateStatusBar();
             if (isSecondary) {
               if (typeof activeTabId !== 'undefined' && curTab.id === activeTabId && editorEl && editorEl.value !== editor.value) {
@@ -15095,12 +14872,11 @@ OUTPUT FORMAT:
               }
             } else {
               if (typeof isPreviewMode !== 'undefined' && isPreviewMode) renderPreview();
-              if (typeof isSplitMode !== 'undefined' && isSplitMode && typeof secondaryTabId !== 'undefined' && secondaryTabId === curTab.id) {
-                if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode === 'preview') {
-                  renderSecondaryPreview();
-                } else if (typeof editorSecondary !== 'undefined' && editorSecondary && editorSecondary.value !== editor.value) {
+              if (isSplitMode && secondaryTabId === curTab.id) {
+                if (secondaryViewMode === 'preview') renderSecondaryPreview();
+                else if (editorSecondary && editorSecondary.value !== editor.value) {
                   mirrorEditorText(editorSecondary, editor);
-                  updateSecondaryLineNumbers();
+                  scheduleUpdateSecondaryLineNumbers();
                 }
               }
             }
@@ -16648,20 +16424,7 @@ OUTPUT FORMAT:
       // Center the match in the visible area below the find bar
       const availableHeight = Math.max(100, viewHeight - topReserved);
       const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
-      editor.scrollTop = targetScroll;
-      if (editor === editorSecondary) {
-        cachedSecondaryScrollTop = targetScroll;
-        if (secondaryLineNumbers) {
-          secondaryLineNumbers.scrollTop = targetScroll;
-          lastSyncedSecondaryGutterScrollTop = targetScroll;
-        }
-      } else {
-        cachedPrimaryScrollTop = targetScroll;
-        if (lineNumbersEl) {
-          lineNumbersEl.scrollTop = targetScroll;
-          lastSyncedPrimaryGutterScrollTop = targetScroll;
-        }
-      }
+      scrollEditorAndSyncGutter(editor, targetScroll);
     }
     revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
     if (keepFocus) {
@@ -16765,11 +16528,15 @@ OUTPUT FORMAT:
     }
   }
 
-  function findNext() {
+  function stepFindMatch(delta) {
     const refreshed = ensureFreshMatches();
     if (isPreviewFindActive()) {
       if (previewFindMatches.length === 0) return;
-      if (!refreshed) goToMatch(currentMatchIndex + 1);
+      if (refreshed) {
+        if (delta < 0) goToMatch(previewFindMatches.length - 1);
+      } else {
+        goToMatch(currentMatchIndex + delta);
+      }
       return;
     }
     if (findMatches.length === 0) return;
@@ -16779,27 +16546,16 @@ OUTPUT FORMAT:
     if (editor && m && (editor.selectionStart !== m.start || editor.selectionEnd !== m.end)) {
       goToMatch(currentMatchIndex);
     } else {
-      goToMatch(currentMatchIndex + 1);
+      goToMatch(currentMatchIndex + delta);
     }
   }
 
-  function findPrev() {
-    const refreshed = ensureFreshMatches();
-    if (isPreviewFindActive()) {
-      if (previewFindMatches.length === 0) return;
-      if (refreshed) goToMatch(previewFindMatches.length - 1);
-      else goToMatch(currentMatchIndex - 1);
-      return;
-    }
-    if (findMatches.length === 0) return;
+  function findNext() {
+    stepFindMatch(1);
+  }
 
-    const editor = getActiveEditor();
-    const m = findMatches[currentMatchIndex];
-    if (editor && m && (editor.selectionStart !== m.start || editor.selectionEnd !== m.end)) {
-      goToMatch(currentMatchIndex);
-    } else {
-      goToMatch(currentMatchIndex - 1);
-    }
+  function findPrev() {
+    stepFindMatch(-1);
   }
 
   async function replaceOne() {
@@ -16848,24 +16604,11 @@ OUTPUT FORMAT:
     replaceRangeWithUndo(editor, m.start, m.end, repVal);
     clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
     if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
-    const tab = target.tab;
-    if (tab) {
-      tab.content = editor.value;
-      tab.isDirty = true;
-      renderTabs();
-    }
-    if (editor === editorSecondary) {
-      updateSecondaryLineNumbers();
-    } else {
-      updateLineNumbers();
-    }
+    if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
+    if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
     scheduleUpdateStatusBar();
     saveSessionDebounced();
-    if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) {
-      debouncedLivePreview();
-    }
-
-    // Re-run search matches on new content
+    if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) debouncedLivePreview();
     searchMatches();
     if (findMatches.length > 0) {
       let nextIdx = findMatches.findIndex(match => match.start >= nextSearchPos);
@@ -16926,22 +16669,11 @@ OUTPUT FORMAT:
         clearTimeout(autocompleteTimer);
         if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
       }
-      const tab = target.tab;
-      if (tab) {
-        tab.content = editor.value;
-        tab.isDirty = true;
-        renderTabs();
-      }
-      if (editor === editorSecondary) {
-        updateSecondaryLineNumbers();
-      } else {
-        updateLineNumbers();
-      }
+      if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
+      if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
       scheduleUpdateStatusBar();
       saveSessionDebounced();
-      if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) {
-        debouncedLivePreview();
-      }
+      if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) debouncedLivePreview();
       searchMatches();
     } catch (e) {
       console.warn('Replace all regex error:', e);
@@ -17243,21 +16975,8 @@ OUTPUT FORMAT:
     const targetY = getCharPixelTop(charPos, editor);
     const viewHeight = editor.clientHeight;
     const targetScroll = Math.max(0, targetY - Math.floor(viewHeight / 3));
-    editor.scrollTop = targetScroll;
-    if (editor === editorSecondary) {
-      cachedSecondaryScrollTop = targetScroll;
-      if (secondaryLineNumbers) {
-        secondaryLineNumbers.scrollTop = targetScroll;
-        lastSyncedSecondaryGutterScrollTop = targetScroll;
-      }
-    } else {
-      cachedPrimaryScrollTop = targetScroll;
-      if (lineNumbersEl) {
-        lineNumbersEl.scrollTop = targetScroll;
-        lastSyncedPrimaryGutterScrollTop = targetScroll;
-      }
-      if (ghostSuggestion) syncGhostScroll();
-    }
+    scrollEditorAndSyncGutter(editor, targetScroll);
+    if (editor !== editorSecondary && ghostSuggestion) syncGhostScroll();
     revealCaretInHugeNote(editor);
   }
 
@@ -17408,7 +17127,6 @@ OUTPUT FORMAT:
       getWorkspaceRootPath: function () { return workspaceRootPath; },
       openAiModelsSettings: openAiModelsSettings,
       rememberCloudConsent: rememberCloudConsent,
-      onDeepDialogChange: function (open) { deepDialogOpen = open; },
       dom: {
         scrapsSearchModal: getScrapsSearchModal(),
         scrapsSearchInput: getScrapsSearchInput(),
@@ -17418,7 +17136,6 @@ OUTPUT FORMAT:
     });
     return searchWorkbench;
   }
-  let deepDialogOpen = false;
   if (btnSearchScraps) btnSearchScraps.onclick = () => openScrapsSearchModal();
   async function openScrapsSearchModal() {
     await Promise.all([
@@ -17427,15 +17144,6 @@ OUTPUT FORMAT:
     ]);
     const wb = ensureSearchWorkbench();
     return wb ? wb.open() : undefined;
-  }
-  function closeScrapsSearchModal() { const wb = ensureSearchWorkbench(); return wb ? wb.close() : undefined; }
-  async function setScrapsSearchMode(mode) {
-    await Promise.all([
-      ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
-      ensureFeature('search')
-    ]);
-    const wb = ensureSearchWorkbench();
-    return wb ? wb.setMode(mode) : undefined;
   }
 
   // Brings the tab that shows a scrap file up to date after something appended to that file (CLI pipe, Quick Capture, hot folder,
@@ -17660,7 +17368,7 @@ OUTPUT FORMAT:
   function isDialogOpen() {
     const shown = (el) => !!el && !el.classList.contains('hidden');
     return shown(getSettingsModal()) || shown(getGotoLineModal()) || shown(getQuickPickModal()) || shown(getConfirmModal()) ||
-      shown(getScrapsSearchModal()) || deepDialogOpen || printPanelOpen ||
+      shown(getScrapsSearchModal()) || printPanelOpen ||
       !!(window.AboutDialog && window.AboutDialog.isOpen && window.AboutDialog.isOpen());
   }
 
@@ -18173,35 +17881,7 @@ OUTPUT FORMAT:
     if (!item || !submenu) return;
     if (submenu.children.length === 0) return;
 
-    submenu.classList.remove('hidden');
-    item.setAttribute('aria-expanded', 'true');
-    const itemRect = item.getBoundingClientRect();
-    const subWidth = submenu.offsetWidth || 180;
-    const subHeight = submenu.offsetHeight || 160;
-    const pad = 8;
-
-    // 水平位置：右側に十分なスペースがあれば右、なければ左
-    let left = itemRect.right - 2;
-    if (left + subWidth > window.innerWidth - pad) {
-      left = Math.max(pad, itemRect.left - subWidth + 2);
-    }
-
-    // 垂直位置：親アイテムの上端に揃え、画面下端からはみ出さないようクランプ
-    let top = itemRect.top - 4;
-    if (top + subHeight > window.innerHeight - pad) {
-      top = Math.max(pad, window.innerHeight - subHeight - pad);
-    }
-
-    submenu.style.left = `${left}px`;
-    submenu.style.top = `${top}px`;
-
-    if (window.MenuA11y) {
-      if (opts && opts.focus) {
-        window.MenuA11y.openMenu(submenu, { preferActive: true, focus: true });
-      } else {
-        window.MenuA11y.syncMenu(submenu);
-      }
-    }
+    positionAndOpenSubmenu(item, submenu, 180, 160, { preferActive: true, focus: true }, opts);
   }
 
   function hideTabsSubmenu(immediate) {
@@ -18245,33 +17925,7 @@ OUTPUT FORMAT:
     const submenu = document.getElementById('ctx-format-submenu');
     if (!item || !submenu) return;
 
-    submenu.classList.remove('hidden');
-    item.setAttribute('aria-expanded', 'true');
-    const itemRect = item.getBoundingClientRect();
-    const subWidth = submenu.offsetWidth || 210;
-    const subHeight = submenu.offsetHeight || 280;
-    const pad = 8;
-
-    let left = itemRect.right - 2;
-    if (left + subWidth > window.innerWidth - pad) {
-      left = Math.max(pad, itemRect.left - subWidth + 2);
-    }
-
-    let top = itemRect.top - 4;
-    if (top + subHeight > window.innerHeight - pad) {
-      top = Math.max(pad, window.innerHeight - subHeight - pad);
-    }
-
-    submenu.style.left = `${left}px`;
-    submenu.style.top = `${top}px`;
-
-    if (window.MenuA11y) {
-      if (opts && opts.focus) {
-        window.MenuA11y.openMenu(submenu, { focus: true });
-      } else {
-        window.MenuA11y.syncMenu(submenu);
-      }
-    }
+    positionAndOpenSubmenu(item, submenu, 210, 280, { focus: true }, opts);
   }
 
   function hideFormatSubmenu(immediate) {
@@ -19365,12 +19019,7 @@ OUTPUT FORMAT:
   if (statIme) statIme.onclick = () => toggleIME();
   initStatusAI();
 
-  // Header Help button: a small menu (online manual, the release notes when an update is known, About syki::sok).
-  if (btnHelp) {
-    btnHelp.setAttribute('aria-haspopup', 'true');
-    btnHelp.setAttribute('aria-expanded', 'false');
-    btnHelp.onclick = () => openHelpMenu();
-  }
+  // Header Help button: wired via A11y.bindPopover in the help menu section below (with openHelpMenu fallback when absent).
 
   // --- Responsive Header Overflow Menu (ResizeObserver + ChromeLayout + MenuA11y) ---
   let headerOverflowRaf = 0;
@@ -19430,21 +19079,7 @@ OUTPUT FORMAT:
     if (isToggle) {
       item.setAttribute('aria-checked', isPressed ? 'true' : 'false');
     }
-    const svg = srcBtn.querySelector('svg');
-    if (svg) {
-      const iconClone = svg.cloneNode(true);
-      iconClone.classList.add('menu-icon');
-      iconClone.setAttribute('aria-hidden', 'true');
-      item.appendChild(iconClone);
-    }
-    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
-    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
-      ? window.ChromeLayout.stripShortcut(rawTitle)
-      : rawTitle;
-    const labelSpan = document.createElement('span');
-    labelSpan.className = 'menu-label overflow-menu-label';
-    labelSpan.textContent = cleanLabel || srcBtn.id;
-    item.appendChild(labelSpan);
+    const rawTitle = appendOverflowToolIconAndLabel(item, srcBtn);
 
     const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
       ? window.ChromeLayout.extractShortcut(rawTitle)
@@ -19744,22 +19379,7 @@ OUTPUT FORMAT:
     if (isToggle) item.setAttribute('aria-checked', isActive ? 'true' : 'false');
     if (srcBtn.disabled) item.disabled = true;
 
-    const svg = srcBtn.querySelector('svg');
-    if (svg) {
-      const iconClone = svg.cloneNode(true);
-      iconClone.classList.add('menu-icon');
-      iconClone.setAttribute('aria-hidden', 'true');
-      item.appendChild(iconClone);
-    }
-
-    const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
-    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
-      ? window.ChromeLayout.stripShortcut(rawTitle)
-      : rawTitle;
-    const labelSpan = document.createElement('span');
-    labelSpan.className = 'menu-label overflow-menu-label';
-    labelSpan.textContent = cleanLabel || srcBtn.id;
-    item.appendChild(labelSpan);
+    appendOverflowToolIconAndLabel(item, srcBtn);
 
     item.onclick = (e) => {
       e.stopPropagation();
@@ -21173,29 +20793,13 @@ OUTPUT FORMAT:
       config.autocomplete.apiKey = '';
       config.autocomplete.delayMs = 350;
       config.autocomplete.maxTokens = 24;
-      const saved = await savePersistentConfig();
-      if (saved && typeof ensureSettingsModal === 'function') {
-        const ctrl = ensureSettingsModal();
-        if (ctrl && typeof ctrl.syncBaselineControls === 'function') {
-          ctrl.syncBaselineControls([
-            'cfg-auto-enabled',
-            'cfg-auto-base-url',
-            'cfg-auto-model',
-            'cfg-auto-api-key',
-          ]);
-        }
-      }
-      if (typeof refreshStatusAI === 'function') refreshStatusAI();
-      return saved;
     }
-    if (typeof ensureSettingsModal === 'function') {
-      const ctrl = ensureSettingsModal();
-      if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
-    }
-    if (window.SettingsCompact && typeof window.SettingsCompact.refreshBadges === 'function') {
-      window.SettingsCompact.refreshBadges(document);
-    }
-    return true;
+    return finalizeLocalPresetPersistence(persistNow, [
+      'cfg-auto-enabled',
+      'cfg-auto-base-url',
+      'cfg-auto-model',
+      'cfg-auto-api-key',
+    ]);
   }
 
   async function refreshGhostLocalUi(opts) {
@@ -21220,27 +20824,20 @@ OUTPUT FORMAT:
       const autoEnabled = useForm ? !!enEl.checked : !!(config.autocomplete && config.autocomplete.enabled);
       const autoBaseUrl = useForm ? String(urlEl.value || '') : String((config.autocomplete && config.autocomplete.baseUrl) || '');
       const isActivePreset = !!(autoEnabled && autoBaseUrl.toLowerCase().startsWith('syki-ghost://'));
-      if (installBtn) {
-        installBtn.hidden = installed || installing;
-        installBtn.disabled = false;
-      }
-      if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
-      if (cancelBtn) cancelBtn.hidden = !installing;
-      if (removeBtn) {
-        removeBtn.hidden = !installed || installing;
-        removeBtn.disabled = false;
-      }
-      if (progEl) progEl.hidden = !installing;
-      if (!installing && !preserveStatus) {
-        if (installed) {
-          const runText = st.running ? t('localRunningPort', { port: st.port }) : t('ghostStandby');
-          statusEl.textContent = isActivePreset
-            ? t('localInstalledActive', { state: runText })
-            : t('localInstalledInactive', { state: runText });
-        } else {
-          statusEl.textContent = t('localNotInstalled', { size: formatGhostBytes(st.totalSize || 212239997) });
+      syncLocalModelControlState(
+        { installBtn, useBtn, cancelBtn, removeBtn, progEl },
+        statusEl,
+        {
+          installed,
+          installing,
+          isActivePreset,
+          preserveStatus,
+          running: !!(st && st.running),
+          port: st && st.port,
+          standbyKey: 'ghostStandby',
+          totalSize: (st && st.totalSize) || 212239997
         }
-      }
+      );
     } catch (e) {
       ghostDownloading = false;
       if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
@@ -21317,12 +20914,7 @@ OUTPUT FORMAT:
     const progEl = document.getElementById('ghost-local-progress');
     if (state === 'progress') {
       ghostDownloading = true;
-      const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
-      if (progEl) { progEl.hidden = false; progEl.value = pct; }
-      if (statusEl) {
-        const label = stage === 'runtime' ? t('localStageRuntime') : t('localStageModel');
-        statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
-      }
+      renderLocalInstallProgress(progEl, statusEl, stage, done, total);
       return;
     }
     ghostDownloading = false;
@@ -21412,16 +21004,24 @@ OUTPUT FORMAT:
       config.action.baseUrl = 'syki-decision://local';
       config.action.model = 'syki-decision-v2';
       config.action.apiKey = '';
+    }
+    return finalizeLocalPresetPersistence(persistNow, [
+      'cfg-action-intent-router',
+      'cfg-action-base-url',
+      'cfg-action-model',
+      'cfg-action-api-key',
+    ]);
+  }
+
+  let decisionLastStatus = null;
+
+  async function finalizeLocalPresetPersistence(persistNow, controlIds) {
+    if (persistNow) {
       const saved = await savePersistentConfig();
       if (saved && typeof ensureSettingsModal === 'function') {
         const ctrl = ensureSettingsModal();
         if (ctrl && typeof ctrl.syncBaselineControls === 'function') {
-          ctrl.syncBaselineControls([
-            'cfg-action-intent-router',
-            'cfg-action-base-url',
-            'cfg-action-model',
-            'cfg-action-api-key',
-          ]);
+          ctrl.syncBaselineControls(controlIds);
         }
       }
       if (typeof refreshStatusAI === 'function') refreshStatusAI();
@@ -21437,7 +21037,40 @@ OUTPUT FORMAT:
     return true;
   }
 
-  let decisionLastStatus = null;
+  function syncLocalModelControlState(controls, statusEl, state) {
+    const { installBtn, useBtn, cancelBtn, removeBtn, progEl } = controls;
+    const { installed, installing, isActivePreset, preserveStatus, running, port, standbyKey, totalSize } = state;
+    if (installBtn) {
+      installBtn.hidden = installed || installing;
+      installBtn.disabled = false;
+    }
+    if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
+    if (cancelBtn) cancelBtn.hidden = !installing;
+    if (removeBtn) {
+      removeBtn.hidden = !installed || installing;
+      removeBtn.disabled = false;
+    }
+    if (progEl) progEl.hidden = !installing;
+    if (!installing && !preserveStatus) {
+      if (installed) {
+        const runText = running ? t('localRunningPort', { port }) : t(standbyKey);
+        statusEl.textContent = isActivePreset
+          ? t('localInstalledActive', { state: runText })
+          : t('localInstalledInactive', { state: runText });
+      } else {
+        statusEl.textContent = t('localNotInstalled', { size: formatGhostBytes(totalSize) });
+      }
+    }
+  }
+
+  function renderLocalInstallProgress(progEl, statusEl, stage, done, total) {
+    const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
+    if (progEl) { progEl.hidden = false; progEl.value = pct; }
+    if (statusEl) {
+      const label = stage === 'runtime' ? t('localStageRuntime') : t('localStageModel');
+      statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
+    }
+  }
 
   const LOCAL_MODEL_FEEDBACK_CONTROLS = {
     'ghost-local-feedback': ['btn-ghost-cancel', 'btn-ghost-install', 'btn-ghost-use', 'btn-ghost-remove'],
@@ -21501,27 +21134,20 @@ OUTPUT FORMAT:
       const actionModel = useForm ? String(modEl.value || '') : String((config.action && config.action.model) || '');
       const isActivePreset = !!(actionBaseUrl.toLowerCase().startsWith('syki-decision://') ||
         actionModel.toLowerCase().startsWith('syki-decision'));
-      if (installBtn) {
-        installBtn.hidden = installed || installing;
-        installBtn.disabled = false;
-      }
-      if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
-      if (cancelBtn) cancelBtn.hidden = !installing;
-      if (removeBtn) {
-        removeBtn.hidden = !installed || installing;
-        removeBtn.disabled = false;
-      }
-      if (progEl) progEl.hidden = !installing;
-      if (!installing) {
-        if (installed) {
-          const runText = st.running ? t('localRunningPort', { port: st.port }) : t('decisionStandby');
-          statusEl.textContent = isActivePreset
-            ? t('localInstalledActive', { state: runText })
-            : t('localInstalledInactive', { state: runText });
-        } else {
-          statusEl.textContent = t('localNotInstalled', { size: formatGhostBytes(st.totalSize || 62070592) });
+      syncLocalModelControlState(
+        { installBtn, useBtn, cancelBtn, removeBtn, progEl },
+        statusEl,
+        {
+          installed,
+          installing,
+          isActivePreset,
+          preserveStatus: false,
+          running: !!(st && st.running),
+          port: st && st.port,
+          standbyKey: 'decisionStandby',
+          totalSize: (st && st.totalSize) || 62070592
         }
-      }
+      );
     } catch (e) {
       decisionDownloading = false;
       if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
@@ -21596,12 +21222,7 @@ OUTPUT FORMAT:
     const progEl = document.getElementById('decision-local-progress');
     if (state === 'progress') {
       decisionDownloading = true;
-      const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
-      if (progEl) { progEl.hidden = false; progEl.value = pct; }
-      if (statusEl) {
-        const label = stage === 'runtime' ? t('localStageRuntime') : t('localStageModel');
-        statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
-      }
+      renderLocalInstallProgress(progEl, statusEl, stage, done, total);
       return;
     }
     decisionDownloading = false;
@@ -22059,21 +21680,15 @@ OUTPUT FORMAT:
   }
 
   function syncDiagramDescribedBy(el, tokenId, active) {
-    if (window.SykiSettingsModal && typeof window.SykiSettingsModal.syncDescribedByToken === 'function') {
-      window.SykiSettingsModal.syncDescribedByToken(el, tokenId, active);
+    if (window.A11y && typeof window.A11y.syncDescribedByToken === 'function') {
+      window.A11y.syncDescribedByToken(el, tokenId, active);
       return;
     }
     if (!el || !tokenId || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
-    const cur = String(el.getAttribute('aria-describedby') || '').trim();
-    const tokens = cur ? cur.split(/\s+/).filter((tok) => tok && tok !== tokenId) : [];
-    if (active) tokens.push(tokenId);
-    if (tokens.length > 0) {
-      el.setAttribute('aria-describedby', tokens.join(' '));
-    } else if (typeof el.removeAttribute === 'function') {
-      el.removeAttribute('aria-describedby');
-    } else {
-      el.setAttribute('aria-describedby', '');
-    }
+    const next = String(el.getAttribute('aria-describedby') || '').trim().split(/\s+/).filter((t) => t && t !== tokenId);
+    if (active) next.push(tokenId);
+    if (next.length) el.setAttribute('aria-describedby', next.join(' '));
+    else if (typeof el.removeAttribute === 'function') el.removeAttribute('aria-describedby');
   }
 
   async function refreshDiagramLocalUi() {
@@ -25948,35 +25563,24 @@ OUTPUT FORMAT:
   // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts,
   // release notes when an update is known, and About syki::sok.
   let helpMenuHandlers = null;
+  let helpMenuController = null;
 
   function isHelpMenuOpen() {
+    if (helpMenuController) return helpMenuController.isOpen();
     return !!helpMenu && !helpMenu.classList.contains('hidden');
   }
 
-  function closeHelpMenu(refocus) {
-    if (!isHelpMenuOpen()) return;
-    helpMenu.classList.add('hidden');
-    if (btnHelp) btnHelp.setAttribute('aria-expanded', 'false');
-    if (helpMenuHandlers) {
-      document.removeEventListener('mousedown', helpMenuHandlers.down, true);
-      document.removeEventListener('keydown', helpMenuHandlers.key, true);
-      helpMenuHandlers = null;
-    }
-    if (refocus) {
-      const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
-      const moreRect = btnHeaderOverflow && typeof btnHeaderOverflow.getBoundingClientRect === 'function' ? btnHeaderOverflow.getBoundingClientRect() : null;
-      const target = (helpRect && (helpRect.width || helpRect.height))
-        ? btnHelp
-        : ((moreRect && (moreRect.width || moreRect.height)) ? btnHeaderOverflow : getActiveEditor());
-      if (target && typeof target.focus === 'function') target.focus();
-    }
+  function restoreHelpMenuFocus() {
+    const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
+    const moreRect = btnHeaderOverflow && typeof btnHeaderOverflow.getBoundingClientRect === 'function' ? btnHeaderOverflow.getBoundingClientRect() : null;
+    const target = (helpRect && (helpRect.width || helpRect.height))
+      ? btnHelp
+      : ((moreRect && (moreRect.width || moreRect.height)) ? btnHeaderOverflow : getActiveEditor());
+    if (target && typeof target.focus === 'function') target.focus();
   }
 
-  function openHelpMenu() {
-    if (!helpMenu) {
-      openAboutDialog();
-      return;
-    }
+  function positionHelpMenu() {
+    if (!helpMenu) return;
     // Anchor under #btn-help when visible, #btn-header-overflow on narrow viewports, or the top-right corner of #header
     // if the user manually hid #btn-help in toolbar customization.
     let rect = (btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
@@ -25993,10 +25597,12 @@ OUTPUT FORMAT:
         rect = { bottom: 36, right: Math.max(8, (window.innerWidth || 0) - 8) };
       }
     }
-    if (isHelpMenuOpen()) {
-      closeHelpMenu(true);
-      return;
-    }
+    helpMenu.style.top = Math.round(rect.bottom + 6) + 'px';
+    helpMenu.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
+  }
+
+  function prepareHelpMenuOpen() {
+    if (!helpMenu) return false;
     const known = updateState.status === 'newer';
     if (helpMenuUpdate) helpMenuUpdate.classList.toggle('hidden', !known);
     if (known) {
@@ -26008,8 +25614,65 @@ OUTPUT FORMAT:
       applyUpdateBadge();
     }
     helpMenu.setAttribute('aria-label', t('helpTitle'));
-    helpMenu.style.top = Math.round(rect.bottom + 6) + 'px';
-    helpMenu.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
+    return known;
+  }
+
+  function handleHelpMenuArrowKey(e) {
+    if (!helpMenu || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (!isHelpMenuOpen()) return;
+    const items = Array.prototype.filter.call(helpMenu.querySelectorAll('button'), (b) => b.offsetParent !== null);
+    if (!items.length) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
+    items[next].focus();
+  }
+
+  if (btnHelp && helpMenu && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    helpMenuController = window.A11y.bindPopover({
+      trigger: btnHelp,
+      popover: helpMenu,
+      onOpen: () => prepareHelpMenuOpen(),
+      position: positionHelpMenu,
+      initialFocus: () => (updateState.status === 'newer' ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout)),
+      restoreFocus: restoreHelpMenuFocus
+    });
+    helpMenu.addEventListener('keydown', handleHelpMenuArrowKey);
+  } else if (btnHelp) {
+    btnHelp.onclick = () => openHelpMenu();
+  }
+
+  function closeHelpMenu(refocus) {
+    if (!isHelpMenuOpen()) return;
+    if (helpMenuController) {
+      helpMenuController.close({ focus: !!refocus });
+      return;
+    }
+    helpMenu.classList.add('hidden');
+    if (btnHelp) btnHelp.setAttribute('aria-expanded', 'false');
+    if (helpMenuHandlers) {
+      document.removeEventListener('mousedown', helpMenuHandlers.down, true);
+      document.removeEventListener('keydown', helpMenuHandlers.key, true);
+      helpMenuHandlers = null;
+    }
+    if (refocus) restoreHelpMenuFocus();
+  }
+
+  function openHelpMenu() {
+    if (!helpMenu) {
+      openAboutDialog();
+      return;
+    }
+    if (helpMenuController) {
+      helpMenuController.toggle();
+      return;
+    }
+    if (isHelpMenuOpen()) {
+      closeHelpMenu(true);
+      return;
+    }
+    const known = prepareHelpMenuOpen();
+    positionHelpMenu();
     helpMenu.classList.remove('hidden');
     if (btnHelp) btnHelp.setAttribute('aria-expanded', 'true');
     helpMenuHandlers = {
@@ -26027,12 +25690,7 @@ OUTPUT FORMAT:
           // page: leaving it hidden-but-focused sent Tab to the top of the page)
           closeHelpMenu(true);
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          const items = Array.prototype.filter.call(helpMenu.querySelectorAll('button'), (b) => b.offsetParent !== null);
-          if (!items.length) return;
-          e.preventDefault();
-          const at = items.indexOf(document.activeElement);
-          const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
-          items[next].focus();
+          handleHelpMenuArrowKey(e);
         }
       }
     };
@@ -26057,7 +25715,7 @@ OUTPUT FORMAT:
   if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
   if (btnHelpMenuNotes) {
     btnHelpMenuNotes.onclick = () => {
-      closeHelpMenu(false);
+      closeHelpMenu(true);
       openExternalUrl(updateState.url || releaseNotesUrlFor(updateState.latest));
     };
   }
@@ -26232,12 +25890,10 @@ OUTPUT FORMAT:
   // Path comparison for "is this file already open": separators are not told apart, and a Windows path (drive letter or UNC)
   // is compared without regard to case.
   function pathKey(p) {
-    let key = String(p || '').replace(/\\/g, '/');
-    if (/^\/\/\?\/UNC\//i.test(key)) key = '//' + key.slice(8);
-    else if (key.startsWith('//?/')) key = key.slice(4);
-    key = key.replace(/\/+$/, '');
-    if (/^[A-Za-z]:\//.test(key) || key.indexOf('//') === 0) key = key.toLowerCase();
-    return key;
+    if (window.SykiPlatform && typeof window.SykiPlatform.normalizePathKey === 'function') {
+      return window.SykiPlatform.normalizePathKey(p);
+    }
+    return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
   }
 
   function findTabByPath(path) {
@@ -26951,28 +26607,6 @@ OUTPUT FORMAT:
     openVoiceSettings: function () { return openSettings('media'); },
     showVoiceBanner: showVoiceBanner,
     hideVoiceBanner: hideVoiceBanner
-  };
-
-  // Expose test and screenshot automation helpers safely
-  window.__testHelper = {
-    toggleSplitMode,
-    openSplitEditor,
-    openPreviewToSide,
-    closeSecondaryPane,
-    openQuickPick,
-    openInlinePromptBar,
-    convertSelectionToMermaid,
-    renderMermaidToImage,
-    generateImageFromMermaid,
-    generateImagePromptFromMermaid,
-    triggerAICorrection,
-    createTab,
-    getActiveEditor,
-    applyLanguage,
-    openAboutDialog,
-    checkForAppUpdates,
-    askDestination,
-    config
   };
 
   function scheduleDeferredBootScripts() {
@@ -28108,6 +27742,53 @@ OUTPUT FORMAT:
       header.appendChild(titleRow);
       card.appendChild(header);
 
+      const appendPluginTechDetails = (targetCard) => {
+        if (!rec.sha256) return;
+        const details = document.createElement('details');
+        details.className = 'plugin-tech-details';
+        const summary = document.createElement('summary');
+        const techDetailsLabel = t('pluginTechDetails');
+        summary.textContent = techDetailsLabel;
+        summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
+        const techBody = document.createElement('div');
+        techBody.className = 'plugin-tech-body';
+        techBody.textContent = 'sha256:' + rec.sha256;
+        details.appendChild(summary);
+        details.appendChild(techBody);
+        targetCard.appendChild(details);
+      };
+
+      const createPluginRevokeButton = () => {
+        const revokeBtn = document.createElement('button');
+        revokeBtn.type = 'button';
+        revokeBtn.className = 'btn-secondary';
+        revokeBtn.dataset.pluginAction = 'revoke';
+        const revokeLabel = t('pluginBtnRevoke');
+        revokeBtn.textContent = revokeLabel;
+        revokeBtn.setAttribute('aria-label', revokeLabel + ': ' + pluginDisplayName);
+        revokeBtn.addEventListener('click', async () => {
+          const hadFocus = typeof document !== 'undefined' && document.activeElement === revokeBtn;
+          if (hadFocus) {
+            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
+          }
+          revokeBtn.disabled = true;
+          setPluginCardFeedback(feedbackEl, '', '');
+          try {
+            await revokeAndUnloadPlugin(rec.id);
+          } catch (err) {
+            listEl.__pendingPluginsHubFocus = null;
+            revokeBtn.disabled = false;
+            if (hadFocus && isPluginsHubFocusLost() && typeof revokeBtn.focus === 'function') {
+              revokeBtn.focus();
+            }
+            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
+            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
+            console.warn('revokeAndUnloadPlugin failed:', err);
+          }
+        });
+        return revokeBtn;
+      };
+
       if (rec.status === 'pending_approval') {
         const perms = Array.isArray(rec.requestedPermissions) ? rec.requestedPermissions : [];
         if (perms.length === 0) {
@@ -28357,35 +28038,7 @@ OUTPUT FORMAT:
         devLabel.appendChild(devInput);
         devLabel.appendChild(devText);
         actions.appendChild(devLabel);
-
-        const revokeBtn = document.createElement('button');
-        revokeBtn.type = 'button';
-        revokeBtn.className = 'btn-secondary';
-        revokeBtn.dataset.pluginAction = 'revoke';
-        const revokeLabel = t('pluginBtnRevoke');
-        revokeBtn.textContent = revokeLabel;
-        revokeBtn.setAttribute('aria-label', revokeLabel + ': ' + pluginDisplayName);
-        revokeBtn.addEventListener('click', async () => {
-          const hadFocus = typeof document !== 'undefined' && document.activeElement === revokeBtn;
-          if (hadFocus) {
-            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
-          }
-          revokeBtn.disabled = true;
-          setPluginCardFeedback(feedbackEl, '', '');
-          try {
-            await revokeAndUnloadPlugin(rec.id);
-          } catch (err) {
-            listEl.__pendingPluginsHubFocus = null;
-            revokeBtn.disabled = false;
-            if (hadFocus && isPluginsHubFocusLost() && typeof revokeBtn.focus === 'function') {
-              revokeBtn.focus();
-            }
-            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
-            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
-            console.warn('revokeAndUnloadPlugin failed:', err);
-          }
-        });
-        actions.appendChild(revokeBtn);
+        actions.appendChild(createPluginRevokeButton());
 
         row.appendChild(actions);
         card.appendChild(row);
@@ -28396,20 +28049,7 @@ OUTPUT FORMAT:
         devHelpEl.textContent = t('pluginDevModeHelp');
         card.appendChild(devHelpEl);
 
-        if (rec.sha256) {
-          const details = document.createElement('details');
-          details.className = 'plugin-tech-details';
-          const summary = document.createElement('summary');
-          const techDetailsLabel = t('pluginTechDetails');
-          summary.textContent = techDetailsLabel;
-          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
-          const techBody = document.createElement('div');
-          techBody.className = 'plugin-tech-body';
-          techBody.textContent = 'sha256:' + rec.sha256;
-          details.appendChild(summary);
-          details.appendChild(techBody);
-          card.appendChild(details);
-        }
+        appendPluginTechDetails(card);
       } else if (rec.status === 'isolated') {
         const row = document.createElement('div');
         row.className = 'plugin-card-row';
@@ -28448,35 +28088,7 @@ OUTPUT FORMAT:
           }
         });
         actions.appendChild(resetBtn);
-
-        const revokeBtn = document.createElement('button');
-        revokeBtn.type = 'button';
-        revokeBtn.className = 'btn-secondary';
-        revokeBtn.dataset.pluginAction = 'revoke';
-        const revokeLabel = t('pluginBtnRevoke');
-        revokeBtn.textContent = revokeLabel;
-        revokeBtn.setAttribute('aria-label', revokeLabel + ': ' + pluginDisplayName);
-        revokeBtn.addEventListener('click', async () => {
-          const hadFocus = typeof document !== 'undefined' && document.activeElement === revokeBtn;
-          if (hadFocus) {
-            listEl.__pendingPluginsHubFocus = capturePluginsHubFocus(listEl);
-          }
-          revokeBtn.disabled = true;
-          setPluginCardFeedback(feedbackEl, '', '');
-          try {
-            await revokeAndUnloadPlugin(rec.id);
-          } catch (err) {
-            listEl.__pendingPluginsHubFocus = null;
-            revokeBtn.disabled = false;
-            if (hadFocus && isPluginsHubFocusLost() && typeof revokeBtn.focus === 'function') {
-              revokeBtn.focus();
-            }
-            const detail = formatPluginErrorDetail(err) || t('pluginActionErrorGenericDetail');
-            setPluginCardFeedback(feedbackEl, 'error', t('pluginActionErrorRevoke', { detail }));
-            console.warn('revokeAndUnloadPlugin failed:', err);
-          }
-        });
-        actions.appendChild(revokeBtn);
+        actions.appendChild(createPluginRevokeButton());
 
         row.appendChild(actions);
         card.appendChild(row);
@@ -28488,20 +28100,7 @@ OUTPUT FORMAT:
           card.appendChild(errDesc);
         }
 
-        if (rec.sha256) {
-          const details = document.createElement('details');
-          details.className = 'plugin-tech-details';
-          const summary = document.createElement('summary');
-          const techDetailsLabel = t('pluginTechDetails');
-          summary.textContent = techDetailsLabel;
-          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
-          const techBody = document.createElement('div');
-          techBody.className = 'plugin-tech-body';
-          techBody.textContent = 'sha256:' + rec.sha256;
-          details.appendChild(summary);
-          details.appendChild(techBody);
-          card.appendChild(details);
-        }
+        appendPluginTechDetails(card);
       } else {
         if (rec.lastError || rec.policyReason) {
           const desc = document.createElement('p');
@@ -28509,20 +28108,7 @@ OUTPUT FORMAT:
           desc.textContent = rec.lastError || rec.policyReason;
           card.appendChild(desc);
         }
-        if (rec.sha256) {
-          const details = document.createElement('details');
-          details.className = 'plugin-tech-details';
-          const summary = document.createElement('summary');
-          const techDetailsLabel = t('pluginTechDetails');
-          summary.textContent = techDetailsLabel;
-          summary.setAttribute('aria-label', techDetailsLabel + ': ' + pluginDisplayName);
-          const techBody = document.createElement('div');
-          techBody.className = 'plugin-tech-body';
-          techBody.textContent = 'sha256:' + rec.sha256;
-          details.appendChild(summary);
-          details.appendChild(techBody);
-          card.appendChild(details);
-        }
+        appendPluginTechDetails(card);
         if (rec.status === 'error' || rec.status === 'unloaded' || rec.status === 'blocked') {
           const actions = document.createElement('div');
           actions.className = 'plugin-card-actions';

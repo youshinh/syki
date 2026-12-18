@@ -463,8 +463,7 @@ function createSplitHarness(opts = {}) {
     assert.equal(h.generatedImages[0].tabPath, h.tabB.path);
   }
 
-  // 5. generateImagePromptFromMermaid in secondary pane reads/writes secondary only
-  {
+  function createMermaidSecondaryHarness() {
     const primaryBefore = 'Primary Note A\n```mermaid\nflowchart TD\n  A1 --> A2\n```';
     const secondaryBefore = 'Secondary Note B\n```mermaid\nflowchart LR\n  B1 --> B2\n```';
     const h = createSplitHarness({
@@ -475,6 +474,12 @@ function createSplitHarness(opts = {}) {
       secondarySelStart: secondaryBefore.length,
       secondarySelEnd: secondaryBefore.length
     });
+    return { h, primaryBefore, secondaryBefore };
+  }
+
+  // 5. generateImagePromptFromMermaid in secondary pane reads/writes secondary only
+  {
+    const { h, primaryBefore } = createMermaidSecondaryHarness();
 
     await h.sandbox.generateImagePromptFromMermaid();
     await new Promise((r) => setImmediate(r));
@@ -490,16 +495,7 @@ function createSplitHarness(opts = {}) {
 
   // 6. renderMermaidToImage in secondary pane writes PNG markdown to secondary only (and scopes preview fallback)
   {
-    const primaryBefore = 'Primary Note A\n```mermaid\nflowchart TD\n  A1 --> A2\n```';
-    const secondaryBefore = 'Secondary Note B\n```mermaid\nflowchart LR\n  B1 --> B2\n```';
-    const h = createSplitHarness({
-      tabA: { content: primaryBefore, isDirty: false },
-      tabB: { content: secondaryBefore, isDirty: false },
-      primaryValue: primaryBefore,
-      secondaryValue: secondaryBefore,
-      secondarySelStart: secondaryBefore.length,
-      secondarySelEnd: secondaryBefore.length
-    });
+    const { h, primaryBefore } = createMermaidSecondaryHarness();
 
     await h.sandbox.renderMermaidToImage();
 
@@ -661,7 +657,7 @@ function createSplitHarness(opts = {}) {
   // 10. SykiBridge.notifyEdited and SykiBridge.getNoteDirForEditor target the editor's tab/folder, not activePane
   {
     const bridgeStart = APP_SRC.indexOf('  window.SykiBridge = {');
-    const bridgeEnd = APP_SRC.indexOf('\n  // Expose test and screenshot automation helpers safely', bridgeStart);
+    const bridgeEnd = APP_SRC.indexOf('\n  function scheduleDeferredBootScripts()', bridgeStart);
     assert.ok(bridgeStart !== -1 && bridgeEnd !== -1, 'failed to locate window.SykiBridge block in app.js');
     const bridgeBlock = APP_SRC.slice(bridgeStart, bridgeEnd);
 
@@ -880,15 +876,19 @@ function createSplitHarness(opts = {}) {
     await h.sandbox.triggerAICorrection();
     await new Promise((r) => setImmediate(r));
 
-    assert.ok(h.editorSecondary.value.includes('[aiCorrectingAnchor]'));
-    assert.equal(h.tabB.content, h.editorSecondary.value);
-    assert.equal(h.tabB.isDirty, true);
-    assert.equal(h.pendingRequests[0].info.tabId, 'tab-b');
-    assert.equal(h.editorEl.value, primaryBefore);
-    assert.equal(h.tabA.content, primaryBefore);
-    assert.equal(h.tabA.isDirty, false);
-    assert.ok(h.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
-    assert.ok(!h.calls.some((c) => c[0] === 'updateLineNumbers'));
+    assertSecondaryAnchorInserted(h, '[aiCorrectingAnchor]', primaryBefore);
+  }
+
+  function assertSecondaryAnchorInserted(harness, anchorToken, origPrimary) {
+    assert.ok(harness.editorSecondary.value.includes(anchorToken));
+    assert.equal(harness.tabB.content, harness.editorSecondary.value);
+    assert.equal(harness.tabB.isDirty, true);
+    assert.equal(harness.pendingRequests[0].info.tabId, 'tab-b');
+    assert.equal(harness.editorEl.value, origPrimary);
+    assert.equal(harness.tabA.content, origPrimary);
+    assert.equal(harness.tabA.isDirty, false);
+    assert.ok(harness.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
+    assert.ok(!harness.calls.some((c) => c[0] === 'updateLineNumbers'));
   }
 
   // 13. triggerClipboardImageOCR under secondary preview/agent focus targets Note A only
@@ -939,15 +939,7 @@ function createSplitHarness(opts = {}) {
     // Explicit targetEditor = editorSecondary while activePane === 'primary'
     await h.sandbox.triggerClipboardImageOCR(null, h.editorSecondary);
 
-    assert.ok(h.editorSecondary.value.includes('ocrTranscribingAnchor'));
-    assert.equal(h.tabB.content, h.editorSecondary.value);
-    assert.equal(h.tabB.isDirty, true);
-    assert.equal(h.pendingRequests[0].info.tabId, 'tab-b');
-    assert.equal(h.editorEl.value, primaryBefore);
-    assert.equal(h.tabA.content, primaryBefore);
-    assert.equal(h.tabA.isDirty, false);
-    assert.ok(h.calls.some((c) => c[0] === 'updateSecondaryLineNumbers'));
-    assert.ok(!h.calls.some((c) => c[0] === 'updateLineNumbers'));
+    assertSecondaryAnchorInserted(h, 'ocrTranscribingAnchor', primaryBefore);
   }
 
   // 14. updateStatusBar displays cursor, char count, and encoding from the same active pane
