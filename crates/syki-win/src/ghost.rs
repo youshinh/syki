@@ -59,7 +59,7 @@ pub fn is_managed_ghost_target(base_url: &str, model: &str) -> bool {
 fn portable_ghost_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.join("ghost");
-    if dir.join(GHOST_RUNTIME_FILE).is_file() && dir.join(GHOST_MODEL_FILE).is_file() {
+    if dir.join(GHOST_MODEL_FILE).is_file() {
         Some(dir)
     } else {
         None
@@ -73,11 +73,14 @@ pub fn ghost_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("ghost")
 }
 
+pub fn resolve_ghost_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
+    model_installer::resolve_llama_runtime_path(data_dir)
+}
+
 pub fn get_ghost_status(data_dir: &Path) -> Value {
     let dir = ghost_dir(data_dir);
-    let runtime_path = dir.join(GHOST_RUNTIME_FILE);
     let model_path = dir.join(GHOST_MODEL_FILE);
-    let runtime_installed = runtime_path.is_file();
+    let runtime_installed = resolve_ghost_runtime_path(Some(data_dir)).is_some();
     let model_installed = model_path.is_file();
     let installed = runtime_installed && model_installed;
 
@@ -131,23 +134,26 @@ pub fn install_ghost_async(
         task_guard,
         move |ctx| {
             let dir = ctx.dir();
-            let need_runtime = !dir.join(GHOST_RUNTIME_FILE).is_file();
+            let need_runtime = !model_installer::has_dedicated_llama_runtime(Some(&data_dir));
             let need_model = !dir.join(GHOST_MODEL_FILE).is_file();
             let grand_total = (if need_runtime { GHOST_RUNTIME_SIZE } else { 0 })
                 + (if need_model { GHOST_MODEL_SIZE } else { 0 });
             let mut base_done = 0u64;
 
-            // 1. Download and extract llama-server CPU runtime (MIT)
+            // 1. Download and extract llama-server CPU runtime (MIT) into shared <data_dir>/runtime
             if need_runtime {
-                if !ctx.run_llama_runtime_step(&LlamaRuntimeStep {
-                    done: base_done,
-                    total: grand_total,
-                    error_total: grand_total,
-                    use_stream_total: false,
-                    label: "llama-server",
-                    user_agent: "syki-ghost-installer/0.1",
-                    error_prefix: "",
-                }) {
+                if !ctx.run_shared_llama_runtime_step(
+                    &data_dir,
+                    &LlamaRuntimeStep {
+                        done: base_done,
+                        total: grand_total,
+                        error_total: grand_total,
+                        use_stream_total: false,
+                        label: "llama-server",
+                        user_agent: "syki-ghost-installer/0.1",
+                        error_prefix: "",
+                    },
+                ) {
                     return;
                 }
                 base_done += GHOST_RUNTIME_SIZE;
@@ -210,6 +216,7 @@ pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     if dir.exists() {
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
+    model_installer::cleanup_shared_llama_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
@@ -223,9 +230,12 @@ fn optimal_cpu_threads() -> usize {
 /// Ensures the managed `syki-ghost` sidecar is running and returns an active [`crate::llama_sidecar::SidecarLease`] for its `/v1/completions` URL.
 pub fn ensure_running_url(data_dir: &Path) -> Result<crate::llama_sidecar::SidecarLease, String> {
     let dir = ghost_dir(data_dir);
-    let runtime = dir.join(GHOST_RUNTIME_FILE);
+    let runtime = resolve_ghost_runtime_path(Some(data_dir)).ok_or_else(|| {
+        "syki-ghost is not installed yet. Install it from Settings > AI Models > Autocomplete."
+            .to_string()
+    })?;
     let model = dir.join(GHOST_MODEL_FILE);
-    if !runtime.is_file() || !model.is_file() {
+    if !model.is_file() {
         return Err(
             "syki-ghost is not installed yet. Install it from Settings > AI Models > Autocomplete."
                 .to_string(),
@@ -236,7 +246,7 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<crate::llama_sidecar::Sidec
 
     SIDECAR.ensure_running(model, |model, port| {
         let mut cmd = Command::new(&runtime);
-        cmd.current_dir(&dir)
+        cmd.current_dir(runtime.parent().unwrap_or(&dir))
             .arg("-m")
             .arg(model)
             .arg("--host")
@@ -305,6 +315,53 @@ mod tests {
         remove_ghost(&base).expect("remove");
         let st2 = get_ghost_status(&base);
         assert_eq!(st2["installed"], false);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn remove_ghost_preserves_shared_runtime_for_lite_and_decision_and_cleans_up_when_last() {
+        let base =
+            std::env::temp_dir().join(format!("syki-ghost-shared-rt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let runtime_dir = base.join("runtime");
+        let ghost_dir = base.join("ghost");
+        let decision_dir = base.join("decision");
+        let models_dir = base.join("models");
+        for d in [&runtime_dir, &ghost_dir, &decision_dir, &models_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+
+        let runtime_bin = runtime_dir.join(GHOST_RUNTIME_FILE);
+        std::fs::write(&runtime_bin, b"shared-rt").unwrap();
+        std::fs::write(ghost_dir.join(GHOST_MODEL_FILE), b"ghost").unwrap();
+        std::fs::write(
+            decision_dir.join(crate::decision::DECISION_MODEL_FILE),
+            b"decision",
+        )
+        .unwrap();
+        std::fs::write(
+            models_dir.join(crate::lite_sidecar::LITE_V5_MODEL_FILE),
+            b"lite",
+        )
+        .unwrap();
+
+        assert_eq!(get_ghost_status(&base)["installed"], true);
+
+        remove_ghost(&base).expect("remove_ghost should succeed");
+        assert!(!ghost_dir.exists());
+        assert!(
+            runtime_bin.is_file(),
+            "<data_dir>/runtime must remain intact while syki-lite and syki-decision are installed"
+        );
+        assert_eq!(
+            crate::decision::get_decision_status(&base)["installed"],
+            true
+        );
+        assert_eq!(
+            crate::lite_sidecar::resolve_lite_runtime_path(Some(&base)),
+            Some(runtime_bin)
+        );
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }
