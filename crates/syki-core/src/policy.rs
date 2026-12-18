@@ -4,34 +4,48 @@
 //! external program execution, PTY creation, and RPC-exposed plugin commands,
 //! while recording every evaluation into a bounded in-memory audit ring buffer.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::BTreeSet;
+#[cfg(feature = "full")]
+use std::collections::{BTreeMap, VecDeque};
+#[cfg(feature = "full")]
 use std::io;
+#[cfg(feature = "full")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "full")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "full")]
 use serde::{Deserialize, Serialize};
+#[cfg(feature = "full")]
 use sha2::{Digest, Sha256};
 
 /// Maximum number of recent [`PolicyDecision`] entries retained in memory.
+#[cfg(feature = "full")]
 pub const AUDIT_LOG_CAPACITY: usize = 128;
 
 /// Allowlisted file extensions hashed for plugin directory trust verification.
 /// Matches the static asset extensions served by `/__ext/plugins/<id>/...`
 /// and read by [`extract_requested_permissions`].
+#[cfg(feature = "full")]
 pub const ALLOWED_PLUGIN_FILE_EXTENSIONS: &[&str] = &["css", "js", "json", "svg", "png", "woff2"];
 
 /// Maximum number of allowlisted files hashed in a single plugin directory.
+#[cfg(feature = "full")]
 pub const MAX_PLUGIN_DIR_FILES: usize = 512;
 
 /// Maximum total byte size hashed across all allowlisted files in a plugin directory (16 MiB).
+#[cfg(feature = "full")]
 pub const MAX_PLUGIN_DIR_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Maximum directory nesting depth traversed when hashing a plugin directory.
+#[cfg(feature = "full")]
 pub const MAX_PLUGIN_DIR_DEPTH: usize = 16;
 
+#[cfg(feature = "full")]
 const PLUGIN_DIR_DIGEST_DOMAIN: &[u8] = b"syki-plugin-dir-v1\0";
 
 /// Returns `true` if `path` has a file extension in [`ALLOWED_PLUGIN_FILE_EXTENSIONS`].
+#[cfg(feature = "full")]
 pub fn is_allowed_plugin_file(path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
         return false;
@@ -473,6 +487,7 @@ pub fn extract_permissions_literal(source: &str) -> Vec<String> {
 }
 
 /// Shell / script-host interpreters denied by default unless explicitly approved.
+#[cfg(feature = "full")]
 const DANGEROUS_SHELL_INTERPRETERS: &[&str] = &[
     "cmd",
     "cmd.exe",
@@ -504,15 +519,18 @@ const DANGEROUS_SHELL_INTERPRETERS: &[&str] = &[
     "wt.exe",
 ];
 
+#[cfg(feature = "full")]
 fn is_high_risk_permission(perm: &str) -> bool {
     let trimmed = perm.trim();
     trimmed == "pty" || trimmed.starts_with("shell:")
 }
 
+#[cfg(feature = "full")]
 fn has_dangerous_exec_arg(args: &[String]) -> bool {
     args.iter().any(|arg| is_dangerous_exec_flag(arg))
 }
 
+#[cfg(feature = "full")]
 fn is_dangerous_exec_flag(arg: &str) -> bool {
     let lower = arg.trim().to_ascii_lowercase();
     if lower.is_empty() {
@@ -558,6 +576,7 @@ fn is_dangerous_exec_flag(arg: &str) -> bool {
     false
 }
 
+#[cfg(feature = "full")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PolicyVerdict {
@@ -566,6 +585,7 @@ pub enum PolicyVerdict {
     Ask,
 }
 
+#[cfg(feature = "full")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PolicyDecision {
@@ -576,6 +596,7 @@ pub struct PolicyDecision {
     pub timestamp_ms: u64,
 }
 
+#[cfg(feature = "full")]
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct TrustRegistry {
@@ -592,6 +613,7 @@ pub struct TrustRegistry {
     pub allow_pty: bool,
 }
 
+#[cfg(feature = "full")]
 impl TrustRegistry {
     /// Returns the sanitized granted permissions stored for `plugin_id` (or `[]` if absent).
     pub fn granted_permissions(&self, plugin_id: &str) -> Vec<String> {
@@ -638,11 +660,13 @@ impl TrustRegistry {
     }
 }
 
+#[cfg(feature = "full")]
 pub struct PolicyDecisionEngine {
     registry: TrustRegistry,
     audit_log: VecDeque<PolicyDecision>,
 }
 
+#[cfg(feature = "full")]
 impl PolicyDecisionEngine {
     pub fn new(registry: TrustRegistry) -> Self {
         Self {
@@ -1197,6 +1221,7 @@ impl PolicyDecisionEngine {
     }
 }
 
+#[cfg(feature = "full")]
 fn format_sha256_digest(digest: &[u8]) -> String {
     let mut hex = String::with_capacity(digest.len() * 2);
     for byte in digest {
@@ -1206,6 +1231,7 @@ fn format_sha256_digest(digest: &[u8]) -> String {
     hex
 }
 
+#[cfg(feature = "full")]
 #[allow(clippy::too_many_arguments)]
 fn collect_plugin_dir_files(
     dir: &Path,
@@ -1296,6 +1322,7 @@ fn collect_plugin_dir_files(
     Ok(())
 }
 
+#[cfg(feature = "full")]
 fn has_disallowed_windows_colon(program: &str) -> bool {
     let bytes = program.as_bytes();
     let has_valid_drive_prefix = bytes.len() >= 3
@@ -1313,14 +1340,17 @@ fn has_disallowed_windows_colon(program: &str) -> bool {
     }
 }
 
+#[cfg(feature = "full")]
 fn trim_win32_trailing_dots_and_spaces(value: &str) -> &str {
     value.trim().trim_end_matches(['.', ' '])
 }
 
+#[cfg(feature = "full")]
 fn normalize_program_entry(program: &str) -> String {
     trim_win32_trailing_dots_and_spaces(program).to_ascii_lowercase()
 }
 
+#[cfg(feature = "full")]
 fn extract_basename(program: &str) -> &str {
     let mut raw = program.trim().rsplit(['/', '\\']).next().unwrap_or(program);
     let bytes = raw.as_bytes();
@@ -1333,6 +1363,7 @@ fn extract_basename(program: &str) -> &str {
     trim_win32_trailing_dots_and_spaces(raw)
 }
 
+#[cfg(feature = "full")]
 fn now_epoch_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1340,7 +1371,7 @@ fn now_epoch_ms() -> u64 {
         .unwrap_or(0)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "full"))]
 mod tests {
     use super::*;
 

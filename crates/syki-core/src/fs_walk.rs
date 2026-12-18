@@ -116,7 +116,7 @@ fn should_skip_dir_name(name: &str) -> bool {
     name.starts_with('.') || matches!(name, "node_modules" | "target" | "dist" | "build")
 }
 
-fn matches_allowed_extension(path: &Path, allowed_extensions: &[&str]) -> bool {
+pub(crate) fn matches_allowed_extension(path: &Path, allowed_extensions: &[&str]) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|ext| {

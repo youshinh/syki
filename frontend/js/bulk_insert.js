@@ -76,6 +76,23 @@
       ? { start: o.selBefore.start, end: o.selBefore.end }
       : { start: start, end: end };
     const expected = hasVal ? before.slice(0, start) + text + before.slice(end) : null;
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && typeof ve.applyTransaction === 'function') {
+      editor.__sykiBulkInsertAtomic = true;
+      editor.__sykiBulkInsertSelBefore = selBefore;
+      try {
+        ve.applyTransaction(start, end, text, {
+          selAfter: o.selAfter,
+          dispatchInput: o.dispatchInput !== false,
+          inputType: 'insertText'
+        });
+      } finally {
+        editor.__sykiBulkInsertAtomic = false;
+        editor.__sykiBulkInsertSelBefore = null;
+      }
+      return true;
+    }
+
     const doc = editor.ownerDocument || global.document;
     const canExec = !!(doc && typeof doc.execCommand === 'function' && doc.activeElement === editor);
 

@@ -4,28 +4,36 @@ version.workspace = true
 edition.workspace = true
 description = "Shared RPC contracts and runtime environment helpers for syki."
 
+[features]
+default = ["full"]
+full = [
+    "dep:memmap2",
+    "dep:notify",
+    "dep:sha2",
+    "windows/Win32_Security",
+    "windows/Win32_Security_Authorization",
+    "windows/Win32_Security_Cryptography",
+    "windows/Win32_Storage_FileSystem",
+    "windows/Win32_System_IO",
+    "windows/Win32_System_Memory",
+    "windows/Win32_System_Threading",
+]
+
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 encoding_rs.workspace = true
-sha2.workspace = true
+sha2 = { workspace = true, optional = true }
 chrono.workspace = true
-memmap2.workspace = true
-notify.workspace = true
+memmap2 = { workspace = true, optional = true }
+notify = { workspace = true, optional = true }
 
 [dependencies.windows]
 workspace = true
 features = [
     "Win32_Foundation",
-    "Win32_Security",
-    "Win32_Security_Authorization",
-    "Win32_Security_Cryptography",
-    "Win32_Storage_FileSystem",
-    "Win32_System_IO",
-    "Win32_System_Memory",
     "Win32_System_Pipes",
-    "Win32_System_Threading",
 ]
 
 [dev-dependencies]

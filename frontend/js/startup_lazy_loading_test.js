@@ -42,6 +42,7 @@ const CORE_SCRIPTS = [
   'js/combobox_a11y.js',
   'js/a11y.js',
   'js/rpc_bridge.js',
+  'js/virtual_editor.js',
   'js/app.js',
 ];
 
