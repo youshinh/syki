@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
 use syki_core::search::{
-    filtered_file_paths_for_roots, invalidate_search_cache_for_path, normalize_path_key,
-    normalize_path_key_str, scrap_filter_options, scrap_filter_options_for_roots,
-    search_roots_parallel, search_scraps_parallel, ScrapFilter, SearchResult,
+    filtered_file_paths_for_roots, normalize_path_key, normalize_path_key_str,
+    scrap_filter_options, scrap_filter_options_for_roots, search_roots_parallel,
+    search_scraps_parallel, upsert_search_cache_file, ScrapFilter, SearchResult,
 };
 use syki_core::semindex::{
     embed_local_hash, inspect_local_semantic_index_status, invalidate_semantic_freshness_cache,
@@ -107,6 +107,9 @@ pub(crate) fn format_save_error_for_path(prefix: &str, err: &StorageError, path:
 pub enum RpcLane {
     /// Interactive editor RPCs that must stay responsive under blocking load.
     Fast,
+    /// Persistence and disk-write RPCs (session autosave, edit ledger, note saves)
+    /// isolated from interactive fast RPCs so disk flushes cannot stall UI controls.
+    Io,
     /// Interactive search, filter-option, and disk-signature RPCs isolated from
     /// both long-running blocking operations and ultra-fast UI control RPCs.
     Search,
@@ -114,6 +117,17 @@ pub enum RpcLane {
     /// semantic index rebuilds, voice transcription, and long print CDP calls.
     Blocking,
 }
+
+/// Persistence and note-save RPC methods routed to [`RpcLane::Io`].
+const IO_RPC_METHODS: &[&str] = &[
+    "saveSessionDelta",
+    "saveSessionDeltaSync",
+    "appendEditLedger",
+    "saveFile",
+    "saveFileChecked",
+    "saveFileCheckedAsync",
+    "createNoteInFolder",
+];
 
 /// Interactive query and disk-freshness RPC methods routed to [`RpcLane::Search`].
 const SEARCH_RPC_METHODS: &[&str] = &[
@@ -131,7 +145,7 @@ const SEARCH_RPC_METHODS: &[&str] = &[
 /// unclassified methods) defaults to [`RpcLane::Blocking`] so it cannot starve
 /// the 4-thread fast worker pool.
 const FAST_RPC_METHODS: &[&str] = &[
-    // App metadata, startup, config, session, and workspace state (19)
+    // App metadata, startup, config, session, and workspace state (16)
     "getAppVersion",
     "getAppInfo",
     "getPlatformCapabilities",
@@ -139,11 +153,8 @@ const FAST_RPC_METHODS: &[&str] = &[
     "getConfig",
     "saveConfig",
     "getSession",
-    "saveSessionDelta",
-    "saveSessionDeltaSync",
     "getStartupFile",
     "getScrapDir",
-    "appendEditLedger",
     "getNerveState",
     "saveNerveState",
     "saveQcThemeCache",
@@ -151,12 +162,8 @@ const FAST_RPC_METHODS: &[&str] = &[
     "getPolicyAuditLog",
     "getAvailableSkillsJSON",
     "getSkillInstruction",
-    // Interactive file, note, drawing read, media handoff, and IME operations (12)
+    // Interactive file, note, drawing read, media handoff, and IME operations (8)
     "readFileByPath",
-    "saveFile",
-    "saveFileChecked",
-    "saveFileCheckedAsync",
-    "createNoteInFolder",
     "resolveDroppedFile",
     "resolveDroppedFilePaths",
     "watchActiveFile",
@@ -235,20 +242,30 @@ const FAST_RPC_METHODS: &[&str] = &[
 ];
 
 /// Deterministically classifies an RPC method name into [`RpcLane::Fast`],
-/// [`RpcLane::Search`], or [`RpcLane::Blocking`].
+/// [`RpcLane::Io`], [`RpcLane::Search`], or [`RpcLane::Blocking`].
 ///
 /// Only methods explicitly present in [`FAST_RPC_METHODS`] route to [`RpcLane::Fast`],
+/// persistence and note-save methods in [`IO_RPC_METHODS`] route to [`RpcLane::Io`],
 /// interactive search/disk-freshness methods in [`SEARCH_RPC_METHODS`] route to
 /// [`RpcLane::Search`], and all other methods (including heavy RPCs and unknown future
 /// methods) default to [`RpcLane::Blocking`].
 pub fn classify_rpc_lane(method: &str) -> RpcLane {
     if FAST_RPC_METHODS.contains(&method) {
         RpcLane::Fast
+    } else if IO_RPC_METHODS.contains(&method) {
+        RpcLane::Io
     } else if SEARCH_RPC_METHODS.contains(&method) {
         RpcLane::Search
     } else {
         RpcLane::Blocking
     }
+}
+
+fn parse_edit_ledger_from_json(raw: &str) -> bool {
+    serde_json::from_str::<Value>(raw)
+        .ok()
+        .and_then(|cfg| cfg.pointer("/general/editLedger").and_then(Value::as_bool))
+        .unwrap_or(false)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -848,6 +865,8 @@ pub struct CoreState {
     semantic_cancel: Arc<SemanticCancelRegistry>,
     semantic_refresh: SemanticRefreshCoordinator,
     disk_sig_cache: Arc<Mutex<DiskSigCache>>,
+    edit_ledger_enabled: AtomicBool,
+    edit_ledger_dir_ready: AtomicBool,
     #[cfg(test)]
     semantic_index_loads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -857,6 +876,11 @@ pub struct CoreState {
 impl CoreState {
     pub fn new(env: RuntimeEnv, startup_file: Option<PathBuf>) -> Self {
         let config_store = JsonConfigStore::new(env.data_dir.join("config.json"));
+        let edit_ledger_enabled = config_store
+            .load_raw()
+            .ok()
+            .map(|raw| parse_edit_ledger_from_json(&raw))
+            .unwrap_or(false);
         let session_store = SessionStore::new(env.data_dir.join("session.json"));
         let trust_path = env.data_dir.join("trust-registry.json");
         let trust_registry: TrustRegistry = std::fs::read_to_string(&trust_path)
@@ -897,6 +921,8 @@ impl CoreState {
             semantic_cancel,
             semantic_refresh,
             disk_sig_cache: Arc::new(Mutex::new(DiskSigCache::new())),
+            edit_ledger_enabled: AtomicBool::new(edit_ledger_enabled),
+            edit_ledger_dir_ready: AtomicBool::new(false),
             #[cfg(test)]
             semantic_index_loads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -1378,8 +1404,7 @@ impl CoreState {
                 }
                 self.set_active_note_dir_from_file(path);
                 let scrap_dir = self.config_store.scrap_dir();
-                syki_core::search::invalidate_search_cache(&scrap_dir);
-                invalidate_search_cache_for_path(path);
+                upsert_search_cache_file(path, lossless.then_some(content));
                 invalidate_semantic_freshness_cache(&scrap_dir);
                 invalidate_semantic_freshness_cache_for_path(path);
                 RpcResponse::ok(req_id, save_result_json_with_sig(path, sig, false))
@@ -1541,6 +1566,8 @@ impl CoreState {
                 };
                 match self.config_store.save_raw(&raw) {
                     Ok(()) => {
+                        self.edit_ledger_enabled
+                            .store(parse_edit_ledger_from_json(&raw), AtomicOrdering::Release);
                         let tray_resident =
                             crate::webview_host::parse_tray_resident_from_json(&raw);
                         if let Some(h) = self
@@ -1731,14 +1758,7 @@ impl CoreState {
             }
 
             "appendEditLedger" => {
-                let enabled = self
-                    .config_store
-                    .load_resolved_json()
-                    .ok()
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                    .and_then(|cfg| cfg.pointer("/general/editLedger").and_then(|v| v.as_bool()))
-                    .unwrap_or(false);
-                if !enabled {
+                if !self.edit_ledger_enabled.load(AtomicOrdering::Acquire) {
                     return RpcResponse::ok(
                         &req.id,
                         json!({ "written": false, "reason": "disabled" }),
@@ -1753,16 +1773,32 @@ impl CoreState {
                     return RpcResponse::err(&req.id, "appendEditLedger: invalid JSON payload");
                 }
                 let ledger_path = self.env.data_dir.join("edit_ledger.jsonl");
-                if let Some(parent) = ledger_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                if !self.edit_ledger_dir_ready.load(AtomicOrdering::Acquire) {
+                    if let Some(parent) = ledger_path.parent() {
+                        if std::fs::create_dir_all(parent).is_ok() {
+                            self.edit_ledger_dir_ready
+                                .store(true, AtomicOrdering::Release);
+                        }
+                    }
                 }
-                match std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&ledger_path)
-                    .and_then(|mut f| {
-                        std::io::Write::write_all(&mut f, format!("{line}\n").as_bytes())
-                    }) {
+                let payload = format!("{line}\n");
+                let append_once = |path: &Path| {
+                    std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(path)
+                        .and_then(|mut f| std::io::Write::write_all(&mut f, payload.as_bytes()))
+                };
+                let write_res = match append_once(&ledger_path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if let Some(parent) = ledger_path.parent() {
+                            let _ = std::fs::create_dir_all(parent);
+                        }
+                        append_once(&ledger_path)
+                    }
+                    other => other,
+                };
+                match write_res {
                     Ok(_) => RpcResponse::ok(
                         &req.id,
                         json!({ "written": true, "path": ledger_path.to_string_lossy() }),
@@ -6828,6 +6864,14 @@ mod tests {
             "expected empty method name to default to RpcLane::Blocking"
         );
 
+        for method in IO_RPC_METHODS {
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Io,
+                "expected {method} to classify as RpcLane::Io"
+            );
+        }
+
         for method in SEARCH_RPC_METHODS {
             assert_eq!(
                 classify_rpc_lane(method),
@@ -6837,9 +6881,6 @@ mod tests {
         }
 
         let fast_methods = [
-            "saveFileChecked",
-            "saveFileCheckedAsync",
-            "saveFile",
             "readFileByPath",
             "ptyWrite",
             "ptyResize",
@@ -6848,8 +6889,6 @@ mod tests {
             "getConfig",
             "saveConfig",
             "getSession",
-            "saveSessionDelta",
-            "saveSessionDeltaSync",
             "getAppVersion",
             "uiReady",
             "getScrapDir",
@@ -6880,6 +6919,23 @@ mod tests {
             );
         }
 
+        let mut io_seen = std::collections::HashSet::with_capacity(IO_RPC_METHODS.len());
+        for &method in IO_RPC_METHODS {
+            assert!(
+                io_seen.insert(method),
+                "duplicate method in IO_RPC_METHODS allowlist: {method}"
+            );
+            assert!(
+                !seen.contains(method),
+                "io-lane method {method} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Io,
+                "expected io-lane method {method} to classify as RpcLane::Io"
+            );
+        }
+
         let mut search_seen = std::collections::HashSet::with_capacity(SEARCH_RPC_METHODS.len());
         for &method in SEARCH_RPC_METHODS {
             assert!(
@@ -6889,6 +6945,10 @@ mod tests {
             assert!(
                 !seen.contains(method),
                 "search-lane method {method} must not appear in FAST_RPC_METHODS allowlist"
+            );
+            assert!(
+                !io_seen.contains(method),
+                "search-lane method {method} must not appear in IO_RPC_METHODS allowlist"
             );
             assert_eq!(
                 classify_rpc_lane(method),
@@ -6904,10 +6964,89 @@ mod tests {
                 "blocking method {blocking} must not appear in FAST_RPC_METHODS allowlist"
             );
             assert!(
+                !io_seen.contains(blocking),
+                "blocking method {blocking} must not appear in IO_RPC_METHODS allowlist"
+            );
+            assert!(
                 !search_seen.contains(blocking),
                 "blocking method {blocking} must not appear in SEARCH_RPC_METHODS allowlist"
             );
         }
+    }
+
+    #[test]
+    fn append_edit_ledger_uses_cached_flag_updated_by_save_config() {
+        let (root, state) = temp_env("edit-ledger-cache");
+
+        // Disabled by default without reading config.json.
+        let disabled = state.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"disabled-1"}"#]),
+        ));
+        assert!(disabled.ok);
+        assert_eq!(disabled.result.as_ref().unwrap()["written"], false);
+        assert_eq!(disabled.result.as_ref().unwrap()["reason"], "disabled");
+
+        // Toggling general.editLedger=true via saveConfig updates the in-memory cache immediately.
+        let saved_on = state.dispatch(&req(
+            "saveConfig",
+            json!([r#"{"general":{"editLedger":true}}"#]),
+        ));
+        assert!(saved_on.ok);
+
+        // Remove config.json on disk to prove appendEditLedger does not call load_resolved_json().
+        let _ = std::fs::remove_file(root.join("config.json"));
+        let enabled = state.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"cached-on-1"}"#]),
+        ));
+        assert!(enabled.ok);
+        assert_eq!(enabled.result.as_ref().unwrap()["written"], true);
+
+        // Second append reuses cached dir-ready flag and appends cleanly.
+        let enabled2 = state.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"cached-on-2"}"#]),
+        ));
+        assert!(enabled2.ok);
+        assert_eq!(enabled2.result.as_ref().unwrap()["written"], true);
+        let ledger_raw = std::fs::read_to_string(root.join("edit_ledger.jsonl")).unwrap();
+        assert!(ledger_raw.contains("cached-on-1"));
+        assert!(ledger_raw.contains("cached-on-2"));
+
+        // Toggling general.editLedger=false via saveConfig disables appends immediately.
+        let saved_off = state.dispatch(&req(
+            "saveConfig",
+            json!([r#"{"general":{"editLedger":false}}"#]),
+        ));
+        assert!(saved_off.ok);
+        let disabled_again = state.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"disabled-2"}"#]),
+        ));
+        assert!(disabled_again.ok);
+        assert_eq!(disabled_again.result.as_ref().unwrap()["written"], false);
+
+        // Initializing a fresh CoreState picks up persisted general.editLedger=true from config.json.
+        std::fs::write(
+            root.join("config.json"),
+            r#"{"general":{"editLedger":true}}"#,
+        )
+        .unwrap();
+        let env = RuntimeEnv {
+            data_dir: root.clone(),
+            instance_id: "test".to_string(),
+        };
+        let state2 = CoreState::new(env, None);
+        let _ = std::fs::remove_file(root.join("config.json"));
+        let from_init = state2.dispatch(&req(
+            "appendEditLedger",
+            json!([r#"{"v":1,"id":"init-on-1"}"#]),
+        ));
+        assert!(from_init.ok);
+        assert_eq!(from_init.result.as_ref().unwrap()["written"], true);
+
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
@@ -8012,8 +8151,8 @@ mod tests {
 
         let (root, state) = temp_env("concurrent-session-delta");
         let state = Arc::new(state);
-        assert_eq!(classify_rpc_lane("saveSessionDelta"), RpcLane::Fast);
-        assert_eq!(classify_rpc_lane("saveSessionDeltaSync"), RpcLane::Fast);
+        assert_eq!(classify_rpc_lane("saveSessionDelta"), RpcLane::Io);
+        assert_eq!(classify_rpc_lane("saveSessionDeltaSync"), RpcLane::Io);
 
         let threads = 4usize;
         let max_rev = 30u64;
