@@ -367,7 +367,7 @@ function makeMockEnv() {
         count++;
         return JSON.stringify({ id: explicitId || 'cc-1', preset, dir, label, cliSessionId: 'u1' });
       },
-      ptyHistory: async () => JSON.stringify([{ id: 'cc-1', preset: 'cc', dir: '/repo', label: 'fix', cliSessionId: 'u1', status: 'closed' }]),
+      ptyRecentSessions: async () => [{ id: 'cc-1', preset: 'cc', dir: '/repo', label: 'fix', cliSessionId: 'u1', status: 'closed' }],
       ptyWrite: async () => {},
       ptyResize: async () => {}
     };
@@ -1543,14 +1543,14 @@ function makeMockEnv() {
       return el;
     };
     const backend = {
-      ptySuggestDirs: async () => JSON.stringify([
+      ptySuggestDirs: async () => [
         { path: '/repo/alpha', label: 'alpha', reason: 'workspace' },
         { path: '/repo/beta', label: 'beta', reason: 'recent' }
-      ]),
-      ptyHistory: async () => JSON.stringify([
+      ],
+      ptyRecentSessions: async () => [
         { id: 'cc-1', preset: 'cc', dir: '/repo/syki-sok', label: 'auth-fix', status: 'closed' },
         { id: 'codex-2', preset: 'codex', dir: '', label: '', status: 'dormant' }
-      ])
+      ]
     };
     const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
     await ctrl.openPane(env.root);
@@ -1788,10 +1788,10 @@ function makeMockEnv() {
     let startAttempts = 0;
     const backend = {
       ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
-      ptySuggestDirs: async () => JSON.stringify([{ path: '/repo/syki', label: 'syki', reason: 'active' }]),
-      ptyHistory: async () => JSON.stringify([
+      ptySuggestDirs: async () => [{ path: '/repo/syki', label: 'syki', reason: 'note' }],
+      ptyRecentSessions: async () => [
         { id: 'cc-1', preset: 'cc', dir: '/repo/syki', label: 'fix', status: 'dormant' }
-      ]),
+      ],
       ptyStartWithOptions: async (explicitId, preset, dir, label) => {
         startAttempts++;
         if (startAttempts === 1) {
@@ -1879,9 +1879,9 @@ function makeMockEnv() {
     const env = makeMockEnv();
     let resumeCalls = 0;
     const backend = {
-      ptyHistory: async () => JSON.stringify([
+      ptyRecentSessions: async () => [
         { id: 'cc-hist-1', preset: 'cc', dir: '/repo/syki', label: 'old', status: 'dormant' }
-      ]),
+      ],
       ptyStartWithOptions: async (explicitId, preset, dir, label) => {
         resumeCalls++;
         if (resumeCalls === 1) throw new Error('ENOENT: claude not found');
@@ -1965,9 +1965,9 @@ function makeMockEnv() {
     const messages = [];
     let failRevive = true;
     const backend = {
-      ptyHistory: async () => JSON.stringify([
+      ptyRecentSessions: async () => [
         { id: 'cc-dead', preset: 'cc', dir: '/repo', label: 'old', status: 'closed' }
-      ]),
+      ],
       ptyStartWithOptions: async (explicitId, preset, dir, label) => {
         if (explicitId === 'cc-dead' && failRevive) {
           throw new Error('CreateProcessW failed: file not found');
@@ -2181,7 +2181,7 @@ function makeMockEnv() {
     const backend = {
       ptyAvailablePresets: () => { calls.push('presets'); return presetsDef.promise; },
       ptySuggestDirs: () => { calls.push('suggest'); return suggestDef.promise; },
-      ptyHistory: () => { calls.push('history'); return historyDef.promise; }
+      ptyRecentSessions: () => { calls.push('history'); return historyDef.promise; }
     };
     const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
     await ctrl.openPane(env.root, { skipLauncher: true });
@@ -2198,7 +2198,7 @@ function makeMockEnv() {
     // Isolate a failure in ptySuggestDirs while presets and history succeed
     suggestDef.reject(new Error('suggestDirs boom'));
     presetsDef.resolve(JSON.stringify(['cc', 'codex', 'shell']));
-    historyDef.resolve(JSON.stringify([{ id: 'cc-hist-1', preset: 'cc', dir: '/repo/hist', status: 'closed' }]));
+    historyDef.resolve([{ id: 'cc-hist-1', preset: 'cc', dir: '/repo/hist', status: 'closed' }]);
     await showPromise;
 
     assert.strictEqual(launcherEl.classList.contains('hidden'), false);
@@ -2214,8 +2214,8 @@ function makeMockEnv() {
     const historyDefs = [];
     const backend = {
       ptyAvailablePresets: async () => JSON.stringify(['cc', 'shell']),
-      ptySuggestDirs: async () => JSON.stringify([]),
-      ptyHistory: () => {
+      ptySuggestDirs: async () => [],
+      ptyRecentSessions: () => {
         const def = makeDeferred();
         historyDefs.push(def);
         return def.promise;
@@ -2229,7 +2229,7 @@ function makeMockEnv() {
     const pHidden = ctrl.showLauncher(env.root);
     assert.strictEqual(historyDefs.length, 1);
     ctrl.hideLauncher();
-    historyDefs[0].resolve(JSON.stringify([{ id: 'cc-cancel', preset: 'cc', dir: '/cancelled-repo', status: 'closed' }]));
+    historyDefs[0].resolve([{ id: 'cc-cancel', preset: 'cc', dir: '/cancelled-repo', status: 'closed' }]);
     await pHidden;
     assert.strictEqual(launcherEl.classList.contains('hidden'), true, 'stale showLauncher must not unhide launcher after hideLauncher');
     assert.strictEqual(launcherEl.children.length, 0, 'stale showLauncher must not write DOM after hideLauncher');
@@ -2238,11 +2238,11 @@ function makeMockEnv() {
     const pOld = ctrl.showLauncher(env.root);
     const pNew = ctrl.showLauncher(env.root);
     assert.strictEqual(historyDefs.length, 3);
-    historyDefs[2].resolve(JSON.stringify([{ id: 'cc-new', preset: 'cc', dir: '/fresh-repo', status: 'closed' }]));
+    historyDefs[2].resolve([{ id: 'cc-new', preset: 'cc', dir: '/fresh-repo', status: 'closed' }]);
     await pNew;
     assert.ok(collectText(launcherEl).includes('fresh-repo'));
 
-    historyDefs[1].resolve(JSON.stringify([{ id: 'cc-old', preset: 'cc', dir: '/stale-repo', status: 'closed' }]));
+    historyDefs[1].resolve([{ id: 'cc-old', preset: 'cc', dir: '/stale-repo', status: 'closed' }]);
     await pOld;
     const finalText = collectText(launcherEl);
     assert.ok(finalText.includes('fresh-repo'), 'latest launcher render must be preserved');
@@ -2294,7 +2294,7 @@ function makeMockEnv() {
     assert.deepStrictEqual(calls, ['suggest', 'presets'], 'ensureDefaultLiveSession must dispatch dir and preset lookups concurrently');
 
     presetsDef.resolve(JSON.stringify(['codex', 'shell']));
-    suggestDef.resolve(JSON.stringify([{ path: '/workspace', label: 'workspace', reason: 'note' }]));
+    suggestDef.resolve([{ path: '/workspace', label: 'workspace', reason: 'note' }]);
     await clickPromise;
     assert.deepStrictEqual(started, [{ preset: 'codex', dir: '/workspace' }]);
     passed++;
@@ -2329,7 +2329,7 @@ function makeMockEnv() {
     );
     assert.deepStrictEqual(calls, ['presets', 'suggest'], 'startLoop must dispatch presets and suggestDirs concurrently when baseDir is empty');
 
-    suggestDef.resolve(JSON.stringify([{ path: '/repo', label: 'repo', reason: 'note' }]));
+    suggestDef.resolve([{ path: '/repo', label: 'repo', reason: 'note' }]);
     presetsDef.resolve(JSON.stringify(['cc', 'codex', 'shell']));
     const loop = await loopPromise;
     assert.strictEqual(loop.phase, 'maker');
@@ -3196,6 +3196,246 @@ function makeMockEnv() {
     console.log('PASS: left-note loop execution reuses active running session without spawning a new terminal');
   }
 
+  // Test: parseSuggestedDirs accepts native object arrays, string arrays, and JSON strings without throwing
+  {
+    const fromObjects = TP.parseSuggestedDirs([
+      { path: 'C:\\repo\\syki', label: 'syki', reason: 'note' },
+      { path: 'C:\\repo\\syki\\', label: 'syki', reason: 'cwd' },
+      { path: 'C:\\Users\\dev', label: 'dev', reason: 'home' }
+    ]);
+    assert.strictEqual(fromObjects.length, 2);
+    assert.deepStrictEqual(fromObjects[0], { path: 'C:\\repo\\syki', label: 'syki', reason: 'note' });
+    assert.deepStrictEqual(fromObjects[1], { path: 'C:\\Users\\dev', label: 'dev', reason: 'home' });
+
+    const fromStrings = TP.parseSuggestedDirs(['C:\\work\\app', 'C:\\Users\\dev']);
+    assert.deepStrictEqual(fromStrings, [
+      { path: 'C:\\work\\app', label: 'app', reason: '' },
+      { path: 'C:\\Users\\dev', label: 'dev', reason: '' }
+    ]);
+
+    const fromJson = TP.parseSuggestedDirs(JSON.stringify([{ path: '/tmp/a', label: 'a', reason: 'cwd' }]));
+    assert.deepStrictEqual(fromJson, [{ path: '/tmp/a', label: 'a', reason: 'cwd' }]);
+    assert.deepStrictEqual(TP.parseSuggestedDirs(null), []);
+    assert.deepStrictEqual(TP.parseSuggestedDirs('{bad-json'), []);
+    passed++;
+    console.log('PASS: parseSuggestedDirs handles native object/string arrays, JSON strings, and deduplication');
+  }
+
+  // Test: empty Working Folder list renders guided empty state in EN and JA
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+
+    for (const [lang, expectedTitle, expectedHint] of [
+      ['en', 'No suggested or recent folders yet.', 'Browse...'],
+      ['ja', '候補フォルダや履歴はまだありません。', '参照...']
+    ]) {
+      const env = makeMockEnv();
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
+        ptySuggestDirs: async () => [],
+        ptyRecentSessions: async () => []
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+      });
+      await ctrl.openPane(env.root);
+      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+      const card = launcherEl.children[0];
+      const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+      assert.strictEqual(dirList.children.length, 1);
+      assert.strictEqual(dirList.children[0].className, 'agent-dir-empty');
+      const text = collectText(dirList);
+      assert.ok(text.includes(expectedTitle), `expected ${lang} empty title in "${text}"`);
+      assert.ok(text.includes(expectedHint), `expected ${lang} Browse hint in "${text}"`);
+    }
+    passed++;
+    console.log('PASS: launcher renders localized empty state with fallback path and Browse guidance in EN and JA');
+  }
+
+  // Test: unavailable CLI auto-selects first available preset, blocks Launch with inline guidance, and keeps PowerShell/CMD launchable
+  {
+    const env = makeMockEnv();
+    const launched = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
+      ptySuggestDirs: async () => [{ path: '/repo/demo', label: 'demo', reason: 'cwd' }],
+      ptyRecentSessions: async () => [],
+      ptyStartWithOptions: async (explicitId, preset, dir) => {
+        launched.push({ preset, dir });
+        return JSON.stringify({ id: explicitId || 's-1', preset, dir, label: preset });
+      },
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const card = launcherEl.children[0];
+    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    const guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
+    const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
+    const startBtn = actions.children.find((c) => c.className && c.className.includes('primary'));
+
+    // Auto-selects PowerShell ('shell') when all AI CLIs are uninstalled
+    const psBtn = cliRow.children[3];
+    const ccBtn = cliRow.children[0];
+    assert.strictEqual(psBtn._attrs['aria-pressed'], 'true', 'must auto-select PowerShell when AI CLIs are unavailable');
+    assert.strictEqual(startBtn.disabled, false, 'PowerShell must remain launchable when AI CLIs are uninstalled');
+    assert.strictEqual(guideEl.classList.contains('hidden'), true);
+
+    // Inspecting unavailable Claude Code shows inline installation guidance and disables Launch
+    ccBtn.onclick();
+    assert.strictEqual(guideEl.classList.contains('hidden'), false, 'guidance must appear for unavailable preset');
+    assert.ok(collectText(guideEl).includes('Claude Code'), 'guidance must name the selected CLI');
+    assert.ok(collectText(guideEl).includes('@anthropic-ai/claude-code'), 'guidance must include install command');
+    assert.strictEqual(startBtn.disabled, true, 'Launch must be disabled for unavailable CLI');
+    await startBtn.onclick();
+    assert.strictEqual(launched.length, 0, 'clicking Launch on unavailable CLI must not spawn a session');
+
+    // Switching back to PowerShell hides guidance and allows launch
+    psBtn.onclick();
+    assert.strictEqual(guideEl.classList.contains('hidden'), true);
+    assert.strictEqual(startBtn.disabled, false);
+    await startBtn.onclick();
+    assert.deepStrictEqual(launched, [{ preset: 'shell', dir: '/repo/demo' }]);
+    passed++;
+    console.log('PASS: unavailable CLI auto-selects installed shell, shows inline guidance, blocks Launch, and allows PowerShell');
+  }
+
+  // Test: agent-ctx-review passes availPresets into pickCrossModelPreset so it never selects an uninstalled CLI
+  {
+    const env = makeMockEnv();
+    const byId = {};
+    const reviewBtn = env.doc.createElement('button');
+    reviewBtn.id = 'agent-ctx-review';
+    byId[reviewBtn.id] = reviewBtn;
+    env.doc.getElementById = (id) => byId[id] || null;
+
+    const started = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'agy', 'shell']),
+      ptySuggestDirs: async () => [{ path: '/repo/app', label: 'app', reason: 'note' }],
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        started.push({ preset, dir, label });
+        return JSON.stringify({ id: explicitId || `${preset}-1`, preset, dir, label });
+      },
+      ptyDetectGate: async () => 'npm test',
+      ptyWrite: async () => {},
+      ptyResize: async () => {}
+    };
+    env.win.backend = backend;
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+    await ctrl.startSession('cc', '/repo/app');
+    started.length = 0;
+
+    TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      secondaryAgentPane: env.root,
+      agentTabContextMenu: env.doc.createElement('div'),
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      getActiveTab: () => ({ id: 'tab-1', path: '/repo/app/note.md' }),
+      editorEl: { value: '', selectionStart: 0, selectionEnd: 0 },
+      hideAllContextMenus: () => {}
+    });
+
+    await reviewBtn.onclick();
+    assert.strictEqual(started.length, 1);
+    assert.strictEqual(started[0].preset, 'agy', 'agent-ctx-review must pick installed agy instead of uninstalled codex');
+    passed++;
+    console.log('PASS: agent-ctx-review passes availPresets to pickCrossModelPreset and avoids uninstalled CLIs');
+  }
+
+  // Test: Japanese UI language translates CLI heading, folder reason tags, and loop badges
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nSrc = fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8');
+    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+    const tJa = (k) => (I18N.ja && I18N.ja[k]) || k;
+
+    const env = makeMockEnv();
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'shell']),
+      ptySuggestDirs: async () => [
+        { path: '/repo/note-dir', label: 'note-dir', reason: 'note' },
+        { path: '/repo/cwd-dir', label: 'cwd-dir', reason: 'cwd' },
+        { path: '/home/dev', label: 'dev', reason: 'home' }
+      ],
+      ptyRecentSessions: async () => []
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend, t: tJa });
+    await ctrl.openPane(env.root);
+
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const card = launcherEl.children[0];
+    const cliLabel = card.children.find((c) => c.id === 'agent-launcher-cli-label');
+    const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+    assert.strictEqual(cliLabel.textContent, 'CLI ツール');
+    assert.strictEqual(dirList.children[0].children[1].textContent, 'ノート');
+    assert.strictEqual(dirList.children[1].children[1].textContent, '作業中');
+    assert.strictEqual(dirList.children[2].children[1].textContent, 'ホーム');
+    assert.strictEqual(TP.formatDirReasonLabel('recent', tJa), '最近');
+    assert.strictEqual(TP.formatDirReasonLabel('picked', tJa), '選択済み');
+
+    // Verify Japanese loop badges and terminal announcements
+    const announcements = [];
+    const byId = {
+      'pty-loop-badge': env.doc.createElement('span'),
+      'btn-pty-loop-stop': env.doc.createElement('button')
+    };
+    env.doc.getElementById = (id) => byId[id] || null;
+    env.win.A11y = { announce: (msg) => announcements.push(msg) };
+    let currentLoop = { id: 'l-ja', phase: 'maker', round: 1, maxRounds: 3, stopRequested: false };
+    const bridge = TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      t: tJa,
+      getLanguage: () => 'ja',
+      getController: () => ({
+        getActiveSession: () => ({ id: 's-ja', preset: 'cc', dir: '/repo' }),
+        getLoopForSession: () => currentLoop
+      }),
+      ensureController: () => null
+    });
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(byId['pty-loop-badge'].textContent, 'ループ 1/3 · 実行');
+
+    currentLoop = { id: 'l-ja', phase: 'checker', round: 1, maxRounds: 3, stopRequested: false };
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(byId['pty-loop-badge'].textContent, 'ループ 1/3 · 検証');
+
+    currentLoop = { id: 'l-ja', phase: 'checker', round: 1, maxRounds: 3, stopRequested: true };
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(byId['pty-loop-badge'].textContent, '停止中 1/3');
+
+    currentLoop = { id: 'l-ja', phase: 'done', round: 2, maxRounds: 3, stopRequested: false };
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(announcements[announcements.length - 1], 'ループ 2/3 · 完了');
+
+    currentLoop = { id: 'l-ja', phase: 'stopped', round: 2, maxRounds: 3, stopRequested: true };
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(announcements[announcements.length - 1], 'ループ 2/3 · 停止');
+
+    currentLoop = { id: 'l-ja', phase: 'failed', round: 2, maxRounds: 3, stopRequested: false };
+    bridge.updateHeaderUI(true);
+    assert.strictEqual(announcements[announcements.length - 1], 'ループ 2/3 · 失敗');
+
+    passed++;
+    console.log('PASS: Japanese localization translates CLI heading, folder reason tags, and loop badges');
+  }
+
   // Test: concurrent loops never share PTY sessions across maker or checker phases and route PTY output exclusively
   {
     const env = makeMockEnv();
@@ -3283,7 +3523,7 @@ function makeMockEnv() {
     const loop2 = await bridge.startHarnessLoop({ tabId: tab2.id, line: 1 });
     assert.strictEqual(loop2.phase, 'maker');
     assert.notStrictEqual(loop2.makerSessionId, loop1.makerSessionId, 'Loop 2 must never hijack Loop 1 makerSessionId');
-    assert.strictEqual(loop2.makerPreset, 'agy');
+    assert.strictEqual(loop2.makerPreset, 'codex');
     assert.strictEqual(worktrees.length, 1, 'Loop 2 must create an isolated worktree');
     assert.strictEqual(spawned.length, 2, 'Loop 2 must spawn its own dedicated agent session');
     assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(loop2.makerSessionId), true);
@@ -3382,11 +3622,11 @@ function makeMockEnv() {
     );
     assert.strictEqual(loop.phase, 'maker');
     assert.notStrictEqual(loop.makerSessionId, shellSess.id, 'must not reuse shell session from different directory');
-    assert.strictEqual(loop.makerPreset, 'agy', 'must resolve makerPreset to available AI agent preset');
+    assert.strictEqual(loop.makerPreset, 'codex', 'must resolve makerPreset to available AI agent preset');
     assert.strictEqual(worktrees.length, 1, 'must prepare a git worktree when reuse is rejected');
     assert.strictEqual(worktrees[0].dir, '/repo-b');
     assert.strictEqual(spawned.length, 2);
-    assert.strictEqual(spawned[1].preset, 'agy', 'must never spawn a raw shell session on directory mismatch');
+    assert.strictEqual(spawned[1].preset, 'codex', 'must never spawn a raw shell session on directory mismatch');
     assert.strictEqual(spawned[1].dir, worktrees[0].wtDir, 'new agent session must run inside the prepared worktree');
     ctrl.stopLoop(loop.id, true);
 
