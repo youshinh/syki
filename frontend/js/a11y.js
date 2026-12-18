@@ -284,7 +284,9 @@
   }
 
   function isEditorElement(el) {
-    return !!(el && (el.id === 'editor' || el.id === 'editor-secondary'));
+    if (!el) return false;
+    if (el.id === 'editor' || el.id === 'editor-secondary') return true;
+    return !!(typeof el.closest === 'function' && el.closest('#editor, #editor-secondary'));
   }
 
   function isTerminalInputElement(el) {
