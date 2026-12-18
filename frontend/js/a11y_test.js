@@ -3493,6 +3493,320 @@ console.log('a11y_test: all assertions passed');
 
       console.log('PASS: #pty-loop-badge live region semantics and #btn-pty-loop-stop ARIA label contracts verified.');
     }
+
+    // 23. Help menu dialog semantics, A11y.bindPopover wiring, and focus restoration
+    {
+      const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+      const helpBtnMatch = indexHtml.match(/<button\b[^>]*id="btn-help"[^>]*>[\s\S]*?<\/button>/);
+      assert.ok(helpBtnMatch, 'index.html must contain #btn-help button');
+      const helpBtnBlock = helpBtnMatch[0];
+      const helpBtnOpen = helpBtnBlock.match(/<button\b[^>]*>/)[0];
+      assert.match(helpBtnOpen, /\btype="button"/, '#btn-help must declare type="button"');
+      assert.match(helpBtnOpen, /\baria-haspopup="dialog"/, '#btn-help must declare aria-haspopup="dialog"');
+      assert.match(helpBtnOpen, /\baria-expanded="false"/, '#btn-help must declare aria-expanded="false"');
+      assert.match(helpBtnOpen, /\baria-controls="help-menu"/, '#btn-help must declare aria-controls="help-menu"');
+      assert.match(helpBtnBlock, /<svg\b[^>]*\baria-hidden="true"/, '#btn-help decorative <svg> must declare aria-hidden="true"');
+      assert.match(helpBtnBlock, /<span\b[^>]*id="help-update-badge"[^>]*\baria-hidden="true"/, '#help-update-badge must declare aria-hidden="true"');
+
+      const helpMenuOpenMatch = indexHtml.match(/<div\b[^>]*id="help-menu"[^>]*>/);
+      assert.ok(helpMenuOpenMatch, 'index.html must contain #help-menu');
+      assert.match(helpMenuOpenMatch[0], /\brole="dialog"/, '#help-menu must declare role="dialog"');
+      assert.match(helpMenuOpenMatch[0], /\baria-modal="false"/, '#help-menu must declare aria-modal="false"');
+      assert.ok(!/\brole="group"/.test(helpMenuOpenMatch[0]), '#help-menu must not declare role="group"');
+
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      assert.ok(
+        !/btnHelp\.setAttribute\(\s*['"]aria-haspopup['"]\s*,\s*['"]true['"]\s*\)/.test(appSrc),
+        'app.js must not set manual aria-haspopup="true" on btnHelp'
+      );
+
+      const helpStart = appSrc.indexOf('  let helpMenuHandlers = null;');
+      const helpEnd = appSrc.indexOf('\n  // ---- Support for the JSON-RPC writes', helpStart);
+      assert.ok(helpStart > 0 && helpEnd > helpStart, 'should locate help menu section in app.js');
+      const helpSrc = appSrc.slice(helpStart, helpEnd);
+      assert.match(helpSrc, /window\.A11y\.bindPopover\(/, 'help menu must be wired via window.A11y.bindPopover');
+
+      function makeHelpHarness(opts) {
+        const o = opts || {};
+        const docListeners = {};
+        const winListeners = {};
+        const body = { tagName: 'BODY', id: 'body' };
+        const doc = {
+          activeElement: body,
+          body: body,
+          addEventListener: (ev, fn, cap) => {
+            const key = ev + (cap ? ':cap' : '');
+            (docListeners[key] = docListeners[key] || []).push(fn);
+          },
+          removeEventListener: (ev, fn, cap) => {
+            const key = ev + (cap ? ':cap' : '');
+            docListeners[key] = (docListeners[key] || []).filter((f) => f !== fn);
+          },
+          dispatch: (ev, eventObj, cap) => {
+            const key = ev + (cap ? ':cap' : '');
+            (docListeners[key] || []).slice().forEach((fn) => fn(eventObj));
+          },
+          getElementById: (id) => (id === 'header' ? headerEl : null),
+        };
+
+        function makeEl(tag, id, initAttrs, initClasses) {
+          const attrs = new Map(Object.entries(initAttrs || {}));
+          const cls = new Set(initClasses || []);
+          const listeners = {};
+          const el = {
+            tagName: tag.toUpperCase(),
+            id: id || '',
+            style: {},
+            textContent: '',
+            disabled: false,
+            children: [],
+            parentElement: null,
+            ownerDocument: doc,
+            onclick: null,
+            _rect: { left: 100, top: 4, right: 132, bottom: 32, width: 32, height: 28 },
+            get offsetParent() {
+              let cur = el;
+              while (cur) {
+                if (cur.classList && cur.classList.contains('hidden')) return null;
+                cur = cur.parentElement;
+              }
+              return body;
+            },
+            classList: {
+              add: (c) => cls.add(c),
+              remove: (c) => cls.delete(c),
+              contains: (c) => cls.has(c),
+              toggle: (c, force) => {
+                if (force === undefined) {
+                  if (cls.has(c)) cls.delete(c);
+                  else cls.add(c);
+                } else if (force) cls.add(c);
+                else cls.delete(c);
+              }
+            },
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            hasAttribute: (k) => attrs.has(k),
+            getBoundingClientRect: () => (el.offsetParent === null ? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } : el._rect),
+            addEventListener: (ev, fn) => {
+              (listeners[ev] = listeners[ev] || []).push(fn);
+            },
+            removeEventListener: (ev, fn) => {
+              listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn);
+            },
+            dispatch: (ev, eventObj) => {
+              (listeners[ev] || []).slice().forEach((fn) => fn(eventObj));
+            },
+            click: () => {
+              const ev = { target: el, stopPropagation: () => {}, preventDefault: () => {} };
+              if (typeof el.onclick === 'function') el.onclick(ev);
+              el.dispatch('click', ev);
+            },
+            focus: () => { doc.activeElement = el; },
+            contains: (node) => {
+              let cur = node;
+              while (cur) {
+                if (cur === el) return true;
+                cur = cur.parentElement;
+              }
+              return false;
+            },
+            closest: (sel) => {
+              if (sel === '.hidden' || sel === '[hidden]') {
+                let cur = el;
+                while (cur) {
+                  if (cur.classList && cur.classList.contains('hidden')) return cur;
+                  cur = cur.parentElement;
+                }
+              }
+              return null;
+            },
+            querySelectorAll: (sel) => {
+              const out = [];
+              const walk = (n) => {
+                (n.children || []).forEach((c) => {
+                  if (sel === 'button' ? c.tagName === 'BUTTON' : c.tagName === 'BUTTON') out.push(c);
+                  walk(c);
+                });
+              };
+              walk(el);
+              return out;
+            },
+            appendChild: (child) => {
+              child.parentElement = el;
+              el.children.push(child);
+              return child;
+            }
+          };
+          return el;
+        }
+
+        const headerEl = makeEl('HEADER', 'header', {}, []);
+        headerEl._rect = { left: 0, top: 0, right: 800, bottom: 36, width: 800, height: 36 };
+        const btnHelp = makeEl('BUTTON', 'btn-help', {
+          type: 'button',
+          'aria-haspopup': 'dialog',
+          'aria-expanded': 'false',
+          'aria-controls': 'help-menu'
+        }, []);
+        const btnHeaderOverflow = makeEl('BUTTON', 'btn-header-overflow', {}, []);
+        btnHeaderOverflow._rect = { left: 760, top: 4, right: 792, bottom: 32, width: 32, height: 28 };
+        const activeEditor = makeEl('TEXTAREA', 'editor', {}, []);
+
+        const helpMenu = o.omitHelpMenu ? null : makeEl('DIV', 'help-menu', { role: 'dialog', 'aria-modal': 'false' }, ['hidden']);
+        const helpMenuUpdate = makeEl('DIV', 'help-menu-update', {}, ['hidden']);
+        const helpMenuUpdateText = makeEl('DIV', 'help-menu-update-text', {}, []);
+        const btnHelpMenuNotes = makeEl('BUTTON', 'help-menu-notes', { type: 'button' }, []);
+        const btnHelpMenuWelcome = makeEl('BUTTON', 'help-menu-welcome', { type: 'button' }, []);
+        const btnHelpMenuShortcuts = makeEl('BUTTON', 'help-menu-shortcuts', { type: 'button' }, []);
+        const btnHelpMenuAbout = makeEl('BUTTON', 'help-menu-about', { type: 'button' }, []);
+        if (helpMenu) {
+          helpMenuUpdate.appendChild(helpMenuUpdateText);
+          helpMenuUpdate.appendChild(btnHelpMenuNotes);
+          helpMenu.appendChild(helpMenuUpdate);
+          helpMenu.appendChild(btnHelpMenuWelcome);
+          helpMenu.appendChild(btnHelpMenuShortcuts);
+          helpMenu.appendChild(btnHelpMenuAbout);
+        }
+
+        const calls = {
+          externalUrls: [],
+          aboutOpened: 0,
+          welcomeOpened: 0,
+          settingsTab: null,
+          badgeApplied: 0,
+          storage: {}
+        };
+        const updateState = o.updateState || { status: 'none', latest: '', current: '1.0.0', url: '' };
+        const win = {
+          innerWidth: 800,
+          A11y: A11y,
+          addEventListener: (ev, fn) => { (winListeners[ev] = winListeners[ev] || []).push(fn); },
+          removeEventListener: (ev, fn) => { winListeners[ev] = (winListeners[ev] || []).filter((f) => f !== fn); }
+        };
+        const ctx = {
+          window: win,
+          document: doc,
+          localStorage: {
+            setItem: (k, v) => { calls.storage[k] = String(v); }
+          },
+          btnHelp,
+          btnHeaderOverflow,
+          helpMenu,
+          helpMenuUpdate,
+          helpMenuUpdateText,
+          btnHelpMenuNotes,
+          btnHelpMenuWelcome,
+          btnHelpMenuShortcuts,
+          btnHelpMenuAbout,
+          updateState,
+          t: (k, params) => {
+            if (k === 'helpTitle') return 'Help & Documentation';
+            if (k === 'helpMenuUpdateText' && params) return `Update ${params.latest} (current ${params.current})`;
+            return k;
+          },
+          applyUpdateBadge: () => { calls.badgeApplied++; },
+          getActiveEditor: () => activeEditor,
+          openAboutDialog: () => { calls.aboutOpened++; },
+          openWelcomeNoteTab: () => { calls.welcomeOpened++; },
+          openSettings: (tab) => { calls.settingsTab = tab; },
+          openExternalUrl: (url) => { calls.externalUrls.push({ url, activeElement: doc.activeElement }); },
+          releaseNotesUrlFor: (ver) => `https://github.com/youshinh/syki/releases/tag/v${ver}`,
+        };
+
+        vm.runInNewContext(
+          helpSrc + '\nthis.openHelpMenu = openHelpMenu; this.closeHelpMenu = closeHelpMenu; this.isHelpMenuOpen = isHelpMenuOpen; this.helpMenuController = helpMenuController;',
+          ctx
+        );
+        return {
+          ctx, doc, btnHelp, btnHeaderOverflow, activeEditor, helpMenu, helpMenuUpdate, helpMenuUpdateText,
+          btnHelpMenuNotes, btnHelpMenuWelcome, btnHelpMenuShortcuts, btnHelpMenuAbout, calls
+        };
+      }
+
+      // 1. Standard open, dialog attributes, ArrowDown/ArrowUp + Tab wrapping, and Escape focus return
+      {
+        const h = makeHelpHarness();
+        assert.ok(h.ctx.helpMenuController, 'helpMenuController must be created via A11y.bindPopover');
+        assert.strictEqual(h.btnHelp.getAttribute('aria-haspopup'), 'dialog');
+        assert.strictEqual(h.btnHelp.getAttribute('aria-controls'), 'help-menu');
+        assert.strictEqual(h.btnHelp.getAttribute('aria-expanded'), 'false');
+        assert.strictEqual(h.helpMenu.getAttribute('role'), 'dialog');
+        assert.strictEqual(h.helpMenu.getAttribute('aria-modal'), 'false');
+
+        h.btnHelp.click();
+        assert.strictEqual(h.ctx.isHelpMenuOpen(), true);
+        assert.strictEqual(h.btnHelp.getAttribute('aria-expanded'), 'true');
+        assert.strictEqual(h.helpMenu.getAttribute('aria-label'), 'Help & Documentation');
+        assert.strictEqual(h.doc.activeElement, h.btnHelpMenuWelcome, 'initialFocus focuses Welcome when no update is available');
+
+        // ArrowDown navigates to Shortcuts, ArrowUp returns to Welcome
+        let prevented = false;
+        h.helpMenu.dispatch('keydown', { key: 'ArrowDown', preventDefault: () => { prevented = true; } });
+        assert.strictEqual(prevented, true);
+        assert.strictEqual(h.doc.activeElement, h.btnHelpMenuShortcuts);
+        h.helpMenu.dispatch('keydown', { key: 'ArrowUp', preventDefault: () => {} });
+        assert.strictEqual(h.doc.activeElement, h.btnHelpMenuWelcome);
+
+        // Tab wraps inside dialog via A11y.bindPopover
+        h.btnHelpMenuAbout.focus();
+        h.helpMenu.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: () => {} });
+        assert.strictEqual(h.doc.activeElement, h.btnHelpMenuWelcome, 'Tab wraps from last button to first button inside #help-menu');
+
+        // Escape closes and restores focus to #btn-help
+        h.doc.dispatch('keydown', { key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} }, true);
+        assert.strictEqual(h.ctx.isHelpMenuOpen(), false);
+        assert.strictEqual(h.btnHelp.getAttribute('aria-expanded'), 'false');
+        assert.strictEqual(h.doc.activeElement, h.btnHelp, 'Escape must restore focus to #btn-help');
+      }
+
+      // 2. #help-menu-notes calls closeHelpMenu(true) before openExternalUrl and restores focus (with visible-target fallbacks)
+      {
+        const h = makeHelpHarness({
+          updateState: { status: 'newer', latest: '2.1.0', current: '2.0.0', url: 'https://example.test/releases/v2.1.0' }
+        });
+        h.btnHelp.click();
+        assert.strictEqual(h.helpMenuUpdate.classList.contains('hidden'), false, 'update banner must be shown when updateState.status is newer');
+        assert.strictEqual(h.calls.storage.syki_dismissed_update_version, '2.1.0');
+        assert.strictEqual(h.doc.activeElement, h.btnHelpMenuNotes, 'initialFocus focuses #help-menu-notes when update is available');
+
+        // Case A: #btn-help visible -> focus returns to #btn-help BEFORE openExternalUrl
+        h.btnHelpMenuNotes.click();
+        assert.strictEqual(h.ctx.isHelpMenuOpen(), false);
+        assert.strictEqual(h.calls.externalUrls.length, 1);
+        assert.strictEqual(h.calls.externalUrls[0].url, 'https://example.test/releases/v2.1.0');
+        assert.strictEqual(h.calls.externalUrls[0].activeElement, h.btnHelp, 'focus must return to #btn-help before openExternalUrl');
+        assert.strictEqual(h.doc.activeElement, h.btnHelp);
+
+        // Case B: #btn-help hidden in overflow (zero rect) -> focus falls back to #btn-header-overflow
+        h.btnHelp._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        h.btnHelp.click();
+        assert.strictEqual(h.ctx.isHelpMenuOpen(), true);
+        h.btnHelpMenuNotes.click();
+        assert.strictEqual(h.doc.activeElement, h.btnHeaderOverflow, 'focus must fall back to #btn-header-overflow when #btn-help is hidden');
+
+        // Escape when #btn-help is hidden also falls back to #btn-header-overflow
+        h.btnHelp.click();
+        h.doc.dispatch('keydown', { key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} }, true);
+        assert.strictEqual(h.doc.activeElement, h.btnHeaderOverflow, 'Escape must fall back to #btn-header-overflow when #btn-help is hidden');
+
+        // Case C: both #btn-help and #btn-header-overflow hidden -> focus falls back to active editor
+        h.btnHeaderOverflow._rect = { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 };
+        h.btnHelp.click();
+        h.btnHelpMenuNotes.click();
+        assert.strictEqual(h.doc.activeElement, h.activeEditor, 'focus must fall back to active editor when both header buttons are hidden');
+      }
+
+      // 3. Fallback to openAboutDialog when #help-menu is absent
+      {
+        const h = makeHelpHarness({ omitHelpMenu: true });
+        assert.strictEqual(h.ctx.helpMenuController, null);
+        h.btnHelp.click();
+        assert.strictEqual(h.calls.aboutOpened, 1, 'clicking #btn-help without #help-menu must fall back to openAboutDialog');
+      }
+
+      console.log('PASS: #btn-help and #help-menu dialog semantics, A11y.bindPopover wiring, and focus restoration verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);
