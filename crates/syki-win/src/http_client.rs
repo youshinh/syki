@@ -569,9 +569,11 @@ impl<'a> HttpRequest<'a> {
             }
         }
 
-        let body_len = u32::try_from(body.len()).map_err(|_| {
-            HttpError::Transport(TransportError::invalid("request body exceeds 4 GiB limit"))
-        })?;
+        if u32::try_from(body.len()).is_err() {
+            return Err(HttpError::Transport(TransportError::invalid(
+                "request body exceeds 4 GiB limit",
+            )));
+        }
 
         let session = self.client.session_for_host(parsed.is_loopback())?;
 
@@ -669,28 +671,8 @@ impl<'a> HttpRequest<'a> {
             }
         }
 
-        let optional_ptr = if body.is_empty() {
-            None
-        } else {
-            Some(body.as_ptr() as *const c_void)
-        };
-        // SAFETY: `request` is valid and `body` lives until `WinHttpSendRequest` returns synchronously.
-        if unsafe { WinHttpSendRequest(request.raw(), None, optional_ptr, body_len, body_len, 0) }
-            .is_err()
-        {
-            return Err(HttpError::Transport(TransportError::from_winhttp(
-                last_win32_error(),
-                "WinHttpSendRequest",
-            )));
-        }
-
-        // SAFETY: `request` is valid and `WinHttpSendRequest` succeeded.
-        if unsafe { WinHttpReceiveResponse(request.raw(), std::ptr::null_mut()) }.is_err() {
-            return Err(HttpError::Transport(TransportError::from_winhttp(
-                last_win32_error(),
-                "WinHttpReceiveResponse",
-            )));
-        }
+        let (request, connect, session) =
+            send_and_receive_request(request, connect, session, body, eff.deadline)?;
 
         let status = query_status_code(request.raw())?;
         let status_text = query_header_string(request.raw(), WINHTTP_QUERY_STATUS_TEXT);
@@ -716,6 +698,78 @@ impl<'a> HttpRequest<'a> {
             Ok(response)
         }
     }
+}
+
+fn send_and_receive_sync(
+    request: WinHttpHandle,
+    connect: WinHttpHandle,
+    session: std::sync::Arc<WinHttpHandle>,
+    body: &[u8],
+) -> Result<(WinHttpHandle, WinHttpHandle, std::sync::Arc<WinHttpHandle>), HttpError> {
+    let body_len = u32::try_from(body.len()).unwrap_or(u32::MAX);
+    let optional_ptr = if body.is_empty() {
+        None
+    } else {
+        Some(body.as_ptr() as *const c_void)
+    };
+    // SAFETY: `request` is valid and `body` lives until `WinHttpSendRequest` returns synchronously.
+    if unsafe { WinHttpSendRequest(request.raw(), None, optional_ptr, body_len, body_len, 0) }
+        .is_err()
+    {
+        return Err(HttpError::Transport(TransportError::from_winhttp(
+            last_win32_error(),
+            "WinHttpSendRequest",
+        )));
+    }
+
+    // SAFETY: `request` is valid and `WinHttpSendRequest` succeeded.
+    if unsafe { WinHttpReceiveResponse(request.raw(), std::ptr::null_mut()) }.is_err() {
+        return Err(HttpError::Transport(TransportError::from_winhttp(
+            last_win32_error(),
+            "WinHttpReceiveResponse",
+        )));
+    }
+
+    Ok((request, connect, session))
+}
+
+fn send_and_receive_request(
+    request: WinHttpHandle,
+    connect: WinHttpHandle,
+    session: std::sync::Arc<WinHttpHandle>,
+    body: &[u8],
+    deadline: Option<Instant>,
+) -> Result<(WinHttpHandle, WinHttpHandle, std::sync::Arc<WinHttpHandle>), HttpError> {
+    // WinHTTP's internal receive timer has coarse (~1s) granularity on Windows;
+    // enforce short sub-5s overall deadlines accurately via a worker thread.
+    if let Some(dl) = deadline {
+        let now = Instant::now();
+        if dl <= now {
+            return Err(HttpError::Transport(TransportError::from_winhttp(
+                ERROR_WINHTTP_TIMEOUT,
+                "WinHttpReceiveResponse",
+            )));
+        }
+        let remaining = dl.saturating_duration_since(now);
+        if remaining <= Duration::from_secs(5) {
+            let owned_body = body.to_vec();
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            std::thread::spawn(move || {
+                let res = send_and_receive_sync(request, connect, session, &owned_body);
+                let _ = tx.send(res);
+            });
+            return match rx.recv_timeout(remaining) {
+                Ok(res) => res,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Err(HttpError::Transport(
+                    TransportError::from_winhttp(ERROR_WINHTTP_TIMEOUT, "WinHttpReceiveResponse"),
+                )),
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => Err(HttpError::Transport(
+                    TransportError::invalid("WinHTTP worker disconnected"),
+                )),
+            };
+        }
+    }
+    send_and_receive_sync(request, connect, session, body)
 }
 
 fn query_status_code(request: *mut c_void) -> Result<u16, HttpError> {
