@@ -1014,6 +1014,248 @@ const FA = require('./file_anchor.js');
       else delete global.navigator;
     }
 
+    // ---- tooltip hover persistence, Escape dismissal, viewport clamping, and img.alt -----------
+    {
+      // collectImageLinks captures label matching scanLinks
+      const imgLinks = FA.collectImageLinks('![  My Diagram  ](./a.png)\n![](./b.png)');
+      assert.strictEqual(imgLinks.length, 2);
+      assert.strictEqual(imgLinks[0].label, '  My Diagram  ');
+      assert.strictEqual(imgLinks[1].label, '');
+
+      const prevSetTimeout = global.setTimeout;
+      const prevClearTimeout = global.clearTimeout;
+      const prevDoc = global.document;
+      const prevGetCS = global.getComputedStyle;
+      const prevGetCharCoords = global.getCharPixelCoords;
+      const prevLineGutter = global.LineGutter;
+      const prevInnerWidth = global.innerWidth;
+      const prevInnerHeight = global.innerHeight;
+      const prevSykiI18n = global.SykiI18n;
+
+      let nextTimerId = 1;
+      const timers = new Map();
+      global.setTimeout = (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { fn, ms });
+        return id;
+      };
+      global.clearTimeout = (id) => {
+        timers.delete(id);
+      };
+
+      const docListeners = [];
+      const headChildren = [];
+      const bodyChildren = [];
+      function makeRichNode(tag) {
+        const node = {
+          tagName: String(tag || '').toUpperCase(),
+          className: '',
+          id: '',
+          style: {},
+          children: [],
+          attributes: {},
+          listeners: {},
+          offsetTop: 0,
+          offsetHeight: 20,
+          offsetWidth: 200,
+          setAttribute(k, v) { this.attributes[k] = String(v); },
+          getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attributes, k) ? this.attributes[k] : null; },
+          addEventListener(type, fn) {
+            if (!this.listeners[type]) this.listeners[type] = [];
+            this.listeners[type].push(fn);
+          },
+          dispatch(type, evt) {
+            for (const fn of (this.listeners[type] || []).slice()) fn(evt || { target: this });
+          },
+          contains(target) {
+            if (target === this) return true;
+            for (const c of this.children) {
+              if (c === target || (c && typeof c.contains === 'function' && c.contains(target))) return true;
+            }
+            return false;
+          },
+          appendChild(child) {
+            if (child && child.isFragment) {
+              for (const c of child.children) this.children.push(c);
+            } else {
+              this.children.push(child);
+            }
+            return child;
+          },
+          insertBefore(c) { this.children.unshift(c); return c; },
+          querySelector(sel) {
+            if (sel === 'img') return this.children.find((c) => c.tagName === 'IMG') || null;
+            if (sel === '.fanchor-hint') return this.children.find((c) => c.className === 'fanchor-hint') || null;
+            return null;
+          },
+          getClientRects() { return this._rects || []; },
+          getBoundingClientRect() { return this._rect || { left: 0, top: 0, width: 200, height: 120 }; },
+          get textContent() { return this._text || ''; },
+          set textContent(v) { this._text = v; if (v === '') this.children = []; }
+        };
+        return node;
+      }
+
+      global.document = {
+        documentElement: { lang: 'en', clientWidth: 400, clientHeight: 300 },
+        getElementById(id) {
+          return headChildren.find((c) => c.id === id) || null;
+        },
+        createElement: (tag) => makeRichNode(tag),
+        createDocumentFragment: () => ({
+          isFragment: true,
+          children: [],
+          appendChild(c) { this.children.push(c); return c; }
+        }),
+        createTextNode: (text) => ({ nodeType: 3, textContent: text }),
+        head: { appendChild(el) { headChildren.push(el); return el; } },
+        body: { appendChild(el) { bodyChildren.push(el); return el; } },
+        addEventListener(type, fn, capture) { docListeners.push({ type, fn, capture: !!capture }); }
+      };
+      global.innerWidth = 400;
+      global.innerHeight = 300;
+      global.getComputedStyle = () => ({
+        fontFamily: 'monospace',
+        fontSize: '14px',
+        fontWeight: '400',
+        lineHeight: '20px',
+        letterSpacing: '0px',
+        tabSize: '4',
+        paddingTop: '0px',
+        paddingRight: '0px',
+        paddingBottom: '0px',
+        paddingLeft: '0px',
+        borderTopWidth: '0px',
+        borderRightWidth: '0px',
+        borderBottomWidth: '0px',
+        borderLeftWidth: '0px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'normal',
+        overflowWrap: 'break-word',
+        boxSizing: 'border-box',
+        position: 'relative'
+      });
+      global.LineGutter = { rowsFor: () => null };
+      global.SykiBridge = { getNoteDir: async () => 'C:\\notes' };
+
+      function dispatchDoc(type, evt) {
+        for (const l of docListeners) {
+          if (l.type === type) l.fn(evt);
+        }
+      }
+
+      try {
+        const modPath = require.resolve('./file_anchor.js');
+        delete require.cache[modPath];
+        const FA2 = require('./file_anchor.js');
+        global.FileAnchor.init();
+
+        const parent = makeRichNode('div');
+        const editor = {
+          tagName: 'TEXTAREA',
+          value: '![  Architecture Diagram  ](./assets/arch.png) ![   ](./assets/blank.png) [Spec](./spec.pdf)',
+          scrollTop: 0,
+          scrollLeft: 0,
+          clientHeight: 300,
+          clientWidth: 400,
+          offsetWidth: 400,
+          scrollHeight: 300,
+          parentElement: parent,
+          getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 300 })
+        };
+        parent.appendChild(editor);
+        FA2.updateMarks(editor, false);
+        const layerEl = parent.children[0];
+        const inner = layerEl.children[0];
+        const spans = inner.children.filter((c) => c.tagName === 'SPAN');
+        assert.strictEqual(spans.length, 3);
+        spans[0].offsetTop = 260;
+        spans[0]._rects = [{ left: 300, top: 260, right: 400, bottom: 280 }];
+        spans[1]._rects = [{ left: 110, top: 0, right: 200, bottom: 20 }];
+        spans[2]._rects = [{ left: 210, top: 0, right: 300, bottom: 20 }];
+
+        // 1. Labeled image sets trimmed alt, role="tooltip", pointer-events:auto, and clamps to viewport
+        await FA2.checkHover(editor, 380, 270);
+        const styleEl = headChildren.find((c) => c.id === 'fanchor-styles');
+        assert.ok(styleEl && styleEl.textContent.includes('pointer-events:auto'), '.fanchor-tooltip style must enable pointer-events:auto');
+        const tooltipEl = bodyChildren.find((c) => c.className === 'fanchor-tooltip');
+        assert.ok(tooltipEl, 'tooltip element must be appended to body');
+        assert.strictEqual(tooltipEl.getAttribute('role'), 'tooltip', 'tooltip must have role="tooltip"');
+        const imgEl = tooltipEl.querySelector('img');
+        assert.strictEqual(imgEl.alt, 'Architecture Diagram', 'labeled image preview must use trimmed Markdown label as alt');
+        assert.strictEqual(tooltipEl.style.display, 'block');
+        assert.strictEqual(tooltipEl.style.left, '192px', 'tooltip left must clamp inside viewport (400 - 200 - 8)');
+        assert.strictEqual(tooltipEl.style.top, '172px', 'tooltip top must clamp inside viewport (300 - 120 - 8)');
+
+        // 2. Hover persistence across pointer exit -> mouseenter on tooltip -> mouseleave delayed hide
+        dispatchDoc('mouseleave', { target: editor });
+        assert.strictEqual(tooltipEl.style.display, 'block', 'mouseleave must not immediately hide tooltip');
+        const hideTimers = Array.from(timers.entries()).filter(([, v]) => v.ms === 180);
+        assert.strictEqual(hideTimers.length, 1, 'mouseleave must schedule a 180ms hide timer');
+
+        tooltipEl.dispatch('mouseenter');
+        assert.strictEqual(timers.size, 0, 'mouseenter on tooltip must cancel pending hide timer');
+        dispatchDoc('mousemove', { target: imgEl, clientX: 220, clientY: 200 });
+        assert.strictEqual(tooltipEl.style.display, 'block', 'mousemove inside tooltip must keep it open');
+        assert.strictEqual(timers.size, 0, 'mousemove inside tooltip must not schedule hide timer');
+
+        tooltipEl.dispatch('mouseleave');
+        assert.strictEqual(tooltipEl.style.display, 'block', 'leaving tooltip waits 180ms before hiding');
+        const afterLeave = Array.from(timers.entries()).filter(([, v]) => v.ms === 180);
+        assert.strictEqual(afterLeave.length, 1, 'leaving tooltip schedules 180ms hide timer');
+        timers.delete(afterLeave[0][0]);
+        afterLeave[0][1].fn();
+        assert.strictEqual(tooltipEl.style.display, 'none', 'tooltip hides once 180ms timer elapses');
+
+        // 3. Unlabeled image uses localized fallback alt (en and ja)
+        await FA2.checkHover(editor, 120, 10);
+        assert.strictEqual(imgEl.alt, 'Image preview', 'unlabeled image must use English localized fallback alt');
+        global.document.documentElement.lang = 'ja';
+        await FA2.checkHover(editor, 120, 10);
+        assert.strictEqual(imgEl.alt, '画像プレビュー', 'unlabeled image must use Japanese localized fallback alt');
+
+        // 4. Non-image link hides img and clears img.alt
+        await FA2.checkHover(editor, 220, 10);
+        assert.strictEqual(imgEl.style.display, 'none');
+        assert.strictEqual(imgEl.alt, '', 'non-image tooltip must clear img.alt');
+
+        // 5. Escape dismisses immediately and clears pending hoverTimer & hideTimer
+        dispatchDoc('mousemove', { target: editor, clientX: 50, clientY: 10 });
+        assert.ok(timers.size >= 1, 'mousemove on editor schedules hoverTimer');
+        dispatchDoc('keydown', { key: 'Escape' });
+        assert.strictEqual(tooltipEl.style.display, 'none', 'Escape must dismiss tooltip immediately');
+        assert.strictEqual(timers.size, 0, 'Escape dismissal must clear pending hoverTimer and hideTimer');
+
+        // 6. checkHoverLegacy passes trimmed label or fallback alt
+        global.document.documentElement.lang = 'en';
+        const legacyEditor = {
+          value: '![  Legacy Chart  ](./assets/chart.png)',
+          scrollTop: 0,
+          scrollLeft: 0,
+          clientHeight: 200,
+          getBoundingClientRect: () => ({ left: 0, top: 0, right: 400, bottom: 200 })
+        };
+        global.getCharPixelCoords = () => ({ left: 0, top: 0 });
+        await FA2.checkHoverLegacy(legacyEditor, 10, 10);
+        assert.strictEqual(imgEl.alt, 'Legacy Chart', 'checkHoverLegacy must pass trimmed label as img.alt');
+      } finally {
+        global.setTimeout = prevSetTimeout;
+        global.clearTimeout = prevClearTimeout;
+        global.document = prevDoc;
+        global.getComputedStyle = prevGetCS;
+        if (prevGetCharCoords === undefined) delete global.getCharPixelCoords;
+        else global.getCharPixelCoords = prevGetCharCoords;
+        if (prevLineGutter === undefined) delete global.LineGutter;
+        else global.LineGutter = prevLineGutter;
+        if (prevInnerWidth === undefined) delete global.innerWidth;
+        else global.innerWidth = prevInnerWidth;
+        if (prevInnerHeight === undefined) delete global.innerHeight;
+        else global.innerHeight = prevInnerHeight;
+        if (prevSykiI18n === undefined) delete global.SykiI18n;
+        else global.SykiI18n = prevSykiI18n;
+      }
+    }
+
     console.log('file_anchor_test.js: all assertions passed');
   } finally {
     global.backend = prevBackend;
