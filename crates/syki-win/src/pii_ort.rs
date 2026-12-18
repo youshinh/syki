@@ -403,11 +403,17 @@ impl OrtEnvironment {
     }
 }
 
+#[cfg(test)]
+type MockRunLogitsFn =
+    Box<dyn FnMut(usize, usize, &[i64], &[i64]) -> Result<(Vec<i64>, Vec<f32>), String> + Send>;
+
 /// Owned ONNX Runtime inference session with cached CPU memory info.
 pub struct OrtSession {
     session: *mut OrtSessionHandle,
     cpu_mem_info: OrtMemoryInfoGuard,
     env: OrtEnvironment,
+    #[cfg(test)]
+    mock_run_logits: Option<MockRunLogitsFn>,
 }
 
 // `OrtSession` is exclusively accessed through `&mut self` (guarded by `Mutex` in `pii.rs`).
@@ -494,7 +500,192 @@ impl OrtSession {
                 ptr: mem_info_ptr,
             },
             env: env.clone(),
+            #[cfg(test)]
+            mock_run_logits: None,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn from_mock_handler<F>(handler: F) -> Self
+    where
+        F: FnMut(usize, usize, &[i64], &[i64]) -> Result<(Vec<i64>, Vec<f32>), String>
+            + Send
+            + 'static,
+    {
+        unsafe extern "system" fn noop_get_error_message(_: *const OrtStatus) -> *const c_char {
+            c"".as_ptr()
+        }
+        unsafe extern "system" fn noop_create_env(
+            _: c_int,
+            _: *const c_char,
+            out: *mut *mut OrtEnv,
+        ) -> *mut OrtStatus {
+            *out = ptr::dangling_mut::<OrtEnv>();
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_create_session(
+            _: *const OrtEnv,
+            _: *const OrtChar,
+            _: *const OrtSessionOptions,
+            out: *mut *mut OrtSessionHandle,
+        ) -> *mut OrtStatus {
+            *out = ptr::null_mut();
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_run(
+            _: *mut OrtSessionHandle,
+            _: *const OrtRunOptions,
+            _: *const *const c_char,
+            _: *const *const OrtValue,
+            _: usize,
+            _: *const *const c_char,
+            _: usize,
+            _: *mut *mut OrtValue,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_create_session_options(
+            _: *mut *mut OrtSessionOptions,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_set_intra_threads(
+            _: *mut OrtSessionOptions,
+            _: c_int,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_create_tensor(
+            _: *const OrtMemoryInfo,
+            _: *mut c_void,
+            _: usize,
+            _: *const i64,
+            _: usize,
+            _: c_int,
+            _: *mut *mut OrtValue,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_is_tensor(
+            _: *const OrtValue,
+            _: *mut c_int,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_get_mutable_data(
+            _: *mut OrtValue,
+            _: *mut *mut c_void,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_get_elem_type(
+            _: *const OrtTensorTypeAndShapeInfo,
+            _: *mut c_int,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_get_dims_count(
+            _: *const OrtTensorTypeAndShapeInfo,
+            _: *mut usize,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_get_dims(
+            _: *const OrtTensorTypeAndShapeInfo,
+            _: *mut i64,
+            _: usize,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_get_elem_count(
+            _: *const OrtTensorTypeAndShapeInfo,
+            _: *mut usize,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_get_type_and_shape(
+            _: *const OrtValue,
+            _: *mut *mut OrtTensorTypeAndShapeInfo,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_create_cpu_mem_info(
+            _: c_int,
+            _: c_int,
+            _: *mut *mut OrtMemoryInfo,
+        ) -> *mut OrtStatus {
+            ptr::null_mut()
+        }
+        unsafe extern "system" fn noop_release_env(_: *mut OrtEnv) {}
+        unsafe extern "system" fn noop_release_status(_: *mut OrtStatus) {}
+        unsafe extern "system" fn noop_release_mem_info(_: *mut OrtMemoryInfo) {}
+        unsafe extern "system" fn noop_release_session(_: *mut OrtSessionHandle) {}
+        unsafe extern "system" fn noop_release_value(_: *mut OrtValue) {}
+        unsafe extern "system" fn noop_release_type_and_shape(_: *mut OrtTensorTypeAndShapeInfo) {}
+        unsafe extern "system" fn noop_release_session_options(_: *mut OrtSessionOptions) {}
+
+        struct SyncOrtApi(OrtApi);
+        unsafe impl Sync for SyncOrtApi {}
+
+        static NOOP_API: SyncOrtApi = SyncOrtApi(OrtApi {
+            _create_status: ptr::null(),
+            _get_error_code: ptr::null(),
+            get_error_message: noop_get_error_message,
+            create_env: noop_create_env,
+            _pad_4_6: [ptr::null(); 3],
+            create_session: noop_create_session,
+            _create_session_from_array: ptr::null(),
+            run: noop_run,
+            create_session_options: noop_create_session_options,
+            _pad_11_23: [ptr::null(); 13],
+            set_intra_op_num_threads: noop_set_intra_threads,
+            _pad_25_48: [ptr::null(); 24],
+            create_tensor_with_data_as_ort_value: noop_create_tensor,
+            is_tensor: noop_is_tensor,
+            get_tensor_mutable_data: noop_get_mutable_data,
+            _pad_52_59: [ptr::null(); 8],
+            get_tensor_element_type: noop_get_elem_type,
+            get_dimensions_count: noop_get_dims_count,
+            get_dimensions: noop_get_dims,
+            _get_symbolic_dimensions: ptr::null(),
+            get_tensor_shape_element_count: noop_get_elem_count,
+            get_tensor_type_and_shape: noop_get_type_and_shape,
+            _pad_66_68: [ptr::null(); 3],
+            create_cpu_memory_info: noop_create_cpu_mem_info,
+            _pad_70_91: [ptr::null(); 22],
+            release_env: noop_release_env,
+            release_status: noop_release_status,
+            release_memory_info: noop_release_mem_info,
+            release_session: noop_release_session,
+            release_value: noop_release_value,
+            _pad_97_98: [ptr::null(); 2],
+            release_tensor_type_and_shape_info: noop_release_type_and_shape,
+            release_session_options: noop_release_session_options,
+        });
+
+        let api_ptr = &NOOP_API.0 as *const OrtApi;
+        #[cfg(windows)]
+        let env = unsafe {
+            OrtEnvironment::from_api_raw(
+                api_ptr,
+                LibraryGuard {
+                    module: windows::Win32::Foundation::HMODULE::default(),
+                },
+            )
+            .expect("mock OrtEnvironment")
+        };
+        #[cfg(not(windows))]
+        let env = unsafe { OrtEnvironment::from_api_raw(api_ptr).expect("mock OrtEnvironment") };
+
+        Self {
+            session: ptr::null_mut(),
+            cpu_mem_info: OrtMemoryInfoGuard {
+                api: api_ptr,
+                ptr: ptr::null_mut(),
+            },
+            env,
+            mock_run_logits: Some(Box::new(handler)),
+        }
     }
 
     /// Runs the session with `[batch_size, seq_len]` `i64` tensors named `input_ids` and
@@ -506,6 +697,11 @@ impl OrtSession {
         input_ids: &[i64],
         attention_mask: &[i64],
     ) -> Result<(Vec<i64>, Vec<f32>), String> {
+        #[cfg(test)]
+        if let Some(ref mut mock_fn) = self.mock_run_logits {
+            return mock_fn(batch_size, seq_len, input_ids, attention_mask);
+        }
+
         let expected_len = batch_size
             .checked_mul(seq_len)
             .ok_or_else(|| "Tensor input_ids error: shape overflow".to_string())?;

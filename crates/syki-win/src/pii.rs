@@ -33,7 +33,10 @@ pub fn error_code(err: &str) -> &'static str {
         "PII_TOKENIZER_LOAD_FAILED"
     } else if lower.contains("onnx model") {
         "PII_MODEL_LOAD_FAILED"
-    } else if lower.contains("failed to remove") {
+    } else if lower.contains("failed to remove")
+        || lower.contains("cannot remove")
+        || lower.contains("installation is in progress")
+    {
         "PII_REMOVE_FAILED"
     } else {
         "PII_INFERENCE_FAILED"
@@ -141,6 +144,10 @@ struct LoadedPiiEngine {
     _tokenizer_path: PathBuf,
     _sha256: String,
     tau: f32,
+    #[cfg(test)]
+    b17_max_seq_len_override: Option<usize>,
+    #[cfg(test)]
+    b17_encode_error_override: Option<String>,
 }
 
 static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
@@ -266,6 +273,39 @@ fn sha256_file(path: &Path) -> Result<String, String> {
     Ok(format!("{:x}", hasher.finalize()))
 }
 
+struct ValidatedManifest {
+    model_sha256: String,
+    tau: f32,
+}
+
+fn validate_manifest(
+    manifest_path: Option<&Path>,
+    expected_manifest_sha256: &str,
+) -> Result<ValidatedManifest, String> {
+    let mpath = manifest_path.ok_or_else(|| {
+        "Invalid PII manifest: manifest.json missing in trusted directory (Fail-Closed)".to_string()
+    })?;
+    let manifest_bytes =
+        fs::read(mpath).map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
+    let actual_manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
+    if !expected_manifest_sha256.eq_ignore_ascii_case(&actual_manifest_sha) {
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+    }
+
+    let manifest: PiiManifest = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("Invalid PII manifest: {e}"))?;
+    let model_sha256 = manifest
+        .sha256
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "Invalid PII manifest: missing sha256 field (Fail-Closed)".to_string())?;
+
+    let tau = match manifest.tau {
+        Some(t) => validate_manifest_tau(t)?,
+        None => DEFAULT_TAU,
+    };
+    Ok(ValidatedManifest { model_sha256, tau })
+}
+
 fn verify_installed_artifacts(
     model_path: &Path,
     tokenizer_path: &Path,
@@ -284,31 +324,15 @@ fn verify_installed_artifacts(
         return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
     }
 
-    let mpath = manifest_path.ok_or_else(|| {
-        "Invalid PII manifest: manifest.json missing in trusted directory (Fail-Closed)".to_string()
-    })?;
-    let manifest_bytes =
-        fs::read(mpath).map_err(|e| format!("Failed to read manifest {}: {e}", mpath.display()))?;
-    let actual_manifest_sha = format!("{:x}", Sha256::digest(&manifest_bytes));
-    if !expected_manifest_sha256.eq_ignore_ascii_case(&actual_manifest_sha) {
+    let validated = validate_manifest(manifest_path, expected_manifest_sha256)?;
+    if !validated
+        .model_sha256
+        .eq_ignore_ascii_case(&actual_model_sha)
+    {
         return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
     }
 
-    let manifest: PiiManifest = serde_json::from_slice(&manifest_bytes)
-        .map_err(|e| format!("Invalid PII manifest: {e}"))?;
-    let expected = manifest
-        .sha256
-        .as_deref()
-        .ok_or_else(|| "Invalid PII manifest: missing sha256 field (Fail-Closed)".to_string())?;
-    if !expected.eq_ignore_ascii_case(&actual_model_sha) {
-        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
-    }
-
-    let tau = match manifest.tau {
-        Some(t) => validate_manifest_tau(t)?,
-        None => DEFAULT_TAU,
-    };
-    Ok((actual_model_sha, tau))
+    Ok((actual_model_sha, validated.tau))
 }
 
 fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
@@ -348,6 +372,10 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         _tokenizer_path: resolved.tokenizer_path,
         _sha256: actual_sha,
         tau,
+        #[cfg(test)]
+        b17_max_seq_len_override: None,
+        #[cfg(test)]
+        b17_encode_error_override: None,
     })
 }
 
@@ -355,14 +383,36 @@ fn is_ort_dll_available(data_dir: &Path) -> bool {
     resolve_ort_dll_path(data_dir).is_some()
 }
 
-pub fn get_status(data_dir: &Path) -> PiiModelStatus {
-    let prod_installed = data_dir.join("pii").join(PII_MODEL_FILE).is_file()
-        && data_dir.join("pii").join(PII_TOKENIZER_FILE).is_file();
+fn get_status_with_expected_manifest_sha(
+    data_dir: &Path,
+    expected_manifest_sha256: &str,
+) -> PiiModelStatus {
+    let prod_dir = data_dir.join("pii");
+    let prod_installed = prod_dir.join(PII_MODEL_FILE).is_file()
+        && prod_dir.join(PII_TOKENIZER_FILE).is_file()
+        && prod_dir.join(PII_MANIFEST_FILE).is_file();
     let downloading = INSTALL_STATE.is_in_progress();
     let ort_ready = is_ort_dll_available(data_dir);
 
     match resolve_model_paths(data_dir) {
         Some(resolved) => {
+            if !resolved.is_dev_fallback {
+                if let Err(err) =
+                    validate_manifest(resolved.manifest_path.as_deref(), expected_manifest_sha256)
+                {
+                    return PiiModelStatus {
+                        available: false,
+                        installed: false,
+                        downloading,
+                        onnxruntime_ready: ort_ready,
+                        size_bytes: 0,
+                        model_path: None,
+                        tokenizer_path: None,
+                        sha256: None,
+                        error: Some(err),
+                    };
+                }
+            }
             let size_bytes = fs::metadata(&resolved.model_path)
                 .map(|md| md.len())
                 .unwrap_or(0);
@@ -392,6 +442,10 @@ pub fn get_status(data_dir: &Path) -> PiiModelStatus {
     }
 }
 
+pub fn get_status(data_dir: &Path) -> PiiModelStatus {
+    get_status_with_expected_manifest_sha(data_dir, PII_MANIFEST_SHA256)
+}
+
 pub fn cancel_install() -> bool {
     INSTALL_STATE.cancel_if_running()
 }
@@ -411,6 +465,12 @@ pub fn evict_engine_state() -> bool {
 }
 
 pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
+    if INSTALL_STATE.is_in_progress() {
+        return Err(
+            "Cannot remove PII filter while installation is in progress; cancel the download first"
+                .to_string(),
+        );
+    }
     if let Some(mutex) = ENGINE_STATE.get() {
         if let Ok(mut guard) = mutex.lock() {
             *guard = None;
@@ -959,14 +1019,25 @@ fn replay_b17_spans(
     );
 }
 
+fn encode_b17_probe(
+    engine: &LoadedPiiEngine,
+    probe_text: &str,
+) -> Result<crate::pii_tokenizer::Encoding, String> {
+    #[cfg(test)]
+    if let Some(ref forced_err) = engine.b17_encode_error_override {
+        return Err(forced_err.clone());
+    }
+    engine.tokenizer.encode(probe_text, true)
+}
+
 fn run_b17_enumeration_fallback(
     engine: &mut LoadedPiiEngine,
     norm_text: &str,
     raw_byte_spans: &mut Vec<ByteSpan>,
-) {
+) -> Result<(), String> {
     let candidates = collect_b17_candidates(norm_text, raw_byte_spans);
     if candidates.is_empty() {
-        return;
+        return Ok(());
     }
 
     let mut active_spans = build_disjoint_span_index(raw_byte_spans);
@@ -980,28 +1051,31 @@ fn run_b17_enumeration_fallback(
         token_offsets: Vec<(usize, usize)>,
     }
 
+    #[cfg(test)]
+    let max_seq_len = engine.b17_max_seq_len_override.unwrap_or(MAX_SEQ_LEN);
+    #[cfg(not(test))]
+    let max_seq_len = MAX_SEQ_LEN;
+
     let mut batchable: Vec<EncodedProbe<'_>> = Vec::with_capacity(candidates.len());
 
     for group in &candidates {
         let probe_text = format!("{B17_PROBE_CTX}{}", group.text);
-        let Ok(enc) = engine.tokenizer.encode(probe_text.as_str(), true) else {
-            continue;
-        };
+        let enc = encode_b17_probe(engine, probe_text.as_str())
+            .map_err(|e| format!("B17 tokenizer encode failed: {e}"))?;
         let ids = enc.get_ids();
         if ids.is_empty() {
             continue;
         }
-        if ids.len() > MAX_SEQ_LEN {
-            if let Ok(sub_spans) = run_ner_on_text(engine, &probe_text) {
-                replay_b17_spans_indexed(
-                    norm_text,
-                    group.text.len(),
-                    &group.offsets,
-                    &sub_spans,
-                    raw_byte_spans,
-                    &mut active_spans,
-                );
-            }
+        if ids.len() > max_seq_len {
+            let sub_spans = run_ner_on_text(engine, &probe_text)?;
+            replay_b17_spans_indexed(
+                norm_text,
+                group.text.len(),
+                &group.offsets,
+                &sub_spans,
+                raw_byte_spans,
+                &mut active_spans,
+            );
             continue;
         }
         batchable.push(EncodedProbe {
@@ -1015,7 +1089,7 @@ fn run_b17_enumeration_fallback(
     }
 
     if batchable.is_empty() {
-        return;
+        return Ok(());
     }
 
     batchable.sort_by_key(|p| p.ids.len());
@@ -1026,10 +1100,14 @@ fn run_b17_enumeration_fallback(
             .iter()
             .map(|p| (p.ids.as_slice(), p.mask.as_slice()))
             .collect();
-        let Ok(batch_logits) = run_batched_window_logits(&mut engine.session, &items, pad_token_id)
-        else {
-            continue;
-        };
+        let batch_logits = run_batched_window_logits(&mut engine.session, &items, pad_token_id)?;
+        if batch_logits.len() != chunk.len() {
+            return Err(format!(
+                "Unexpected B17 batched logits count: got {}, expected {}",
+                batch_logits.len(),
+                chunk.len()
+            ));
+        }
         for (probe, item_logits) in chunk.iter().zip(batch_logits.iter()) {
             let mut token_probs: Vec<(usize, usize, LabelScores)> =
                 Vec::with_capacity(probe.token_offsets.len());
@@ -1050,6 +1128,8 @@ fn run_b17_enumeration_fallback(
             );
         }
     }
+
+    Ok(())
 }
 
 fn map_orig_byte_spans_to_pii_spans(
@@ -1142,7 +1222,7 @@ pub fn extract_pii_spans(data_dir: &Path, text: &str) -> Result<Vec<PiiSpan>, St
 
         let mut spans = run_ner_on_text(engine, &norm.text)?;
         // B17: Enumeration fallback for lines with >=4 list separators (、 / , / ，)
-        run_b17_enumeration_fallback(engine, &norm.text, &mut spans);
+        run_b17_enumeration_fallback(engine, &norm.text, &mut spans)?;
         spans
     };
 
@@ -1803,6 +1883,7 @@ mod tests {
     }
 
     static CWD_TEST_LOCK: Mutex<()> = Mutex::new(());
+    static GLOBAL_STATE_TEST_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn test_cwd_onnxruntime_dll_ignored_and_absolute_override_required() {
@@ -1996,10 +2077,16 @@ mod tests {
         let model_bytes = vec![0xABu8; 4096];
         let model_path = pii_dir.join(PII_MODEL_FILE);
         let tok_path = pii_dir.join(PII_TOKENIZER_FILE);
+        let manifest_path = pii_dir.join(PII_MANIFEST_FILE);
+        // Intentionally use a sha256 value in manifest.json that does NOT match model_bytes
+        // to prove get_status validates manifest metadata without hashing the 133 MB model file.
+        let manifest_json = r#"{"sha256":"a5aa9e8254a8e570bd85ad684ec7f76ee55258bfdc326e1ed9a9c975426926b0","tau":0.5}"#;
+        let manifest_sha = format!("{:x}", Sha256::digest(manifest_json.as_bytes()));
         fs::write(&model_path, &model_bytes).unwrap();
         fs::write(&tok_path, b"{}").unwrap();
+        fs::write(&manifest_path, manifest_json).unwrap();
 
-        let status = get_status(&dir);
+        let status = get_status_with_expected_manifest_sha(&dir, &manifest_sha);
         assert!(status.available);
         assert!(status.installed);
         assert_eq!(status.size_bytes, model_bytes.len() as u64);
@@ -2072,6 +2159,12 @@ mod tests {
         );
         assert_eq!(
             error_code("Failed to remove model_int8_full.onnx: permission denied"),
+            "PII_REMOVE_FAILED"
+        );
+        assert_eq!(
+            error_code(
+                "Cannot remove PII filter while installation is in progress; cancel the download first"
+            ),
             "PII_REMOVE_FAILED"
         );
         assert_eq!(
@@ -2929,6 +3022,9 @@ mod tests {
 
     #[test]
     fn evict_engine_state_is_noop_when_empty_and_nonblocking_when_locked() {
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         // When uninitialized or empty, eviction returns false cleanly.
         assert!(!evict_engine_state());
 
@@ -2956,5 +3052,339 @@ mod tests {
             extract_batched_logits_rows(&[2, 2, 8], &data, 2, 2, &[2, 2]).unwrap_err();
         assert!(err_batched.contains("Unexpected batched logits shape"));
         assert_eq!(error_code(&err_batched), "PII_INFERENCE_FAILED");
+    }
+
+    #[test]
+    fn test_get_status_rejects_missing_tampered_or_invalid_manifest() {
+        let dir = make_temp_test_dir("status-manifest-validation");
+        let pii_dir = dir.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        fs::write(pii_dir.join(PII_MODEL_FILE), b"dummy-model-bytes").unwrap();
+        fs::write(pii_dir.join(PII_TOKENIZER_FILE), b"{}").unwrap();
+
+        // 1. Missing manifest.json -> available: false, installed: false, PII_MANIFEST_INVALID
+        let missing_manifest = get_status(&dir);
+        assert!(!missing_manifest.available);
+        assert!(!missing_manifest.installed);
+        assert_eq!(missing_manifest.sha256, None);
+        let err = missing_manifest
+            .error
+            .as_deref()
+            .expect("expected missing manifest error");
+        assert!(err.contains("manifest.json missing"), "got: {err}");
+        assert_eq!(error_code(err), "PII_MANIFEST_INVALID");
+
+        // 2. Tampered manifest.json (digest mismatch against PII_MANIFEST_SHA256)
+        let manifest_path = pii_dir.join(PII_MANIFEST_FILE);
+        fs::write(&manifest_path, r#"{"sha256":"deadbeef","tau":0.5}"#).unwrap();
+        let tampered = get_status(&dir);
+        assert!(!tampered.available);
+        assert!(!tampered.installed);
+        let err = tampered
+            .error
+            .as_deref()
+            .expect("expected tampered manifest error");
+        assert!(err.contains("SHA-256 mismatch"), "got: {err}");
+        assert_eq!(error_code(err), "PII_MODEL_SHA256_MISMATCH");
+
+        // 3. Invalid JSON schema (even when digest matches expected)
+        let bad_json = b"{not-valid-json";
+        let bad_json_sha = format!("{:x}", Sha256::digest(bad_json));
+        fs::write(&manifest_path, bad_json).unwrap();
+        let invalid_json = get_status_with_expected_manifest_sha(&dir, &bad_json_sha);
+        assert!(!invalid_json.available);
+        assert!(!invalid_json.installed);
+        let err = invalid_json
+            .error
+            .as_deref()
+            .expect("expected invalid json error");
+        assert_eq!(error_code(err), "PII_MANIFEST_INVALID");
+
+        // 4. Missing sha256 field (even when digest matches expected)
+        let no_sha = br#"{"tau":0.5}"#;
+        let no_sha_digest = format!("{:x}", Sha256::digest(no_sha));
+        fs::write(&manifest_path, no_sha).unwrap();
+        let missing_sha = get_status_with_expected_manifest_sha(&dir, &no_sha_digest);
+        assert!(!missing_sha.available);
+        assert!(!missing_sha.installed);
+        let err = missing_sha
+            .error
+            .as_deref()
+            .expect("expected missing sha256 error");
+        assert!(err.contains("missing sha256"), "got: {err}");
+        assert_eq!(error_code(err), "PII_MANIFEST_INVALID");
+
+        // 5. Out-of-range tau (even when digest matches expected)
+        for bad_tau in [0.01_f32, 0.99_f32] {
+            let bad_tau_json = format!(r#"{{"sha256":"abc123","tau":{bad_tau}}}"#);
+            let bad_tau_sha = format!("{:x}", Sha256::digest(bad_tau_json.as_bytes()));
+            fs::write(&manifest_path, &bad_tau_json).unwrap();
+            let bad_tau_status = get_status_with_expected_manifest_sha(&dir, &bad_tau_sha);
+            assert!(!bad_tau_status.available);
+            assert!(!bad_tau_status.installed);
+            let err = bad_tau_status
+                .error
+                .as_deref()
+                .expect("expected out-of-range tau error");
+            assert!(err.contains("Invalid PII manifest tau"), "got: {err}");
+            assert_eq!(error_code(err), "PII_MANIFEST_INVALID");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_remove_pii_filter_guards_active_install_and_succeeds_after_finish_or_cancel() {
+        use std::sync::atomic::Ordering;
+        use std::sync::{Arc, Barrier};
+        use std::time::Duration;
+
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = make_temp_test_dir("remove-guard");
+        let pii_dir = dir.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        let write_all_files = || {
+            fs::write(pii_dir.join(PII_MODEL_FILE), b"model").unwrap();
+            fs::write(pii_dir.join(PII_TOKENIZER_FILE), b"{}").unwrap();
+            fs::write(pii_dir.join(PII_MANIFEST_FILE), r#"{"sha256":"x"}"#).unwrap();
+        };
+
+        // Part A: Active install blocks removal without deleting files or disturbing install;
+        // once the install finishes, removal succeeds.
+        write_all_files();
+        let entered = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let entered_w = Arc::clone(&entered);
+        let release_w = Arc::clone(&release);
+        let handle = model_installer::spawn_install(
+            &INSTALL_STATE,
+            "pii:install",
+            "Already installing syki-filter",
+            "test-finish".to_string(),
+            None,
+            pii_dir.clone(),
+            move |_ctx| {
+                entered_w.wait();
+                release_w.wait();
+            },
+        )
+        .expect("spawn active install");
+        entered.wait();
+
+        assert!(INSTALL_STATE.is_in_progress());
+        let err = remove_pii_filter(&dir).unwrap_err();
+        assert_eq!(error_code(&err), "PII_REMOVE_FAILED");
+        assert!(err.contains("installation is in progress"), "got: {err}");
+        assert!(pii_dir.join(PII_MODEL_FILE).is_file());
+        assert!(pii_dir.join(PII_TOKENIZER_FILE).is_file());
+        assert!(pii_dir.join(PII_MANIFEST_FILE).is_file());
+        assert!(INSTALL_STATE.is_in_progress());
+        assert!(!INSTALL_STATE.cancel_flag().load(Ordering::Acquire));
+
+        release.wait();
+        handle.join().unwrap();
+        assert!(!INSTALL_STATE.is_in_progress());
+
+        remove_pii_filter(&dir).unwrap();
+        assert!(!pii_dir.join(PII_MODEL_FILE).exists());
+        assert!(!pii_dir.join(PII_TOKENIZER_FILE).exists());
+        assert!(!pii_dir.join(PII_MANIFEST_FILE).exists());
+
+        // Part B: Active install canceled via cancel_install() then allows removal.
+        write_all_files();
+        let entered2 = Arc::new(Barrier::new(2));
+        let entered2_w = Arc::clone(&entered2);
+        let handle2 = model_installer::spawn_install(
+            &INSTALL_STATE,
+            "pii:install",
+            "Already installing syki-filter",
+            "test-cancel".to_string(),
+            None,
+            pii_dir.clone(),
+            move |ctx| {
+                entered2_w.wait();
+                while !ctx.cancel_flag().load(Ordering::Acquire) {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            },
+        )
+        .expect("spawn cancellable install");
+        entered2.wait();
+
+        let err = remove_pii_filter(&dir).unwrap_err();
+        assert_eq!(error_code(&err), "PII_REMOVE_FAILED");
+        assert!(pii_dir.join(PII_MODEL_FILE).is_file());
+
+        assert!(cancel_install());
+        handle2.join().unwrap();
+        assert!(!INSTALL_STATE.is_in_progress());
+
+        remove_pii_filter(&dir).unwrap();
+        assert!(!pii_dir.join(PII_MODEL_FILE).exists());
+        assert!(!pii_dir.join(PII_TOKENIZER_FILE).exists());
+        assert!(!pii_dir.join(PII_MANIFEST_FILE).exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_b17_fallback_errors_fail_closed_in_extract_pii_spans() {
+        use std::str::FromStr;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        struct EngineResetGuard;
+        impl Drop for EngineResetGuard {
+            fn drop(&mut self) {
+                if let Some(mutex) = ENGINE_STATE.get() {
+                    if let Ok(mut guard) = mutex.lock() {
+                        *guard = None;
+                    }
+                }
+            }
+        }
+        let _reset = EngineResetGuard;
+
+        let make_tokenizer = || {
+            Tokenizer::from_str(
+                r#"{
+                    "version": "1.0",
+                    "truncation": null,
+                    "padding": null,
+                    "added_tokens": [],
+                    "normalizer": null,
+                    "pre_tokenizer": null,
+                    "post_processor": null,
+                    "decoder": null,
+                    "model": {
+                        "type": "WordLevel",
+                        "vocab": { "[UNK]": 0, "Alice": 1, "Bob": 2, "Carol": 3, "Dave": 4, "Eve": 5 },
+                        "unk_token": "[UNK]"
+                    }
+                }"#,
+            )
+            .unwrap()
+        };
+
+        // Helper logits generator returning all-"O" predictions for any [batch, seq_len].
+        let all_o_logits = |batch_size: usize, seq_len: usize| -> (Vec<i64>, Vec<f32>) {
+            let num_labels = ID2LABEL.len();
+            let mut data = vec![0.0f32; batch_size * seq_len * num_labels];
+            for pos in 0..(batch_size * seq_len) {
+                data[pos * num_labels] = 10.0; // high logit for "O"
+            }
+            (
+                vec![batch_size as i64, seq_len as i64, num_labels as i64],
+                data,
+            )
+        };
+
+        // >=4 list separators trigger B17 enumeration fallback on uncovered alphabetic segments.
+        let enum_text = "Alice, Bob, Carol, Dave, Eve";
+        let dummy_dir = Path::new(".");
+
+        // 1. Tokenizer encoding failure inside run_b17_enumeration_fallback fails closed
+        {
+            let session = OrtSession::from_mock_handler(move |b, s, _, _| Ok(all_o_logits(b, s)));
+            let engine = LoadedPiiEngine {
+                session,
+                tokenizer: make_tokenizer(),
+                _model_path: PathBuf::new(),
+                _tokenizer_path: PathBuf::new(),
+                _sha256: String::new(),
+                tau: DEFAULT_TAU,
+                b17_max_seq_len_override: None,
+                b17_encode_error_override: Some("simulated viterbi error".to_string()),
+            };
+            let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
+            *mutex.lock().unwrap() = Some(engine);
+
+            let err = extract_pii_spans(dummy_dir, enum_text).unwrap_err();
+            assert!(
+                err.contains("B17 tokenizer encode failed: simulated viterbi error"),
+                "unexpected error: {err}"
+            );
+            assert_eq!(error_code(&err), "PII_TOKENIZER_LOAD_FAILED");
+        }
+
+        // 2. Long-sequence run_ner_on_text failure inside run_b17_enumeration_fallback fails closed
+        {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_clone = Arc::clone(&calls);
+            let session = OrtSession::from_mock_handler(move |b, s, _, _| {
+                let n = calls_clone.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(all_o_logits(b, s))
+                } else {
+                    Err("ORT inference failed: simulated long-seq B17 failure".to_string())
+                }
+            });
+            let engine = LoadedPiiEngine {
+                session,
+                tokenizer: make_tokenizer(),
+                _model_path: PathBuf::new(),
+                _tokenizer_path: PathBuf::new(),
+                _sha256: String::new(),
+                tau: DEFAULT_TAU,
+                b17_max_seq_len_override: Some(1),
+                b17_encode_error_override: None,
+            };
+            let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
+            *mutex.lock().unwrap() = Some(engine);
+
+            let err = extract_pii_spans(dummy_dir, enum_text).unwrap_err();
+            assert!(
+                err.contains("simulated long-seq B17 failure"),
+                "unexpected error: {err}"
+            );
+            assert!(
+                calls.load(Ordering::SeqCst) >= 2,
+                "expected main NER pass + long-seq B17 pass"
+            );
+        }
+
+        // 3. Batched ORT failure inside run_b17_enumeration_fallback fails closed
+        {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let calls_clone = Arc::clone(&calls);
+            let session = OrtSession::from_mock_handler(move |b, s, _, _| {
+                let n = calls_clone.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    Ok(all_o_logits(b, s))
+                } else {
+                    Err("ORT inference failed: simulated batched B17 failure".to_string())
+                }
+            });
+            let engine = LoadedPiiEngine {
+                session,
+                tokenizer: make_tokenizer(),
+                _model_path: PathBuf::new(),
+                _tokenizer_path: PathBuf::new(),
+                _sha256: String::new(),
+                tau: DEFAULT_TAU,
+                b17_max_seq_len_override: None,
+                b17_encode_error_override: None,
+            };
+            let mutex = ENGINE_STATE.get_or_init(|| Mutex::new(None));
+            *mutex.lock().unwrap() = Some(engine);
+
+            let err = extract_pii_spans(dummy_dir, enum_text).unwrap_err();
+            assert!(
+                err.contains("ORT batched inference failed: simulated batched B17 failure"),
+                "unexpected error: {err}"
+            );
+            assert!(
+                calls.load(Ordering::SeqCst) >= 2,
+                "expected main NER pass + batched B17 pass"
+            );
+        }
     }
 }
