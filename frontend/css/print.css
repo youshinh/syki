@@ -95,6 +95,11 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
   line-height: 1.6;
 }
 
+:is(#preview-pane, #secondary-preview-pane) > .md-section {
+  content-visibility: visible !important;
+  contain: none !important;
+}
+
 /* Black text. A diagram is left alone (its own colours, white text on a dark node included). */
 :is(#preview-pane, #secondary-preview-pane) :where(h1, h2, h3, h4, h5, h6, p, li, td, th, blockquote, code, pre, a, em, strong, del, span, dt, dd, figcaption):where(:not(.mermaid-card, .mermaid-card *)) {
   color: #000 !important;
