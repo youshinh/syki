@@ -176,14 +176,15 @@
       });
     }
 
-    function registerCallback(fn) {
+    function registerCallback(fn, collector) {
       if (typeof fn !== 'function') return null;
       const callbackId = nextId('cb');
       callbacks.set(callbackId, fn);
+      if (collector) collector.add(callbackId);
       return callbackId;
     }
 
-    function serializeNodeDescriptor(node, depth) {
+    function serializeNodeDescriptor(node, depth, collector) {
       const d = depth || 0;
       if (d > 16 || !node || typeof node !== 'object') return null;
       const out = {
@@ -200,20 +201,20 @@
       if (node.attrs && typeof node.attrs === 'object') {
         out.attrs = sanitizeForClone(node.attrs, 0);
       }
-      if (typeof node.onClick === 'function') out.onClickId = registerCallback(node.onClick);
-      if (typeof node.onSubmit === 'function') out.onSubmitId = registerCallback(node.onSubmit);
-      if (typeof node.onInput === 'function') out.onInputId = registerCallback(node.onInput);
+      if (typeof node.onClick === 'function') out.onClickId = registerCallback(node.onClick, collector);
+      if (typeof node.onSubmit === 'function') out.onSubmitId = registerCallback(node.onSubmit, collector);
+      if (typeof node.onInput === 'function') out.onInputId = registerCallback(node.onInput, collector);
       if (Array.isArray(node.children)) {
         out.children = [];
         for (let i = 0; i < node.children.length; i += 1) {
-          const child = serializeNodeDescriptor(node.children[i], d + 1);
+          const child = serializeNodeDescriptor(node.children[i], d + 1, collector);
           if (child) out.children.push(child);
         }
       }
       return out;
     }
 
-    function serializePanelDescriptor(desc) {
+    function serializePanelDescriptor(desc, collector) {
       if (!desc || typeof desc !== 'object') return {};
       const out = {};
       if (typeof desc.template === 'string') out.template = desc.template;
@@ -221,10 +222,10 @@
       if (typeof desc.css === 'string' && !out.styleCss) out.styleCss = desc.css;
       if (Array.isArray(desc.nodes)) {
         out.nodes = desc.nodes
-          .map(function (n) { return serializeNodeDescriptor(n, 0); })
+          .map(function (n) { return serializeNodeDescriptor(n, 0, collector); })
           .filter(Boolean);
       } else if (desc.node && typeof desc.node === 'object') {
-        const single = serializeNodeDescriptor(desc.node, 0);
+        const single = serializeNodeDescriptor(desc.node, 0, collector);
         if (single) out.nodes = [single];
       }
       return out;
@@ -276,7 +277,17 @@
         : (slotOrSpec && typeof slotOrSpec === 'object' ? slotOrSpec : {});
       const handleId = nextId('panel');
       const panelId = cfg.id || (pluginId + ':panel:' + seq);
-      const descriptor = serializePanelDescriptor(cfg);
+      let ownedCallbackIds = new Set();
+      let panelDisposed = false;
+
+      function releasePanelCallbacks(ids) {
+        for (const cbId of ids) {
+          callbacks.delete(cbId);
+        }
+        ids.clear();
+      }
+
+      const descriptor = serializePanelDescriptor(cfg, ownedCallbackIds);
       send({
         type: 'mountPanel',
         handleId,
@@ -291,10 +302,24 @@
         host: null,
         shadowRoot: null,
         update(nextDesc) {
-          if (disposed || !nextDesc || typeof nextDesc !== 'object') return;
-          send({ type: 'panelUpdate', handleId, descriptor: serializePanelDescriptor(nextDesc) });
+          if (disposed || panelDisposed || !nextDesc || typeof nextDesc !== 'object') return;
+          const replacesContent = Array.isArray(nextDesc.nodes) ||
+            (nextDesc.node && typeof nextDesc.node === 'object') ||
+            typeof nextDesc.template === 'string';
+          if (replacesContent) {
+            const nextCallbackIds = new Set();
+            const nextDescriptor = serializePanelDescriptor(nextDesc, nextCallbackIds);
+            releasePanelCallbacks(ownedCallbackIds);
+            ownedCallbackIds = nextCallbackIds;
+            send({ type: 'panelUpdate', handleId, descriptor: nextDescriptor });
+          } else {
+            send({ type: 'panelUpdate', handleId, descriptor: serializePanelDescriptor(nextDesc) });
+          }
         },
         dispose() {
+          if (panelDisposed) return;
+          panelDisposed = true;
+          releasePanelCallbacks(ownedCallbackIds);
           send({ type: 'disposeHandle', handleId });
         },
       };
