@@ -187,25 +187,39 @@
 
   // ---- Canvas 2D text measurement (zero DOM layout) -------------------------------------------
 
-  let sharedCtx = null;
   function getMeasureCtx() {
-    if (sharedCtx) return sharedCtx;
     if (typeof global.HTMLCanvasElement !== 'function' && typeof global.OffscreenCanvas !== 'function') {
       return null;
     }
+    const shared = global.__sykiMeasureCanvas;
+    if (shared && shared.doc === global.document && shared.ctx) {
+      return shared.ctx;
+    }
+    let ctx = null;
     try {
       if (global.document && typeof global.document.createElement === 'function') {
         const c = global.document.createElement('canvas');
-        const ctx = c && typeof c.getContext === 'function' ? c.getContext('2d') : null;
-        if (ctx && typeof ctx.measureText === 'function') {
-          sharedCtx = ctx;
-          return sharedCtx;
+        if (c && typeof c.getContext === 'function') {
+          c.width = 1;
+          c.height = 1;
+          const candidate = c.getContext('2d');
+          if (candidate && typeof candidate.measureText === 'function') {
+            ctx = candidate;
+          }
+        }
+      }
+      if (!ctx && typeof global.OffscreenCanvas === 'function') {
+        const oc = new global.OffscreenCanvas(1, 1);
+        const candidate = oc && typeof oc.getContext === 'function' ? oc.getContext('2d') : null;
+        if (candidate && typeof candidate.measureText === 'function') {
+          ctx = candidate;
         }
       }
     } catch (_) {
-      sharedCtx = null;
+      ctx = null;
     }
-    return null;
+    global.__sykiMeasureCanvas = { doc: global.document, ctx };
+    return ctx;
   }
 
   // ---- Word boundary helpers ------------------------------------------------------------------

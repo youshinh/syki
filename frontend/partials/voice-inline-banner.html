@@ -1,0 +1,20 @@
+      <!-- Non-modal Inline Voice Setup / Warning Banner -->
+      <div id="voice-inline-banner" class="voice-inline-banner hidden" role="region" aria-label="Voice status and setup" data-i18n-aria-label="voiceInlineBannerRegion">
+        <div class="voice-inline-banner-main">
+          <span class="voice-inline-banner-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+          </span>
+          <span id="voice-inline-banner-text" class="voice-inline-banner-text"></span>
+          <span id="voice-inline-banner-meta" class="voice-inline-banner-meta hidden"></span>
+        </div>
+        <div class="voice-inline-banner-actions">
+          <button type="button" id="btn-voice-banner-check-audio" class="btn-recovery-secondary hidden" data-i18n="voiceMeetingCheck">Check audio devices</button>
+          <button type="button" id="btn-voice-banner-install-local" class="btn-recovery-primary hidden" data-i18n="voiceInstallLocalModel">Install Local Model</button>
+          <button type="button" id="btn-voice-banner-settings" class="btn-recovery-secondary" data-i18n="voiceOpenSettings">Voice Settings</button>
+          <button type="button" id="btn-voice-banner-close" class="btn-recovery-close" title="Close" aria-label="Close" data-i18n-title="dialogClose" data-i18n-aria-label="dialogClose">✕</button>
+        </div>
+      </div>

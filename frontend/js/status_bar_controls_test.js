@@ -215,6 +215,7 @@ function makeFakeDom() {
   {
     const frontendDir = path.resolve(__dirname, '..');
     const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
+    const encodingPopoverHtml = fs.readFileSync(path.join(frontendDir, 'partials', 'encoding-popover.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(frontendDir, 'js', 'app.js'), 'utf8');
 
     // #stat-high-contrast and #stat-pii start hidden in markup
@@ -223,12 +224,12 @@ function makeFakeDom() {
 
     // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with all five options
     assert.match(indexHtml, /id="stat-encoding"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="encoding-popover"/, '#stat-encoding must expose popover ARIA attributes');
-    assert.match(indexHtml, /id="encoding-popover"[^>]*role="dialog"/, '#encoding-popover dialog must exist in index.html');
-    assert.match(indexHtml, /id="encoding-opt-utf8"[^>]*data-encoding="UTF-8"/, '#encoding-opt-utf8 must exist');
-    assert.match(indexHtml, /id="encoding-opt-sjis"[^>]*data-encoding="Shift_JIS"/, '#encoding-opt-sjis must exist');
-    assert.match(indexHtml, /id="encoding-opt-eucjp"[^>]*data-encoding="EUC-JP"/, '#encoding-opt-eucjp must exist');
-    assert.match(indexHtml, /id="encoding-opt-utf16le"[^>]*data-encoding="UTF-16LE"/, '#encoding-opt-utf16le must exist');
-    assert.match(indexHtml, /id="encoding-opt-utf16be"[^>]*data-encoding="UTF-16BE"/, '#encoding-opt-utf16be must exist');
+    assert.match(encodingPopoverHtml, /id="encoding-popover"[^>]*role="dialog"/, '#encoding-popover dialog must exist in partials/encoding-popover.html');
+    assert.match(encodingPopoverHtml, /id="encoding-opt-utf8"[^>]*data-encoding="UTF-8"/, '#encoding-opt-utf8 must exist');
+    assert.match(encodingPopoverHtml, /id="encoding-opt-sjis"[^>]*data-encoding="Shift_JIS"/, '#encoding-opt-sjis must exist');
+    assert.match(encodingPopoverHtml, /id="encoding-opt-eucjp"[^>]*data-encoding="EUC-JP"/, '#encoding-opt-eucjp must exist');
+    assert.match(encodingPopoverHtml, /id="encoding-opt-utf16le"[^>]*data-encoding="UTF-16LE"/, '#encoding-opt-utf16le must exist');
+    assert.match(encodingPopoverHtml, /id="encoding-opt-utf16be"[^>]*data-encoding="UTF-16BE"/, '#encoding-opt-utf16be must exist');
 
     // bindDeferredPopovers queries all .encoding-popover-opt buttons dynamically and focuses active encoding
     const bindPopMatch = appJs.match(/function bindDeferredPopovers\(\)\s*\{[\s\S]*?\n  \}/);

@@ -1,0 +1,55 @@
+    <!-- Tab Header Context Menu (Right-click on tab items) -->
+    <div id="tab-context-menu" class="hidden">
+      <div class="menu-item" id="tab-ctx-new-file">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="12" y1="18" x2="12" y2="12"></line><line x1="9" y1="15" x2="15" y2="15"></line></svg>
+        <span class="menu-label" data-i18n="tabCtxNewFile">新規作成</span>
+        <span class="shortcut">Ctrl+N</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-open-file">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5.1 20 2.2-8.5A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"></path></svg>
+        <span class="menu-label" data-i18n="tabCtxOpenFile">ファイルを開く...</span>
+        <span class="shortcut">Ctrl+O</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-reopen-closed">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"></polyline><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path></svg>
+        <span class="menu-label" data-i18n="tabCtxReopenClosed">閉じたタブを再度開く</span>
+        <span class="shortcut" id="sc-tab-ctx-reopen-closed">Ctrl+Shift+T</span>
+      </div>
+      <div class="menu-divider"></div>
+      <div class="menu-item" id="tab-ctx-close">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+        <span class="menu-label" data-i18n="tabCtxClose">このタブを閉じる</span>
+        <span class="shortcut">Ctrl+W</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-close-others">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"></rect><line x1="9" y1="9" x2="15" y2="15"></line><line x1="15" y1="9" x2="9" y2="15"></line></svg>
+        <span class="menu-label" data-i18n="tabCtxCloseOthers">他のタブをすべて閉じる</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-close-below">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"></line><polyline points="19 12 12 19 5 12"></polyline></svg>
+        <span class="menu-label" data-i18n="tabCtxCloseBelow">下側のタブをすべて閉じる</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-close-saved">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+        <span class="menu-label" data-i18n="tabCtxCloseSaved">保存済みのタブを閉じる</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-close-all">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2" width="20" height="20" rx="3"></rect><path d="M7 7l10 10M17 7L7 17"></path></svg>
+        <span class="menu-label" data-i18n="tabCtxCloseAll">すべてのタブを閉じる</span>
+      </div>
+      <div class="menu-divider"></div>
+      <div class="menu-item" id="tab-ctx-open-to-side">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"></rect><line x1="12" y1="3" x2="12" y2="21"></line></svg>
+        <span class="menu-label" data-i18n="ctxOpenToSide">横に並べて開く</span>
+        <span class="shortcut">Ctrl+\</span>
+      </div>
+      <div class="menu-divider"></div>
+      <div class="menu-item" id="tab-ctx-copy-path">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+        <span class="menu-label" data-i18n="tabCtxCopyPath">ファイルパスをコピー</span>
+      </div>
+      <div class="menu-item" id="tab-ctx-reveal-explorer">
+        <svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path></svg>
+        <span class="menu-label" data-i18n="tabCtxRevealExplorer">エクスプローラーで表示</span>
+      </div>
+    </div>

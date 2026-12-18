@@ -1,0 +1,28 @@
+      <!-- Floating Find & Replace Bar -->
+      <div id="find-replace-bar" class="find-replace-bar hidden" data-syki-part="find-bar">
+        <div class="find-row">
+          <button id="btn-toggle-replace" data-i18n-title="tipToggleReplace" class="btn-icon" title="Toggle Replace (Ctrl+H)" aria-expanded="false" aria-controls="replace-row">▶</button>
+          <label for="find-input" class="find-field-label" data-i18n="findLabel">Find</label>
+          <div class="find-input-wrap">
+            <input type="text" id="find-input" placeholder="Find..." data-i18n-placeholder="findPlaceholder" spellcheck="false">
+            <span class="find-input-meta">
+              <span id="find-count" class="find-count" role="status" aria-live="polite">0/0</span>
+              <span id="find-scope-badge" class="find-scope-badge hidden" data-i18n="findScopePreview" data-i18n-title="findScopePreviewTitle" title="Searching rendered preview. Opening Replace switches to the editor.">Preview</span>
+            </span>
+          </div>
+          <button id="btn-find-case" data-i18n-title="tipMatchCase" class="btn-toggle" title="Match Case (Alt+C)" aria-pressed="false">Aa</button>
+          <button id="btn-find-word" data-i18n-title="tipMatchWord" class="btn-toggle" title="Match Whole Word (Alt+W)" aria-pressed="false">\b</button>
+          <button id="btn-find-regex" data-i18n-title="tipRegex" class="btn-toggle" title="Use Regular Expression (Alt+R)" aria-pressed="false">.*</button>
+          <button id="btn-find-prev" data-i18n-title="tipFindPrev" class="btn-icon" title="Previous Match (Shift+Enter / Shift+F3)">▲</button>
+          <button id="btn-find-next" data-i18n-title="tipFindNext" class="btn-icon" title="Next Match (Enter / F3)">▼</button>
+          <button id="btn-find-close" data-i18n-title="tipCloseEsc" class="btn-icon" title="Close (Esc)">✕</button>
+        </div>
+        <div id="replace-row" class="replace-row hidden">
+          <label for="replace-input" class="find-field-label" data-i18n="replaceLabel">Replace</label>
+          <div class="find-input-wrap replace-input-wrap">
+            <input type="text" id="replace-input" placeholder="Replace..." data-i18n-placeholder="replacePlaceholder" spellcheck="false">
+          </div>
+          <button id="btn-replace-one" data-i18n-title="tipReplaceOne" class="btn-action" data-i18n="btnReplace" title="Replace">Replace</button>
+          <button id="btn-replace-all" data-i18n-title="tipReplaceAll" class="btn-action" data-i18n="btnReplaceAll" title="Replace All">Replace All</button>
+        </div>
+      </div>

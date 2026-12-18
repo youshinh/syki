@@ -217,12 +217,13 @@ const SD = require('./syki_diagram.js');
   assert.ok(settingsHtml.includes('id="btn-diagram-remove"'), 'Missing #btn-diagram-remove');
   assert.match(settingsHtml, /id="diagram-local-status"[^>]*role="status"[^>]*aria-live="polite"/);
 
-  assert.ok(indexHtml.includes('id="inline-prompt-diagram-scope"'), 'Missing #inline-prompt-diagram-scope');
-  assert.ok(indexHtml.includes('id="inline-prompt-diagram-setup"'), 'Missing #inline-prompt-diagram-setup');
-  assert.ok(indexHtml.includes('id="btn-inline-diagram-install"'), 'Missing #btn-inline-diagram-install');
-  assert.ok(indexHtml.includes('id="btn-inline-diagram-dismiss"'), 'Missing #btn-inline-diagram-dismiss');
-  assert.ok(indexHtml.includes('id="btn-inline-diagram-cancel"'), 'Missing #btn-inline-diagram-cancel');
-  assert.ok(indexHtml.includes('id="inline-prompt-diagram-bar"'), 'Missing #inline-prompt-diagram-bar');
+  const inlinePromptBarHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'inline-prompt-bar.html'), 'utf8');
+  assert.ok(inlinePromptBarHtml.includes('id="inline-prompt-diagram-scope"'), 'Missing #inline-prompt-diagram-scope');
+  assert.ok(inlinePromptBarHtml.includes('id="inline-prompt-diagram-setup"'), 'Missing #inline-prompt-diagram-setup');
+  assert.ok(inlinePromptBarHtml.includes('id="btn-inline-diagram-install"'), 'Missing #btn-inline-diagram-install');
+  assert.ok(inlinePromptBarHtml.includes('id="btn-inline-diagram-dismiss"'), 'Missing #btn-inline-diagram-dismiss');
+  assert.ok(inlinePromptBarHtml.includes('id="btn-inline-diagram-cancel"'), 'Missing #btn-inline-diagram-cancel');
+  assert.ok(inlinePromptBarHtml.includes('id="inline-prompt-diagram-bar"'), 'Missing #inline-prompt-diagram-bar');
 })();
 
 // 9. Per-request Diagram chip & independent diagramDownloading contracts in app.js
