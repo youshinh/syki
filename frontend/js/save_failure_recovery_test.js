@@ -509,9 +509,8 @@ test('askToSaveBeforeClosing routes conflicted dirty tab directly to saveTab wit
   assert.equal(saveCalls, 3);
 });
 
-test('Save As encoding_lossy recovery with save_utf8 preserves Save As mode, leaves original path untouched, and refreshes #stat-encoding', async () => {
+function createSaveAsLossyHarness(opts) {
   let saveFileCalls = 0;
-  const saveAsCalls = [];
   const statEncoding = { textContent: 'Shift_JIS' };
   const h = createSaveHarness({
     tabs: [{
@@ -527,8 +526,17 @@ test('Save As encoding_lossy recovery with save_utf8 preserves Save As mode, lea
     lastStatEncStr: 'Shift_JIS',
     saveFile: async () => {
       saveFileCalls++;
-      throw new Error('saveFile must not be called during Save As recovery');
+      throw new Error(opts.saveFileError || 'saveFile must not be called during Save As recovery');
     },
+    saveFileAs: opts.saveFileAs,
+    confirmDecisions: opts.confirmDecisions,
+  });
+  return { h, statEncoding, getSaveFileCalls: () => saveFileCalls };
+}
+
+test('Save As encoding_lossy recovery with save_utf8 preserves Save As mode, leaves original path untouched, and refreshes #stat-encoding', async () => {
+  const saveAsCalls = [];
+  const { h, statEncoding, getSaveFileCalls } = createSaveAsLossyHarness({
     saveFileAs: async (body, encoding, startAt) => {
       saveAsCalls.push({ encoding, startAt });
       if (encoding === 'Shift_JIS') {
@@ -541,7 +549,7 @@ test('Save As encoding_lossy recovery with save_utf8 preserves Save As mode, lea
 
   const ok = await h.saveTabNow(h.tabs[0], true);
   assert.equal(ok, true);
-  assert.equal(saveFileCalls, 0, 'original file must never be overwritten via saveFile');
+  assert.equal(getSaveFileCalls(), 0, 'original file must never be overwritten via saveFile');
   assert.deepEqual(saveAsCalls, [
     { encoding: 'Shift_JIS', startAt: 'C:\\notes\\orig.md' },
     { encoding: 'UTF-8', startAt: 'C:\\notes\\orig.md' },
@@ -557,25 +565,9 @@ test('Save As encoding_lossy recovery with save_utf8 preserves Save As mode, lea
 });
 
 test('Save As encoding_lossy recovery reverts tab.encoding and keeps original path when Save As dialog is cancelled', async () => {
-  let saveFileCalls = 0;
   const saveAsEncodings = [];
-  const statEncoding = { textContent: 'Shift_JIS' };
-  const h = createSaveHarness({
-    tabs: [{
-      id: 1,
-      title: 'orig.md',
-      path: 'C:\\notes\\orig.md',
-      content: '日本語 😀',
-      encoding: 'Shift_JIS',
-      isDirty: true,
-    }],
-    activeTabId: 1,
-    statEncoding,
-    lastStatEncStr: 'Shift_JIS',
-    saveFile: async () => {
-      saveFileCalls++;
-      throw new Error('saveFile must not be called');
-    },
+  const { h, statEncoding, getSaveFileCalls } = createSaveAsLossyHarness({
+    saveFileError: 'saveFile must not be called',
     saveFileAs: async (_body, encoding) => {
       saveAsEncodings.push(encoding);
       if (encoding === 'Shift_JIS') {
@@ -588,7 +580,7 @@ test('Save As encoding_lossy recovery reverts tab.encoding and keeps original pa
 
   const ok = await h.saveTabNow(h.tabs[0], true);
   assert.equal(ok, false);
-  assert.equal(saveFileCalls, 0);
+  assert.equal(getSaveFileCalls(), 0);
   assert.deepEqual(saveAsEncodings, ['Shift_JIS', 'UTF-8']);
   assert.equal(h.tabs[0].path, 'C:\\notes\\orig.md');
   assert.equal(h.tabs[0].encoding, 'Shift_JIS', 'cancelling Save As dialog must restore previous encoding');
@@ -636,25 +628,9 @@ test('Save As I/O error recovery with retry stays in Save As mode and does not o
 });
 
 test('handleAutosaveStatusClick preserves Save As mode for deferred save_utf8 and retry recovery and refreshes #stat-encoding', async () => {
-  let saveFileCalls = 0;
   let cancelNextSaveAs = true;
-  const statEncoding = { textContent: 'Shift_JIS' };
-  const h = createSaveHarness({
-    tabs: [{
-      id: 1,
-      title: 'orig.md',
-      path: 'C:\\notes\\orig.md',
-      content: '日本語 😀',
-      encoding: 'Shift_JIS',
-      isDirty: true,
-    }],
-    activeTabId: 1,
-    statEncoding,
-    lastStatEncStr: 'Shift_JIS',
-    saveFile: async () => {
-      saveFileCalls++;
-      throw new Error('saveFile must not be called during deferred Save As recovery');
-    },
+  const { h, statEncoding, getSaveFileCalls } = createSaveAsLossyHarness({
+    saveFileError: 'saveFile must not be called during deferred Save As recovery',
     saveFileAs: async (body, encoding) => {
       if (encoding === 'Shift_JIS') {
         throw new Error('[encoding_lossy] saveFileAs write failed: encoding error');
@@ -674,7 +650,7 @@ test('handleAutosaveStatusClick preserves Save As mode for deferred save_utf8 an
   // Deferred save_utf8 where user cancels Save As dialog -> encoding reverts, forceSaveAs was true
   h.setConfirmDecisions(['save_utf8']);
   await h.handleAutosaveStatusClick();
-  assert.equal(saveFileCalls, 0);
+  assert.equal(getSaveFileCalls(), 0);
   assert.deepEqual(h.saveTabCalls[0], { tabId: 1, forceSaveAs: true, auto: false });
   assert.equal(h.tabs[0].encoding, 'Shift_JIS');
   assert.equal(h.tabs[0].path, 'C:\\notes\\orig.md');
@@ -684,7 +660,7 @@ test('handleAutosaveStatusClick preserves Save As mode for deferred save_utf8 an
   cancelNextSaveAs = false;
   h.setConfirmDecisions(['save_utf8']);
   await h.handleAutosaveStatusClick();
-  assert.equal(saveFileCalls, 0);
+  assert.equal(getSaveFileCalls(), 0);
   assert.deepEqual(h.saveTabCalls[1], { tabId: 1, forceSaveAs: true, auto: false });
   assert.equal(h.tabs[0].path, 'C:\\notes\\deferred-utf8.md');
   assert.equal(h.tabs[0].encoding, 'UTF-8');

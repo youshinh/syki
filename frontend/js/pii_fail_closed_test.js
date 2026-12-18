@@ -7,14 +7,21 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-const goTextSrc = fs.readFileSync(path.join(__dirname, 'go_text.js'), 'utf8');
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const { loadI18n, createTranslator, createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-const i18nCtx = {};
-vm.createContext(i18nCtx);
-vm.runInContext(i18nSrc + '; this.I18N = I18N;', i18nCtx);
-const I18N = i18nCtx.I18N;
+const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const I18N = loadI18n();
+
+function makeOnLlmResult(llmResults, sandbox) {
+  return (reqId, result, error, meta) => {
+    llmResults.push({ reqId, result, error, meta });
+    const suppressToast = Boolean(meta && meta.suppressToast);
+    if (error && !suppressToast) {
+      sandbox.showMessage('LLM Error: ' + error, 5000);
+    }
+  };
+}
 
 const GoText = require('./go_text.js');
 const IntentRouter = require('./intent_router.js');
@@ -30,7 +37,6 @@ assert.ok(appSrc.includes('window.__onLLMResult = function (reqId, resultText, e
 
 // Extract showPiiFailClosedNotice, extractLayer2PiiSpansAsync, preparePromptWithPiiMaskAsync,
 // and dispatchProtectedQueryLLM from app.js and execute them in an isolated sandbox.
-const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 const fnFormatDestination = extractFunctionSource(appSrc, 'function formatPiiDestinationLabel(');
 const fnRenderPiiStatus = extractFunctionSource(appSrc, 'function renderPiiStatus(');
@@ -59,15 +65,7 @@ async function runFailClosedScenario(lang, rpcError) {
   const queryLLMCalls = [];
   const llmResults = [];
 
-  const t = (key, params) => {
-    let s = I18N[lang][key] !== undefined ? I18N[lang][key] : key;
-    if (params && typeof params === 'object') {
-      for (const k of Object.keys(params)) {
-        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-      }
-    }
-    return s;
-  };
+  const t = createTranslator(I18N, lang);
 
   const sandbox = {
     config: { general: { language: lang }, text: { apiBase: 'https://api.openai.com/v1', model: 'gpt-4o' } },
@@ -101,14 +99,7 @@ async function runFailClosedScenario(lang, rpcError) {
       extractPiiSpans: () => Promise.reject(rpcError),
       queryLLMAsync: (...args) => { queryLLMCalls.push(args); return Promise.resolve(); }
     },
-    __onLLMResult: (reqId, result, error, meta) => {
-      llmResults.push({ reqId, result, error, meta });
-      // Mirror app.js __onLLMResult toast suppression behavior
-      const suppressToast = Boolean(meta && meta.suppressToast);
-      if (error && !suppressToast) {
-        sandbox.showMessage('LLM Error: ' + error, 5000);
-      }
-    }
+    __onLLMResult: makeOnLlmResult(llmResults, sandbox),
   };
 
   vm.createContext(sandbox);
@@ -132,27 +123,12 @@ async function runRoutedScenario(opts) {
   const llmResults = [];
   let extractPiiSpansCalls = 0;
 
-  const storageMap = new Map();
+  const mockLocalStorage = createMemoryStorage();
   if (opts && opts.piiSettings) {
-    PiiMasker.saveMaskSettings({
-      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-      setItem: (k, v) => { storageMap.set(k, String(v)); }
-    }, opts.piiSettings);
+    PiiMasker.saveMaskSettings(mockLocalStorage, opts.piiSettings);
   }
-  const mockLocalStorage = {
-    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-    setItem: (k, v) => { storageMap.set(k, String(v)); }
-  };
 
-  const t = (key, params) => {
-    let s = I18N[lang][key] !== undefined ? I18N[lang][key] : key;
-    if (params && typeof params === 'object') {
-      for (const k of Object.keys(params)) {
-        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-      }
-    }
-    return s;
-  };
+  const t = createTranslator(I18N, lang);
 
   const textCfg = (opts && opts.textCfg) || {
     provider: 'openai',
@@ -203,13 +179,7 @@ async function runRoutedScenario(opts) {
       },
       queryLLMAsync: (...args) => { queryLLMCalls.push(args); return Promise.resolve(); }
     },
-    __onLLMResult: (reqId, result, error, meta) => {
-      llmResults.push({ reqId, result, error, meta });
-      const suppressToast = Boolean(meta && meta.suppressToast);
-      if (error && !suppressToast) {
-        sandbox.showMessage('LLM Error: ' + error, 5000);
-      }
-    }
+    __onLLMResult: makeOnLlmResult(llmResults, sandbox),
   };
 
   vm.createContext(sandbox);
@@ -279,15 +249,7 @@ async function runRoutedScenario(opts) {
 
   // 3. Empty baseUrl classification & default cloud host resolution (aligned with backend LlmConfig)
   {
-    const t = (key, params) => {
-      let s = I18N.en[key] !== undefined ? I18N.en[key] : key;
-      if (params && typeof params === 'object') {
-        for (const k of Object.keys(params)) {
-          s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-        }
-      }
-      return s;
-    };
+    const t = createTranslator(I18N, 'en');
 
     const queryLLMCalls = [];
     const sandbox = {
@@ -849,15 +811,7 @@ async function runRoutedScenario(opts) {
       }
     });
 
-    const t = (key, params) => {
-      let s = I18N.en[key] !== undefined ? I18N.en[key] : key;
-      if (params && typeof params === 'object') {
-        for (const k of Object.keys(params)) {
-          s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-        }
-      }
-      return s;
-    };
+    const t = createTranslator(I18N, 'en');
 
     const pendingDecisionRequests = new Map();
     const loadScriptCalls = [];

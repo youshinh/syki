@@ -70,20 +70,44 @@ test('openForRpc rejects meaning mode when semantic search is off', () => {
   assert.match(called.msg, /Semantic search/i);
 });
 
-test('openForRpc opens panel, fills query, and triggers exact search', () => {
-  const { deps } = makeDeps();
-  const calls = [];
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+
+function makeSearchUiDom(opts = {}) {
+  const inputListeners = {};
   const modal = {
-    hidden: true,
+    hidden: opts.initialHidden !== false,
     addEventListener() {},
     classList: {
       remove(c) { if (c === 'hidden') modal.hidden = false; },
       add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
+      contains(c) { return c === 'hidden' ? modal.hidden : false; },
+    },
   };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
-  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  const input = {
+    value: '',
+    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
+    focus() {},
+    select() {},
+  };
+  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelector() { return null; }, querySelectorAll() { return []; } };
+  return { modal, input, results, inputListeners };
+}
+
+function fireShiftEnter(inputListeners) {
+  (inputListeners.keydown || []).forEach((fn) => fn({
+    key: 'Enter',
+    shiftKey: true,
+    isComposing: false,
+    keyCode: 13,
+    preventDefault() {},
+    stopPropagation() {},
+  }));
+}
+
+test('openForRpc opens panel, fills query, and triggers exact search', () => {
+  const { deps } = makeDeps();
+  const calls = [];
+  const { modal, input, results } = makeSearchUiDom();
   deps.dom = Object.assign({}, deps.dom || {}, {
     scrapsSearchModal: modal,
     scrapsSearchInput: input,
@@ -122,8 +146,6 @@ test('openForRpc opens panel, fills query, and triggers exact search', () => {
 test('scraps-search-input releases Tab and keeps Shift+Enter for quoting', async () => {
   const { deps } = makeDeps();
   const inserted = [];
-  const inputListeners = {};
-  let modalHidden = false;
   let editorFocused = 0;
 
   deps.getActiveEditor = () => ({
@@ -135,21 +157,7 @@ test('scraps-search-input releases Tab and keeps Shift+Enter for quoting', async
   });
   deps.insertTextWithUndo = (text) => inserted.push(text);
 
-  const modal = {
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modalHidden = false; },
-      add(c) { if (c === 'hidden') modalHidden = true; },
-      contains(c) { return c === 'hidden' ? modalHidden : false; }
-    }
-  };
-  const input = {
-    value: '',
-    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
-    focus() {},
-    select() {}
-  };
-  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  const { modal, input, results, inputListeners } = makeSearchUiDom({ initialHidden: false });
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
 
   const prevWin = global.window;
@@ -180,7 +188,7 @@ test('scraps-search-input releases Tab and keeps Shift+Enter for quoting', async
     }));
     assert.strictEqual(tabPrevented, false, 'Tab must not be intercepted in #scraps-search-input');
     assert.strictEqual(inserted.length, 0, 'Tab must not quote the selected line');
-    assert.strictEqual(modalHidden, false, 'Tab must leave the modal open');
+    assert.strictEqual(modal.hidden, false, 'Tab must leave the modal open');
 
     let imePrevented = false;
     inputListeners.keydown.forEach((fn) => fn({
@@ -208,7 +216,7 @@ test('scraps-search-input releases Tab and keeps Shift+Enter for quoting', async
     assert.strictEqual(shiftEnterStopped, true, 'Shift+Enter must stopPropagation');
     assert.strictEqual(inserted.length, 1, 'Shift+Enter must quote the selected line');
     assert.ok(inserted[0].includes('matched scrap line'));
-    assert.strictEqual(modalHidden, true);
+    assert.strictEqual(modal.hidden, true);
     assert.ok(editorFocused >= 1);
   } finally {
     if (prevWin === undefined) delete global.window;
@@ -385,17 +393,7 @@ test('workspace folder scope defaults to Folder, passes roots, supports Scraps/A
     'scraps-scope-all': btnAll
   };
 
-  const modal = {
-    hidden: true,
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
-  };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
-  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  const { modal, input, results } = makeSearchUiDom();
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
 
   const prevWin = global.window;
@@ -725,17 +723,7 @@ test('runScrapsSearch clears stale results on failure, syncs combobox, and wires
 
 test('runScrapsSearch ignores superseded error when a newer search succeeds', async () => {
   const { deps } = makeDeps();
-  const modal = {
-    hidden: true,
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
-  };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
-  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelector() { return null; }, querySelectorAll() { return []; } };
+  const { modal, input, results } = makeSearchUiDom();
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
 
   let rejectFirst;
@@ -898,17 +886,7 @@ test('Meaning search forwards resolveSearchRoots() for Folder, Scraps, and All s
   deps.getWorkspaceRootPath = () => '/workspace/project-a';
 
   const semanticCalls = [];
-  const modal = {
-    hidden: true,
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
-  };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
-  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  const { modal, input, results } = makeSearchUiDom();
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
 
   const prevWin = global.window;
@@ -1186,33 +1164,9 @@ test('meaning search displays pending note, shows idle progress, and auto-refres
     Object.keys(p).forEach((key) => { out += `:${key}=${p[key]}`; });
     return out;
   };
-  let modalHidden = true;
-  const modal = {
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modalHidden = false; },
-      add(c) { if (c === 'hidden') modalHidden = true; },
-      contains(c) { return c === 'hidden' ? modalHidden : false; }
-    }
-  };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
-  const results = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
-  const notesClasses = new Set(['hidden']);
-  const notesEl = {
-    innerHTML: '',
-    classList: {
-      add(c) { notesClasses.add(c); },
-      remove(c) { notesClasses.delete(c); },
-      contains(c) { return notesClasses.has(c); }
-    }
-  };
-  const statusClasses = new Set(['hidden']);
-  const statusBox = {
-    classList: {
-      toggle(c, on) { if (on) statusClasses.add(c); else statusClasses.delete(c); },
-      contains(c) { return statusClasses.has(c); }
-    }
-  };
+  const { modal, input, results } = makeSearchUiDom();
+  const notesEl = { innerHTML: '', classList: createMockClassList(['hidden']) };
+  const statusBox = { classList: createMockClassList(['hidden']) };
   const statusText = { textContent: '' };
   deps.dom = {
     scrapsSearchModal: modal,
@@ -1305,16 +1259,7 @@ test('meaning search failure renders Retry, Switch to Exact, and Open Settings r
   let settingsOpened = 0;
   deps.openAiModelsSettings = () => { settingsOpened++; };
 
-  let modalHidden = true;
-  const modal = {
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modalHidden = false; },
-      add(c) { if (c === 'hidden') modalHidden = true; },
-      contains(c) { return c === 'hidden' ? modalHidden : false; }
-    }
-  };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
+  const { modal, input } = makeSearchUiDom();
   const buttons = {
     'btn-scraps-meaning-retry': { onclick: null },
     'btn-scraps-meaning-exact': { onclick: null },
@@ -1372,7 +1317,7 @@ test('meaning search failure renders Retry, Switch to Exact, and Open Settings r
     // 2. Clicking Open Settings closes modal and opens AI Models settings.
     assert.strictEqual(typeof buttons['btn-scraps-meaning-settings'].onclick, 'function');
     buttons['btn-scraps-meaning-settings'].onclick();
-    assert.strictEqual(modalHidden, true);
+    assert.strictEqual(modal.hidden, true);
     assert.strictEqual(settingsOpened, 1);
 
     // 3. Re-open in Meaning mode, fail again, then click Switch to Exact.
@@ -1533,17 +1478,7 @@ test('__onSemanticIdleProgress announces start transition politely via A11y.anno
   deps.getConfig = () => ({ semantic: { enabled: true }, general: {} });
   deps.t = (k, p) => (p ? `${k}:${p.files}/${p.filesTotal}` : k);
 
-  let modalHidden = true;
-  const modal = {
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modalHidden = false; },
-      add(c) { if (c === 'hidden') modalHidden = true; },
-      contains(c) { return c === 'hidden' ? modalHidden : false; }
-    }
-  };
-  const input = { value: '', addEventListener() {}, focus() {}, select() {} };
-  const results = { innerHTML: '', querySelector() { return null; }, querySelectorAll() { return []; } };
+  const { modal, input, results } = makeSearchUiDom();
   const statusClasses = new Set(['hidden']);
   const statusBox = {
     classList: {
@@ -1667,22 +1602,7 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
     inputCalls.push({ editor: ed.name, tabId: tab.id, immediate });
   };
 
-  let modalHidden = true;
-  const modal = {
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modalHidden = false; },
-      add(c) { if (c === 'hidden') modalHidden = true; },
-      contains(c) { return c === 'hidden' ? modalHidden : false; }
-    }
-  };
-  const input = {
-    value: '',
-    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
-    focus() {},
-    select() {}
-  };
-  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  const { modal, input, results, inputListeners: splitInputListeners } = makeSearchUiDom();
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
 
   const prevWin = global.window;
@@ -1706,14 +1626,7 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
     wb.openForRpc({ query: 'quoted' });
     await new Promise((r) => setTimeout(r, 0));
 
-    inputListeners.keydown.forEach((fn) => fn({
-      key: 'Enter',
-      shiftKey: true,
-      isComposing: false,
-      keyCode: 13,
-      preventDefault() {},
-      stopPropagation() {}
-    }));
+    fireShiftEnter(splitInputListeners);
 
     assert.strictEqual(inputCalls.length, 1);
     assert.deepStrictEqual(inputCalls[0], { editor: 'primary', tabId: 'tab-a', immediate: true });
@@ -1729,14 +1642,7 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
     wb.openForRpc({ query: 'quoted' });
     await new Promise((r) => setTimeout(r, 0));
 
-    inputListeners.keydown.forEach((fn) => fn({
-      key: 'Enter',
-      shiftKey: true,
-      isComposing: false,
-      keyCode: 13,
-      preventDefault() {},
-      stopPropagation() {}
-    }));
+    fireShiftEnter(splitInputListeners);
 
     assert.strictEqual(inputCalls.length, 2);
     assert.deepStrictEqual(inputCalls[1], { editor: 'secondary', tabId: 'tab-b', immediate: true });
@@ -1759,14 +1665,7 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
     wb.openForRpc({ query: 'quoted' });
     await new Promise((r) => setTimeout(r, 0));
 
-    inputListeners.keydown.forEach((fn) => fn({
-      key: 'Enter',
-      shiftKey: true,
-      isComposing: false,
-      keyCode: 13,
-      preventDefault() {},
-      stopPropagation() {}
-    }));
+    fireShiftEnter(splitInputListeners);
 
     assert.strictEqual(inputCalls.length, 2, 'unowned editor must not call onEditorInput on activeTab');
     assert.strictEqual(tabB.content, tabBBefore, 'activeTab must not be mutated for unowned editor');

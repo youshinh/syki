@@ -74,102 +74,33 @@ const MT = require('./mermaid_tone.js');
   assert.deepStrictEqual(MT.cardClasses('auto', 'ink'), ['mermaid-card', 'tone-dark']);
 })();
 
-(function testDecorate() {
-  function makeFakeDom() {
-    const docListeners = {};
-    const makeEl = (tag) => {
-      const el = {
-        tag,
-        className: '',
-        id: '',
-        textContent: '',
-        innerHTML: '',
-        hidden: false,
-        style: {},
-        attrs: {},
-        children: [],
-        parentNode: null,
-        handlers: {},
-        focused: 0,
-        isConnected: true,
-        classList: {
-          _set: new Set(),
-          add(...ns) { ns.forEach((n) => this._set.add(n)); },
-          remove(...ns) { ns.forEach((n) => this._set.delete(n)); },
-          contains(n) { return this._set.has(n); }
-        },
-        get firstChild() { return this.children[0] || null; },
-        setAttribute(k, v) { this.attrs[k] = String(v); },
-        getAttribute(k) { return this.attrs[k]; },
-        removeAttribute(k) { delete this.attrs[k]; },
-        addEventListener(type, fn) { this.handlers[type] = fn; },
-        focus() { this.focused++; },
-        appendChild(c) {
-          if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
-          c.parentNode = this;
-          this.children.push(c);
-          return c;
-        },
-        insertBefore(c, ref) {
-          if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
-          c.parentNode = this;
-          const idx = this.children.indexOf(ref);
-          if (idx >= 0) this.children.splice(idx, 0, c);
-          else this.children.unshift(c);
-          return c;
-        },
-        contains(target) {
-          if (this === target) return true;
-          return this.children.some((c) => c.contains(target));
-        },
-        querySelector(sel) {
-          const cls = sel.startsWith('.') ? sel.slice(1) : null;
-          const walk = (node) => {
-            for (const c of node.children) {
-              if (cls && c.className.split(/\s+/).includes(cls)) return c;
-              const hit = walk(c);
-              if (hit) return hit;
-            }
-            return null;
-          };
-          return walk(this);
-        },
-        querySelectorAll(sel) {
-          const cls = sel.startsWith('.') ? sel.slice(1) : null;
-          const out = [];
-          const walk = (node) => {
-            for (const c of node.children) {
-              if (cls && c.className.split(/\s+/).includes(cls)) out.push(c);
-              walk(c);
-            }
-          };
-          walk(this);
-          return out;
-        },
-        remove() {
-          if (this.parentNode) {
-            this.parentNode.children = this.parentNode.children.filter((x) => x !== this);
-            this.parentNode = null;
-          }
-        }
-      };
-      return el;
-    };
-    const doc = {
-      createElement: makeEl,
-      addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
-      removeEventListener(type, fn) {
-        if (!docListeners[type]) return;
-        docListeners[type] = docListeners[type].filter((f) => f !== fn);
+const { createMockDocument } = require('../../tests/helpers/mock_dom.js');
+
+function createMermaidTestDom() {
+  const winListeners = {};
+  const doc = createMockDocument({
+    nodeOpts: () => ({
+      rect: (node) => {
+        if (node.hidden || node.classList.contains('hidden')) return { left: 0, right: 0, width: 0, height: 0 };
+        return { left: 100, right: 200, width: 100, height: 28 };
       },
-      dispatch(type, evt) {
-        (docListeners[type] || []).slice().forEach((fn) => fn(evt));
-      }
-    };
-    const container = makeEl('pre');
-    container.ownerDocument = doc;
-    return { doc, container, makeEl };
-  }
+    }),
+  });
+  doc.documentElement = { lang: 'en', getBoundingClientRect() { return { left: 0, right: 800, width: 800, height: 600 }; } };
+  doc.defaultView = {
+    addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
+    removeEventListener(type, fn) {
+      if (!winListeners[type]) return;
+      winListeners[type] = winListeners[type].filter((f) => f !== fn);
+    },
+  };
+  const makeEl = (tag) => doc.createElement(tag);
+  const container = makeEl('pre');
+  return { doc, container, makeEl, docListeners: doc.listeners };
+}
+
+(function testDecorate() {
+  const makeFakeDom = createMermaidTestDom;
 
   // resolveSurfaceSelection unifies mermaidTone and mermaidBgStyle
   assert.strictEqual(MT.resolveSurfaceSelection('auto', 'auto'), 'auto');
@@ -229,7 +160,7 @@ const MT = require('./mermaid_tone.js');
   assert.strictEqual(container.children.length, 2, 'header followed by body');
   assert.strictEqual(container.children[0].className, 'mermaid-card-header');
   assert.strictEqual(container.children[1].className, 'mermaid-card-body');
-  assert.strictEqual(container.getAttribute('tabindex'), undefined, 'promoted pre.mermaid-card must not keep tabindex');
+  assert.strictEqual(container.getAttribute('tabindex'), null, 'promoted pre.mermaid-card must not keep tabindex');
   assert.strictEqual(container.children[1].getAttribute('tabindex'), '0', '.mermaid-card-body must have tabindex="0" for keyboard scrolling');
   assert.strictEqual(container.children[1].children[0], existingSvg, 'existing SVG moved into .mermaid-card-body');
 
@@ -370,133 +301,7 @@ const MT = require('./mermaid_tone.js');
   global.A11y = A11y;
 
   try {
-    function makeA11yFakeDom() {
-      const docListeners = {};
-      const winListeners = {};
-      const doc = {
-        activeElement: null,
-        body: { tag: 'body' },
-        documentElement: { lang: 'en', getBoundingClientRect() { return { left: 0, right: 800, width: 800, height: 600 }; } },
-        defaultView: {
-          addEventListener(type, fn) { (winListeners[type] = winListeners[type] || []).push(fn); },
-          removeEventListener(type, fn) {
-            if (!winListeners[type]) return;
-            winListeners[type] = winListeners[type].filter((f) => f !== fn);
-          }
-        },
-        addEventListener(type, fn) { (docListeners[type] = docListeners[type] || []).push(fn); },
-        removeEventListener(type, fn) {
-          if (!docListeners[type]) return;
-          docListeners[type] = docListeners[type].filter((f) => f !== fn);
-        },
-        dispatch(type, evt) {
-          (docListeners[type] || []).slice().forEach((fn) => fn(evt));
-        }
-      };
-
-      const makeEl = (tag) => {
-        const listeners = {};
-        const el = {
-          tag,
-          className: '',
-          id: '',
-          textContent: '',
-          innerHTML: '',
-          hidden: false,
-          disabled: false,
-          style: {},
-          attrs: {},
-          children: [],
-          parentNode: null,
-          ownerDocument: doc,
-          focused: 0,
-          isConnected: true,
-          classList: {
-            _set: new Set(),
-            add(...ns) { ns.forEach((n) => this._set.add(n)); },
-            remove(...ns) { ns.forEach((n) => this._set.delete(n)); },
-            contains(n) { return this._set.has(n); }
-          },
-          get firstChild() { return this.children[0] || null; },
-          setAttribute(k, v) { this.attrs[k] = String(v); },
-          getAttribute(k) { return this.attrs[k]; },
-          hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
-          addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-          removeEventListener(type, fn) {
-            if (!listeners[type]) return;
-            listeners[type] = listeners[type].filter((f) => f !== fn);
-          },
-          dispatch(type, evt) {
-            (listeners[type] || []).slice().forEach((fn) => fn(evt));
-          },
-          focus() {
-            this.focused++;
-            doc.activeElement = this;
-          },
-          getBoundingClientRect() {
-            if (this.hidden || this.classList.contains('hidden')) return { left: 0, right: 0, width: 0, height: 0 };
-            return { left: 100, right: 200, width: 100, height: 28 };
-          },
-          appendChild(c) {
-            if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
-            c.parentNode = this;
-            this.children.push(c);
-            return c;
-          },
-          insertBefore(c, ref) {
-            if (c.parentNode) c.parentNode.children = c.parentNode.children.filter((x) => x !== c);
-            c.parentNode = this;
-            const idx = this.children.indexOf(ref);
-            if (idx >= 0) this.children.splice(idx, 0, c);
-            else this.children.unshift(c);
-            return c;
-          },
-          contains(target) {
-            if (this === target) return true;
-            return this.children.some((c) => c.contains(target));
-          },
-          querySelector(sel) {
-            const cls = sel.startsWith('.') ? sel.slice(1) : null;
-            const walk = (node) => {
-              for (const c of node.children) {
-                if (cls && c.className.split(/\s+/).includes(cls)) return c;
-                const hit = walk(c);
-                if (hit) return hit;
-              }
-              return null;
-            };
-            return walk(this);
-          },
-          querySelectorAll(sel) {
-            const out = [];
-            const wantButtons = sel.includes('button');
-            const cls = sel.startsWith('.') ? sel.slice(1) : null;
-            const walk = (node) => {
-              for (const c of node.children) {
-                if (cls && c.className.split(/\s+/).includes(cls)) out.push(c);
-                else if (wantButtons && c.tag === 'button' && !c.disabled) out.push(c);
-                walk(c);
-              }
-            };
-            walk(this);
-            return out;
-          },
-          remove() {
-            if (this.parentNode) {
-              this.parentNode.children = this.parentNode.children.filter((x) => x !== this);
-              this.parentNode = null;
-            }
-          }
-        };
-        return el;
-      };
-
-      doc.createElement = makeEl;
-      const container = makeEl('pre');
-      return { doc, container, makeEl, docListeners };
-    }
-
-    const { doc, container, makeEl, docListeners } = makeA11yFakeDom();
+    const { doc, container, makeEl, docListeners } = createMermaidTestDom();
     let chosenSurface = null;
     MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
       styleLabel: 'Style',

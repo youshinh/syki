@@ -12,27 +12,7 @@ const {
   extractChoiceId,
 } = SykiApiFlow;
 
-function createGuardTracker() {
-  let active = 0;
-  let maxActive = 0;
-  let acquireCount = 0;
-  let releaseCount = 0;
-  return {
-    acquireDetachGuard() {
-      active += 1;
-      acquireCount += 1;
-      if (active > maxActive) maxActive = active;
-    },
-    releaseDetachGuard() {
-      active -= 1;
-      releaseCount += 1;
-      assert.ok(active >= 0, 'detach guard must never underflow');
-    },
-    snapshot() {
-      return { active, maxActive, acquireCount, releaseCount };
-    },
-  };
-}
+const { createGuardTracker } = require('../../tests/helpers/vm_harness.js');
 
 async function runTests() {
   // 0. UMD / CommonJS export & 0ms startup (zero probes on init)

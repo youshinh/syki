@@ -57,6 +57,27 @@
     return parseJsonArray(raw).filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim());
   }
 
+  function normalizeAvailablePresets(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      let id = '';
+      let available = true;
+      if (typeof item === 'string') {
+        id = item.trim();
+      } else if (item && typeof item === 'object' && typeof item.id === 'string') {
+        id = item.id.trim();
+        if (item.available === false) available = false;
+      }
+      if (!id || !available || seen[id]) continue;
+      seen[id] = true;
+      out.push(id);
+    }
+    return out;
+  }
+
   function pickFirstAvailablePreset(avail) {
     if (!Array.isArray(avail) || avail.length === 0) return '';
     for (let i = 0; i < DEFAULT_PRESETS.length; i++) {
@@ -1067,14 +1088,15 @@
         try {
           const raw = await backend.ptyAvailablePresets();
           const parsed = typeof raw === 'string' ? JSON.parse(raw || '[]') : raw;
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            availablePresetsCache = parsed;
-            if (!userPickedPreset) {
+          const normalized = normalizeAvailablePresets(parsed);
+          if (Array.isArray(normalized) && (normalized.length > 0 || (Array.isArray(parsed) && parsed.length > 0))) {
+            availablePresetsCache = normalized;
+            if (!userPickedPreset && normalized.length > 0) {
               const cfgPreset = normalizeAgentPreset(typeof d.getDefaultAgent === 'function' ? d.getDefaultAgent() : '');
-              if (cfgPreset && parsed.indexOf(cfgPreset) >= 0) {
+              if (cfgPreset && normalized.indexOf(cfgPreset) >= 0) {
                 selectedPreset = cfgPreset;
-              } else if (parsed.indexOf(selectedPreset) < 0) {
-                selectedPreset = pickFirstAvailablePreset(parsed) || parsed[0];
+              } else if (normalized.indexOf(selectedPreset) < 0) {
+                selectedPreset = pickFirstAvailablePreset(normalized) || normalized[0];
               }
             }
             return availablePresetsCache;

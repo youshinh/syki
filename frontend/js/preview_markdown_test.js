@@ -2,24 +2,21 @@
 // Verifies KaTeX rules, footnote rules, and DOM TreeWalker VS Code path linkification
 // keep HTML attribute boundaries intact and preserve all legitimate preview features.
 const assert = require('assert');
-const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const { loadScriptsInSandbox } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
 const PM = require('./preview_markdown.js');
 
 // Load the real markdown-it and KaTeX shipped with the app.
-const ctx = {
-  console: console,
-  setTimeout: setTimeout,
-  clearTimeout: clearTimeout,
-};
-ctx.window = ctx;
+const ctx = loadScriptsInSandbox(
+  [
+    path.join(__dirname, '..', 'vendor', 'markdown-it.min.js'),
+    path.join(__dirname, '..', 'vendor', 'katex.min.js'),
+  ],
+  { console, setTimeout, clearTimeout }
+);
 ctx.self = ctx;
-vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it.min.js'), 'utf8'), ctx);
-vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'katex.min.js'), 'utf8'), ctx);
 
 function newMd(opts) {
   const md = ctx.markdownit({ html: false, linkify: true, typographer: true, breaks: true });

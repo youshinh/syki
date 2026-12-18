@@ -3,9 +3,8 @@
 // string-stage VS Code path linkification, XSS/attribute safety, incremental DOM patching,
 // and independent per-pane caching.
 const assert = require('assert');
-const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
+const { loadScriptsInSandbox } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
 const PM = require('./preview_markdown.js');
@@ -15,16 +14,14 @@ const HtmlComments = require('./html_comments.js');
 const FileAnchor = require('./file_anchor.js');
 
 // Load real markdown-it and KaTeX shipped with syki
-const ctx = {
-  console: console,
-  setTimeout: setTimeout,
-  clearTimeout: clearTimeout,
-};
-ctx.window = ctx;
+const ctx = loadScriptsInSandbox(
+  [
+    path.join(__dirname, '..', 'vendor', 'markdown-it.min.js'),
+    path.join(__dirname, '..', 'vendor', 'katex.min.js'),
+  ],
+  { console, setTimeout, clearTimeout }
+);
 ctx.self = ctx;
-vm.createContext(ctx);
-vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'markdown-it.min.js'), 'utf8'), ctx);
-vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'vendor', 'katex.min.js'), 'utf8'), ctx);
 
 function newMd() {
   const md = ctx.markdownit({ html: false, linkify: true, typographer: true, breaks: true });

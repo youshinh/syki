@@ -2,13 +2,11 @@
 // instead, and the single input event. The real cost (Chromium's 'insertText' is (new lines) x (lines in the note)) is measured in
 // the browser by tests/smoke/41_large_insert.mjs; here the pieces are checked with stubs, no DOM.
 const assert = require('assert');
+const { FakeEvent, createMockTextarea: fakeEditor } = require('../../tests/helpers/mock_dom.js');
 
 let commands = [];
 let listeners = [];
 let execImpl = () => true;
-class FakeEvent {
-  constructor(type, init) { this.type = type; Object.assign(this, init || {}); }
-}
 global.window = global;
 global.Event = FakeEvent;
 global.document = {
@@ -20,43 +18,6 @@ global.document = {
 const BI = require('./bulk_insert.js');
 
 const lines = (n) => Array.from({ length: n }, (_, i) => 'Line ' + (i + 1)).join('\n');
-
-function fakeEditor(opts) {
-  const cfg = opts || {};
-  const seen = [];
-  const handlers = [];
-  const rangeCalls = [];
-  const ed = {
-    value: typeof cfg.value === 'string' ? cfg.value : '',
-    selectionStart: typeof cfg.selectionStart === 'number' ? cfg.selectionStart : 0,
-    selectionEnd: typeof cfg.selectionEnd === 'number' ? cfg.selectionEnd : 0,
-    disabled: !!cfg.disabled,
-    readOnly: !!cfg.readOnly,
-    seen,
-    handlers,
-    rangeCalls,
-    addEventListener(type, fn, capture) { if (type === 'input') handlers.push({ fn, capture }); },
-    removeEventListener(type, fn) { const i = handlers.findIndex((h) => h.fn === fn); if (i >= 0) handlers.splice(i, 1); },
-    dispatchEvent(ev) { seen.push(ev); handlers.slice().forEach((h) => h.fn(ev)); return true; }
-  };
-  if (cfg.withSetRangeText !== false) {
-    ed.setRangeText = function (replacement, start, end, selectMode) {
-      rangeCalls.push({ replacement, start, end, selectMode });
-      if (typeof cfg.onSetRangeText === 'function') cfg.onSetRangeText(replacement, start, end, selectMode);
-      ed.value = ed.value.slice(0, start) + replacement + ed.value.slice(end);
-      const caret = start + replacement.length;
-      ed.selectionStart = caret;
-      ed.selectionEnd = caret;
-    };
-  }
-  if (cfg.withSetSelectionRange !== false) {
-    ed.setSelectionRange = function (start, end) {
-      ed.selectionStart = start;
-      ed.selectionEnd = end;
-    };
-  }
-  return ed;
-}
 
 (function wantedOnlyForLongTextsThatAreSlowToInsert() {
   assert.strictEqual(BI.wanted('', ''), false);

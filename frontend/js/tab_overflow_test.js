@@ -141,8 +141,7 @@ function makeEl(tag, doc) {
 const ROW = 30; // a tab is 30px tall
 const TOP = 40; // the strips begin 40px down the window
 
-// One or two columns of tabs, 30px tall one under another from the strip's top (40), each seen through a box `viewH` px tall.
-function harness(opts = {}) {
+function makeDocAndWin() {
   const raf = [];
   const doc = {
     activeElement: null,
@@ -150,15 +149,21 @@ function harness(opts = {}) {
     createElement: (tag) => makeEl(tag, doc),
     addEventListener: (type, fn) => { (doc.handlers[type] = doc.handlers[type] || []).push(fn); },
     removeEventListener: (type, fn) => { doc.handlers[type] = (doc.handlers[type] || []).filter((f) => f !== fn); },
-    fire: (type, ev) => (doc.handlers[type] || []).slice().forEach((fn) => fn(ev))
+    fire: (type, ev) => (doc.handlers[type] || []).slice().forEach((fn) => fn(ev)),
   };
   doc.body = makeEl('body', doc);
   const win = {
     innerWidth: 1120, innerHeight: 720, handlers: {},
     addEventListener: (type, fn) => { (win.handlers[type] = win.handlers[type] || []).push(fn); },
     removeEventListener: (type, fn) => { win.handlers[type] = (win.handlers[type] || []).filter((f) => f !== fn); },
-    requestAnimationFrame: (fn) => { raf.push(fn); return raf.length; }
+    requestAnimationFrame: (fn) => { raf.push(fn); return raf.length; },
   };
+  return { raf, doc, win };
+}
+
+// One or two columns of tabs, 30px tall one under another from the strip's top (40), each seen through a box `viewH` px tall.
+function harness(opts = {}) {
+  const { raf, doc, win } = makeDocAndWin();
   const tabs = opts.tabs || [];
   const viewH = opts.viewH || 150;
   const mkStrip = () => {
@@ -535,22 +540,7 @@ const COL = 120; // a horizontal tab is 120px wide
 const LEFT = 0;
 
 function horizHarness(opts = {}) {
-  const raf = [];
-  const doc = {
-    activeElement: null,
-    handlers: {},
-    createElement: (tag) => makeEl(tag, doc),
-    addEventListener: (type, fn) => { (doc.handlers[type] = doc.handlers[type] || []).push(fn); },
-    removeEventListener: (type, fn) => { doc.handlers[type] = (doc.handlers[type] || []).filter((f) => f !== fn); },
-    fire: (type, ev) => (doc.handlers[type] || []).slice().forEach((fn) => fn(ev))
-  };
-  doc.body = makeEl('body', doc);
-  const win = {
-    innerWidth: 1120, innerHeight: 720, handlers: {},
-    addEventListener: (type, fn) => { (win.handlers[type] = win.handlers[type] || []).push(fn); },
-    removeEventListener: (type, fn) => { win.handlers[type] = (win.handlers[type] || []).filter((f) => f !== fn); },
-    requestAnimationFrame: (fn) => { raf.push(fn); return raf.length; }
-  };
+  const { raf, doc, win } = makeDocAndWin();
   const tabs = opts.tabs || [];
   const viewW = opts.viewW || 400;
   let axisMode = opts.axis !== undefined ? opts.axis : 'horizontal';

@@ -51,19 +51,7 @@ const ON_LITE_INSTALL_SRC = extractSlice(
   'function syncInlineDiagramToggleUi() {'
 );
 
-function makeClassList(initial = []) {
-  const set = new Set(initial);
-  return {
-    add: (...c) => c.forEach((x) => set.add(x)),
-    remove: (...c) => c.forEach((x) => set.delete(x)),
-    contains: (x) => set.has(x),
-    toggle: (x, force) => {
-      const want = force === undefined ? !set.has(x) : !!force;
-      if (want) set.add(x); else set.delete(x);
-      return want;
-    }
-  };
-}
+const { createMockClassList: makeClassList } = require('../../tests/helpers/mock_dom.js');
 
 function createHarness(opts = {}) {
   const byId = new Map();

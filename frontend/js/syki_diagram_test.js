@@ -611,57 +611,9 @@ const SD = require('./syki_diagram.js');
     return s;
   };
 
-  function makeNode(tag, id = '', initialClasses = []) {
-    const classes = new Set(initialClasses);
-    const attrs = {};
-    const listeners = {};
-    const node = {
-      tagName: String(tag).toUpperCase(),
-      id,
-      value: '',
-      checked: false,
-      disabled: false,
-      textContent: '',
-      onclick: null,
-      childNodes: [],
-      classList: {
-        add: (...cs) => cs.forEach((c) => classes.add(c)),
-        remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-        toggle: (c, force) => {
-          const on = force === undefined ? !classes.has(c) : !!force;
-          if (on) classes.add(c); else classes.delete(c);
-        },
-        contains: (c) => classes.has(c),
-      },
-      setAttribute: (k, v) => { attrs[k] = String(v); },
-      getAttribute: (k) => (k in attrs ? attrs[k] : null),
-      removeAttribute: (k) => { delete attrs[k]; },
-      addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
-      appendChild: (c) => { node.childNodes.push(c); return c; },
-      replaceChildren: (...cs) => { node.childNodes = cs; },
-      click() {
-        const res = [];
-        if (typeof node.onclick === 'function') res.push(node.onclick());
-        for (const fn of listeners.click || []) res.push(fn());
-        return res.length === 1 ? res[0] : Promise.all(res);
-      },
-    };
-    Object.defineProperty(node, 'className', {
-      get: () => Array.from(classes).join(' '),
-      set: (v) => { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); },
-    });
-    return node;
-  }
-
-  function findByClass(root, cls) {
-    if (!root) return null;
-    if (String(root.className || '').split(/\s+/).includes(cls)) return root;
-    for (const c of root.childNodes || []) {
-      const hit = findByClass(c, cls);
-      if (hit) return hit;
-    }
-    return null;
-  }
+  const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+  const makeNode = (tag, id = '', initialClasses = []) => createMockNode(tag, null, { id, classes: initialClasses });
+  const findByClass = (root, cls) => (root ? (root.classList && root.classList.contains(cls) ? root : root.querySelector(`.${cls}`)) : null);
 
   const startIdx = appSrc.indexOf('  async function checkDiagramModelInstalled() {');
   const endIdx = appSrc.indexOf('  async function openSettings(', startIdx);

@@ -3,13 +3,23 @@
 const assert = require('node:assert/strict');
 
 /**
- * Extracts a function definition from JavaScript source starting at `signature`,
+ * Extracts a function definition from JavaScript source starting at `signature`
+ * (either a substring or a RegExp matching the function header),
  * tracking parameter parentheses so default object parameters (e.g. `opts = {}`)
  * do not prematurely open or close the function body.
  */
 function extractFunctionSource(src, signature) {
-  const start = src.indexOf(signature);
-  assert.ok(start !== -1, `Expected function not found in source: ${signature}`);
+  let start = -1;
+  if (signature instanceof RegExp) {
+    const flags = signature.flags.replace(/[gy]/g, '');
+    const re = new RegExp(signature.source, flags);
+    const match = re.exec(src);
+    assert.ok(match, `Expected function not found in source: ${signature}`);
+    start = match.index;
+  } else {
+    start = src.indexOf(signature);
+    assert.ok(start !== -1, `Expected function not found in source: ${signature}`);
+  }
   let parenDepth = 0;
   let seenParams = false;
   let braceDepth = 0;
@@ -40,6 +50,11 @@ function extractFunctionSource(src, signature) {
   throw new Error(`Could not find closing brace for ${signature}`);
 }
 
+function extractFunctionSources(src, signatures) {
+  return signatures.map((sig) => extractFunctionSource(src, sig)).join('\n\n');
+}
+
 module.exports = {
   extractFunctionSource,
+  extractFunctionSources,
 };
