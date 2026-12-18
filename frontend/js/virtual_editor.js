@@ -920,7 +920,13 @@
               this.linesEl.appendChild(el);
             }
           }
-          if (topFrag) this.linesEl.insertBefore(topFrag, firstKeptEl);
+          if (topFrag) {
+            if (firstKeptEl && firstKeptEl.parentNode === this.linesEl) {
+              this.linesEl.insertBefore(topFrag, firstKeptEl);
+            } else {
+              this.linesEl.appendChild(topFrag);
+            }
+          }
         }
 
         for (let lineIdx = firstKeptIdx; lineIdx <= lastKeptIdx; lineIdx++) {
@@ -936,8 +942,8 @@
         }
 
         if (lastKeptIdx < lastLine) {
-          let tailEl = this._activeLines.get(lastKeptIdx);
-          const nextSib = tailEl ? tailEl.nextSibling : null;
+          const lastKeptEl = this._activeLines.get(lastKeptIdx);
+          let tailEl = lastKeptEl;
           const botFrag = useFrag ? this.doc.createDocumentFragment() : null;
           for (let lineIdx = lastKeptIdx + 1; lineIdx <= lastLine; lineIdx++) {
             const el = this._acquireLineEl();
@@ -953,7 +959,7 @@
             if (botFrag) {
               botFrag.appendChild(el);
             } else if (canInsertBefore) {
-              const sib = tailEl ? tailEl.nextSibling : null;
+              const sib = tailEl && tailEl.parentNode === this.linesEl ? tailEl.nextSibling : null;
               if (sib) this.linesEl.insertBefore(el, sib);
               else this.linesEl.appendChild(el);
             } else if (el.parentNode !== this.linesEl) {
@@ -962,6 +968,7 @@
             tailEl = el;
           }
           if (botFrag) {
+            const nextSib = lastKeptEl && lastKeptEl.parentNode === this.linesEl ? lastKeptEl.nextSibling : null;
             if (nextSib) this.linesEl.insertBefore(botFrag, nextSib);
             else this.linesEl.appendChild(botFrag);
           }

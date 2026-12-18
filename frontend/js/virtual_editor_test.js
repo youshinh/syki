@@ -52,6 +52,11 @@ class FakeElement {
     };
   }
   get parentElement() { return this.parentNode; }
+  get nextSibling() {
+    if (!this.parentNode || !Array.isArray(this.parentNode.children)) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+  }
   get textContent() { return this._textContent; }
   set textContent(v) {
     this._textContent = String(v == null ? '' : v);
@@ -63,10 +68,44 @@ class FakeElement {
   }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   removeAttribute(k) { this.attrs.delete(k); }
+  _detachFromParent(node) {
+    if (node.parentNode && Array.isArray(node.parentNode.children)) {
+      const prevIdx = node.parentNode.children.indexOf(node);
+      if (prevIdx >= 0) node.parentNode.children.splice(prevIdx, 1);
+    }
+    node.parentNode = null;
+  }
   appendChild(child) {
+    if (child && child._isFragment) {
+      const items = child.children.slice();
+      child.children.length = 0;
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    this._detachFromParent(child);
     child.parentNode = this;
     this.children.push(child);
     return child;
+  }
+  insertBefore(newChild, refNode) {
+    if (refNode == null) return this.appendChild(newChild);
+    const refIdx = this.children.indexOf(refNode);
+    if (refIdx === -1) {
+      const err = new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    if (newChild && newChild._isFragment) {
+      const items = newChild.children.slice();
+      newChild.children.length = 0;
+      for (const item of items) this.insertBefore(item, refNode);
+      return newChild;
+    }
+    this._detachFromParent(newChild);
+    const idx = this.children.indexOf(refNode);
+    newChild.parentNode = this;
+    this.children.splice(idx, 0, newChild);
+    return newChild;
   }
   replaceChild(newChild, oldChild) {
     const idx = this.children.indexOf(oldChild);
@@ -168,6 +207,11 @@ function createFakeEnv() {
     defaultView: win,
     activeElement: null,
     createElement(tag) { return new FakeElement(tag, doc); },
+    createDocumentFragment() {
+      const frag = new FakeElement('#document-fragment', doc);
+      frag._isFragment = true;
+      return frag;
+    },
     createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
     querySelector() { return null; }
   };
@@ -598,6 +642,35 @@ function createFakeEnv() {
   ve.applyTransaction(off100 + 1, off100 + 1, 'Y', { ensureCaretVisible: true, dispatchInput: false });
   env.flushRaf();
   assert.equal(nativeGetCount, 0, 'Typing inside viewport must not read native scrollTop');
+}
+
+// ---- 11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor ----
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+
+  // Render 10 lines
+  ed.value = Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n');
+  env.flushRaf();
+
+  // Shrink to 3 lines -> lines 3..9 move to _freeLines while staying in linesEl.children after line 2
+  ed.value = 'a\nb\nc';
+  env.flushRaf();
+
+  // Grow back to 10 lines -> acquiring _freeLines detaches tailEl.nextSibling into botFrag;
+  // renderNow must resolve the anchor after populating botFrag and keep ascending line order.
+  ed.value = Array.from({ length: 10 }, (_, i) => `new ${i}`).join('\n');
+  env.flushRaf();
+
+  const visibleOrder = ve.linesEl.children
+    .filter((n) => !n._hidden)
+    .map((n) => n._lineIdx);
+  assert.deepEqual(
+    visibleOrder,
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    'Visible line elements must remain in ascending logical line order after shrink-then-grow'
+  );
 }
 
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade)');
