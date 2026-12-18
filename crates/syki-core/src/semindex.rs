@@ -1766,70 +1766,102 @@ impl MmapVectorIndex {
         F: FnMut(&[f32], &[f32]) -> f32,
     {
         debug_assert_eq!(self.chunk_file_ids.len(), self.count);
-        if let Some(norms) = self.norms.as_deref() {
-            debug_assert_eq!(norms.len(), self.count);
-            if let Some(all) = self.vectors_as_slice() {
-                for (i, (&chunk_norm, &file_id)) in
-                    norms.iter().zip(self.chunk_file_ids.iter()).enumerate()
-                {
-                    if let Some(mask) = allowed_mask {
-                        if !mask.get(file_id as usize).copied().unwrap_or(false) {
-                            continue;
-                        }
-                    }
-                    let denom = query_norm * chunk_norm;
-                    if denom <= 1e-12 || denom.is_nan() {
-                        continue;
-                    }
-                    let start = i * self.dim;
-                    let v = &all[start..start + self.dim];
-                    let score = dot_fn(query_vec, v) / denom;
-                    push_top_k(heap, k, i, score);
-                }
-            } else {
-                let mut scratch = vec![0.0f32; self.dim];
-                for (i, (&chunk_norm, &file_id)) in
-                    norms.iter().zip(self.chunk_file_ids.iter()).enumerate()
-                {
-                    if let Some(mask) = allowed_mask {
-                        if !mask.get(file_id as usize).copied().unwrap_or(false) {
-                            continue;
-                        }
-                    }
-                    let denom = query_norm * chunk_norm;
-                    if denom <= 1e-12 || denom.is_nan() {
-                        continue;
-                    }
-                    self.read_vector_into(i, &mut scratch);
-                    let score = dot_fn(query_vec, &scratch) / denom;
-                    push_top_k(heap, k, i, score);
-                }
+        let dim = self.dim;
+        match (self.norms.as_deref(), self.vectors_as_slice()) {
+            (Some(norms), Some(all)) => {
+                debug_assert_eq!(norms.len(), self.count);
+                score_chunks::<true, _, _>(
+                    &self.chunk_file_ids,
+                    norms.iter().copied(),
+                    query_norm,
+                    k,
+                    allowed_mask,
+                    heap,
+                    |i| {
+                        let start = i * dim;
+                        dot_fn(query_vec, &all[start..start + dim])
+                    },
+                );
             }
-        } else if let Some(all) = self.vectors_as_slice() {
-            for (i, &file_id) in self.chunk_file_ids.iter().enumerate() {
-                if let Some(mask) = allowed_mask {
-                    if !mask.get(file_id as usize).copied().unwrap_or(false) {
-                        continue;
-                    }
-                }
-                let start = i * self.dim;
-                let v = &all[start..start + self.dim];
-                let score = dot_fn(query_vec, v) / query_norm;
-                push_top_k(heap, k, i, score);
+            (Some(norms), None) => {
+                debug_assert_eq!(norms.len(), self.count);
+                let mut scratch = vec![0.0f32; dim];
+                score_chunks::<true, _, _>(
+                    &self.chunk_file_ids,
+                    norms.iter().copied(),
+                    query_norm,
+                    k,
+                    allowed_mask,
+                    heap,
+                    |i| {
+                        self.read_vector_into(i, &mut scratch);
+                        dot_fn(query_vec, &scratch)
+                    },
+                );
             }
-        } else {
-            let mut scratch = vec![0.0f32; self.dim];
-            for (i, &file_id) in self.chunk_file_ids.iter().enumerate() {
-                if let Some(mask) = allowed_mask {
-                    if !mask.get(file_id as usize).copied().unwrap_or(false) {
-                        continue;
-                    }
-                }
-                self.read_vector_into(i, &mut scratch);
-                let score = dot_fn(query_vec, &scratch) / query_norm;
-                push_top_k(heap, k, i, score);
+            (None, Some(all)) => {
+                score_chunks::<false, _, _>(
+                    &self.chunk_file_ids,
+                    std::iter::repeat(1.0f32),
+                    query_norm,
+                    k,
+                    allowed_mask,
+                    heap,
+                    |i| {
+                        let start = i * dim;
+                        dot_fn(query_vec, &all[start..start + dim])
+                    },
+                );
+            }
+            (None, None) => {
+                let mut scratch = vec![0.0f32; dim];
+                score_chunks::<false, _, _>(
+                    &self.chunk_file_ids,
+                    std::iter::repeat(1.0f32),
+                    query_norm,
+                    k,
+                    allowed_mask,
+                    heap,
+                    |i| {
+                        self.read_vector_into(i, &mut scratch);
+                        dot_fn(query_vec, &scratch)
+                    },
+                );
             }
         }
+    }
+}
+
+#[inline(always)]
+fn score_chunks<const CHECK_DENOM: bool, N, D>(
+    chunk_file_ids: &[u32],
+    chunk_norms: N,
+    query_norm: f32,
+    k: usize,
+    allowed_mask: Option<&[bool]>,
+    heap: &mut BinaryHeap<ScoredChunk>,
+    mut dot_at: D,
+) where
+    N: Iterator<Item = f32>,
+    D: FnMut(usize) -> f32,
+{
+    for (i, (&file_id, chunk_norm)) in chunk_file_ids.iter().zip(chunk_norms).enumerate() {
+        if let Some(mask) = allowed_mask {
+            if !mask.get(file_id as usize).copied().unwrap_or(false) {
+                continue;
+            }
+        }
+        let denom = if CHECK_DENOM {
+            let d = query_norm * chunk_norm;
+            if d <= 1e-12 || d.is_nan() {
+                continue;
+            }
+            d
+        } else {
+            query_norm
+        };
+        let score = dot_at(i) / denom;
+        push_top_k(heap, k, i, score);
     }
 }
 

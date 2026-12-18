@@ -3449,6 +3449,33 @@ fn finish_attach_webview_controller(
     Ok(())
 }
 
+fn cancel_detach_timers(hwnd: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+        let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+        let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
+    }
+}
+
+fn reattach_detached_webview(hwnd: HWND, state: &WindowState, upgrade_visible_if_in_flight: bool) {
+    let env_opt = state.environment.borrow().clone();
+    if let Some(env) = env_opt.as_ref() {
+        crate::assets::prewarm_boot_assets();
+        let cached_seed = state.build_cached_preload_seed();
+        let attached = attach_webview_controller(
+            hwnd,
+            env,
+            state,
+            false,
+            PreloadSource::BuildFresh(cached_seed),
+        );
+        if upgrade_visible_if_in_flight && matches!(attached, Ok(false)) {
+            state.preload.upgrade_visible();
+        }
+        spawn_async_reattach_cache_refresh(hwnd, state);
+    }
+}
+
 extern "system" fn host_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -3715,11 +3742,7 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
-                    let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
-                    let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
-                }
+                cancel_detach_timers(hwnd);
                 state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
@@ -3728,24 +3751,7 @@ extern "system" fn host_wnd_proc(
                         let _ = InvalidateRect(Some(hwnd), None, false);
                         let _ = UpdateWindow(hwnd);
                     }
-                    let env_opt = state.environment.borrow().clone();
-                    if let Some(env) = env_opt.as_ref() {
-                        crate::assets::prewarm_boot_assets();
-                        let cached_seed = state.build_cached_preload_seed();
-                        if matches!(
-                            attach_webview_controller(
-                                hwnd,
-                                env,
-                                state,
-                                false,
-                                PreloadSource::BuildFresh(cached_seed),
-                            ),
-                            Ok(false)
-                        ) {
-                            state.preload.upgrade_visible();
-                        }
-                        spawn_async_reattach_cache_refresh(hwnd, state);
-                    }
+                    reattach_detached_webview(hwnd, state, true);
                 } else {
                     let frontend_ready = state.frontend_ready.is_ready();
                     run_attached_activate_step(
@@ -3816,26 +3822,10 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                unsafe {
-                    let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
-                    let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
-                    let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
-                }
+                cancel_detach_timers(hwnd);
                 if state.webview.borrow().is_none() {
                     state.canvas.borrow_mut().wake();
-                    let env_opt = state.environment.borrow().clone();
-                    if let Some(env) = env_opt.as_ref() {
-                        crate::assets::prewarm_boot_assets();
-                        let cached_seed = state.build_cached_preload_seed();
-                        let _ = attach_webview_controller(
-                            hwnd,
-                            env,
-                            state,
-                            false,
-                            PreloadSource::BuildFresh(cached_seed),
-                        );
-                        spawn_async_reattach_cache_refresh(hwnd, state);
-                    }
+                    reattach_detached_webview(hwnd, state, false);
                 } else {
                     let wv3 = state.webview_3.borrow().clone();
                     let wv19 = state.webview_19.borrow().clone();
