@@ -2785,26 +2785,28 @@ function makeMockEnv() {
     console.log('PASS: readActiveOutput and getLatestMermaids handle selection-first, missing buffers, and active buffer scans');
   }
 
-  // Test: stopRequested safe-stop transitions cleanly stop during Maker->Checker and Checker->Maker handoffs
-  {
-    const env = makeMockEnv();
+  async function createLoopTestController(env, opts = {}) {
+    const presets = opts.presets || ['cc', 'codex'];
     let seq = 0;
-    const started = [];
-    const writes = [];
-    const backend = {
-      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+    const writes = opts.writes || [];
+    const started = opts.started || [];
+    const backend = Object.assign({
+      ptyAvailablePresets: async () => JSON.stringify(presets),
       ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
-      ptyDetectGate: async () => 'npm test',
+      ptyDetectGate: async () => opts.gate || 'npm test',
       ptyStartWithOptions: async (_e, preset, dir, label) => {
-        const id = `${preset}-stop-${++seq}`;
-        started.push({ id, preset, label });
+        const id = `${preset}-${opts.idPrefix || 'loop'}-${++seq}`;
+        started.push({ id, preset, dir, label });
         return JSON.stringify({ id, preset, dir, label });
       },
-      ptyWrite: async (id, b64) => { writes.push([id, Buffer.from(b64, 'base64').toString('utf8')]); },
+      ptyWrite: async (id, b64) => {
+        const text = Buffer.from(b64, 'base64').toString('utf8');
+        writes.push(opts.objectWrites ? { id, text } : [id, text]);
+      },
       ptyResize: async () => {},
       ptyKill: async () => {}
-    };
-    const ctrl = TP.createController({
+    }, opts.backendOverrides || {});
+    const ctrl = TP.createController(Object.assign({
       doc: env.doc,
       win: env.win,
       backend,
@@ -2812,8 +2814,15 @@ function makeMockEnv() {
       submitDelayMs: 0,
       verdictDebounceMs: 10,
       idleTurnMs: 0
-    });
+    }, opts.ctrlOverrides || {}));
     await ctrl.openPane(env.root, { skipLauncher: true });
+    return { ctrl, backend, writes, started };
+  }
+
+  // Test: stopRequested safe-stop transitions cleanly stop during Maker->Checker and Checker->Maker handoffs
+  {
+    const env = makeMockEnv();
+    const { ctrl, writes, started } = await createLoopTestController(env, { idPrefix: 'stop' });
 
     const loop = await ctrl.startLoop(
       { title: 'SafeStopMakerToChecker', criteria: ['works'] },
@@ -2922,32 +2931,7 @@ function makeMockEnv() {
   // Test: Checker never reuses Maker PTY session and pendingInstructionUpdate survives Checker until next Maker round
   {
     const env = makeMockEnv();
-    let seq = 0;
-    const writes = [];
-    const backend = {
-      ptyAvailablePresets: async () => JSON.stringify(['cc']),
-      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
-      ptyDetectGate: async () => 'npm test',
-      ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({
-        id: `${preset}-sep-${++seq}`,
-        preset,
-        dir,
-        label
-      }),
-      ptyWrite: async (id, b64) => { writes.push([id, Buffer.from(b64, 'base64').toString('utf8')]); },
-      ptyResize: async () => {},
-      ptyKill: async () => {}
-    };
-    const ctrl = TP.createController({
-      doc: env.doc,
-      win: env.win,
-      backend,
-      startupReadyDelayMs: 0,
-      submitDelayMs: 0,
-      verdictDebounceMs: 10,
-      idleTurnMs: 0
-    });
-    await ctrl.openPane(env.root, { skipLauncher: true });
+    const { ctrl, writes } = await createLoopTestController(env, { presets: ['cc'], idPrefix: 'sep' });
 
     // Single preset forces makerPreset === checkerPreset ('cc') to verify session separation
     const loop = await ctrl.startLoop(
@@ -3141,30 +3125,25 @@ function makeMockEnv() {
     const spawned = [];
     const writes = [];
     let worktreeCalled = 0;
-    const ctrl = TP.createController({
-      doc: env.doc,
-      win: env.win,
-      startupReadyDelayMs: 0,
-      submitDelayMs: 0,
-      backend: {
-        ptyAvailablePresets: async () => JSON.stringify(['agy', 'codex', 'shell']),
+    const { ctrl } = await createLoopTestController(env, {
+      presets: ['agy', 'codex', 'shell'],
+      gate: 'cargo test',
+      writes,
+      started: spawned,
+      objectWrites: true,
+      backendOverrides: {
         ptyPrepareWorktree: async (dir) => {
           worktreeCalled += 1;
           return JSON.stringify({ dir: dir + '/.worktrees/loop-1', isolated: true });
         },
-        ptyDetectGate: async () => 'cargo test',
         ptyStartWithOptions: async (_e, preset, dir) => {
           const id = `${preset}-${spawned.length + 1}`;
           spawned.push({ id, preset, dir });
           return JSON.stringify({ id, preset, dir });
-        },
-        ptyWrite: async (id, b64) => {
-          writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') });
-        },
-        ptyResize: async () => {}
-      }
+        }
+      },
+      ctrlOverrides: { verdictDebounceMs: undefined, idleTurnMs: undefined }
     });
-    await ctrl.openPane(env.root, { skipLauncher: true });
     const activeSess = await ctrl.startSession('shell', '/repo');
     assert.strictEqual(spawned.length, 1);
     const tab = {
@@ -3450,32 +3429,27 @@ function makeMockEnv() {
         return env.doc.getElementById ? env.doc.getElementById(id) : null;
       }
     };
-    const ctrl = TP.createController({
-      doc: env.doc,
-      win: env.win,
-      startupReadyDelayMs: 0,
-      submitDelayMs: 0,
-      backend: {
-        ptyAvailablePresets: async () => JSON.stringify(['agy', 'codex', 'shell']),
+    const { ctrl } = await createLoopTestController(env, {
+      presets: ['agy', 'codex', 'shell'],
+      gate: 'cargo test',
+      writes,
+      started: spawned,
+      objectWrites: true,
+      backendOverrides: {
         ptySuggestDirs: async () => JSON.stringify([{ path: '/repo' }]),
         ptyPrepareWorktree: async (dir, loopId) => {
           const wtDir = `${dir}/.worktrees/${loopId}`;
           worktrees.push({ dir, loopId, wtDir });
           return JSON.stringify({ dir: wtDir, isolated: true });
         },
-        ptyDetectGate: async () => 'cargo test',
         ptyStartWithOptions: async (_e, preset, dir) => {
           const id = `${preset}-${spawned.length + 1}`;
           spawned.push({ id, preset, dir });
           return JSON.stringify({ id, preset, dir });
-        },
-        ptyWrite: async (id, b64) => {
-          writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') });
-        },
-        ptyResize: async () => {}
-      }
+        }
+      },
+      ctrlOverrides: { verdictDebounceMs: undefined, idleTurnMs: undefined }
     });
-    await ctrl.openPane(env.root, { skipLauncher: true });
     // Start an idle, unowned agent session in /repo
     const idleAgent = await ctrl.startSession('agy', '/repo');
     assert.strictEqual(ctrl.isSessionOwnedByActiveLoop(idleAgent.id), false);

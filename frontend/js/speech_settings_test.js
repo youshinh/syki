@@ -1,33 +1,16 @@
 // Unit tests for speech_settings.js: pure helpers and the config <-> form round trip of the two profiles (realtime -rt, batch -bt).
 const assert = require('assert');
+const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
 require('./voice_profiles.js');
 const S = require('./speech_settings.js');
 
-function fakeEl(initial) {
-  const classes = new Set();
-  const el = Object.assign({
-    value: '', checked: false, textContent: '', options: [],
-    classList: {
-      toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-      contains: (c) => classes.has(c)
-    },
-    addEventListener() {},
-    appendChild(child) { el.options.push(child); },
-    remove(idx) { el.options.splice(idx, 1); }
-  }, initial || {});
-  return el;
-}
-
 function fakeDoc(ids) {
-  const els = {};
-  ids.forEach((id) => { els[id] = fakeEl(); });
-  return {
-    els,
-    getElementById: (id) => els[id] || null,
-    createElement: (tag) => fakeEl({ tagName: tag.toUpperCase() })
-  };
+  const doc = createMockDocument();
+  ids.forEach((id) => { doc.registerElement(id, createMockNode('div', doc)); });
+  return doc;
 }
 
 const PER_PROFILE = [
@@ -355,20 +338,8 @@ const LEGACY_WHISPER = {
 
   // Inline two-step remove confirmation, rejected removal surfacing, and structured install code localization
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nCtx = {};
-    vm.createContext(i18nCtx);
-    vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
-    const I18N = i18nCtx.I18N;
-    const tEn = (k, p) => {
-      let s = I18N.en[k] !== undefined ? I18N.en[k] : k;
-      if (p && typeof p === 'object') {
-        for (const key of Object.keys(p)) s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), String(p[key]));
-      }
-      return s;
-    };
+    const I18N = loadI18n(__dirname);
+    const tEn = createTranslator(I18N, 'en');
 
     global.window.GoText = require('./go_text.js');
     global.window.ModelLifecycle = require('./model_lifecycle.js');
@@ -377,50 +348,14 @@ const LEGACY_WHISPER = {
     delete require.cache[require.resolve('./speech_settings.js')];
     const S3 = require('./speech_settings.js');
 
-    function richEl(tag) {
-      const classes = new Set();
-      const attrs = {};
-      const listeners = {};
-      const el = {
-        tagName: String(tag || 'DIV').toUpperCase(),
-        value: '', checked: false, textContent: '', className: '', options: [], childNodes: [], style: {},
-        classList: {
-          add(c) { classes.add(c); },
-          remove(c) { classes.delete(c); },
-          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
-          contains: (c) => classes.has(c)
-        },
-        setAttribute(k, v) { attrs[k] = String(v); },
-        getAttribute: (k) => attrs[k],
-        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-        click() { (listeners.click || []).forEach((fn) => fn()); },
-        appendChild(child) { el.childNodes.push(child); el.options.push(child); return child; },
-        replaceChildren(...children) { el.childNodes = children; },
-        remove(idx) { el.options.splice(idx, 1); }
-      };
-      return el;
-    }
-    function findByClass(root, cls) {
-      if (!root) return null;
-      if (String(root.className || '').split(/\s+/).includes(cls)) return root;
-      for (const c of root.childNodes || []) {
-        const hit = findByClass(c, cls);
-        if (hit) return hit;
-      }
-      return null;
-    }
+    const findByClass = (root, cls) => (root ? (root.classList && root.classList.contains(cls) ? root : root.querySelector(`.${cls}`)) : null);
 
     const extraIds = [
       'btn-speech-runtime-remove', 'speech-runtime-feedback', 'speech-runtime-status', 'speech-ready-hint-rt',
       'btn-speech-quick-runtime-rt', 'speech-model-feedback-rt'
     ];
-    const els = {};
-    FORM_IDS.concat(extraIds).forEach((id) => { els[id] = richEl('div'); });
-    const doc = {
-      els,
-      getElementById: (id) => els[id] || null,
-      createElement: (tag) => richEl(tag)
-    };
+    const doc = fakeDoc(FORM_IDS.concat(extraIds));
+    const els = doc.els;
     els['cfg-speech-engine-rt'].value = 'whisper-local';
 
     let removeCalls = 0;
@@ -479,47 +414,11 @@ const LEGACY_WHISPER = {
 
   // English localization: reasonCode rendering, dynamic runtime size, catalog translation, fallbacks, and Batch-only runtime hints
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nCtx = {};
-    vm.createContext(i18nCtx);
-    vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
-    const I18N = i18nCtx.I18N;
-    const tEn = (k, p) => {
-      let s = I18N.en[k] !== undefined ? I18N.en[k] : k;
-      if (p && typeof p === 'object') {
-        for (const key of Object.keys(p)) s = s.replace(new RegExp('\\{' + key + '\\}', 'g'), String(p[key]));
-      }
-      return s;
-    };
+    const I18N = loadI18n(__dirname);
+    const tEn = createTranslator(I18N, 'en');
 
     global.window.GoText = require('./go_text.js');
     global.window.ModelLifecycle = require('./model_lifecycle.js');
-
-    function richEl(tag) {
-      const classes = new Set();
-      const attrs = {};
-      const listeners = {};
-      const el = {
-        tagName: String(tag || 'DIV').toUpperCase(),
-        value: '', checked: false, textContent: '', className: '', options: [], childNodes: [], style: {},
-        classList: {
-          add(c) { classes.add(c); },
-          remove(c) { classes.delete(c); },
-          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
-          contains: (c) => classes.has(c)
-        },
-        setAttribute(k, v) { attrs[k] = String(v); },
-        getAttribute: (k) => attrs[k],
-        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-        click() { (listeners.click || []).forEach((fn) => fn()); },
-        appendChild(child) { el.childNodes.push(child); el.options.push(child); return child; },
-        replaceChildren(...children) { el.childNodes = children; },
-        remove(idx) { el.options.splice(idx, 1); }
-      };
-      return el;
-    }
 
     function collectText(node) {
       if (!node) return '';
@@ -534,13 +433,8 @@ const LEGACY_WHISPER = {
       'btn-speech-runtime-install', 'btn-speech-runtime-remove', 'btn-speech-runtime-cancel',
       'speech-runtime-progress', 'speech-model-feedback-bt'
     ];
-    const els = {};
-    FORM_IDS.concat(extraIds).forEach((id) => { els[id] = richEl('div'); });
-    const doc = {
-      els,
-      getElementById: (id) => els[id] || null,
-      createElement: (tag) => richEl(tag)
-    };
+    const doc = fakeDoc(FORM_IDS.concat(extraIds));
+    const els = doc.els;
 
     delete require.cache[require.resolve('./speech_settings.js')];
     const S4 = require('./speech_settings.js');
@@ -816,72 +710,8 @@ const LEGACY_WHISPER = {
       announce(msg, politeness) { announcements.push({ msg, politeness }); return msg; }
     };
 
-    function focusableEl(tag, docRef) {
-      const classes = new Set();
-      const attrs = {};
-      const listeners = {};
-      const el = {
-        tagName: String(tag || 'DIV').toUpperCase(),
-        id: '',
-        value: '',
-        checked: false,
-        disabled: false,
-        isConnected: true,
-        textContent: '',
-        options: [],
-        childNodes: [],
-        style: {},
-        ownerDocument: docRef,
-        parentElement: null,
-        classList: {
-          add(c) { classes.add(c); },
-          remove(c) { classes.delete(c); },
-          toggle(c, on) { if (on === undefined ? !classes.has(c) : on) classes.add(c); else classes.delete(c); },
-          contains: (c) => classes.has(c)
-        },
-        setAttribute(k, v) { attrs[k] = String(v); if (k === 'id') el.id = String(v); },
-        getAttribute: (k) => attrs[k],
-        addEventListener(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
-        click() { (listeners.click || []).forEach((fn) => fn()); },
-        dispatch(ev, evt) {
-          const e = Object.assign({
-            defaultPrevented: false,
-            propagationStopped: false,
-            preventDefault() { this.defaultPrevented = true; },
-            stopPropagation() { this.propagationStopped = true; }
-          }, evt || {});
-          (listeners[ev] || []).forEach((fn) => fn(e));
-          return e;
-        },
-        focus() { docRef.activeElement = el; },
-        contains(other) {
-          let cur = other;
-          while (cur) {
-            if (cur === el) return true;
-            cur = cur.parentElement;
-          }
-          return false;
-        },
-        appendChild(child) { child.parentElement = el; el.childNodes.push(child); el.options.push(child); return child; },
-        replaceChildren(...children) { el.childNodes = children; children.forEach((c) => { c.parentElement = el; }); },
-        remove(idx) { el.options.splice(idx, 1); }
-      };
-      Object.defineProperty(el, 'className', {
-        get() { return Array.from(classes).join(' '); },
-        set(v) { classes.clear(); String(v || '').split(/\s+/).filter(Boolean).forEach((c) => classes.add(c)); }
-      });
-      return el;
-    }
-
-    function findClass(root, cls) {
-      if (!root) return null;
-      if (String(root.className || '').split(/\s+/).includes(cls)) return root;
-      for (const c of root.childNodes || []) {
-        const hit = findClass(c, cls);
-        if (hit) return hit;
-      }
-      return null;
-    }
+    const focusableEl = (tag, docRef) => createMockNode(tag, docRef);
+    const findClass = (root, cls) => (root ? (root.classList && root.classList.contains(cls) ? root : root.querySelector(`.${cls}`)) : null);
 
     const extraIds = [
       'speech-runtime-status', 'speech-runtime-feedback', 'speech-runtime-hint',

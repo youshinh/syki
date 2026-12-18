@@ -454,6 +454,36 @@ const FA = require('./file_anchor.js');
   }
 })();
 
+function makeAnchorNode(tag, upperCase = false) {
+  return {
+    tagName: upperCase ? String(tag || '').toUpperCase() : tag,
+    className: '',
+    style: {},
+    children: [],
+    attributes: {},
+    offsetTop: 0,
+    offsetHeight: 20,
+    setAttribute(k, v) { this.attributes[k] = v; },
+    appendChild(child) {
+      if (child && child.isFragment) {
+        for (const c of child.children) this.children.push(c);
+      } else {
+        this.children.push(child);
+      }
+      return child;
+    },
+    insertBefore(node) { this.children.unshift(node); return node; },
+    querySelector(sel) {
+      if (sel === 'img') return this.children.find((c) => c.tagName === 'IMG') || null;
+      if (sel === '.fanchor-hint') return this.children.find((c) => c.className === 'fanchor-hint') || null;
+      return null;
+    },
+    getClientRects() { return this._rects || []; },
+    get textContent() { return this._text || ''; },
+    set textContent(v) { this._text = v; if (v === '') this.children = []; },
+  };
+}
+
 (function testVirtualizedUpdateMarksAndHitTestOffsetY() {
   const prevCreateEl = global.document.createElement;
   const prevCreateFrag = global.document.createDocumentFragment;
@@ -461,30 +491,7 @@ const FA = require('./file_anchor.js');
   const prevGetCS = global.getComputedStyle;
   const prevLineGutter = global.LineGutter;
 
-  function makeNode(tag) {
-    return {
-      tagName: tag,
-      className: '',
-      style: {},
-      children: [],
-      attributes: {},
-      offsetTop: 0,
-      offsetHeight: 20,
-      setAttribute(k, v) { this.attributes[k] = v; },
-      appendChild(child) {
-        if (child && child.isFragment) {
-          for (const c of child.children) this.children.push(c);
-        } else {
-          this.children.push(child);
-        }
-        return child;
-      },
-      insertBefore(node) { this.children.unshift(node); return node; },
-      getClientRects() { return this._rects || []; },
-      get textContent() { return this._text || ''; },
-      set textContent(v) { this._text = v; if (v === '') this.children = []; }
-    };
-  }
+  const makeNode = (tag) => makeAnchorNode(tag, false);
 
   global.document.createElement = (tag) => makeNode(tag);
   global.document.createDocumentFragment = () => ({
@@ -812,35 +819,7 @@ const FA = require('./file_anchor.js');
       const prevGetCharCoords = global.getCharPixelCoords;
       const prevLineGutter = global.LineGutter;
 
-      function makeHoverNode(tag) {
-        return {
-          tagName: String(tag || '').toUpperCase(),
-          className: '',
-          style: {},
-          children: [],
-          attributes: {},
-          offsetTop: 0,
-          offsetHeight: 20,
-          setAttribute(k, v) { this.attributes[k] = v; },
-          appendChild(child) {
-            if (child && child.isFragment) {
-              for (const c of child.children) this.children.push(c);
-            } else {
-              this.children.push(child);
-            }
-            return child;
-          },
-          insertBefore(node) { this.children.unshift(node); return node; },
-          querySelector(sel) {
-            if (sel === 'img') return this.children.find((c) => c.tagName === 'IMG') || null;
-            if (sel === '.fanchor-hint') return this.children.find((c) => c.className === 'fanchor-hint') || null;
-            return null;
-          },
-          getClientRects() { return this._rects || []; },
-          get textContent() { return this._text || ''; },
-          set textContent(v) { this._text = v; if (v === '') this.children = []; }
-        };
-      }
+      const makeHoverNode = (tag) => makeAnchorNode(tag, true);
 
       let capturedTooltip = null;
       global.document.createElement = (tag) => makeHoverNode(tag);

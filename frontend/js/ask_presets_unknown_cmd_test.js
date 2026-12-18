@@ -5,31 +5,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const { loadI18n } = require('../../tests/helpers/vm_harness.js');
 
-function extractFunction(src, headerRe) {
-  const m = headerRe.exec(src);
-  assert.ok(m, `Could not find function matching ${headerRe}`);
-  const openIdx = src.indexOf('{', m.index);
-  let depth = 0;
-  for (let i = openIdx; i < src.length; i++) {
-    if (src[i] === '{') depth++;
-    else if (src[i] === '}') {
-      depth--;
-      if (depth === 0) return src.slice(m.index, i + 1);
-    }
-  }
-  throw new Error(`Unclosed function for ${headerRe}`);
-}
+const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const I18N = loadI18n(__dirname);
 
 const presetsMatch = appSrc.match(/const\s+INLINE_REWRITE_PRESETS\s*=\s*\[[\s\S]*?\];/);
 assert.ok(presetsMatch, 'INLINE_REWRITE_PRESETS must exist in app.js');
 
-const isJaFnSrc = extractFunction(appSrc, /function\s+isJapanesePromptContext\s*\(/);
-const resolvePresetFnSrc = extractFunction(appSrc, /function\s+resolveInlineRewritePresetInstruction\s*\(/);
-const execFnSrc = extractFunction(appSrc, /async\s+function\s+executeInlinePromptQuery\s*\(/);
+const isJaFnSrc = extractFunctionSource(appSrc, /function\s+isJapanesePromptContext\s*\(/);
+const resolvePresetFnSrc = extractFunctionSource(appSrc, /function\s+resolveInlineRewritePresetInstruction\s*\(/);
+const execFnSrc = extractFunctionSource(appSrc, /async\s+function\s+executeInlinePromptQuery\s*\(/);
 
 const JP_RE = /[一-龠ぁ-んァ-ヶ]/;
 
