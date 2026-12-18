@@ -522,9 +522,10 @@ impl SessionStore {
             }
         }
 
-        // Step 2: Commit the compact manifest atomically with full sync_all().
+        // Step 2: Commit the compact manifest atomically, honoring durability for sync_all().
         let manifest_bytes = serde_json::to_vec(manifest)?;
-        atomic::write_atomic_bytes(&self.path, &manifest_bytes)?;
+        let sync_manifest = durability == SessionSaveDurability::FullSync;
+        atomic::write_atomic_bytes_with_sync(&self.path, &manifest_bytes, sync_manifest)?;
 
         for tab_id in &live_buffer_tab_ids {
             if let Some(rev) = manifest_revs.get(tab_id) {
@@ -1202,5 +1203,117 @@ mod tests {
             .load_active_tab_preview(7)
             .expect("truncated preview should load");
         assert_eq!(truncated, "起動");
+    }
+
+    #[test]
+    fn autosave_skips_sync_all_on_manifest_and_buffers_while_full_sync_retains_sync_all() {
+        let dir = tempdir().expect("tempdir");
+        // Use a nested path whose parent does not exist yet to verify parent creation on Autosave.
+        let session_path = dir.path().join("nested").join("state").join("session.json");
+        let store = SessionStore::new(session_path.clone());
+
+        let autosave_delta = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    }
+                ]
+            },
+            "buffers": { "tab-1": "autosave body" },
+            "bufferRevs": { "tab-1": 1 },
+            "removeBuffers": []
+        });
+
+        atomic::reset_sync_all_count();
+        store
+            .save_delta_raw_with_durability(
+                &autosave_delta.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("autosave delta");
+        assert_eq!(
+            atomic::sync_all_count(),
+            0,
+            "Autosave must perform zero sync_all() calls on buffers and session.json"
+        );
+        assert!(
+            session_path.exists(),
+            "session.json must be created atomically"
+        );
+        let loaded_auto: Value =
+            serde_json::from_str(&store.load_raw().expect("load autosave")).expect("parse");
+        assert_eq!(loaded_auto["tabs"][0]["content"], "autosave body");
+
+        // Manifest-only Autosave also performs zero sync_all() calls.
+        let manifest_only_auto = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    }
+                ]
+            },
+            "buffers": {},
+            "removeBuffers": []
+        });
+        atomic::reset_sync_all_count();
+        store
+            .save_delta_raw_with_durability(
+                &manifest_only_auto.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("manifest-only autosave");
+        assert_eq!(atomic::sync_all_count(), 0);
+
+        // FullSync must retain sync_all() for both changed buffers and session.json.
+        let full_sync_delta = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "draft.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 2
+                    }
+                ]
+            },
+            "buffers": { "tab-1": "shutdown durable body" },
+            "bufferRevs": { "tab-1": 2 },
+            "removeBuffers": []
+        });
+        atomic::reset_sync_all_count();
+        store
+            .save_delta_raw_with_durability(
+                &full_sync_delta.to_string(),
+                SessionSaveDurability::FullSync,
+            )
+            .expect("full sync delta");
+        assert_eq!(
+            atomic::sync_all_count(),
+            2,
+            "FullSync must call sync_all() for both the tab buffer and session.json"
+        );
+        let loaded_sync: Value =
+            serde_json::from_str(&store.load_raw().expect("load full sync")).expect("parse");
+        assert_eq!(loaded_sync["tabs"][0]["content"], "shutdown durable body");
     }
 }

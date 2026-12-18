@@ -576,6 +576,7 @@ pub struct WebViewHostConfig {
 pub type RpcLaneClassifier = Arc<dyn Fn(&str) -> RpcLane + Send + Sync>;
 
 const FAST_RPC_WORKERS: usize = 4;
+const IO_RPC_WORKERS: usize = 2;
 const SEARCH_RPC_WORKERS: usize = 2;
 const BLOCKING_RPC_WORKERS: usize = 4;
 const RESOURCE_WORKERS: usize = 4;
@@ -825,11 +826,13 @@ fn spawn_rpc_workers(
     tx
 }
 
-/// Three-lane RPC worker pool: 4 persistent fast workers spawned upfront,
+/// Four-lane RPC worker pool: 4 persistent fast workers spawned upfront,
+/// 2 persistence I/O workers spawned lazily on the first [`RpcLane::Io`] call,
 /// 2 interactive search workers spawned lazily on the first [`RpcLane::Search`] call, and
 /// 4 blocking workers spawned lazily on the first [`RpcLane::Blocking`] call.
 struct RpcWorkerPool {
     fast_tx: Mutex<mpsc::Sender<RpcRequest>>,
+    io_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     search_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     blocking_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
@@ -853,6 +856,7 @@ impl RpcWorkerPool {
         );
         Self {
             fast_tx: Mutex::new(fast_tx),
+            io_tx: Mutex::new(None),
             search_tx: Mutex::new(None),
             blocking_tx: Mutex::new(None),
             rpc_handler,
@@ -862,13 +866,25 @@ impl RpcWorkerPool {
         }
     }
 
-    /// Parses `raw_json` into [`RpcRequest`] once and routes it to the fast, search, or blocking lane.
+    /// Parses `raw_json` into [`RpcRequest`] once and routes it to the fast, io, search, or blocking lane.
     /// Malformed JSON enqueues the exact `invalid rpc request:` error envelope immediately.
     fn submit_raw(&self, raw_json: &str) {
         match serde_json::from_str::<RpcRequest>(raw_json) {
             Ok(req) => match (self.lane_classifier)(req.method.as_str()) {
                 RpcLane::Fast => {
                     let tx = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = tx.send(req);
+                }
+                RpcLane::Io => {
+                    let mut slot = self.io_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let tx = slot.get_or_insert_with(|| {
+                        spawn_rpc_workers(
+                            IO_RPC_WORKERS,
+                            Arc::clone(&self.rpc_handler),
+                            Arc::clone(&self.event_queue),
+                            Arc::clone(&self.notify),
+                        )
+                    });
                     let _ = tx.send(req);
                 }
                 RpcLane::Search => {
@@ -905,6 +921,14 @@ impl RpcWorkerPool {
                 (self.notify)();
             }
         }
+    }
+
+    #[cfg(test)]
+    fn has_io_pool(&self) -> bool {
+        self.io_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     #[cfg(test)]
@@ -4388,7 +4412,7 @@ mod tests {
 
         h.submit_and_expect_within(
             "fast-1",
-            "saveFileChecked",
+            "readFileByPath",
             std::time::Duration::from_millis(50),
             "fast RPC must complete within 50 ms while all 4 blocking workers are occupied",
         );
@@ -4473,7 +4497,7 @@ mod tests {
 
         h.submit_and_expect_within(
             "fast-1",
-            "saveFileChecked",
+            "readFileByPath",
             std::time::Duration::from_millis(100),
             "fast RPC must not stall behind saturated search lane",
         );
@@ -4482,6 +4506,44 @@ mod tests {
             SEARCH_RPC_WORKERS,
             "search RPC should finish after barrier release",
         );
+    }
+
+    #[test]
+    fn io_lane_saturation_does_not_stall_fast_rpc() {
+        let h = RpcLaneHarness::new_gated(
+            IO_RPC_WORKERS,
+            |req| classify_rpc_lane(&req.method) == RpcLane::Io,
+            |req| serde_json::json!({ "method": req.method, "lane": "io" }),
+            |req| serde_json::json!({ "method": req.method, "lane": "fast" }),
+            classify_rpc_lane,
+        );
+        assert!(
+            !h.pool.has_io_pool(),
+            "io pool must be spawned lazily on first persistence RPC"
+        );
+
+        h.submit_batch("io", &["saveSessionDelta", "appendEditLedger"]);
+        h.enter_barrier.wait();
+        assert!(
+            h.pool.has_io_pool(),
+            "io pool should be initialized once persistence RPCs arrive"
+        );
+
+        h.assert_fast_probes(
+            &[
+                ("fast-ime", "setIMEMode"),
+                ("fast-read", "readFileByPath"),
+                ("fast-win", "minimizeWindow"),
+            ],
+            std::time::Duration::from_millis(50),
+            "while all persistence I/O workers are occupied",
+        );
+
+        let drained = h.release_and_drain(
+            IO_RPC_WORKERS,
+            "persistence I/O RPC should finish after barrier release",
+        );
+        RpcLaneHarness::assert_drained_ok_prefix(&drained, IO_RPC_WORKERS, "io-");
     }
 
     #[test]
@@ -4583,6 +4645,10 @@ mod tests {
                 .recv_timeout(std::time::Duration::from_secs(1))
                 .expect("fast RPC completes");
         }
+        assert!(
+            !pool.has_io_pool(),
+            "fast-only traffic must keep the io worker pool uninitialized"
+        );
         assert!(
             !pool.has_blocking_pool(),
             "fast-only traffic must keep the blocking worker pool uninitialized"
