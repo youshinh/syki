@@ -150,9 +150,36 @@ struct LoadedPiiEngine {
     b17_encode_error_override: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct VerifiedFileEntry {
+    size: u64,
+    modified: std::time::SystemTime,
+    sha256: String,
+}
+
 static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
 static ORT_ENV: OnceLock<Mutex<Option<OrtEnvironment>>> = OnceLock::new();
 static INSTALL_STATE: InstallState = InstallState::new();
+#[cfg(test)]
+static VERIFIED_HASH_COMPUTATIONS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+fn verified_artifact_cache() -> &'static Mutex<HashMap<PathBuf, VerifiedFileEntry>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, VerifiedFileEntry>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn clear_verified_artifact_cache() {
+    if let Ok(mut cache) = verified_artifact_cache().lock() {
+        cache.clear();
+    }
+}
+
+fn file_cache_key(path: &Path) -> Option<(u64, std::time::SystemTime)> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((meta.len(), modified))
+}
 
 fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
     if let Ok(env_path) = std::env::var("SYKI_ORT_DLL_PATH") {
@@ -306,23 +333,105 @@ fn validate_manifest(
     Ok(ValidatedManifest { model_sha256, tau })
 }
 
-fn verify_installed_artifacts(
+fn verify_file_sha256_cached(path: &Path, expected_sha256: &str) -> Result<String, String> {
+    let cache_key = file_cache_key(path);
+    if let Some((size, modified)) = cache_key {
+        if let Ok(cache) = verified_artifact_cache().lock() {
+            if let Some(entry) = cache.get(path) {
+                if entry.size == size
+                    && entry.modified == modified
+                    && entry.sha256.eq_ignore_ascii_case(expected_sha256)
+                {
+                    return Ok(entry.sha256.clone());
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    VERIFIED_HASH_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    let actual_sha = sha256_file(path)?;
+    if !expected_sha256.eq_ignore_ascii_case(&actual_sha) {
+        if let Ok(mut cache) = verified_artifact_cache().lock() {
+            cache.remove(path);
+        }
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+    }
+
+    if let Some((size, modified)) = cache_key {
+        if let Ok(mut cache) = verified_artifact_cache().lock() {
+            cache.insert(
+                path.to_path_buf(),
+                VerifiedFileEntry {
+                    size,
+                    modified,
+                    sha256: actual_sha.clone(),
+                },
+            );
+        }
+    }
+
+    Ok(actual_sha)
+}
+
+fn verify_tokenizer_sha256_cached(
+    path: &Path,
+    expected_sha256: &str,
+) -> Result<(String, Option<Vec<u8>>), String> {
+    let cache_key = file_cache_key(path);
+    if let Some((size, modified)) = cache_key {
+        if let Ok(cache) = verified_artifact_cache().lock() {
+            if let Some(entry) = cache.get(path) {
+                if entry.size == size
+                    && entry.modified == modified
+                    && entry.sha256.eq_ignore_ascii_case(expected_sha256)
+                {
+                    return Ok((entry.sha256.clone(), None));
+                }
+            }
+        }
+    }
+
+    #[cfg(test)]
+    VERIFIED_HASH_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+    let bytes = fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let actual_sha = format!("{:x}", Sha256::digest(&bytes));
+    if !expected_sha256.eq_ignore_ascii_case(&actual_sha) {
+        if let Ok(mut cache) = verified_artifact_cache().lock() {
+            cache.remove(path);
+        }
+        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
+    }
+
+    if let Some((size, modified)) = cache_key {
+        if let Ok(mut cache) = verified_artifact_cache().lock() {
+            cache.insert(
+                path.to_path_buf(),
+                VerifiedFileEntry {
+                    size,
+                    modified,
+                    sha256: actual_sha.clone(),
+                },
+            );
+        }
+    }
+
+    Ok((actual_sha, Some(bytes)))
+}
+
+fn verify_installed_artifacts_with_tokenizer_bytes(
     model_path: &Path,
     tokenizer_path: &Path,
     manifest_path: Option<&Path>,
     expected_model_sha256: &str,
     expected_tokenizer_sha256: &str,
     expected_manifest_sha256: &str,
-) -> Result<(String, f32), String> {
-    let actual_model_sha = sha256_file(model_path)?;
-    if !expected_model_sha256.eq_ignore_ascii_case(&actual_model_sha) {
-        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
-    }
-
-    let actual_tokenizer_sha = sha256_file(tokenizer_path)?;
-    if !expected_tokenizer_sha256.eq_ignore_ascii_case(&actual_tokenizer_sha) {
-        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
-    }
+) -> Result<(String, f32, Option<Vec<u8>>), String> {
+    let actual_model_sha = verify_file_sha256_cached(model_path, expected_model_sha256)?;
+    let (_actual_tokenizer_sha, tokenizer_bytes) =
+        verify_tokenizer_sha256_cached(tokenizer_path, expected_tokenizer_sha256)?;
 
     let validated = validate_manifest(manifest_path, expected_manifest_sha256)?;
     if !validated
@@ -332,17 +441,37 @@ fn verify_installed_artifacts(
         return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
     }
 
-    Ok((actual_model_sha, validated.tau))
+    Ok((actual_model_sha, validated.tau, tokenizer_bytes))
+}
+
+#[cfg(test)]
+fn verify_installed_artifacts(
+    model_path: &Path,
+    tokenizer_path: &Path,
+    manifest_path: Option<&Path>,
+    expected_model_sha256: &str,
+    expected_tokenizer_sha256: &str,
+    expected_manifest_sha256: &str,
+) -> Result<(String, f32), String> {
+    let (sha, tau, _) = verify_installed_artifacts_with_tokenizer_bytes(
+        model_path,
+        tokenizer_path,
+        manifest_path,
+        expected_model_sha256,
+        expected_tokenizer_sha256,
+        expected_manifest_sha256,
+    )?;
+    Ok((sha, tau))
 }
 
 fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
     let resolved = resolve_model_paths(data_dir)
         .ok_or_else(|| "Layer 2 PII model not installed".to_string())?;
 
-    let (actual_sha, tau) = if resolved.is_dev_fallback {
-        (sha256_file(&resolved.model_path)?, DEFAULT_TAU)
+    let (actual_sha, tau, tokenizer_bytes) = if resolved.is_dev_fallback {
+        (sha256_file(&resolved.model_path)?, DEFAULT_TAU, None)
     } else {
-        verify_installed_artifacts(
+        verify_installed_artifacts_with_tokenizer_bytes(
             &resolved.model_path,
             &resolved.tokenizer_path,
             resolved.manifest_path.as_deref(),
@@ -352,8 +481,16 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         )?
     };
 
-    let mut tokenizer = Tokenizer::from_file(&resolved.tokenizer_path)
-        .map_err(|e| format!("Failed to load tokenizer: {e}"))?;
+    let mut tokenizer = match tokenizer_bytes {
+        Some(bytes) => {
+            let raw = String::from_utf8(bytes)
+                .map_err(|e| format!("Failed to load tokenizer: invalid UTF-8: {e}"))?;
+            <Tokenizer as std::str::FromStr>::from_str(&raw)
+                .map_err(|e| format!("Failed to load tokenizer: {e}"))?
+        }
+        None => Tokenizer::from_file(&resolved.tokenizer_path)
+            .map_err(|e| format!("Failed to load tokenizer: {e}"))?,
+    };
     // B25: Disable tokenizer-level truncation (e.g. max_length=512) so full text enters sliding window.
     let _ = tokenizer.with_truncation(None);
 
@@ -493,6 +630,7 @@ pub fn remove_pii_filter(data_dir: &Path) -> Result<(), String> {
             *guard = None;
         }
     }
+    clear_verified_artifact_cache();
     let dir = data_dir.join("pii");
     for fname in [PII_MODEL_FILE, PII_TOKENIZER_FILE, PII_MANIFEST_FILE] {
         let p = dir.join(fname);
@@ -626,6 +764,7 @@ pub fn install_pii_filter_async(
                     *guard = None;
                 }
             }
+            clear_verified_artifact_cache();
             ctx.emit("done", "done", PII_MODEL_SIZE, PII_MODEL_SIZE, "");
         },
     );
@@ -3414,5 +3553,179 @@ mod tests {
                 "expected main NER pass + batched B17 pass"
             );
         }
+    }
+
+    #[test]
+    fn test_verified_artifact_cache_hits_invalidates_rejects_tamper_and_resets_on_remove() {
+        use std::sync::atomic::Ordering;
+        use std::time::Duration;
+
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_verified_artifact_cache();
+
+        let root = make_temp_test_dir("verify-artifact-cache");
+        let pii_dir = root.join("pii");
+        fs::create_dir_all(&pii_dir).unwrap();
+
+        let model_bytes = b"cached-model-fixture-bytes-0123456789";
+        let tok_bytes = b"{\"version\":\"1.0\",\"model\":{\"type\":\"WordLevel\",\"vocab\":{}}}";
+        let model_sha = format!("{:x}", Sha256::digest(model_bytes));
+        let tok_sha = format!("{:x}", Sha256::digest(tok_bytes));
+        let manifest_json = format!(r#"{{"sha256":"{model_sha}","tau":0.55}}"#);
+        let manifest_sha = format!("{:x}", Sha256::digest(manifest_json.as_bytes()));
+
+        let model_path = pii_dir.join(PII_MODEL_FILE);
+        let tok_path = pii_dir.join(PII_TOKENIZER_FILE);
+        let manifest_path = pii_dir.join(PII_MANIFEST_FILE);
+
+        fs::write(&model_path, model_bytes).unwrap();
+        fs::write(&tok_path, tok_bytes).unwrap();
+        fs::write(&manifest_path, &manifest_json).unwrap();
+
+        // 1. Cold verification hashes both model and tokenizer and returns tokenizer bytes once
+        let before_cold = VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst);
+        let (sha, tau, tok_opt) = verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap();
+        assert_eq!(sha, model_sha);
+        assert!((tau - 0.55).abs() < 1e-6);
+        assert_eq!(tok_opt.as_deref(), Some(tok_bytes.as_slice()));
+        assert_eq!(
+            VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst) - before_cold,
+            2
+        );
+
+        // 2. Warm reload hits cache for both files (0 hash computations, None tokenizer bytes)
+        let before_warm = VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst);
+        let (sha2, tau2, tok_opt2) = verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap();
+        assert_eq!(sha2, model_sha);
+        assert!((tau2 - 0.55).abs() < 1e-6);
+        assert!(tok_opt2.is_none());
+        assert_eq!(
+            VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst) - before_warm,
+            0
+        );
+
+        // 3. mtime change invalidates cached model entry and triggers re-hash
+        let orig_mtime = fs::metadata(&model_path).unwrap().modified().unwrap();
+        let bumped_mtime = orig_mtime + Duration::from_secs(10);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&model_path)
+            .unwrap()
+            .set_modified(bumped_mtime)
+            .unwrap();
+        let before_mtime = VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst);
+        let (_, _, tok_opt3) = verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap();
+        assert_eq!(
+            VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst) - before_mtime,
+            1
+        );
+        assert!(
+            tok_opt3.is_none(),
+            "unchanged tokenizer should remain cached"
+        );
+
+        // 4. Tampered file with different size invalidates cache and fails closed
+        fs::write(&model_path, b"tampered-shorter").unwrap();
+        let before_size_tamper = VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst);
+        let err = verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap_err();
+        assert_eq!(err, "PII model SHA-256 mismatch (Fail-Closed)");
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+        assert_eq!(
+            VERIFIED_HASH_COMPUTATIONS.load(Ordering::SeqCst) - before_size_tamper,
+            1
+        );
+
+        // Restore valid model and re-populate cache
+        fs::write(&model_path, model_bytes).unwrap();
+        verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap();
+
+        // 5. Same-size tamper with updated mtime invalidates cache and fails closed
+        let mut same_size_tamper = model_bytes.to_vec();
+        same_size_tamper[0] ^= 0xFF;
+        fs::write(&model_path, &same_size_tamper).unwrap();
+        let cur_mtime = fs::metadata(&model_path).unwrap().modified().unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&model_path)
+            .unwrap()
+            .set_modified(cur_mtime + Duration::from_secs(20))
+            .unwrap();
+        let err = verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap_err();
+        assert_eq!(error_code(&err), "PII_MODEL_SHA256_MISMATCH");
+
+        // Restore valid model and warm cache before testing remove_pii_filter()
+        fs::write(&model_path, model_bytes).unwrap();
+        verify_installed_artifacts_with_tokenizer_bytes(
+            &model_path,
+            &tok_path,
+            Some(&manifest_path),
+            &model_sha,
+            &tok_sha,
+            &manifest_sha,
+        )
+        .unwrap();
+        assert!(
+            !verified_artifact_cache().lock().unwrap().is_empty(),
+            "cache should be populated before removal"
+        );
+
+        // 6. remove_pii_filter() clears verified artifact cache
+        remove_pii_filter(&root).unwrap();
+        assert!(
+            verified_artifact_cache().lock().unwrap().is_empty(),
+            "remove_pii_filter must clear verified artifact cache"
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

@@ -510,11 +510,35 @@ for (const [label, css, re] of [
   ['.voice-recovery-icon', cleanPanelsCss, /\.voice-recovery-icon\s*\{[^}]*color:\s*var\(--accent-label\)/s],
   ['.drop-zone.is-hot .drop-zone-icon', cleanModalsCss, /\.drop-zone\.is-hot\s+\.drop-zone-icon\s*\{[^}]*color:\s*var\(--accent-label\)/s],
   ['.ai-override-badge', cleanModalsCss, /\.ai-override-badge\s*\{[^}]*color:\s*var\(--text-soft\)/s],
+  ['.ai-cloud-chip', cleanModalsCss, /\.ai-cloud-chip\s*\{[^}]*color:\s*var\(--text-soft\)/s],
+  ['body.high-contrast .ai-cloud-chip', cleanModalsCss, /body\.high-contrast\s+\.ai-cloud-chip\s*\{[^}]*color:\s*var\(--text-main\)/s],
+  ['@media (prefers-contrast: more) .ai-cloud-chip', cleanModalsCss, /@media\s*\(prefers-contrast:\s*more\)\s*\{[^}]*\.ai-cloud-chip\s*\{[^}]*color:\s*var\(--text-main\)/s],
+  ['.ai-activity-status.is-ok', cleanModalsCss, /\.ai-activity-status\.is-ok\s*\{[^}]*color:\s*var\(--text-ok\)/s],
+  ['.ai-activity-status.is-error', cleanModalsCss, /\.ai-activity-status\.is-error\s*\{[^}]*color:\s*var\(--text-danger-badge\)/s],
   ['.markdown-body a & #settings-modal a', cleanStyleCss, /\.markdown-body\s+a\s*,\s*#settings-modal\s+a\s*\{[^}]*color:\s*var\(--accent-label\)/s],
   ['body.look-paper .markdown-body a', cleanStyleCss, /body\.look-paper\s+\.markdown-body\s+a\s*\{[^}]*color:\s*var\(--accent-hover\)/s],
 ]) {
   assert.ok(re.test(css), `CSS guardrail failed for ${label}`);
 }
+
+// 2h. Guardrail: openAiActivityLogModal() uses semantic status classes (no inline color) and announces Clear via A11y.announce.
+const activityModalMatch = /function\s+openAiActivityLogModal\s*\(\)\s*\{([\s\S]*?)\n\s{2}\}/.exec(appJs);
+assert.ok(activityModalMatch, 'frontend/js/app.js must define openAiActivityLogModal()');
+const activityModalBody = activityModalMatch[1];
+assert.ok(
+  !/right\.style\.color\b/.test(activityModalBody) && !/#ef4444/i.test(activityModalBody),
+  'openAiActivityLogModal() must not assign inline right.style.color or hardcoded #ef4444',
+);
+assert.ok(
+  /ai-activity-status/.test(activityModalBody) &&
+    /is-ok/.test(activityModalBody) &&
+    /is-error/.test(activityModalBody),
+  'openAiActivityLogModal() must apply .ai-activity-status with .is-ok / .is-error classes',
+);
+assert.ok(
+  /clearBtn\.addEventListener\(\s*['"]click['"][\s\S]*?A11y\.announce\([\s\S]*?aiHistoryEmpty[\s\S]*?['"]polite['"]/.test(activityModalBody),
+  'openAiActivityLogModal() Clear handler must call A11y.announce with aiHistoryEmpty in polite mode',
+);
 for (const tok of [
   '--bg-mermaid-gray',
   '--bg-mermaid-gray-header',
@@ -820,6 +844,22 @@ for (const look of LOOKS) {
       assert.notStrictEqual(t['--result-body'], paperOlive['--result-body'], `${id} must override Paper olive --result-body`);
       assert.notStrictEqual(t['--result-close'], paperOlive['--result-close'], `${id} must override Paper olive --result-close`);
     }
+
+    // Req 19: AI Activity Log status labels (.ai-activity-status.is-ok / .is-error on --sheet) and
+    // Settings .ai-cloud-chip (--text-soft on --bg-input default, --text-main on --bg-input in high-contrast) >= 4.5:1
+    for (const [tierId, tok] of [[id, t], [`${id}/hc`, hc]]) {
+      check(`${tierId} .ai-activity-status.is-ok (--text-ok on --sheet)`, contrastOver(tok['--text-ok'], tok['--sheet']), 4.5);
+      check(`${tierId} .ai-activity-status.is-error (--text-danger-badge on --sheet)`, contrastOver(tok['--text-danger-badge'], tok['--sheet']), 4.5);
+    }
+    const chipDefaultRatio = contrastOver(t['--text-soft'], t['--bg-input']);
+    const chipHcRatio = contrastOver(hc['--text-main'], hc['--bg-input']);
+    check(`${id} .ai-cloud-chip (--text-soft on --bg-input)`, chipDefaultRatio, 4.5);
+    check(`${id} .ai-cloud-chip:hover (--text-main on --bg-input)`, contrastOver(t['--text-main'], t['--bg-input']), 4.5);
+    check(`${id}/hc .ai-cloud-chip (--text-main on --bg-input)`, chipHcRatio, 4.5);
+    assert.ok(
+      chipHcRatio > chipDefaultRatio,
+      `${id}/hc .ai-cloud-chip (${chipHcRatio.toFixed(2)}:1) must strictly exceed default AA (${chipDefaultRatio.toFixed(2)}:1)`,
+    );
   }
 }
 

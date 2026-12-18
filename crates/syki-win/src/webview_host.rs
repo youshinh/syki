@@ -81,6 +81,7 @@ const WM_APP_PRELOAD_READY: u32 = WM_APP + 7;
 const WM_APP_CLOSE_ACK: u32 = WM_APP + 8;
 const WM_APP_CONTROLLER_READY: u32 = WM_APP + 9;
 const WM_APP_POST_WAKE: u32 = WM_APP + 10;
+const WM_APP_ENV_READY: u32 = WM_APP + 11;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -880,6 +881,20 @@ impl ResourceWorkerPool {
         });
         let _ = tx.send(job);
     }
+
+    /// Signals idle resource worker threads to exit once queued jobs finish.
+    ///
+    /// Non-blocking: drops the channel sender without joining threads on the UI
+    /// thread. The next deferred resource request lazily respawns `RESOURCE_WORKERS`.
+    fn shutdown(&self) {
+        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(tx);
+    }
+
+    #[cfg(test)]
+    fn has_workers(&self) -> bool {
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
 }
 
 fn serialize_rpc_response(resp: &RpcResponse) -> String {
@@ -980,7 +995,7 @@ fn spawn_rpc_workers(
 /// 2 interactive search workers spawned lazily on the first [`RpcLane::Search`] call, and
 /// 4 blocking workers spawned lazily on the first [`RpcLane::Blocking`] call.
 struct RpcWorkerPool {
-    fast_tx: Mutex<mpsc::Sender<RpcRequest>>,
+    fast_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     session_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     io_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     search_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
@@ -1005,7 +1020,7 @@ impl RpcWorkerPool {
             Arc::clone(&notify),
         );
         Self {
-            fast_tx: Mutex::new(fast_tx),
+            fast_tx: Mutex::new(Some(fast_tx)),
             session_tx: Mutex::new(None),
             io_tx: Mutex::new(None),
             search_tx: Mutex::new(None),
@@ -1023,7 +1038,15 @@ impl RpcWorkerPool {
         match serde_json::from_str::<RpcRequest>(raw_json) {
             Ok(req) => match (self.lane_classifier)(req.method.as_str()) {
                 RpcLane::Fast => {
-                    let tx = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut slot = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let tx = slot.get_or_insert_with(|| {
+                        spawn_rpc_workers(
+                            FAST_RPC_WORKERS,
+                            Arc::clone(&self.rpc_handler),
+                            Arc::clone(&self.event_queue),
+                            Arc::clone(&self.notify),
+                        )
+                    });
                     let _ = tx.send(req);
                 }
                 RpcLane::Session => {
@@ -1086,6 +1109,43 @@ impl RpcWorkerPool {
         }
     }
 
+    /// Signals all active lane worker threads to exit once queued requests drain.
+    ///
+    /// Non-blocking: drops each lane's channel sender without joining threads on
+    /// the UI thread. Subsequent `submit_raw` calls lazily respawn lanes on demand.
+    fn shutdown(&self) {
+        let fast = self
+            .fast_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let session = self
+            .session_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let io = self.io_tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let search = self
+            .search_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let blocking = self
+            .blocking_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop((fast, session, io, search, blocking));
+    }
+
+    #[cfg(test)]
+    fn has_fast_pool(&self) -> bool {
+        self.fast_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     #[cfg(test)]
     fn has_session_pool(&self) -> bool {
         self.session_tx
@@ -1116,6 +1176,28 @@ impl RpcWorkerPool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
+    }
+}
+
+fn shutdown_host_worker_pools(
+    rpc_pool: &Mutex<Option<Arc<RpcWorkerPool>>>,
+    resource_pool: &Mutex<Option<Arc<ResourceWorkerPool>>>,
+) {
+    let rpc = rpc_pool
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned();
+    if let Some(pool) = rpc {
+        pool.shutdown();
+    }
+    let res = resource_pool
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned();
+    if let Some(pool) = res {
+        pool.shutdown();
     }
 }
 
@@ -1491,6 +1573,9 @@ struct WindowState {
     reattach_cache: Arc<Mutex<CachedReattachState>>,
     boot_membrane_traced: Cell<bool>,
     startup_t0: std::time::Instant,
+    startup_preload_rx: RefCell<Option<mpsc::Receiver<String>>>,
+    pending_attach_on_env_ready: Cell<bool>,
+    startup_error: Rc<RefCell<Option<String>>>,
 }
 
 impl WindowState {
@@ -1635,18 +1720,29 @@ struct FileMetaStamp {
 }
 
 impl FileMetaStamp {
-    fn from_path(path: &std::path::Path) -> Self {
-        match std::fs::metadata(path) {
-            Ok(meta) if !meta.is_dir() => Self {
+    fn from_metadata(meta: &std::fs::Metadata) -> Self {
+        if meta.is_dir() {
+            Self::default()
+        } else {
+            Self {
                 exists: true,
                 modified: meta.modified().ok(),
                 len: meta.len(),
-            },
-            _ => Self {
-                exists: false,
-                modified: None,
-                len: 0,
-            },
+            }
+        }
+    }
+
+    fn from_file(file: &std::fs::File) -> Self {
+        match file.metadata() {
+            Ok(meta) => Self::from_metadata(&meta),
+            Err(_) => Self::default(),
+        }
+    }
+
+    fn from_path(path: &std::path::Path) -> Self {
+        match std::fs::metadata(path) {
+            Ok(meta) => Self::from_metadata(&meta),
+            Err(_) => Self::default(),
         }
     }
 }
@@ -1689,14 +1785,14 @@ fn parse_restore_session_from_config_value(cfg_val: Option<&serde_json::Value>) 
 
 impl CachedReattachState {
     fn from_startup(
-        data_dir: &std::path::Path,
         startup_cfg: &StartupConfigSnapshot,
         boot_membrane: BootMembraneSnapshot,
+        session_meta: FileMetaStamp,
     ) -> Self {
         Self {
             config_json: startup_cfg.raw_json.clone(),
-            config_meta: FileMetaStamp::from_path(&data_dir.join("config.json")),
-            session_meta: FileMetaStamp::from_path(&data_dir.join("session.json")),
+            config_meta: startup_cfg.config_meta.clone(),
+            session_meta,
             restore_session: parse_restore_session_from_config_value(
                 startup_cfg.parsed_val.as_ref(),
             ),
@@ -1870,7 +1966,7 @@ fn read_boot_membrane_snapshot(
     data_dir: &std::path::Path,
     cfg_val: Option<&serde_json::Value>,
     startup_file: Option<&std::path::Path>,
-) -> BootMembraneSnapshot {
+) -> (BootMembraneSnapshot, FileMetaStamp) {
     let palette = BootMembranePalette::from_config_value(cfg_val);
     let font_px = parse_font_px_from_config_value(cfg_val);
     let restore_session = parse_restore_session_from_config_value(cfg_val);
@@ -1892,34 +1988,56 @@ fn read_boot_membrane_snapshot(
                 loaded.content[..end].to_string()
             })
             .unwrap_or_default();
-        return BootMembraneSnapshot {
-            title,
-            content,
-            palette,
-            font_px,
-        };
-    }
-
-    if restore_session {
-        if let Some((title, content)) =
-            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-                .load_active_tab_preview(BOOT_MEMBRANE_MAX_PREVIEW_BYTES)
-        {
-            return BootMembraneSnapshot {
+        return (
+            BootMembraneSnapshot {
                 title,
                 content,
                 palette,
                 font_px,
-            };
-        }
+            },
+            FileMetaStamp::default(),
+        );
     }
 
-    BootMembraneSnapshot {
-        title: "Untitled".to_string(),
-        content: String::new(),
-        palette,
-        font_px,
+    if restore_session {
+        let (preview, meta_opt) =
+            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                .load_active_tab_preview_with_metadata(BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
+        let session_meta = meta_opt
+            .as_ref()
+            .map(FileMetaStamp::from_metadata)
+            .unwrap_or_default();
+        if let Some((title, content)) = preview {
+            return (
+                BootMembraneSnapshot {
+                    title,
+                    content,
+                    palette,
+                    font_px,
+                },
+                session_meta,
+            );
+        }
+        return (
+            BootMembraneSnapshot {
+                title: "Untitled".to_string(),
+                content: String::new(),
+                palette,
+                font_px,
+            },
+            session_meta,
+        );
     }
+
+    (
+        BootMembraneSnapshot {
+            title: "Untitled".to_string(),
+            content: String::new(),
+            palette,
+            font_px,
+        },
+        FileMetaStamp::default(),
+    )
 }
 
 fn compose_boot_membrane_view(
@@ -2442,20 +2560,7 @@ struct PreloadSeed {
 fn prepaint_preload_hooks_js() -> &'static str {
     static HOOKS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HOOKS.get_or_init(|| {
-        let mut out = String::with_capacity(4096);
-        for path in ["/__boot_head.js", "/js/boot_look.js"] {
-            if let Some(asset) = crate::assets::resolve_static_asset(path) {
-                let bytes = crate::assets::decode_asset_arc(asset);
-                if let Ok(src) = std::str::from_utf8(&bytes) {
-                    let trimmed = src.trim();
-                    if !trimmed.is_empty() {
-                        out.push_str(trimmed);
-                        out.push_str(";\n");
-                    }
-                }
-            }
-        }
-        out
+        crate::assets::decode_coordinated_utf8_assets(&["/__boot_head.js", "/js/boot_look.js"])
     })
 }
 
@@ -2613,6 +2718,7 @@ pub(crate) fn parse_tray_resident_from_json(raw: &str) -> bool {
 struct StartupConfigSnapshot {
     raw_json: Option<String>,
     parsed_val: Option<serde_json::Value>,
+    config_meta: FileMetaStamp,
     main_hk: String,
     qc_hk: String,
     idle_detach_ms: u32,
@@ -2620,18 +2726,27 @@ struct StartupConfigSnapshot {
 }
 
 fn read_startup_config_snapshot(data_dir: &std::path::Path) -> StartupConfigSnapshot {
-    let (raw_json, val) = match std::fs::read_to_string(data_dir.join("config.json")) {
-        Ok(raw) => {
-            let trimmed = raw.trim();
-            if trimmed.is_empty() {
-                (None, None)
-            } else if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
-                (Some(raw), Some(parsed))
-            } else {
-                (None, None)
+    use std::io::Read as _;
+
+    let (raw_json, val, config_meta) = match std::fs::File::open(data_dir.join("config.json")) {
+        Ok(mut file) => {
+            let meta = FileMetaStamp::from_file(&file);
+            let mut raw = String::new();
+            match file.read_to_string(&mut raw) {
+                Ok(_) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        (None, None, meta)
+                    } else if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                        (Some(raw), Some(parsed), meta)
+                    } else {
+                        (None, None, meta)
+                    }
+                }
+                Err(_) => (None, None, meta),
             }
         }
-        Err(_) => (None, None),
+        Err(_) => (None, None, FileMetaStamp::default()),
     };
     let main_hk = val
         .as_ref()
@@ -2663,6 +2778,7 @@ fn read_startup_config_snapshot(data_dir: &std::path::Path) -> StartupConfigSnap
     StartupConfigSnapshot {
         raw_json,
         parsed_val: val,
+        config_meta,
         main_hk,
         qc_hk,
         idle_detach_ms,
@@ -3518,22 +3634,44 @@ fn cancel_detach_timers(hwnd: HWND) {
     }
 }
 
-fn reattach_detached_webview(hwnd: HWND, state: &WindowState, upgrade_visible_if_in_flight: bool) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnvReadyAction {
+    /// Store the newly created WebView2 environment and attach the controller.
+    AttachController,
+    /// Ignore because the window is closing or already initialized.
+    Ignore,
+    /// Record startup failure and destroy the window so the message loop exits with an error.
+    FailAndDestroy,
+}
+
+fn decide_env_ready_action(is_closing: bool, has_env: bool, env_ok: bool) -> EnvReadyAction {
+    if is_closing || has_env {
+        EnvReadyAction::Ignore
+    } else if env_ok {
+        EnvReadyAction::AttachController
+    } else {
+        EnvReadyAction::FailAndDestroy
+    }
+}
+
+fn reattach_detached_webview(hwnd: HWND, state: &WindowState) {
+    if state.close_handshake.is_closing() {
+        return;
+    }
     let env_opt = state.environment.borrow().clone();
     if let Some(env) = env_opt.as_ref() {
         crate::assets::prewarm_boot_assets();
         let cached_seed = state.build_cached_preload_seed();
-        let attached = attach_webview_controller(
+        let _ = attach_webview_controller(
             hwnd,
             env,
             state,
             false,
             PreloadSource::BuildFresh(cached_seed),
         );
-        if upgrade_visible_if_in_flight && matches!(attached, Ok(false)) {
-            state.preload.upgrade_visible();
-        }
         spawn_async_reattach_cache_refresh(hwnd, state);
+    } else {
+        state.pending_attach_on_env_ready.set(true);
     }
 }
 
@@ -3761,6 +3899,63 @@ extern "system" fn host_wnd_proc(
             write_perf_trace_event("preload_ready", t0.elapsed().as_secs_f64() * 1000.0);
             LRESULT(0)
         }
+        WM_APP_ENV_READY => {
+            let boxed = l_param.0 as *mut Result<ICoreWebView2Environment, windows::core::Error>;
+            if !boxed.is_null() {
+                let res = unsafe { *Box::from_raw(boxed) };
+                let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+                if !ptr.is_null() {
+                    let state = unsafe { &*ptr };
+                    let action = decide_env_ready_action(
+                        state.close_handshake.is_closing(),
+                        state.environment.borrow().is_some(),
+                        res.is_ok(),
+                    );
+                    match (action, res) {
+                        (EnvReadyAction::AttachController, Ok(environment)) => {
+                            write_perf_trace_event(
+                                "env_ready",
+                                state.startup_t0.elapsed().as_secs_f64() * 1000.0,
+                            );
+                            *state.environment.borrow_mut() = Some(environment.clone());
+                            let _ = state.pending_attach_on_env_ready.replace(false);
+                            let preload_source = match state.startup_preload_rx.borrow_mut().take()
+                            {
+                                Some(rx) => PreloadSource::Pending(rx),
+                                None => {
+                                    PreloadSource::BuildFresh(state.build_cached_preload_seed())
+                                }
+                            };
+                            // Never block controller creation on preload script generation; hand
+                            // off the channel to PreloadCoordinator so controller creation overlaps
+                            // with preload.
+                            write_perf_trace_event("preload_join_wait_ms", 0.0);
+                            if let Err(err) = attach_webview_controller(
+                                hwnd,
+                                &environment,
+                                state,
+                                false,
+                                preload_source,
+                            ) {
+                                *state.startup_error.borrow_mut() = Some(err.to_string());
+                                unsafe {
+                                    let _ = DestroyWindow(hwnd);
+                                }
+                            }
+                        }
+                        (EnvReadyAction::FailAndDestroy, Err(err)) => {
+                            *state.startup_error.borrow_mut() =
+                                Some(webview2_com::Error::WindowsError(err).to_string());
+                            unsafe {
+                                let _ = DestroyWindow(hwnd);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_APP_CONTROLLER_READY => {
             let boxed = l_param.0 as *mut Result<ICoreWebView2Controller, windows::core::Error>;
             if !boxed.is_null() {
@@ -3813,7 +4008,7 @@ extern "system" fn host_wnd_proc(
                         let _ = InvalidateRect(Some(hwnd), None, false);
                         let _ = UpdateWindow(hwnd);
                     }
-                    reattach_detached_webview(hwnd, state, true);
+                    reattach_detached_webview(hwnd, state);
                 } else {
                     let frontend_ready = state.frontend_ready.is_ready();
                     run_attached_activate_step(
@@ -3906,7 +4101,7 @@ extern "system" fn host_wnd_proc(
                 drop(canvas);
                 match action {
                     EnsureAttachedAction::Reattach => {
-                        reattach_detached_webview(hwnd, state, false);
+                        reattach_detached_webview(hwnd, state);
                     }
                     EnsureAttachedAction::ResumeFromSuspended => {
                         let wv3 = state.webview_3.borrow().clone();
@@ -4043,6 +4238,7 @@ extern "system" fn host_wnd_proc(
                             }
                             crate::quick_capture::evict_hidden_quick_capture_popup();
                             crate::assets::clear_asset_cache();
+                            shutdown_host_worker_pools(&state.rpc_pool, &state.resource_pool);
                             invoke_detach_callback(&state.on_detach);
                             unsafe {
                                 let _ = SetTimer(
@@ -4375,7 +4571,7 @@ pub fn run_webview_host_with_handle(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| syki_core::rpc::RuntimeEnv::from_env().data_dir);
     let startup_cfg = read_startup_config_snapshot(&data_dir);
-    let boot_membrane_init = read_boot_membrane_snapshot(
+    let (boot_membrane_init, startup_session_meta) = read_boot_membrane_snapshot(
         &data_dir,
         startup_cfg.parsed_val.as_ref(),
         config.startup_file.as_deref(),
@@ -4386,9 +4582,9 @@ pub fn run_webview_host_with_handle(
         0i32
     };
     let reattach_cache = Arc::new(Mutex::new(CachedReattachState::from_startup(
-        &data_dir,
         &startup_cfg,
         boot_membrane_init,
+        startup_session_meta,
     )));
     let init_main_hk = startup_cfg.main_hk;
     let init_qc_hk = startup_cfg.qc_hk;
@@ -4415,6 +4611,7 @@ pub fn run_webview_host_with_handle(
     let nav_ready = Arc::new(AtomicBool::new(false));
     let frontend_ready = Arc::new(FrontendReadySignal::new());
     let event_pump_scheduled = Arc::new(AtomicBool::new(false));
+    let startup_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let lane_classifier = lane_classifier.unwrap_or_else(|| Arc::new(classify_rpc_lane));
     let boxed_state = Box::new(WindowState {
         controller: Rc::clone(&controller_slot),
@@ -4457,6 +4654,9 @@ pub fn run_webview_host_with_handle(
         reattach_cache: Arc::clone(&reattach_cache),
         boot_membrane_traced: Cell::new(false),
         startup_t0,
+        startup_preload_rx: RefCell::new(None),
+        pending_attach_on_env_ready: Cell::new(false),
+        startup_error: Rc::clone(&startup_error),
     });
     let state_ptr = Box::into_raw(boxed_state);
     unsafe {
@@ -4527,49 +4727,46 @@ pub fn run_webview_host_with_handle(
         });
         prx
     };
+    *unsafe { &*state_ptr }.startup_preload_rx.borrow_mut() = Some(preload_rx);
     write_perf_trace_event(
         "environment_create_started",
         startup_t0.elapsed().as_secs_f64() * 1000.0,
     );
-    let environment = {
-        let (tx, rx) = mpsc::channel();
-        let user_data_for_env = user_data_str;
-        CreateCoreWebView2EnvironmentCompletedHandler::wait_for_async_operation(
-            Box::new(move |handler| unsafe {
-                let user_data_w = CoTaskMemPWSTR::from(user_data_for_env.as_str());
-                let opts = webview2_com::CoreWebView2EnvironmentOptions::default();
-                opts.set_additional_browser_arguments(browser_args_for_env.clone());
-                let opts_iface: ICoreWebView2EnvironmentOptions = opts.into();
-                CreateCoreWebView2EnvironmentWithOptions(
-                    PCWSTR::null(),
-                    *user_data_w.as_ref().as_pcwstr(),
-                    &opts_iface,
-                    &handler,
+    let env_hwnd_raw = hwnd.0 as isize;
+    let env_handler =
+        CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(move |error_code, env| {
+            let res: Result<ICoreWebView2Environment, windows::core::Error> = match error_code {
+                Ok(()) => env.ok_or_else(|| windows::core::Error::from(E_POINTER)),
+                Err(err) => Err(err),
+            };
+            let boxed = Box::into_raw(Box::new(res));
+            let posted = unsafe {
+                PostMessageW(
+                    Some(HWND(env_hwnd_raw as *mut _)),
+                    WM_APP_ENV_READY,
+                    WPARAM(0),
+                    LPARAM(boxed as isize),
                 )
-                .map_err(webview2_com::Error::WindowsError)
-            }),
-            Box::new(move |error_code, env| {
-                error_code?;
-                let _ = tx.send(env.ok_or_else(|| windows::core::Error::from(E_POINTER)));
-                Ok(())
-            }),
-        )?;
-        rx.recv().map_err(|_| webview2_com::Error::SendError)??
-    };
-    write_perf_trace_event("env_ready", startup_t0.elapsed().as_secs_f64() * 1000.0);
+            };
+            if posted.is_err() {
+                let _ = unsafe { Box::from_raw(boxed) };
+            }
+            Ok(())
+        }));
+    unsafe {
+        let user_data_w = CoTaskMemPWSTR::from(user_data_str.as_str());
+        let opts = webview2_com::CoreWebView2EnvironmentOptions::default();
+        opts.set_additional_browser_arguments(browser_args_for_env);
+        let opts_iface: ICoreWebView2EnvironmentOptions = opts.into();
+        CreateCoreWebView2EnvironmentWithOptions(
+            PCWSTR::null(),
+            *user_data_w.as_ref().as_pcwstr(),
+            &opts_iface,
+            &env_handler,
+        )
+        .map_err(webview2_com::Error::WindowsError)?;
+    }
 
-    *env_slot.borrow_mut() = Some(environment.clone());
-    let state_ref = unsafe { &*state_ptr };
-    // Never block controller creation on preload script generation; hand off the
-    // channel to PreloadCoordinator so controller creation overlaps with preload.
-    write_perf_trace_event("preload_join_wait_ms", 0.0);
-    let _ = attach_webview_controller(
-        hwnd,
-        &environment,
-        state_ref,
-        false,
-        PreloadSource::Pending(preload_rx),
-    )?;
     let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
     let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);
     // Offload Shell_NotifyIconW to a background thread so Explorer IPC never blocks
@@ -4604,6 +4801,10 @@ pub fn run_webview_host_with_handle(
                 DispatchMessageW(&msg);
             },
         }
+    }
+
+    if let Some(err) = startup_error.borrow_mut().take() {
+        return Err(err.into());
     }
 
     Ok(())
@@ -5485,6 +5686,127 @@ mod tests {
     }
 
     #[test]
+    fn rpc_worker_pool_shutdown_clears_all_lanes_drains_inflight_and_respawns_on_reattach() {
+        let enter_barrier = Arc::new(std::sync::Barrier::new(2));
+        let release_barrier = Arc::new(std::sync::Barrier::new(2));
+        let enter_cb = Arc::clone(&enter_barrier);
+        let release_cb = Arc::clone(&release_barrier);
+
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, notify_rx) = new_notify_channel();
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if req.id == "inflight-fast" {
+                    enter_cb.wait();
+                    release_cb.wait();
+                }
+                RpcResponse::ok(&req.id, serde_json::json!({ "method": req.method }))
+            });
+
+        let classifier: RpcLaneClassifier = Arc::new(|method: &str| match method {
+            "mFast" => RpcLane::Fast,
+            "mSession" => RpcLane::Session,
+            "mIo" => RpcLane::Io,
+            "mSearch" => RpcLane::Search,
+            _ => RpcLane::Blocking,
+        });
+
+        let pool = RpcWorkerPool::new(handler, classifier, Arc::clone(&event_queue), notify);
+        assert!(pool.has_fast_pool());
+
+        // Populate all 5 lanes so every lane has active worker threads.
+        for (id, method) in [
+            ("warm-session", "mSession"),
+            ("warm-io", "mIo"),
+            ("warm-search", "mSearch"),
+            ("warm-blocking", "mBlocking"),
+        ] {
+            pool.submit_raw(&format!(
+                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
+            ));
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("warm lane RPC should complete");
+        }
+        event_queue.lock().unwrap().clear();
+        assert!(pool.has_fast_pool());
+        assert!(pool.has_session_pool());
+        assert!(pool.has_io_pool());
+        assert!(pool.has_search_pool());
+        assert!(pool.has_blocking_pool());
+
+        // Hold one in-flight fast RPC across detach shutdown.
+        pool.submit_raw(r#"{"id":"inflight-fast","method":"mFast","params":{}}"#);
+        enter_barrier.wait();
+
+        let t0 = std::time::Instant::now();
+        pool.shutdown();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(50),
+            "RpcWorkerPool::shutdown must remain non-blocking"
+        );
+        assert!(!pool.has_fast_pool());
+        assert!(!pool.has_session_pool());
+        assert!(!pool.has_io_pool());
+        assert!(!pool.has_search_pool());
+        assert!(!pool.has_blocking_pool());
+
+        // Release the in-flight RPC and confirm it finishes cleanly without dropping its reply.
+        release_barrier.wait();
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("in-flight RPC must still deliver reply after shutdown");
+        let inflight_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("in-flight reply queued");
+        let parsed: RpcResponse = serde_json::from_str(&inflight_reply).unwrap();
+        assert!(parsed.ok);
+        assert_eq!(parsed.id, "inflight-fast");
+
+        // Reattach: repeated cycles lazily respawn every lane and deliver replies cleanly.
+        for cycle in 0..2 {
+            for (suffix, method) in [
+                ("fast", "mFast"),
+                ("session", "mSession"),
+                ("io", "mIo"),
+                ("search", "mSearch"),
+                ("blocking", "mBlocking"),
+            ] {
+                let id = format!("reattach-{cycle}-{suffix}");
+                pool.submit_raw(&format!(
+                    r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
+                ));
+                notify_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("respawned lane RPC should complete");
+                let raw = event_queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("respawned reply queued");
+                let resp: RpcResponse = serde_json::from_str(&raw).unwrap();
+                assert!(resp.ok);
+                assert_eq!(resp.id, id);
+            }
+            assert!(pool.has_fast_pool());
+            assert!(pool.has_session_pool());
+            assert!(pool.has_io_pool());
+            assert!(pool.has_search_pool());
+            assert!(pool.has_blocking_pool());
+
+            pool.shutdown();
+            assert!(!pool.has_fast_pool());
+            assert!(!pool.has_session_pool());
+            assert!(!pool.has_io_pool());
+            assert!(!pool.has_search_pool());
+            assert!(!pool.has_blocking_pool());
+        }
+    }
+
+    #[test]
     fn reclassified_blocking_rpcs_do_not_stall_fast_interactive_rpcs() {
         let heavy_methods = [
             "ptyStartWithOptions",
@@ -5992,6 +6314,90 @@ mod tests {
             active_pending_ids.remove(&batch[0].id).is_none(),
             "stale completion after detach must be ignored safely"
         );
+    }
+
+    #[test]
+    fn resource_worker_pool_shutdown_drains_inflight_and_respawns_lazily() {
+        let enter_barrier = Arc::new(std::sync::Barrier::new(2));
+        let release_barrier = Arc::new(std::sync::Barrier::new(2));
+        let enter_cb = Arc::clone(&enter_barrier);
+        let release_cb = Arc::clone(&release_barrier);
+
+        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Arc::new(Mutex::new(wake_tx));
+        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = wake_tx.lock().unwrap().send(());
+        });
+
+        let handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
+            if req.rel_path.contains("hold.png") {
+                enter_cb.wait();
+                release_cb.wait();
+            }
+            Some(ResourceResponse::simple(200, "image/png", b"OK".to_vec()))
+        }));
+
+        let pool = ResourceWorkerPool::new(
+            handler,
+            Arc::clone(&completed_queue),
+            Arc::clone(&pump_scheduled),
+            post_wake,
+        );
+        assert!(!pool.has_workers());
+
+        pool.submit(ResourceJob {
+            id: 10,
+            request: DynamicRouteRequest::get("/api/image?path=hold.png"),
+        });
+        enter_barrier.wait();
+        assert!(pool.has_workers());
+
+        let t0 = std::time::Instant::now();
+        pool.shutdown();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(50),
+            "ResourceWorkerPool::shutdown must remain non-blocking"
+        );
+        assert!(!pool.has_workers());
+
+        // In-flight resource job must still complete cleanly after shutdown.
+        release_barrier.wait();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("in-flight resource job should finish");
+        let (batch, _) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 10);
+
+        // Next submission lazily respawns workers.
+        pool.submit(ResourceJob {
+            id: 11,
+            request: DynamicRouteRequest::get("/api/image?path=after-reattach.png"),
+        });
+        assert!(pool.has_workers());
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("respawned resource worker should complete job");
+        let (batch2, _) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert_eq!(batch2.len(), 1);
+        assert_eq!(batch2[0].id, 11);
+
+        // Helper drains both pools safely and tolerates uninitialized slots.
+        let rpc_slot: Mutex<Option<Arc<RpcWorkerPool>>> = Mutex::new(None);
+        let res_slot: Mutex<Option<Arc<ResourceWorkerPool>>> = Mutex::new(Some(Arc::new(pool)));
+        shutdown_host_worker_pools(&rpc_slot, &res_slot);
+        assert!(!res_slot.lock().unwrap().as_ref().unwrap().has_workers());
     }
 
     #[test]
@@ -7206,9 +7612,9 @@ mod tests {
         .unwrap();
 
         let startup_cfg = read_startup_config_snapshot(&dir);
-        let boot_membrane =
+        let (boot_membrane, session_meta) =
             read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
-        let cache = CachedReattachState::from_startup(&dir, &startup_cfg, boot_membrane);
+        let cache = CachedReattachState::from_startup(&startup_cfg, boot_membrane, session_meta);
         assert_eq!(cache.config_json.as_deref(), Some(cfg_raw));
         assert_eq!(cache.boot_membrane.title, "Cached.md");
         assert_eq!(cache.boot_membrane.content, "hello cached");
@@ -7249,12 +7655,12 @@ mod tests {
         std::fs::write(dir.join("session.json"), sess_v1).unwrap();
 
         let startup_cfg = read_startup_config_snapshot(&dir);
-        let boot_membrane =
+        let (boot_membrane, session_meta) =
             read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
         let cache = Arc::new(Mutex::new(CachedReattachState::from_startup(
-            &dir,
             &startup_cfg,
             boot_membrane,
+            session_meta,
         )));
         let tray_resident = Arc::new(AtomicBool::new(startup_cfg.tray_resident));
 
@@ -7663,5 +8069,71 @@ mod tests {
         );
         assert_eq!(resume_calls.get(), 1);
         assert_eq!(normal_mem_calls.get(), 1);
+    }
+
+    #[test]
+    fn env_ready_decision_handles_normal_early_close_duplicate_and_error() {
+        assert_eq!(
+            decide_env_ready_action(false, false, true),
+            EnvReadyAction::AttachController
+        );
+        assert_eq!(
+            decide_env_ready_action(false, false, false),
+            EnvReadyAction::FailAndDestroy
+        );
+        assert_eq!(
+            decide_env_ready_action(true, false, true),
+            EnvReadyAction::Ignore
+        );
+        assert_eq!(
+            decide_env_ready_action(true, false, false),
+            EnvReadyAction::Ignore
+        );
+        assert_eq!(
+            decide_env_ready_action(false, true, true),
+            EnvReadyAction::Ignore
+        );
+    }
+
+    #[test]
+    fn startup_meta_captured_from_open_handles_without_path_restat() {
+        let dir = std::env::temp_dir().join(format!("syki_startup_meta_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_raw = r#"{"appearance":{"look":"ink","accent":"olive"},"general":{"fontSize":15}}"#;
+        let sess_raw =
+            r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Memo.md","content":"hello"}]}"#;
+        std::fs::write(dir.join("config.json"), cfg_raw).unwrap();
+        std::fs::write(dir.join("session.json"), sess_raw).unwrap();
+
+        let startup_cfg = read_startup_config_snapshot(&dir);
+        let (boot_membrane, session_meta) =
+            read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+
+        // Delete both files before constructing CachedReattachState::from_startup to prove
+        // it reuses metadata captured from the open handles and performs zero path stats.
+        std::fs::remove_file(dir.join("config.json")).unwrap();
+        std::fs::remove_file(dir.join("session.json")).unwrap();
+
+        let cache = CachedReattachState::from_startup(&startup_cfg, boot_membrane, session_meta);
+        assert!(cache.config_meta.exists);
+        assert_eq!(cache.config_meta.len, cfg_raw.len() as u64);
+        assert!(cache.session_meta.exists);
+        assert_eq!(cache.session_meta.len, sess_raw.len() as u64);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_reentrant_attach_keeps_effective_visible_false_until_frontend_ready() {
+        let coord = PreloadCoordinator::new();
+        let g1 = coord
+            .try_begin_attach(false)
+            .expect("initial detached attach starts hidden");
+        // Re-entrant detached WM_APP_ACTIVATE while attach is already in flight calls
+        // try_begin_attach(false) -> None and must not upgrade visibility before frontend_ready.
+        assert!(coord.try_begin_attach(false).is_none());
+        assert!(!coord.effective_visible(g1));
     }
 }
