@@ -5223,6 +5223,7 @@
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
       secondaryPreviewPane.innerHTML = '';
     }
+    closeAgentMermaidOverlay({ restoreFocus: false });
     if (secondaryAgentPane) secondaryAgentPane.classList.add('hidden');
     if (btnToggleSplit) btnToggleSplit.classList.remove('active');
     if (btnAgentSide) btnAgentSide.classList.remove('active');
@@ -5345,6 +5346,48 @@
     }
   }
 
+  let agentMermaidOverlayOpener = null;
+  let agentMermaidOverlayTitleSeq = 0;
+
+  function closeAgentMermaidOverlay(opts) {
+    const o = opts || {};
+    const shouldRestoreFocus = o.restoreFocus !== false;
+    const overlay = secondaryAgentPane && typeof secondaryAgentPane.querySelector === 'function'
+      ? secondaryAgentPane.querySelector('.agent-mermaid-overlay')
+      : null;
+    if (!overlay) {
+      agentMermaidOverlayOpener = null;
+      return false;
+    }
+    const opener = agentMermaidOverlayOpener;
+    agentMermaidOverlayOpener = null;
+    clearMermaidFocusIfPending(secondaryAgentPane, null, 0);
+    if (overlay.parentElement) {
+      overlay.parentElement.removeChild(overlay);
+    }
+    if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+      window.A11y.unregisterDialog(overlay, { doc: document, restoreFocus: shouldRestoreFocus });
+    } else if (shouldRestoreFocus) {
+      const canFocus = (el) => {
+        if (!el || el === document.body || el.disabled || typeof el.focus !== 'function') return false;
+        if (el.isConnected === false) return false;
+        if (el.classList && el.classList.contains('hidden')) return false;
+        if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+        if (typeof el.getBoundingClientRect === 'function') {
+          const r = el.getBoundingClientRect();
+          if (!r || r.width <= 0 || r.height <= 0) return false;
+        }
+        return true;
+      };
+      const fallbackBtn = document.getElementById('btn-pty-mermaid-preview');
+      const target = canFocus(opener)
+        ? opener
+        : (canFocus(fallbackBtn) ? fallbackBtn : editorEl);
+      if (target && typeof target.focus === 'function') target.focus();
+    }
+    return true;
+  }
+
   async function showAgentMermaidOverlay() {
     const ctrl = ensureAgentController();
     if (!ctrl || !secondaryAgentPane) return;
@@ -5358,6 +5401,13 @@
       }
       return;
     }
+    const existingBeforeLoad = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
+    const activeBeforeOpen = document.activeElement;
+    const opener = existingBeforeLoad
+      ? (agentMermaidOverlayOpener || document.getElementById('btn-pty-mermaid-preview'))
+      : ((activeBeforeOpen && activeBeforeOpen !== document.body && !(activeBeforeOpen.closest && activeBeforeOpen.closest('.agent-mermaid-overlay')))
+        ? activeBeforeOpen
+        : document.getElementById('btn-pty-mermaid-preview'));
     let agentFocusRestoreSeq = 0;
     if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === secondaryAgentPane) {
       if (pendingMermaidFocusRestore.bound || pendingMermaidFocusRestore.cardIndex >= blocks.length) {
@@ -5369,15 +5419,29 @@
     }
     await ensureMermaidLibraries();
     const prev = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
-    if (prev && prev.parentElement) prev.parentElement.removeChild(prev);
+    if (prev) {
+      if (prev.parentElement) prev.parentElement.removeChild(prev);
+      if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+        window.A11y.unregisterDialog(prev, { doc: document, restoreFocus: false });
+      }
+    }
+    agentMermaidOverlayOpener = opener || null;
 
+    const titleId = `agent-mermaid-overlay-title-${++agentMermaidOverlayTitleSeq}`;
     const overlay = document.createElement('div');
     overlay.className = 'agent-mermaid-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('data-a11y-dialog', 'true');
+    overlay.setAttribute('aria-labelledby', titleId);
 
     const bar = document.createElement('div');
     bar.className = 'agent-mermaid-bar';
     const label = document.createElement('span');
-    label.textContent = blocks.length > 1 ? `Mermaid Preview (${blocks.length})` : 'Mermaid Preview';
+    label.id = titleId;
+    label.textContent = blocks.length > 1
+      ? t('agentMermaidOverlayTitleMulti', { count: blocks.length })
+      : t('agentMermaidOverlayTitle', 'Mermaid Preview');
     bar.appendChild(label);
 
     const actions = document.createElement('div');
@@ -5392,16 +5456,19 @@
     insertBtn.onclick = () => {
       const md = blocks.map((c) => '```mermaid\n' + c + '\n```').join('\n\n');
       if (agentBridge) agentBridge.insertTextIntoLeftNote(md);
-      if (overlay.parentElement) overlay.parentElement.removeChild(overlay);
+      closeAgentMermaidOverlay({ restoreFocus: true });
     };
     actions.appendChild(insertBtn);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'agent-launcher-btn';
+    const closeLabel = t('agentMermaidCloseBtn', 'Close Mermaid preview');
+    closeBtn.setAttribute('aria-label', closeLabel);
+    closeBtn.setAttribute('title', closeLabel);
     closeBtn.textContent = '×';
     closeBtn.onclick = () => {
-      if (overlay.parentElement) overlay.parentElement.removeChild(overlay);
+      closeAgentMermaidOverlay({ restoreFocus: true });
     };
     actions.appendChild(closeBtn);
     bar.appendChild(actions);
@@ -5411,6 +5478,18 @@
     body.className = 'agent-mermaid-body markdown-body' + (blocks.length > 1 ? ' multi' : '');
     overlay.appendChild(body);
     secondaryAgentPane.appendChild(overlay);
+
+    if (window.A11y && typeof window.A11y.registerDialog === 'function') {
+      window.A11y.registerDialog(overlay, {
+        doc: document,
+        opener: agentMermaidOverlayOpener,
+        fallbackFocus: () => document.getElementById('btn-pty-mermaid-preview'),
+        initialFocus: insertBtn,
+        skipInitialFocus: agentFocusRestoreSeq > 0
+      });
+    } else if (agentFocusRestoreSeq === 0 && typeof insertBtn.focus === 'function') {
+      insertBtn.focus();
+    }
 
     const renderInto = async (targetEl, code, suffix) => {
       const pre = document.createElement('pre');
@@ -5490,6 +5569,12 @@
         card.appendChild(svgWrap);
         body.appendChild(card);
         await renderInto(svgWrap, code, String(i));
+      }
+    }
+    if (agentFocusRestoreSeq > 0 && overlay.isConnected !== false) {
+      const activeAfter = document.activeElement;
+      if (!activeAfter || activeAfter === document.body || activeAfter === document.documentElement || !(overlay.contains && overlay.contains(activeAfter))) {
+        if (typeof insertBtn.focus === 'function') insertBtn.focus();
       }
     }
   }
@@ -5650,7 +5735,7 @@
 
   function openExternalFromHtmlPreview(e) {
     let fromFrame = false;
-    document.querySelectorAll('#html-preview-frame').forEach((frame) => {
+    document.querySelectorAll('.html-preview-frame').forEach((frame) => {
       if (frame.contentWindow && frame.contentWindow === e.source) fromFrame = true;
     });
     const activation = navigator.userActivation;
@@ -5793,7 +5878,7 @@
     targetPane.classList.add('html-mode');
     if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
     trackOwnInput(); // see openExternalFromHtmlPreview: a page that starts running now must not ride on the input that opened it
-    let frame = targetPane.querySelector('#html-preview-frame');
+    let frame = targetPane.querySelector('.html-preview-frame');
 
     const helperScript = `
 <script>
@@ -5832,10 +5917,19 @@
       fullDoc = rawHtml + helperScript;
     }
 
+    const frameId = (targetPane === secondaryPreviewPane || targetPane.id === 'secondary-preview-pane')
+      ? 'html-preview-frame-secondary'
+      : 'html-preview-frame-primary';
+    const noteTitle = (tabObj && typeof tabObj.title === 'string') ? tabObj.title.trim() : '';
+    const frameTitle = (window.A11y && typeof window.A11y.buildHtmlPreviewTitle === 'function')
+      ? window.A11y.buildHtmlPreviewTitle(noteTitle, document)
+      : (noteTitle ? t('htmlPreviewFrameTitleWithNote', { title: noteTitle }) : t('htmlPreviewFrameTitle'));
+
     if (!frame) {
       targetPane.innerHTML = '';
       frame = document.createElement('iframe');
-      frame.id = 'html-preview-frame';
+      frame.id = frameId;
+      frame.className = 'html-preview-frame';
       frame.setAttribute('sandbox', 'allow-scripts allow-modals allow-forms');
       frame.style.width = '100%';
       frame.style.height = '100%';
@@ -5843,7 +5937,12 @@
       frame.style.display = 'block';
       frame.style.background = 'var(--bg-html-page)';
       targetPane.appendChild(frame);
+    } else {
+      frame.id = frameId;
+      frame.classList.add('html-preview-frame');
     }
+    frame.dataset.noteTitle = noteTitle;
+    frame.title = frameTitle;
 
     // A page with pictures next to it is shown once they are read in; any other at once. A newer render makes an older one that is still
     // reading pictures give up.
@@ -5940,6 +6039,9 @@
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       if (targetPane === previewPane) previewPaneTabId = null;
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
+      if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+        window.A11y.enhancePreviewRoot(targetPane, document);
+      }
       return;
     }
 
@@ -5977,12 +6079,16 @@
       }
 
       const paneMermaidGen = batchState.paneMermaidGen;
-      // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
+      // Resolve local image paths, apply preview accessibility, and collect Mermaid blocks ONLY inside newly created/updated sections
       const mermaidJobs = [];
       const imageDrawRoots = [];
       for (let r = 0; r < dirtyRoots.length; r++) {
         const root = dirtyRoots[r];
         if (!root) continue;
+
+        if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+          window.A11y.enhancePreviewRoot(root, document);
+        }
 
         try {
           const imgs = root.querySelectorAll('img');
@@ -6504,7 +6610,7 @@
       if (maxEditorScroll > 0) {
         const ratio = editorEl.scrollTop / maxEditorScroll;
         const targetPane = secondaryPreviewPane;
-        const frame = targetPane.querySelector('#html-preview-frame');
+        const frame = targetPane.querySelector('.html-preview-frame');
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'scrollRatio', ratio: ratio }, '*');
         } else {
@@ -8683,8 +8789,8 @@
         const left = document.createElement('span');
         left.textContent = `${timeStr} · ${item.kind} · ${item.model} · ${item.security}`;
         const right = document.createElement('span');
+        right.className = `ai-activity-status ${item.ok ? 'is-ok' : 'is-error'}`;
         right.textContent = statusStr;
-        right.style.color = item.ok ? 'var(--accent-color, #4f8cff)' : '#ef4444';
         top.appendChild(left);
         top.appendChild(right);
         row.appendChild(top);
@@ -8728,6 +8834,9 @@
     clearBtn.addEventListener('click', () => {
       try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch (_) {}
       renderList([]);
+      if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+        window.A11y.announce(t('aiHistoryEmpty') || 'No AI activity recorded yet.', 'polite', document);
+      }
     });
     closeBtn.addEventListener('click', closeModal);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
@@ -17547,7 +17656,13 @@ OUTPUT FORMAT:
     }
     // Focus isolation: when the embedded terminal has keyboard focus, let Ctrl+C/Ctrl+N/Ctrl+//Tab go directly to the PTY,
     // while still honoring host exit shortcuts (Ctrl/Cmd+1 and focusChrome / Shift+focusChrome).
-    if (window.TerminalPane && window.TerminalPane.isTerminalElement(document.activeElement)) {
+    const activeInMermaidOverlay = !!(document.activeElement && typeof document.activeElement.closest === 'function' && document.activeElement.closest('.agent-mermaid-overlay'));
+    if (window.TerminalPane && window.TerminalPane.isTerminalElement(document.activeElement) && !activeInMermaidOverlay) {
+      if (e.key === 'Escape' && secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {
+        e.preventDefault();
+        closeAgentMermaidOverlay({ restoreFocus: true });
+        return;
+      }
       if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || e.key === '2')) {
         e.preventDefault();
         if (e.key === '1' && editorEl) {
@@ -17748,6 +17863,11 @@ OUTPUT FORMAT:
       const _quickPickModal = getQuickPickModal();
       if (_quickPickModal && !_quickPickModal.classList.contains('hidden')) {
         closeQuickPick();
+        return;
+      }
+      if (secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {
+        e.preventDefault();
+        closeAgentMermaidOverlay({ restoreFocus: true });
         return;
       }
       if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {
