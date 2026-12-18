@@ -12,6 +12,8 @@
     const backendErrorCode = deps.backendErrorCode;
     const getActiveEditor = deps.getActiveEditor;
     const getActiveTab = deps.getActiveTab;
+    const getTab = typeof deps.getTab === 'function' ? deps.getTab : null;
+    const getTabIdForEditor = typeof deps.getTabIdForEditor === 'function' ? deps.getTabIdForEditor : null;
     const getSearchSeed = deps.getSearchSeed;
     const insertTextWithUndo = deps.insertTextWithUndo;
     const onEditorInput = deps.onEditorInput;
@@ -344,7 +346,10 @@
       }
       closeScrapsSearchModal();
       insertTextWithUndo(text, editor);
-      const tab = getActiveTab();
+      const tabId = getTabIdForEditor ? getTabIdForEditor(editor) : null;
+      const tab = (tabId && getTab)
+        ? getTab(tabId)
+        : (!getTabIdForEditor && typeof getActiveTab === 'function' ? getActiveTab() : null);
       if (tab) onEditorInput(editor, tab, true);
     }
 

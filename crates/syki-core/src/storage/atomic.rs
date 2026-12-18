@@ -14,6 +14,26 @@ const RENAMED_RETRY_BACKOFF_MS: [u64; 5] = [5, 10, 20, 40, 80];
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(test)]
+thread_local! {
+    static TEST_SYNC_ALL_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_sync_all_count() {
+    TEST_SYNC_ALL_COUNT.with(|c| c.set(0));
+}
+
+#[cfg(test)]
+pub(crate) fn sync_all_count() -> usize {
+    TEST_SYNC_ALL_COUNT.with(|c| c.get())
+}
+
+#[cfg(test)]
+fn record_sync_all() {
+    TEST_SYNC_ALL_COUNT.with(|c| c.set(c.get() + 1));
+}
+
 /// Next unique temp-file name in `parent`, derived from the process id and a
 /// monotonically increasing per-process sequence number.
 fn temp_path_in(parent: &std::path::Path, attempt: usize) -> std::path::PathBuf {
@@ -50,7 +70,11 @@ fn attempt_write_and_rename(
         .open(tmp_path)
         .map_err(|err| (err, false))?;
     let write_result = if sync {
-        file.write_all(data).and_then(|_| file.sync_all())
+        file.write_all(data).and_then(|_| {
+            #[cfg(test)]
+            record_sync_all();
+            file.sync_all()
+        })
     } else {
         file.write_all(data)
     };
@@ -58,6 +82,8 @@ fn attempt_write_and_rename(
         Ok(()) => {}
         Err(err) => {
             if sync {
+                #[cfg(test)]
+                record_sync_all();
                 let _ = file.sync_all();
             }
             drop(file);
@@ -113,8 +139,19 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
     write_atomic_bytes_with_options(path, data, true, true)
 }
 
+/// Writes `data` to `path` atomically, creating missing parent directories on
+/// demand, and optionally calling `sync_all()` before the rename.
+pub(crate) fn write_atomic_bytes_with_sync(
+    path: &std::path::Path,
+    data: &[u8],
+    sync: bool,
+) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, sync, true)
+}
+
 /// Writes `data` to `path` atomically assuming its parent directory already
 /// exists, avoiding repeated `create_dir_all` calls in batch writes.
+#[cfg(feature = "full")]
 pub(crate) fn write_atomic_bytes_in_existing_dir(
     path: &std::path::Path,
     data: &[u8],
@@ -126,6 +163,7 @@ pub(crate) fn write_atomic_bytes_in_existing_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "full")]
     use crate::storage::TextSignature;
 
     #[test]
@@ -136,6 +174,7 @@ mod tests {
         write_atomic_bytes(&target, &payload).expect("atomic write");
         let on_disk = std::fs::read(&target).expect("read back");
         assert_eq!(on_disk, payload);
+        #[cfg(feature = "full")]
         assert_eq!(
             TextSignature::from_bytes(&on_disk).sha256_hex,
             TextSignature::from_bytes(&payload).sha256_hex
@@ -215,6 +254,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn write_atomic_bytes_in_existing_dir_nosync_replaces_content_and_retries_transient_errors() {
         let dir = tempfile::tempdir().expect("temp dir");

@@ -813,6 +813,28 @@
       if (fg) theme.foreground = fg;
       if (cur) theme.cursor = cur;
       if (sel) theme.selectionBackground = sel;
+      const ansi = [
+        ['black', '--term-black'],
+        ['red', '--term-red'],
+        ['green', '--term-green'],
+        ['yellow', '--term-yellow'],
+        ['blue', '--term-blue'],
+        ['magenta', '--term-magenta'],
+        ['cyan', '--term-cyan'],
+        ['white', '--term-white'],
+        ['brightBlack', '--term-bright-black'],
+        ['brightRed', '--term-bright-red'],
+        ['brightGreen', '--term-bright-green'],
+        ['brightYellow', '--term-bright-yellow'],
+        ['brightBlue', '--term-bright-blue'],
+        ['brightMagenta', '--term-bright-magenta'],
+        ['brightCyan', '--term-bright-cyan'],
+        ['brightWhite', '--term-bright-white'],
+      ];
+      for (let i = 0; i < ansi.length; i++) {
+        const v = (cs.getPropertyValue(ansi[i][1]) || '').trim();
+        if (v) theme[ansi[i][0]] = v;
+      }
       return theme;
     } catch (_) {
       return theme;
@@ -1148,6 +1170,15 @@
         if (phase === 'checker' && loop.checkerSessionId === sessionId) return loop;
       }
       return null;
+    }
+
+    function isSessionOwnedByActiveLoop(sessionId) {
+      if (!sessionId) return false;
+      for (const loop of loops.values()) {
+        if (loop.phase !== 'maker' && loop.phase !== 'checker') continue;
+        if (loop.makerSessionId === sessionId || loop.checkerSessionId === sessionId) return true;
+      }
+      return false;
     }
 
     function hasInteractivePromptTail(cleanText) {
@@ -2844,13 +2875,17 @@
         fetchSuggestedDir()
       ]);
       if (!baseDir && suggestedDir) baseDir = suggestedDir;
+      const canReuseExplicit = !!(explicitMakerSess &&
+        explicitMakerSess.running &&
+        o.reuseExistingSession !== false &&
+        !isSessionOwnedByActiveLoop(explicitMakerSess.id) &&
+        (!baseDir || !explicitMakerSess.dir || baseDir === explicitMakerSess.dir));
       const makerPreset = o.makerPreset
-        || (explicitMakerSess && explicitMakerSess.preset)
+        || (canReuseExplicit && explicitMakerSess.preset)
         || o.preferredPreset
         || await resolvePreferredAgentPreset();
-      const willReuseExplicit = !!(explicitMakerSess && o.reuseExistingSession !== false);
       const isEnLoop = resolveAgentLang(b, getControllerLang(), doc) === 'en';
-      if (!willReuseExplicit && ((Array.isArray(availPresets) && !availPresets.some((p) => p !== 'shell')) || makerPreset === 'shell')) {
+      if (!canReuseExplicit && ((Array.isArray(availPresets) && !availPresets.some((p) => p !== 'shell')) || makerPreset === 'shell')) {
         const failedLoop = {
           id: loopId,
           notePath: o.notePath || '',
@@ -2877,7 +2912,7 @@
       }
       const checkerPreset = o.checkerPreset || pickCrossModelPreset(makerPreset, availPresets);
 
-      const wantWorktree = !willReuseExplicit && !o.skipWorktree && b.worktree !== false;
+      const wantWorktree = !canReuseExplicit && !o.skipWorktree && b.worktree !== false;
       let workDir = baseDir;
       let worktreePath = '';
       if (baseDir && wantWorktree && backend && typeof backend.ptyPrepareWorktree === 'function') {
@@ -2898,12 +2933,11 @@
         } catch (_) {}
       }
 
-      const canReuseExplicit = !!(explicitMakerSess &&
-        o.reuseExistingSession !== false &&
-        (!workDir || !explicitMakerSess.dir || workDir === explicitMakerSess.dir));
-
       const maxRounds = Math.max(1, Number(b.maxRounds || o.maxRounds || 3));
       const startRound = (b.round > 0 && b.round <= maxRounds && /中断|\bstopped\b/i.test(b.statusText || '')) ? b.round : 1;
+      const reuseMakerSessionId = (canReuseExplicit && explicitMakerSess.running && !isSessionOwnedByActiveLoop(explicitMakerSess.id))
+        ? explicitMakerSess.id
+        : '';
 
       const loop = {
         id: loopId,
@@ -2918,7 +2952,7 @@
         phase: 'maker',
         round: startRound,
         maxRounds,
-        makerSessionId: canReuseExplicit ? explicitMakerSess.id : '',
+        makerSessionId: reuseMakerSessionId,
         checkerSessionId: '',
         makerPreset,
         checkerPreset,
@@ -3104,6 +3138,7 @@
       updateLoopInstructions,
       getLoopsMeta,
       getLoopForSession,
+      isSessionOwnedByActiveLoop,
       trimIdleMemory
     };
   }
@@ -3147,6 +3182,18 @@
 
     function ensureCtrl() {
       return typeof cfg.ensureController === 'function' ? cfg.ensureController() : getCtrl();
+    }
+
+    function isSessionOwnedByActiveLoop(ctrl, sessionId) {
+      if (!ctrl || !sessionId) return false;
+      if (typeof ctrl.isSessionOwnedByActiveLoop === 'function') {
+        return !!ctrl.isSessionOwnedByActiveLoop(sessionId);
+      }
+      if (typeof ctrl.getLoopForSession === 'function') {
+        const loop = ctrl.getLoopForSession(sessionId);
+        return !!(loop && (loop.phase === 'maker' || loop.phase === 'checker'));
+      }
+      return false;
     }
 
     function getById(id) {
@@ -4174,7 +4221,7 @@
           const ctrl = ensureCtrl();
           if (!ctrl || !ctrl.startLoop) return;
           const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-          const activeMakerId = (act && act.running) ? act.id : '';
+          const activeMakerId = (act && act.running && !isSessionOwnedByActiveLoop(ctrl, act.id)) ? act.id : '';
           const res = await ctrl.startLoop(block, {
             makerSessionId: block.makerId || block.makerSessionId || activeMakerId,
             notePath: tab ? tab.path : '',
@@ -4493,7 +4540,7 @@
         throw new Error('terminal controller unavailable');
       }
       const act = (!o.makerSessionId && !o.newSession && ctrl.getActiveSession) ? ctrl.getActiveSession() : null;
-      const activeMakerId = (act && act.running) ? act.id : '';
+      const activeMakerId = (act && act.running && !isSessionOwnedByActiveLoop(ctrl, act.id)) ? act.id : '';
       return await ctrl.startLoop(block, {
         makerSessionId: o.makerSessionId || block.makerId || block.makerSessionId || activeMakerId,
         notePath: targetTab.path || '',

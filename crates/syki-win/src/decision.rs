@@ -782,16 +782,7 @@ fn trusted_model_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
 }
 
 fn trusted_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
-    let mut dirs = Vec::new();
-    if let Some(ed) = exe_dir() {
-        dirs.push(ed.join("decision"));
-        dirs.push(ed.join("ghost"));
-    }
-    if let Some(dd) = data_dir {
-        dirs.push(dd.join("decision"));
-        dirs.push(dd.join("ghost"));
-    }
-    dirs
+    model_installer::trusted_llama_runtime_dirs(data_dir)
 }
 
 fn resolve_in_trusted_dirs(dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
@@ -835,7 +826,7 @@ pub fn resolve_model_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> O
 }
 
 /// Resolves `DECISION_RUNTIME_FILE` strictly from trusted app-owned directories
-/// (`<exe_dir>/decision`, `<exe_dir>/ghost`, `<data_dir>/decision`, `<data_dir>/ghost`).
+/// (`<data_dir>/runtime`, `<exe_dir>/runtime`, and legacy feature folders).
 /// Caller-supplied `explicit` paths and environment overrides are ignored.
 pub fn resolve_runtime_path(data_dir: Option<&Path>, _explicit: Option<&str>) -> Option<PathBuf> {
     resolve_in_trusted_dirs(&trusted_runtime_dirs(data_dir), DECISION_RUNTIME_FILE)
@@ -945,8 +936,14 @@ pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
     stop_decision_server();
     let dir = data_dir.join("decision");
     if dir.exists() {
+        let model_file = dir.join(DECISION_MODEL_FILE);
+        if model_file.is_file() {
+            std::fs::remove_file(&model_file).map_err(|e| e.to_string())?;
+        }
+        model_installer::preserve_legacy_runtime_if_needed(data_dir, &dir)?;
         std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
     }
+    model_installer::cleanup_runtime_if_unused(data_dir)?;
     Ok(())
 }
 
@@ -978,15 +975,18 @@ pub fn install_decision_async(
             let mut base_done = 0u64;
 
             if need_runtime {
-                if !ctx.run_llama_runtime_step(&LlamaRuntimeStep {
-                    done: base_done,
-                    total: grand_total,
-                    error_total: grand_total,
-                    use_stream_total: false,
-                    label: "llama-server",
-                    user_agent: "syki-decision-installer/0.1",
-                    error_prefix: "",
-                }) {
+                if !ctx.run_shared_llama_runtime_step(
+                    &data_dir,
+                    &LlamaRuntimeStep {
+                        done: base_done,
+                        total: grand_total,
+                        error_total: grand_total,
+                        use_stream_total: false,
+                        label: "llama-server",
+                        user_agent: "syki-decision-installer/0.1",
+                        error_prefix: "",
+                    },
+                ) {
                     return;
                 }
                 base_done += DECISION_RUNTIME_SIZE;

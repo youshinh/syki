@@ -1179,6 +1179,7 @@ body.tab-dock-off .tab-index.dock-live {
 
 .status-overflow-popover {
   min-width: 240px;
+  max-width: min(320px, calc(100vw - 16px));
   padding: 8px;
   gap: 4px;
 }
@@ -1258,6 +1259,9 @@ body.tab-dock-off .tab-index.dock-live {
 .status-overflow-zoom-group {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  min-width: 0;
   gap: 4px;
 }
 
@@ -1831,6 +1835,99 @@ body[data-view="pair"] .secondary-editor-pane {
 #editor-secondary::placeholder {
   color: var(--text-placeholder);
   opacity: 1;
+}
+
+/* Custom Virtualized Editor Viewport (.syki-ve) */
+.syki-ve {
+  overflow-y: auto;
+  overflow-x: hidden;
+  cursor: text;
+  outline: none;
+}
+
+.syki-ve-spacer {
+  width: 1px;
+  pointer-events: none;
+}
+
+.syki-ve-lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.syki-ve-line {
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  tab-size: inherit;
+}
+
+.syki-ve-comp {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.syki-ve-selection {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.syki-ve-sel-rect {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: rgb(var(--accent-rgb) / 0.25);
+  pointer-events: none;
+}
+
+.syki-ve-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1.5px;
+  background: var(--text-editor);
+  pointer-events: none;
+  animation: syki-ve-blink 1.06s steps(1, end) infinite;
+}
+
+@keyframes syki-ve-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.syki-ve-placeholder {
+  position: absolute;
+  color: var(--text-placeholder);
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.syki-ve-input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1.6em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  pointer-events: none;
+  overflow: hidden;
+  font: inherit;
 }
 
 /* Preview Pane (Markdown Render - Full Text Selection Enabled) */
@@ -3145,7 +3242,7 @@ span.katex-error {
   background: var(--bg-context);
   border: 1px solid var(--border-color);
   border-radius: 6px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-popover);
   color: var(--text-main);
   font-size: 12px;
 }

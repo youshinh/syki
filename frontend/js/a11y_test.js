@@ -1857,6 +1857,40 @@ console.log('a11y_test: all assertions passed');
     assert.strictEqual(encEntry.label.id, 'status-overflow-label-encoding');
     assert.strictEqual(encEntry.control.getAttribute('role'), 'group');
     assert.strictEqual(encEntry.control.getAttribute('aria-labelledby'), 'status-overflow-label-encoding');
+    const encButtons = encEntry.control.children;
+    const expectedEncodings = ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
+    assert.deepStrictEqual(
+      encButtons.map((b) => b.textContent),
+      expectedEncodings,
+      'overflow Encoding group must render all five supported encodings'
+    );
+    assert.deepStrictEqual(
+      encButtons.map((b) => b.getAttribute('aria-pressed')),
+      ['true', 'false', 'false', 'false', 'false'],
+      'only active encoding button must have aria-pressed="true" initially'
+    );
+    // Clicking EUC-JP and UTF-16BE updates statEncoding and syncs aria-pressed across all five buttons
+    encButtons[2].onclick({ stopPropagation: () => {} });
+    assert.strictEqual(statEncoding.textContent, 'EUC-JP');
+    assert.deepStrictEqual(
+      encButtons.map((b) => b.getAttribute('aria-pressed')),
+      ['false', 'false', 'true', 'false', 'false'],
+      'aria-pressed must sync across all five buttons when EUC-JP is selected'
+    );
+    encButtons[4].onclick({ stopPropagation: () => {} });
+    assert.strictEqual(statEncoding.textContent, 'UTF-16BE');
+    assert.deepStrictEqual(
+      encButtons.map((b) => b.getAttribute('aria-pressed')),
+      ['false', 'false', 'false', 'false', 'true'],
+      'aria-pressed must sync across all five buttons when UTF-16BE is selected'
+    );
+    encButtons[0].onclick({ stopPropagation: () => {} });
+    assert.strictEqual(statEncoding.textContent, 'UTF-8');
+    assert.deepStrictEqual(
+      encButtons.map((b) => b.getAttribute('aria-pressed')),
+      ['true', 'false', 'false', 'false', 'false'],
+      'aria-pressed must sync back to UTF-8'
+    );
   }
 
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');

@@ -1132,8 +1132,12 @@
   }
 
   function onMouseMove(event) {
-    if (!event || !event.target || event.target.tagName !== 'TEXTAREA') { hideTooltip(); clearHot(); return; }
-    const editor = event.target;
+    if (!event || !event.target) { hideTooltip(); clearHot(); return; }
+    const target = event.target;
+    const editor = target.tagName === 'TEXTAREA'
+      ? target
+      : (typeof target.closest === 'function' ? target.closest('#editor, #editor-secondary') : null);
+    if (!editor) { hideTooltip(); clearHot(); return; }
     if (event.ctrlKey || event.metaKey || event.altKey) scheduleHot(editor, event);
     else if (hotEditor) clearHot();
     const x = event.clientX;
