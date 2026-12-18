@@ -333,6 +333,9 @@
     const opts = extraActions || {};
     const styleOpts = extraActions ? { textStyle: opts.textStyle, bgStyle: opts.bgStyle } : null;
     cardClasses(tone, look, styleOpts).forEach(function (c) { container.classList.add(c); });
+    if (typeof container.removeAttribute === 'function') {
+      container.removeAttribute('tabindex');
+    }
     const doc = container.ownerDocument;
 
     const prevController = popoverControllers.get(container);
@@ -358,6 +361,9 @@
         }
       }
       container.appendChild(bodyEl);
+    }
+    if (typeof bodyEl.setAttribute === 'function') {
+      bodyEl.setAttribute('tabindex', '0');
     }
 
     const header = doc.createElement('div');

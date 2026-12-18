@@ -313,8 +313,22 @@ class MockDocument {
   assert.strictEqual((html1.match(/class="footnote-ref"/g) || []).length, 3, 'Should have 3 refs total (b, a, b)');
   assert.ok(html1.includes('[^nope]'), 'Undefined footnote ref stays plain text');
   assert.ok(html1.includes('<code>[^a]</code>'), 'Inline code footnote stays code');
-  assert.ok(html1.includes('<li id="fn-1">Beta body <a href="#fnref-1" class="footnote-backref">\u21A9</a></li>'));
+  assert.ok(html1.includes('<li id="fn-1">Beta body <a href="#fnref-1" class="footnote-backref" aria-label="Back to footnote reference 1">\u21A9</a></li>'));
   assert.ok(html1.includes('<li id="fn-2">Alpha <strong>bold</strong> and ') && html1.includes('class="katex"'));
+  assert.ok(html1.includes('href="#fnref-2" class="footnote-backref" aria-label="Back to footnote reference 2"'));
+
+  // Japanese UI language produces localized footnote return label
+  const prevDoc = global.document;
+  try {
+    global.document = { documentElement: { lang: 'ja' } };
+    const htmlJa = md.render('Text[^1].\n\n[^1]: Note');
+    assert.ok(
+      htmlJa.includes('<a href="#fnref-1" class="footnote-backref" aria-label="脚注参照 1 に戻る">\u21A9</a>'),
+      'Japanese locale should localize footnote backref aria-label: ' + htmlJa
+    );
+  } finally {
+    global.document = prevDoc;
+  }
 
   // Second render without footnote definitions must not inherit state from html1
   const html2 = md.render('Plain [^a] text');

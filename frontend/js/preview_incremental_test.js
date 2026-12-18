@@ -541,4 +541,23 @@ class MockDocument {
   assert.strictEqual(secondaryPane.lastChild, notice);
 })();
 
+(function testFallbackFootnoteTailRendererAriaLabel() {
+  const mdInst = newMd();
+  // Remove custom footnote_section rule to exercise preview_incremental.js fallback tail renderer
+  const savedRule = mdInst.renderer.rules.footnote_section;
+  delete mdInst.renderer.rules.footnote_section;
+  try {
+    const doc = new MockDocument();
+    const pane = doc.createElement('div');
+    const src = '# Title\n\nBody[^a].\n\n[^a]: Fallback footnote body';
+    PI.renderPane(pane, src, { mdInstance: mdInst, baseDir: '' });
+    assert.ok(
+      pane.innerHTML.includes('<a href="#fnref-1" class="footnote-backref" aria-label="Back to footnote reference 1">\u21A9</a>'),
+      'Fallback footnote tail renderer must emit localized aria-label: ' + pane.innerHTML
+    );
+  } finally {
+    mdInst.renderer.rules.footnote_section = savedRule;
+  }
+})();
+
 console.log('preview_incremental tests passed');

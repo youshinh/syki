@@ -3410,6 +3410,104 @@ console.log('a11y_test: all assertions passed');
 
       console.log('PASS: #pty-loop-badge live region semantics and #btn-pty-loop-stop ARIA label contracts verified.');
     }
+
+    // Shared preview accessibility helper: focusable scroll regions, Mermaid tab-stop dedupe,
+    // localized footnote backref labels, and HTML preview iframe titles across language switches.
+    {
+      function makePreviewEl(tag, opts) {
+        const o = opts || {};
+        const attrs = Object.assign({}, o.attrs || {});
+        const classes = new Set(o.classes || []);
+        const dataset = Object.assign({}, o.dataset || {});
+        return {
+          tagName: tag.toUpperCase(),
+          id: o.id || '',
+          title: o.title || '',
+          dataset,
+          classList: {
+            add: (c) => classes.add(c),
+            remove: (c) => classes.delete(c),
+            contains: (c) => classes.has(c),
+          },
+          getAttribute: (k) => (k in attrs ? attrs[k] : null),
+          setAttribute: (k, v) => {
+            attrs[k] = String(v);
+            if (k === 'title') this.title = String(v);
+          },
+          removeAttribute: (k) => { delete attrs[k]; },
+          closest: (sel) => (sel === 'li[id^="fn-"]' ? (o.parentLi || null) : null),
+          parentElement: o.parentLi || null,
+          _attrs: attrs,
+        };
+      }
+
+      const codePre = makePreviewEl('pre');
+      const mermaidPre = makePreviewEl('pre', { classes: ['mermaid-card'], attrs: { tabindex: '0' } });
+      const mermaidBody = makePreviewEl('div', { classes: ['mermaid-card-body'] });
+      const backref1 = makePreviewEl('a', { classes: ['footnote-backref'], attrs: { href: '#fnref-1' } });
+      const backref2 = makePreviewEl('a', { classes: ['footnote-backref'], parentLi: { id: 'fn-2' } });
+      const primaryFrame = makePreviewEl('iframe', {
+        id: 'html-preview-frame-primary',
+        classes: ['html-preview-frame'],
+        dataset: { noteTitle: 'Report.html' },
+      });
+      const secondaryFrame = makePreviewEl('iframe', {
+        id: 'html-preview-frame-secondary',
+        classes: ['html-preview-frame'],
+        dataset: { noteTitle: '' },
+      });
+
+      const primaryPane = {
+        querySelectorAll: (sel) => {
+          if (sel === 'pre') return [codePre, mermaidPre];
+          if (sel === '.mermaid-card-body') return [mermaidBody];
+          if (sel === 'a.footnote-backref') return [backref1, backref2];
+          if (sel === 'iframe.html-preview-frame') return [primaryFrame];
+          return [];
+        },
+      };
+      const secondaryPane = {
+        querySelectorAll: (sel) => (sel === 'iframe.html-preview-frame' ? [secondaryFrame] : []),
+      };
+      const fakeDoc = {
+        documentElement: { lang: 'en' },
+        getElementById: (id) => {
+          if (id === 'preview-pane') return primaryPane;
+          if (id === 'secondary-preview-pane') return secondaryPane;
+          return null;
+        },
+        querySelectorAll: () => [],
+      };
+
+      A11y.refreshPreviewAccessibility(fakeDoc);
+      assert.strictEqual(codePre.getAttribute('tabindex'), '0', 'standard <pre> receives tabindex="0"');
+      assert.strictEqual(codePre.getAttribute('role'), null, 'standard <pre> preserves native semantics without role="region"');
+      assert.strictEqual(mermaidPre.getAttribute('tabindex'), null, 'promoted pre.mermaid-card removes tabindex to avoid duplicate tab stops');
+      assert.strictEqual(mermaidBody.getAttribute('tabindex'), '0', '.mermaid-card-body receives tabindex="0"');
+      assert.strictEqual(backref1.getAttribute('aria-label'), 'Back to footnote reference 1');
+      assert.strictEqual(backref2.getAttribute('aria-label'), 'Back to footnote reference 2');
+      assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML preview: Report.html');
+      assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML preview');
+
+      // Switching UI language to Japanese updates cached footnote labels and iframe titles via A11y.refresh
+      fakeDoc.documentElement.lang = 'ja';
+      A11y.refresh(fakeDoc);
+      assert.strictEqual(backref1.getAttribute('aria-label'), '脚注参照 1 に戻る');
+      assert.strictEqual(backref2.getAttribute('aria-label'), '脚注参照 2 に戻る');
+      assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML プレビュー: Report.html');
+      assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML プレビュー');
+
+      // Static contract checks for app.js and style.css
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      assert.ok(!appSrc.includes('#html-preview-frame'), 'app.js must not query duplicate #html-preview-frame ID');
+      assert.ok(appSrc.includes('html-preview-frame-primary') && appSrc.includes('html-preview-frame-secondary'), 'app.js must assign pane-specific iframe IDs');
+      assert.ok(appSrc.includes("sandbox', 'allow-scripts allow-modals allow-forms'"), 'HTML preview iframe sandbox must remain unchanged');
+      assert.ok(appSrc.includes('enhancePreviewRoot(root, document)'), 'renderMarkdownContentTo must invoke enhancePreviewRoot on dirtyRoots');
+      assert.match(cssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .markdown-body pre:focus-visible outline');
+      assert.match(cssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .mermaid-card-body:focus-visible outline');
+      console.log('PASS: Shared preview accessibility helper, iframe IDs/titles, and focus-visible CSS verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);
