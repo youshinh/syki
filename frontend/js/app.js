@@ -2248,6 +2248,21 @@
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
   }
 
+  function syncTabContent(tab, explicitEditor) {
+    if (!tab) return '';
+    if (tab._contentDirty) {
+      const ed = explicitEditor
+        || tab._contentDirtyEditor
+        || (tab.id === activeTabId ? editorEl : (isSplitMode && secondaryViewMode === 'editor' && tab.id === secondaryTabId ? editorSecondary : null));
+      if (ed) {
+        tab.content = ed.value;
+      }
+      tab._contentDirty = false;
+      tab._contentDirtyEditor = null;
+    }
+    return typeof tab.content === 'string' ? tab.content : '';
+  }
+
   function captureBeforeInputHint(editor, e) {
     if (!editor || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
     const t = e && e.inputType;
@@ -2277,11 +2292,26 @@
         : undefined);
     const afterStart = typeof selStart === 'number' ? selStart : editor.selectionStart;
     const afterEnd = typeof selEnd === 'number' ? selEnd : editor.selectionEnd;
+    const atomic = !!(bulkAtomic || (hasBi && bi.atomic));
+    const scrollTop = getCachedScrollTop(editor);
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && !bulkAtomic && typeof tabUndoHistory.recordDelta === 'function') {
+      const delta = ve.consumeLastEdit();
+      if (delta) {
+        const recorded = tabUndoHistory.recordDelta(tab.id, delta, {
+          selBefore: selBefore || delta.selBefore,
+          selAfter: { start: afterStart, end: afterEnd },
+          scrollTop: scrollTop,
+          atomic: atomic,
+        });
+        if (recorded) return;
+      }
+    }
     tabUndoHistory.record(tab.id, editor.value, {
       selBefore: selBefore,
       selAfter: { start: afterStart, end: afterEnd },
-      scrollTop: getCachedScrollTop(editor),
-      atomic: !!(bulkAtomic || (hasBi && bi.atomic)),
+      scrollTop: scrollTop,
+      atomic: atomic,
       trustedHint: !!(hasBi && !bulkAtomic),
     });
   }
@@ -2344,6 +2374,8 @@
         imeGuardianInstance.invalidateFenceCache();
       }
       tab.content = res.text;
+      tab._contentDirty = false;
+      tab._contentDirtyEditor = null;
       tab.cursorPos = res.selStart;
 
       const nextDirty = !(tab.diskSig && window.DiskSync && window.DiskSync.sum(res.text) === tab.diskSig);
@@ -2675,7 +2707,7 @@
   // closed, the app quit, the request lost), and the sentence was nowhere. Requests register what to put back as `persistRestore`
   // (and `persistedText` when more than the anchor was inserted). Returns tab.content itself when nothing is waiting.
   function persistedContent(tab) {
-    const content = tab.content;
+    const content = typeof syncTabContent === 'function' ? syncTabContent(tab) : tab.content;
     if (pendingLLMRequests.size === 0 || typeof content !== 'string') return content;
     let out = content;
     // the newest first: a rewrite can have taken an older request's waiting text into its own original
@@ -3233,6 +3265,8 @@
       const prevTab = getTab(activeTabId);
       if (prevTab && editorEl) {
         prevTab.content = editorEl.value;
+        prevTab._contentDirty = false;
+        prevTab._contentDirtyEditor = null;
         prevTab.cursorPos = editorEl.selectionStart;
       }
     }
@@ -3250,6 +3284,7 @@
 
     // A result's highlight belongs to the note it landed in, not to whatever this textarea shows next.
     if (window.GhostDiff) window.GhostDiff.clear(editorEl);
+    if (typeof syncTabContent === 'function') syncTabContent(tab);
     editorEl.value = tab.content;
     if (tabUndoHistory) {
       tabUndoHistory.syncBaseline(tab.id, tab.content);
@@ -3325,6 +3360,8 @@
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
         prevSecTab.content = editorSecondary.value;
+        prevSecTab._contentDirty = false;
+        prevSecTab._contentDirtyEditor = null;
         prevSecTab.cursorPos = editorSecondary.selectionStart;
       }
     }
@@ -3431,7 +3468,7 @@
 
   function isEmptyDefaultScratchTab(tab) {
     if (!tab || tab.path) return false;
-    const text = String(tab.content || '').trim();
+    const text = String(typeof syncTabContent === 'function' ? syncTabContent(tab) : (tab.content || '')).trim();
     if (!text) return true;
     return /^#\s+\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}$/.test(text);
   }
@@ -3456,7 +3493,7 @@
 
   function applyRestoredCursorPos(tab, cursorPos) {
     if (!tab || !Number.isFinite(cursorPos)) return;
-    const clamped = Math.min(Math.max(0, Math.floor(cursorPos)), String(tab.content || '').length);
+    const clamped = Math.min(Math.max(0, Math.floor(cursorPos)), String(typeof syncTabContent === 'function' ? syncTabContent(tab) : (tab.content || '')).length);
     tab.cursorPos = clamped;
     if (tab.id === activeTabId && editorEl) {
       editorEl.selectionStart = clamped;
@@ -4539,13 +4576,15 @@
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     const wasReset = cachedLineCount === 0;
-    const rows = lineRowsOf(editorEl);
-    const unwrappedLines = (!rows && window.LineGutter && window.LineGutter.unwrappedLineCount)
+    const ve = editorEl && editorEl.__sykiVirtualEditor;
+    const cachedLayout = ve ? ve.getCachedRows() : null;
+    const rows = cachedLayout ? cachedLayout.rows : lineRowsOf(editorEl);
+    const unwrappedLines = (!rows && !cachedLayout && window.LineGutter && window.LineGutter.unwrappedLineCount)
       ? window.LineGutter.unwrappedLineCount(editorEl)
       : 0;
     const lines = rows
       ? rows.length
-      : (unwrappedLines > 0 ? unwrappedLines : (editorEl.value ? countNewlines(editorEl.value) + 1 : 1));
+      : (cachedLayout ? cachedLayout.lineCount : (unwrappedLines > 0 ? unwrappedLines : (ve ? ve.getLineCount() : (editorEl.value ? countNewlines(editorEl.value) + 1 : 1))));
     // Plain numbering only changes with the line count; a wrapped layout also changes when a line
     // wraps differently (typing, a resize, a zoom), so it is re-checked every time.
     let gutterChanged = false;
@@ -4603,8 +4642,11 @@
     const RB = window.ResultBlocks;
     if (!RB || !el || !editor) return;
     let st = resultAccents.get(el);
-    if (st && !st.overlay && st.lastEmptyText === editor.value) return;
-    const blocks = RB.findResultBlocks(editor.value);
+    const ve = editor.__sykiVirtualEditor;
+    if (ve && st && !st.overlay && st.lastEmptySyntaxVersion === ve._syntaxVersion) return;
+    if (!ve && st && !st.overlay && st.lastEmptyText === editor.value) return;
+    const text = editor.value;
+    const blocks = RB.findResultBlocks(text);
     if (blocks.length === 0) {
       if (st && st.overlay) {
         if (st.overlay.parentNode === el) el.removeChild(st.overlay);
@@ -4612,14 +4654,18 @@
         st.sig = '';
       }
       if (!st) {
-        st = { overlay: null, sig: '', lastEmptyText: editor.value };
+        st = { overlay: null, sig: '', lastEmptyText: ve ? null : text, lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1 };
         resultAccents.set(el, st);
       } else {
-        st.lastEmptyText = editor.value;
+        st.lastEmptyText = ve ? null : text;
+        st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
       }
       return;
     }
-    if (st) st.lastEmptyText = null;
+    if (st) {
+      st.lastEmptyText = null;
+      st.lastEmptySyntaxVersion = -1;
+    }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
     if (!(el.clientWidth > 0)) return;
@@ -4783,64 +4829,85 @@
   function updateStatusBar() {
     const { editor, tab: curTab } = getActivePaneTarget();
     if (!editor) return;
-    const text = editor.value;
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
+    const ve = editor.__sykiVirtualEditor;
 
-    // Ln/Col incrementally when text is unchanged or edited strictly after lastLineCountStart.
-    let nlCount;
-    if (lastLineCountText === text) {
-      if (start === lastLineCountStart) {
-        nlCount = lastLineCountVal;
-      } else if (start > lastLineCountStart) {
-        nlCount = lastLineCountVal + countNewlinesRange(text, lastLineCountStart, start);
-      } else {
-        nlCount = lastLineCountVal - countNewlinesRange(text, start, lastLineCountStart);
+    let lineNum;
+    let colNum;
+    let charCount;
+    let selCharCount = 0;
+    const selLength = Math.abs(end - start);
+
+    if (ve) {
+      const lc = ve.offsetToLineCol(start);
+      lineNum = lc.line + 1;
+      colNum = lc.col + 1;
+      charCount = ve.getCharCount();
+      if (selLength > 0) {
+        selCharCount = countChars(ve.slice(Math.min(start, end), Math.max(start, end)));
       }
     } else {
-      nlCount = countNewlines(text, start);
+      const text = editor.value;
+      // Ln/Col incrementally when text is unchanged or edited strictly after lastLineCountStart.
+      let nlCount;
+      if (lastLineCountText === text) {
+        if (start === lastLineCountStart) {
+          nlCount = lastLineCountVal;
+        } else if (start > lastLineCountStart) {
+          nlCount = lastLineCountVal + countNewlinesRange(text, lastLineCountStart, start);
+        } else {
+          nlCount = lastLineCountVal - countNewlinesRange(text, start, lastLineCountStart);
+        }
+      } else {
+        nlCount = countNewlines(text, start);
+      }
+      lastLineCountText = text;
+      lastLineCountStart = start;
+      lastLineCountVal = nlCount;
+      lineNum = 1 + nlCount;
+      // NB: lastIndexOf clamps a negative fromIndex to 0, so start === 0 must be
+      // special-cased or a leading "\n" would report Col 0.
+      const lastNewline = start > 0 ? text.lastIndexOf('\n', start - 1) : -1;
+      colNum = start - lastNewline;
+
+      if (text !== lastStatusText) {
+        const prevLen = lastStatusText !== null ? lastStatusText.length : -1;
+        const delta = prevLen > 0 ? text.length - prevLen : 0;
+        if (
+          prevLen > 0 &&
+          lastStatusCharCount === prevLen &&
+          delta > 0 && delta <= 64 &&
+          start >= delta &&
+          (delta === 1
+            ? (text.charCodeAt(start - 1) & 0xF800) !== 0xD800
+            : !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start)))
+        ) {
+          lastStatusCharCount += delta;
+        } else {
+          lastStatusCharCount = countChars(text);
+        }
+        lastStatusText = text;
+      }
+      charCount = lastStatusCharCount;
+      if (selLength > 0) {
+        selCharCount = countChars(text.substring(Math.min(start, end), Math.max(start, end)));
+      }
     }
-    lastLineCountText = text;
-    lastLineCountStart = start;
-    lastLineCountVal = nlCount;
-    const lineNum = 1 + nlCount;
-    // NB: lastIndexOf clamps a negative fromIndex to 0, so start === 0 must be
-    // special-cased or a leading "\n" would report Col 0.
-    const lastNewline = start > 0 ? text.lastIndexOf('\n', start - 1) : -1;
-    const colNum = start - lastNewline;
 
     const curStr = t('lineCol', { line: lineNum, col: colNum });
     if (lastStatCursorStr !== curStr) {
       lastStatCursorStr = curStr;
       statCursor.textContent = curStr;
     }
-    if (text !== lastStatusText) {
-      const prevLen = lastStatusText !== null ? lastStatusText.length : -1;
-      const delta = prevLen > 0 ? text.length - prevLen : 0;
-      if (
-        prevLen > 0 &&
-        lastStatusCharCount === prevLen &&
-        delta > 0 && delta <= 64 &&
-        start >= delta &&
-        (delta === 1
-          ? (text.charCodeAt(start - 1) & 0xF800) !== 0xD800
-          : !/[\uD800-\uDFFF]/.test(text.slice(start - delta, start)))
-      ) {
-        lastStatusCharCount += delta;
-      } else {
-        lastStatusCharCount = countChars(text);
-      }
-      lastStatusText = text;
-    }
-    const charStr = t('charCount', { count: lastStatusCharCount });
+    const charStr = t('charCount', { count: charCount });
     if (lastStatCharsStr !== charStr) {
       lastStatCharsStr = charStr;
       statChars.textContent = charStr;
     }
 
-    const selLength = Math.abs(end - start);
     if (selLength > 0) {
-      const selStr = t('selectionCount', { count: countChars(text.substring(Math.min(start, end), Math.max(start, end))) });
+      const selStr = t('selectionCount', { count: selCharCount });
       if (lastStatSelStr !== selStr) {
         lastStatSelStr = selStr;
         statSelection.textContent = selStr;
@@ -5653,6 +5720,7 @@
       if (btnSecondarySync) {
         btnSecondarySync.style.display = 'none';
       }
+      if (typeof syncTabContent === 'function') syncTabContent(secTab);
       editorSecondary.value = secTab.content || '';
       if (tabUndoHistory) tabUndoHistory.syncBaseline(secTab.id, secTab.content || '');
       cachedSecondaryLineCount = 0;
@@ -5680,9 +5748,12 @@
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
     const wasReset = cachedSecondaryLineCount === 0;
-    const val = editorSecondary.value;
-    const rows = lineRowsOf(editorSecondary);
-    const lines = rows ? rows.length : (val ? countNewlines(val) + 1 : 1);
+    const ve = editorSecondary && editorSecondary.__sykiVirtualEditor;
+    const cachedLayout = ve ? ve.getCachedRows() : null;
+    const rows = cachedLayout ? cachedLayout.rows : lineRowsOf(editorSecondary);
+    const lines = rows
+      ? rows.length
+      : (cachedLayout ? cachedLayout.lineCount : (ve ? ve.getLineCount() : (editorSecondary.value ? countNewlines(editorSecondary.value) + 1 : 1)));
     let gutterChanged = false;
     if (rows || lines !== cachedSecondaryLineCount || isGutterWrapped(secondaryLineNumbers)) {
       cachedSecondaryLineCount = lines;
@@ -6342,6 +6413,7 @@
     flushActiveImageDrawings(secondaryPreviewPane);
     const secTab = getTab(secondaryTabId) || getActiveTab();
     if (!secTab) return;
+    if (typeof syncTabContent === 'function') syncTabContent(secTab);
     const tabPath = secTab.path || secTab.title || '';
     if (isTableDocument(tabPath)) {
       await ensureTablePreviewLibrary();
@@ -7087,11 +7159,42 @@
       return false;
     }
 
-    const value = typeof cachedValue === 'string' ? cachedValue : editorEl.value;
-    const suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
+    const ve = typeof cachedValue === 'string' ? null : (editorEl && editorEl.__sykiVirtualEditor);
+    let suggestion = null;
+    let value = typeof cachedValue === 'string' ? cachedValue : null;
+    if (ve) {
+      if (cursor >= 3) {
+        const winStart = Math.max(0, cursor - 64);
+        const winText = ve.slice(winStart, cursor);
+        let tokenStart = winText.length;
+        while (tokenStart > 0) {
+          const c = winText.charCodeAt(tokenStart - 1);
+          if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) tokenStart--;
+          else break;
+        }
+        const tokenLen = winText.length - tokenStart;
+        if (tokenLen >= 3) {
+          if (tokenStart === 0 && winStart > 0) {
+            value = editorEl.value;
+            suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
+          } else {
+            const word = winText.slice(tokenStart);
+            if (guardian.isLikelyJapaneseRomaji(word)) {
+              value = editorEl.value;
+              suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
+            }
+          }
+        }
+      }
+    } else {
+      if (value === null) value = editorEl.value;
+      suggestion = guardian.getRomajiSuggestion(value, cursor, isImeEnabled);
+    }
+
     if (suggestion) {
       currentAutocompleteReqId = '';
       pendingAutocomplete = null;
+      if (value === null) value = editorEl.value;
       if (hasNonWhitespaceAfterCaretOnLine(value, cursor)) {
         clearGhostText();
         return true;
@@ -7102,7 +7205,9 @@
       return true;
     } else {
       const keepReverse = activeImeSuggestion && activeImeSuggestion.reverse && cursor === activeImeSuggestion.endPos &&
-        editorEl.value.substring(activeImeSuggestion.startPos, activeImeSuggestion.endPos) === activeImeSuggestion.committed;
+        (ve
+          ? ve.slice(activeImeSuggestion.startPos, activeImeSuggestion.endPos) === activeImeSuggestion.committed
+          : (value !== null ? value : editorEl.value).substring(activeImeSuggestion.startPos, activeImeSuggestion.endPos) === activeImeSuggestion.committed);
       if (keepReverse) return true; // still on offer: the caller must not clear it or start a completion over it
       if (activeImeSuggestion) {
         activeImeSuggestion = null;
@@ -7221,8 +7326,11 @@
 
     const baseDelay = Math.max(config.autocomplete.delayMs || 600, 300);
     const cursorPos = typeof cachedStart === 'number' ? cachedStart : editorEl.selectionStart;
-    const valForBoundary = typeof cachedValue === 'string' ? cachedValue : editorEl.value;
-    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(valForBoundary.charAt(cursorPos - 1));
+    const ve = typeof cachedValue === 'string' ? null : (editorEl && editorEl.__sykiVirtualEditor);
+    const prevChar = cursorPos > 0
+      ? (typeof cachedValue === 'string' ? cachedValue.charAt(cursorPos - 1) : (ve ? ve.charAt(cursorPos - 1) : editorEl.value.charAt(cursorPos - 1)))
+      : '';
+    const isBoundary = cursorPos > 0 && /[\n、。．，：:\s\-・はがをにでともへ]/.test(prevChar);
     const delay = isBoundary ? baseDelay : baseDelay + 300;
 
     autocompleteTimer = setTimeout(async () => {
@@ -7419,7 +7527,7 @@
     if (!tab) return null;
     if (tabId === activeTabId && editorEl) return editorEl.value;
     if (isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId && editorSecondary) return editorSecondary.value;
-    return tab.content || '';
+    return typeof syncTabContent === 'function' ? syncTabContent(tab) : (tab.content || '');
   }
 
   function finishLlmTask(reqId, info, status, errorText) {
@@ -9580,6 +9688,7 @@
       suggestedName.startsWith('無題') ||
       /^\d{4}[-/]\d{2}/.test(suggestedName);
     if (isDefaultUntitled) {
+      if (typeof syncTabContent === 'function') syncTabContent(tab);
       const clean = typeof persistedContent === 'function' ? persistedContent(tab) : tab.content;
       const derived = window.NoteTitle ? (clean !== tab.content ? window.NoteTitle.defaultSaveName(clean, new Date()) : window.NoteTitle.defaultSaveName(tab.content, new Date())) : '';
       suggestedName = derived || (tab.title || `${t('untitled')}.md`);
@@ -9611,8 +9720,14 @@
   async function saveTabNow(tab, forceSaveAs, opts) {
     if (tab.id === activeTabId && editorEl) {
       tab.content = editorEl.value;
+      tab._contentDirty = false;
+      tab._contentDirtyEditor = null;
     } else if (isSplitMode && tab.id === secondaryTabId && editorSecondary && secondaryViewMode === 'editor') {
       tab.content = editorSecondary.value;
+      tab._contentDirty = false;
+      tab._contentDirtyEditor = null;
+    } else if (typeof syncTabContent === 'function') {
+      syncTabContent(tab);
     }
     // The file changed under this note's unsaved text: an automatic save would have to ask in the middle of typing, so it waits for
     // Ctrl+S (see flagDiskConflict).
@@ -10692,15 +10807,25 @@
     let cachedSelEnd;
     let cachedVal;
     if (tab && editor) {
-      cachedVal = editor.value;
-      tab.content = cachedVal;
+      const ve = editor.__sykiVirtualEditor || null;
       const biHint = editor === getActiveEditor() ? pendingBeforeInput.get(editor) : null;
       const biActive = !!(biHint && biHint.active);
       const biStart = biActive ? biHint.start : -1;
-      if (biActive) {
-        noteStatusLineEdit(cachedVal, biStart);
-      } else {
+      const lastEdit = ve ? ve.getLastEdit() : null;
+      if (ve) {
+        tab._contentDirty = true;
+        tab._contentDirtyEditor = editor;
         lastLineCountText = null;
+      } else {
+        cachedVal = editor.value;
+        tab.content = cachedVal;
+        tab._contentDirty = false;
+        tab._contentDirtyEditor = null;
+        if (biActive) {
+          noteStatusLineEdit(cachedVal, biStart);
+        } else {
+          lastLineCountText = null;
+        }
       }
       cachedSelStart = editor.selectionStart;
       cachedSelEnd = editor.selectionEnd;
@@ -10711,19 +10836,29 @@
       }
 
       // Zero-Taxonomy: If tab is unfiled/untitled, update tab title dynamically from 1st line
-      if (tab.isAutoTitle && !tab.path && (!biActive || biStart < 1024 || typeof tab._lastTitleHead !== 'string')) {
-        const headLen = cachedVal.length < 1024 ? cachedVal.length : 1024;
-        if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !cachedVal.startsWith(tab._lastTitleHead)) {
-          syncAutoTitleFromHead(tab, cachedVal.slice(0, 1024));
+      const editFromKnown = !!(biActive || lastEdit);
+      const editFrom = biActive ? biStart : (lastEdit ? lastEdit.pos : -1);
+      if (tab.isAutoTitle && !tab.path && (!editFromKnown || editFrom < 1024 || typeof tab._lastTitleHead !== 'string')) {
+        if (ve) {
+          const headSlice = ve.slice(0, 1024);
+          if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead !== headSlice) {
+            syncAutoTitleFromHead(tab, headSlice);
+          }
+        } else {
+          const headLen = cachedVal.length < 1024 ? cachedVal.length : 1024;
+          if (typeof tab._lastTitleHead !== 'string' || tab._lastTitleHead.length !== headLen || !cachedVal.startsWith(tab._lastTitleHead)) {
+            syncAutoTitleFromHead(tab, cachedVal.slice(0, 1024));
+          }
         }
       }
 
       // Sync between primary and secondary editor if editing the same note
       if (isSplitMode && secondaryViewMode === 'editor' && secondaryTabId === activeTabId) {
-        if (editor === editorEl && editorSecondary && editorSecondary.value !== cachedVal) {
+        const liveVal = ve ? (typeof syncTabContent === 'function' ? syncTabContent(tab, editor) : editor.value) : cachedVal;
+        if (editor === editorEl && editorSecondary && editorSecondary.value !== liveVal) {
           mirrorEditorText(editorSecondary, editorEl);
           scheduleUpdateSecondaryLineNumbers();
-        } else if (editor === editorSecondary && editorEl && editorEl.value !== cachedVal) {
+        } else if (editor === editorSecondary && editorEl && editorEl.value !== liveVal) {
           mirrorEditorText(editorEl, editorSecondary);
           scheduleUpdateLineNumbers();
         }
@@ -10821,6 +10956,10 @@
   function updateImeGuardianFenceCacheOnInput(editor, e) {
     if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
     if (imeGuardianInstance._fenceText === null) return;
+    if (editor && editor.__sykiVirtualEditor) {
+      imeGuardianInstance.invalidateFenceCache();
+      return;
+    }
     const newText = editor.value;
     const cursor = editor.selectionStart;
     const inputType = e && e.inputType;
@@ -13007,7 +13146,7 @@
           selectionChars: (ctx.target && ctx.target.text) ? ctx.target.text.length : 0,
           selectionPreview: (ctx.target && ctx.target.kind === 'selection') ? ctx.target.text.slice(0, 60) : '',
           activeFile: curTab.title || '',
-          hasEditorContent: !!(curTab.content && curTab.content.trim()),
+          hasEditorContent: !!((typeof syncTabContent === 'function' ? syncTabContent(curTab) : (curTab.content || '')).trim()),
           rightPane: isSplitMode ? secondaryViewMode : 'closed',
           agentRunning: !!(btnAgentSide && btnAgentSide.classList.contains('has-running'))
         };
@@ -14934,9 +15073,12 @@ OUTPUT FORMAT:
     if (!sourceText) {
       sourceText = extractMermaidAtCursor(editor, targetPreviewPane) || '';
     }
-    if (!sourceText && curTab && typeof curTab.content === 'string' && curTab.content.trim()) {
-      sourceText = curTab.content.trim();
-      isMarkdownSource = true;
+    if (!sourceText && curTab) {
+      const curBody = (typeof syncTabContent === 'function' ? syncTabContent(curTab) : (curTab.content || '')).trim();
+      if (curBody) {
+        sourceText = curBody;
+        isMarkdownSource = true;
+      }
     }
     if (!sourceText) {
       showMessage(t('noMermaidFound'), 4000);
@@ -17516,9 +17658,12 @@ OUTPUT FORMAT:
     if (tabHasUnsavedText(tab)) return 'kept';
     if (!res || typeof res.content !== 'string') return 'failed';
     rememberDiskText(tab, res.content); // the tab shows the file as it is now (or is about to): that is what its next save compares with
+    if (typeof syncTabContent === 'function') syncTabContent(tab);
     if (res.content === tab.content || lfText(res.content) === lfText(tab.content)) return 'unchanged';
     const prevText = tab.content;
     tab.content = res.content;
+    tab._contentDirty = false;
+    tab._contentDirtyEditor = null;
     if (tabUndoHistory) tabUndoHistory.record(tab.id, res.content, { prevText, atomic: true });
     if (activeTabId === tab.id) {
       editorEl.value = res.content;
@@ -24272,12 +24417,16 @@ OUTPUT FORMAT:
     const primaryTab = getTab(activeTabId);
     if (primaryTab && editorEl && !primaryTab.needsDiskHydration) {
       primaryTab.content = editorEl.value;
+      primaryTab._contentDirty = false;
+      primaryTab._contentDirtyEditor = null;
       primaryTab.cursorPos = editorEl.selectionStart;
     }
     if (isSplitMode && secondaryTabId && secondaryViewMode === 'editor' && editorSecondary) {
       const secTab = getTab(secondaryTabId);
       if (secTab && !secTab.needsDiskHydration) {
         secTab.content = editorSecondary.value;
+        secTab._contentDirty = false;
+        secTab._contentDirtyEditor = null;
         secTab.cursorPos = editorSecondary.selectionStart;
       }
     }
@@ -26285,7 +26434,7 @@ OUTPUT FORMAT:
   function afterRpcTabEdit(tab) {
     tab.isDirty = true;
     if (tab.isAutoTitle && !tab.path) {
-      const body = tab.content;
+      const body = typeof syncTabContent === 'function' ? syncTabContent(tab) : (tab.content || '');
       const derived = deriveTitleFromContent(body);
       if (derived && tab.title !== `${derived}.md`) {
         tab.title = `${derived}.md`;
@@ -26383,9 +26532,12 @@ OUTPUT FORMAT:
       return 'unchanged';
     }
     rememberDiskText(tab, text, rawText);
+    if (typeof syncTabContent === 'function') syncTabContent(tab);
     if (same(tab.content)) return 'unchanged';
     const prevText = tab.content;
     tab.content = text;
+    tab._contentDirty = false;
+    tab._contentDirtyEditor = null;
     if (tabUndoHistory) tabUndoHistory.record(tab.id, text, { prevText, atomic: true });
     if (activeTabId === tab.id && editorEl) {
       const caret = Math.min(editorEl.selectionStart, text.length);

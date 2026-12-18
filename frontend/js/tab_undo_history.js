@@ -145,10 +145,13 @@
     function ensureState(tabId, initialText) {
       let st = tabs.get(tabId);
       if (!st) {
+        const initStr = typeof initialText === 'string' ? initialText : '';
         st = {
           undoStack: [],
           redoStack: [],
-          lastText: typeof initialText === 'string' ? initialText : '',
+          lastText: initStr,
+          expectedLen: initStr.length,
+          pendingDeltas: [],
           hasBaseline: typeof initialText === 'string',
           batchOpen: false,
           totalBytes: 0,
@@ -156,6 +159,35 @@
         tabs.set(tabId, st);
       }
       return st;
+    }
+
+    function materializeLastText(st) {
+      if (!st || !st.pendingDeltas || st.pendingDeltas.length === 0) return;
+      let text = st.lastText;
+      const deltas = st.pendingDeltas;
+      for (let i = 0; i < deltas.length; i++) {
+        const d = deltas[i];
+        if (d.pos < 0 || d.pos + d.removedLen > text.length) {
+          st.pendingDeltas.length = 0;
+          return;
+        }
+        text = text.slice(0, d.pos) + d.inserted + text.slice(d.pos + d.removedLen);
+      }
+      st.lastText = text;
+      st.expectedLen = text.length;
+      st.pendingDeltas.length = 0;
+    }
+
+    function appendPendingDelta(st, pos, removedLen, inserted) {
+      const list = st.pendingDeltas;
+      if (list.length > 0 && removedLen === 0 && inserted.length > 0) {
+        const last = list[list.length - 1];
+        if (last.removedLen === 0 && pos === last.pos + last.inserted.length) {
+          last.inserted += inserted;
+          return;
+        }
+      }
+      list.push({ pos: pos, removedLen: removedLen, inserted: inserted });
     }
 
     function clearRedo(st) {
@@ -186,6 +218,7 @@
     function clearStacks(st) {
       st.undoStack.length = 0;
       st.redoStack.length = 0;
+      st.pendingDeltas.length = 0;
       st.totalBytes = 0;
       st.batchOpen = false;
     }
@@ -194,13 +227,16 @@
       if (!tabId) return;
       const str = typeof text === 'string' ? text : '';
       const st = ensureState(tabId, str);
+      materializeLastText(st);
       if (!st.hasBaseline) {
         st.lastText = str;
+        st.expectedLen = str.length;
         st.hasBaseline = true;
         st.batchOpen = false;
       } else if (st.lastText !== str) {
         clearStacks(st);
         st.lastText = str;
+        st.expectedLen = str.length;
         st.hasBaseline = true;
       }
     }
@@ -211,6 +247,7 @@
       const st = ensureState(tabId, str);
       clearStacks(st);
       st.lastText = str;
+      st.expectedLen = str.length;
       st.hasBaseline = true;
     }
 
@@ -257,32 +294,7 @@
       return false;
     }
 
-    function record(tabId, nextText, recordOpts) {
-      if (!tabId || typeof nextText !== 'string') return false;
-      const o = recordOpts || {};
-      const st = ensureState(tabId, typeof o.prevText === 'string' ? o.prevText : '');
-      const prevText = typeof o.prevText === 'string' ? o.prevText : st.lastText;
-
-      if (prevText === nextText) {
-        st.lastText = nextText;
-        st.hasBaseline = true;
-        return false;
-      }
-
-      const span = changedSpan(prevText, nextText, o.selBefore, o.selAfter, !!o.trustedHint);
-      const pos = span.from;
-      const removed = prevText.substring(span.from, span.oldEnd);
-      const inserted = nextText.substring(span.from, span.newEnd);
-      const ts = typeof o.now === 'number' ? o.now : nowFn();
-      const atomic = !!o.atomic;
-      const scrollTop = typeof o.scrollTop === 'number' && !isNaN(o.scrollTop) ? o.scrollTop : 0;
-
-      // Default selection before/after if caller did not capture them explicitly
-      const defaultBeforeStart = (removed.length === 1 && inserted.length === 0) ? span.oldEnd : span.from;
-      const defaultBeforeEnd = span.oldEnd;
-      const selBefore = normalizeSelection(o.selBefore, defaultBeforeStart, defaultBeforeEnd);
-      const selAfter = normalizeSelection(o.selAfter, span.newEnd, span.newEnd);
-
+    function pushDelta(st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic) {
       clearRedo(st);
 
       const top = st.undoStack.length > 0 ? st.undoStack[st.undoStack.length - 1] : null;
@@ -349,9 +361,70 @@
         st.batchOpen = false;
       }
 
-      st.lastText = nextText;
-      st.hasBaseline = true;
       enforceBounds(st);
+    }
+
+    function recordDelta(tabId, delta, recordOpts) {
+      if (!tabId || !delta || typeof delta.pos !== 'number') return false;
+      const pos = Math.floor(delta.pos);
+      const removed = typeof delta.removed === 'string' ? delta.removed : '';
+      const inserted = typeof delta.inserted === 'string' ? delta.inserted : '';
+      if (removed.length === 0 && inserted.length === 0) return false;
+      const st = tabs.get(tabId);
+      if (!st || !st.hasBaseline) return false;
+      if (pos < 0 || pos + removed.length > st.expectedLen) return false;
+
+      const o = recordOpts || {};
+      const ts = typeof o.now === 'number' ? o.now : nowFn();
+      const atomic = !!o.atomic;
+      const scrollTop = typeof o.scrollTop === 'number' && !isNaN(o.scrollTop) ? o.scrollTop : 0;
+
+      const oldEnd = pos + removed.length;
+      const newEnd = pos + inserted.length;
+      const defaultBeforeStart = (removed.length === 1 && inserted.length === 0) ? oldEnd : pos;
+      const selBefore = normalizeSelection(o.selBefore || delta.selBefore, defaultBeforeStart, oldEnd);
+      const selAfter = normalizeSelection(o.selAfter || delta.selAfter, newEnd, newEnd);
+
+      pushDelta(st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic);
+      appendPendingDelta(st, pos, removed.length, inserted);
+      st.expectedLen += inserted.length - removed.length;
+      return true;
+    }
+
+    function record(tabId, nextText, recordOpts) {
+      if (!tabId || typeof nextText !== 'string') return false;
+      const o = recordOpts || {};
+      const st = ensureState(tabId, typeof o.prevText === 'string' ? o.prevText : '');
+      materializeLastText(st);
+      const prevText = typeof o.prevText === 'string' ? o.prevText : st.lastText;
+
+      if (prevText === nextText) {
+        st.lastText = nextText;
+        st.expectedLen = nextText.length;
+        st.hasBaseline = true;
+        return false;
+      }
+
+      const span = changedSpan(prevText, nextText, o.selBefore, o.selAfter, !!o.trustedHint);
+      const pos = span.from;
+      const removed = prevText.substring(span.from, span.oldEnd);
+      const inserted = nextText.substring(span.from, span.newEnd);
+      const ts = typeof o.now === 'number' ? o.now : nowFn();
+      const atomic = !!o.atomic;
+      const scrollTop = typeof o.scrollTop === 'number' && !isNaN(o.scrollTop) ? o.scrollTop : 0;
+
+      // Default selection before/after if caller did not capture them explicitly
+      const defaultBeforeStart = (removed.length === 1 && inserted.length === 0) ? span.oldEnd : span.from;
+      const defaultBeforeEnd = span.oldEnd;
+      const selBefore = normalizeSelection(o.selBefore, defaultBeforeStart, defaultBeforeEnd);
+      const selAfter = normalizeSelection(o.selAfter, span.newEnd, span.newEnd);
+
+      pushDelta(st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic);
+
+      st.lastText = nextText;
+      st.expectedLen = nextText.length;
+      st.pendingDeltas.length = 0;
+      st.hasBaseline = true;
       return true;
     }
 
@@ -360,6 +433,7 @@
       const st = tabs.get(tabId);
       if (!st || st.undoStack.length === 0) return null;
       st.batchOpen = false;
+      materializeLastText(st);
 
       const text = typeof currentText === 'string' ? currentText : st.lastText;
       const entry = st.undoStack[st.undoStack.length - 1];
@@ -370,6 +444,7 @@
           text.slice(entry.pos, entry.pos + entry.inserted.length) !== entry.inserted) {
         clearStacks(st);
         st.lastText = text;
+        st.expectedLen = text.length;
         st.hasBaseline = true;
         return null;
       }
@@ -378,6 +453,7 @@
       const restoredText = text.slice(0, entry.pos) + entry.removed + text.slice(entry.pos + entry.inserted.length);
       st.redoStack.push(entry);
       st.lastText = restoredText;
+      st.expectedLen = restoredText.length;
       st.hasBaseline = true;
       enforceBounds(st);
 
@@ -397,6 +473,7 @@
       const st = tabs.get(tabId);
       if (!st || st.redoStack.length === 0) return null;
       st.batchOpen = false;
+      materializeLastText(st);
 
       const text = typeof currentText === 'string' ? currentText : st.lastText;
       const entry = st.redoStack[st.redoStack.length - 1];
@@ -407,6 +484,7 @@
           text.slice(entry.pos, entry.pos + entry.removed.length) !== entry.removed) {
         clearStacks(st);
         st.lastText = text;
+        st.expectedLen = text.length;
         st.hasBaseline = true;
         return null;
       }
@@ -415,6 +493,7 @@
       const restoredText = text.slice(0, entry.pos) + entry.inserted + text.slice(entry.pos + entry.removed.length);
       st.undoStack.push(entry);
       st.lastText = restoredText;
+      st.expectedLen = restoredText.length;
       st.hasBaseline = true;
       enforceBounds(st);
 
@@ -441,7 +520,9 @@
 
     function getLastText(tabId) {
       const st = tabs.get(tabId);
-      return st && st.hasBaseline ? st.lastText : undefined;
+      if (!st || !st.hasBaseline) return undefined;
+      materializeLastText(st);
+      return st.lastText;
     }
 
     function getStats(tabId) {
@@ -469,6 +550,7 @@
       reset: reset,
       flush: flush,
       record: record,
+      recordDelta: recordDelta,
       undo: undo,
       redo: redo,
       canUndo: canUndo,
@@ -492,6 +574,7 @@
     reset: defaultManager.reset,
     flush: defaultManager.flush,
     record: defaultManager.record,
+    recordDelta: defaultManager.recordDelta,
     undo: defaultManager.undo,
     redo: defaultManager.redo,
     canUndo: defaultManager.canUndo,
