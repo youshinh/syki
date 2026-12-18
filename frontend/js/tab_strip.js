@@ -74,21 +74,27 @@
 
   // ---- reordering ---------------------------------------------------------------------------------------------------------------
 
-  // rects: [{ id, top, bottom }] in strip order (the tabs' boxes), y: the pointer's height, draggedId: the tab being dragged (never its
-  // own target). The tab the pointer is over takes the dragged one before it (upper half) or after it (lower half); above the first or
-  // below the last tab the dragged one goes to that end. null when nothing is a target (the pointer is over the dragged tab itself).
-  function dropTarget(rects, y, draggedId) {
+  // rects: [{ id, top, bottom }] (vertical) or [{ id, left, right }] (horizontal) in strip order, pos: the pointer's coordinate
+  // (clientY or clientX), draggedId: the tab being dragged (never its own target), axis: optional 'vertical' | 'horizontal'.
+  // The tab the pointer is over takes the dragged one before it (first half) or after it (second half); before the first or
+  // after the last tab the dragged one goes to that end. null when nothing is a target (the pointer is over the dragged tab itself).
+  function dropTarget(rects, pos, draggedId, axis) {
     const list = Array.isArray(rects) ? rects : [];
+    const useHoriz = (r) => axis === 'horizontal' || (axis !== 'vertical' && r && r.left !== undefined && r.right !== undefined && r.top === undefined && r.bottom === undefined);
+    const startOf = (r) => (useHoriz(r) ? r.left : r.top);
+    const endOf = (r) => (useHoriz(r) ? r.right : r.bottom);
     for (let i = 0; i < list.length; i++) {
       const r = list[i];
       if (r.id === draggedId) continue;
-      if (y >= r.top && y <= r.bottom) return { id: r.id, after: y > r.top + (r.bottom - r.top) / 2 };
+      const start = startOf(r);
+      const end = endOf(r);
+      if (pos >= start && pos <= end) return { id: r.id, after: pos > start + (end - start) / 2 };
     }
     if (list.length > 1) {
       const first = list[0];
       const last = list[list.length - 1];
-      if (y < first.top && first.id !== draggedId) return { id: first.id, after: false };
-      if (y > last.bottom && last.id !== draggedId) return { id: last.id, after: true };
+      if (pos < startOf(first) && first.id !== draggedId) return { id: first.id, after: false };
+      if (pos > endOf(last) && last.id !== draggedId) return { id: last.id, after: true };
     }
     return null;
   }

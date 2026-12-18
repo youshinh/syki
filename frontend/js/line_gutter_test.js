@@ -1041,6 +1041,7 @@ function withCustomCanvasDom(opts, fn) {
 }
 
 (function testMonospaceAsciiAndCjkUniformFastPathSkipsPerGlyphMeasureText() {
+  const expectedProbes = [' ', 'i', 'm', '。', '、', 'あ', 'ん', 'ア', 'ン', '漢', '字', '한', '글', 'Ａ', '０'];
   withCustomCanvasDom({
     measureWidth(s) {
       let w = 0;
@@ -1061,8 +1062,8 @@ function withCustomCanvasDom(opts, fn) {
     const rows = LG.rowsFor(editor);
     assert.deepStrictEqual(
       env.measured,
-      [' ', 'i', 'm', 'あ', '漢', '。'],
-      'only the 3 ASCII and 3 CJK probe glyphs are passed to ctx.measureText'
+      expectedProbes,
+      'only the 3 ASCII and 12 per-script CJK probe glyphs are passed to ctx.measureText'
     );
     // asciiLine: 76 chars * 7px = 532px in 200px (28 chars/row = 196px) -> 3 rows
     // cjkLine: 41 fullwidth chars * 14px = 574px in 200px (14 chars/row = 196px) -> 3 rows
@@ -1074,7 +1075,7 @@ function withCustomCanvasDom(opts, fn) {
     LG.invalidate(editor);
     env.measured.length = 0;
     const rowsAfter = LG.rowsFor(editor);
-    assert.deepStrictEqual(env.measured, [' ', 'i', 'm', 'あ', '漢', '。']);
+    assert.deepStrictEqual(env.measured, expectedProbes);
     assert.deepStrictEqual(Array.from(rowsAfter), [3, 3]);
   });
 })();
@@ -1114,35 +1115,71 @@ function withCustomCanvasDom(opts, fn) {
   });
 })();
 
-(function testNonUniformCjkFallbackAndProportionalFontFallback() {
-  // 1) Monospace ASCII, but mixed CJK fallback fonts where Hiragana (14px) != Kanji (15px)
+(function testPerScriptCjkBucketsAndProportionalWithinScriptFallback() {
+  // 1) Mixed fallback fonts (like Chrome default stack): Hiragana = 14.328125px, Kanji & punct = 14px.
+  //    Each script block gets its own uniform bucket -> zero per-glyph measureText calls after probing,
+  //    and uniformEps (0.01px) applies so 0.25px-from-edge lines do NOT trigger DOM mirror reflows.
   withCustomCanvasDom({
     measureWidth(s) {
       let w = 0;
       for (let i = 0; i < s.length; i++) {
         const c = s.charCodeAt(i);
+        if (c < 128) w += 7.7;
+        else if (c >= 0x3040 && c <= 0x309F) w += 14.328125; // Hiragana
+        else w += 14; // Kanji, Katakana, CJK punct, etc.
+      }
+      return w;
+    },
+    measureDomRows() { return 2; }
+  }, (env) => {
+    // 14 Kanji * 14px = 196px (0.25px from 196.25px), plus mixed Hiragana + Kanji + punct line.
+    const kanjiLine = '漢字表記確認検証計測結果一覧表';
+    const mixedLine = 'あいうえおかきくけこ漢字表記。、カタカナ確認用テスト文字列';
+    const editor = {
+      value: kanjiLine + '\n' + mixedLine,
+      style: { fontSize: '14px' },
+      clientWidth: 196.25
+    };
+    const rows = LG.rowsFor(editor);
+    assert.strictEqual(env.measured.length, 15, 'only 15 font probe calls (3 ASCII + 12 per-script CJK)');
+    assert.strictEqual(rows[0], 2, '15 Kanji at 14px in 196.25px wrap to 2 rows');
+    assert.ok(rows[1] >= 2, 'mixed Hiragana (14.328125px) + Kanji (14px) wraps accurately');
+    assert.strictEqual(env.pendingCount(), 0, 'uniform per-script buckets use uniformEps (0.01px) and skip DOM mirror at 0.25px');
+    env.flushDeferred();
+    assert.strictEqual(env.getBcrCalls(), 0, 'zero getBoundingClientRect calls for uniform per-script CJK lines');
+  });
+
+  // 2) Proportional within a script block (Kanji '漢' = 14px vs '字' = 15px -> diff >= 0.05px):
+  //    that bucket falls back to per-glyph ctx.measureText and stdEps (0.5px).
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const ch = s.charAt(i);
+        const c = s.charCodeAt(i);
         if (c < 128) w += 7;
-        else if (c >= 0x4E00 && c <= 0x9FFF) w += 15; // Kanji wider by 1px (>= 0.05px)
+        else if (ch === '漢') w += 14;
+        else if (c >= 0x4E00 && c <= 0x9FFF) w += 15; // Other Kanji (including '字') are 15px
         else w += 14;
       }
       return w;
     },
     measureDomRows() { return 2; }
   }, (env) => {
-    // 13 Kanji * 15px = 195px; in 195.25px width, 14 Kanji wraps and row 1 is 0.25px from edge.
-    const kanjiLine = '漢字表記確認検証計測結果一覧';
+    // 13 non-'漢' Kanji * 15px = 195px; in 195.25px width, 14 Kanji wraps and row 1 is 0.25px from edge.
+    const kanjiLine = '表記確認検証計測結果一覧表題';
     const editor = {
       value: kanjiLine,
       style: { fontSize: '14px' },
       clientWidth: 195.25
     };
     const rows = LG.rowsFor(editor);
-    assert.strictEqual(rows[0], 2, 'non-uniform Kanji width (15px) wraps accurately');
-    assert.ok(env.measured.includes('字'), 'non-uniform CJK falls back to per-glyph ctx.measureText');
-    assert.ok(env.pendingCount() > 0, 'non-uniform CJK near 0.25px edge still schedules DOM reconciliation');
+    assert.strictEqual(rows[0], 2, 'proportional Kanji bucket wraps accurately');
+    assert.ok(env.measured.includes('表'), 'proportional-within-script CJK falls back to per-glyph ctx.measureText');
+    assert.ok(env.pendingCount() > 0, 'proportional-within-script CJK near 0.25px edge schedules DOM reconciliation');
   });
 
-  // 2) Proportional font (isMonospace === false) falls back to per-glyph ctx.measureText
+  // 3) Proportional font (isMonospace === false) falls back to per-glyph ctx.measureText
   withCustomCanvasDom({
     fontFamily: 'Segoe UI, sans-serif',
     measureWidth(s) {
@@ -1206,6 +1243,180 @@ function withCustomCanvasDom(opts, fn) {
     assert.ok(env.pendingCount() > 0, 'exact floating-point boundary (0px) still schedules deferred reconciliation');
     env.flushDeferred();
     assert.strictEqual(env.getBcrCalls(), 1);
+  });
+})();
+
+// ---- Viewport-first chunked wrapping, cancellation & exactRowsFor flushing ---------------------
+
+(function testViewportWindowedScanningAndBackgroundChunkReconcile() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return w;
+    }
+  }, (env) => {
+    // 400 lines: each line is 40 ASCII chars + unique suffix so none hit cache.
+    // width=200px, fontSize=14px -> units = 14, spaceW = 7px -> 28 ASCII chars/row -> actual = 2 rows.
+    // Fast length-based estimate: ceil(44 / 14) = 4 rows (differs from actual 2 rows so we can observe
+    // exact synchronous measurement in viewport vs estimated off-screen lines!).
+    const lines = Array.from({ length: 400 }, (_, i) => `line_${String(i).padStart(4, '0')}_` + 'a'.repeat(34));
+    const editor = {
+      value: lines.join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200,
+      clientHeight: 200, // 10 visible rows at lineHeight 20px (+ overscan 30 => ~40 lines sync)
+      scrollTop: 0
+    };
+
+    const reconciledSnapshots = [];
+    LG.onReconcile(editor, (_ed, rows) => reconciledSnapshots.push(Array.from(rows)));
+
+    const rSync = LG.rowsFor(editor);
+    assert.strictEqual(rSync.length, 400);
+    assert.strictEqual(rSync[0], 2, 'visible viewport line 0 is measured accurately synchronously');
+    assert.strictEqual(rSync[5], 2, 'visible viewport line 5 is measured accurately synchronously');
+    assert.strictEqual(rSync[399], 4, 'off-screen line 399 starts with fast length-based estimate');
+    assert.ok(env.pendingCount() > 0, 'off-screen chunked measurement is scheduled');
+
+    // Flush background chunks -> all 400 lines converge to exact 2 rows and onReconcile fires.
+    env.flushDeferred();
+    assert.ok(reconciledSnapshots.length > 0, 'onReconcile notified as background chunks update estimates');
+    const rFinal = LG.rowsFor(editor);
+    assert.strictEqual(rFinal[0], 2);
+    assert.strictEqual(rFinal[200], 2);
+    assert.strictEqual(rFinal[399], 2, 'off-screen line 399 updated to exact row count after chunk completion');
+    assert.strictEqual(env.getBcrCalls(), 0, 'uniform lines require zero DOM mirror reflows');
+  });
+})();
+
+(function testChunkCancellationAndScrollReprioritization() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return w;
+    }
+  }, (env) => {
+    const lines = Array.from({ length: 400 }, (_, i) => `item_${String(i).padStart(4, '0')}_` + 'b'.repeat(34));
+    const listeners = new Map();
+    const editor = {
+      value: lines.join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200,
+      clientHeight: 200,
+      scrollTop: 0,
+      addEventListener(type, fn) { listeners.set(type, fn); },
+      removeEventListener(type, fn) { if (listeners.get(type) === fn) listeners.delete(type); }
+    };
+
+    const r0 = LG.rowsFor(editor);
+    assert.strictEqual(r0[0], 2);
+    assert.strictEqual(r0[390], 4, 'far off-screen line 390 initially estimated');
+    assert.ok(listeners.has('scroll'), 'passive scroll listener attached while chunks are pending');
+
+    // Scroll to bottom before chunks complete -> re-prioritizes bottom viewport window.
+    editor.scrollTop = 29500;
+    listeners.get('scroll')();
+    assert.ok(env.pendingCount() > 0, 're-prioritized chunk is scheduled after scroll');
+
+    // Triggering rowsFor after scrolling also works and measures new viewport synchronously.
+    editor.scrollTop = 29800;
+    const rScrolled = LG.rowsFor(editor);
+    assert.strictEqual(rScrolled[390], 2, 'scrolled viewport line 390 measured synchronously');
+
+    // Text edit while chunks are pending cancels stale generation and preserves accuracy.
+    lines[1] = 'short';
+    editor.value = lines.join('\n');
+    const rEdited = LG.rowsFor(editor);
+    assert.strictEqual(rEdited[1], 1, 'edited line updated immediately');
+    assert.ok(env.pendingCount() > 0, 'remaining off-screen chunks rescheduled after edit');
+
+    // Invalidate cancels in-flight chunks and detaches temporary scroll listener.
+    LG.invalidate(editor);
+    assert.strictEqual(listeners.has('scroll'), false, 'invalidate detaches temporary scroll listener');
+    const reconciledAfterInvalidate = [];
+    LG.onReconcile(editor, (_ed, rows) => reconciledAfterInvalidate.push(rows));
+    env.flushDeferred();
+    assert.strictEqual(reconciledAfterInvalidate.length, 0, 'invalidated chunks do not fire stale callbacks');
+
+    // Calling rowsFor + flushing after invalidate (even at the same width) re-scans cleanly
+    // instead of leaving orphaned off-screen estimates.
+    const rAfterInv = LG.rowsFor(editor);
+    assert.ok(env.pendingCount() > 0, 'post-invalidate rowsFor schedules fresh background chunks');
+    env.flushDeferred();
+    const rConverged = LG.rowsFor(editor);
+    assert.strictEqual(rConverged[390], 2, 'off-screen line 390 converges to exact row count after post-invalidate re-scan');
+  });
+})();
+
+(function testOverOneEmCjkBucketAdjustsScanUnits() {
+  // contentWidth = 196px, fontSize = 14px -> wrapUnits = floor(196 / 14) = 14.
+  // Hiragana is 14.328125px (> 1em), so 14 Hiragana chars = 200.59px > 196px -> wraps to 2 rows!
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c < 128) w += 7.7;
+        else if (c >= 0x3040 && c <= 0x309F) w += 14.328125;
+        else w += 14;
+      }
+      return w;
+    }
+  }, (env) => {
+    const editor = {
+      value: 'あいうえおかきくけこさしすせ', // 14 Hiragana chars (len === wrapUnits === 14)
+      style: { fontSize: '14px' },
+      clientWidth: 196
+    };
+    const rows = LG.rowsFor(editor);
+    assert.ok(rows !== null, '14 Hiragana chars at 14.328125px must not be skipped by 1-em wrapUnits');
+    assert.strictEqual(rows[0], 2, '14 Hiragana chars (200.59px) wrap to 2 rows in 196px');
+    assert.strictEqual(env.measured.length, 15, 'only 15 font probe calls used');
+  });
+})();
+
+(function testExactRowsForFlushesOffscreenChunksSynchronously() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return w;
+    }
+  }, (env) => {
+    const lines = Array.from({ length: 300 }, (_, i) => `para_${String(i).padStart(4, '0')}_` + 'c'.repeat(34));
+    const editor = {
+      value: lines.join('\n'),
+      style: { fontSize: '14px' },
+      clientWidth: 200,
+      clientHeight: 200,
+      scrollTop: 0
+    };
+
+    // Initial rowsFor leaves off-screen lines 150 and 290 as estimates (4).
+    const rSync = LG.rowsFor(editor);
+    assert.strictEqual(rSync[150], 4);
+    assert.strictEqual(rSync[290], 4);
+    assert.ok(env.pendingCount() > 0);
+
+    // exactRowsFor with beforeLine=200 flushes lines < 200 synchronously, leaving >= 200 pending.
+    const rPartial = LG.exactRowsFor(editor, undefined, 200);
+    assert.strictEqual(rPartial[150], 2, 'exactRowsFor(beforeLine=200) flushes line 150 synchronously');
+    assert.strictEqual(rPartial[199], 2, 'exactRowsFor(beforeLine=200) flushes line 199 synchronously');
+    assert.strictEqual(rPartial[290], 4, 'line 290 (>= beforeLine) remains unmeasured until needed');
+    assert.ok(env.pendingCount() > 0, 'remaining lines >= 200 stay scheduled');
+
+    // exactRowsFor without beforeLine flushes all remaining lines and clears pending work.
+    const rFull = LG.exactRowsFor(editor);
+    assert.strictEqual(rFull[290], 2, 'exactRowsFor() flushes all remaining off-screen lines');
+    assert.strictEqual(env.pendingCount(), 0, 'all pending timers cancelled once fully flushed');
   });
 })();
 

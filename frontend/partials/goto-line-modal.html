@@ -2,12 +2,12 @@
       <div class="modal-card modal-small">
         <div class="modal-header">
           <h2 data-i18n="gotoLineTitle">Go to Line</h2>
-          <button id="modal-goto-close" type="button" class="btn-icon" data-i18n-title="dialogClose" title="Close">✕</button>
+          <button id="modal-goto-close" type="button" class="btn-icon modal-close" data-i18n-title="dialogClose" title="Close">✕</button>
         </div>
         <div class="modal-body">
           <div class="form-group">
             <label for="goto-line-input" data-i18n="gotoLinePrompt">Line number:</label>
-            <input type="number" id="goto-line-input" min="1" step="1" style="width: 100%; box-sizing: border-box; background: var(--bg-input); color: var(--text-main); border: 1px solid var(--border-color); padding: 7px 10px; border-radius: 4px; font-size: 13px;">
+            <input type="number" id="goto-line-input" class="modal-input" min="1" step="1">
           </div>
         </div>
         <div class="modal-footer">

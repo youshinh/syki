@@ -34,7 +34,7 @@ const PER_PROFILE = [
   'speech-engine-choice', 'voice-gemini', 'speech-whisper', 'cfg-speech-engine', 'cfg-speech-model', 'cfg-speech-model-path',
   'cfg-speech-model-url', 'cfg-speech-model-sha'
 ];
-const SHARED = ['speech-engine-block', 'cfg-speech-language', 'cfg-speech-prompt', 'cfg-speech-cloud-fallback', 'cfg-speech-diarize', 'cfg-speech-enhance', 'cfg-speech-timestamps'];
+const SHARED = ['speech-engine-block', 'cfg-voice-language', 'cfg-voice-prompt', 'cfg-speech-cloud-fallback', 'cfg-speech-diarize', 'cfg-speech-enhance', 'cfg-speech-timestamps'];
 const FORM_IDS = SHARED.concat(...['-rt', '-bt'].map((sfx) => PER_PROFILE.map((id) => id + sfx)));
 
 // formatSize / percent
@@ -112,7 +112,7 @@ const LEGACY_WHISPER = {
   S.load({ voice: JSON.parse(JSON.stringify(initialVoice)) });
   doc.els['cfg-speech-engine-rt'].value = 'gemini';
   doc.els['cfg-speech-engine-bt'].value = 'gemini';
-  doc.els['cfg-speech-language'].value = 'fr';
+  doc.els['cfg-voice-language'].value = 'fr';
   S.reset();
   const afterReset = { voice: JSON.parse(JSON.stringify(initialVoice)) };
   S.save(afterReset);
@@ -168,7 +168,7 @@ const LEGACY_WHISPER = {
   };
   S.load(legacyStreamingConfig);
   assert.strictEqual(doc.els['cfg-speech-engine-rt'].value, 'whisper-local');
-  assert.strictEqual(doc.els['cfg-speech-language'].value, 'ja');
+  assert.strictEqual(doc.els['cfg-voice-language'].value, 'ja');
 
   const saved = JSON.parse(JSON.stringify(legacyStreamingConfig));
   S.save(saved);
@@ -197,7 +197,8 @@ const LEGACY_WHISPER = {
 
   // Change the form and save; threads loaded from batch profile is preserved across both profiles.
   doc.els['cfg-speech-engine-rt'].value = 'whisper-local';
-  doc.els['cfg-speech-language'].value = 'en';
+  doc.els['cfg-voice-language'].value = 'en-US, ja-JP';
+  doc.els['cfg-voice-prompt'].value = 'Syki, Whisper';
   doc.els['cfg-speech-cloud-fallback'].checked = true;
 
   const out = JSON.parse(JSON.stringify(config));
@@ -207,6 +208,9 @@ const LEGACY_WHISPER = {
   assert.strictEqual(out.voice.realtime.whisper.threads, 8);
   assert.strictEqual(out.voice.batch.whisper.threads, 8);
   assert.strictEqual(out.voice.realtime.whisper.language, 'en');
+  assert.strictEqual(out.voice.batch.whisper.language, 'en');
+  assert.strictEqual(out.voice.realtime.whisper.prompt, 'Syki, Whisper');
+  assert.strictEqual(out.voice.batch.whisper.prompt, 'Syki, Whisper');
   assert.strictEqual(out.voice.batch.whisper.cloudFallback, true);
   assert.strictEqual(out.voice.realtime.whisper.cloudFallback, true);
 }

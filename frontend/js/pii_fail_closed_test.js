@@ -697,7 +697,24 @@ async function runRoutedScenario(opts) {
     await ctx.flushTimers();
 
     assert.strictEqual(ctx.autocompleteCalls.length, 0, 'cloud autocomplete must abort when confirmMode=ask and PII is found');
-    console.log('PASS: Cloud autocomplete aborts when confirmMode requires interactive confirmation');
+    assert.ok(
+      ctx.predictStatuses.some((s) => s.state === 'paused'),
+      'cloud autocomplete must set paused status when confirmMode=ask detects PII'
+    );
+
+    // Moving to clean text with no PII hits proceeds and clears paused status ('busy' -> 'ok')
+    const cleanText = 'Hello world today ';
+    ctx.sandbox.editorEl.value = cleanText;
+    ctx.sandbox.editorEl.selectionStart = cleanText.length;
+    ctx.sandbox.editorEl.selectionEnd = cleanText.length;
+    ctx.sandbox.triggerAutocompleteDebounced();
+    await ctx.flushTimers();
+
+    assert.strictEqual(ctx.autocompleteCalls.length, 1, 'clean text must dispatch autocompleteAsync');
+    assert.strictEqual(ctx.predictStatuses[ctx.predictStatuses.length - 1].state, 'busy', 'clean request must leave paused state');
+    ctx.sandbox.window.__onAutocompleteResult(ctx.autocompleteCalls[0].reqId, 'and tomorrow', '');
+    assert.strictEqual(ctx.predictStatuses[ctx.predictStatuses.length - 1].state, 'ok', 'completed clean request must reset status to ok');
+    console.log('PASS: Cloud autocomplete aborts with paused status in ask mode and clears on clean text');
   }
 
   // 7. Stale request aborted if user types / reqId changes during async Layer 2 extraction

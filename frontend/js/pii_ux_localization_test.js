@@ -332,6 +332,234 @@ function createPiiSandbox(lang, opts = {}) {
     assert.ok(askBlock.includes('isPiiFailClosed: true'), 'Ask renders inline fail-closed error in Ask Bar');
   }
 
+  // 2f. Full preview toggle in #pii-confirm-modal keeps FNV-1a hash over full payload
+  {
+    const fnHash = extractFunctionSource(appSrc, 'function computePayloadFnv1a64(');
+    const fnConfirm = extractFunctionSource(appSrc, 'async function showPiiConfirmModalAsync(');
+
+    function makeMockEl(id) {
+      const attrs = {};
+      const listeners = {};
+      const classes = new Set();
+      return {
+        id,
+        textContent: '',
+        innerHTML: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        style: {},
+        dataset: {},
+        children: [],
+        classList: {
+          add: (...c) => c.forEach((x) => classes.add(x)),
+          remove: (...c) => c.forEach((x) => classes.delete(x)),
+          contains: (x) => classes.has(x),
+          toggle: (x, force) => {
+            const want = force === undefined ? !classes.has(x) : !!force;
+            if (want) classes.add(x); else classes.delete(x);
+            return want;
+          }
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        appendChild: (c) => { return c; },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        removeEventListener: (ev, fn) => {
+          if (!listeners[ev]) return;
+          listeners[ev] = listeners[ev].filter((f) => f !== fn);
+        },
+        click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
+        focus: () => {}
+      };
+    }
+
+    const els = {
+      'pii-confirm-modal': makeMockEl('pii-confirm-modal'),
+      'pii-confirm-destination': makeMockEl('pii-confirm-destination'),
+      'pii-confirm-summary': makeMockEl('pii-confirm-summary'),
+      'pii-confirm-list': makeMockEl('pii-confirm-list'),
+      'pii-confirm-preview': makeMockEl('pii-confirm-preview'),
+      'pii-confirm-preview-controls': makeMockEl('pii-confirm-preview-controls'),
+      'pii-confirm-preview-meta': makeMockEl('pii-confirm-preview-meta'),
+      'btn-pii-confirm-preview-toggle': makeMockEl('btn-pii-confirm-preview-toggle'),
+      'btn-pii-confirm-send': makeMockEl('btn-pii-confirm-send'),
+      'btn-pii-confirm-cancel': makeMockEl('btn-pii-confirm-cancel'),
+      'btn-pii-confirm-close': makeMockEl('btn-pii-confirm-close'),
+      'pii-confirm-remember': makeMockEl('pii-confirm-remember')
+    };
+    const docListeners = {};
+    const doc = {
+      getElementById: (id) => els[id] || null,
+      createElement: () => makeMockEl(''),
+      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+      removeEventListener: (ev, fn) => {
+        if (!docListeners[ev]) return;
+        docListeners[ev] = docListeners[ev].filter((f) => f !== fn);
+      }
+    };
+    const ctx = {
+      document: doc,
+      window: { PiiMasker },
+      t: makeT('en'),
+      ensureModalHydrated: async () => {},
+      ensureFeature: async () => {},
+      formatPiiDestinationLabel: () => 'Destination model: gpt-4o',
+      setPredictStatus: () => {},
+      syncPiiMaskSettingsUi: () => {},
+      Promise,
+      Array,
+      String,
+      BigInt
+    };
+    vm.createContext(ctx);
+    vm.runInContext(fnHash + '\n' + fnConfirm + '\nthis.computePayloadFnv1a64 = computePayloadFnv1a64; this.showPiiConfirmModalAsync = showPiiConfirmModalAsync;', ctx);
+
+    const longMasked = '[[MAIL_A]] ' + 'x'.repeat(2500) + ' END_MARKER';
+    const expectedHash = ctx.computePayloadFnv1a64(longMasked);
+    const modalPromise = ctx.showPiiConfirmModalAsync({
+      maskedText: longMasked,
+      hitCount: 1,
+      mappings: [{ token: '[[MAIL_A]]', original: 'alice@example.com', category: 'email', count: 1 }]
+    });
+    await new Promise((r) => setImmediate(r));
+
+    // Initially truncated to 1000 chars + '\n...'
+    assert.equal(els['pii-confirm-preview-controls'].classList.contains('hidden'), false, 'controls visible for >1000 char payload');
+    assert.equal(els['btn-pii-confirm-preview-toggle'].getAttribute('aria-expanded'), 'false');
+    assert.ok(els['pii-confirm-preview-meta'].textContent.includes(String(longMasked.length)), 'meta shows total character count');
+    assert.equal(els['pii-confirm-preview'].textContent, longMasked.slice(0, 1000) + '\n...');
+
+    // Click toggle -> expands to full payload
+    els['btn-pii-confirm-preview-toggle'].click();
+    assert.equal(els['btn-pii-confirm-preview-toggle'].getAttribute('aria-expanded'), 'true');
+    assert.equal(els['pii-confirm-preview'].textContent, longMasked, 'expanded preview shows 100% of masked payload');
+    assert.ok(els['pii-confirm-preview'].textContent.endsWith('END_MARKER'));
+
+    // Click toggle again -> collapses back to excerpt
+    els['btn-pii-confirm-preview-toggle'].click();
+    assert.equal(els['btn-pii-confirm-preview-toggle'].getAttribute('aria-expanded'), 'false');
+    assert.equal(els['pii-confirm-preview'].textContent, longMasked.slice(0, 1000) + '\n...');
+
+    // Send while collapsed -> previewHash and sendHash both equal full payload hash
+    els['btn-pii-confirm-send'].click();
+    const res1 = await modalPromise;
+    assert.equal(res1.accepted, true);
+    assert.equal(res1.maskedText, longMasked);
+    assert.equal(res1.previewHash, expectedHash);
+    assert.equal(res1.sendHash, expectedHash);
+  }
+
+  // 2g. Settings custom dictionary UI: add, remove, and persist via PiiMasker.saveDictionary
+  {
+    const fnRenderDict = extractFunctionSource(appSrc, 'function renderPiiDictionaryList(');
+    const fnAddDict = extractFunctionSource(appSrc, 'function addPendingPiiDictionaryEntry(');
+    const fnApplyDetails = extractFunctionSource(appSrc, 'function applyPiiMaskDetailsState(');
+    const fnSync = extractFunctionSource(appSrc, 'function syncPiiMaskSettingsUi(');
+
+    const store = Object.create(null);
+    const localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); }
+    };
+
+    function makeNode(tag, id = '') {
+      const listeners = {};
+      const attrs = {};
+      const node = {
+        tagName: tag.toUpperCase(),
+        id,
+        className: '',
+        textContent: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        style: {},
+        children: [],
+        set innerHTML(v) { if (v === '') node.children = []; },
+        get innerHTML() { return ''; },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        appendChild: (c) => { node.children.push(c); return c; },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
+        focus: () => {}
+      };
+      return node;
+    }
+
+    const els = {
+      'cfg-pii-enabled': makeNode('input', 'cfg-pii-enabled'),
+      'cfg-pii-preset': makeNode('select', 'cfg-pii-preset'),
+      'cfg-pii-confirm-mode': makeNode('select', 'cfg-pii-confirm-mode'),
+      'cfg-pii-details': makeNode('div', 'cfg-pii-details'),
+      'cfg-pii-key': makeNode('input', 'cfg-pii-key'),
+      'cfg-pii-entities': makeNode('input', 'cfg-pii-entities'),
+      'cfg-pii-contact': makeNode('input', 'cfg-pii-contact'),
+      'cfg-pii-id': makeNode('input', 'cfg-pii-id'),
+      'cfg-pii-fin': makeNode('input', 'cfg-pii-fin'),
+      'cfg-pii-tech': makeNode('input', 'cfg-pii-tech'),
+      'cfg-pii-dict-term': makeNode('input', 'cfg-pii-dict-term'),
+      'cfg-pii-dict-category': makeNode('select', 'cfg-pii-dict-category'),
+      'btn-cfg-pii-dict-add': makeNode('button', 'btn-cfg-pii-dict-add'),
+      'cfg-pii-dict-list': makeNode('div', 'cfg-pii-dict-list')
+    };
+    els['cfg-pii-dict-category'].value = 'project';
+
+    const ctx = {
+      document: {
+        getElementById: (id) => els[id] || null,
+        createElement: (tag) => makeNode(tag)
+      },
+      window: { PiiMasker, localStorage },
+      t: makeT('en'),
+      Array,
+      String
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      'let piiMaskUiBound = false; let pendingPiiDictionary = [];\n' +
+      fnRenderDict + '\n' + fnAddDict + '\n' + fnApplyDetails + '\n' + fnSync +
+      '\nthis.syncPiiMaskSettingsUi = syncPiiMaskSettingsUi; this.getPending = () => pendingPiiDictionary;',
+      ctx
+    );
+
+    ctx.syncPiiMaskSettingsUi();
+    assert.equal(els['cfg-pii-dict-list'].children.length, 1);
+    assert.equal(els['cfg-pii-dict-list'].children[0].className, 'pii-dict-empty');
+
+    // Add two terms
+    els['cfg-pii-dict-term'].value = 'Project Apollo';
+    els['cfg-pii-dict-category'].value = 'project';
+    els['btn-cfg-pii-dict-add'].click();
+
+    els['cfg-pii-dict-term'].value = 'InternalWidget';
+    els['cfg-pii-dict-category'].value = 'custom';
+    els['btn-cfg-pii-dict-add'].click();
+
+    assert.equal(els['cfg-pii-dict-list'].children.length, 2);
+    assert.deepEqual(ctx.getPending(), [
+      { term: 'Project Apollo', category: 'project' },
+      { term: 'InternalWidget', category: 'custom' }
+    ]);
+
+    // Remove the second term via its remove button
+    const secondRemoveBtn = els['cfg-pii-dict-list'].children[1].children[2];
+    secondRemoveBtn.click();
+    assert.deepEqual(ctx.getPending(), [{ term: 'Project Apollo', category: 'project' }]);
+
+    // Persist and verify loadDictionary + maskText under standard preset
+    PiiMasker.saveDictionary(localStorage, ctx.getPending());
+    const loaded = PiiMasker.loadDictionary(localStorage);
+    assert.deepEqual(loaded, [{ term: 'Project Apollo', category: 'project' }]);
+    const masked = PiiMasker.maskText('Status update for Project Apollo.', {
+      customEntries: loaded,
+      enabledCategories: PiiMasker.resolveEnabledCategories(PiiMasker.normalizeMaskSettings(null))
+    });
+    assert.equal(masked.hitCount, 1);
+    assert.equal(masked.maskedText, 'Status update for [[PRJ_A]].');
+  }
+
   console.log('All pii_ux_localization tests passed.');
 })().catch((err) => {
   console.error(err);

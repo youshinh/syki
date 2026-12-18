@@ -102,8 +102,10 @@ function makeEl(tag, doc) {
   const el = {
     tagName: String(tag).toUpperCase(), id: '', children: [], parentNode: null, attrs: {}, handlers: {}, dataset: {}, style: {},
     _classes: new Set(), _text: '', _html: '', title: '', focused: false, rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
-    scrollTop: 0, clientHeight: 0, scrollHeight: 0
+    scrollTop: 0, clientHeight: 0, scrollHeight: 0,
+    scrollLeft: 0, clientWidth: 0, scrollWidth: 0
   };
+  Object.defineProperty(el, 'parentElement', { get: () => el.parentNode });
   el.classList = {
     add: (...n) => n.forEach((x) => el._classes.add(x)),
     remove: (...n) => n.forEach((x) => el._classes.delete(x)),
@@ -526,6 +528,192 @@ check('a window resize closes the list (its place would be wrong)', () => {
   h.allBtn.fire('click');
   (h.win.handlers.resize || []).forEach((fn) => fn({}));
   assert.strictEqual(h.controller.isListOpen(), false);
+});
+
+// ---- horizontal strip (body.tabs-top) & mixed-axis strips -------------------------------------------------
+const COL = 120; // a horizontal tab is 120px wide
+const LEFT = 0;
+
+function horizHarness(opts = {}) {
+  const raf = [];
+  const doc = {
+    activeElement: null,
+    handlers: {},
+    createElement: (tag) => makeEl(tag, doc),
+    addEventListener: (type, fn) => { (doc.handlers[type] = doc.handlers[type] || []).push(fn); },
+    removeEventListener: (type, fn) => { doc.handlers[type] = (doc.handlers[type] || []).filter((f) => f !== fn); },
+    fire: (type, ev) => (doc.handlers[type] || []).slice().forEach((fn) => fn(ev))
+  };
+  doc.body = makeEl('body', doc);
+  const win = {
+    innerWidth: 1120, innerHeight: 720, handlers: {},
+    addEventListener: (type, fn) => { (win.handlers[type] = win.handlers[type] || []).push(fn); },
+    removeEventListener: (type, fn) => { win.handlers[type] = (win.handlers[type] || []).filter((f) => f !== fn); },
+    requestAnimationFrame: (fn) => { raf.push(fn); return raf.length; }
+  };
+  const tabs = opts.tabs || [];
+  const viewW = opts.viewW || 400;
+  let axisMode = opts.axis !== undefined ? opts.axis : 'horizontal';
+
+  const scrollEl = makeEl('div', doc);
+  scrollEl.rect = { left: LEFT, top: 38, right: LEFT + viewW, bottom: 72, width: viewW, height: 34 };
+  scrollEl.clientWidth = viewW;
+  scrollEl.scrollWidth = opts.scrollWidth !== undefined ? opts.scrollWidth : Math.max(viewW, tabs.length * COL);
+  scrollEl.clientHeight = 34;
+  scrollEl.scrollHeight = 34;
+  const listEl = makeEl('div', doc);
+  tabs.forEach((t, i) => {
+    const tabEl = makeEl('div', doc);
+    tabEl.dataset.tabId = t.id;
+    tabEl.getBoundingClientRect = () => (axisMode === 'horizontal'
+      ? { left: LEFT + i * COL - scrollEl.scrollLeft, width: COL, top: 38, height: 34 }
+      : { top: TOP + i * ROW - scrollEl.scrollTop, height: ROW, left: 0, width: 200 });
+    listEl.appendChild(tabEl);
+  });
+
+  // Optional second strip (strictly vertical, matching Agent split view)
+  let right = null;
+  if (opts.withRightVertical) {
+    const rScroll = makeEl('div', doc);
+    const viewH = opts.viewH || 150;
+    rScroll.rect = { left: 920, top: TOP, right: 1120, bottom: TOP + viewH, width: 200, height: viewH };
+    rScroll.clientHeight = viewH;
+    rScroll.scrollHeight = Math.max(viewH, tabs.length * ROW);
+    rScroll.clientWidth = 200;
+    rScroll.scrollWidth = 200;
+    const rList = makeEl('div', doc);
+    tabs.forEach((t, i) => {
+      const tabEl = makeEl('div', doc);
+      tabEl.dataset.tabId = t.id;
+      tabEl.getBoundingClientRect = () => ({ top: TOP + i * ROW - rScroll.scrollTop, height: ROW, left: 920, width: 200 });
+      rList.appendChild(tabEl);
+    });
+    right = { scrollEl: rScroll, listEl: rList };
+  }
+
+  const foot = makeEl('div', doc);
+  const allBtn = makeEl('button', doc);
+  allBtn.classList.add('hidden');
+  allBtn.rect = opts.allBtnRect || { left: 1084, top: 41, right: 1112, bottom: 69, width: 28, height: 28 };
+  foot.appendChild(allBtn);
+
+  const topBar = makeEl('div', doc);
+  topBar.rect = { left: 0, top: 38, right: 1120, bottom: 72, width: 1120, height: 34 };
+  const sideBar = makeEl('div', doc);
+  sideBar.rect = { left: 0, top: 38, right: 200, bottom: 720, width: 200, height: 682 };
+
+  const active = { a: opts.activeId || (tabs[0] && tabs[0].id) || null, b: opts.activeIdB || (tabs[0] && tabs[0].id) || null };
+  const strips = [{ scrollEl, listEl, getActiveId: () => active.a, axis: () => axisMode }];
+  if (right) strips.push({ scrollEl: right.scrollEl, listEl: right.listEl, getActiveId: () => active.b, axis: 'vertical' });
+
+  const controller = TO.create({
+    doc, win,
+    strips,
+    allBtn,
+    getTabs: () => tabs,
+    getActiveId: () => active.a,
+    panelPlacement: () => (axisMode === 'horizontal' ? 'below' : 'side'),
+    panelAnchor: (placement) => (placement === 'side' ? sideBar : topBar)
+  });
+  const flush = () => { while (raf.length) raf.shift()(); };
+  return {
+    doc, win, scrollEl, listEl, right, foot, allBtn, topBar, sideBar, tabs, controller, raf, flush, active,
+    setAxis: (mode) => { axisMode = mode; }
+  };
+}
+
+check('horizontal strip: overflowing tabs show button, add has-all-tabs, reveal active tab with 24px peek, and toggle left/right fades', () => {
+  const h = horizHarness({ tabs: twelve, activeId: 't5', viewW: 400 });
+  h.controller.update({ focusedId: 't5', count: 12 });
+  h.flush();
+  assert.ok(!h.allBtn.classList.contains('hidden'), 'All tabs button shows on horizontal overflow');
+  assert.ok(h.foot.classList.contains('has-all-tabs'), 'tab-index-foot receives has-all-tabs');
+  // tab 5 is at 600..720; right edge + 24px peek = 744; viewW = 400 -> scrollLeft = 344
+  assert.strictEqual(h.scrollEl.scrollLeft, 744 - 400);
+  assert.strictEqual(h.scrollEl.scrollTop, 0, 'scrollTop is untouched');
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-left'));
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-right'));
+  assert.ok(!h.scrollEl.classList.contains('tabs-fade-top') && !h.scrollEl.classList.contains('tabs-fade-bottom'), 'no vertical fade classes');
+
+  // Switch to first tab: scrolls to 0, only right edge fades
+  h.controller.update({ focusedId: 't0', count: 12 });
+  h.flush();
+  assert.strictEqual(h.scrollEl.scrollLeft, 0);
+  assert.ok(!h.scrollEl.classList.contains('tabs-fade-left'));
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-right'));
+
+  // Switch to last tab (t11: 1320..1440, max = 1440 - 400 = 1040): only left edge fades
+  h.controller.update({ focusedId: 't11', count: 12 });
+  h.flush();
+  assert.strictEqual(h.scrollEl.scrollLeft, 1040);
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-left'));
+  assert.ok(!h.scrollEl.classList.contains('tabs-fade-right'));
+
+  // Shrink until tabs fit: hides button, clears has-all-tabs, resets scrollLeft and fades
+  h.scrollEl.scrollWidth = 360;
+  h.controller.update({ focusedId: 't2', count: 3 });
+  h.flush();
+  assert.ok(h.allBtn.classList.contains('hidden'));
+  assert.ok(!h.foot.classList.contains('has-all-tabs'));
+  assert.strictEqual(h.scrollEl.scrollLeft, 0);
+  assert.ok(!h.scrollEl.classList.contains('tabs-fade-left') && !h.scrollEl.classList.contains('tabs-fade-right'));
+});
+
+check('dynamic panelPlacement and panelAnchor: below allBtn, below #tab-index-left fallback, and live switch to side', () => {
+  // Opened from button in horizontal mode -> below allBtn (bottom 69 + 4 = 73)
+  const h = horizHarness({ tabs: twelve, activeId: 't0' });
+  h.allBtn.fire('click');
+  const panel = h.doc.body.children[0];
+  assert.strictEqual(panel.style.top, '73px', 'placed below #btn-all-tabs');
+  assert.strictEqual(panel.style.left, '792px', 'right-aligned with #btn-all-tabs (1112 - 320)');
+  h.controller.closeList(false);
+
+  // Opened from command palette when allBtn has zero width -> falls back to #tab-index-left (bottom 72 + 4 = 76)
+  h.allBtn.rect = noBox;
+  h.controller.openList();
+  assert.strictEqual(panel.style.top, '76px', 'placed below #tab-index-left without overlapping the 34px bar');
+  assert.strictEqual(panel.style.left, '792px', 'clamped inside right viewport margin (1120 - 320 - 8)');
+  h.controller.closeList(false);
+
+  // Switch dynamically to vertical mode -> side placement anchored to sideBar (right 200 + 4 = 204, top 38)
+  h.setAxis('vertical');
+  h.controller.openList();
+  assert.strictEqual(panel.style.left, '204px', 'switches dynamically to side placement');
+  assert.strictEqual(panel.style.top, '38px');
+});
+
+check('live axis toggle + refresh() swaps fade classes cleanly without stale classes', () => {
+  const h = horizHarness({ tabs: twelve, activeId: 't5', viewW: 400 });
+  h.controller.update({ focusedId: 't5', count: 12 });
+  h.flush();
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-left') && h.scrollEl.classList.contains('tabs-fade-right'));
+
+  // Toggle to vertical layout
+  h.setAxis('vertical');
+  h.scrollEl.scrollLeft = 0;
+  h.scrollEl.clientHeight = 150;
+  h.scrollEl.scrollHeight = 360;
+  h.controller.refresh();
+  h.flush();
+  assert.ok(!h.scrollEl.classList.contains('tabs-fade-left') && !h.scrollEl.classList.contains('tabs-fade-right'), 'horizontal fades cleared');
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-top') || h.scrollEl.classList.contains('tabs-fade-bottom'), 'vertical fades applied');
+  assert.ok(h.scrollEl.scrollTop > 0, 'focused tab revealed vertically');
+});
+
+check('mixed-axis strips (Agent split view): strip 0 operates horizontally while strip 1 stays strictly vertical', () => {
+  const h = horizHarness({ tabs: twelve, activeId: 't8', activeIdB: 't9', viewW: 400, viewH: 150, withRightVertical: true });
+  h.controller.update({ focusedIds: ['t8', 't9'], count: 12 });
+  h.flush();
+  // Left strip (horizontal): scrolled horizontally, horizontal fades only
+  assert.ok(h.scrollEl.scrollLeft > 0);
+  assert.strictEqual(h.scrollEl.scrollTop, 0);
+  assert.ok(h.scrollEl.classList.contains('tabs-fade-left'));
+  assert.ok(!h.scrollEl.classList.contains('tabs-fade-top') && !h.scrollEl.classList.contains('tabs-fade-bottom'));
+  // Right strip (vertical): scrolled vertically, vertical fades only
+  assert.ok(h.right.scrollEl.scrollTop > 0);
+  assert.strictEqual(h.right.scrollEl.scrollLeft, 0);
+  assert.ok(h.right.scrollEl.classList.contains('tabs-fade-top'));
+  assert.ok(!h.right.scrollEl.classList.contains('tabs-fade-left') && !h.right.scrollEl.classList.contains('tabs-fade-right'));
 });
 
 console.log('\n' + passed + ' checks passed');

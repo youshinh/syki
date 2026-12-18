@@ -103,6 +103,24 @@ check('dropTarget: above the first tab goes to the front, below the last to the 
   assert.strictEqual(TS.dropTarget(null, 5, 'x'), null);
 });
 
+const hRects = [
+  { id: 'a', left: 0, right: 100 }, { id: 'b', left: 100, right: 200 }, { id: 'c', left: 200, right: 300 }, { id: 'd', left: 300, right: 400 }
+];
+
+check('dropTarget: horizontal { left, right } bounds split each tab into left (before) and right (after) halves', () => {
+  assert.deepStrictEqual(TS.dropTarget(hRects, 120, 'd'), { id: 'b', after: false });
+  assert.deepStrictEqual(TS.dropTarget(hRects, 180, 'd'), { id: 'b', after: true });
+  assert.deepStrictEqual(TS.dropTarget(hRects, 270, 'a'), { id: 'c', after: true });
+  assert.strictEqual(TS.dropTarget(hRects, 150, 'b'), null, 'over dragged tab itself');
+  assert.deepStrictEqual(TS.dropTarget(hRects, -20, 'c'), { id: 'a', after: false });
+  assert.deepStrictEqual(TS.dropTarget(hRects, 520, 'a'), { id: 'd', after: true });
+  assert.strictEqual(TS.dropTarget(hRects, -20, 'a'), null, 'dragged first tab left of first');
+  assert.strictEqual(TS.dropTarget(hRects, 520, 'd'), null, 'dragged last tab right of last');
+  // Explicit axis parameter disambiguates full DOMRect-like boxes
+  const fullRects = hRects.map((r) => ({ id: r.id, left: r.left, right: r.right, top: 38, bottom: 72 }));
+  assert.deepStrictEqual(TS.dropTarget(fullRects, 260, 'a', 'horizontal'), { id: 'c', after: true });
+});
+
 check('reorder: moves a tab before or after another', () => {
   assert.deepStrictEqual(TS.reorder(['a', 'b', 'c', 'd'], 'd', 'b', false), ['a', 'd', 'b', 'c']);
   assert.deepStrictEqual(TS.reorder(['a', 'b', 'c', 'd'], 'a', 'c', true), ['b', 'c', 'a', 'd']);

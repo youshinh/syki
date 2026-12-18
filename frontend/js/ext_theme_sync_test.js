@@ -109,4 +109,53 @@ assert.strictEqual(normalizeCssColorToHex(''), null);
   assert.strictEqual(saved[1].btnSave, '#0074c2');
 }
 
+// 5. Preview -> Cancel leaves saved Quick Capture cache intact; Preview -> Save writes updated palette
+{
+  const fs = require('fs');
+  const path = require('path');
+  const appJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const applyAppearanceMatch = /function\s+applyAppearance\s*\([^)]*\)\s*\{([\s\S]*?)\n  \}/.exec(appJs);
+  assert.ok(applyAppearanceMatch, 'app.js must define applyAppearance()');
+  assert.match(
+    applyAppearanceMatch[1],
+    /if\s*\(\s*!appearancePreviewing\s*&&\s*\(\s*changed\.look\s*\|\|\s*changed\.accent\s*\|\|\s*changed\.highContrast\s*\)\s*\)\s*\{[\s\S]*?syncQcThemeCacheIfNeeded\(\)[\s\S]*?agentController\.syncTheme\(\)/,
+    'applyAppearance must sync Quick Capture cache and terminal theme on committed look/accent/highContrast changes and skip during preview'
+  );
+  const applyThemeMatch = /function\s+applyTheme\s*\([^)]*\)\s*\{([\s\S]*?)\n  \}/.exec(appJs);
+  assert.ok(applyThemeMatch, 'app.js must define applyTheme()');
+  assert.match(
+    applyThemeMatch[1],
+    /wasPreviewing[\s\S]*?syncQcThemeCacheIfNeeded\(\)/,
+    'applyTheme must sync Quick Capture cache after committing a previewed appearance change'
+  );
+
+  // Runtime check: canceling a preview back to initial Ink tokens writes nothing; committing Paper writes once
+  const vars = { '--bg-modal': '#252526', '--accent-color': '#556b2f', '--text-main': '#dcdde3' };
+  const classes = new Set(['dark-theme']);
+  const win = {
+    __sykiPreload: { ext: { hasUserCss: true, safeMode: false } },
+    document: {
+      body: { classList: { contains: (c) => classes.has(c) } },
+      documentElement: { classList: { contains: (c) => classes.has(c) } },
+    },
+    getComputedStyle: () => makeStyle(vars),
+  };
+  const saved = [];
+  // Startup sync establishes initial Ink snapshot
+  assert.strictEqual(syncQcThemeIfNeeded(win, (s) => saved.push(s)), true);
+  assert.strictEqual(saved.length, 1);
+  assert.strictEqual(saved[0].isDark, true);
+  // Cancel restores Ink -> diff detects no change, zero writes
+  assert.strictEqual(syncQcThemeIfNeeded(win, (s) => saved.push(s)), false);
+  assert.strictEqual(saved.length, 1);
+  // Save Paper -> writes updated light snapshot immediately
+  classes.add('look-paper');
+  vars['--bg-modal'] = '#ffffff';
+  vars['--text-main'] = '#16171b';
+  assert.strictEqual(syncQcThemeIfNeeded(win, (s) => saved.push(s)), true);
+  assert.strictEqual(saved.length, 2);
+  assert.strictEqual(saved[1].isDark, false);
+  assert.strictEqual(saved[1].bg, '#ffffff');
+}
+
 console.log('ext_theme_sync_test.js: all assertions passed');

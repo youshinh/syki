@@ -4,8 +4,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use flate2::write::GzEncoder;
-use flate2::Compression;
+use lzma_rust2::{LzmaOptions, LzmaWriter};
 
 fn mime_for_path(path: &Path) -> &'static str {
     match path
@@ -129,11 +128,6 @@ const DEFERRED_BOOT_JS: &[&str] = &[
 ];
 
 const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
-
-// Preserved as standalone embedded assets even when bundled into /__boot_bundle.js
-// because unit tests (assets::tests::backend_proxy_with_query_resolves_and_tests_are_excluded)
-// assert direct resolution.
-const KEEP_STANDALONE_BUNDLED_URLS: &[&str] = &["/js/backend_proxy.js"];
 
 struct BundledAssets {
     index_html: Vec<u8>,
@@ -491,14 +485,12 @@ fn collect_manifest_assets(
         panic!("invalid frontend/{ASSET_MANIFEST_FILE}: {err}");
     });
 
-    let mut out = Vec::with_capacity(manifest_assets.len() + KEEP_STANDALONE_BUNDLED_URLS.len());
+    let mut out = Vec::with_capacity(manifest_assets.len());
     let mut seen_urls = HashSet::new();
 
     for rel in manifest_assets {
         let url_path = format!("/{rel}");
-        if inlined_urls.contains(&url_path)
-            && !KEEP_STANDALONE_BUNDLED_URLS.contains(&url_path.as_str())
-        {
+        if inlined_urls.contains(&url_path) {
             panic!(
                 "frontend/{ASSET_MANIFEST_FILE} lists already-inlined asset {rel:?}; remove it from the manifest"
             );
@@ -513,21 +505,6 @@ fn collect_manifest_assets(
         println!("cargo:rerun-if-changed={}", path.display());
         if seen_urls.insert(url_path.clone()) {
             out.push((url_path, mime_for_path(&path), clean_abs_path(&path)));
-        }
-    }
-
-    for &url in KEEP_STANDALONE_BUNDLED_URLS {
-        if seen_urls.insert(url.to_string()) {
-            let rel = url.trim_start_matches('/');
-            let path = frontend_root.join(rel);
-            if !path.is_file() {
-                panic!(
-                    "KEEP_STANDALONE_BUNDLED_URLS references missing asset: {url} (expected at {})",
-                    path.display()
-                );
-            }
-            println!("cargo:rerun-if-changed={}", path.display());
-            out.push((url.to_string(), mime_for_path(&path), clean_abs_path(&path)));
         }
     }
 
@@ -576,8 +553,8 @@ fn main() {
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
-    let gz_dir = out_dir.join("gz_assets");
-    fs::create_dir_all(&gz_dir).expect("create gz_assets dir");
+    let compressed_dir = out_dir.join("lzma_assets");
+    fs::create_dir_all(&compressed_dir).expect("create lzma_assets dir");
 
     let dest = out_dir.join("embedded_assets.rs");
     let mut file = fs::File::create(&dest).expect("create embedded_assets.rs");
@@ -587,26 +564,45 @@ fn main() {
         "static EMBEDDED_ASSETS: &[(&str, &str, bool, &[u8])] = &["
     )
     .unwrap();
+    let lzma_opts = LzmaOptions::with_preset(6);
     let mut emit_asset =
         |idx: usize, url_path: &str, mime: &str, raw_bytes: &[u8], fallback_path: Option<&str>| {
-            let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
-            encoder.write_all(raw_bytes).expect("gzip encode");
-            let gz_bytes = encoder.finish().expect("gzip finish");
+            let mut compressed = Vec::new();
+            {
+                let mut encoder = LzmaWriter::new_use_header(
+                    &mut compressed,
+                    &lzma_opts,
+                    Some(raw_bytes.len() as u64),
+                )
+                .expect("lzma init");
+                encoder.write_all(raw_bytes).expect("lzma encode");
+                encoder.finish().expect("lzma finish");
+            }
 
-            if gz_bytes.len() + 32 < raw_bytes.len() || fallback_path.is_none() {
-                let gz_path = gz_dir.join(format!("asset_{idx}.gz"));
-                fs::write(&gz_path, &gz_bytes).expect("write compressed asset");
-                let gz_str = gz_path.to_string_lossy();
-                let clean_gz = gz_str.strip_prefix(r"\\?\").unwrap_or(&gz_str);
+            if compressed.len() + 32 < raw_bytes.len() {
+                let comp_path = compressed_dir.join(format!("asset_{idx}.lzma"));
+                fs::write(&comp_path, &compressed).expect("write compressed asset");
+                let comp_str = comp_path.to_string_lossy();
+                let clean_comp = comp_str.strip_prefix(r"\\?\").unwrap_or(&comp_str);
                 writeln!(
                     file,
-                    "    ({url_path:?}, {mime:?}, true, include_bytes!(r#\"{clean_gz}\"#)),"
+                    "    ({url_path:?}, {mime:?}, true, include_bytes!(r#\"{clean_comp}\"#)),"
                 )
                 .unwrap();
             } else if let Some(abs_path) = fallback_path {
                 writeln!(
                     file,
                     "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{abs_path}\"#)),"
+                )
+                .unwrap();
+            } else {
+                let raw_path = compressed_dir.join(format!("asset_{idx}.raw"));
+                fs::write(&raw_path, raw_bytes).expect("write raw asset");
+                let raw_str = raw_path.to_string_lossy();
+                let clean_raw = raw_str.strip_prefix(r"\\?\").unwrap_or(&raw_str);
+                writeln!(
+                    file,
+                    "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{clean_raw}\"#)),"
                 )
                 .unwrap();
             }

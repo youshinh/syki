@@ -1,10 +1,10 @@
-//! In-memory frontend asset registry bundled at compile time (gzip-compressed when smaller).
+//! In-memory frontend asset registry bundled at compile time (LZMA-compressed when smaller).
 
 /// Static asset resolved from the virtual origin `https://app.syki.local/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EmbeddedAsset {
     pub mime: &'static str,
-    pub is_gzip: bool,
+    pub is_compressed: bool,
     pub bytes: &'static [u8],
 }
 
@@ -32,10 +32,10 @@ pub fn resolve_static_asset(path: &str) -> Option<EmbeddedAsset> {
     let idx = EMBEDDED_ASSETS
         .binary_search_by_key(&normalized.as_str(), |(k, _, _, _)| *k)
         .ok()?;
-    let (_, mime, is_gzip, bytes) = EMBEDDED_ASSETS[idx];
+    let (_, mime, is_compressed, bytes) = EMBEDDED_ASSETS[idx];
     Some(EmbeddedAsset {
         mime,
-        is_gzip,
+        is_compressed,
         bytes,
     })
 }
@@ -66,11 +66,13 @@ fn asset_cache(
 fn decompress_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
     use std::io::Read;
     use std::sync::Arc;
-    if !asset.is_gzip {
+    if !asset.is_compressed {
         return Arc::new(asset.bytes.to_vec());
     }
-    let mut dec = flate2::read::GzDecoder::new(asset.bytes);
-    let mut out = Vec::with_capacity(asset.bytes.len().saturating_mul(3));
+    let Ok(mut dec) = lzma_rust2::LzmaReader::new_mem_limit(asset.bytes, u32::MAX, None) else {
+        return Arc::new(asset.bytes.to_vec());
+    };
+    let mut out = Vec::with_capacity(asset.bytes.len().saturating_mul(4));
     if dec.read_to_end(&mut out).is_ok() {
         Arc::new(out)
     } else {
@@ -98,7 +100,7 @@ pub fn clear_asset_cache() {
 /// without being inserted into `asset_cache`.
 pub fn decode_asset_arc(asset: EmbeddedAsset) -> std::sync::Arc<Vec<u8>> {
     use std::sync::Arc;
-    if !asset.is_gzip {
+    if !asset.is_compressed {
         return Arc::new(asset.bytes.to_vec());
     }
 
@@ -146,7 +148,7 @@ pub(crate) fn prewarm_boot_assets_sync() {
     let cache = asset_cache();
     for path in PREWARM_BOOT_PATHS {
         if let Some(asset) = resolve_static_asset(path) {
-            if !asset.is_gzip {
+            if !asset.is_compressed {
                 continue;
             }
             let cache_key = asset.bytes.as_ptr() as usize;
@@ -182,7 +184,7 @@ fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
                 return;
             }
             if let Some(asset) = resolve_static_asset(path) {
-                if !asset.is_gzip || asset.bytes.len() <= 2 * 1024 {
+                if !asset.is_compressed || asset.bytes.len() <= 2 * 1024 {
                     continue;
                 }
                 let cache_key = asset.bytes.as_ptr() as usize;
@@ -200,9 +202,8 @@ fn start_prewarm_boot_assets() -> Option<std::thread::JoinHandle<()>> {
     }))
 }
 
-/// Pre-decompresses `/index.html`, `/__boot_head.js`, `/js/boot_look.js`,
-/// and `/__boot_bundle.js` on a background thread so they are already in memory when WebView2
-/// finishes initializing.
+/// Pre-decompresses `/index.html` and `/__boot_bundle.js` on a background thread
+/// so they are already in memory when WebView2 finishes initializing.
 pub fn prewarm_boot_assets() {
     let _ = start_prewarm_boot_assets();
 }
@@ -213,10 +214,11 @@ mod tests {
     use std::io::Read;
 
     fn decode_asset(asset: EmbeddedAsset) -> String {
-        if asset.is_gzip {
-            let mut dec = flate2::read::GzDecoder::new(asset.bytes);
+        if asset.is_compressed {
+            let mut dec = lzma_rust2::LzmaReader::new_mem_limit(asset.bytes, u32::MAX, None)
+                .expect("valid lzma header");
             let mut out = String::new();
-            dec.read_to_string(&mut out).expect("valid gzip utf8");
+            dec.read_to_string(&mut out).expect("valid lzma utf8");
             out
         } else {
             std::str::from_utf8(asset.bytes).expect("utf8").to_string()
@@ -236,11 +238,15 @@ mod tests {
 
     #[test]
     fn backend_proxy_with_query_resolves_and_tests_are_excluded() {
-        let proxy =
-            resolve_static_asset("/js/backend_proxy.js?v=1.0.0").expect("backend_proxy.js bundled");
-        assert_eq!(proxy.mime, "application/javascript; charset=utf-8");
-        assert!(decode_asset(proxy).contains("createPostMessageBackendProxy"));
+        let bundle = resolve_static_asset("/__boot_bundle.js?v=1.0.0")
+            .expect("/__boot_bundle.js must be bundled");
+        assert_eq!(bundle.mime, "application/javascript; charset=utf-8");
+        assert!(decode_asset(bundle).contains("createPostMessageBackendProxy"));
 
+        assert!(
+            resolve_static_asset("/js/backend_proxy.js").is_none(),
+            "inlined backend_proxy.js must not be duplicated as a standalone embedded asset"
+        );
         assert!(
             resolve_static_asset("/js/backend_proxy_test.js").is_none(),
             "*_test.js must not be bundled into release binary"
@@ -270,6 +276,11 @@ mod tests {
         let look_js =
             resolve_static_asset("/js/boot_look.js").expect("/js/boot_look.js must be bundled");
         assert!(decode_asset(look_js).contains("syki_look"));
+
+        assert!(
+            resolve_static_asset("/js/backend_proxy.js").is_none(),
+            "/js/backend_proxy.js must not be duplicated standalone (folded into /__boot_bundle.js)"
+        );
 
         let deferred_js = resolve_static_asset("/__boot_deferred.js")
             .expect("/__boot_deferred.js must be bundled");
@@ -353,11 +364,11 @@ mod tests {
         let prewarmed_count = PREWARM_BOOT_PATHS
             .iter()
             .filter_map(|p| resolve_static_asset(p))
-            .filter(|a| a.is_gzip)
+            .filter(|a| a.is_compressed)
             .count();
         assert!(
             prewarmed_count > 0,
-            "at least one prewarmed boot asset must be gzipped"
+            "at least one prewarmed boot asset must be compressed"
         );
         assert_eq!(asset_cache_len(), prewarmed_count);
 
@@ -367,7 +378,7 @@ mod tests {
             let asset = resolve_static_asset(path).expect("boot asset bundled");
             let first = decode_asset_arc(asset);
             assert!(!first.is_empty());
-            if asset.is_gzip {
+            if asset.is_compressed {
                 remaining -= 1;
                 assert_eq!(asset_cache_len(), remaining);
             }
@@ -379,21 +390,21 @@ mod tests {
         assert_eq!(asset_cache_len(), 0);
 
         // Lazy assets > 2 KB (including mermaid.min.js) must never be inserted into asset_cache.
-        let lazy_asset = resolve_static_asset("/js/vendor/mermaid.min.js")
+        let lazy_asset = resolve_static_asset("/vendor/mermaid.min.js")
             .or_else(|| {
                 EMBEDDED_ASSETS
                     .iter()
-                    .find(|(k, _, is_gzip, bytes)| {
-                        *is_gzip && bytes.len() > 2 * 1024 && !PREWARM_BOOT_PATHS.contains(k)
+                    .find(|(k, _, is_compressed, bytes)| {
+                        *is_compressed && bytes.len() > 2 * 1024 && !PREWARM_BOOT_PATHS.contains(k)
                     })
-                    .map(|(_, mime, is_gzip, bytes)| EmbeddedAsset {
+                    .map(|(_, mime, is_compressed, bytes)| EmbeddedAsset {
                         mime,
-                        is_gzip: *is_gzip,
+                        is_compressed: *is_compressed,
                         bytes,
                     })
             })
-            .expect("at least one lazy gzipped asset > 2 KB must exist");
-        assert!(lazy_asset.is_gzip && lazy_asset.bytes.len() > 2 * 1024);
+            .expect("at least one lazy compressed asset > 2 KB must exist");
+        assert!(lazy_asset.is_compressed && lazy_asset.bytes.len() > 2 * 1024);
         let decoded_lazy = decode_asset_arc(lazy_asset);
         assert!(!decoded_lazy.is_empty());
         assert_eq!(
@@ -508,7 +519,6 @@ mod tests {
             "/__boot_bundle.js",
             "/__boot_deferred.js",
             "/__boot_deferred.css",
-            "/js/backend_proxy.js",
         ]
         .into_iter()
         .map(String::from)
@@ -564,7 +574,7 @@ mod tests {
             let guard = asset_cache().read().expect("cache read");
             for path in PREWARM_BOOT_PATHS {
                 let asset = resolve_static_asset(path).expect("boot asset must exist");
-                if asset.is_gzip && asset.bytes.len() > 2 * 1024 {
+                if asset.is_compressed && asset.bytes.len() > 2 * 1024 {
                     cacheable_count += 1;
                     let key = asset.bytes.as_ptr() as usize;
                     assert!(
@@ -576,7 +586,7 @@ mod tests {
         }
         assert!(
             cacheable_count > 0,
-            "at least one gzipped boot asset > 2 KiB should be cached"
+            "at least one compressed boot asset > 2 KiB should be cached"
         );
 
         // Already-warm epoch must not spawn redundant work.

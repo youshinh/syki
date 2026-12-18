@@ -5,12 +5,83 @@
   const RECENT_DIRS_KEY = 'syki.pty.recentDirs.v1';
   const MAX_RECENT_DIRS = 6;
   const DEFAULT_PRESETS = [
-    { id: 'cc', label: 'Claude Code', short: 'cc' },
-    { id: 'codex', label: 'Codex', short: 'codex' },
-    { id: 'agy', label: 'Agy', short: 'agy' },
+    { id: 'cc', label: 'Claude Code', short: 'cc', installCmd: 'npm install -g @anthropic-ai/claude-code' },
+    { id: 'codex', label: 'Codex', short: 'codex', installCmd: 'npm install -g @openai/codex' },
+    { id: 'agy', label: 'Agy', short: 'agy', installCmd: 'Install Antigravity (agy) CLI on PATH' },
     { id: 'shell', label: 'PowerShell', short: 'ps' },
     { id: 'cmd', label: 'CMD', short: 'cmd' }
   ];
+
+  function parseSuggestedDirs(raw) {
+    let list = raw;
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list || '[]');
+      } catch (_) {
+        return [];
+      }
+    }
+    if (!Array.isArray(list)) return [];
+    const out = [];
+    const seen = Object.create(null);
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      let dirPath = '';
+      let label = '';
+      let reason = '';
+      if (typeof item === 'string') {
+        dirPath = item.trim();
+      } else if (item && typeof item === 'object' && typeof item.path === 'string') {
+        dirPath = item.path.trim();
+        label = typeof item.label === 'string' ? item.label.trim() : '';
+        reason = typeof item.reason === 'string' ? item.reason.trim() : '';
+      }
+      if (!dirPath) continue;
+      const key = dirPath.replace(/[\\/]+$/, '').toLowerCase() || dirPath.toLowerCase();
+      if (seen[key]) continue;
+      seen[key] = true;
+      out.push({
+        path: dirPath,
+        label: label || dirPath.split(/[\\/]/).pop() || dirPath,
+        reason
+      });
+    }
+    return out;
+  }
+
+  function parseRecentSessions(raw) {
+    let list = raw;
+    if (typeof list === 'string') {
+      try {
+        list = JSON.parse(list || '[]');
+      } catch (_) {
+        return [];
+      }
+    }
+    if (!Array.isArray(list)) return [];
+    return list.filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim());
+  }
+
+  function pickFirstAvailablePreset(avail) {
+    if (!Array.isArray(avail) || avail.length === 0) return '';
+    for (let i = 0; i < DEFAULT_PRESETS.length; i++) {
+      if (avail.indexOf(DEFAULT_PRESETS[i].id) >= 0) return DEFAULT_PRESETS[i].id;
+    }
+    return avail[0];
+  }
+
+  function formatDirReasonLabel(reason, translateFn) {
+    const raw = String(reason || '').trim();
+    if (!raw) return '';
+    const key = raw.toLowerCase();
+    const tr = typeof translateFn === 'function' ? translateFn : (_, fb) => fb;
+    if (key === 'recent') return tr('agentDirReasonRecent', 'recent');
+    if (key === 'picked') return tr('agentDirReasonPicked', 'picked');
+    if (key === 'note') return tr('agentDirReasonNote', 'note');
+    if (key === 'cwd') return tr('agentDirReasonCwd', 'cwd');
+    if (key === 'home') return tr('agentDirReasonHome', 'home');
+    return raw;
+  }
 
   function bracketedPaste(text) {
     const s = text == null ? '' : String(text);
@@ -813,6 +884,28 @@
       if (fg) theme.foreground = fg;
       if (cur) theme.cursor = cur;
       if (sel) theme.selectionBackground = sel;
+      const ansi = [
+        ['black', '--term-black'],
+        ['red', '--term-red'],
+        ['green', '--term-green'],
+        ['yellow', '--term-yellow'],
+        ['blue', '--term-blue'],
+        ['magenta', '--term-magenta'],
+        ['cyan', '--term-cyan'],
+        ['white', '--term-white'],
+        ['brightBlack', '--term-bright-black'],
+        ['brightRed', '--term-bright-red'],
+        ['brightGreen', '--term-bright-green'],
+        ['brightYellow', '--term-bright-yellow'],
+        ['brightBlue', '--term-bright-blue'],
+        ['brightMagenta', '--term-bright-magenta'],
+        ['brightCyan', '--term-bright-cyan'],
+        ['brightWhite', '--term-bright-white'],
+      ];
+      for (let i = 0; i < ansi.length; i++) {
+        const v = (cs.getPropertyValue(ansi[i][1]) || '').trim();
+        if (v) theme[ansi[i][0]] = v;
+      }
       return theme;
     } catch (_) {
       return theme;
@@ -992,7 +1085,7 @@
               if (cfgPreset && parsed.indexOf(cfgPreset) >= 0) {
                 selectedPreset = cfgPreset;
               } else if (parsed.indexOf(selectedPreset) < 0) {
-                selectedPreset = parsed.find((p) => p !== 'shell') || parsed[0];
+                selectedPreset = pickFirstAvailablePreset(parsed) || parsed[0];
               }
             }
             return availablePresetsCache;
@@ -1520,23 +1613,17 @@
         if (!backend || typeof backend.ptySuggestDirs !== 'function') return Promise.resolve([]);
         try {
           return Promise.resolve(backend.ptySuggestDirs(activePath || ''))
-            .then((raw) => {
-              const parsed = JSON.parse(raw || '[]');
-              return Array.isArray(parsed) ? parsed : [];
-            })
+            .then((raw) => parseSuggestedDirs(raw))
             .catch(() => []);
         } catch (_) {
           return Promise.resolve([]);
         }
       };
       const fetchHistory = () => {
-        if (!backend || typeof backend.ptyHistory !== 'function') return Promise.resolve([]);
+        if (!backend || typeof backend.ptyRecentSessions !== 'function') return Promise.resolve([]);
         try {
-          return Promise.resolve(backend.ptyHistory())
-            .then((rawHist) => {
-              const parsed = JSON.parse(rawHist || '[]');
-              return Array.isArray(parsed) ? parsed : [];
-            })
+          return Promise.resolve(backend.ptyRecentSessions())
+            .then((rawHist) => parseRecentSessions(rawHist))
             .catch(() => []);
         } catch (_) {
           return Promise.resolve([]);
@@ -1550,9 +1637,15 @@
       ]);
       if (renderGen !== launcherRenderSeq || !launcherEl) return;
 
+      const hasKnownAvailability = Array.isArray(avail);
+      const isPresetAvailable = (presetId) => !hasKnownAvailability || avail.indexOf(presetId) >= 0;
       if (!userPickedPreset) {
         const cfgPreset = normalizeAgentPreset(typeof d.getDefaultAgent === 'function' ? d.getDefaultAgent() : '');
-        if (cfgPreset && (!avail || avail.indexOf(cfgPreset) >= 0)) selectedPreset = cfgPreset;
+        if (cfgPreset && isPresetAvailable(cfgPreset)) {
+          selectedPreset = cfgPreset;
+        } else if (hasKnownAvailability && avail.length > 0 && !isPresetAvailable(selectedPreset)) {
+          selectedPreset = pickFirstAvailablePreset(avail) || avail[0];
+        }
       }
 
       const recent = loadRecentDirs();
@@ -1616,7 +1709,8 @@
 
       const setLauncherBusy = (busy, mode, activeBtn) => {
         if (startBtn) {
-          startBtn.disabled = !!busy;
+          const unavailable = !isPresetAvailable(selectedPreset || 'shell');
+          startBtn.disabled = !!busy || unavailable;
           startBtn.textContent = (busy && mode === 'start')
             ? t('agentLauncherStarting', 'Starting...')
             : t('agentLaunch', 'Launch');
@@ -1699,20 +1793,69 @@
       const cliLabel = doc.createElement('div');
       cliLabel.id = 'agent-launcher-cli-label';
       cliLabel.className = 'agent-launcher-label';
-      cliLabel.textContent = 'CLI';
+      cliLabel.textContent = t('agentCliHeading', 'CLI');
       card.appendChild(cliLabel);
 
       const cliRow = doc.createElement('div');
       cliRow.className = 'agent-preset-grid';
       cliRow.setAttribute('role', 'group');
       cliRow.setAttribute('aria-labelledby', cliLabel.id);
-      const hasKnownAvailability = Array.isArray(avail);
       const notInstalledText = t('agentPresetNotInstalled', 'Not installed');
+
+      const presetGuideEl = doc.createElement('div');
+      presetGuideEl.className = 'agent-preset-guidance hidden';
+      if (presetGuideEl.classList && typeof presetGuideEl.classList.add === 'function') {
+        presetGuideEl.classList.add('hidden');
+      }
+      presetGuideEl.setAttribute('role', 'status');
+      const presetGuideMsg = doc.createElement('div');
+      presetGuideMsg.className = 'agent-preset-guidance-msg';
+      const presetGuideCmd = doc.createElement('code');
+      presetGuideCmd.className = 'agent-preset-guidance-cmd';
+      presetGuideEl.appendChild(presetGuideMsg);
+      presetGuideEl.appendChild(presetGuideCmd);
+
+      const syncPresetAvailabilityUI = () => {
+        const currentId = selectedPreset || 'shell';
+        const available = isPresetAvailable(currentId);
+        const found = DEFAULT_PRESETS.find((item) => item.id === currentId);
+        const presetLabel = found ? found.label : currentId;
+        if (!available) {
+          presetGuideMsg.textContent = t(
+            'agentPresetUnavailableGuide',
+            '{preset} is not installed. Install it on PATH or choose an installed preset (such as PowerShell or CMD).',
+            { preset: presetLabel }
+          );
+          if (found && found.installCmd) {
+            presetGuideCmd.textContent = t('agentPresetInstallCmd', 'Install: {cmd}', { cmd: found.installCmd });
+            if (presetGuideCmd.classList && typeof presetGuideCmd.classList.remove === 'function') {
+              presetGuideCmd.classList.remove('hidden');
+            }
+          } else {
+            presetGuideCmd.textContent = '';
+            if (presetGuideCmd.classList && typeof presetGuideCmd.classList.add === 'function') {
+              presetGuideCmd.classList.add('hidden');
+            }
+          }
+          if (presetGuideEl.classList && typeof presetGuideEl.classList.remove === 'function') {
+            presetGuideEl.classList.remove('hidden');
+          }
+        } else if (presetGuideEl.classList && typeof presetGuideEl.classList.add === 'function') {
+          presetGuideEl.classList.add('hidden');
+        }
+        if (startBtn) {
+          startBtn.disabled = startingSession || !available;
+          if (typeof startBtn.setAttribute === 'function') {
+            startBtn.setAttribute('aria-disabled', startBtn.disabled ? 'true' : 'false');
+          }
+        }
+      };
+
       DEFAULT_PRESETS.forEach((p) => {
         const btn = doc.createElement('button');
         btn.type = 'button';
         const isActive = selectedPreset === p.id;
-        const isAvailable = !hasKnownAvailability || avail.indexOf(p.id) >= 0;
+        const isAvailable = isPresetAvailable(p.id);
         btn.className = 'agent-preset-btn' + (isActive ? ' active' : '') + (!isAvailable ? ' unavailable' : '');
         btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
         if (hasKnownAvailability) {
@@ -1746,10 +1889,12 @@
             btn.classList.add('active');
           }
           btn.setAttribute('aria-pressed', 'true');
+          syncPresetAvailabilityUI();
         };
         cliRow.appendChild(btn);
       });
       card.appendChild(cliRow);
+      card.appendChild(presetGuideEl);
 
       const dirLabel = doc.createElement('div');
       dirLabel.id = 'agent-launcher-dir-label';
@@ -1766,6 +1911,25 @@
         if (Array.isArray(dirList.children) && dirList.children.length > 0) {
           dirList.children.length = 0;
         }
+        if (merged.length === 0) {
+          const emptyEl = doc.createElement('div');
+          emptyEl.className = 'agent-dir-empty';
+          const emptyTitle = doc.createElement('div');
+          emptyTitle.className = 'agent-dir-empty-title';
+          emptyTitle.textContent = t('agentDirEmptyTitle', 'No suggested or recent folders yet.');
+          const fallbackDir = selectedDir || t('agentDirEmptyDefaultPath', 'User home / current directory');
+          const emptyFallback = doc.createElement('div');
+          emptyFallback.className = 'agent-dir-empty-detail';
+          emptyFallback.textContent = t('agentDirEmptyFallback', 'Default folder: {dir}', { dir: fallbackDir });
+          const emptyHint = doc.createElement('div');
+          emptyHint.className = 'agent-dir-empty-detail';
+          emptyHint.textContent = t('agentDirEmptyHint', 'Click "Browse..." to choose a working folder.');
+          emptyEl.appendChild(emptyTitle);
+          emptyEl.appendChild(emptyFallback);
+          emptyEl.appendChild(emptyHint);
+          dirList.appendChild(emptyEl);
+          return;
+        }
         let focusTarget = null;
         merged.forEach((item) => {
           const row = doc.createElement('button');
@@ -1778,7 +1942,7 @@
           nameSpan.textContent = item.path;
           const tagSpan = doc.createElement('span');
           tagSpan.className = 'agent-dir-reason';
-          tagSpan.textContent = item.reason || '';
+          tagSpan.textContent = formatDirReasonLabel(item.reason, t);
           row.appendChild(nameSpan);
           row.appendChild(tagSpan);
           row.onclick = () => {
@@ -1897,6 +2061,10 @@
       startBtn.textContent = t('agentLaunch', 'Launch');
       startBtn.onclick = async () => {
         const presetId = selectedPreset || 'shell';
+        if (!isPresetAvailable(presetId)) {
+          syncPresetAvailabilityUI();
+          return;
+        }
         const isAdmin = !!adminChk.checked;
         const targetDir = selectedDir || '';
         const targetPreset = isAdmin ? ('admin:' + presetId) : presetId;
@@ -1909,6 +2077,7 @@
         ));
       };
       actions.appendChild(startBtn);
+      syncPresetAvailabilityUI();
 
       card.appendChild(actions);
       launcherEl.appendChild(card);
@@ -2085,25 +2254,19 @@
               backdrop.className = 'modal-backdrop';
               backdrop.setAttribute('data-terminal-approve-modal', 'true');
               const card = doc.createElement('div');
-              card.className = 'modal-card';
+              card.className = 'modal-card terminal-approve-card';
               card.setAttribute('role', 'dialog');
               card.setAttribute('aria-modal', 'true');
               card.setAttribute('aria-labelledby', msgId);
-              card.style && (card.style.maxWidth = '420px');
               const body = doc.createElement('div');
               body.className = 'modal-body';
               const msgEl = doc.createElement('p');
               msgEl.id = msgId;
+              msgEl.className = 'terminal-approve-message';
               msgEl.textContent = promptMsg;
-              if (msgEl.style) msgEl.style.whiteSpace = 'pre-line';
               body.appendChild(msgEl);
               const footer = doc.createElement('div');
               footer.className = 'modal-footer';
-              if (footer.style) {
-                footer.style.display = 'flex';
-                footer.style.justifyContent = 'flex-end';
-                footer.style.gap = '8px';
-              }
               const btnCancel = doc.createElement('button');
               btnCancel.className = 'btn-secondary';
               btnCancel.type = 'button';
@@ -2455,12 +2618,12 @@
         return true;
       }
       const backend = d.backend || (win && win.backend);
-      if (!backend || typeof backend.ptyHistory !== 'function') return false;
+      if (!backend || typeof backend.ptyRecentSessions !== 'function') return false;
       let match = null;
       try {
-        const raw = await backend.ptyHistory();
-        const list = JSON.parse(raw || '[]');
-        match = Array.isArray(list) ? list.find((e) => e && e.id === id) : null;
+        const raw = await backend.ptyRecentSessions();
+        const list = parseRecentSessions(raw);
+        match = list.find((e) => e && e.id === id) || null;
         if (!match) return false;
         const sess = await startSession(match.preset, match.dir, {
           explicitId: match.id,
@@ -2840,8 +3003,8 @@
         try {
           return Promise.resolve(backend.ptySuggestDirs(o.notePath || ''))
             .then((raw) => {
-              const suggested = JSON.parse(raw || '[]');
-              return (Array.isArray(suggested) && suggested[0] && suggested[0].path) ? suggested[0].path : '';
+              const suggested = parseSuggestedDirs(raw);
+              return (suggested[0] && suggested[0].path) ? suggested[0].path : '';
             })
             .catch(() => '');
         } catch (_) {
@@ -3781,8 +3944,8 @@
       if (be && typeof be.ptySuggestDirs === 'function') {
         try {
           const raw = await be.ptySuggestDirs(activePath);
-          const list = JSON.parse(raw || '[]');
-          if (Array.isArray(list) && list[0] && list[0].path) return list[0].path;
+          const list = parseSuggestedDirs(raw);
+          if (list[0] && list[0].path) return list[0].path;
         } catch (_) {}
       }
       return '';
@@ -3825,8 +3988,16 @@
       }
       if (loop.phase === 'done' || loop.phase === 'stopped' || loop.phase === 'failed') {
         if (loop.statusText) return loop.statusText;
-        const statusLabel = loop.phase === 'done' ? 'Done' : (loop.phase === 'stopped' ? 'Stopped' : 'Failed');
-        return `Loop ${loop.round}/${loop.maxRounds} · ${statusLabel}`;
+        const statusLabel = loop.phase === 'done'
+          ? t('agentLoopStatusDone', 'Done')
+          : (loop.phase === 'stopped'
+            ? t('agentLoopStatusStopped', 'Stopped')
+            : t('agentLoopStatusFailed', 'Failed'));
+        return t('agentLoopBadgeStatus', 'Loop {round}/{max} · {status}', {
+          round: loop.round,
+          max: loop.maxRounds,
+          status: statusLabel
+        });
       }
       return '';
     }
@@ -3890,10 +4061,19 @@
       const runningLoop = activeLoop && (activeLoop.phase === 'maker' || activeLoop.phase === 'checker') ? activeLoop : null;
       let badgeText = '';
       if (runningLoop) {
-        const roleLabel = runningLoop.phase === 'checker' ? 'Checker' : 'Maker';
+        const roleLabel = runningLoop.phase === 'checker'
+          ? t('agentLoopRoleChecker', 'Checker')
+          : t('agentLoopRoleMaker', 'Maker');
         badgeText = runningLoop.stopRequested
-          ? `Stopping ${runningLoop.round}/${runningLoop.maxRounds}`
-          : `Loop ${runningLoop.round}/${runningLoop.maxRounds} · ${roleLabel}`;
+          ? t('agentLoopBadgeStopping', 'Stopping {round}/{max}', {
+              round: runningLoop.round,
+              max: runningLoop.maxRounds
+            })
+          : t('agentLoopBadgeActive', 'Loop {round}/{max} · {role}', {
+              round: runningLoop.round,
+              max: runningLoop.maxRounds,
+              role: roleLabel
+            });
       }
       if (badgeEl) {
         if (runningLoop) {
@@ -4102,7 +4282,10 @@
           const { ctrl, target } = resolveTarget();
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
-          const revPreset = pickCrossModelPreset(target.preset);
+          const availPresets = typeof ctrl.ensureAvailablePresets === 'function'
+            ? await ctrl.ensureAvailablePresets()
+            : null;
+          const revPreset = pickCrossModelPreset(target.preset, availPresets);
           const dir = target.dir || await resolvePreferredSessionDir(typeof cfg.getActiveTab === 'function' ? cfg.getActiveTab() : null);
           const be = win.backend;
           const gateCmd = (dir && be && typeof be.ptyDetectGate === 'function')
@@ -4594,6 +4777,9 @@
     parseLoopSignal,
     isTerminalElement,
     mergeRecentDirs,
+    parseSuggestedDirs,
+    parseRecentSessions,
+    formatDirReasonLabel,
     classifyStartupError,
     createController,
     createWorkspaceBridge

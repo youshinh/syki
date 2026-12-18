@@ -737,6 +737,138 @@ export function checkZIndexTokenContract(repoRoot) {
   };
 }
 
+const REQUIRED_RADIUS_TOKENS = ['--radius-sm', '--radius-md', '--radius-lg', '--radius-pill'];
+const MODAL_OR_BAR_BUTTON_SELECTOR_RE = /(?:^|[\s,+>~])\.(?:modal-card|quick-pick-modal|inline-prompt-bar)\b[^,]*\sbutton(?:\b|[:.[#]|$)/i;
+
+export function parseRadiusTokens(tokensCssText) {
+  const stripped = stripCssCommentsPreserveLines(tokensCssText);
+  const tokens = new Map();
+  const errors = [];
+  const rootRe = /:root\s*\{([^}]*)\}/g;
+  let rm;
+  while ((rm = rootRe.exec(stripped))) {
+    const body = rm[1];
+    const declRe = /(--radius-[a-z0-9-]+)\s*:\s*([^;]+);/gi;
+    let dm;
+    while ((dm = declRe.exec(body))) {
+      tokens.set(dm[1].trim(), dm[2].trim());
+    }
+  }
+  for (const name of REQUIRED_RADIUS_TOKENS) {
+    if (!tokens.has(name)) {
+      errors.push(`missing required radius token ${name} in tokens.css :root`);
+    }
+  }
+  return { tokens, errors };
+}
+
+export function collectDefinedCssCustomProperties(cssTexts) {
+  const defined = new Set();
+  for (const raw of cssTexts) {
+    const stripped = stripCssCommentsPreserveLines(raw);
+    const declRe = /(?:^|[{;\s])(--[a-z0-9-]+)\s*:/gi;
+    let m;
+    while ((m = declRe.exec(stripped))) {
+      defined.add(m[1].trim());
+    }
+  }
+  return defined;
+}
+
+export function findModalButtonCursorViolations(cssText, relPath = '<css>') {
+  const stripped = stripCssCommentsPreserveLines(cssText);
+  const violations = [];
+  const ruleRe = /([^{}@]+)\{([^{}]+)\}/g;
+  let m;
+  while ((m = ruleRe.exec(stripped))) {
+    const selectorBlock = m[1];
+    const declBlock = m[2];
+    if (!/\bcursor\s*:\s*auto\b/i.test(declBlock)) continue;
+    const selectors = selectorBlock.split(',').map((s) => s.trim()).filter(Boolean);
+    const offending = selectors.filter((sel) => MODAL_OR_BAR_BUTTON_SELECTOR_RE.test(sel));
+    if (offending.length > 0) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:${line} sets cursor: auto on ${offending.join(', ')}`);
+    }
+  }
+  return violations;
+}
+
+export function findRadiusFallbackViolations(cssText, radiusTokens, relPath = '<css>') {
+  const stripped = stripCssCommentsPreserveLines(cssText);
+  const violations = [];
+  const varRe = /var\(\s*(--radius-[a-z0-9-]+)\s*,\s*([^)]+)\)/gi;
+  let m;
+  while ((m = varRe.exec(stripped))) {
+    const name = m[1].trim();
+    const fallback = m[2].trim();
+    const expected = radiusTokens.get(name);
+    if (!expected) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:${line} references unknown radius token ${name}`);
+    } else if (fallback !== expected) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:${line} mismatched fallback for ${name}: got "${fallback}", expected "${expected}"`);
+    }
+  }
+  return violations;
+}
+
+export function findUndefinedCssVarsInCss(cssText, definedTokens, relPath = '<css>') {
+  const stripped = stripCssCommentsPreserveLines(cssText);
+  const violations = [];
+  const varRe = /var\(\s*(--[a-z0-9-]+)(?:\s*,[^)]*)?\)/gi;
+  let m;
+  while ((m = varRe.exec(stripped))) {
+    const name = m[1].trim();
+    if (!definedTokens.has(name)) {
+      const line = stripped.slice(0, m.index).split('\n').length;
+      violations.push(`${relPath}:${line} references undefined CSS custom property ${name}`);
+    }
+  }
+  return violations;
+}
+
+export function checkModalTokenContract(repoRoot) {
+  const tokensPath = path.join(repoRoot, 'frontend', 'css', 'tokens.css');
+  if (!fs.existsSync(tokensPath)) {
+    return { ok: false, status: 'fail', detail: 'frontend/css/tokens.css missing' };
+  }
+  const tokensSrc = fs.readFileSync(tokensPath, 'utf8');
+  const { tokens: radiusTokens, errors: radiusErrors } = parseRadiusTokens(tokensSrc);
+  const violations = [...radiusErrors];
+
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  const allCssTexts = cssFiles.map((p) => fs.readFileSync(p, 'utf8'));
+  const definedTokens = collectDefinedCssCustomProperties(allCssTexts);
+
+  if (!collectDefinedCssCustomProperties([tokensSrc]).has('--font-mono')) {
+    violations.push('frontend/css/tokens.css missing required --font-mono token');
+  }
+
+  for (let i = 0; i < cssFiles.length; i++) {
+    const p = cssFiles[i];
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    const src = allCssTexts[i];
+    if (path.basename(p) !== 'tokens.css') {
+      violations.push(...findModalButtonCursorViolations(src, rel));
+      violations.push(...findRadiusFallbackViolations(src, radiusTokens, rel));
+    }
+    if (path.basename(p) === 'modals.css') {
+      violations.push(...findUndefinedCssVarsInCss(src, definedTokens, rel));
+    }
+  }
+
+  return {
+    ok: violations.length === 0,
+    status: violations.length === 0 ? 'pass' : 'fail',
+    detail: violations.length === 0
+      ? `modal button cursors, --font-mono, radius fallbacks, and modals.css custom properties valid across ${cssFiles.length} CSS file(s)`
+      : `modal token contract violations (${violations.length}): ${violations.slice(0, 8).join('; ')}`,
+  };
+}
+
 function checkHtmlAssetsResolve(repoRoot) {
   const htmlPath = path.join(repoRoot, 'frontend', 'index.html');
   if (!fs.existsSync(htmlPath)) return { ok: false, status: 'fail', detail: 'frontend/index.html missing' };
@@ -1554,6 +1686,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.css_duplicate_selectors': checkCssDuplicateSelectors(repoRoot),
     'prune.unused_css_tokens': checkUnusedCssTokens(repoRoot),
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
+    'frontend.modal_tokens': checkModalTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
     'frontend.js_referenced': checkFrontendJsReferences(repoRoot),
     'frontend.asset_manifest': checkFrontendAssetManifest(repoRoot),

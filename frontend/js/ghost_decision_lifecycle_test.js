@@ -260,43 +260,58 @@ function createHarness(opts = {}) {
     console.log('PASS: HTML #ghost-local-feedback placement and preset helper call hygiene');
   }
 
-  // 2. Preset activation: Switch to syki-ghost and syki-decision persist config, refresh #stat-ai, and gate toast on save result
+  // 2. Preset activation: Switch buttons stage form edits and trigger dirty tracking without persisting immediately;
+  //    install completion ('done') still persists config, refreshes #stat-ai, and gates toast on save result.
   {
+    let dirtyUpdates = 0;
+    const syncedCalls = [];
     const h = createHarness({
       getGhostStatus: async () => ({ installed: true, installing: false, running: false, totalSize: 212239997 }),
       getDecisionStatus: async () => ({ installed: true, installing: false, running: false, totalSize: 171861606 }),
+      ensureSettingsModal: () => ({
+        updateDirtyUi() {
+          dirtyUpdates++;
+        },
+        syncBaselineControls(ids) {
+          syncedCalls.push(Array.from(ids));
+        },
+      }),
     });
     h.exports.bindGhostLocalButtons();
     h.exports.bindDecisionLocalButtons();
 
-    // Ghost switch with savePersistentConfig() === true
+    // Ghost switch button stages form fields and triggers dirty UI without persisting or mutating config
     await h.elements.get('btn-ghost-use').click();
-    assert.strictEqual(h.config.autocomplete.baseUrl, 'syki-ghost://local');
-    assert.strictEqual(h.config.autocomplete.model, 'syki-ghost');
-    assert.strictEqual(h.getCounts().savePersistentConfigCalls, 1);
-    assert.strictEqual(h.getCounts().refreshStatusAICalls, 1);
+    assert.strictEqual(h.elements.get('cfg-auto-enabled').checked, true);
+    assert.strictEqual(h.elements.get('cfg-auto-base-url').value, 'syki-ghost://local');
+    assert.strictEqual(h.elements.get('cfg-auto-model').value, 'syki-ghost');
+    assert.strictEqual(h.config.autocomplete.baseUrl, undefined, 'staged ghost switch must not mutate config before Save');
+    assert.strictEqual(h.getCounts().savePersistentConfigCalls, 0);
+    assert.strictEqual(syncedCalls.length, 0);
+    assert.strictEqual(dirtyUpdates, 1);
     assert.strictEqual(h.messages.length, 1);
     assert.strictEqual(h.messages[0].text, I18N.en.ghostSwitched);
 
-    // Decision switch with savePersistentConfig() === true
+    // Decision switch button stages form fields and triggers dirty UI without persisting or mutating config
     await h.elements.get('btn-decision-use').click();
-    assert.strictEqual(h.config.action.baseUrl, 'syki-decision://local');
-    assert.strictEqual(h.config.action.model, 'syki-decision-v2');
-    assert.strictEqual(h.getCounts().savePersistentConfigCalls, 2);
-    assert.strictEqual(h.getCounts().refreshStatusAICalls, 2);
+    assert.strictEqual(h.elements.get('cfg-action-intent-router').checked, true);
+    assert.strictEqual(h.elements.get('cfg-action-base-url').value, 'syki-decision://local');
+    assert.strictEqual(h.elements.get('cfg-action-model').value, 'syki-decision-v2');
+    assert.strictEqual(h.config.action.baseUrl, undefined, 'staged decision switch must not mutate config before Save');
+    assert.strictEqual(h.getCounts().savePersistentConfigCalls, 0);
+    assert.strictEqual(syncedCalls.length, 0);
+    assert.strictEqual(dirtyUpdates, 2);
     assert.strictEqual(h.messages.length, 2);
     assert.strictEqual(h.messages[1].text, I18N.en.decisionSwitched);
 
-    // When savePersistentConfig() returns false, success toasts must be skipped
+    // Download completion ('done') still persists config; when savePersistentConfig() returns false, success toasts must be skipped
     h.setSaveResult(false);
-    await h.elements.get('btn-ghost-use').click();
-    await h.elements.get('btn-decision-use').click();
     await h.window.__onGhostInstall('ghost_1', 'model', 'done', 100, 100, '');
     await h.window.__onDecisionInstall('decision_1', 'model', 'done', 100, 100, '');
-    assert.strictEqual(h.getCounts().savePersistentConfigCalls, 6);
-    assert.strictEqual(h.getCounts().refreshStatusAICalls, 6);
+    assert.strictEqual(h.getCounts().savePersistentConfigCalls, 2);
+    assert.strictEqual(h.getCounts().refreshStatusAICalls, 2);
     assert.strictEqual(h.messages.length, 2, 'no success toast emitted when savePersistentConfig returns false');
-    console.log('PASS: ghost & decision preset activation persist config, refresh status, and respect save result');
+    console.log('PASS: ghost & decision switch buttons stage form edits for Save/Cancel while install completion persists');
   }
 
   // 3. startGhostInstall() error handling, inline feedback strip with Details & Retry install
@@ -448,10 +463,14 @@ function createHarness(opts = {}) {
   // 8. Preset saves sync Settings modal baseline on success and skip on failed or non-persisted calls
   {
     const syncedCalls = [];
+    let dirtyCalls = 0;
     const h = createHarness({
       ensureSettingsModal: () => ({
         syncBaselineControls(ids) {
           syncedCalls.push(Array.from(ids));
+        },
+        updateDirtyUi() {
+          dirtyCalls++;
         },
       }),
     });
@@ -471,10 +490,11 @@ function createHarness(opts = {}) {
       ['cfg-action-intent-router', 'cfg-action-base-url', 'cfg-action-model', 'cfg-action-api-key'],
     ]);
 
-    // Non-persisted calls skip baseline sync
+    // Non-persisted calls skip baseline sync and trigger updateDirtyUi()
     await h.exports.applySykiGhostPreset(false);
     await h.exports.applySykiDecisionPreset(false);
     assert.strictEqual(syncedCalls.length, 2, 'non-persisted preset updates do not sync baseline');
+    assert.strictEqual(dirtyCalls, 2, 'non-persisted preset updates trigger dirty tracking');
 
     // Failed saves (savePersistentConfig() === false) skip baseline sync
     h.setSaveResult(false);

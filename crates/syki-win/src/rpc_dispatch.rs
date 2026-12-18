@@ -185,14 +185,16 @@ const FAST_RPC_METHODS: &[&str] = &[
     "installSendToShortcut",
     "uninstallSendToShortcut",
     "printPreviewClose",
-    // Interactive PTY operations (9)
+    // Interactive PTY operations (11)
     "ptyAvailablePresets",
     "ptyList",
     "ptyWrite",
     "ptyResize",
     "ptyRename",
+    "ptySleep",
     "ptyClose",
     "ptyHistory",
+    "ptyRecentSessions",
     "ptyDetectGate",
     "ptySuggestDirs",
     // Policy approvals and developer mode toggles (4)
@@ -900,6 +902,7 @@ impl CoreState {
             Arc::clone(&event_sender),
             Arc::clone(&semantic_cancel),
         );
+        let pty_mgr = pty::PtyManager::with_data_dir(&env.data_dir);
         let state = Self {
             env,
             config_store,
@@ -913,7 +916,7 @@ impl CoreState {
             task_guard: Mutex::new(None),
             shell_pipe: shell_pipe::ShellPipeManager::new(),
             print_preview: printing::PrintPreviewStore::new(),
-            pty_mgr: pty::PtyManager::new(),
+            pty_mgr,
             meeting: meeting_audio::MeetingRecorder::new(),
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
@@ -1464,6 +1467,7 @@ impl CoreState {
         preset: &str,
         dir: &str,
         label: &str,
+        cli_session_id: &str,
         cols: u16,
         rows: u16,
     ) -> RpcResponse {
@@ -1476,11 +1480,12 @@ impl CoreState {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         let task_guard = self.acquire_task_guard();
-        match self.pty_mgr.start_session_with_size_and_guard(
+        match self.pty_mgr.start_session_with_options(
             explicit_id,
             preset,
             dir,
             label,
+            cli_session_id,
             cols,
             rows,
             sender,
@@ -1570,13 +1575,14 @@ impl CoreState {
                             .store(parse_edit_ledger_from_json(&raw), AtomicOrdering::Release);
                         let tray_resident =
                             crate::webview_host::parse_tray_resident_from_json(&raw);
-                        if let Some(h) = self
+                        let handle_opt = self
                             .host_handle
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .as_ref()
-                        {
+                            .clone();
+                        if let Some(h) = handle_opt {
                             h.set_tray_resident(tray_resident);
+                            h.update_cached_config(&raw, self.config_store.path());
                         }
                         RpcResponse::ok(&req.id, json!(true))
                     }
@@ -1620,7 +1626,20 @@ impl CoreState {
                     .session_store
                     .save_delta_raw_with_durability(&raw, durability)
                 {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Ok(()) => {
+                        let handle_opt = self
+                            .host_handle
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        if let Some(h) = handle_opt {
+                            let preview = self.session_store.load_active_tab_preview(
+                                crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES,
+                            );
+                            h.update_cached_session_preview(preview, self.session_store.path());
+                        }
+                        RpcResponse::ok(&req.id, json!(true))
+                    }
                     Err(e) => rpc_err_coded(
                         &req.id,
                         "SESSION_SAVE_FAILED",
@@ -3547,7 +3566,7 @@ impl CoreState {
                         },
                         Err(e) => RpcResponse::err(&req.id, format!("read response error: {e}")),
                     },
-                    Err(ureq::Error::Status(404, _)) => RpcResponse::ok(
+                    Err(crate::http_client::HttpError::Status(404, _)) => RpcResponse::ok(
                         &req.id,
                         json!({
                             "tag_name": syki_core::APP_VERSION,
@@ -3555,10 +3574,16 @@ impl CoreState {
                             "no_release": true
                         }),
                     ),
-                    Err(ureq::Error::Status(code, _)) => {
+                    Err(crate::http_client::HttpError::Status(code, _)) => {
                         RpcResponse::err(&req.id, format!("GitHub HTTP {code}"))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("GitHub check failed: {e}")),
+                    Err(e) => RpcResponse::err(
+                        &req.id,
+                        format!(
+                            "GitHub check failed: {}",
+                            crate::llm::redact_url_secrets(&e.to_string())
+                        ),
+                    ),
                 }
             }
 
@@ -3596,16 +3621,26 @@ impl CoreState {
                 let dir = param_str(&req.params, 1, "dir").unwrap_or_default();
                 let cols = param_u64(&req.params, 2, "cols").unwrap_or(100) as u16;
                 let rows = param_u64(&req.params, 3, "rows").unwrap_or(30) as u16;
-                self.start_pty_session(&req.id, "", &preset, &dir, "", cols, rows)
+                self.start_pty_session(&req.id, "", &preset, &dir, "", "", cols, rows)
             }
             "ptyStartWithOptions" => {
                 let explicit_id = param_str(&req.params, 0, "explicitId").unwrap_or_default();
                 let preset = param_str(&req.params, 1, "preset").unwrap_or_else(|| "cmd".into());
                 let dir = param_str(&req.params, 2, "dir").unwrap_or_default();
                 let label = param_str(&req.params, 3, "label").unwrap_or_default();
+                let cli_session_id = param_str(&req.params, 4, "cliSessionId").unwrap_or_default();
                 let cols = param_u64(&req.params, 6, "cols").unwrap_or(100) as u16;
                 let rows = param_u64(&req.params, 7, "rows").unwrap_or(30) as u16;
-                self.start_pty_session(&req.id, &explicit_id, &preset, &dir, &label, cols, rows)
+                self.start_pty_session(
+                    &req.id,
+                    &explicit_id,
+                    &preset,
+                    &dir,
+                    &label,
+                    &cli_session_id,
+                    cols,
+                    rows,
+                )
             }
             "ptyWrite" => {
                 use base64::engine::general_purpose::STANDARD;
@@ -3638,6 +3673,10 @@ impl CoreState {
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
+            "ptySleep" => {
+                let id = param_str(&req.params, 0, "id").unwrap_or_default();
+                RpcResponse::ok(&req.id, json!(self.pty_mgr.sleep(&id)))
+            }
             "ptyClose" => {
                 let id = param_str(&req.params, 0, "id").unwrap_or_default();
                 RpcResponse::ok(&req.id, json!(self.pty_mgr.close(&id)))
@@ -3646,6 +3685,7 @@ impl CoreState {
                 let id = param_str(&req.params, 0, "id").unwrap_or_default();
                 RpcResponse::ok(&req.id, json!(self.pty_mgr.history(&id)))
             }
+            "ptyRecentSessions" => RpcResponse::ok(&req.id, json!(self.pty_mgr.recent_sessions())),
             "ptyDetectGate" => {
                 let dir = param_str(&req.params, 0, "dir").unwrap_or_default();
                 let trimmed = dir.trim();
@@ -3688,7 +3728,10 @@ impl CoreState {
                 }
                 RpcResponse::ok(&req.id, json!(pty::prepare_worktree(&dir, &id).to_string()))
             }
-            "ptySuggestDirs" => RpcResponse::ok(&req.id, json!(pty::suggest_dirs())),
+            "ptySuggestDirs" => {
+                let active_path = param_str(&req.params, 0, "activePath");
+                RpcResponse::ok(&req.id, json!(pty::suggest_dirs(active_path.as_deref())))
+            }
 
             "getSpeechStatus" => {
                 let voice_cfg =
@@ -9065,6 +9108,82 @@ mod tests {
             !lossy_path.exists(),
             "lossy Shift_JIS export must not create a corrupt file on disk"
         );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pty_suggest_dirs_and_recent_sessions_rpc_contracts() {
+        let (root, state) = temp_env("pty-launcher-rpc");
+        let note_dir = root.join("notes-proj");
+        std::fs::create_dir_all(&note_dir).unwrap();
+        let note_file = note_dir.join("todo.md");
+        std::fs::write(&note_file, "# Todo").unwrap();
+
+        // 1. ptySuggestDirs returns structured { path, label, reason } entries including active note dir
+        let suggest_resp =
+            state.dispatch(&req("ptySuggestDirs", json!([note_file.to_string_lossy()])));
+        assert!(
+            suggest_resp.ok,
+            "ptySuggestDirs failed: {:?}",
+            suggest_resp.error
+        );
+        let items = suggest_resp
+            .result
+            .as_ref()
+            .and_then(Value::as_array)
+            .expect("ptySuggestDirs must return a JSON array");
+        assert!(!items.is_empty());
+        assert_eq!(
+            items[0]["path"].as_str(),
+            Some(note_dir.to_string_lossy().as_ref())
+        );
+        assert_eq!(items[0]["reason"].as_str(), Some("note"));
+        assert_eq!(items[0]["label"].as_str(), Some("notes-proj"));
+
+        // 2. ptyHistory(id) remains unchanged for scrollback lookup
+        let hist_resp = state.dispatch(&req("ptyHistory", json!(["missing-session"])));
+        assert!(hist_resp.ok);
+        assert_eq!(hist_resp.result, Some(json!("")));
+
+        // 3. ptyRecentSessions persists and returns structured recent session metadata across restarts
+        state
+            .pty_mgr
+            .record_recent_session(pty::RecentSessionEntry {
+                id: "cc-1".into(),
+                preset: "cc".into(),
+                dir: note_dir.to_string_lossy().into_owned(),
+                label: "auth-fix".into(),
+                cli_session_id: "cli-42".into(),
+                status: "dormant".into(),
+                updated_at: 1_700_000_000_000,
+            });
+        drop(state);
+
+        let restarted = CoreState::new(
+            RuntimeEnv {
+                data_dir: root.clone(),
+                instance_id: "test".to_string(),
+            },
+            None,
+        );
+        let recent_resp = restarted.dispatch(&req("ptyRecentSessions", json!({})));
+        assert!(
+            recent_resp.ok,
+            "ptyRecentSessions failed: {:?}",
+            recent_resp.error
+        );
+        let recent = recent_resp
+            .result
+            .as_ref()
+            .and_then(Value::as_array)
+            .expect("ptyRecentSessions must return a JSON array");
+        assert_eq!(recent.len(), 1);
+        assert_eq!(recent[0]["id"], "cc-1");
+        assert_eq!(recent[0]["preset"], "cc");
+        assert_eq!(recent[0]["label"], "auth-fix");
+        assert_eq!(recent[0]["cliSessionId"], "cli-42");
+        assert_eq!(recent[0]["status"], "dormant");
 
         let _ = std::fs::remove_dir_all(root);
     }
