@@ -8,6 +8,7 @@ pub mod dialogs;
 pub mod ext_store;
 pub mod ghost;
 pub mod host_lifecycle;
+pub(crate) mod http_client;
 pub mod ime;
 pub mod imgcap;
 pub mod lite_sidecar;

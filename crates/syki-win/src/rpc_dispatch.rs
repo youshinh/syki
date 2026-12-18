@@ -1591,13 +1591,14 @@ impl CoreState {
                             .store(parse_edit_ledger_from_json(&raw), AtomicOrdering::Release);
                         let tray_resident =
                             crate::webview_host::parse_tray_resident_from_json(&raw);
-                        if let Some(h) = self
+                        let handle_opt = self
                             .host_handle
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
-                            .as_ref()
-                        {
+                            .clone();
+                        if let Some(h) = handle_opt {
                             h.set_tray_resident(tray_resident);
+                            h.update_cached_config(&raw, self.config_store.path());
                         }
                         RpcResponse::ok(&req.id, json!(true))
                     }
@@ -1641,7 +1642,20 @@ impl CoreState {
                     .session_store
                     .save_delta_raw_with_durability(&raw, durability)
                 {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                    Ok(()) => {
+                        let handle_opt = self
+                            .host_handle
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clone();
+                        if let Some(h) = handle_opt {
+                            let preview = self.session_store.load_active_tab_preview(
+                                crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES,
+                            );
+                            h.update_cached_session_preview(preview, self.session_store.path());
+                        }
+                        RpcResponse::ok(&req.id, json!(true))
+                    }
                     Err(e) => rpc_err_coded(
                         &req.id,
                         "SESSION_SAVE_FAILED",
@@ -3568,7 +3582,7 @@ impl CoreState {
                         },
                         Err(e) => RpcResponse::err(&req.id, format!("read response error: {e}")),
                     },
-                    Err(ureq::Error::Status(404, _)) => RpcResponse::ok(
+                    Err(crate::http_client::HttpError::Status(404, _)) => RpcResponse::ok(
                         &req.id,
                         json!({
                             "tag_name": syki_core::APP_VERSION,
@@ -3576,10 +3590,16 @@ impl CoreState {
                             "no_release": true
                         }),
                     ),
-                    Err(ureq::Error::Status(code, _)) => {
+                    Err(crate::http_client::HttpError::Status(code, _)) => {
                         RpcResponse::err(&req.id, format!("GitHub HTTP {code}"))
                     }
-                    Err(e) => RpcResponse::err(&req.id, format!("GitHub check failed: {e}")),
+                    Err(e) => RpcResponse::err(
+                        &req.id,
+                        format!(
+                            "GitHub check failed: {}",
+                            crate::llm::redact_url_secrets(&e.to_string())
+                        ),
+                    ),
                 }
             }
 

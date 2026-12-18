@@ -332,7 +332,7 @@ impl LlamaSidecar {
     fn wait_for_health(&self, child: &mut Child, port: u16, start_gen: u64) -> Result<(), String> {
         let deadline = Instant::now() + Duration::from_millis(self.config.health_poll_timeout_ms);
         let url = format!("http://127.0.0.1:{port}/health");
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::http_client::HttpClient::builder()
             .timeout(Duration::from_millis(self.config.health_request_timeout_ms))
             .build();
         loop {

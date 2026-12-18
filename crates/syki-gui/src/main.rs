@@ -222,6 +222,7 @@ fn handle_ipc_envelope(
             let next = serde_json::to_string_pretty(&obj).unwrap_or_else(|_| "{}".to_string());
             match store.save_raw(&next) {
                 Ok(()) => {
+                    handle.update_cached_config(&next, store.path());
                     let resolved_val = store
                         .load_resolved_json()
                         .ok()
@@ -239,6 +240,7 @@ fn handle_ipc_envelope(
             let raw = serde_json::to_string(&req.params).unwrap_or_else(|_| "{}".to_string());
             match store.save_raw(&raw) {
                 Ok(()) => {
+                    handle.update_cached_config(&raw, store.path());
                     let resolved_val = store
                         .load_resolved_json()
                         .ok()

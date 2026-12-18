@@ -1,0 +1,17 @@
+[package]
+name = "syki-decision-aot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Dedicated aot-llm (--lib --sidecar) loopback sidecar for syki-decision-v2"
+
+# Standalone crate: intentionally excluded from the root syki workspace so
+# `cargo build --locked --workspace` and `syki.exe` size budgets stay unaffected.
+[workspace]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

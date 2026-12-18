@@ -456,6 +456,12 @@ body.dark-theme {
 .tab-item.drag-over-bottom {
   border-bottom: 2px solid currentColor;
 }
+.tab-item.drag-over-left {
+  border-left: 2px solid currentColor;
+}
+.tab-item.drag-over-right {
+  border-right: 2px solid currentColor;
+}
 
 /* "+" and the All tabs button: the foot of the strip. Invisible while the strip is collapsed, while keeping #btn-new-tab full strip width (>= --target-min) and focusable/clickable; expands to 3 columns when open. */
 .tab-index-foot {
@@ -3665,8 +3671,8 @@ span.katex-error {
 
 .modal-card {
   background: var(--sheet);
-  border: 0;
-  border-radius: 0;
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-lg);
   width: 480px;
   max-width: 90vw;
   box-shadow: var(--shadow-modal);
@@ -3688,8 +3694,7 @@ span.katex-error {
 }
 
 .modal-small {
-  width: 380px;
-  max-width: 320px;
+  width: min(380px, 90vw);
 }
 
 .modal-header {
@@ -4100,7 +4105,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   color: var(--text-on-accent);
   border: none;
   padding: 6px 14px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: 13px;
 }
@@ -4112,13 +4117,32 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .btn-secondary {
   background: var(--bg-btn);
   color: var(--text-main);
-  border: 1px solid var(--border-color);
+  border: 1px solid var(--border-button);
   padding: 6px 14px;
-  border-radius: 4px;
+  border-radius: var(--radius-sm);
   cursor: pointer;
   font-size: 13px;
 }
-.btn-secondary:hover { background: var(--bg-btn-hover); }
+.btn-secondary:hover {
+  background: var(--bg-btn-hover);
+}
+.btn-secondary:disabled,
+.btn-secondary[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-subtle {
+  background: transparent;
+  color: var(--text-main);
+  border: 1px solid var(--border-button);
+}
+.btn-subtle:hover {
+  background: var(--veil-06);
+}
+.btn-subtle:active {
+  background: var(--veil-12);
+}
 
 .btn-sm,
 .btn-primary.btn-sm,
@@ -4171,7 +4195,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   height: min(620px, 88vh);
   display: flex;
   flex-direction: column;
-  border-radius: 8px;
 }
 
 #settings-modal .modal-header {
@@ -4432,7 +4455,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   margin-top: 6px;
 }
 
-/* Footer: 56px. Save is the one filled button; Cancel is an outline. */
+/* Footer: 56px. Shared .btn-primary and .btn-secondary styling with compact footer sizing. */
 #settings-modal .modal-footer {
   height: 56px;
   padding: 0 24px;
@@ -4440,8 +4463,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   flex-shrink: 0;
 }
 #settings-modal .modal-footer .btn-primary,
-#settings-modal .modal-footer .btn-secondary,
-#settings-modal #btn-reset-shortcuts {
+#settings-modal .modal-footer .btn-secondary {
   height: 28px;
   padding: 0 12px;
   font-size: 12px;
@@ -4450,16 +4472,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 }
 #settings-modal .modal-footer .btn-primary {
   font-weight: 600;
-}
-#settings-modal .modal-footer .btn-secondary,
-#settings-modal #btn-reset-shortcuts {
-  background: transparent;
-  border: 1px solid var(--border-button);
-  color: var(--text-main);
-}
-#settings-modal .modal-footer .btn-secondary:hover,
-#settings-modal #btn-reset-shortcuts:hover {
-  background: var(--veil-06);
 }
 
 /* Shortcuts: the hint line and Reset stay in view, only the list scrolls; rows of 36px, keys as kbd chips, category names as labels */
@@ -6139,36 +6151,6 @@ mark.preview-find-match.active {
   font-size: 16px;
   font-weight: 600;
 }
-/* The close mark is drawn with lines, as in Settings */
-#about-modal #about-close {
-  position: relative;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  margin-right: -6px;
-  border: 0;
-  background: transparent;
-  font-size: 0;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-#about-modal #about-close::before,
-#about-modal #about-close::after {
-  content: "";
-  position: absolute;
-  left: 7px;
-  top: 13px;
-  width: 14px;
-  height: 1.5px;
-  background: currentColor;
-  transform: rotate(45deg);
-}
-#about-modal #about-close::after {
-  transform: rotate(-45deg);
-}
-#about-modal #about-close:hover {
-  color: var(--text-active);
-}
 #about-body {
   flex: 1 1 auto;
   min-height: 0;
@@ -6191,32 +6173,10 @@ mark.preview-find-match.active {
   height: 28px;
   padding: 0 12px;
   font-size: 12px;
+  white-space: nowrap;
 }
 #about-modal .modal-footer .btn-primary {
   font-weight: 600;
-}
-.about-card .btn-secondary {
-  background: var(--veil-07);
-  border: 1px solid transparent;
-  color: var(--text-main);
-  white-space: nowrap;
-}
-.about-card .btn-secondary:hover {
-  background: var(--veil-12);
-}
-.about-card .btn-secondary:disabled,
-.about-card .btn-secondary[aria-disabled="true"] {
-  opacity: 0.45;
-  cursor: default;
-}
-#about-modal #about-copy,
-#about-modal #about-release-notes {
-  background: transparent;
-  border: 1px solid var(--border-button);
-}
-#about-modal #about-copy:hover,
-#about-modal #about-release-notes:hover {
-  background: var(--veil-06);
 }
 .about-hero {
   display: flex;
@@ -6370,7 +6330,6 @@ mark.preview-find-match.active {
 .print-card {
   width: min(1080px, 94vw);
   max-width: 94vw;
-  border-radius: 8px;
   overflow: hidden;
 }
 .print-body {
@@ -6829,18 +6788,34 @@ body[data-bars="light"] .status-ai-pop::before {
 }
 
 .inline-prompt-bar input,
-.inline-prompt-bar button,
-.inline-prompt-bar select,
-.inline-prompt-bar a,
 .quick-pick-modal input,
-.quick-pick-modal button,
-.quick-pick-modal select,
-.quick-pick-modal a,
 .modal-card input,
-.modal-card button,
-.modal-card select,
 .modal-card textarea {
   cursor: auto;
+}
+
+.inline-prompt-bar button:not(:disabled):not([aria-disabled="true"]),
+.inline-prompt-bar select:not(:disabled),
+.inline-prompt-bar a,
+.quick-pick-modal button:not(:disabled):not([aria-disabled="true"]),
+.quick-pick-modal select:not(:disabled),
+.quick-pick-modal a,
+.modal-card button:not(:disabled):not([aria-disabled="true"]),
+.modal-card select:not(:disabled),
+.modal-card a {
+  cursor: pointer;
+}
+
+.inline-prompt-bar button:disabled,
+.inline-prompt-bar button[aria-disabled="true"],
+.inline-prompt-bar select:disabled,
+.quick-pick-modal button:disabled,
+.quick-pick-modal button[aria-disabled="true"],
+.quick-pick-modal select:disabled,
+.modal-card button:disabled,
+.modal-card button[aria-disabled="true"],
+.modal-card select:disabled {
+  cursor: default;
 }
 
 body.is-panel-dragging,
@@ -6948,6 +6923,18 @@ body.tabs-top #tabs-scroll {
   -webkit-mask-image: none;
   mask-image: none;
 }
+body.tabs-top #tabs-scroll.tabs-fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, currentColor 24px);
+  mask-image: linear-gradient(to right, transparent 0, currentColor 24px);
+}
+body.tabs-top #tabs-scroll.tabs-fade-right {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, currentColor 24px);
+  mask-image: linear-gradient(to left, transparent 0, currentColor 24px);
+}
+body.tabs-top #tabs-scroll.tabs-fade-left.tabs-fade-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, currentColor 24px, currentColor calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, currentColor 24px, currentColor calc(100% - 24px), transparent 100%);
+}
 body.tabs-top #tabs-list {
   flex-direction: row;
   align-items: stretch;
@@ -6979,6 +6966,12 @@ body.tabs-top #tab-index-left .tab-item.active {
 body.tabs-top #tab-index-left .tab-item.active-secondary {
   color: var(--tab-ink);
   background-color: rgb(var(--ink-rgb) / 0.05) !important;
+}
+body.tabs-top #tab-index-left .tab-item.drag-over-left {
+  border-left: 2px solid currentColor;
+}
+body.tabs-top #tab-index-left .tab-item.drag-over-right {
+  border-right: 2px solid currentColor;
 }
 body.tabs-top #tab-index-left .tab-item::before {
   top: auto;

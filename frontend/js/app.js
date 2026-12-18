@@ -659,6 +659,16 @@
     const on = !!(config.general && config.general.tabBarTop);
     document.body.classList.toggle('tabs-top', on);
     if (on && tabDock) { tabDock.destroy(); tabDock = null; tabDockLoading = false; }
+    const leftScroll = document.getElementById('tabs-scroll');
+    if (leftScroll) {
+      if (on) leftScroll.scrollTop = 0;
+      else leftScroll.scrollLeft = 0;
+    }
+    if (tabOverflow) {
+      if (tabOverflow.isListOpen && tabOverflow.isListOpen()) tabOverflow.closeList(false);
+      if (!bootInitializing) notifyTabOverflow();
+      if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
+    }
   }
 
   function applyTabDock() {
@@ -3158,7 +3168,10 @@
         changed = true;
       }
     }
-    if (changed && document.body.classList.contains('tabs-top') && typeof drawTabs === 'function') drawTabs();
+    if (changed && document.body.classList.contains('tabs-top') && typeof drawTabs === 'function') {
+      drawTabs();
+      if (!bootInitializing) notifyTabOverflow();
+    }
   }
 
   function selectTab(tabId) {
@@ -3815,14 +3828,20 @@
     if (tabOverflow === undefined) {
       const rightScroll = document.getElementById('tabs-scroll-right');
       const rightList = document.getElementById('tabs-list-right');
-      const strips = [{ scrollEl: document.getElementById('tabs-scroll'), listEl: tabsListEl, getActiveId: () => activeTabId }];
-      if (rightScroll && rightList) strips.push({ scrollEl: rightScroll, listEl: rightList, getActiveId: () => secondaryTabId });
+      const isTopBar = () => document.body.classList.contains('tabs-top');
+      const strips = [{
+        scrollEl: document.getElementById('tabs-scroll'),
+        listEl: tabsListEl,
+        getActiveId: () => (isTopBar() ? focusedTabId() : activeTabId),
+        axis: () => (isTopBar() ? 'horizontal' : 'vertical')
+      }];
+      if (rightScroll && rightList) strips.push({ scrollEl: rightScroll, listEl: rightList, getActiveId: () => secondaryTabId, axis: 'vertical' });
       tabOverflow = window.TabOverflow ? window.TabOverflow.create({
         scrollEl: strips[0].scrollEl,
         listEl: tabsListEl,
         strips,
-        panelPlacement: 'side',
-        panelAnchor: stripListAnchor,
+        panelPlacement: () => (isTopBar() ? 'below' : 'side'),
+        panelAnchor: (placement) => (placement === 'side' ? stripListAnchor() : document.getElementById('tab-index-left')),
         newBtn: document.getElementById('btn-new-tab'),
         allBtn: document.getElementById('btn-all-tabs'),
         getTabs: () => tabs,
@@ -3837,7 +3856,9 @@
   }
   function notifyTabOverflow() {
     const overflow = getTabOverflow();
-    if (overflow) overflow.update({ focusedIds: [activeTabId, secondaryTabId], count: tabs.length });
+    if (!overflow) return;
+    const leftId = document.body.classList.contains('tabs-top') ? focusedTabId() : activeTabId;
+    overflow.update({ focusedIds: [leftId, secondaryTabId], count: tabs.length });
   }
 
   // The file name of the note on screen (the left page's), in the header (#header-title; css/chrome.css lays it out). The text is written
@@ -4174,7 +4195,7 @@
     let drop = null; // { id, after } where the dragged tab would land
 
     const clearMarks = () => {
-      tabStrips.forEach((st) => st.els.forEach((el) => el.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom')));
+      tabStrips.forEach((st) => st.els.forEach((el) => el.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom', 'drag-over-left', 'drag-over-right')));
     };
 
     // Is the pointer well away from this strip (its box, as wide as it is now, and a margin)? Then the drop is off.
@@ -4196,18 +4217,23 @@
           return;
         }
       }
+      const horiz = strip.side === 'left' && document.body.classList.contains('tabs-top');
       const rects = tabs.map((x) => {
         const el = strip.els.get(x.id);
-        const r = el ? el.getBoundingClientRect() : { top: 0, bottom: 0 };
-        return { id: x.id, top: r.top, bottom: r.bottom };
+        const r = el ? el.getBoundingClientRect() : (horiz ? { left: 0, right: 0 } : { top: 0, bottom: 0 });
+        return horiz ? { id: x.id, left: r.left, right: r.right } : { id: x.id, top: r.top, bottom: r.bottom };
       });
-      const next = window.TabStrip && !farFromStrip(moveEv) ? window.TabStrip.dropTarget(rects, moveEv.clientY, tabId) : null;
+      const next = window.TabStrip && !farFromStrip(moveEv)
+        ? window.TabStrip.dropTarget(rects, horiz ? moveEv.clientX : moveEv.clientY, tabId)
+        : null;
       if (next && drop && next.id === drop.id && next.after === drop.after) return;
       if (!next && !drop) return;
-      strip.els.forEach((el) => el.classList.remove('drag-over-top', 'drag-over-bottom'));
+      strip.els.forEach((el) => el.classList.remove('drag-over-top', 'drag-over-bottom', 'drag-over-left', 'drag-over-right'));
       drop = next;
       const targetEl = drop ? strip.els.get(drop.id) : null;
-      if (targetEl) targetEl.classList.add(drop.after ? 'drag-over-bottom' : 'drag-over-top');
+      if (targetEl) {
+        targetEl.classList.add(horiz ? (drop.after ? 'drag-over-right' : 'drag-over-left') : (drop.after ? 'drag-over-bottom' : 'drag-over-top'));
+      }
     };
 
     const finish = (apply) => {
@@ -5344,7 +5370,15 @@
       } catch (err) {
         removeMermaidLeftovers(id);
         clearMermaidFocusIfPending(secondaryAgentPane, Number(suffix), agentFocusRestoreSeq);
-        pre.innerHTML = '<div class="mermaid-error" style="color:var(--coral);">' + escapeHtml(t('mermaidError', 'Mermaid syntax error: ')) + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+        if (err && err.sykiUnsupportedDiagram) {
+          pre.innerHTML =
+            '<div class="mermaid-error mermaid-unsupported" style="color:var(--text-muted);">' +
+            '<div>' + escapeHtml(t('mermaidUnsupportedDiagram', { type: err.sykiUnsupportedDiagram })) + '</div>' +
+            '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(code) + '</code></pre>' +
+            '</div>';
+        } else {
+          pre.innerHTML = '<div class="mermaid-error" style="color:var(--coral);">' + escapeHtml(t('mermaidError', 'Mermaid syntax error: ')) + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+        }
       }
     };
 
@@ -6005,13 +6039,21 @@
             removeMermaidLeftovers(id + '-retry');
             clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
             if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
-            const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
-            container.innerHTML =
-              '<div class="mermaid-error" style="color:var(--coral);">' +
-              escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
-              '<div style="margin-top:4px;font-size:12px;color:var(--text-muted);">' + escapeHtml(hint) + '</div>' +
-              '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
-              '</div>';
+            if (err && err.sykiUnsupportedDiagram) {
+              container.innerHTML =
+                '<div class="mermaid-error mermaid-unsupported" style="color:var(--text-muted);">' +
+                '<div>' + escapeHtml(t('mermaidUnsupportedDiagram', { type: err.sykiUnsupportedDiagram })) + '</div>' +
+                '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
+                '</div>';
+            } else {
+              const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
+              container.innerHTML =
+                '<div class="mermaid-error" style="color:var(--coral);">' +
+                escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
+                '<div style="margin-top:4px;font-size:12px;color:var(--text-muted);">' + escapeHtml(hint) + '</div>' +
+                '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
+                '</div>';
+            }
           }
         });
       });
@@ -8488,40 +8530,32 @@
     const overlay = document.createElement('div');
     overlay.id = 'ai-activity-log-modal';
     overlay.className = 'modal-backdrop';
-    overlay.style.zIndex = 'var(--z-modal)';
     const box = document.createElement('div');
-    box.className = 'modal-card';
-    box.style.maxWidth = '680px';
-    box.style.width = '92vw';
-    box.style.maxHeight = '78vh';
-    box.style.display = 'flex';
-    box.style.flexDirection = 'column';
+    box.className = 'modal-card ai-activity-modal-card';
     const header = document.createElement('div');
     header.className = 'modal-header';
     const heading = document.createElement('h2');
-    heading.style.margin = '0';
     heading.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
     const btnRow = document.createElement('div');
-    btnRow.style.display = 'flex';
-    btnRow.style.gap = '8px';
+    btnRow.className = 'modal-header-actions';
     const clearBtn = document.createElement('button');
     clearBtn.type = 'button';
-    clearBtn.className = 'btn-secondary';
+    clearBtn.className = 'btn-secondary btn-sm';
     clearBtn.textContent = t('aiHistoryClear') || 'Clear';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
-    closeBtn.className = 'btn-secondary';
-    closeBtn.textContent = t('aiHistoryClose') || 'Close';
+    closeBtn.className = 'btn-icon modal-close';
+    const closeLabel = t('aiHistoryClose') || 'Close';
+    closeBtn.title = closeLabel;
+    closeBtn.setAttribute('aria-label', closeLabel);
+    closeBtn.textContent = '✕';
     btnRow.appendChild(clearBtn);
     btnRow.appendChild(closeBtn);
     header.appendChild(heading);
     header.appendChild(btnRow);
 
     const body = document.createElement('div');
-    body.className = 'modal-body';
-    body.style.overflowY = 'auto';
-    body.style.flex = '1';
-    body.style.gap = '8px';
+    body.className = 'modal-body ai-activity-modal-body';
 
     const renderList = (items) => {
       body.innerHTML = '';
