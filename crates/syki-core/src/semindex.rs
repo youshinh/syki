@@ -254,6 +254,7 @@ pub fn prune_all_semantic_index_generations(data_dir: &Path) {
 struct SemanticFreshnessEntry {
     last_scan: Instant,
     dir_mtimes: Vec<(PathBuf, u128)>,
+    #[cfg(any(test, feature = "test-helpers"))]
     scan_count: usize,
 }
 
@@ -266,6 +267,7 @@ fn semantic_freshness_cache() -> &'static RwLock<HashMap<(String, String), Seman
     SEMANTIC_FRESHNESS_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 fn freshness_cache_key(root_dir: &Path, index_dir: &Path) -> (String, String) {
     let resolved_root = ScrapStore::resolve_scrap_dir(root_dir);
     (
@@ -276,12 +278,14 @@ fn freshness_cache_key(root_dir: &Path, index_dir: &Path) -> (String, String) {
 
 fn record_semantic_freshness_scan(cache_key: (String, String), dir_mtimes: Vec<(PathBuf, u128)>) {
     if let Ok(mut map) = semantic_freshness_cache().write() {
+        #[cfg(any(test, feature = "test-helpers"))]
         let prev_count = map.get(&cache_key).map(|e| e.scan_count).unwrap_or(0);
         map.insert(
             cache_key,
             SemanticFreshnessEntry {
                 last_scan: Instant::now(),
                 dir_mtimes,
+                #[cfg(any(test, feature = "test-helpers"))]
                 scan_count: prev_count + 1,
             },
         );
@@ -330,6 +334,7 @@ pub fn clear_semantic_freshness_cache() {
 
 /// Returns the number of recursive directory walks performed by `sync_local_semantic_index_if_stale`
 /// for `(root_dir, index_dir)`. Exposed for integration tests.
+#[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
 pub fn semantic_freshness_scan_count(root_dir: &Path, index_dir: &Path) -> usize {
     let key = freshness_cache_key(root_dir, index_dir);
@@ -1600,6 +1605,7 @@ impl MmapVectorIndex {
     }
 
     /// Borrows the `idx`-th vector directly from the memory map when zero-copy alignment holds.
+    #[cfg(test)]
     pub fn vector_slice(&self, idx: usize) -> Option<&[f32]> {
         if idx >= self.count {
             return None;
@@ -1918,6 +1924,7 @@ pub fn is_semantic_index_fresh_cached(root_dir: &Path, index_dir: &Path) -> bool
 ///   performs at most one pruned directory walk (`collect_semindex_md_meta_with_dirs`),
 ///   reuses the scanned file list and loaded manifest, invokes `before_write` ONLY when an on-disk
 ///   update is actually required, and publishes a new immutable generation via atomic `current.json` swap.
+#[cfg(test)]
 pub fn sync_local_semantic_index_if_stale<F>(
     root_dir: &Path,
     index_dir: &Path,
@@ -1935,7 +1942,7 @@ where
     )
 }
 
-/// Cancellable, progress-reporting variant of [`sync_local_semantic_index_if_stale`].
+/// Cancellable, progress-reporting single-pass freshness check and incremental semantic index sync.
 pub fn sync_local_semantic_index_if_stale_with_progress<F, P>(
     root_dir: &Path,
     index_dir: &Path,
@@ -2192,6 +2199,7 @@ fn clear_index_files(index_dir: &Path) -> Result<(), String> {
 /// Incrementally updates (or rebuilds when `rebuild == true`) the local semantic index for all `.md`
 /// files in `scrap_dir`. Reuses chunks and vectors for unchanged `(size, mod_ns)` files and skips
 /// disk writes when no files changed or were removed.
+#[cfg(test)]
 pub fn update_local_semantic_index(
     scrap_dir: &Path,
     index_dir: &Path,
@@ -2200,7 +2208,8 @@ pub fn update_local_semantic_index(
     update_local_semantic_index_with_progress(scrap_dir, index_dir, rebuild, None, |_, _, _, _| {})
 }
 
-/// Cancellable, progress-reporting variant of [`update_local_semantic_index`].
+/// Incrementally updates (or rebuilds when `rebuild == true`) the local semantic index with
+/// cancellation and progress reporting.
 /// Checks `cancel` before and during file embedding and before generation publication so
 /// cancellation preserves the previous published index generation.
 pub fn update_local_semantic_index_with_progress<P>(
