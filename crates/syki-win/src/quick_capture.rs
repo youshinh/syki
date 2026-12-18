@@ -1682,6 +1682,26 @@ fn should_skip_prewarm<F: FnOnce(isize) -> bool>(
     existing != 0 && is_valid_window(existing)
 }
 
+fn hidden_popup_hwnd_to_evict<F: FnOnce(isize) -> bool>(
+    popup_open: &AtomicBool,
+    popup_hwnd: &AtomicIsize,
+    is_valid_window: F,
+) -> Option<isize> {
+    if popup_open.load(Ordering::Acquire) {
+        return None;
+    }
+    let existing = popup_hwnd.load(Ordering::Acquire);
+    if existing == 0 {
+        return None;
+    }
+    if is_valid_window(existing) {
+        Some(existing)
+    } else {
+        let _ = popup_hwnd.compare_exchange(existing, 0, Ordering::AcqRel, Ordering::Acquire);
+        None
+    }
+}
+
 unsafe extern "system" fn quick_capture_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -2311,6 +2331,23 @@ pub fn prewarm_quick_capture_popup(data_dir: PathBuf, event_sender: Option<Event
         return;
     }
     create_quick_capture_window(data_dir, event_sender, false);
+}
+
+/// Destroys the hidden prewarmed Win32 Quick Capture popup on idle detach to release
+/// its HWND, GDI brushes/fonts, and `ACTIVE_CTX` heap allocations.
+///
+/// No-op when `POPUP_OPEN` is true so an active Quick Capture session is never disrupted;
+/// subsequent hotkey activation lazily recreates the popup on demand.
+pub fn evict_hidden_quick_capture_popup() -> bool {
+    let Some(existing) = hidden_popup_hwnd_to_evict(&POPUP_OPEN, &POPUP_HWND, |raw| unsafe {
+        IsWindow(Some(HWND(raw as *mut _))).as_bool()
+    }) else {
+        return false;
+    };
+    if POPUP_OPEN.load(Ordering::Acquire) {
+        return false;
+    }
+    unsafe { DestroyWindow(HWND(existing as *mut _)).is_ok() }
 }
 
 /// Opens the native Win32 Quick Capture popup on the UI thread (no-op if already open).
@@ -3928,6 +3965,40 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .is_none());
 
+        POPUP_OPEN.store(false, Ordering::Release);
+    }
+
+    #[test]
+    fn evict_hidden_quick_capture_popup_skips_when_open_and_clears_stale_or_targets_hidden() {
+        let _lock = TEST_POPUP_STATE_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        // Helper checks: POPUP_OPEN = true must never evict.
+        let open = AtomicBool::new(true);
+        let hwnd = AtomicIsize::new(0x3000);
+        assert_eq!(hidden_popup_hwnd_to_evict(&open, &hwnd, |_| true), None);
+        assert_eq!(hwnd.load(Ordering::Acquire), 0x3000);
+
+        // POPUP_OPEN = false with valid hidden HWND returns the HWND to destroy.
+        open.store(false, Ordering::Release);
+        assert_eq!(
+            hidden_popup_hwnd_to_evict(&open, &hwnd, |raw| raw == 0x3000),
+            Some(0x3000)
+        );
+
+        // POPUP_OPEN = false with stale/invalid HWND clears the slot and returns None.
+        assert_eq!(hidden_popup_hwnd_to_evict(&open, &hwnd, |_| false), None);
+        assert_eq!(hwnd.load(Ordering::Acquire), 0);
+
+        // Direct call to evict_hidden_quick_capture_popup with POPUP_OPEN = true is a no-op.
+        POPUP_HWND.store(0x4000, Ordering::Release);
+        POPUP_OPEN.store(true, Ordering::Release);
+        assert!(!evict_hidden_quick_capture_popup());
+        assert_eq!(POPUP_HWND.load(Ordering::Acquire), 0x4000);
+        assert!(POPUP_OPEN.load(Ordering::Acquire));
+
+        POPUP_HWND.store(0, Ordering::Release);
         POPUP_OPEN.store(false, Ordering::Release);
     }
 

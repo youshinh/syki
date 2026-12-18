@@ -686,9 +686,16 @@ struct SearchWorkerJob {
 // until `done`'s counter reaches 0.
 unsafe impl Send for SearchWorkerJob {}
 
+struct WorkerQueueState {
+    jobs: VecDeque<SearchWorkerJob>,
+    shutdown: bool,
+}
+
 struct SearchWorkerPool {
-    queue: Arc<(Mutex<VecDeque<SearchWorkerJob>>, Condvar)>,
+    queue: Arc<(Mutex<WorkerQueueState>, Condvar)>,
     worker_count: usize,
+    #[cfg(test)]
+    active_workers: Arc<AtomicUsize>,
 }
 
 impl SearchWorkerPool {
@@ -697,27 +704,72 @@ impl SearchWorkerPool {
             .map(|n| n.get().min(8))
             .unwrap_or(4);
         // Caller thread also participates as 1 worker, so spawn up to (max_workers - 1)
-        // persistent background threads (minimum 1 so parallel dispatch always has a helper).
+        // background threads (minimum 1 so parallel dispatch always has a helper).
         let bg_workers = max_workers.saturating_sub(1).max(1);
-        let queue: Arc<(Mutex<VecDeque<SearchWorkerJob>>, Condvar)> =
-            Arc::new((Mutex::new(VecDeque::new()), Condvar::new()));
+        let queue: Arc<(Mutex<WorkerQueueState>, Condvar)> = Arc::new((
+            Mutex::new(WorkerQueueState {
+                jobs: VecDeque::new(),
+                shutdown: false,
+            }),
+            Condvar::new(),
+        ));
+        #[cfg(test)]
+        let active_workers = Arc::new(AtomicUsize::new(0));
         let mut spawned = 0usize;
         for idx in 0..bg_workers {
             let q = Arc::clone(&queue);
+            #[cfg(test)]
+            let active = Arc::clone(&active_workers);
+            #[cfg(test)]
+            active.fetch_add(1, Ordering::AcqRel);
             let res = std::thread::Builder::new()
                 .name(format!("syki-search-{idx}"))
-                .spawn(move || Self::worker_loop(q));
+                .spawn(move || {
+                    #[cfg(test)]
+                    {
+                        Self::worker_loop(q, active);
+                    }
+                    #[cfg(not(test))]
+                    {
+                        Self::worker_loop(q);
+                    }
+                });
             if res.is_ok() {
                 spawned += 1;
+            } else {
+                #[cfg(test)]
+                active_workers.fetch_sub(1, Ordering::AcqRel);
             }
         }
         Self {
             queue,
             worker_count: spawned,
+            #[cfg(test)]
+            active_workers,
         }
     }
 
-    fn worker_loop(queue: Arc<(Mutex<VecDeque<SearchWorkerJob>>, Condvar)>) {
+    fn shutdown(&self) {
+        let (lock, cvar) = &*self.queue;
+        let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+        state.shutdown = true;
+        cvar.notify_all();
+    }
+
+    fn worker_loop(
+        queue: Arc<(Mutex<WorkerQueueState>, Condvar)>,
+        #[cfg(test)] active_workers: Arc<AtomicUsize>,
+    ) {
+        #[cfg(test)]
+        struct WorkerExitGuard {
+            active_workers: Arc<AtomicUsize>,
+        }
+        #[cfg(test)]
+        impl Drop for WorkerExitGuard {
+            fn drop(&mut self) {
+                self.active_workers.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
         struct JobFinishGuard {
             done: Arc<(Mutex<usize>, Condvar)>,
         }
@@ -732,15 +784,21 @@ impl SearchWorkerPool {
             }
         }
 
+        #[cfg(test)]
+        let _exit_guard = WorkerExitGuard { active_workers };
+
         loop {
             let job = {
                 let (lock, cvar) = &*queue;
-                let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
                 loop {
-                    if let Some(job) = q.pop_front() {
+                    if let Some(job) = state.jobs.pop_front() {
                         break job;
                     }
-                    q = cvar.wait(q).unwrap_or_else(|e| e.into_inner());
+                    if state.shutdown {
+                        return;
+                    }
+                    state = cvar.wait(state).unwrap_or_else(|e| e.into_inner());
                 }
             };
             let _finish = JobFinishGuard { done: job.done };
@@ -753,7 +811,7 @@ impl SearchWorkerPool {
     }
 
     /// Runs `task` concurrently on up to `total_workers` threads (the caller thread plus
-    /// up to `total_workers - 1` persistent pool workers), blocking until all invocations
+    /// up to `total_workers - 1` pool workers), blocking until all invocations
     /// finish (even if the caller panics).
     fn execute_scoped<F: Fn() + Sync>(&self, total_workers: usize, task: &F) {
         let helper_tasks = total_workers.saturating_sub(1).min(self.worker_count);
@@ -775,11 +833,6 @@ impl SearchWorkerPool {
             }
         }
 
-        let done = Arc::new((Mutex::new(helper_tasks), Condvar::new()));
-        let _wait_guard = ScopeWaitGuard {
-            done: Arc::clone(&done),
-        };
-
         let task_dyn: &(dyn Fn() + Sync) = task;
         let run_ptr: *const (dyn Fn() + Sync) = task_dyn as *const (dyn Fn() + Sync);
         // Erase the stack lifetime on the trait object pointer; `ScopeWaitGuard`
@@ -787,11 +840,20 @@ impl SearchWorkerPool {
         let run_static: *const (dyn Fn() + Sync + 'static) =
             unsafe { std::mem::transmute(run_ptr) };
 
-        {
+        let _wait_guard = {
             let (lock, cvar) = &*self.queue;
-            let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+            if state.shutdown {
+                drop(state);
+                task();
+                return;
+            }
+            let done = Arc::new((Mutex::new(helper_tasks), Condvar::new()));
+            let wait_guard = ScopeWaitGuard {
+                done: Arc::clone(&done),
+            };
             for _ in 0..helper_tasks {
-                q.push_back(SearchWorkerJob {
+                state.jobs.push_back(SearchWorkerJob {
                     run: run_static,
                     done: Arc::clone(&done),
                 });
@@ -801,17 +863,58 @@ impl SearchWorkerPool {
             } else {
                 cvar.notify_all();
             }
-        }
+            wait_guard
+        };
 
         // Caller thread participates as a worker so concurrent queries never deadlock.
         task();
     }
 }
 
-static SEARCH_WORKER_POOL: OnceLock<SearchWorkerPool> = OnceLock::new();
+impl Drop for SearchWorkerPool {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
 
-fn search_worker_pool() -> &'static SearchWorkerPool {
-    SEARCH_WORKER_POOL.get_or_init(SearchWorkerPool::new)
+static SEARCH_WORKER_POOL: OnceLock<Mutex<Option<Arc<SearchWorkerPool>>>> = OnceLock::new();
+
+fn search_worker_pool() -> Arc<SearchWorkerPool> {
+    let slot = SEARCH_WORKER_POOL.get_or_init(|| Mutex::new(None));
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref pool) = *guard {
+        return Arc::clone(pool);
+    }
+    let pool = Arc::new(SearchWorkerPool::new());
+    *guard = Some(Arc::clone(&pool));
+    pool
+}
+
+/// Signals idle `syki-search-*` worker threads to exit and clears the global pool slot.
+///
+/// Any in-flight parallel search holding an `Arc<SearchWorkerPool>` finishes its queued
+/// jobs cleanly via `ScopeWaitGuard` before those workers exit, and subsequent searches
+/// lazily respawn the pool on demand.
+pub fn evict_search_worker_pool() {
+    let Some(slot) = SEARCH_WORKER_POOL.get() else {
+        return;
+    };
+    let evicted = {
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take()
+    };
+    if let Some(pool) = evicted {
+        pool.shutdown();
+    }
+}
+
+/// Returns whether the global search worker pool is currently instantiated.
+#[doc(hidden)]
+pub fn has_active_search_worker_pool() -> bool {
+    SEARCH_WORKER_POOL
+        .get()
+        .and_then(|slot| slot.lock().ok())
+        .is_some_and(|guard| guard.is_some())
 }
 
 fn search_files_parallel_bounded<F>(
@@ -1940,8 +2043,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    static SEARCH_WORKER_POOL_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn reusable_search_worker_pool_reuses_threads_and_preserves_determinism() {
+        let _pool_guard = SEARCH_WORKER_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("reusable_pool");
         let file_count = 160usize;
         for i in 0..file_count {
@@ -2142,5 +2250,134 @@ mod tests {
         assert!(is_dir_cached_in_search_cache(&dir));
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn evict_search_worker_pool_shuts_down_idle_workers_and_respawns_lazily() {
+        let _pool_guard = SEARCH_WORKER_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let dir = temp_dir("evict_worker_pool");
+        for i in 0..32usize {
+            std::fs::write(
+                dir.join(format!("2026-04-{i:02}.md")),
+                format!("# Note {i}\nWorker pool eviction needle_{i}\n"),
+            )
+            .unwrap();
+        }
+
+        let entries = load_cached_entries(&dir);
+        let first = search_files_parallel_bounded(&entries, 32, |f| {
+            search_cached_file(
+                f,
+                "worker pool eviction",
+                &["eviction".into()],
+                &[],
+                5,
+                false,
+            )
+        });
+        assert_eq!(first.len(), 32);
+        assert!(has_active_search_worker_pool());
+
+        let old_pool = search_worker_pool();
+        let active_counter = Arc::clone(&old_pool.active_workers);
+        assert!(active_counter.load(Ordering::Acquire) > 0);
+        drop(old_pool);
+
+        evict_search_worker_pool();
+        assert!(!has_active_search_worker_pool());
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while active_counter.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            active_counter.load(Ordering::Acquire),
+            0,
+            "evicted search worker threads must exit promptly"
+        );
+
+        // Subsequent parallel search transparently respawns workers and returns identical results.
+        let reloaded = search_files_parallel_bounded(&entries, 32, |f| {
+            search_cached_file(
+                f,
+                "worker pool eviction",
+                &["eviction".into()],
+                &[],
+                5,
+                false,
+            )
+        });
+        assert_eq!(reloaded, first);
+        assert!(has_active_search_worker_pool());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn evict_search_worker_pool_lets_in_flight_jobs_finish_cleanly() {
+        let pool = Arc::new(SearchWorkerPool::new());
+        let active_counter = Arc::clone(&pool.active_workers);
+        let started = Arc::new((Mutex::new(0usize), Condvar::new()));
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let completed = Arc::new(AtomicUsize::new(0));
+
+        let pool_worker = Arc::clone(&pool);
+        let started_w = Arc::clone(&started);
+        let release_w = Arc::clone(&release);
+        let completed_w = Arc::clone(&completed);
+
+        let caller = std::thread::spawn(move || {
+            let work = || {
+                {
+                    let (lock, cvar) = &*started_w;
+                    let mut n = lock.lock().unwrap();
+                    *n += 1;
+                    cvar.notify_all();
+                }
+                {
+                    let (lock, cvar) = &*release_w;
+                    let mut go = lock.lock().unwrap();
+                    while !*go {
+                        go = cvar.wait(go).unwrap();
+                    }
+                }
+                completed_w.fetch_add(1, Ordering::AcqRel);
+            };
+            pool_worker.execute_scoped(2, &work);
+        });
+
+        // Wait until at least one job is actively running before triggering shutdown.
+        {
+            let (lock, cvar) = &*started;
+            let mut n = lock.lock().unwrap();
+            while *n == 0 {
+                n = cvar.wait(n).unwrap();
+            }
+        }
+
+        // Shutdown while in-flight, then release jobs and verify ScopeWaitGuard completes.
+        pool.shutdown();
+        {
+            let (lock, cvar) = &*release;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        caller
+            .join()
+            .expect("in-flight parallel search must finish cleanly");
+        assert_eq!(completed.load(Ordering::Acquire), 2);
+        drop(pool);
+
+        let deadline = Instant::now() + std::time::Duration::from_secs(2);
+        while active_counter.load(Ordering::Acquire) > 0 && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            active_counter.load(Ordering::Acquire),
+            0,
+            "workers must exit after draining in-flight jobs"
+        );
     }
 }

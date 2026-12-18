@@ -1264,6 +1264,15 @@ struct BootMembraneSnapshot {
     font_px: i32,
 }
 
+impl BootMembraneSnapshot {
+    fn clear_text_buffers(&mut self) {
+        self.title.clear();
+        self.title.shrink_to_fit();
+        self.content.clear();
+        self.content.shrink_to_fit();
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct BootMembraneView {
     title: String,
@@ -3321,6 +3330,11 @@ extern "system" fn host_wnd_proc(
                                 let _ = unsafe { ctrl.Close() };
                             }
                             state.canvas.borrow_mut().detach();
+                            state.boot_membrane.borrow_mut().clear_text_buffers();
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_PREWARM_QUICK_CAPTURE);
+                            }
+                            crate::quick_capture::evict_hidden_quick_capture_popup();
                             crate::assets::clear_asset_cache();
                             invoke_detach_callback(&state.on_detach);
                             unsafe {
@@ -6109,5 +6123,30 @@ mod tests {
         assert_eq!(v2.title, "Untitled");
         assert_eq!(v2.first_line_number, 1);
         assert_eq!(v2.lines, vec!["New note".to_string()]);
+    }
+
+    #[test]
+    fn boot_membrane_clear_text_buffers_shrinks_and_preserves_palette() {
+        let palette = BootMembranePalette::from_config_value(None);
+        let mut snap = BootMembraneSnapshot {
+            title: "2026-12-17.md".to_string(),
+            content: "x".repeat(BOOT_MEMBRANE_MAX_PREVIEW_BYTES),
+            palette,
+            font_px: 15,
+        };
+        assert!(snap.content.capacity() >= BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
+
+        snap.clear_text_buffers();
+
+        assert!(snap.title.is_empty());
+        assert_eq!(snap.title.capacity(), 0);
+        assert!(snap.content.is_empty());
+        assert_eq!(snap.content.capacity(), 0);
+        assert_eq!(snap.palette, palette);
+        assert_eq!(snap.font_px, 15);
+
+        let view = compose_boot_membrane_view(&snap, &EarlyStartupInput::default(), 20);
+        assert_eq!(view.title, "");
+        assert_eq!(view.lines, vec![String::new()]);
     }
 }
