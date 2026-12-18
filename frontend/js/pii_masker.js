@@ -346,6 +346,8 @@
     });
     // Unknown-genre Layer 2 spans ('entity') stay protected whenever any contextual category is enabled.
     out.entity = masterEnabled && Boolean(g.entities || g.contact || g.id);
+    // User-registered custom dictionary terms stay protected whenever PII masking is enabled.
+    out.custom = masterEnabled;
     return out;
   }
 
@@ -422,6 +424,17 @@
     } catch (e) {
       return [];
     }
+  }
+
+  function saveDictionary(storage, entries) {
+    const normalized = normalizeDictionary(entries);
+    if (!storage || typeof storage.setItem !== 'function') return normalized;
+    try {
+      storage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    } catch (e) {
+      // Ignore storage failures.
+    }
+    return normalized;
   }
 
   function trimAddressTailJs(str) {
@@ -691,7 +704,7 @@
     }
     const enabledCategories = opts.enabledCategories;
     const customEntries = normalizeDictionary(opts.customEntries)
-      .filter((entry) => isCategoryEnabled(enabledCategories, entry.category))
+      .filter((entry) => isCategoryEnabled(enabledCategories, 'custom') || isCategoryEnabled(enabledCategories, entry.category))
       .sort((a, b) => b.term.length - a.term.length);
 
     let layer1Spans = [];
@@ -1076,6 +1089,7 @@
     unmaskTextWithReport,
     normalizeDictionary,
     loadDictionary,
+    saveDictionary,
     normalizeMaskSettings,
     loadMaskSettings,
     saveMaskSettings,

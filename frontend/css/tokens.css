@@ -293,6 +293,25 @@ body.dark-theme {
   --gutter-w: 24px;
   --note-fold: 14px;
 
+  /* Embedded terminal (xterm.js): selection highlight and 16-color ANSI palette tuned for #1e1e1e */
+  --selection-bg: rgba(82, 139, 255, 0.32);
+  --term-black: #858791;
+  --term-red: #f47067;
+  --term-green: #6bc46d;
+  --term-yellow: #e0b84c;
+  --term-blue: #6cb6ff;
+  --term-magenta: #d299ff;
+  --term-cyan: #56d4dd;
+  --term-white: #dcdde3;
+  --term-bright-black: #9e9fa8;
+  --term-bright-red: #ff938a;
+  --term-bright-green: #8ddb8c;
+  --term-bright-yellow: #f2d06b;
+  --term-bright-blue: #96d0ff;
+  --term-bright-magenta: #e2b8ff;
+  --term-bright-cyan: #7ce8f0;
+  --term-bright-white: #ffffff;
+
   /* Icons */
   --icon-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239d9d9d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
@@ -631,6 +650,25 @@ body.look-paper {
   --note-shadow: 0 1px 3px rgb(var(--shade-rgb) / 0.2), 0 12px 28px rgb(var(--shade-rgb) / 0.18);
   --bg-scrim-note: rgba(22, 23, 27, 0.14);
 
+  /* Embedded terminal (xterm.js): selection highlight and 16-color ANSI palette tuned for #fbfbf9 */
+  --selection-bg: rgba(0, 105, 176, 0.22);
+  --term-black: #16171b;
+  --term-red: #b5261e;
+  --term-green: #1b6e35;
+  --term-yellow: #7d5500;
+  --term-blue: #005da8;
+  --term-magenta: #82339e;
+  --term-cyan: #00697a;
+  --term-white: #5e6068;
+  --term-bright-black: #55565e;
+  --term-bright-red: #c72e26;
+  --term-bright-green: #1f7a3c;
+  --term-bright-yellow: #8a5c00;
+  --term-bright-blue: #0066bd;
+  --term-bright-magenta: #943cb5;
+  --term-bright-cyan: #007387;
+  --term-bright-white: #70727a;
+
   /* Result blocks: the bars beside the line numbers, darker greens for a light gutter */
   --result-open: #3f9a22;
   --result-body: #55993a;
@@ -647,6 +685,9 @@ body.look-paper.theme-blue {
   --bg-preview: #f8fbfe;
   --accent-rgb: 0 105 176;
   --aura-gradient: radial-gradient(circle, rgba(50, 150, 235, 0.20) 0%, rgba(70, 165, 240, 0.10) 40%, rgba(100, 180, 250, 0.03) 65%, transparent 75%);
+  --result-open: #0077cc;
+  --result-body: #2b8cd4;
+  --result-close: #004f85;
 }
 
 /* Theme Option: Dark Olive (Default) */
@@ -671,6 +712,9 @@ body.look-paper.theme-forest {
   --bg-preview: #f7fbfa;
   --accent-rgb: 46 102 86;
   --aura-gradient: radial-gradient(circle, rgba(50, 160, 135, 0.20) 0%, rgba(70, 175, 150, 0.10) 40%, rgba(90, 190, 165, 0.03) 65%, transparent 75%);
+  --result-open: #1f8a6e;
+  --result-body: #36947a;
+  --result-close: #1f4a3d;
 }
 
 /* Theme Option: Charcoal Monochrome */
@@ -683,6 +727,9 @@ body.look-paper.theme-charcoal {
   --bg-preview: #fafafa;
   --accent-rgb: 74 74 74;
   --aura-gradient: radial-gradient(circle, rgba(100, 100, 110, 0.18) 0%, rgba(130, 130, 140, 0.08) 40%, rgba(160, 160, 170, 0.02) 65%, transparent 75%);
+  --result-open: #555555;
+  --result-body: #767676;
+  --result-close: #2b2b2b;
 }
 
 /* Theme Option: Vermilion (v2) */
@@ -695,4 +742,7 @@ body.look-paper.theme-vermilion {
   --bg-preview: #fdf9f7;
   --accent-rgb: 184 71 44;
   --aura-gradient: radial-gradient(circle, rgba(235, 110, 75, 0.20) 0%, rgba(245, 135, 100, 0.10) 40%, rgba(255, 160, 130, 0.03) 65%, transparent 75%);
+  --result-open: #c94c2e;
+  --result-body: #d96443;
+  --result-close: #8c321d;
 }

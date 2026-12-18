@@ -669,18 +669,18 @@ body[data-view="side"] #secondary-pane.pane-focused::before {
 #status-bar .status-left,
 #status-bar .status-center,
 #status-bar .editor-exit-hint,
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):not(.status-disabled):not(.is-default-zoom) {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict):not(.status-disabled):not(.is-default-zoom) {
   color: var(--text-on-statusbar);
   font-weight: 400;
 }
 
-#status-bar .clickable-badge.status-disabled:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict),
+#status-bar .clickable-badge.status-disabled:not(.status-ai-unset):not(.status-ai-error):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict),
 #status-bar #stat-zoom.is-default-zoom {
   color: var(--text-on-statusbar-muted);
   font-weight: 400;
 }
 
-#status-bar :where(.clickable-badge:not(#stat-high-contrast):not(.status-autosave-failed):not(.status-autosave-conflict))::before {
+#status-bar :where(.clickable-badge:not(#stat-high-contrast):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict))::before {
   border-color: transparent;
 }
 

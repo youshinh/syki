@@ -104,6 +104,9 @@
     if (predict && predict.state === 'error') {
       return { level: 'error', labelKey: 'statAiError', labelVars: null, titleKey: 'statAiTitleError', titleVars: { error: predict.message || '' }, opensSettings: false, opensDownload: false };
     }
+    if (predict && predict.state === 'paused') {
+      return { level: 'paused', labelKey: 'statAiPaused', labelVars: null, titleKey: 'statAiTitlePaused', titleVars: {}, opensSettings: false, opensDownload: false };
+    }
     return {
       level: 'ok',
       labelKey: state.kind === 'local' ? 'statAiLocal' : 'statAiCloud',
@@ -190,13 +193,14 @@
       const title = t(view.titleKey, view.titleVars);
       const isDownloading = view.level === 'downloading';
       const pctKey = isDownloading ? String(st.pct) : '';
-      const key = [view.labelKey, label, title, open, predict.state === 'busy', pctKey].join('|');
+      const key = [view.level, view.labelKey, label, title, open, predict.state === 'busy', pctKey].join('|');
       if (key !== lastKey) {
         lastKey = key;
         setText(trigger, label);
         trigger.title = title;
         trigger.classList.toggle('status-ai-unset', view.level === 'unset');
         trigger.classList.toggle('status-ai-error', view.level === 'error');
+        trigger.classList.toggle('status-ai-paused', view.level === 'paused');
         trigger.classList.toggle('status-ai-downloading', isDownloading);
         if (trigger.style && typeof trigger.style.setProperty === 'function') {
           if (isDownloading) trigger.style.setProperty('--ai-download-pct', st.pct + '%');
@@ -264,9 +268,18 @@
       const pii = makeSwitch('stat-ai-pii');
       const error = el('div', 'status-ai-error-line hidden');
       error.setAttribute('role', 'status');
+      const pausedBox = el('div', 'status-ai-paused-line hidden');
+      pausedBox.setAttribute('role', 'status');
+      const pausedText = el('div', 'status-ai-paused-text');
+      const pausedBtn = el('button', 'status-ai-paused-btn hidden');
+      pausedBtn.type = 'button';
+      pausedBtn.id = 'btn-status-ai-pii-settings';
+      pausedBox.appendChild(pausedText);
+      pausedBox.appendChild(pausedBtn);
       body.appendChild(prediction.btn);
       body.appendChild(voice.btn);
       body.appendChild(error);
+      body.appendChild(pausedBox);
 
       const foot = el('div', 'status-ai-foot');
       const settings = el('button', 'status-ai-settings');
@@ -307,6 +320,11 @@
         close({ focus: false });
         if (typeof actions.openSettings === 'function') actions.openSettings();
       });
+      pausedBtn.addEventListener('click', function () {
+        close({ focus: false });
+        if (typeof actions.openPiiSettings === 'function') actions.openPiiSettings();
+        else if (typeof actions.openSettings === 'function') actions.openSettings();
+      });
       historyBtn.addEventListener('click', function () {
         close({ focus: false });
         if (typeof actions.openHistory === 'function') actions.openHistory();
@@ -314,7 +332,7 @@
       pop.addEventListener('keydown', onPopKey);
       pop.addEventListener('focusout', onFocusOut);
 
-      parts = { body: body, label: label, chip: chip, prediction: prediction, voice: voice, pii: pii, error: error, settings: settings, historyBtn: historyBtn, hintText: hintText };
+      parts = { body: body, label: label, chip: chip, prediction: prediction, voice: voice, pii: pii, error: error, pausedBox: pausedBox, pausedText: pausedText, pausedBtn: pausedBtn, settings: settings, historyBtn: historyBtn, hintText: hintText };
     }
 
     function drawSwitch(row, on, name, hintText) {
@@ -349,6 +367,15 @@
         parts.error.classList.remove('hidden');
       } else {
         parts.error.classList.add('hidden');
+      }
+      if (predict.state === 'paused') {
+        setText(parts.pausedText, predict.message || t('aiPopPredictPaused'));
+        setText(parts.pausedBtn, t('aiPopPiiSettingsBtn'));
+        parts.pausedBox.classList.remove('hidden');
+        parts.pausedBtn.classList.remove('hidden');
+      } else {
+        parts.pausedBox.classList.add('hidden');
+        parts.pausedBtn.classList.add('hidden');
       }
       setText(parts.settings, t('askErrSettings'));
       if (parts.historyBtn) {
@@ -475,9 +502,10 @@
       close: close,
       toggle: function () { if (open) close({ focus: true }); else openPop(); },
       isOpen: function () { return open; },
-      // The last text prediction: 'busy' while a request is out, 'error' with a message, 'ok' otherwise.
+      // The last text prediction: 'busy' while a request is out, 'error' with a message, 'paused' when held by PII ask mode, 'ok' otherwise.
       setPredict: function (stateName, message) {
-        const next = { state: stateName === 'busy' || stateName === 'error' ? stateName : 'ok', message: oneLine(message, 160) };
+        const nextState = (stateName === 'busy' || stateName === 'error' || stateName === 'paused') ? stateName : 'ok';
+        const next = { state: nextState, message: oneLine(message, 160) };
         if (next.state === predict.state && next.message === predict.message) return;
         predict = next;
         drawItem();
