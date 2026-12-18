@@ -24697,22 +24697,24 @@ OUTPUT FORMAT:
       window.__earlyPendingNewTab = false;
       createTab();
     }
-    if (window.__earlyPendingVoice) {
-      window.__earlyPendingVoice = false;
-      triggerVoiceToggle();
-    } else if (window.__earlyKeys && window.__earlyKeys.length > 0 && editorEl) {
+    if (window.__earlyKeys && window.__earlyKeys.length > 0 && editorEl) {
       const earlyChars = window.__earlyKeys.join('');
       window.__earlyKeys = [];
       insertTextWithUndo(earlyChars, editorEl);
+    }
+    if (window.__earlyPendingVoice) {
+      window.__earlyPendingVoice = false;
+      triggerVoiceToggle();
     }
     if (window.backend && typeof window.backend.onEvent === 'function') {
       window.backend.onEvent('startup:early_input', (payload) => {
         if (!payload) return;
         if (payload.newTab) createTab();
+        if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
+          insertTextWithUndo(payload.chars, editorEl);
+        }
         if (payload.voice && !isVoiceRecordingNow()) {
           triggerVoiceToggle();
-        } else if (typeof payload.chars === 'string' && payload.chars.length > 0 && editorEl) {
-          insertTextWithUndo(payload.chars, editorEl);
         }
       });
     }
