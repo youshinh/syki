@@ -9660,13 +9660,18 @@
     }
   }
 
+  const SUPPORTED_ENCODINGS = ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
+
   function setEncoding(nextEncoding) {
     const tab = getActiveTab();
     if (!tab) return false;
-    const target = nextEncoding === 'Shift_JIS' ? 'Shift_JIS' : 'UTF-8';
+    const supported = typeof SUPPORTED_ENCODINGS !== 'undefined'
+      ? SUPPORTED_ENCODINGS
+      : ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
+    if (typeof nextEncoding !== 'string' || !supported.includes(nextEncoding)) return false;
     const current = tab.encoding || 'UTF-8';
-    if (current === target) return false;
-    tab.encoding = target;
+    if (current === nextEncoding) return false;
+    tab.encoding = nextEncoding;
     if (statEncoding) statEncoding.textContent = tab.encoding;
     tab.isDirty = true;
     renderTabs();
@@ -19005,9 +19010,7 @@ OUTPUT FORMAT:
     if (!encodingPopover && !zoomPopover) return;
     deferredPopoversBound = true;
     if (statEncoding && encodingPopover) {
-    const encodingOptUtf8 = document.getElementById('encoding-opt-utf8');
-    const encodingOptSjis = document.getElementById('encoding-opt-sjis');
-    const encodingOpts = [encodingOptUtf8, encodingOptSjis].filter(Boolean);
+    const encodingOpts = Array.from(encodingPopover.querySelectorAll('.encoding-popover-opt'));
 
     const renderEncodingPopover = () => {
       const tab = getActiveTab();
@@ -19033,8 +19036,8 @@ OUTPUT FORMAT:
         popover: encodingPopover,
         initialFocus: () => {
           const tab = getActiveTab();
-          const cur = (tab && tab.encoding) || 'UTF-8';
-          return cur === 'Shift_JIS' ? encodingOptSjis : encodingOptUtf8;
+          const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
+          return encodingOpts.find((btn) => btn.getAttribute('data-encoding') === cur) || encodingOpts[0] || null;
         },
         onOpen: () => renderEncodingPopover(),
         position: positionEncodingPopover
@@ -19847,8 +19850,11 @@ OUTPUT FORMAT:
       }
     );
 
-    // Encoding (UTF-8 / Shift_JIS)
+    // Encoding (UTF-8 / Shift_JIS / EUC-JP / UTF-16LE / UTF-16BE)
     if (statEncoding) {
+      const supportedEncodings = typeof SUPPORTED_ENCODINGS !== 'undefined'
+        ? SUPPORTED_ENCODINGS
+        : ['UTF-8', 'Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE'];
       const row = document.createElement('div');
       row.className = 'status-overflow-row';
       const label = document.createElement('span');
@@ -19860,10 +19866,15 @@ OUTPUT FORMAT:
       group.setAttribute('role', 'group');
       group.setAttribute('aria-labelledby', label.id);
 
-      const makeEncBtn = (enc) => {
+      const syncEncButtons = [];
+      const syncAllEncodings = () => {
+        syncEncButtons.forEach((sync) => sync());
+      };
+      supportedEncodings.forEach((enc) => {
         const b = document.createElement('button');
         b.type = 'button';
         b.className = 'status-overflow-action';
+        b.setAttribute('data-encoding', enc);
         b.textContent = enc;
         const sync = () => {
           const cur = (statEncoding && statEncoding.textContent) || 'UTF-8';
@@ -19873,17 +19884,11 @@ OUTPUT FORMAT:
         b.onclick = (e) => {
           e.stopPropagation();
           setEncoding(enc);
-          syncUtf8();
-          syncSjis();
+          syncAllEncodings();
         };
-        return { btn: b, sync };
-      };
-      const u = makeEncBtn('UTF-8');
-      const s = makeEncBtn('Shift_JIS');
-      const syncUtf8 = u.sync;
-      const syncSjis = s.sync;
-      group.appendChild(u.btn);
-      group.appendChild(s.btn);
+        syncEncButtons.push(sync);
+        group.appendChild(b);
+      });
       row.appendChild(label);
       row.appendChild(group);
       statusOverflowMenu.appendChild(row);
