@@ -630,8 +630,8 @@
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
       bridge.replaceAnchor(tabId, buildTranscribingAnchor(id), buildRescueAnchor(id));
     }
-    showRescuePill(bridge, id, tabId, buildRescueAnchor(id));
-    toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
+    const shown = showRescuePill(bridge, id, tabId, buildRescueAnchor(id), tr(bridge, toastKey));
+    if (!shown) toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
   }
 
   function armWatchdog(id, cfg) {
@@ -852,9 +852,9 @@
     }
   }
 
-  function showRescuePill(bridge, id, tabId, rescueAnchor) {
+  function showRescuePill(bridge, id, tabId, rescueAnchor, message) {
     const doc = global.document;
-    if (!doc || !doc.body || typeof doc.createElement !== 'function') return;
+    if (!doc || !doc.body || typeof doc.createElement !== 'function') return false;
     hideRescuePill();
     const pill = doc.createElement('div');
     pill.id = 'voice-rescue-pill';
@@ -865,7 +865,7 @@
     }
     const label = doc.createElement('span');
     label.className = 'voice-rescue-pill-label';
-    label.textContent = tr(bridge, 'voiceRescuePillTitle');
+    label.textContent = message || tr(bridge, 'voiceRescuePillTitle');
 
     const actions = doc.createElement('div');
     actions.className = 'voice-rescue-pill-actions';
@@ -927,6 +927,7 @@
       });
       rescuePillA11y.rememberOpener();
     }
+    return true;
   }
 
   // ---- recording lifecycle --------------------------------------------------------------------
@@ -1535,8 +1536,11 @@
         clearInflightTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
         entry.timedOut = true;
       }
-      showRescuePill(bridge, id, tabId, rescueAnchor);
-      toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+      const failMsg = tr(bridge, 'voiceTranscribeFailed', { error: err });
+      const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
+      if (!shown) {
+        toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+      }
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
       // useful to insert then (the transcript is an instruction), so the selection is put back.
