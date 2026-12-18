@@ -87,15 +87,24 @@
 
   // opts: { doc, win, scrollEl, listEl, newBtn, allBtn, getTabs(), getActiveId(), onSelect(id), label(key),
   //         focusFallback() (where the keyboard goes when the All tabs button hides while it has focus: the editor),
-  //         strips: [{ scrollEl, listEl, getActiveId() }, ...] (the strips of one list of tabs; default: the one scrollEl / listEl pair),
-  //         panelPlacement: 'below' (default: under the All tabs button) or 'side' (beside the strip), panelAnchor() -> the element 'side' hangs from }
+  //         axis: 'vertical' (default) | 'horizontal' | (() => 'vertical' | 'horizontal'),
+  //         strips: [{ scrollEl, listEl, getActiveId(), axis }, ...] (the strips of one list of tabs; default: the one scrollEl / listEl pair),
+  //         panelPlacement: 'below' (default: under the All tabs button) or 'side' (beside the strip) or (() => 'below' | 'side'),
+  //         panelAnchor(placement) -> fallback/side anchor element }
   function create(opts) {
     const doc = opts.doc || global.document;
     const win = opts.win || global.window || global;
     const allBtn = opts.allBtn;
-    const strips = (Array.isArray(opts.strips) && opts.strips.length ? opts.strips : [{ scrollEl: opts.scrollEl, listEl: opts.listEl, getActiveId: opts.getActiveId }])
+    const strips = (Array.isArray(opts.strips) && opts.strips.length ? opts.strips : [{ scrollEl: opts.scrollEl, listEl: opts.listEl, getActiveId: opts.getActiveId, axis: opts.axis }])
       .filter((st) => st && st.scrollEl && st.listEl)
-      .map((st) => ({ scrollEl: st.scrollEl, listEl: st.listEl, getActiveId: st.getActiveId || opts.getActiveId || (() => null), focusedId: null, reveal: false }));
+      .map((st) => ({
+        scrollEl: st.scrollEl,
+        listEl: st.listEl,
+        getActiveId: st.getActiveId || opts.getActiveId || (() => null),
+        axis: st.axis !== undefined ? st.axis : opts.axis,
+        focusedId: null,
+        reveal: false
+      }));
     if (!doc || !strips.length) return null;
     const scrollEl = strips[0].scrollEl;
 
@@ -104,18 +113,27 @@
     const getActiveId = opts.getActiveId || (() => null); // the tab the list marks as the open one
     const onSelect = opts.onSelect || (() => {});
     const raf = opts.raf || (win.requestAnimationFrame ? win.requestAnimationFrame.bind(win) : (fn) => setTimeout(fn, 16));
-    const FADE_START = 'tabs-fade-top';
-    const FADE_END = 'tabs-fade-bottom';
+    const FADE_V_START = 'tabs-fade-top';
+    const FADE_V_END = 'tabs-fade-bottom';
+    const FADE_H_START = 'tabs-fade-left';
+    const FADE_H_END = 'tabs-fade-right';
 
     const state = { count: -1, queued: false, open: false, cursor: -1, panel: null, rows: null, countEl: null, badgeEl: null, hintEl: null, rowEls: [] };
 
     // ---- the strips ----
-    function viewOf(st) {
-      const e = st.scrollEl;
-      return { scrollTop: e.scrollTop, clientHeight: e.clientHeight, scrollHeight: e.scrollHeight };
+    function isHorizontal(st) {
+      const a = typeof st.axis === 'function' ? st.axis() : st.axis;
+      return a === 'horizontal';
     }
 
-    function revealFocused(st) {
+    function viewOf(st, horiz) {
+      const e = st.scrollEl;
+      return horiz
+        ? { scrollTop: e.scrollLeft, clientHeight: e.clientWidth, scrollHeight: e.scrollWidth }
+        : { scrollTop: e.scrollTop, clientHeight: e.clientHeight, scrollHeight: e.scrollHeight };
+    }
+
+    function revealFocused(st, horiz) {
       const id = st.focusedId;
       if (id === null || id === undefined) return;
       let tabEl = null;
@@ -127,13 +145,19 @@
       if (!tabEl) return;
       const s = st.scrollEl.getBoundingClientRect();
       const r = tabEl.getBoundingClientRect();
-      const target = scrollTargetFor(viewOf(st), { top: r.top - s.top + st.scrollEl.scrollTop, height: r.height });
-      if (target !== st.scrollEl.scrollTop) st.scrollEl.scrollTop = target;
+      if (horiz) {
+        const target = scrollTargetFor(viewOf(st, true), { top: r.left - s.left + st.scrollEl.scrollLeft, height: r.width });
+        if (target !== st.scrollEl.scrollLeft) st.scrollEl.scrollLeft = target;
+      } else {
+        const target = scrollTargetFor(viewOf(st, false), { top: r.top - s.top + st.scrollEl.scrollTop, height: r.height });
+        if (target !== st.scrollEl.scrollTop) st.scrollEl.scrollTop = target;
+      }
     }
 
     function run() {
       state.queued = false;
-      let ms = strips.map((st) => measure(viewOf(st)));
+      const axes = strips.map((st) => isHorizontal(st));
+      let ms = strips.map((st, i) => measure(viewOf(st, axes[i])));
       const showButton = ms.some((m) => m.overflowing) || state.open;
       if (allBtn && allBtn.classList.contains('hidden') === showButton) {
         // A button that goes away cannot keep the keyboard focus: the page would get it (Esc in the list opened from the palette, with
@@ -142,17 +166,29 @@
         allBtn.classList.toggle('hidden', !showButton);
         if (allBtn.parentElement) allBtn.parentElement.classList.toggle('has-all-tabs', showButton);
         if (losesFocus && opts.focusFallback) opts.focusFallback();
-        ms = strips.map((st) => measure(viewOf(st))); // the button took some of the strip's room
+        ms = strips.map((st, i) => measure(viewOf(st, axes[i]))); // the button took some of the strip's room
       }
       strips.forEach((st, i) => {
+        const horiz = axes[i];
         let m = ms[i];
         if (st.reveal) {
           st.reveal = false;
-          if (m.overflowing) { revealFocused(st); m = measure(viewOf(st)); }
-          else if (st.scrollEl.scrollTop !== 0) { st.scrollEl.scrollTop = 0; m = measure(viewOf(st)); }
+          if (m.overflowing) { revealFocused(st, horiz); m = measure(viewOf(st, horiz)); }
+          else if (horiz ? st.scrollEl.scrollLeft !== 0 : st.scrollEl.scrollTop !== 0) {
+            if (horiz) st.scrollEl.scrollLeft = 0;
+            else st.scrollEl.scrollTop = 0;
+            m = measure(viewOf(st, horiz));
+          }
         }
-        st.scrollEl.classList.toggle(FADE_START, m.canScrollUp);
-        st.scrollEl.classList.toggle(FADE_END, m.canScrollDown);
+        if (horiz) {
+          st.scrollEl.classList.remove(FADE_V_START, FADE_V_END);
+          st.scrollEl.classList.toggle(FADE_H_START, m.canScrollUp);
+          st.scrollEl.classList.toggle(FADE_H_END, m.canScrollDown);
+        } else {
+          st.scrollEl.classList.remove(FADE_H_START, FADE_H_END);
+          st.scrollEl.classList.toggle(FADE_V_START, m.canScrollUp);
+          st.scrollEl.classList.toggle(FADE_V_END, m.canScrollDown);
+        }
       });
     }
 
@@ -160,6 +196,11 @@
       if (state.queued) return;
       state.queued = true;
       raf(run);
+    }
+
+    function refresh() {
+      strips.forEach((st) => { st.reveal = true; });
+      schedule();
     }
 
     // Called after the tab bar was rendered (or its focused tab changed). Returns at once when nothing that matters changed.
@@ -357,9 +398,15 @@
       }
       if (allBtn) { allBtn.setAttribute('aria-expanded', 'true'); allBtn.classList.add('active'); }
       panel.classList.remove('hidden'); // shown before the rows are drawn: scrolling the current row into view needs a layout
-      const beside = opts.panelPlacement === 'side';
-      let anchorEl = (allBtn && allBtn.getBoundingClientRect().width > 0) ? allBtn : (opts.newBtn || scrollEl);
-      if (beside) anchorEl = (typeof opts.panelAnchor === 'function' && opts.panelAnchor()) || scrollEl;
+      const placement = typeof opts.panelPlacement === 'function' ? opts.panelPlacement() : opts.panelPlacement;
+      const beside = placement === 'side';
+      let anchorEl;
+      if (beside) {
+        anchorEl = (typeof opts.panelAnchor === 'function' && opts.panelAnchor('side')) || scrollEl;
+      } else {
+        const fallbackAnchor = typeof opts.panelAnchor === 'function' ? opts.panelAnchor(placement || 'below') : null;
+        anchorEl = (allBtn && allBtn.getBoundingClientRect().width > 0) ? allBtn : (fallbackAnchor || opts.newBtn || scrollEl);
+      }
       const pos = panelPosition(anchorEl.getBoundingClientRect(), { width: win.innerWidth || 1120, height: win.innerHeight || 720 }, beside ? 'side' : undefined);
       panel.style.left = pos.left + 'px';
       panel.style.top = pos.top + 'px';
@@ -392,6 +439,7 @@
 
     return {
       update,
+      refresh,
       openList,
       closeList,
       toggleList,
