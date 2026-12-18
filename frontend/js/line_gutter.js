@@ -320,45 +320,44 @@
 
   // ---- Canvas 2D measurement -------------------------------------------------------------------
 
-  let sharedCanvasCtx = null;
-  let sharedCanvasDoc = null;
-
   function getCanvasCtx() {
     // Only probe canvas when a browser Canvas constructor is present so Node DOM mocks that
     // ignore createElement tag names keep using the synchronous DOM mirror fallback.
     if (typeof global.HTMLCanvasElement !== 'function' && typeof global.OffscreenCanvas !== 'function') {
       return null;
     }
-    if (sharedCanvasDoc === global.document && sharedCanvasCtx) return sharedCanvasCtx;
-    sharedCanvasDoc = global.document;
-    sharedCanvasCtx = null;
+    const shared = global.__sykiMeasureCanvas;
+    if (shared && shared.doc === global.document && shared.ctx) return shared.ctx;
+    let ctx = null;
     try {
       if (global.document && typeof global.document.createElement === 'function') {
         const c = global.document.createElement('canvas');
         if (c && typeof c.getContext === 'function') {
-          const ctx = c.getContext('2d');
-          if (ctx && typeof ctx.measureText === 'function') {
-            sharedCanvasCtx = ctx;
-            return sharedCanvasCtx;
+          c.width = 1;
+          c.height = 1;
+          const candidate = c.getContext('2d');
+          if (candidate && typeof candidate.measureText === 'function') {
+            ctx = candidate;
           }
         }
       }
-      if (typeof global.OffscreenCanvas === 'function') {
+      if (!ctx && typeof global.OffscreenCanvas === 'function') {
         const oc = new global.OffscreenCanvas(1, 1);
-        const ctx = oc && typeof oc.getContext === 'function' ? oc.getContext('2d') : null;
-        if (ctx && typeof ctx.measureText === 'function') {
-          sharedCanvasCtx = ctx;
-          return sharedCanvasCtx;
+        const candidate = oc && typeof oc.getContext === 'function' ? oc.getContext('2d') : null;
+        if (candidate && typeof candidate.measureText === 'function') {
+          ctx = candidate;
         }
       }
     } catch (e) {
-      sharedCanvasCtx = null;
+      ctx = null;
     }
-    return sharedCanvasCtx;
+    global.__sykiMeasureCanvas = { doc: global.document, ctx };
+    return ctx;
   }
 
   function resetCanvasCache(st) {
     st.canvasSig = '';
+    st.canvasFont = '';
     st.asciiWidths = null;
     if (st.glyphWidths) st.glyphWidths.clear();
     st.spaceWidth = 0;
@@ -367,12 +366,19 @@
   }
 
   function ensureCanvasFont(ctx, st, style, sig) {
-    if (st.canvasSig === sig && st.asciiWidths) return;
+    if (st.canvasSig === sig && st.asciiWidths) {
+      if (st.canvasFont && ctx.font !== st.canvasFont) {
+        ctx.font = st.canvasFont;
+      }
+      return;
+    }
     const fontStyle = style.fontStyle || 'normal';
     const fontWeight = style.fontWeight || '400';
     const fontSize = style.fontSize || '14px';
     const fontFamily = style.fontFamily || 'monospace';
-    ctx.font = fontStyle + ' ' + fontWeight + ' ' + fontSize + ' ' + fontFamily;
+    const fontSpec = fontStyle + ' ' + fontWeight + ' ' + fontSize + ' ' + fontFamily;
+    ctx.font = fontSpec;
+    st.canvasFont = fontSpec;
     st.canvasSig = sig;
     st.asciiWidths = new Float64Array(128).fill(-1);
     if (!st.glyphWidths) st.glyphWidths = new Map();

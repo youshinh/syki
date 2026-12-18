@@ -102,6 +102,33 @@ const LAZY_MODAL_IDS = [
   'print-modal',
 ];
 
+const LAZY_APP_OVERLAY_IDS = [
+  'running-tasks-panel',
+  'zoom-popover',
+  'encoding-popover',
+  'context-menu',
+  'ctx-format-submenu',
+  'tab-context-menu',
+  'agent-tab-context-menu',
+  'status-context-menu',
+  'help-menu',
+];
+
+const LAZY_WORKSPACE_PARTIAL_IDS = [
+  'voice-inline-banner',
+  'voice-recovery-bar',
+  'find-replace-bar',
+  'inline-prompt-bar',
+  'cli-filter-bar',
+  'secondary-pane',
+];
+
+const ALL_LAZY_PARTIAL_IDS = [
+  ...LAZY_MODAL_IDS,
+  ...LAZY_APP_OVERLAY_IDS,
+  ...LAZY_WORKSPACE_PARTIAL_IDS,
+];
+
 function countDivBalance(html) {
   const stripped = html
     .replace(/<!--[\s\S]*?-->/g, '')
@@ -138,16 +165,18 @@ for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!loadedScripts.includes(s), `Idle feature script returned to index.html: ${s}`);
 }
 
-// 3. None of the 8 lazy modal subtrees are in index.html
-for (const id of LAZY_MODAL_IDS) {
+// 3. None of the 23 lazy modal/overlay/workspace subtrees or #editor-secondary are in index.html
+assert.ok(!/\bid\s*=\s*["']deferred-menus-template["']/.test(indexHtml), 'deferred-menus-template must not remain in index.html');
+assert.ok(!/\bid\s*=\s*["']editor-secondary["']/.test(indexHtml), '#editor-secondary must not be present in initial index.html');
+for (const id of ALL_LAZY_PARTIAL_IDS) {
   const re = new RegExp(`\\bid\\s*=\\s*["']${id}["']`);
-  assert.ok(!re.test(indexHtml), `Lazy modal #${id} markup returned to index.html`);
+  assert.ok(!re.test(indexHtml), `Lazy partial #${id} markup returned to index.html`);
 }
 
-// 4. All 8 modal partials exist, contain their root ID, and have balanced <div> tags
-for (const id of LAZY_MODAL_IDS) {
+// 4. All 23 lazy partials exist, contain their root ID, and have balanced <div> tags
+for (const id of ALL_LAZY_PARTIAL_IDS) {
   const partialPath = path.join(PARTIALS_DIR, `${id}.html`);
-  assert.ok(fs.existsSync(partialPath), `Missing modal partial: ${partialPath}`);
+  assert.ok(fs.existsSync(partialPath), `Missing partial: ${partialPath}`);
   const partialHtml = fs.readFileSync(partialPath, 'utf8');
   assert.ok(new RegExp(`\\bid\\s*=\\s*["']${id}["']`).test(partialHtml), `Partial ${id}.html missing id="${id}"`);
   const bal = countDivBalance(partialHtml);
@@ -163,4 +192,107 @@ for (const s of IDLE_FEATURE_SCRIPTS) {
   assert.ok(!buildRs.includes(`"${s}"`), `Idle feature script returned to crates/syki-win/build.rs: ${s}`);
 }
 
-console.log(`PASS: startup_lazy_loading_test (${CORE_SCRIPTS.length} core scripts, 0/${IDLE_FEATURE_SCRIPTS.length} idle scripts in index.html/build.rs, ${LAZY_MODAL_IDS.length}/${LAZY_MODAL_IDS.length} modal partials extracted & valid)`);
+// 6. #editor-secondary is not eagerly mounted at startup in app.js
+const appJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
+assert.ok(!/const\s+editorSecondary\s*=\s*VirtualEditor\.mount/.test(appJs), 'app.js must not eagerly mount VirtualEditor on #editor-secondary at startup');
+assert.ok(/let\s+editorSecondary\s*=\s*null;/.test(appJs), 'app.js must initialize editorSecondary as null until secondary-pane hydrates');
+assert.ok(!/setTimeout\(\(\)\s*=>\s*\{\s*ensureDeferredMenusHydrated\(\);/.test(appJs), 'app.js must not eagerly hydrate deferred menus on a boot timer');
+
+// 7. VirtualEditor and LineGutter share a single lazily created 1x1 2D measurement canvas
+const veJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'virtual_editor.js'), 'utf8');
+const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'line_gutter.js'), 'utf8');
+assert.ok(veJs.includes('__sykiMeasureCanvas'), 'virtual_editor.js must use shared __sykiMeasureCanvas');
+assert.ok(lgJs.includes('__sykiMeasureCanvas'), 'line_gutter.js must use shared __sykiMeasureCanvas');
+{
+  const vm = require('node:vm');
+  let createdCanvases = [];
+  class FakeCanvas {
+    constructor() {
+      this.width = 300;
+      this.height = 150;
+      this._ctx = {
+        font: '',
+        measureText(s) {
+          return { width: String(s).length * (this.font.includes('20px') ? 10 : 8) };
+        },
+      };
+      createdCanvases.push(this);
+    }
+    getContext(kind) {
+      return kind === '2d' ? this._ctx : null;
+    }
+  }
+  const fakeDoc = {
+    body: { appendChild() {}, removeChild() {} },
+    createElement(tag) {
+      if (tag === 'canvas') return new FakeCanvas();
+      return { style: {}, classList: { add() {}, remove() {}, contains() { return false; } }, appendChild() {}, remove() {}, setAttribute() {}, addEventListener() {} };
+    },
+  };
+  const sandbox = {
+    window: null,
+    document: fakeDoc,
+    HTMLCanvasElement: FakeCanvas,
+    Float64Array,
+    getComputedStyle() {
+      return {
+        fontStyle: 'normal',
+        fontWeight: '400',
+        fontSize: '16px',
+        fontFamily: 'monospace',
+        lineHeight: '24px',
+        paddingLeft: '0px',
+        paddingRight: '0px',
+        letterSpacing: 'normal',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'normal',
+        overflowWrap: 'break-word',
+        tabSize: '4',
+      };
+    },
+    performance: { now: () => 0 },
+    requestAnimationFrame: () => 0,
+    cancelAnimationFrame: () => {},
+    console,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Map,
+    Set,
+    WeakMap,
+    RegExp,
+    Error,
+    TypeError,
+    parseInt,
+    parseFloat,
+    isFinite,
+    isNaN,
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(veJs, sandbox);
+  vm.runInContext(lgJs, sandbox);
+  assert.equal(createdCanvases.length, 0, 'Canvas must be created lazily, not at module load');
+  const fakeEditor = { clientWidth: 160, value: 'a'.repeat(40) };
+  const rows1 = sandbox.LineGutter.rowsFor(fakeEditor);
+  assert.equal(createdCanvases.length, 1, 'Expected exactly 1 shared canvas after LineGutter measurement');
+  assert.equal(createdCanvases[0].width, 1, 'Shared measurement canvas width must be 1');
+  assert.equal(createdCanvases[0].height, 1, 'Shared measurement canvas height must be 1');
+  assert.ok(rows1 && rows1[0] >= 2, 'LineGutter.rowsFor should wrap long line using shared 1x1 canvas');
+  // Simulate VirtualEditor mutating ctx.font on the shared context
+  const lgFont = sandbox.__sykiMeasureCanvas.ctx.font;
+  sandbox.__sykiMeasureCanvas.ctx.font = '20px sans-serif';
+  // Subsequent LineGutter call with same font spec must restore its own font on the shared ctx
+  fakeEditor.value = 'b'.repeat(40);
+  const rows2 = sandbox.LineGutter.rowsFor(fakeEditor);
+  assert.equal(createdCanvases.length, 1, 'Shared canvas must be reused without creating a second canvas');
+  assert.equal(sandbox.__sykiMeasureCanvas.ctx.font, lgFont, 'LineGutter must restore its font on the shared canvas context');
+  assert.equal(rows2[0], rows1[0], 'LineGutter wrap row count must remain consistent after shared ctx.font change');
+}
+
+console.log(`PASS: startup_lazy_loading_test (${CORE_SCRIPTS.length} core scripts, 0/${IDLE_FEATURE_SCRIPTS.length} idle scripts in index.html/build.rs, ${ALL_LAZY_PARTIAL_IDS.length}/${ALL_LAZY_PARTIAL_IDS.length} lazy partials extracted & valid, lazy #editor-secondary, shared 1x1 canvas)`);

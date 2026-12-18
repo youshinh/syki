@@ -1,0 +1,31 @@
+      <!-- In-Place Non-Modal Command Bar (Ctrl+E): a shell command, or AI that writes it; Alt+M / the badge switches -->
+      <div id="cli-filter-bar" class="inline-prompt-bar hidden">
+        <div class="inline-prompt-row">
+          <button type="button" id="cli-filter-badge" class="inline-prompt-badge" aria-pressed="false" data-i18n="cliFilterBadge" data-i18n-title="commandBarBadgeHint" title="Click or press Alt+M to switch between CLI and AI mode">CLI</button>
+          <label class="visually-hidden" for="cli-filter-input" data-i18n="cliFilterBadge">CLI</label>
+          <input type="text" id="cli-filter-input" list="cli-snippets" placeholder="Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)... (Enter to Run, Esc to Cancel)" data-i18n-placeholder="cliFilterPlaceholder" spellcheck="false" autocomplete="off">
+          <datalist id="cli-snippets">
+            <option value="sort" label="行を昇順ソート (Sort ascending)"></option>
+            <option value="sort -r" label="行を降順ソート (Sort descending)"></option>
+            <option value="sort -u" label="重複行を排除してソート (Sort unique)"></option>
+            <option value="uniq" label="連続する重複行を排除 (Remove repeated adjacent lines)"></option>
+            <option value="jq ." label="JSON整形・インデント (Pretty-print JSON)"></option>
+            <option value="jq -c ." label="JSONを1行に圧縮 (Minify JSON)"></option>
+            <option value="tr a-z A-Z" label="大文字に変換 (Convert to uppercase)"></option>
+            <option value="tr A-Z a-z" label="小文字に変換 (Convert to lowercase)"></option>
+            <option value="wc -l" label="行数をカウント (Count lines)"></option>
+            <option value="wc -w" label="単語数をカウント (Count words)"></option>
+            <option value="base64 -d" label="Base64デコード (Decode base64)"></option>
+            <option value="base64" label="Base64エンコード (Encode base64)"></option>
+            <option value="npx prettier --parser markdown" label="Markdown整形 (Prettier format)"></option>
+            <option value="duckdb -box" label="SQL実行: DuckDB 表形式 (DuckDB query)"></option>
+            <option value="sqlite3 -header -column" label="SQL実行: SQLite 表形式 (SQLite query)"></option>
+            <option value="psql -f -" label="SQL実行: PostgreSQL (psql execute stdin)"></option>
+            <option value="mysql -t" label="SQL実行: MySQL 表形式 (MySQL execute stdin)"></option>
+          </datalist>
+          <button id="btn-cli-filter-expand" class="btn-icon" data-i18n-title="cliExpandTitle" title="Toggle command preview" aria-expanded="false" aria-controls="cli-filter-preview">⤢</button>
+          <button id="btn-cli-filter-send" data-i18n-title="tipRunEnter" class="btn-action" data-i18n="btnRunCli" title="Run (Enter)">Run</button>
+          <button id="btn-cli-filter-close" data-i18n-title="tipCloseEsc" class="btn-icon" title="Close (Esc)">✕</button>
+        </div>
+        <div id="cli-filter-preview" class="cli-filter-preview hidden" tabindex="0" role="region" aria-label="Command preview" data-i18n-aria-label="cliPreviewLabel"></div>
+      </div>

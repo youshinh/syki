@@ -345,10 +345,11 @@ assert.ok(btnDangerHoverRule[1].includes('var(--bg-danger-solid-hover)'), 'modal
 
 // 2c. Guardrail: #zoom-popover uses design tokens in modals.css, zero undefined color vars,
 // zero hardcoded rgba(79, 140, 255...), zero undefined .btn class, and standardized modal conventions.
+const zoomPopoverHtml = readFileSync(path.join(partialsDir, 'zoom-popover.html'), 'utf8');
 assert.ok(
-  /<div\b[^>]*id="zoom-popover"[^>]*>/.test(indexHtml) &&
-    !/<div\b[^>]*id="zoom-popover"[^>]*style=/.test(indexHtml),
-  'frontend/index.html #zoom-popover must not carry inline styles',
+  /<div\b[^>]*id="zoom-popover"[^>]*>/.test(zoomPopoverHtml) &&
+    !/<div\b[^>]*id="zoom-popover"[^>]*style=/.test(zoomPopoverHtml),
+  'frontend/partials/zoom-popover.html #zoom-popover must not carry inline styles',
 );
 const zoomPopRule = /#zoom-popover\s*\{([^}]*)\}/s.exec(cleanModalsCss);
 assert.ok(zoomPopRule, 'modals.css must define #zoom-popover rule');

@@ -1,0 +1,26 @@
+      <!-- Pending Voice Recovery Bar (AAA) -->
+      <div id="voice-recovery-bar" class="voice-recovery-bar hidden" role="region" aria-label="Unprocessed recording recovery" data-i18n-aria-label="voiceRecoveryRegion">
+        <div class="voice-recovery-row">
+          <span class="voice-recovery-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="9" y="2" width="6" height="12" rx="3"></rect>
+              <path d="M5 10a7 7 0 0 0 14 0"></path>
+              <line x1="12" y1="19" x2="12" y2="22"></line>
+            </svg>
+          </span>
+          <div class="voice-recovery-body">
+            <span id="voice-recovery-text" class="voice-recovery-text" aria-live="polite" data-i18n="voiceRecoveryTextDefault">Unprocessed recording available</span>
+            <div id="voice-recovery-progress-wrap" class="voice-recovery-progress-wrap hidden">
+              <progress id="voice-recovery-progress" class="voice-recovery-progress" max="100" value="0" aria-label="Voice recovery progress" data-i18n-aria-label="voiceRecoveryProgressLabel"></progress>
+            </div>
+          </div>
+          <div class="voice-recovery-actions">
+            <button type="button" id="btn-voice-recovery-transcribe" class="btn-recovery-primary" data-i18n="voiceRecoveryTranscribe">Transcribe</button>
+            <button type="button" id="btn-voice-recovery-retry" class="btn-recovery-primary hidden" data-i18n="voiceRecoveryRetryFailed">Retry Failed</button>
+            <button type="button" id="btn-voice-recovery-settings" class="btn-recovery-secondary hidden" data-i18n="voiceOpenSettings">Voice Settings</button>
+            <button type="button" id="btn-voice-recovery-cancel" class="btn-recovery-secondary hidden" data-i18n="btnCancel">Cancel</button>
+            <button type="button" id="btn-voice-recovery-discard" class="btn-recovery-secondary" data-i18n="voiceRecoveryDiscard">Discard</button>
+            <button type="button" id="btn-voice-recovery-close" class="btn-recovery-close" title="Close" aria-label="Close" data-i18n-title="dialogClose" data-i18n-aria-label="dialogClose">✕</button>
+          </div>
+        </div>
+      </div>

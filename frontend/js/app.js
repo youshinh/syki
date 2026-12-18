@@ -1034,25 +1034,23 @@
   const ghostOverlayEl = document.getElementById('ghost-overlay');
   const lineNumbersEl = document.getElementById('line-numbers');
 
-  // Secondary Pane Elements
-  const secondaryPane = document.getElementById('secondary-pane');
-  const secondaryPaneHeader = document.getElementById('secondary-pane-header');
-  const secondaryPaneTitle = document.getElementById('secondary-pane-title');
-  const btnSecondarySync = document.getElementById('btn-secondary-sync');
-  const btnSecondaryMode = document.getElementById('btn-secondary-mode');
-  const btnSecondaryAgent = document.getElementById('btn-secondary-agent');
-  const btnSecondaryPrint = document.getElementById('btn-secondary-print'); // printer button of the side preview (see startPrint)
-  const btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
+  // Secondary Pane Elements (lazy — hydrated on first split/preview/agent open)
+  let secondaryPane = null;
+  let secondaryPaneHeader = null;
+  let secondaryPaneTitle = null;
+  let btnSecondarySync = null;
+  let btnSecondaryMode = null;
+  let btnSecondaryAgent = null;
+  let btnSecondaryPrint = null; // printer button of the side preview (see startPrint)
+  let btnSecondaryOverflow = null;
   const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
-  const btnSecondaryClose = document.getElementById('btn-secondary-close');
-  const secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
-  const secondaryEditorPane = document.getElementById('secondary-editor-pane');
-  const secondaryLineNumbers = document.getElementById('secondary-line-numbers');
-  const editorSecondary = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
-    ? window.VirtualEditor.mount(document.getElementById('editor-secondary'))
-    : document.getElementById('editor-secondary');
-  const secondaryPreviewPane = document.getElementById('secondary-preview-pane');
-  const secondaryAgentPane = document.getElementById('secondary-agent-pane');
+  let btnSecondaryClose = null;
+  let secondaryPreviewBadge = null;
+  let secondaryEditorPane = null;
+  let secondaryLineNumbers = null;
+  let editorSecondary = null;
+  let secondaryPreviewPane = null;
+  let secondaryAgentPane = null;
   let agentController = null;
   let agentBridge = null;
   const paneResizer = document.getElementById('pane-resizer');
@@ -1091,13 +1089,13 @@
   const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
   const btnHelp = document.getElementById('btn-help');
   const helpUpdateBadge = document.getElementById('help-update-badge');
-  const helpMenu = document.getElementById('help-menu');
-  const helpMenuUpdate = document.getElementById('help-menu-update');
-  const helpMenuUpdateText = document.getElementById('help-menu-update-text');
-  const btnHelpMenuNotes = document.getElementById('help-menu-notes');
-  const btnHelpMenuWelcome = document.getElementById('help-menu-welcome');
-  const btnHelpMenuShortcuts = document.getElementById('help-menu-shortcuts');
-  const btnHelpMenuAbout = document.getElementById('help-menu-about');
+  let helpMenu = null;
+  let helpMenuUpdate = null;
+  let helpMenuUpdateText = null;
+  let btnHelpMenuNotes = null;
+  let btnHelpMenuWelcome = null;
+  let btnHelpMenuShortcuts = null;
+  let btnHelpMenuAbout = null;
 
   const getPaneGeneral = () => document.getElementById('pane-general');
   const getPaneModel = () => document.getElementById('pane-model');
@@ -1113,66 +1111,66 @@
   const getScrapsSearchResults = () => document.getElementById('scraps-search-results');
   let lastPipedCwd = '';
 
-  // Find & Replace Elements
-  const findReplaceBar = document.getElementById('find-replace-bar');
-  const findInput = document.getElementById('find-input');
-  const findCount = document.getElementById('find-count');
-  const findScopeBadge = document.getElementById('find-scope-badge');
-  const btnToggleReplace = document.getElementById('btn-toggle-replace');
-  const btnFindCase = document.getElementById('btn-find-case');
-  const btnFindWord = document.getElementById('btn-find-word');
-  const btnFindRegex = document.getElementById('btn-find-regex');
-  const btnFindPrev = document.getElementById('btn-find-prev');
-  const btnFindNext = document.getElementById('btn-find-next');
-  const btnFindClose = document.getElementById('btn-find-close');
-  const replaceRow = document.getElementById('replace-row');
-  const replaceInput = document.getElementById('replace-input');
-  const btnReplaceOne = document.getElementById('btn-replace-one');
-  const btnReplaceAll = document.getElementById('btn-replace-all');
+  // Find & Replace Elements (lazy — hydrated on first open)
+  let findReplaceBar = null;
+  let findInput = null;
+  let findCount = null;
+  let findScopeBadge = null;
+  let btnToggleReplace = null;
+  let btnFindCase = null;
+  let btnFindWord = null;
+  let btnFindRegex = null;
+  let btnFindPrev = null;
+  let btnFindNext = null;
+  let btnFindClose = null;
+  let replaceRow = null;
+  let replaceInput = null;
+  let btnReplaceOne = null;
+  let btnReplaceAll = null;
 
-  // Ask Bar Elements (Ctrl+L; the same bar doubles as the Ctrl+K rewrite bar, see openInlinePromptBar)
-  const inlinePromptBar = document.getElementById('inline-prompt-bar');
-  const inlinePromptBadge = document.getElementById('inline-prompt-badge');
-  const btnInlineDiagramMode = document.getElementById('btn-inline-diagram-mode');
-  const inlinePromptDiagramScope = document.getElementById('inline-prompt-diagram-scope');
-  const inlinePromptDiagramSetup = document.getElementById('inline-prompt-diagram-setup');
-  const inlinePromptDiagramActions = document.getElementById('inline-prompt-diagram-actions');
-  const btnInlineDiagramInstall = document.getElementById('btn-inline-diagram-install');
-  const btnInlineDiagramDismiss = document.getElementById('btn-inline-diagram-dismiss');
-  const inlinePromptDiagramProgress = document.getElementById('inline-prompt-diagram-progress');
-  const inlinePromptDiagramStatus = document.getElementById('inline-prompt-diagram-status');
-  const inlinePromptDiagramBar = document.getElementById('inline-prompt-diagram-bar');
-  const btnInlineDiagramCancel = document.getElementById('btn-inline-diagram-cancel');
-  const inlinePromptInput = document.getElementById('inline-prompt-input');
-  const inlinePromptTarget = document.getElementById('inline-prompt-target');
-  const inlinePromptHint = document.getElementById('inline-prompt-hint');
-  const btnInlinePromptSend = document.getElementById('btn-inline-prompt-send');
-  const inlinePromptSetup = document.getElementById('inline-prompt-setup');
-  const btnInlinePromptSetup = document.getElementById('btn-inline-prompt-setup');
-  const inlinePromptChoice = document.getElementById('inline-prompt-choice');
-  const inlinePromptError = document.getElementById('inline-prompt-error');
-  const inlinePromptErrorText = document.getElementById('inline-prompt-error-text');
-  const inlinePromptErrorDetail = document.getElementById('inline-prompt-error-detail');
-  const inlinePromptErrorDetails = document.getElementById('inline-prompt-error-details');
-  const btnInlinePromptRetry = document.getElementById('btn-inline-prompt-retry');
-  const btnInlinePromptErrorSettings = document.getElementById('btn-inline-prompt-error-settings');
-  const btnInlinePromptClose = document.getElementById('btn-inline-prompt-close');
-  const inlinePromptDest = document.getElementById('inline-prompt-dest');
-  const inlinePromptDestText = document.getElementById('inline-prompt-dest-text');
-  const inlinePromptConsent = document.getElementById('inline-prompt-consent');
-  const inlinePromptConsentText = document.getElementById('inline-prompt-consent-text');
-  const btnInlinePromptConsentAllow = document.getElementById('btn-inline-prompt-consent-allow');
-  const btnInlinePromptConsentCancel = document.getElementById('btn-inline-prompt-consent-cancel');
+  // Ask Bar Elements (Ctrl+L; lazy — hydrated on first open)
+  let inlinePromptBar = null;
+  let inlinePromptBadge = null;
+  let btnInlineDiagramMode = null;
+  let inlinePromptDiagramScope = null;
+  let inlinePromptDiagramSetup = null;
+  let inlinePromptDiagramActions = null;
+  let btnInlineDiagramInstall = null;
+  let btnInlineDiagramDismiss = null;
+  let inlinePromptDiagramProgress = null;
+  let inlinePromptDiagramStatus = null;
+  let inlinePromptDiagramBar = null;
+  let btnInlineDiagramCancel = null;
+  let inlinePromptInput = null;
+  let inlinePromptTarget = null;
+  let inlinePromptHint = null;
+  let btnInlinePromptSend = null;
+  let inlinePromptSetup = null;
+  let btnInlinePromptSetup = null;
+  let inlinePromptChoice = null;
+  let inlinePromptError = null;
+  let inlinePromptErrorText = null;
+  let inlinePromptErrorDetail = null;
+  let inlinePromptErrorDetails = null;
+  let btnInlinePromptRetry = null;
+  let btnInlinePromptErrorSettings = null;
+  let btnInlinePromptClose = null;
+  let inlinePromptDest = null;
+  let inlinePromptDestText = null;
+  let inlinePromptConsent = null;
+  let inlinePromptConsentText = null;
+  let btnInlinePromptConsentAllow = null;
+  let btnInlinePromptConsentCancel = null;
   const getBtnForgetCloudConsent = () => document.getElementById('btn-forget-cloud-consent');
 
-  // Command Bar Elements (Ctrl+E)
-  const cliFilterBar = document.getElementById('cli-filter-bar');
-  const cliFilterBadge = document.getElementById('cli-filter-badge');
-  const cliFilterInput = document.getElementById('cli-filter-input');
-  const btnCliFilterSend = document.getElementById('btn-cli-filter-send');
-  const btnCliFilterClose = document.getElementById('btn-cli-filter-close');
-  const btnCliFilterExpand = document.getElementById('btn-cli-filter-expand');
-  const cliFilterPreview = document.getElementById('cli-filter-preview');
+  // Command Bar Elements (Ctrl+E; lazy — hydrated on first open)
+  let cliFilterBar = null;
+  let cliFilterBadge = null;
+  let cliFilterInput = null;
+  let btnCliFilterSend = null;
+  let btnCliFilterClose = null;
+  let btnCliFilterExpand = null;
+  let cliFilterPreview = null;
 
   // Go to Line Elements (lazy — hydrated on first open)
   const getGotoLineModal = () => document.getElementById('goto-line-modal');
@@ -1607,31 +1605,45 @@
   }
 
   const modalHydrationPromises = new Map();
-  function ensureModalHydrated(modalId, partialPath, onHydrated) {
+  function ensureModalHydrated(modalId, partialPath, onHydrated, options) {
     const existing = document.getElementById(modalId);
     if (existing) {
       if (typeof onHydrated === 'function') onHydrated(existing);
       return Promise.resolve(existing);
     }
     if (modalHydrationPromises.has(modalId)) return modalHydrationPromises.get(modalId);
+    const opts = options || {};
     const promise = (async () => {
       await Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()]);
       const resp = await fetch(partialPath);
-      if (!resp.ok) throw new Error(`Failed to load modal partial ${partialPath}: HTTP ${resp.status}`);
+      if (!resp.ok) throw new Error(`Failed to load partial ${partialPath}: HTTP ${resp.status}`);
       const html = await resp.text();
       let modalEl = document.getElementById(modalId);
       if (!modalEl) {
         const tpl = document.createElement('template');
         tpl.innerHTML = html.trim();
-        const host = document.getElementById('app') || document.body;
-        host.appendChild(tpl.content);
+        const insertAfterEl = typeof opts.insertAfter === 'string'
+          ? document.getElementById(opts.insertAfter)
+          : opts.insertAfter;
+        if (insertAfterEl && insertAfterEl.parentNode) {
+          insertAfterEl.parentNode.insertBefore(tpl.content, insertAfterEl.nextSibling);
+        } else {
+          const host = (typeof opts.container === 'string'
+            ? document.getElementById(opts.container)
+            : opts.container) || document.getElementById('app') || document.body;
+          host.appendChild(tpl.content);
+        }
         modalEl = document.getElementById(modalId);
       }
       if (modalEl) {
-        translateDomSubtree(modalEl, false);
+        translateDomSubtree(modalEl, !!opts.skipTitles);
         if (typeof updateShortcutLabels === 'function') updateShortcutLabels();
         if (typeof onHydrated === 'function') onHydrated(modalEl);
-        if (window.A11y && typeof window.A11y.refresh === 'function') window.A11y.refresh();
+        if (window.A11y && typeof window.A11y.refresh === 'function') {
+          window.A11y.refresh(document);
+        } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+          window.MenuA11y.refresh(document);
+        }
       }
       return modalEl;
     })().catch((err) => {
@@ -1640,6 +1652,10 @@
     });
     modalHydrationPromises.set(modalId, promise);
     return promise;
+  }
+
+  if (window.TaskManager && typeof window.TaskManager.setPanelHydrator === 'function') {
+    window.TaskManager.setPanelHydrator(() => ensureModalHydrated('running-tasks-panel', 'partials/running-tasks-panel.html'));
   }
 
 
@@ -4983,7 +4999,7 @@
     if (!isSplitMode) return;
     const VL = window.ViewLayout;
     editorPane.style.flex = VL ? `0 0 ${VL.basisOf(splitRatio, '--split-w')}` : `0 0 ${(splitRatio * 100).toFixed(2)}%`;
-    secondaryPane.style.flex = `1 1 0`;
+    if (secondaryPane) secondaryPane.style.flex = `1 1 0`;
     if (VL && paneResizer && typeof paneResizer.setAttribute === 'function') paneResizer.setAttribute('aria-valuenow', String(VL.percentOf(splitRatio)));
     invalidateCharPixelMirrors();
     if (typeof syncSecondaryPaneCompact === 'function') syncSecondaryPaneCompact();
@@ -5061,9 +5077,63 @@
     });
   }
 
+  let secondaryPaneBound = false;
+  let startSecondaryPrint = null;
+  let gutterResizeObserver = null;
+
+  function bindSecondaryPaneOnce() {
+    if (secondaryPaneBound) return;
+    const sp = document.getElementById('secondary-pane');
+    if (!sp) return;
+    secondaryPaneBound = true;
+    secondaryPane = sp;
+    secondaryPaneHeader = document.getElementById('secondary-pane-header');
+    secondaryPaneTitle = document.getElementById('secondary-pane-title');
+    btnSecondarySync = document.getElementById('btn-secondary-sync');
+    btnSecondaryMode = document.getElementById('btn-secondary-mode');
+    btnSecondaryAgent = document.getElementById('btn-secondary-agent');
+    btnSecondaryPrint = document.getElementById('btn-secondary-print');
+    btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
+    btnSecondaryClose = document.getElementById('btn-secondary-close');
+    secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
+    secondaryEditorPane = document.getElementById('secondary-editor-pane');
+    secondaryLineNumbers = document.getElementById('secondary-line-numbers');
+    const rawSec = document.getElementById('editor-secondary');
+    editorSecondary = (rawSec && window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
+      ? window.VirtualEditor.mount(rawSec)
+      : rawSec;
+    secondaryPreviewPane = document.getElementById('secondary-preview-pane');
+    secondaryAgentPane = document.getElementById('secondary-agent-pane');
+
+    if (typeof bindSecondaryPreviewListeners === 'function') bindSecondaryPreviewListeners();
+    if (typeof bindSecondaryEditorListeners === 'function') bindSecondaryEditorListeners();
+    if (typeof bindSecondaryHeaderListeners === 'function') bindSecondaryHeaderListeners();
+    if (typeof bindSecondaryOverflowAndResize === 'function') bindSecondaryOverflowAndResize();
+    if (typeof applyFontSize === 'function' && typeof currentFontSize === 'number') {
+      applyFontSize(currentFontSize, false);
+    }
+    if (gutterResizeObserver && editorSecondary) {
+      gutterResizeObserver.observe(editorSecondary);
+    }
+    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+      window.A11y.syncEditorExitHint(document);
+    }
+  }
+
+  async function ensureSecondaryPaneHydrated() {
+    if (secondaryPaneBound && secondaryPane) return secondaryPane;
+    await ensureModalHydrated('secondary-pane', 'partials/secondary-pane.html', bindSecondaryPaneOnce, {
+      container: 'workspace',
+      insertAfter: 'pane-resizer'
+    });
+    return secondaryPane;
+  }
+
   // Open / Switch Split Editor (Right Pane)
   async function openSplitEditor(tabId) {
     clearGhostText();
+    await ensureSecondaryPaneHydrated();
+    if (!secondaryPane) return;
     let targetTabId = tabId;
     if (!targetTabId) {
       if (tabs.length > 1) {
@@ -5110,6 +5180,8 @@
   // Open Preview to the Side (Right Pane) with Smart Sync Scroll
   async function openPreviewToSide(tabId) {
     clearGhostText();
+    await ensureSecondaryPaneHydrated();
+    if (!secondaryPane) return;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5153,7 +5225,7 @@
     }
     isSplitMode = false;
     workspaceEl.classList.remove('split-mode');
-    secondaryPane.classList.add('hidden');
+    if (secondaryPane) secondaryPane.classList.add('hidden');
     paneResizer.classList.add('hidden');
     editorPane.style.flex = '';
     if (secondaryPreviewPane) {
@@ -5233,6 +5305,8 @@
   async function openAgentPane(opts) {
     const o = opts || {};
     clearGhostText();
+    await ensureSecondaryPaneHydrated();
+    if (!secondaryPane) return;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -6477,7 +6551,8 @@
     };
 
     btnPreviewPrint.addEventListener('click', () => startPrint(false));
-    if (btnSecondaryPrint) btnSecondaryPrint.addEventListener('click', () => startPrint(true));
+    startSecondaryPrint = () => startPrint(true);
+    if (btnSecondaryPrint) btnSecondaryPrint.addEventListener('click', startSecondaryPrint);
   }
 
   // Smart Proportional Scroll Synchronization (Active when same note is open in editor and side preview)
@@ -6524,26 +6599,29 @@
     clearTimeout(previewUserTimer);
     if (!hold) previewUserTimer = setTimeout(() => { previewUserActive = false; }, 300);
   };
-  ['wheel', 'touchstart', 'touchmove', 'keydown'].forEach((type) => secondaryPreviewPane.addEventListener(type, () => markPreviewUser(false), { passive: true }));
-  secondaryPreviewPane.addEventListener('pointerdown', () => markPreviewUser(true), { passive: true });
-  document.addEventListener('pointerup', () => { if (previewUserActive) markPreviewUser(false); }, true);
-
   let previewScrollRaf = 0;
-  secondaryPreviewPane.addEventListener('scroll', () => {
-    if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive || previewScrollRaf) return;
-    previewScrollRaf = requestAnimationFrame(() => {
-      previewScrollRaf = 0;
-      if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive) return;
-      isSyncingEditorScroll = true;
-      const maxPreviewScroll = secondaryPreviewPane.scrollHeight - secondaryPreviewPane.clientHeight;
-      if (maxPreviewScroll > 0) {
-        const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
-        const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
-        editorEl.scrollTop = ratio * maxEditorScroll;
-      }
-      setTimeout(() => { isSyncingEditorScroll = false; }, 40);
-    });
-  }, { passive: true });
+  function bindSecondaryPreviewListeners() {
+    if (!secondaryPreviewPane) return;
+    ['wheel', 'touchstart', 'touchmove', 'keydown'].forEach((type) => secondaryPreviewPane.addEventListener(type, () => markPreviewUser(false), { passive: true }));
+    secondaryPreviewPane.addEventListener('pointerdown', () => markPreviewUser(true), { passive: true });
+    secondaryPreviewPane.addEventListener('scroll', () => {
+      if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive || previewScrollRaf) return;
+      previewScrollRaf = requestAnimationFrame(() => {
+        previewScrollRaf = 0;
+        if (!shouldSyncScroll() || isSyncingPreviewScroll || !previewUserActive || !secondaryPreviewPane) return;
+        isSyncingEditorScroll = true;
+        const maxPreviewScroll = secondaryPreviewPane.scrollHeight - secondaryPreviewPane.clientHeight;
+        if (maxPreviewScroll > 0) {
+          const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
+          const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
+          editorEl.scrollTop = ratio * maxEditorScroll;
+        }
+        setTimeout(() => { isSyncingEditorScroll = false; }, 40);
+      });
+    }, { passive: true });
+  }
+  document.addEventListener('pointerup', () => { if (previewUserActive) markPreviewUser(false); }, true);
+  bindSecondaryPreviewListeners();
 
   // Handle messages from sandboxed HTML preview iframe (scrolling & external link opening)
   window.addEventListener('message', (e) => {
@@ -10888,7 +10966,8 @@
     hideCursorAura(true);
   });
 
-  // Secondary Editor Event Listeners (Zero overhead when not in split mode)
+  // Secondary Editor Event Listeners (Zero overhead when not in split mode; bound lazily on mount)
+  function bindSecondaryEditorListeners() {
   if (editorSecondary) {
     editorSecondary.addEventListener('beforeinput', (e) => {
       captureBeforeInputHint(editorSecondary, e);
@@ -11044,6 +11123,8 @@
 
     editorSecondary.addEventListener('paste', (e) => handleEditorPaste(e, editorSecondary));
   }
+  }
+  bindSecondaryEditorListeners();
 
   // Intercepts paste on either editor pane: normal image paste -> OCR (unchanged), special
   // paste (Ctrl/Cmd+Shift+V, armed by the global keydown handler) -> HTML-to-Markdown or
@@ -11480,7 +11561,7 @@
     if (typeof ResizeObserver === 'function') {
       let gutterResizeTimer = null;
       let gutterResizeInit = true;
-      const gutterResizeObserver = new ResizeObserver((entries) => {
+      gutterResizeObserver = new ResizeObserver((entries) => {
         if (gutterResizeInit) {
           gutterResizeInit = false;
           return;
@@ -11892,13 +11973,91 @@
   let barVoice = null;
   let lastInlineBarVoiceAt = 0;
 
-  const askBarFade = window.PanelFade && inlinePromptBar ? window.PanelFade.create(inlinePromptBar, {
-    isOpen: isAskBarOpen,
-    close: () => closeInlinePromptBar(),
-    getValue: () => (inlinePromptInput ? inlinePromptInput.value : ''),
-    isBusy: () => askErrorShown || askConsentShown || !!(barVoice && barVoice.busy('ask')),
-    refocus: () => { if (inlinePromptInput) inlinePromptInput.focus(); }
-  }) : null;
+  let askBarFade = null;
+  let inlinePromptBarA11y = null;
+  let inlinePromptBarBound = false;
+  let btnAiChoiceLite = null;
+  let btnAiChoiceLocal = null;
+  let btnAiChoiceCloud = null;
+  let btnAiChoiceLater = null;
+  let btnAiChoiceLiteCancel = null;
+  let inlinePromptChoiceActions = null;
+  let inlinePromptLiteProgress = null;
+  let inlinePromptLiteStatus = null;
+  let inlinePromptLiteBar = null;
+
+  function bindInlinePromptBarOnce() {
+    if (inlinePromptBarBound) return;
+    const bar = document.getElementById('inline-prompt-bar');
+    if (!bar) return;
+    inlinePromptBarBound = true;
+    inlinePromptBar = bar;
+    inlinePromptBadge = document.getElementById('inline-prompt-badge');
+    btnInlineDiagramMode = document.getElementById('btn-inline-diagram-mode');
+    inlinePromptDiagramScope = document.getElementById('inline-prompt-diagram-scope');
+    inlinePromptDiagramSetup = document.getElementById('inline-prompt-diagram-setup');
+    inlinePromptDiagramActions = document.getElementById('inline-prompt-diagram-actions');
+    btnInlineDiagramInstall = document.getElementById('btn-inline-diagram-install');
+    btnInlineDiagramDismiss = document.getElementById('btn-inline-diagram-dismiss');
+    inlinePromptDiagramProgress = document.getElementById('inline-prompt-diagram-progress');
+    inlinePromptDiagramStatus = document.getElementById('inline-prompt-diagram-status');
+    inlinePromptDiagramBar = document.getElementById('inline-prompt-diagram-bar');
+    btnInlineDiagramCancel = document.getElementById('btn-inline-diagram-cancel');
+    inlinePromptInput = document.getElementById('inline-prompt-input');
+    inlinePromptTarget = document.getElementById('inline-prompt-target');
+    inlinePromptHint = document.getElementById('inline-prompt-hint');
+    btnInlinePromptSend = document.getElementById('btn-inline-prompt-send');
+    inlinePromptSetup = document.getElementById('inline-prompt-setup');
+    btnInlinePromptSetup = document.getElementById('btn-inline-prompt-setup');
+    inlinePromptChoice = document.getElementById('inline-prompt-choice');
+    inlinePromptError = document.getElementById('inline-prompt-error');
+    inlinePromptErrorText = document.getElementById('inline-prompt-error-text');
+    inlinePromptErrorDetail = document.getElementById('inline-prompt-error-detail');
+    inlinePromptErrorDetails = document.getElementById('inline-prompt-error-details');
+    btnInlinePromptRetry = document.getElementById('btn-inline-prompt-retry');
+    btnInlinePromptErrorSettings = document.getElementById('btn-inline-prompt-error-settings');
+    btnInlinePromptClose = document.getElementById('btn-inline-prompt-close');
+    inlinePromptDest = document.getElementById('inline-prompt-dest');
+    inlinePromptDestText = document.getElementById('inline-prompt-dest-text');
+    inlinePromptConsent = document.getElementById('inline-prompt-consent');
+    inlinePromptConsentText = document.getElementById('inline-prompt-consent-text');
+    btnInlinePromptConsentAllow = document.getElementById('btn-inline-prompt-consent-allow');
+    btnInlinePromptConsentCancel = document.getElementById('btn-inline-prompt-consent-cancel');
+    btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');
+    btnAiChoiceLocal = document.getElementById('btn-ai-choice-local');
+    btnAiChoiceCloud = document.getElementById('btn-ai-choice-cloud');
+    btnAiChoiceLater = document.getElementById('btn-ai-choice-later');
+    btnAiChoiceLiteCancel = document.getElementById('btn-ai-choice-lite-cancel');
+    inlinePromptChoiceActions = document.getElementById('inline-prompt-choice-actions');
+    inlinePromptLiteProgress = document.getElementById('inline-prompt-lite-progress');
+    inlinePromptLiteStatus = document.getElementById('inline-prompt-lite-status');
+    inlinePromptLiteBar = document.getElementById('inline-prompt-lite-bar');
+
+    askBarFade = window.PanelFade && inlinePromptBar ? window.PanelFade.create(inlinePromptBar, {
+      isOpen: isAskBarOpen,
+      close: () => closeInlinePromptBar(),
+      getValue: () => (inlinePromptInput ? inlinePromptInput.value : ''),
+      isBusy: () => askErrorShown || askConsentShown || !!(barVoice && barVoice.busy('ask')),
+      refocus: () => { if (inlinePromptInput) inlinePromptInput.focus(); }
+    }) : null;
+
+    if (typeof bindInlinePromptListeners === 'function') bindInlinePromptListeners();
+    if (typeof bindInlineDiagramListeners === 'function') bindInlineDiagramListeners();
+    if (barVoice && inlinePromptInput && inlinePromptBar) {
+      barVoice.attach('ask', {
+        input: inlinePromptInput, row: inlinePromptBar.querySelector('.inline-prompt-row'), send: btnInlinePromptSend,
+        onText: () => { lastInlineBarVoiceAt = Date.now(); if (askBarFade && askBarFade.markTyped) askBarFade.markTyped(); }
+      });
+    }
+  }
+
+  async function ensureInlinePromptBarHydrated() {
+    if (inlinePromptBarBound && inlinePromptBar) return inlinePromptBar;
+    await ensureModalHydrated('inline-prompt-bar', 'partials/inline-prompt-bar.html', bindInlinePromptBarOnce, {
+      container: 'workspace'
+    });
+    return inlinePromptBar;
+  }
 
   // The editor showing a note, or null when the note is not on screen.
   function editorForTab(tabId) {
@@ -12112,9 +12271,10 @@
   // mode: 'rewrite' (Ctrl+K) replaces the target with the answer instead of inserting below it (see
   // executeInlinePromptQuery); it needs actual text to rewrite, so — unlike the default ask — it does not
   // fall back to the whole note or an empty line.
-  function openInlinePromptBar(opts) {
+  async function openInlinePromptBar(opts) {
     ensureFeature('ai').catch(() => {});
     clearGhostText();
+    await ensureInlinePromptBarHydrated();
     syncInlineDiagramToggleUi();
     if (!inlinePromptBar) return;
     const o = opts || {};
@@ -13408,7 +13568,8 @@
     return !!(e && (e.isComposing || e.keyCode === 229));
   }
 
-  const inlinePromptBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && inlinePromptBar)
+  function bindInlinePromptListeners() {
+  inlinePromptBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && inlinePromptBar)
     ? window.A11y.bindFloatingBar(inlinePromptBar, {
         isOpen: isAskBarOpen,
         onToggleMode: toggleInlinePromptMode,
@@ -13471,15 +13632,9 @@
     };
   }
   if (btnInlinePromptClose) btnInlinePromptClose.onclick = closeInlinePromptBar;
-  const btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');
-  const btnAiChoiceLocal = document.getElementById('btn-ai-choice-local');
-  const btnAiChoiceCloud = document.getElementById('btn-ai-choice-cloud');
-  const btnAiChoiceLater = document.getElementById('btn-ai-choice-later');
-  const btnAiChoiceLiteCancel = document.getElementById('btn-ai-choice-lite-cancel');
-  const inlinePromptChoiceActions = document.getElementById('inline-prompt-choice-actions');
-  const inlinePromptLiteProgress = document.getElementById('inline-prompt-lite-progress');
-  const inlinePromptLiteStatus = document.getElementById('inline-prompt-lite-status');
-  const inlinePromptLiteBar = document.getElementById('inline-prompt-lite-bar');
+  if (typeof bindAiChoiceButtons === 'function') bindAiChoiceButtons();
+  }
+  bindInlinePromptListeners();
 
   function setInlineLiteInstallUi(opts) {
     const o = opts || {};
@@ -13508,6 +13663,7 @@
     savePersistentConfig();
   }
 
+  function bindAiChoiceButtons() {
   if (btnAiChoiceLite) {
     btnAiChoiceLite.onclick = async () => {
       if (liteDownloading) return;
@@ -13572,6 +13728,8 @@
       if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
     };
   }
+  }
+  bindAiChoiceButtons();
 
   // --- Command bar (Ctrl+E): a shell filter over the selection, or AI that writes the command ---
   const CLI_PRESET_SNIPPETS = [
@@ -13760,8 +13918,49 @@
     if (e && e.type === 'click' && e.detail > 0 && cliFilterInput) cliFilterInput.focus();
   }
 
-  if (cliFilterBadge) {
-    cliFilterBadge.addEventListener('click', toggleCommandBarMode);
+  let cliFilterBarBound = false;
+  let cliBarFade = null;
+  let cliFilterBarA11y = null;
+
+  function bindCliFilterBarOnce() {
+    if (cliFilterBarBound) return;
+    const bar = document.getElementById('cli-filter-bar');
+    if (!bar) return;
+    cliFilterBarBound = true;
+    cliFilterBar = bar;
+    cliFilterBadge = document.getElementById('cli-filter-badge');
+    cliFilterInput = document.getElementById('cli-filter-input');
+    btnCliFilterSend = document.getElementById('btn-cli-filter-send');
+    btnCliFilterClose = document.getElementById('btn-cli-filter-close');
+    btnCliFilterExpand = document.getElementById('btn-cli-filter-expand');
+    cliFilterPreview = document.getElementById('cli-filter-preview');
+
+    if (cliFilterBadge) {
+      cliFilterBadge.addEventListener('click', toggleCommandBarMode);
+    }
+    cliBarFade = window.PanelFade && cliFilterBar ? window.PanelFade.create(cliFilterBar, {
+      isOpen: () => !cliFilterBar.classList.contains('hidden'),
+      close: () => closeCliFilterBar(),
+      getValue: () => (cliFilterInput ? cliFilterInput.value : ''),
+      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(barVoice && barVoice.busy('cmd')),
+      refocus: () => { if (cliFilterInput && !cliFilterInput.disabled) cliFilterInput.focus(); }
+    }) : null;
+    if (typeof bindCliFilterInputListeners === 'function') bindCliFilterInputListeners();
+    if (barVoice && cliFilterInput && cliFilterBar) {
+      barVoice.attach('cmd', {
+        input: cliFilterInput, row: cliFilterBar.querySelector('.inline-prompt-row'), send: btnCliFilterSend,
+        available: () => isAiCliMode, // the manual mode takes a command: exact input, typed
+        onText: () => { if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped(); }
+      });
+    }
+  }
+
+  async function ensureCliFilterBarHydrated() {
+    if (cliFilterBarBound && cliFilterBar) return cliFilterBar;
+    await ensureModalHydrated('cli-filter-bar', 'partials/cli-filter-bar.html', bindCliFilterBarOnce, {
+      container: 'workspace'
+    });
+    return cliFilterBar;
   }
 
   function updateCliFilterPreview(cmdText) {
@@ -13800,8 +13999,9 @@
   }
 
   // mode: 'cli' (manual command), 'ai' (AI writes the command) or nothing = the mode the user last picked.
-  function openCommandBar(mode) {
+  async function openCommandBar(mode) {
     clearGhostText();
+    await ensureCliFilterBarHydrated();
     if (!cliFilterBar) return;
 
     const editor = getActiveEditor();
@@ -13828,7 +14028,7 @@
       }
       closeInlinePromptBar();
     }
-    if (!findReplaceBar.classList.contains('hidden')) {
+    if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
       closeFindBar();
     }
 
@@ -13905,13 +14105,15 @@
   }
 
   // Ctrl+E: same as the ask bar; a running or generating command keeps it open.
-  const cliBarFade = window.PanelFade && cliFilterBar ? window.PanelFade.create(cliFilterBar, {
-    isOpen: () => !cliFilterBar.classList.contains('hidden'),
-    close: () => closeCliFilterBar(),
-    getValue: () => (cliFilterInput ? cliFilterInput.value : ''),
-    isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(barVoice && barVoice.busy('cmd')),
-    refocus: () => { if (cliFilterInput && !cliFilterInput.disabled) cliFilterInput.focus(); }
-  }) : null;
+  if (cliFilterBar && !cliBarFade && window.PanelFade) {
+    cliBarFade = window.PanelFade.create(cliFilterBar, {
+      isOpen: () => !cliFilterBar.classList.contains('hidden'),
+      close: () => closeCliFilterBar(),
+      getValue: () => (cliFilterInput ? cliFilterInput.value : ''),
+      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(barVoice && barVoice.busy('cmd')),
+      refocus: () => { if (cliFilterInput && !cliFilterInput.disabled) cliFilterInput.focus(); }
+    });
+  }
 
   let voiceModulesInitialized = false;
   let pendingEarlyVoiceAfterDefer = false;
@@ -14469,7 +14671,8 @@ ${tipText}
     }
   }
 
-  const cliFilterBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && cliFilterBar)
+  function bindCliFilterInputListeners() {
+  cliFilterBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && cliFilterBar)
     ? window.A11y.bindFloatingBar(cliFilterBar, {
         isOpen: () => !cliFilterBar.classList.contains('hidden'),
         onToggleMode: () => toggleCommandBarMode(),
@@ -14502,6 +14705,8 @@ ${tipText}
   if (btnCliFilterExpand) btnCliFilterExpand.onclick = toggleCliFilterPreview;
   if (btnCliFilterSend) btnCliFilterSend.onclick = executeCliFilter;
   if (btnCliFilterClose) btnCliFilterClose.onclick = closeCliFilterBar;
+  }
+  bindCliFilterInputListeners();
 
   // --- Degram-inspired Lightweight Diagram & Mermaid Engine ---
   const DEGRAM_MERMAID_SYSTEM_PROMPT = `You are a Mermaid.js diagram expert and information architect. Convert the user's text into the most semantically fitting and accurate Mermaid 11 diagram.
@@ -16265,8 +16470,42 @@ OUTPUT FORMAT:
     btnToggleReplace.setAttribute('aria-expanded', replaceRow.classList.contains('hidden') ? 'false' : 'true');
   }
 
+  let findReplaceBarBound = false;
+  function bindFindReplaceBarOnce() {
+    if (findReplaceBarBound) return;
+    const bar = document.getElementById('find-replace-bar');
+    if (!bar) return;
+    findReplaceBarBound = true;
+    findReplaceBar = bar;
+    findInput = document.getElementById('find-input');
+    findCount = document.getElementById('find-count');
+    findScopeBadge = document.getElementById('find-scope-badge');
+    btnToggleReplace = document.getElementById('btn-toggle-replace');
+    btnFindCase = document.getElementById('btn-find-case');
+    btnFindWord = document.getElementById('btn-find-word');
+    btnFindRegex = document.getElementById('btn-find-regex');
+    btnFindPrev = document.getElementById('btn-find-prev');
+    btnFindNext = document.getElementById('btn-find-next');
+    btnFindClose = document.getElementById('btn-find-close');
+    replaceRow = document.getElementById('replace-row');
+    replaceInput = document.getElementById('replace-input');
+    btnReplaceOne = document.getElementById('btn-replace-one');
+    btnReplaceAll = document.getElementById('btn-replace-all');
+    if (typeof bindFindReplaceListeners === 'function') bindFindReplaceListeners();
+  }
+
+  async function ensureFindReplaceBarHydrated() {
+    if (findReplaceBarBound && findReplaceBar) return findReplaceBar;
+    await ensureModalHydrated('find-replace-bar', 'partials/find-replace-bar.html', bindFindReplaceBarOnce, {
+      container: 'workspace'
+    });
+    return findReplaceBar;
+  }
+
   async function openFindBar(showReplace = false) {
     const epoch = ++findBarEpoch;
+    await ensureFindReplaceBarHydrated();
+    if (epoch !== findBarEpoch || !findReplaceBar) return;
     if (!window.FindReplaceEngine || !window.ScrapQuote) {
       try {
         await ensureFeature('search');
@@ -16324,7 +16563,7 @@ OUTPUT FORMAT:
     hideFindMark();
     clearPreviewFindHighlights();
     clearFindCountError();
-    findReplaceBar.classList.add('hidden');
+    if (findReplaceBar) findReplaceBar.classList.add('hidden');
     syncFindScopeIndicator();
     findMatches = [];
     findSearchedText = null;
@@ -16889,6 +17128,8 @@ OUTPUT FORMAT:
   }
 
   // Find & Replace Input and Button Events
+  function bindFindReplaceListeners() {
+  if (!findInput || !replaceInput) return;
   findInput.addEventListener('input', searchMatchesDebounced);
   findInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
@@ -16916,30 +17157,32 @@ OUTPUT FORMAT:
     }
   });
 
-  btnToggleReplace.onclick = toggleReplaceRow;
-  btnFindCase.onclick = () => {
+  if (btnToggleReplace) btnToggleReplace.onclick = toggleReplaceRow;
+  if (btnFindCase) btnFindCase.onclick = () => {
     isCaseSensitive = !isCaseSensitive;
     btnFindCase.classList.toggle('active', isCaseSensitive);
     btnFindCase.setAttribute('aria-pressed', String(isCaseSensitive)); // on/off for a screen reader, not only the colour
     searchMatches();
   };
-  btnFindWord.onclick = () => {
+  if (btnFindWord) btnFindWord.onclick = () => {
     isWholeWord = !isWholeWord;
     btnFindWord.classList.toggle('active', isWholeWord);
     btnFindWord.setAttribute('aria-pressed', String(isWholeWord));
     searchMatches();
   };
-  btnFindRegex.onclick = () => {
+  if (btnFindRegex) btnFindRegex.onclick = () => {
     isRegex = !isRegex;
     btnFindRegex.classList.toggle('active', isRegex);
     btnFindRegex.setAttribute('aria-pressed', String(isRegex));
     searchMatches();
   };
-  btnFindPrev.onclick = findPrev;
-  btnFindNext.onclick = findNext;
-  btnFindClose.onclick = closeFindBar;
-  btnReplaceOne.onclick = replaceOne;
-  btnReplaceAll.onclick = replaceAll;
+  if (btnFindPrev) btnFindPrev.onclick = findPrev;
+  if (btnFindNext) btnFindNext.onclick = findNext;
+  if (btnFindClose) btnFindClose.onclick = closeFindBar;
+  if (btnReplaceOne) btnReplaceOne.onclick = replaceOne;
+  if (btnReplaceAll) btnReplaceAll.onclick = replaceAll;
+  }
+  bindFindReplaceListeners();
 
   // Writes plain text via the Async Clipboard API. Resolves to whether the write succeeded.
   async function copyTextToClipboard(text) {
@@ -17714,7 +17957,7 @@ OUTPUT FORMAT:
         closeCliFilterBar();
         return;
       }
-      if (!findReplaceBar.classList.contains('hidden')) {
+      if (findReplaceBar && !findReplaceBar.classList.contains('hidden')) {
         closeFindBar();
         return;
       }
@@ -18023,7 +18266,8 @@ OUTPUT FORMAT:
   function bindDeferredMenuSubmenus() {
     const switchTabItem = document.getElementById('ctx-switch-tab');
     const tabsSubmenuEl = document.getElementById('ctx-tabs-submenu');
-    if (switchTabItem && tabsSubmenuEl) {
+    if (switchTabItem && tabsSubmenuEl && !switchTabItem.__sykiSubmenuBound) {
+      switchTabItem.__sykiSubmenuBound = true;
       switchTabItem.addEventListener('mouseenter', () => showTabsSubmenu({ focus: false }));
       switchTabItem.addEventListener('mouseleave', () => hideTabsSubmenu(false));
       tabsSubmenuEl.addEventListener('mouseenter', () => clearTimeout(submenuCloseTimer));
@@ -18038,17 +18282,30 @@ OUTPUT FORMAT:
   }
   bindDeferredMenuSubmenus();
 
-  function showFormatSubmenu(opts) {
+  let formatSubmenuOpenSeq = 0;
+  async function showFormatSubmenu(opts) {
     clearTimeout(formatSubmenuCloseTimer);
     hideTabsSubmenu(true);
+    const seq = ++formatSubmenuOpenSeq;
     const item = document.getElementById('ctx-format');
+    if (!item) return;
+    if (!document.getElementById('ctx-format-submenu')) {
+      try {
+        await ensureModalHydrated('ctx-format-submenu', 'partials/ctx-format-submenu.html', bindDeferredFormatSubmenu);
+      } catch (_) {
+        return;
+      }
+      if (seq !== formatSubmenuOpenSeq) return;
+      if (!contextMenu || contextMenu.classList.contains('hidden')) return;
+    }
     const submenu = document.getElementById('ctx-format-submenu');
-    if (!item || !submenu) return;
+    if (!submenu) return;
 
     positionAndOpenSubmenu(item, submenu, 210, 280, { focus: true }, opts);
   }
 
   function hideFormatSubmenu(immediate) {
+    formatSubmenuOpenSeq++;
     const submenu = document.getElementById('ctx-format-submenu');
     const item = document.getElementById('ctx-format');
     if (!submenu) return;
@@ -18067,9 +18324,13 @@ OUTPUT FORMAT:
   function bindDeferredFormatSubmenu() {
     const formatMenuItem = document.getElementById('ctx-format');
     const formatSubmenuEl = document.getElementById('ctx-format-submenu');
-    if (formatMenuItem && formatSubmenuEl) {
-      formatMenuItem.addEventListener('mouseenter', () => showFormatSubmenu({ focus: false }));
+    if (formatMenuItem && !formatMenuItem.__sykiFormatTriggerBound) {
+      formatMenuItem.__sykiFormatTriggerBound = true;
+      formatMenuItem.addEventListener('mouseenter', () => { showFormatSubmenu({ focus: false }); });
       formatMenuItem.addEventListener('mouseleave', () => hideFormatSubmenu(false));
+    }
+    if (formatSubmenuEl && !formatSubmenuEl.__sykiFormatSubmenuBound) {
+      formatSubmenuEl.__sykiFormatSubmenuBound = true;
       formatSubmenuEl.addEventListener('mouseenter', () => clearTimeout(formatSubmenuCloseTimer));
       formatSubmenuEl.addEventListener('mouseleave', () => hideFormatSubmenu(false));
       formatSubmenuEl.querySelectorAll('.submenu-item[data-format-action]').forEach((el) => {
@@ -18151,46 +18412,44 @@ OUTPUT FORMAT:
   let statusContextMenu = document.getElementById('status-context-menu');
   let deferredMenusHydrated = false;
 
-  function ensureDeferredMenusHydrated() {
-    if (deferredMenusHydrated) return;
-    const tpl = document.getElementById('deferred-menus-template');
-    if (tpl && tpl.parentNode && tpl.content) {
-      tpl.parentNode.insertBefore(tpl.content, tpl);
-      tpl.remove();
-    }
-    deferredMenusHydrated = true;
-    if (window.ChromeLayout) {
-      window.ChromeLayout.applyAll(config, document);
-    }
-    contextMenu = document.getElementById('context-menu');
-    tabContextMenu = document.getElementById('tab-context-menu');
-    agentTabContextMenu = document.getElementById('agent-tab-context-menu');
-    statusContextMenu = document.getElementById('status-context-menu');
-    ctxOpenToSide = document.getElementById('ctx-open-to-side');
-    ctxPreviewSide = document.getElementById('ctx-preview-side');
-    ctxSaveAs = document.getElementById('ctx-save-as');
-    bindDeferredMenuSubmenus();
-    bindDeferredFormatSubmenu();
-    bindDeferredContextMenuActions();
-    bindDeferredPopovers();
-    bindZoomPopover();
-    if (window.ChromeLayout && typeof window.ChromeLayout.applyAll === 'function') {
-      window.ChromeLayout.applyAll(config);
-    }
-    const lang = (config && config.general && config.general.language) || 'en';
-    if (lang !== 'en') {
-      ['zoom-popover', 'encoding-popover', 'context-menu', 'ctx-tabs-submenu', 'ctx-format-submenu', 'tab-context-menu', 'agent-tab-context-menu', 'status-context-menu'].forEach((id) => {
-        const el = document.getElementById(id);
-        if (el) translateDomSubtree(el, true);
-      });
-    }
-    if (window.A11y && typeof window.A11y.refresh === 'function') {
-      window.A11y.refresh(document);
-    } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
-      window.MenuA11y.refresh(document);
-    } else if (typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
-      ensureDeferredBootScripts().catch(() => {});
-    }
+  async function ensureContextMenuHydrated() {
+    await ensureModalHydrated('context-menu', 'partials/context-menu.html', () => {
+      contextMenu = document.getElementById('context-menu');
+      ctxOpenToSide = document.getElementById('ctx-open-to-side');
+      ctxPreviewSide = document.getElementById('ctx-preview-side');
+      ctxSaveAs = document.getElementById('ctx-save-as');
+      deferredMenusHydrated = true;
+      if (window.ChromeLayout && typeof window.ChromeLayout.applyAll === 'function') {
+        window.ChromeLayout.applyAll(config, document);
+      }
+      bindDeferredMenuSubmenus();
+      bindDeferredFormatSubmenu();
+      bindDeferredContextMenuActions();
+    });
+    return contextMenu;
+  }
+
+  async function ensureTabContextMenuHydrated() {
+    await ensureModalHydrated('tab-context-menu', 'partials/tab-context-menu.html', () => {
+      tabContextMenu = document.getElementById('tab-context-menu');
+      bindDeferredContextMenuActions();
+    });
+    return tabContextMenu;
+  }
+
+  async function ensureAgentTabContextMenuHydrated() {
+    await ensureModalHydrated('agent-tab-context-menu', 'partials/agent-tab-context-menu.html', () => {
+      agentTabContextMenu = document.getElementById('agent-tab-context-menu');
+    });
+    return agentTabContextMenu;
+  }
+
+  async function ensureStatusContextMenuHydrated() {
+    await ensureModalHydrated('status-context-menu', 'partials/status-context-menu.html', () => {
+      statusContextMenu = document.getElementById('status-context-menu');
+      bindDeferredContextMenuActions();
+    });
+    return statusContextMenu;
   }
 
   function isAnyContextMenuOpen() {
@@ -18372,8 +18631,9 @@ OUTPUT FORMAT:
   let lastKeyboardContextMenuAt = 0;
   let contextMenuTargetDrawWrap = null;
 
-  function openContextMenuForTarget(target, x, y, openerEl) {
-    ensureDeferredMenusHydrated();
+  let contextMenuOpenSeq = 0;
+  async function openContextMenuForTarget(target, x, y, openerEl) {
+    const seq = ++contextMenuOpenSeq;
     const resolvedTarget = target || document.activeElement || editorEl;
     const resolvedOpener = openerEl !== undefined ? openerEl : document.activeElement;
     const inDrawTextEditor = resolvedTarget && resolvedTarget.classList && resolvedTarget.classList.contains('img-draw-text-editor');
@@ -18392,8 +18652,14 @@ OUTPUT FORMAT:
 
     // 0. Right-click or keyboard context trigger on Agent Tab Strip or Agent Pane
     const bridgeForCtx = ensureAgentBridge();
-    if (isSplitMode && secondaryViewMode === 'agent' && bridgeForCtx && bridgeForCtx.openAgentTabContextMenu({ target: resolvedTarget, clientX: x, clientY: y }, positionContextMenu, resolvedOpener)) {
-      return;
+    const inAgentZone = isSplitMode && secondaryViewMode === 'agent' && resolvedTarget && typeof resolvedTarget.closest === 'function'
+      && !!resolvedTarget.closest('#tab-index-right, #secondary-pane-header, #secondary-agent-pane');
+    if (inAgentZone && bridgeForCtx) {
+      await ensureAgentTabContextMenuHydrated();
+      if (seq !== contextMenuOpenSeq) return;
+      if (bridgeForCtx.openAgentTabContextMenu({ target: resolvedTarget, clientX: x, clientY: y }, positionContextMenu, resolvedOpener)) {
+        return;
+      }
     }
 
     // 1. Right-click or keyboard context trigger on Tab Item or Tab Strip
@@ -18402,6 +18668,8 @@ OUTPUT FORMAT:
     if (tabEl || tabStripEl) {
       const targetId = tabEl ? tabEl.dataset.tabId : (contextMenuTargetTabId || activeTabId);
       contextMenuTargetTabId = targetId || activeTabId;
+      await ensureTabContextMenuHydrated();
+      if (seq !== contextMenuOpenSeq) return;
       if (tabContextMenu) {
         positionContextMenu(tabContextMenu, x, y, resolvedOpener);
         return;
@@ -18410,12 +18678,18 @@ OUTPUT FORMAT:
 
     // 2. Right-click or keyboard context trigger on Status Bar
     const statusBarEl = resolvedTarget && resolvedTarget.closest ? resolvedTarget.closest('#status-bar') : null;
-    if (statusBarEl && statusContextMenu) {
-      positionContextMenu(statusContextMenu, x, y, resolvedOpener);
-      return;
+    if (statusBarEl) {
+      await ensureStatusContextMenuHydrated();
+      if (seq !== contextMenuOpenSeq) return;
+      if (statusContextMenu) {
+        positionContextMenu(statusContextMenu, x, y, resolvedOpener);
+        return;
+      }
     }
 
     // 3. Regular Editor / Workspace Context Menu
+    await ensureContextMenuHydrated();
+    if (seq !== contextMenuOpenSeq || !contextMenu) return;
     if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
       return;
     }
@@ -18478,9 +18752,10 @@ OUTPUT FORMAT:
   });
 
   function bindDeferredContextMenuActions() {
-    if (!document.getElementById('context-menu') && !document.getElementById('tab-context-menu')) return;
+    if (!contextMenu && !tabContextMenu && !statusContextMenu) return;
   // Tab Header Context Menu Actions
-  if (tabContextMenu) {
+  if (tabContextMenu && !tabContextMenu.__sykiCtxBound) {
+    tabContextMenu.__sykiCtxBound = true;
     const btnTabNew = document.getElementById('tab-ctx-new-file');
     if (btnTabNew) {
       btnTabNew.onclick = () => {
@@ -18605,7 +18880,8 @@ OUTPUT FORMAT:
   }
 
   // Status Bar Context Menu Actions
-  if (statusContextMenu) {
+  if (statusContextMenu && !statusContextMenu.__sykiCtxBound) {
+    statusContextMenu.__sykiCtxBound = true;
     const btnStatCopyMsg = document.getElementById('stat-ctx-copy-message');
     if (btnStatCopyMsg) {
       btnStatCopyMsg.onclick = async () => {
@@ -18664,6 +18940,8 @@ OUTPUT FORMAT:
   }
 
   // Context Menu Actions
+  if (contextMenu && !contextMenu.__sykiCtxBound) {
+  contextMenu.__sykiCtxBound = true;
   const ctxUndo = document.getElementById('ctx-undo');
   if (ctxUndo) {
     ctxUndo.onclick = () => {
@@ -18854,10 +19132,13 @@ OUTPUT FORMAT:
       }
     };
   }
-  document.getElementById('ctx-settings').onclick = () => {
-    contextMenu.classList.add('hidden');
-    openSettings();
-  };
+  const ctxSettings = document.getElementById('ctx-settings');
+  if (ctxSettings) {
+    ctxSettings.onclick = () => {
+      contextMenu.classList.add('hidden');
+      openSettings();
+    };
+  }
   const ctxZen = document.getElementById('ctx-zen');
   if (ctxZen) {
     ctxZen.onclick = () => {
@@ -18880,6 +19161,7 @@ OUTPUT FORMAT:
       contextMenu.classList.add('hidden');
       triggerVoiceToggle();
     };
+  }
   }
   }
   bindDeferredContextMenuActions();
@@ -18921,6 +19203,10 @@ OUTPUT FORMAT:
   btnTogglePreview.onclick = () => togglePreview();
   btnSettings.onclick = () => openSettings();
 
+  function bindSecondaryHeaderListeners() {
+  if (btnSecondaryPrint && startSecondaryPrint) {
+    btnSecondaryPrint.addEventListener('click', startSecondaryPrint);
+  }
   if (btnSecondaryAgent) {
     btnSecondaryAgent.onclick = () => openAgentPane();
   }
@@ -18973,14 +19259,17 @@ OUTPUT FORMAT:
       updateStatusBar();
     });
   }
+  }
+  bindSecondaryHeaderListeners();
 
   let deferredPopoversBound = false;
+  let encodingPopController = null;
   function bindDeferredPopovers() {
     if (deferredPopoversBound) return;
     const encodingPopover = document.getElementById('encoding-popover');
-    const zoomPopover = document.getElementById('zoom-popover');
-    if (!encodingPopover && !zoomPopover) return;
+    if (!statEncoding || !encodingPopover) return;
     deferredPopoversBound = true;
+    statEncoding.onclick = null;
     if (statEncoding && encodingPopover) {
     const encodingOpts = Array.from(encodingPopover.querySelectorAll('.encoding-popover-opt'));
 
@@ -19001,7 +19290,6 @@ OUTPUT FORMAT:
       encodingPopover.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
     };
 
-    let encodingPopController = null;
     if (encodingPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
       encodingPopController = window.A11y.bindPopover({
         trigger: statEncoding,
@@ -19067,12 +19355,25 @@ OUTPUT FORMAT:
   if (statAutosave) statAutosave.onclick = () => handleAutosaveStatusClick();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
   bindDeferredPopovers();
+  if (statEncoding && !deferredPopoversBound) {
+    statEncoding.onclick = async (e) => {
+      e.stopPropagation();
+      await ensureModalHydrated('encoding-popover', 'partials/encoding-popover.html', bindDeferredPopovers);
+      if (encodingPopController) {
+        encodingPopController.open();
+      } else if (typeof statEncoding.onclick === 'function') {
+        statEncoding.onclick(e);
+      }
+    };
+  }
   let deferredZoomBound = false;
+  let zoomPopController = null;
   function bindZoomPopover() {
     if (deferredZoomBound) return;
     const zoomPopover = document.getElementById('zoom-popover');
     if (!statZoom || !zoomPopover) return;
     deferredZoomBound = true;
+    statZoom.onclick = null;
     const zoomPopOut = document.getElementById('zoom-pop-out');
     const zoomPopIn = document.getElementById('zoom-pop-in');
     const zoomPopReset = document.getElementById('zoom-pop-reset');
@@ -19085,7 +19386,7 @@ OUTPUT FORMAT:
     };
 
     if (zoomPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
-      window.A11y.bindPopover({
+      zoomPopController = window.A11y.bindPopover({
         trigger: statZoom,
         popover: zoomPopover,
         initialFocus: zoomPopOut,
@@ -19112,6 +19413,17 @@ OUTPUT FORMAT:
     if (zoomPopReset) zoomPopReset.onclick = (e) => { e.stopPropagation(); zoomReset(); };
   }
   bindZoomPopover();
+  if (statZoom && !deferredZoomBound) {
+    statZoom.onclick = async (e) => {
+      e.stopPropagation();
+      await ensureModalHydrated('zoom-popover', 'partials/zoom-popover.html', bindZoomPopover);
+      if (zoomPopController) {
+        zoomPopController.open();
+      } else if (typeof statZoom.onclick === 'function') {
+        statZoom.onclick(e);
+      }
+    };
+  }
   let wheelZoomAttached = false;
   const onWheelZoom = (e) => {
     if (e.ctrlKey || e.metaKey) {
@@ -19580,28 +19892,31 @@ OUTPUT FORMAT:
     }
   }
 
-  if (btnSecondaryOverflow) {
-    btnSecondaryOverflow.onclick = (e) => {
-      e.stopPropagation();
-      openSecondaryOverflowMenu();
-    };
-    btnSecondaryOverflow.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
+  function bindSecondaryOverflowAndResize() {
+    if (btnSecondaryOverflow) {
+      btnSecondaryOverflow.onclick = (e) => {
         e.stopPropagation();
-        if (!isSecondaryOverflowOpen()) openSecondaryOverflowMenu();
-      }
-    });
-  }
+        openSecondaryOverflowMenu();
+      };
+      btnSecondaryOverflow.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!isSecondaryOverflowOpen()) openSecondaryOverflowMenu();
+        }
+      });
+    }
 
-  if (secondaryPane && typeof ResizeObserver === 'function') {
-    const secondaryPaneResizeObserver = new ResizeObserver((entries) => {
-      const entry = entries && entries[0];
-      const w = entry && entry.contentRect ? entry.contentRect.width : undefined;
-      syncSecondaryPaneCompact(w);
-    });
-    secondaryPaneResizeObserver.observe(secondaryPane);
+    if (secondaryPane && typeof ResizeObserver === 'function') {
+      const secondaryPaneResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries && entries[0];
+        const w = entry && entry.contentRect ? entry.contentRect.width : undefined;
+        syncSecondaryPaneCompact(w);
+      });
+      secondaryPaneResizeObserver.observe(secondaryPane);
+    }
   }
+  bindSecondaryOverflowAndResize();
   window.addEventListener('resize', () => syncSecondaryPaneCompact(), { passive: true });
 
   function renderStatusOverflowMenu() {
@@ -21707,6 +22022,7 @@ OUTPUT FORMAT:
     updateAskDestination(llmReady && !isCollectOnly);
   }
 
+  function bindInlineDiagramListeners() {
   if (btnInlineDiagramMode) {
     btnInlineDiagramMode.addEventListener('click', async () => {
       const ctx = currentInlinePromptContext;
@@ -21729,6 +22045,31 @@ OUTPUT FORMAT:
       }
     });
   }
+  if (btnInlineDiagramInstall) {
+    btnInlineDiagramInstall.onclick = () => { startDiagramInstallFromAskBar(); };
+  }
+  if (btnInlineDiagramDismiss) {
+    btnInlineDiagramDismiss.onclick = () => {
+      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
+      setInlineDiagramInstallUi({ active: false, statusText: '' });
+      syncInlinePromptDiagramState();
+      if (inlinePromptInput) inlinePromptInput.focus();
+    };
+  }
+  if (btnInlineDiagramCancel) {
+    btnInlineDiagramCancel.onclick = async () => {
+      if (window.backend && window.backend.cancelLiteInstall) {
+        try {
+          await window.backend.cancelLiteInstall();
+        } catch (err) {
+          const formatted = formatStructuredBackendError(err);
+          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
+        }
+      }
+    };
+  }
+  }
+  bindInlineDiagramListeners();
 
   function setInlineDiagramInstallUi(opts) {
     const o = opts || {};
@@ -21773,30 +22114,6 @@ OUTPUT FORMAT:
       refreshDiagramLocalUi();
       refreshStatusAI();
     }
-  }
-
-  if (btnInlineDiagramInstall) {
-    btnInlineDiagramInstall.onclick = () => { startDiagramInstallFromAskBar(); };
-  }
-  if (btnInlineDiagramDismiss) {
-    btnInlineDiagramDismiss.onclick = () => {
-      if (currentInlinePromptContext) currentInlinePromptContext.diagramMode = false;
-      setInlineDiagramInstallUi({ active: false, statusText: '' });
-      syncInlinePromptDiagramState();
-      if (inlinePromptInput) inlinePromptInput.focus();
-    };
-  }
-  if (btnInlineDiagramCancel) {
-    btnInlineDiagramCancel.onclick = async () => {
-      if (window.backend && window.backend.cancelLiteInstall) {
-        try {
-          await window.backend.cancelLiteInstall();
-        } catch (err) {
-          const formatted = formatStructuredBackendError(err);
-          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
-        }
-      }
-    };
   }
 
   function syncDiagramDescribedBy(el, tokenId, active) {
@@ -24988,7 +25305,6 @@ OUTPUT FORMAT:
             window.A11y.syncEditorExitHint(document, exitKey);
           }
         }
-        setTimeout(() => { ensureDeferredMenusHydrated(); }, 20);
       });
     } else if (typeof bindGutterObserversOnce === 'function') {
       bindGutterObserversOnce();
@@ -25226,6 +25542,12 @@ OUTPUT FORMAT:
 
   function showVoiceBanner(opts) {
     const banner = document.getElementById('voice-inline-banner');
+    if (!banner) {
+      ensureModalHydrated('voice-inline-banner', 'partials/voice-inline-banner.html', null, { container: 'workspace' })
+        .then(() => { if (document.getElementById('voice-inline-banner')) showVoiceBanner(opts); })
+        .catch(() => {});
+      return;
+    }
     const textEl = document.getElementById('voice-inline-banner-text');
     const metaEl = document.getElementById('voice-inline-banner-meta');
     const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
@@ -25274,6 +25596,7 @@ OUTPUT FORMAT:
       const caches = await window.backend.listVoiceCaches();
       if (!Array.isArray(caches) || caches.length === 0) return;
 
+      await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
       const bar = document.getElementById('voice-recovery-bar');
       const textEl = document.getElementById('voice-recovery-text');
       const progressWrap = document.getElementById('voice-recovery-progress-wrap');
@@ -25748,18 +26071,56 @@ OUTPUT FORMAT:
     items[next].focus();
   }
 
-  if (btnHelp && helpMenu && window.A11y && typeof window.A11y.bindPopover === 'function') {
-    helpMenuController = window.A11y.bindPopover({
-      trigger: btnHelp,
-      popover: helpMenu,
-      onOpen: () => prepareHelpMenuOpen(),
-      position: positionHelpMenu,
-      initialFocus: () => (updateState.status === 'newer' ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout)),
-      restoreFocus: restoreHelpMenuFocus
-    });
-    helpMenu.addEventListener('keydown', handleHelpMenuArrowKey);
-  } else if (btnHelp) {
-    btnHelp.onclick = () => openHelpMenu();
+  let helpMenuBound = false;
+  function bindHelpMenuOnce() {
+    if (helpMenuBound) return;
+    const menu = helpMenu || (document && document.getElementById && document.getElementById('help-menu'));
+    if (!menu) return;
+    helpMenuBound = true;
+    helpMenu = menu;
+    helpMenuUpdate = helpMenuUpdate || (document && document.getElementById && document.getElementById('help-menu-update'));
+    helpMenuUpdateText = helpMenuUpdateText || (document && document.getElementById && document.getElementById('help-menu-update-text'));
+    btnHelpMenuNotes = btnHelpMenuNotes || (document && document.getElementById && document.getElementById('help-menu-notes'));
+    btnHelpMenuWelcome = btnHelpMenuWelcome || (document && document.getElementById && document.getElementById('help-menu-welcome'));
+    btnHelpMenuShortcuts = btnHelpMenuShortcuts || (document && document.getElementById && document.getElementById('help-menu-shortcuts'));
+    btnHelpMenuAbout = btnHelpMenuAbout || (document && document.getElementById && document.getElementById('help-menu-about'));
+
+    if (btnHelp && helpMenu && window.A11y && typeof window.A11y.bindPopover === 'function') {
+      btnHelp.onclick = null;
+      helpMenuController = window.A11y.bindPopover({
+        trigger: btnHelp,
+        popover: helpMenu,
+        onOpen: () => prepareHelpMenuOpen(),
+        position: positionHelpMenu,
+        initialFocus: () => (updateState.status === 'newer' ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout)),
+        restoreFocus: restoreHelpMenuFocus
+      });
+      helpMenu.addEventListener('keydown', handleHelpMenuArrowKey);
+    }
+    if (btnHelpMenuWelcome) {
+      btnHelpMenuWelcome.onclick = () => {
+        closeHelpMenu(false);
+        openWelcomeNoteTab();
+      };
+    }
+    if (btnHelpMenuShortcuts) {
+      btnHelpMenuShortcuts.onclick = () => {
+        closeHelpMenu(false);
+        openSettings('shortcuts');
+      };
+    }
+    if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
+    if (btnHelpMenuNotes) {
+      btnHelpMenuNotes.onclick = () => {
+        closeHelpMenu(true);
+        openExternalUrl(updateState.url || releaseNotesUrlFor(updateState.latest));
+      };
+    }
+  }
+
+  bindHelpMenuOnce();
+  if (btnHelp && !helpMenuController) {
+    btnHelp.onclick = () => { openHelpMenu(); };
   }
 
   function closeHelpMenu(refocus) {
@@ -25778,7 +26139,15 @@ OUTPUT FORMAT:
     if (refocus) restoreHelpMenuFocus();
   }
 
-  function openHelpMenu() {
+  async function openHelpMenu() {
+    if (!helpMenu) {
+      try {
+        await ensureModalHydrated('help-menu', 'partials/help-menu.html', bindHelpMenuOnce);
+      } catch (_) {
+        openAboutDialog();
+        return;
+      }
+    }
     if (!helpMenu) {
       openAboutDialog();
       return;
@@ -25818,26 +26187,6 @@ OUTPUT FORMAT:
     document.addEventListener('keydown', helpMenuHandlers.key, true);
     const first = known ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout);
     if (first && typeof first.focus === 'function') first.focus();
-  }
-
-  if (btnHelpMenuWelcome) {
-    btnHelpMenuWelcome.onclick = () => {
-      closeHelpMenu(false);
-      openWelcomeNoteTab();
-    };
-  }
-  if (btnHelpMenuShortcuts) {
-    btnHelpMenuShortcuts.onclick = () => {
-      closeHelpMenu(false);
-      openSettings('shortcuts');
-    };
-  }
-  if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
-  if (btnHelpMenuNotes) {
-    btnHelpMenuNotes.onclick = () => {
-      closeHelpMenu(true);
-      openExternalUrl(updateState.url || releaseNotesUrlFor(updateState.latest));
-    };
   }
 
   // ---- Support for the JSON-RPC writes (window.__sykiRPC below; the Go side is app_rpc.go and app_rpc_write.go) ----
