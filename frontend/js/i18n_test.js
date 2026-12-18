@@ -455,4 +455,282 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
   assert.ok(p1 && p2);
 }
 
-console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n, lazy locale & fallback verified)`);
+// 9. Static HTML contract: reject any data-i18n element wrapping child element tags in index.html & partials
+{
+  const VOID_TAGS = new Set([
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
+    'link', 'meta', 'param', 'source', 'track', 'wbr',
+  ]);
+
+  function findDataI18nContainerViolations(html, fileLabel) {
+    const violations = [];
+    // Strip HTML comments while preserving newlines so line numbers stay accurate
+    const cleaned = html.replace(/<!--[\s\S]*?-->/g, (m) => m.replace(/[^\n]/g, ' '));
+    const tagRe = /<\/?([A-Za-z][A-Za-z0-9-]*)([^<>]*)>/g;
+    const stack = [];
+    let match;
+    while ((match = tagRe.exec(cleaned)) !== null) {
+      const fullTag = match[0];
+      const tagName = match[1].toLowerCase();
+      const attrs = match[2] || '';
+      const isClosing = fullTag.startsWith('</');
+      const isSelfClosing = fullTag.endsWith('/>') || VOID_TAGS.has(tagName);
+
+      if (isClosing) {
+        for (let i = stack.length - 1; i >= 0; i--) {
+          if (stack[i].tagName === tagName) {
+            stack.length = i;
+            break;
+          }
+        }
+        continue;
+      }
+
+      // If any open ancestor has data-i18n, this child element tag would be wiped by textContent assignment
+      for (let i = 0; i < stack.length; i++) {
+        if (stack[i].dataI18nKey && !stack[i].reported) {
+          stack[i].reported = true;
+          violations.push({
+            file: fileLabel,
+            line: stack[i].line,
+            tag: stack[i].tagName,
+            id: stack[i].id,
+            key: stack[i].dataI18nKey,
+            childTag: tagName,
+          });
+        }
+      }
+
+      if (!isSelfClosing) {
+        const i18nMatch = attrs.match(/\bdata-i18n\s*=\s*(?:"([^"]+)"|'([^']+)')/);
+        const idMatch = attrs.match(/\bid\s*=\s*(?:"([^"]+)"|'([^']+)')/);
+        const line = cleaned.slice(0, match.index).split('\n').length;
+        stack.push({
+          tagName,
+          dataI18nKey: i18nMatch ? (i18nMatch[1] || i18nMatch[2]) : null,
+          id: idMatch ? (idMatch[1] || idMatch[2]) : null,
+          line,
+          reported: false,
+        });
+      }
+    }
+    return violations;
+  }
+
+  // Self-test: synthetic outer data-i18n wrapping <svg> and <span> must be rejected
+  {
+    const badHtml = '<div id="preview-badge" data-i18n="preview"><svg><circle cx="12" cy="12" r="3"/></svg><span data-i18n="preview">Preview</span></div>';
+    const goodHtml = '<div id="preview-badge" data-i18n-title="preview"><svg><circle cx="12" cy="12" r="3"/></svg><span data-i18n="preview">Preview</span></div>';
+    const badHits = findDataI18nContainerViolations(badHtml, 'synthetic-bad.html');
+    assert.equal(badHits.length, 1, 'HTML scanner must reject data-i18n element wrapping child tags');
+    assert.equal(badHits[0].id, 'preview-badge');
+    assert.equal(badHits[0].key, 'preview');
+    assert.equal(badHits[0].childTag, 'svg');
+    assert.deepEqual(
+      findDataI18nContainerViolations(goodHtml, 'synthetic-good.html'),
+      [],
+      'HTML scanner must allow data-i18n-title on container and data-i18n on leaf span'
+    );
+  }
+
+  const frontendDir = path.join(__dirname, '..');
+  const htmlFiles = [path.join(frontendDir, 'index.html')];
+  const partialsDir = path.join(frontendDir, 'partials');
+  if (fs.existsSync(partialsDir)) {
+    for (const entry of fs.readdirSync(partialsDir).sort()) {
+      if (entry.endsWith('.html')) htmlFiles.push(path.join(partialsDir, entry));
+    }
+  }
+  const allViolations = [];
+  for (const filePath of htmlFiles) {
+    const rel = path.relative(frontendDir, filePath).replace(/\\/g, '/');
+    const html = fs.readFileSync(filePath, 'utf8');
+    allViolations.push(...findDataI18nContainerViolations(html, rel));
+  }
+  assert.deepEqual(
+    allViolations,
+    [],
+    `Elements with data-i18n must not wrap child element tags (translateDomSubtree overwrites textContent):\n${allViolations.map((v) => `  ${v.file}:${v.line} <${v.tag}${v.id ? ` id="${v.id}"` : ''} data-i18n="${v.key}"> wraps <${v.childTag}>`).join('\n')}`
+  );
+
+  // Specifically verify #preview-badge keeps its eye <svg> and inner <span data-i18n="preview">
+  const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
+  const previewBadgeMatch = indexHtml.match(/<div\b[^>]*\bid="preview-badge"[^>]*>([\s\S]*?)<\/div>/);
+  assert.ok(previewBadgeMatch, 'Expected #preview-badge in frontend/index.html');
+  assert.ok(
+    !/\bdata-i18n\s*=/.test(previewBadgeMatch[0].slice(0, previewBadgeMatch[0].indexOf('>') + 1)),
+    '#preview-badge outer <div> must not declare data-i18n'
+  );
+  assert.ok(previewBadgeMatch[1].includes('<svg'), '#preview-badge must keep its eye <svg> icon');
+  assert.match(previewBadgeMatch[1], /<span\b[^>]*\bdata-i18n="preview"[^>]*>/, '#preview-badge must keep data-i18n="preview" on its inner <span>');
+}
+
+// 10. Deferred menu & popover hydration contract: translates both text and title attributes for all locales (en & ja)
+{
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const frontendDir = path.join(__dirname, '..');
+
+  // 10a. Verify deferred menu/popover ensureModalHydrated calls do not pass skipTitles: true
+  const deferredMenuIds = [
+    'context-menu',
+    'ctx-format-submenu',
+    'tab-context-menu',
+    'agent-tab-context-menu',
+    'status-context-menu',
+    'encoding-popover',
+    'zoom-popover',
+  ];
+  for (const id of deferredMenuIds) {
+    const callRe = new RegExp(`ensureModalHydrated\\(\\s*['"]${id}['"][\\s\\S]*?\\);`);
+    const callMatch = appSrc.match(callRe);
+    assert.ok(callMatch, `Expected ensureModalHydrated call for #${id} in frontend/js/app.js`);
+    assert.ok(
+      !/skipTitles\s*:\s*true/.test(callMatch[0]),
+      `ensureModalHydrated('${id}', ...) must not pass skipTitles: true`
+    );
+  }
+
+  // 10b. Execute real translateDomSubtree + ensureModalHydrated from app.js against actual partial HTMLs in en and ja
+  const tStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
+  const tEnd = appSrc.indexOf('\n  let deferredModalI18nPending', tStart);
+  assert.ok(tStart > 0 && tEnd > tStart, 'Expected translateDomSubtree in frontend/js/app.js');
+
+  const hStart = appSrc.indexOf('  function ensureModalHydrated(');
+  const hEnd = appSrc.indexOf('\n  if (window.TaskManager &&', hStart);
+  assert.ok(hStart > 0 && hEnd > hStart, 'Expected ensureModalHydrated in frontend/js/app.js');
+
+  function parsePartialElements(html) {
+    const elements = [];
+    const openRe = /<([A-Za-z][A-Za-z0-9-]*)\b([^<>]*)>([^<]*)/g;
+    let m;
+    while ((m = openRe.exec(html)) !== null) {
+      const attrs = {};
+      const attrRe = /([A-Za-z0-9_-]+)\s*=\s*"([^"]*)"/g;
+      let am;
+      while ((am = attrRe.exec(m[2])) !== null) {
+        attrs[am[1]] = am[2];
+      }
+      if (!attrs['data-i18n'] && !attrs['data-i18n-title'] && !attrs['data-i18n-placeholder'] && !attrs['data-i18n-aria-label'] && !attrs.id) {
+        continue;
+      }
+      elements.push({
+        tag: m[1].toLowerCase(),
+        id: attrs.id || '',
+        textContent: m[3].trim(),
+        title: attrs.title || '',
+        placeholder: attrs.placeholder || '',
+        _attrs: attrs,
+        getAttribute(name) { return Object.prototype.hasOwnProperty.call(this._attrs, name) ? this._attrs[name] : null; },
+        setAttribute(name, val) { this._attrs[name] = String(val); },
+      });
+    }
+    return elements;
+  }
+
+  async function hydratePartialInLocale(modalId, partialRelPath, lang) {
+    const html = fs.readFileSync(path.join(frontendDir, partialRelPath), 'utf8');
+    let hydratedRoot = null;
+    const fakeDoc = {
+      getElementById(id) {
+        if (id === modalId) return hydratedRoot;
+        if (id === 'app') {
+          return {
+            appendChild(frag) {
+              const allNodes = parsePartialElements(frag._html);
+              const rootNode = allNodes.find((n) => n.id === modalId) || {
+                id: modalId,
+                textContent: '',
+                title: '',
+                placeholder: '',
+                _attrs: {},
+                getAttribute() { return null; },
+                setAttribute() {},
+              };
+              const descendants = allNodes.filter((n) => n !== rootNode);
+              rootNode.querySelectorAll = (sel) => {
+                const attrMatch = sel.match(/^\[([a-z0-9-]+)\]$/i);
+                if (!attrMatch) return [];
+                return descendants.filter((n) => n.getAttribute(attrMatch[1]) !== null);
+              };
+              rootNode._descendants = descendants;
+              hydratedRoot = rootNode;
+            },
+          };
+        }
+        return null;
+      },
+      createElement() {
+        const tpl = { _html: '', content: {} };
+        Object.defineProperty(tpl, 'innerHTML', {
+          set(v) { tpl._html = v; tpl.content = { _html: v }; },
+          get() { return tpl._html; },
+        });
+        return tpl;
+      },
+    };
+    const ctx = {
+      Promise,
+      Map,
+      modalHydrationPromises: new Map(),
+      ensureDeferredBootCss: async () => {},
+      ensureDeferredBootScripts: async () => {},
+      fetch: async () => ({ ok: true, status: 200, text: async () => html }),
+      document: fakeDoc,
+      window: {},
+      config: { general: { language: lang } },
+      updateShortcutLabels: () => {},
+      t: (key) => (I18N[lang] && I18N[lang][key]) || key,
+    };
+    vm.runInNewContext(
+      `${appSrc.slice(tStart, tEnd)}\n${appSrc.slice(hStart, hEnd)}\nthis.ensureModalHydrated = ensureModalHydrated;`,
+      ctx
+    );
+    return await ctx.ensureModalHydrated(modalId, partialRelPath);
+  }
+
+  (async () => {
+    // Three context menus with hardcoded Japanese defaults must translate all 32 labels to English on en hydration
+    const menuPartials = [
+      ['tab-context-menu', 'partials/tab-context-menu.html'],
+      ['agent-tab-context-menu', 'partials/agent-tab-context-menu.html'],
+      ['status-context-menu', 'partials/status-context-menu.html'],
+    ];
+    let totalTranslatedMenuItems = 0;
+    for (const [id, partialPath] of menuPartials) {
+      const enRoot = await hydratePartialInLocale(id, partialPath, 'en');
+      const enItems = enRoot.querySelectorAll('[data-i18n]');
+      assert.ok(enItems.length > 0, `Expected data-i18n items in ${partialPath}`);
+      for (const item of enItems) {
+        const key = item.getAttribute('data-i18n');
+        assert.equal(item.textContent, I18N.en[key], `EN hydration of #${id} must translate ${key}`);
+        assert.ok(
+          !/[\u3040-\u30ff\u4e00-\u9faf]/.test(item.textContent),
+          `EN hydration of #${id} (${key}) must not leave Japanese text: ${item.textContent}`
+        );
+        totalTranslatedMenuItems++;
+      }
+
+      const jaRoot = await hydratePartialInLocale(id, partialPath, 'ja');
+      for (const item of jaRoot.querySelectorAll('[data-i18n]')) {
+        const key = item.getAttribute('data-i18n');
+        assert.equal(item.textContent, I18N.ja[key], `JA hydration of #${id} must translate ${key}`);
+      }
+    }
+    assert.equal(totalTranslatedMenuItems, 32, 'Expected 32 localized items across the three deferred context menus');
+
+    // Zoom popover must translate data-i18n-title attributes on hydration in both ja and en
+    for (const lang of ['ja', 'en']) {
+      const zoomRoot = await hydratePartialInLocale('zoom-popover', 'partials/zoom-popover.html', lang);
+      const byId = new Map(zoomRoot._descendants.filter((n) => n.id).map((n) => [n.id, n]));
+      assert.equal(byId.get('zoom-pop-out').title, I18N[lang].zoomOutTitle, `${lang} hydration must translate #zoom-pop-out title`);
+      assert.equal(byId.get('zoom-pop-in').title, I18N[lang].zoomInTitle, `${lang} hydration must translate #zoom-pop-in title`);
+      assert.equal(byId.get('zoom-pop-reset').title, I18N[lang].zoomResetTitle, `${lang} hydration must translate #zoom-pop-reset title`);
+      assert.equal(byId.get('zoom-pop-reset').textContent, I18N[lang].zoomResetBtn, `${lang} hydration must translate #zoom-pop-reset label`);
+    }
+
+    console.log(`PASS: i18n_test (0 duplicate keys, ${enKeys.length} en/ja keys in parity, active strings, SykiI18n, lazy locale, HTML data-i18n containers & deferred menu hydration verified)`);
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}
