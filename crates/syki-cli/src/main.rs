@@ -385,6 +385,36 @@ fn try_send_plugin_ipc(env: &RuntimeEnv, args: &[String]) -> Result<Value, Strin
     }
 }
 
+fn run_buffer_write(
+    env: &RuntimeEnv,
+    args: &[String],
+    subcmd: &str,
+    method: &str,
+) -> Result<(), String> {
+    let mut rest: Vec<String> = args.iter().skip(1).cloned().collect();
+    if rest.is_empty() {
+        return Err(format!("usage: syki-cli buffer {subcmd} <text|-> [tabId]"));
+    }
+    if rest.first().map(String::as_str) == Some("-") {
+        let limit = JsonConfigStore::new(env.data_dir.join("config.json")).max_pipe_size_bytes();
+        let input = read_capped_stdin(limit)?;
+        if input.text.trim().is_empty() {
+            return Err("empty stdin input; buffer was not modified".to_string());
+        }
+        rest[0] = input.text;
+    }
+    let res = try_send_ipc(
+        env,
+        "",
+        method,
+        json!({ "args": rest }),
+        String::new(),
+        String::new(),
+    )?;
+    println!("{res}");
+    Ok(())
+}
+
 fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
     let env = RuntimeEnv::from_env();
     match cmd {
@@ -553,40 +583,8 @@ fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
                 println!("{res}");
                 Ok(())
             }
-            Some("set") => {
-                let mut rest: Vec<String> = args.iter().skip(1).cloned().collect();
-                if rest.is_empty() {
-                    return Err("usage: syki-cli buffer set <text|-> [tabId]".to_string());
-                }
-                if rest.first().map(String::as_str) == Some("-") {
-                    let limit = JsonConfigStore::new(env.data_dir.join("config.json")).max_pipe_size_bytes();
-                    let input = read_capped_stdin(limit)?;
-                    if input.text.trim().is_empty() {
-                        return Err("empty stdin input; buffer was not modified".to_string());
-                    }
-                    rest[0] = input.text;
-                }
-                let res = try_send_ipc(&env, "", "buffer.set", json!({ "args": rest }), String::new(), String::new())?;
-                println!("{res}");
-                Ok(())
-            }
-            Some("append") => {
-                let mut rest: Vec<String> = args.iter().skip(1).cloned().collect();
-                if rest.is_empty() {
-                    return Err("usage: syki-cli buffer append <text|-> [tabId]".to_string());
-                }
-                if rest.first().map(String::as_str) == Some("-") {
-                    let limit = JsonConfigStore::new(env.data_dir.join("config.json")).max_pipe_size_bytes();
-                    let input = read_capped_stdin(limit)?;
-                    if input.text.trim().is_empty() {
-                        return Err("empty stdin input; buffer was not modified".to_string());
-                    }
-                    rest[0] = input.text;
-                }
-                let res = try_send_ipc(&env, "", "buffer.append", json!({ "args": rest }), String::new(), String::new())?;
-                println!("{res}");
-                Ok(())
-            }
+            Some("set") => run_buffer_write(&env, args, "set", "buffer.set"),
+            Some("append") => run_buffer_write(&env, args, "append", "buffer.append"),
             _ => Err("usage: syki-cli buffer <get [tabId] | set <text> [tabId] | append <text|-> [tabId]>".to_string()),
         },
         "ocr" => {

@@ -1043,7 +1043,7 @@
     const st = stateOf(editor);
     const limit = (typeof maxChars === 'number' && maxChars > 0) ? maxChars : MAX_CHARS;
     if (limit > st.lastMaxChars) st.lastMaxChars = limit;
-    if (typeof text !== 'string' || text.length === 0) {
+    function resetGutterWrapState() {
       cancelPendingReconcile(st);
       st.pendingDeferred = null;
       st.pendingChunk = null;
@@ -1057,6 +1057,9 @@
       st.wrappedCount = 0;
       return null;
     }
+    if (typeof text !== 'string' || text.length === 0) {
+      return resetGutterWrapState();
+    }
     if (text.length > limit) {
       // If a caller previously requested a higher limit (e.g. exactRowsFor up to
       // CHAR_MIRROR_FULL_LIMIT), let default MAX_CHARS gutter queries return null without
@@ -1064,18 +1067,7 @@
       if (maxChars === undefined && text.length <= st.lastMaxChars) {
         return null;
       }
-      cancelPendingReconcile(st);
-      st.pendingDeferred = null;
-      st.pendingChunk = null;
-      st.pendingChunkCtx = null;
-      st.lastText = text;
-      st.lastWidth = -1;
-      st.lastFontSize = fontSizeInline;
-      st.lastRows = null;
-      st.unwrappedLines = 0;
-      st.lineCheckpoints = null;
-      st.wrappedCount = 0;
-      return null;
+      return resetGutterWrapState();
     }
     const hasResizeObserver = typeof global.ResizeObserver === 'function';
     let width;
@@ -1188,7 +1180,7 @@
       const totalLines = diff.startLine + newChangedLines + diff.suffixLineCount;
       const lineDelta = newChangedLines - diff.prevChangedLines;
 
-      if (st.lastRows === null && scan.long.length === 0) {
+      function commitUnwrappedGutterState(clearLastRows) {
         cancelPendingReconcile(st);
         st.pendingDeferred = null;
         st.pendingChunk = null;
@@ -1197,9 +1189,14 @@
         st.lastText = text;
         st.lastWidth = width;
         st.lastFontSize = fontSizeInline;
+        if (clearLastRows) st.lastRows = null;
         st.unwrappedLines = totalLines;
         st.wrappedCount = 0;
         return null;
+      }
+
+      if (st.lastRows === null && scan.long.length === 0) {
+        return commitUnwrappedGutterState(false);
       }
 
       // Build changed-range row counts (defaults to 1).
@@ -1262,18 +1259,7 @@
       const wrappedCount = Math.max(0, st.wrappedCount - prevChangedWrapped + newChangedWrapped);
 
       if (wrappedCount === 0 && mergedDeferred.length === 0 && mergedChunk.length === 0 && scan.long.length === 0) {
-        cancelPendingReconcile(st);
-        st.pendingDeferred = null;
-        st.pendingChunk = null;
-        st.pendingChunkCtx = null;
-        updateLineCheckpoints(st, text, diff, newChangedLines, text.length - prevTextLen);
-        st.lastText = text;
-        st.lastWidth = width;
-        st.lastFontSize = fontSizeInline;
-        st.lastRows = null;
-        st.unwrappedLines = totalLines;
-        st.wrappedCount = 0;
-        return null;
+        return commitUnwrappedGutterState(true);
       }
 
       let result;

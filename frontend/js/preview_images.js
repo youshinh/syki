@@ -54,17 +54,9 @@
     }
   }
 
-  // `//host/share/x.png`, `\\host\share\x.png`, mixed-slash UNC (`/\`, `\/`), and Windows device-namespace
-  // prefixes (`\??\`, `\\?\`, `\\.\`) name a remote or device path. Windows would open SMB paths over the
-  // network (and offer the user's credentials to that host), so a preview never asks for one.
-  function isNetworkPath(p) {
-    const trimmed = String(p || '').trim();
-    return /^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed);
-  }
-
-  function hasParentTraversal(p) {
-    return String(p || '').split(/[\\/]/).includes('..');
-  }
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+  function isNetworkPath(p) { return _platform.isNetworkPath(p); }
+  function hasParentTraversal(p) { return _platform.hasParentTraversal(p); }
 
   function isApiImageUrl(p) {
     return /^\/api\/image(?:[/?#]|$)/i.test(String(p || '').trim());

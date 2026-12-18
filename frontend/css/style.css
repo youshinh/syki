@@ -1365,25 +1365,6 @@ body[data-view="preview"] .tab-index {
   box-sizing: border-box;
 }
 
-/* The page that has the keyboard (two pages on screen: a pair of editors, or an editor with its preview): a 2px line of the accent along the top
-   edge of that page, over the header bar (z-index above the bar's 100, so it does not fade with it and no text is struck through when the
-   bar is away). No frame, no outline: the colour step and the shadow are what separate the pages now. The class is toggled by app.js
-   (updatePaneFocusClasses) and the RPC tests read it. */
-body[data-view="pair"] #editor-pane.pane-focused::before,
-body[data-view="pair"] #secondary-pane.pane-focused::before,
-body[data-view="side"] #editor-pane.pane-focused::before,
-body[data-view="side"] #secondary-pane.pane-focused::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 0;
-  height: 2px;
-  background: var(--pane-focus);
-  pointer-events: none;
-  z-index: calc(var(--z-chrome) + 1);
-}
-
 /* The divider between two pages. It is a separator the mouse drags and the keyboard moves (app.js initPaneResizer; role="separator" in the
    page). Its width is --split-w, and so is what the left page leaves out of its own basis (applySplitRatio: calc((100% - --split-w) * ratio)),
    which is why two pages are equal at 50:50 whatever the divider looks like:
@@ -1992,11 +1973,10 @@ body[data-view="preview"] #preview-pane.html-mode {
 }
 
 /* The tag is a sibling after the pane, so it exists only while the pane is shown, and not over an HTML page. */
-.preview-badge {
-  display: none;
-  position: absolute;
-  right: 24px;
-  z-index: 6;
+.preview-badge,
+body[data-view="side"] .secondary-preview-badge:not([hidden]) {
+  align-items: center;
+  gap: 5px;
   padding: 2px 9px;
   border-radius: 999px;
   background: var(--accent-color);
@@ -2007,13 +1987,19 @@ body[data-view="preview"] #preview-pane.html-mode {
   letter-spacing: 0.04em;
   opacity: 0.95;
   pointer-events: none;
-  user-select: none !important;
-  -webkit-user-select: none !important;
-  align-items: center;
-  gap: 5px;
 }
 
-.preview-badge svg {
+.preview-badge {
+  display: none;
+  position: absolute;
+  right: 24px;
+  z-index: 6;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+.preview-badge svg,
+.secondary-preview-badge svg {
   flex-shrink: 0;
 }
 
@@ -2028,24 +2014,8 @@ body[data-view="preview"] #preview-pane.html-mode {
 
 body[data-view="side"] .secondary-preview-badge:not([hidden]) {
   display: inline-flex !important;
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--accent-color);
-  color: var(--text-badge);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 14px;
-  letter-spacing: 0.04em;
-  opacity: 0.95;
   user-select: none;
   -webkit-user-select: none;
-  pointer-events: none;
-}
-
-.secondary-preview-badge svg {
-  flex-shrink: 0;
 }
 
 body[data-view="side"] .secondary-pane-container.pane-compact .secondary-preview-badge:not([hidden]) {
@@ -2161,13 +2131,6 @@ body:not([data-view="side"]) #btn-secondary-sync {
   body[data-view="side"] .secondary-preview-pane:not(.html-mode) {
     border: 1px solid CanvasText;
     box-shadow: none;
-  }
-
-  body[data-view="pair"] #editor-pane.pane-focused::before,
-  body[data-view="pair"] #secondary-pane.pane-focused::before,
-  body[data-view="side"] #editor-pane.pane-focused::before,
-  body[data-view="side"] #secondary-pane.pane-focused::before {
-    background: Highlight;
   }
 
   .pane-header {
@@ -5587,10 +5550,8 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   padding: 0 12px;
   border-top: 1px solid var(--panel-line);
 }
-.scraps-filter-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+.scraps-filter-btn,
+.scraps-filter-chip {
   height: 22px;
   padding: 0 8px;
   border: 1px solid var(--border-color);
@@ -5601,6 +5562,11 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   font-size: 12px;
   white-space: nowrap;
   cursor: pointer;
+}
+.scraps-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .scraps-filter-btn svg {
   flex-shrink: 0;
@@ -5647,19 +5613,9 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
   gap: 4px;
 }
 .scraps-filter-chip {
-  height: 22px;
   max-width: 100%;
-  padding: 0 8px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  cursor: pointer;
 }
 .scraps-filter-chip:hover:not(:disabled) {
   color: var(--text-main);

@@ -30,5 +30,5 @@ pub(crate) mod test_http;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod ui_locale;
-pub mod verified_download;
+pub(crate) mod verified_download;
 pub mod webview_host;

@@ -2469,6 +2469,76 @@ async function runDomPointermoveTests() {
       wrapA.isConnected = false;
       await ImageDraw.flushActiveDrawings(paneA);
     }
+
+    // 15. .img-draw-local-tooltip aria-describedby, hoverable CSS, Escape dismissal, and state reset
+    {
+      const root = new FakeEl('div');
+      const img1 = new FakeEl('img');
+      img1.src = 'https://example.com/a.png';
+      const img2 = new FakeEl('img');
+      img2.src = 'https://example.com/b.png';
+      root.appendChild(img1);
+      root.appendChild(img2);
+
+      const styleEl = fakeDoc.getElementById('syki-img-draw-style');
+      assert.ok(styleEl, 'style element must be injected');
+      assert.ok(styleEl.textContent.includes('visibility:hidden;pointer-events:none;opacity:0;'), 'closed local tooltip must be visibility:hidden and pointer-events:none');
+      assert.ok(styleEl.textContent.includes('.img-draw-local-tooltip::before{content:"";position:absolute;top:-6px;left:0;right:0;height:6px;}'), 'local tooltip must include 6px ::before hit-bridge');
+      assert.ok(styleEl.textContent.includes('.img-draw-btn-wrap:not(.is-tooltip-dismissed):hover .img-draw-local-tooltip,.img-draw-btn-wrap:not(.is-tooltip-dismissed):focus-within .img-draw-local-tooltip{opacity:1;visibility:visible;pointer-events:auto;}'), 'open local tooltip must be gated by :not(.is-tooltip-dismissed) and set visibility:visible;pointer-events:auto');
+
+      ImageDraw.enhancePreviewImages(root, { t });
+
+      const wraps = root.querySelectorAll('.img-draw-btn-wrap');
+      assert.strictEqual(wraps.length, 2, 'both non-local images must render .img-draw-btn-wrap');
+      const ids = new Set();
+      for (const drawWrap of wraps) {
+        assert.strictEqual(drawWrap.title, '', 'drawWrap must not have duplicate native title attribute');
+        const btnDraw = drawWrap.querySelector('button');
+        const tip = drawWrap.querySelector('.img-draw-local-tooltip');
+        assert.ok(tip && tip.id, 'local tooltip must have a unique id');
+        assert.strictEqual(tip.getAttribute('role'), 'tooltip', 'local tooltip must have role="tooltip"');
+        assert.strictEqual(btnDraw.getAttribute('aria-describedby'), tip.id, 'disabled Draw button must reference tooltip via aria-describedby');
+        ids.add(tip.id);
+      }
+      assert.strictEqual(ids.size, 2, 'each local tooltip must have a distinct id');
+
+      // Escape with no local tooltip open must NOT stop propagation or prevent default
+      const idleEsc = fakeDoc.dispatchEvent('keydown', {
+        key: 'Escape',
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; }
+      });
+      assert.strictEqual(idleEsc.defaultPrevented, false, 'Escape without open tooltip must not preventDefault');
+      assert.strictEqual(idleEsc.propagationStopped, false, 'Escape without open tooltip must not stopPropagation');
+
+      // Hovering drawWrap and pressing Escape adds .is-tooltip-dismissed
+      const drawWrap0 = wraps[0];
+      drawWrap0.dispatchEvent('mouseenter');
+      const hoverEsc = fakeDoc.dispatchEvent('keydown', {
+        key: 'Escape',
+        defaultPrevented: false,
+        propagationStopped: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopPropagation() { this.propagationStopped = true; }
+      });
+      assert.strictEqual(drawWrap0.classList.contains('is-tooltip-dismissed'), true, 'Escape must dismiss hovered local tooltip via .is-tooltip-dismissed');
+      assert.strictEqual(hoverEsc.defaultPrevented, true, 'Escape dismissing open tooltip should preventDefault');
+      assert.strictEqual(hoverEsc.propagationStopped, true, 'Escape dismissing open tooltip should stopPropagation');
+
+      // mouseleave resets .is-tooltip-dismissed
+      drawWrap0.dispatchEvent('mouseleave');
+      assert.strictEqual(drawWrap0.classList.contains('is-tooltip-dismissed'), false, 'mouseleave must clear .is-tooltip-dismissed');
+
+      // focusin + Escape dismisses; focusout outside resets .is-tooltip-dismissed
+      const drawWrap1 = wraps[1];
+      drawWrap1.dispatchEvent('focusin');
+      fakeDoc.dispatchEvent('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
+      assert.strictEqual(drawWrap1.classList.contains('is-tooltip-dismissed'), true, 'Escape must dismiss focused local tooltip');
+      drawWrap1.dispatchEvent('focusout', { relatedTarget: null });
+      assert.strictEqual(drawWrap1.classList.contains('is-tooltip-dismissed'), false, 'focusout must clear .is-tooltip-dismissed');
+    }
   } finally {
     global.document = prevDoc;
     global.window = prevWin;

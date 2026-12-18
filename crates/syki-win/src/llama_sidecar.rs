@@ -660,10 +660,10 @@ impl LlamaSidecar {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::AtomicU32;
+    use std::sync::atomic::{AtomicU32, AtomicUsize};
     use std::sync::{Arc, Barrier};
 
-    use crate::test_support::{assert_concurrent_sidecar_startup, spawn_dummy_child};
+    use crate::test_support::spawn_dummy_child;
 
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
@@ -752,8 +752,56 @@ mod tests {
         let sidecar = test_sidecar("/v1/completions");
         let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
 
-        let url = assert_concurrent_sidecar_startup(&sidecar, "test-concurrent.gguf");
-        assert!(url.ends_with("/v1/completions"));
+        let spawn_count = AtomicUsize::new(0);
+        let start_barrier = Barrier::new(2);
+        let model = PathBuf::from("test-concurrent.gguf");
+
+        let (lease1, lease2) = std::thread::scope(|s| {
+            let mut handles = Vec::with_capacity(2);
+            for _ in 0..2 {
+                let mp = model.clone();
+                let sidecar_ref = &sidecar;
+                let spawn_ref = &spawn_count;
+                let barrier_ref = &start_barrier;
+                handles.push(s.spawn(move || {
+                    barrier_ref.wait();
+                    sidecar_ref.ensure_running_with(
+                        mp,
+                        |_, _| {
+                            spawn_ref.fetch_add(1, Ordering::SeqCst);
+                            spawn_dummy_child()
+                        },
+                        |_, _, _| {
+                            std::thread::sleep(Duration::from_millis(150));
+                            Ok(())
+                        },
+                    )
+                }));
+            }
+            let lease1 = handles
+                .remove(0)
+                .join()
+                .expect("thread 1 panicked")
+                .unwrap();
+            let lease2 = handles
+                .remove(0)
+                .join()
+                .expect("thread 2 panicked")
+                .unwrap();
+            (lease1, lease2)
+        });
+
+        assert_eq!(
+            lease1.url(),
+            lease2.url(),
+            "both concurrent callers must receive the same URL"
+        );
+        assert_eq!(
+            spawn_count.load(Ordering::SeqCst),
+            1,
+            "concurrent cold starts must spawn only one child process"
+        );
+        assert!(lease1.url().ends_with("/v1/completions"));
     }
 
     #[test]
