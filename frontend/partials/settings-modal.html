@@ -158,26 +158,6 @@
               </select>
               <small data-i18n="splitBoundaryHint">The divider in the middle of a split window. Drag it, or focus it and use the arrow keys, to change the widths.</small>
             </div>
-            <div class="form-group">
-              <label for="cfg-mermaid-tone" data-i18n="mermaidToneLabel">Diagram (Mermaid) colors:</label>
-              <select id="cfg-mermaid-tone" class="form-select">
-                <option value="auto" data-i18n="mermaidToneAuto">Follow the look (default)</option>
-                <option value="dark" data-i18n="mermaidToneDark">Dark</option>
-                <option value="light" data-i18n="mermaidToneLight">Light (white background)</option>
-                <option value="neutral" data-i18n="mermaidToneNeutral">Gray</option>
-                <option value="forest" data-i18n="mermaidToneForest">Green (white background)</option>
-              </select>
-              <small data-i18n="mermaidToneHint">If a diagram is hard to read, choose a light tone. The button on each diagram in the preview switches between dark and light.</small>
-            </div>
-            <div class="form-group">
-              <label for="cfg-diagram-detail" data-i18n="diagramDetailLabel">Diagram detail level:</label>
-              <select id="cfg-diagram-detail" class="form-select">
-                <option value="simplified" data-i18n="diagramDetailSimplified">Simplified (summary, up to 7 nodes)</option>
-                <option value="balanced" data-i18n="diagramDetailBalanced" selected>Balanced (standard, up to 12 nodes, default)</option>
-                <option value="faithful" data-i18n="diagramDetailFaithful">Faithful (comprehensive, up to 20 nodes)</option>
-              </select>
-              <small data-i18n="diagramDetailHint">Controls how much detail the AI includes when converting text to diagrams.</small>
-            </div>
             <div class="settings-subhead" data-i18n="subheadCursor">Cursor</div>
             <div class="form-group inline-group" style="margin-top: 10px;">
               <label>
@@ -235,6 +215,12 @@
                 <input type="checkbox" id="cfg-paste-html-md" checked> <span data-i18n="pasteHtmlMdLabel">Ctrl+V turns web, Word and Excel content into Markdown</span>
               </label>
               <small data-i18n="pasteHtmlMdHint">Only content with structure (tables, headings, lists, links). Code and logs from editors and terminals stay as they are. Ctrl+Shift+V always pastes as it is. When off, it is the other way round: Ctrl+V pastes plain text and Ctrl+Shift+V converts.</small>
+            </div>
+            <div class="form-group inline-group">
+              <label>
+                <input type="checkbox" id="cfg-paste-image-ocr" checked> <span data-i18n="pasteImageOcrLabel">Automatically transcribe pasted images (Ctrl+V) using Gemini OCR</span>
+              </label>
+              <small data-i18n="pasteImageOcrHint">When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).</small>
             </div>
             <div class="form-group" style="margin-top: 10px;">
               <label for="cfg-comment-style" data-i18n="commentStyleLabel">Toggle comment writes:</label>
@@ -509,30 +495,6 @@
               </label>
             </div>
 
-            <!-- Local diagram model card (visible directly in AI Models tab) -->
-            <div id="syki-diagram-local-box" class="ai-frame-card" data-basic>
-              <div class="ai-frame-title" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                <span data-i18n="sykiDiagramCardTitle">Local diagram model (~510 MB)</span>
-                <span id="diagram-local-status" class="diagram-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="sykiDiagramStatusChecking">Checking local diagram model...</span>
-              </div>
-              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px;">
-                <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download diagram model (~510 MB)</button>
-                <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
-                <button type="button" id="btn-diagram-remove" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="localRemoveBtn">Remove</button>
-                <span id="diagram-local-busy-note" class="settings-immediate-note hidden" role="status" aria-live="polite" data-i18n="sykiDiagramBusyWaitLite">Wait for syki-lite download to finish</span>
-              </div>
-              <div id="diagram-local-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
-              <div class="form-group inline-group" style="margin-top: 6px; margin-bottom: 4px;">
-                <label id="cfg-syki-diagram-enabled-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                  <input type="checkbox" id="cfg-syki-diagram-enabled" style="flex-shrink: 0; margin: 0;">
-                  <span data-i18n="sykiDiagramEnableLabel">Use local diagram model by default for diagram conversions</span>
-                </label>
-                <small id="diagram-enable-install-cue" class="diagram-install-cue hidden" data-i18n="sykiDiagramInstallFirstCue">Download the diagram model first to enable offline mode</small>
-                <small style="margin-top: 4px; opacity: 0.85;" data-i18n="sykiDiagramEnableHint">Creates a diagram offline on your device. Turn off to use your regular text model instead.</small>
-              </div>
-              <small data-keep style="display: block; margin-top: 4px; opacity: 0.8;" data-i18n="sykiDiagramInstallHint">Downloads automatically with no sign-in required. Sleeps automatically after 5 minutes idle.</small>
-            </div>
-
             <!-- クラウド送信前の機密マスキング (collapsed by default with live status badge) -->
             <div class="settings-section-header" style="margin-top: 18px;">
               <h3 data-i18n="sectionPiiMask">クラウド送信前の機密マスキング</h3>
@@ -572,12 +534,39 @@
                 <label style="display: flex; align-items: center; gap: 10px; margin: 0; cursor: pointer;"><input type="checkbox" id="cfg-pii-tech" style="flex-shrink: 0; margin: 0;"><span data-i18n="piiGroupTech">製造条件・物理量（温度・圧力・寸法等）</span></label>
               </div>
               <small style="display: block; margin-top: 8px; opacity: 0.8;" data-i18n="piiLayer2Hint">固有名詞・所在地・IDがすべてOFFのときは端末内プライバシー検出を自動スキップします。</small>
+              <div id="cfg-pii-dict-section" class="pii-dict-section">
+                <div class="pii-dict-header">
+                  <strong class="pii-dict-title" data-i18n="piiDictTitle">カスタム辞書</strong>
+                  <small class="pii-dict-hint" data-i18n="piiDictHint">登録した語句はプリセットに関係なくクラウド送信前にマスクされます。</small>
+                </div>
+                <div class="pii-dict-add-row">
+                  <div class="pii-preset-field pii-dict-term-field">
+                    <label for="cfg-pii-dict-term" class="pii-preset-label" data-i18n="piiDictTermLabel">語句</label>
+                    <input type="text" id="cfg-pii-dict-term" class="pii-dict-term-input" data-i18n-placeholder="piiDictTermPlaceholder" placeholder="例: Project Apollo">
+                  </div>
+                  <div class="pii-preset-field pii-dict-cat-field">
+                    <label for="cfg-pii-dict-category" class="pii-preset-label" data-i18n="piiDictCategoryLabel">カテゴリ</label>
+                    <select id="cfg-pii-dict-category" class="form-select pii-dict-cat-select">
+                      <option value="custom" data-i18n="piiCatCustom">カスタム</option>
+                      <option value="project" data-i18n="piiCatProject">案件</option>
+                      <option value="org" data-i18n="piiCatOrg">組織</option>
+                      <option value="person" data-i18n="piiCatPerson">人物</option>
+                      <option value="id" data-i18n="piiCatId">番号</option>
+                      <option value="tech" data-i18n="piiCatTech">製造条件</option>
+                      <option value="fin" data-i18n="piiCatFin">金額</option>
+                    </select>
+                  </div>
+                  <button type="button" id="btn-cfg-pii-dict-add" class="btn-secondary pii-dict-add-btn" data-i18n="piiDictAddBtn">追加</button>
+                </div>
+                <div id="cfg-pii-dict-list" class="pii-dict-list" role="list"></div>
+              </div>
               <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--border-color); flex-wrap: wrap;">
                 <span id="pii-filter-status" role="status" aria-live="polite" aria-atomic="true" style="font-size: 11px; opacity: 0.85;" data-i18n="piiFilterStatusChecking">端末内プライバシー検出: 確認中...</span>
-                <div style="display: flex; gap: 6px;">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                   <button type="button" id="btn-pii-filter-install" class="btn-secondary" style="font-size: 11px; padding: 3px 8px;" data-i18n="piiFilterInstallBtn">端末内プライバシー検出を導入 (127MB)</button>
                   <button type="button" id="btn-pii-filter-cancel" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnCancel">キャンセル</button>
                   <button type="button" id="btn-pii-filter-remove" class="btn-secondary hidden" style="font-size: 11px; padding: 3px 8px;" data-i18n="btnDelete">削除</button>
+                  <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                 </div>
               </div>
               <div id="pii-filter-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
@@ -619,11 +608,12 @@
                   <strong>syki-ghost v4.7</strong>
                   <small style="display:block; color: var(--text-muted);" data-i18n="ghostLocalDesc">日本語入力予測専用モデル (178 MB + CPU ランタイム 24 MB・MIT / 約85ms・自動休眠)</small>
                 </div>
-                <div style="display:flex; gap:6px; align-items:center;">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                   <button type="button" id="btn-ghost-install" class="btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
                   <button type="button" id="btn-ghost-use" class="btn-secondary btn-sm" data-i18n="ghostBtnUse" hidden>syki-ghost に切替</button>
                   <button type="button" id="btn-ghost-cancel" class="btn-secondary btn-sm" data-i18n="cancel" hidden>キャンセル</button>
                   <button type="button" id="btn-ghost-remove" class="btn-secondary btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
+                  <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                 </div>
               </div>
               <div id="ghost-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
@@ -668,7 +658,7 @@
                 <input type="checkbox" id="cfg-action-intent-router" checked>
                 <span data-i18n="actionIntentRouterLabel">Auto-route AI bar &amp; voice input by intent (search / diagram / edit / agent)</span>
               </label>
-              <small data-i18n="actionIntentRouterHint">Uses the Decision Model (~360ms, 0 output tokens) with screen state and recent history to jump straight to the right action.</small>
+              <small data-i18n="actionIntentRouterHint">Uses the Decision Model with the current screen and recent history to jump straight to the right action.</small>
             </div>
             <div id="decision-local-box" class="form-group" style="padding: 10px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-md); background: var(--bg-field); margin-bottom: 10px;">
               <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -676,11 +666,12 @@
                   <strong>syki-decision v2</strong>
                   <small style="display:block; color: var(--text-muted);"><span data-i18n="decisionLocalDescPrefix">意図ルーティング専用ローカルモデル (163.9 MB / </span><a href="https://www.apache.org/licenses/LICENSE-2.0" target="_blank" rel="noopener noreferrer">Apache 2.0</a><span data-i18n="decisionLocalDescSuffix"> / 約37ms・自動休眠)</span></small>
                 </div>
-                <div style="display:flex; gap:6px; align-items:center;">
+                <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                   <button type="button" id="btn-decision-install" class="btn-primary btn-sm" data-i18n="ghostBtnInstall">ダウンロードして使う</button>
                   <button type="button" id="btn-decision-use" class="btn-secondary btn-sm" data-i18n="decisionBtnUse" hidden>syki-decision に切替</button>
                   <button type="button" id="btn-decision-cancel" class="btn-secondary btn-sm" data-i18n="cancel" hidden>キャンセル</button>
                   <button type="button" id="btn-decision-remove" class="btn-secondary btn-sm" data-i18n="localRemoveBtn" hidden>削除</button>
+                  <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                 </div>
               </div>
               <div id="decision-local-status" role="status" aria-live="polite" style="margin-top:6px; font-size:12px; color: var(--text-muted);" data-i18n="localCheckingStatus">確認中...</div>
@@ -720,12 +711,6 @@
             <!-- Vision OCR & Analysis -->
             <div class="settings-section-header" data-basic>
               <h3 data-i18n="sectionVisionOCR">Image OCR & Vision</h3>
-            </div>
-            <div class="form-group inline-group">
-              <label>
-                <input type="checkbox" id="cfg-paste-image-ocr" checked> <span data-i18n="pasteImageOcrLabel">Automatically transcribe pasted images (Ctrl+V) using Gemini OCR</span>
-              </label>
-              <small data-i18n="pasteImageOcrHint">When it is off, or the image model has no API setup, a pasted image is saved to assets and linked instead (like Ctrl+Shift+V).</small>
             </div>
             <div class="form-group">
               <label for="cfg-vision-prompt" data-i18n="visionPromptLabel">Vision prompt instruction:</label>
@@ -794,12 +779,13 @@
                     <button type="button" id="btn-speech-model-install-rt" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-model-remove-rt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-model-cancel-rt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
+                    <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   </div>
                   <progress id="speech-model-progress-rt" class="hidden" max="100" value="0" aria-label="Realtime speech model download progress" data-i18n-aria-label="speechModelProgressRealtimeLabel" aria-describedby="speech-model-status-rt" style="width: 100%; margin-top: 6px;"></progress>
                   <div id="speech-model-feedback-rt" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
                 </div>
                 <div id="speech-custom-path-rt" class="form-group hidden">
-                  <label for="cfg-speech-model-path-rt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
+                  <label for="cfg-speech-model-path-rt" data-i18n="speechModelPathLabel">Local model file:</label>
                   <div class="settings-input-row">
                     <input type="text" id="cfg-speech-model-path-rt" spellcheck="false" autocomplete="off">
                     <button type="button" id="btn-speech-model-browse-rt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
@@ -810,7 +796,7 @@
                 <div id="speech-custom-url-rt" class="form-group hidden">
                   <label for="cfg-speech-model-url-rt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
                   <input type="text" id="cfg-speech-model-url-rt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
-                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (required):</label>
+                  <label for="cfg-speech-model-sha-rt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">Verification checksum (required):</label>
                   <input type="text" id="cfg-speech-model-sha-rt" spellcheck="false" autocomplete="off">
                   <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
@@ -845,12 +831,13 @@
                     <button type="button" id="btn-speech-model-install-bt" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-model-remove-bt" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-model-cancel-bt" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
+                    <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   </div>
                   <progress id="speech-model-progress-bt" class="hidden" max="100" value="0" aria-label="Batch speech model download progress" data-i18n-aria-label="speechModelProgressBatchLabel" aria-describedby="speech-model-status-bt" style="width: 100%; margin-top: 6px;"></progress>
                   <div id="speech-model-feedback-bt" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
                 </div>
                 <div id="speech-custom-path-bt" class="form-group hidden">
-                  <label for="cfg-speech-model-path-bt" data-i18n="speechModelPathLabel">Model file (ggml .bin):</label>
+                  <label for="cfg-speech-model-path-bt" data-i18n="speechModelPathLabel">Local model file:</label>
                   <div class="settings-input-row">
                     <input type="text" id="cfg-speech-model-path-bt" spellcheck="false" autocomplete="off">
                     <button type="button" id="btn-speech-model-browse-bt" class="btn-secondary" data-i18n="btnBrowse">Browse...</button>
@@ -861,7 +848,7 @@
                 <div id="speech-custom-url-bt" class="form-group hidden">
                   <label for="cfg-speech-model-url-bt" data-i18n="speechModelUrlLabel">Model URL (https):</label>
                   <input type="text" id="cfg-speech-model-url-bt" spellcheck="false" autocomplete="off" placeholder="https://huggingface.co/.../ggml-....bin">
-                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">SHA-256 (required):</label>
+                  <label for="cfg-speech-model-sha-bt" style="margin-top: 6px;" data-i18n="speechModelShaLabel">Verification checksum (required):</label>
                   <input type="text" id="cfg-speech-model-sha-bt" spellcheck="false" autocomplete="off">
                   <small data-i18n="speechModelUrlHint">Required (64-character hex): only https:// URLs are allowed and the download is verified against this SHA-256 digest.</small>
                 </div>
@@ -942,6 +929,7 @@
                     <button type="button" id="btn-speech-runtime-install" class="btn-secondary" data-i18n="speechDownload">Download</button>
                     <button type="button" id="btn-speech-runtime-remove" class="btn-secondary hidden" data-i18n="speechRemove">Remove</button>
                     <button type="button" id="btn-speech-runtime-cancel" class="btn-secondary hidden" data-i18n="speechCancel">Cancel</button>
+                    <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   </div>
                   <progress id="speech-runtime-progress" class="hidden" max="100" value="0" aria-label="On-device speech engine download progress" data-i18n-aria-label="speechRuntimeProgressLabel" aria-describedby="speech-runtime-status" style="width: 100%; margin-top: 6px;"></progress>
                   <div id="speech-runtime-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
@@ -949,16 +937,6 @@
                 </div>
                 <details id="speech-advanced" class="form-group">
                   <summary data-i18n="speechAdvanced">Advanced</summary>
-                  <div class="form-group">
-                    <label for="cfg-speech-language" data-i18n="speechLanguageLabel">Language:</label>
-                    <input type="text" id="cfg-speech-language" placeholder="ja" spellcheck="false" autocomplete="off">
-                    <small data-i18n="speechLanguageHint">Empty = auto-detect. Examples: ja, en</small>
-                  </div>
-                  <div class="form-group">
-                    <label for="cfg-speech-prompt" data-i18n="speechPromptLabel">Initial prompt:</label>
-                    <textarea id="cfg-speech-prompt" rows="2" spellcheck="false"></textarea>
-                    <small data-i18n="speechPromptHint">Names or terms to bias recognition toward.</small>
-                  </div>
                   <div class="form-group inline-group">
                     <label>
                       <input type="checkbox" id="cfg-speech-cloud-fallback"> <span data-i18n="speechCloudFallbackLabel">If Whisper fails, retry with Gemini (sends the audio out)</span>
@@ -976,6 +954,7 @@
                       <button type="button" id="btn-speech-addon-install-diarize" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
                       <button type="button" id="btn-speech-addon-remove-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
                       <button type="button" id="btn-speech-addon-cancel-diarize" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
+                      <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                     </div>
                     <progress id="speech-addon-progress-diarize" class="hidden" max="100" value="0" aria-label="Speaker diarization add-on download progress" data-i18n-aria-label="speechAddonProgressDiarizeLabel" aria-describedby="speech-addon-status-diarize" style="width: 100%; margin-top: 4px;"></progress>
                     <div id="speech-addon-feedback-diarize" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
@@ -992,6 +971,7 @@
                       <button type="button" id="btn-speech-addon-install-enhance" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
                       <button type="button" id="btn-speech-addon-remove-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
                       <button type="button" id="btn-speech-addon-cancel-enhance" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
+                      <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                     </div>
                     <progress id="speech-addon-progress-enhance" class="hidden" max="100" value="0" aria-label="Audio enhancement add-on download progress" data-i18n-aria-label="speechAddonProgressEnhanceLabel" aria-describedby="speech-addon-status-enhance" style="width: 100%; margin-top: 4px;"></progress>
                     <div id="speech-addon-feedback-enhance" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
@@ -1008,6 +988,7 @@
                       <button type="button" id="btn-speech-addon-install-vad" class="btn-secondary btn-sm" data-i18n="speechDownload">Download</button>
                       <button type="button" id="btn-speech-addon-remove-vad" class="btn-secondary btn-sm hidden" data-i18n="speechRemove">Remove</button>
                       <button type="button" id="btn-speech-addon-cancel-vad" class="btn-secondary btn-sm hidden" data-i18n="speechCancel">Cancel</button>
+                      <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                     </div>
                     <progress id="speech-addon-progress-vad" class="hidden" max="100" value="0" aria-label="Voice activity detection add-on download progress" data-i18n-aria-label="speechAddonProgressVadLabel" aria-describedby="speech-addon-status-vad" style="width: 100%; margin-top: 4px;"></progress>
                     <div id="speech-addon-feedback-vad" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
@@ -1019,9 +1000,29 @@
               </div>
             </div>
 
-            <!-- Image Generation -->
-            <div class="settings-section-header" style="margin-top: 18px;">
-              <h3 data-i18n="sectionImageGen">Image generation</h3>
+            <!-- Diagrams (consolidated: colors, detail, visual style, and local diagram model) -->
+            <div class="settings-section-header" data-basic style="margin-top: 18px;">
+              <h3 data-i18n="sectionDiagrams">Diagrams</h3>
+            </div>
+            <div class="form-group">
+              <label for="cfg-mermaid-tone" data-i18n="mermaidToneLabel">Diagram (Mermaid) colors:</label>
+              <select id="cfg-mermaid-tone" class="form-select">
+                <option value="auto" data-i18n="mermaidToneAuto">Follow the look (default)</option>
+                <option value="dark" data-i18n="mermaidToneDark">Dark</option>
+                <option value="light" data-i18n="mermaidToneLight">Light (white background)</option>
+                <option value="neutral" data-i18n="mermaidToneNeutral">Gray</option>
+                <option value="forest" data-i18n="mermaidToneForest">Green (white background)</option>
+              </select>
+              <small data-i18n="mermaidToneHint">If a diagram is hard to read, choose a light tone. The button on each diagram in the preview switches between dark and light.</small>
+            </div>
+            <div class="form-group">
+              <label for="cfg-diagram-detail" data-i18n="diagramDetailLabel">Diagram detail level:</label>
+              <select id="cfg-diagram-detail" class="form-select">
+                <option value="simplified" data-i18n="diagramDetailSimplified">Simplified (summary, up to 7 nodes)</option>
+                <option value="balanced" data-i18n="diagramDetailBalanced" selected>Balanced (standard, up to 12 nodes, default)</option>
+                <option value="faithful" data-i18n="diagramDetailFaithful">Faithful (comprehensive, up to 20 nodes)</option>
+              </select>
+              <small data-i18n="diagramDetailHint">Controls how much detail the AI includes when converting text to diagrams.</small>
             </div>
             <div class="form-group">
               <label for="cfg-diagram-style" data-i18n="diagramStyleLabel">Diagram visual style:</label>
@@ -1033,6 +1034,34 @@
                 <option value="ink" data-i18n="diagramStyleInk">Ink</option>
               </select>
               <small data-i18n="diagramStyleHint">The aesthetic theme used when generating infographic diagrams or AI image prompts.</small>
+            </div>
+            <div id="syki-diagram-local-box" class="ai-frame-card" data-basic>
+              <div class="ai-frame-title" style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                <span data-i18n="sykiDiagramCardTitle">Local diagram model (~510 MB)</span>
+                <span id="diagram-local-status" class="diagram-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="sykiDiagramStatusChecking">Checking local diagram model...</span>
+              </div>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 8px;">
+                <button type="button" id="btn-diagram-install" class="btn-secondary" style="padding: 4px 10px; font-size: 12px;" data-i18n="sykiDiagramInstallBtn">Download diagram model (~510 MB)</button>
+                <button type="button" id="btn-diagram-cancel" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="btnCancel">Cancel</button>
+                <button type="button" id="btn-diagram-remove" class="btn-secondary hidden" style="padding: 4px 10px; font-size: 12px;" data-i18n="localRemoveBtn">Remove</button>
+                <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
+                <span id="diagram-local-busy-note" class="settings-immediate-note hidden" role="status" aria-live="polite" data-i18n="sykiDiagramBusyWaitLite">Wait for syki-lite download to finish</span>
+              </div>
+              <div id="diagram-local-feedback" class="model-lifecycle-feedback hidden" role="status" aria-live="polite"></div>
+              <div class="form-group inline-group" style="margin-top: 6px; margin-bottom: 4px;">
+                <label id="cfg-syki-diagram-enabled-label" style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                  <input type="checkbox" id="cfg-syki-diagram-enabled" style="flex-shrink: 0; margin: 0;">
+                  <span data-i18n="sykiDiagramEnableLabel">Use local diagram model by default for diagram conversions</span>
+                </label>
+                <small id="diagram-enable-install-cue" class="diagram-install-cue hidden" data-i18n="sykiDiagramInstallFirstCue">Download the diagram model first to enable offline mode</small>
+                <small style="margin-top: 4px; opacity: 0.85;" data-i18n="sykiDiagramEnableHint">Creates a diagram offline on your device. Turn off to use your regular text model instead.</small>
+              </div>
+              <small data-keep style="display: block; margin-top: 4px; opacity: 0.8;" data-i18n="sykiDiagramInstallHint">Downloads automatically with no sign-in required. Sleeps automatically after 5 minutes idle.</small>
+            </div>
+
+            <!-- Image Generation -->
+            <div class="settings-section-header" style="margin-top: 18px;">
+              <h3 data-i18n="sectionImageGen">Image generation</h3>
             </div>
             <div class="form-row" style="display: flex; gap: 12px;">
               <div class="form-group" style="flex: 1;">
@@ -1182,7 +1211,8 @@
                   <strong style="font-size: 13px;" data-i18n="fileTypesLabel">Open text files with syki</strong>
                   <span id="filetypes-status-badge" role="status" aria-live="polite" aria-atomic="true" data-i18n="statusChecking" style="font-size: 11px; padding: 2px 8px; border-radius: 10px; background: var(--veil-10); color: var(--text-muted);">Checking...</span>
                 </div>
-                <div style="display: flex; gap: 6px;">
+                <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                  <span class="settings-immediate-note" data-i18n="settingsAppliesImmediately">Applies immediately</span>
                   <button type="button" id="btn-register-filetypes" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnRegisterFileTypes">Register</button>
                   <button type="button" id="btn-unregister-filetypes" class="btn-secondary hidden" style="padding: 3px 10px; font-size: 11px;" data-i18n="btnUnregisterFileTypes">Remove</button>
                 </div>

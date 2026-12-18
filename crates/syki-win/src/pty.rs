@@ -1,6 +1,6 @@
 //! Embedded Windows ConPTY terminal manager, gate detection, and Git worktree helper (#13).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use syki_core::ipc::{generate_token, CurrentUserPipeSecurity};
 use syki_core::rpc::RpcEvent;
@@ -42,6 +43,8 @@ use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use crate::rpc_dispatch::EventSender;
 
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
+pub const MAX_RECENT_SESSIONS: usize = 20;
+const RECENT_SESSIONS_FILE: &str = "pty-recent-sessions.json";
 const STILL_ACTIVE_CODE: u32 = 259;
 const ELEVATED_PIPE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -727,9 +730,92 @@ enum PtyBackend {
     },
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SuggestedDir {
+    pub path: String,
+    pub label: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentSessionEntry {
+    pub id: String,
+    pub preset: String,
+    pub dir: String,
+    pub label: String,
+    #[serde(default)]
+    pub cli_session_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub updated_at: u64,
+}
+
+fn now_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn load_recent_sessions_file(path: &Path) -> Vec<RecentSessionEntry> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(_) => return Vec::new(),
+    };
+    let mut list: Vec<RecentSessionEntry> = serde_json::from_str(&raw).unwrap_or_default();
+    list.retain(|e| !e.id.trim().is_empty());
+    list.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    list.truncate(MAX_RECENT_SESSIONS);
+    list
+}
+
+fn persist_recent_sessions_file(path: &Path, entries: &[RecentSessionEntry]) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string_pretty(entries) {
+        let _ = std::fs::write(path, serialized);
+    }
+}
+
+fn upsert_recent_session_in_store(
+    store: &Mutex<Vec<RecentSessionEntry>>,
+    persist_path: Option<&Path>,
+    entry: RecentSessionEntry,
+) {
+    if entry.id.trim().is_empty() {
+        return;
+    }
+    let snapshot = {
+        let mut guard = store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.retain(|item| item.id != entry.id);
+        guard.insert(0, entry);
+        guard.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        guard.truncate(MAX_RECENT_SESSIONS);
+        persist_path.map(|_| guard.clone())
+    };
+    if let (Some(path), Some(entries)) = (persist_path, snapshot) {
+        persist_recent_sessions_file(path, &entries);
+    }
+}
+
 struct PtySession {
-    _id: String,
-    _label: String,
+    id: String,
+    preset: String,
+    dir: String,
+    label: Mutex<String>,
+    cli_session_id: String,
     backend: PtyBackend,
     history: Arc<Mutex<VecDeque<u8>>>,
     closed: Arc<AtomicBool>,
@@ -737,6 +823,23 @@ struct PtySession {
 }
 
 impl PtySession {
+    fn to_recent_entry(&self, status: &str) -> RecentSessionEntry {
+        let label = self
+            .label
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        RecentSessionEntry {
+            id: self.id.clone(),
+            preset: self.preset.clone(),
+            dir: self.dir.clone(),
+            label,
+            cli_session_id: self.cli_session_id.clone(),
+            status: status.to_string(),
+            updated_at: now_epoch_millis(),
+        }
+    }
+
     fn close_handles(&self) {
         if !self.closed.swap(true, Ordering::AcqRel) {
             match &self.backend {
@@ -775,7 +878,7 @@ fn remove_session_if_current(
     sessions: &Mutex<HashMap<String, Arc<PtySession>>>,
     id: &str,
     session: &Arc<PtySession>,
-) {
+) -> bool {
     let mut guard = sessions
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -784,13 +887,17 @@ fn remove_session_if_current(
         .is_some_and(|current| Arc::ptr_eq(current, session))
     {
         guard.remove(id);
+        return true;
     }
+    false
 }
 
 /// Manages active Windows ConPTY sessions.
 #[derive(Default)]
 pub struct PtyManager {
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    recent_sessions: Arc<Mutex<Vec<RecentSessionEntry>>>,
+    recent_sessions_path: Option<PathBuf>,
     seq: AtomicU64,
 }
 
@@ -805,6 +912,48 @@ impl PtyManager {
         Self::default()
     }
 
+    pub fn with_data_dir(data_dir: &Path) -> Self {
+        let path = data_dir.join(RECENT_SESSIONS_FILE);
+        let loaded = load_recent_sessions_file(&path);
+        Self {
+            sessions: Arc::new(Mutex::new(HashMap::new())),
+            recent_sessions: Arc::new(Mutex::new(loaded)),
+            recent_sessions_path: Some(path),
+            seq: AtomicU64::new(0),
+        }
+    }
+
+    pub fn recent_sessions(&self) -> Vec<RecentSessionEntry> {
+        let live_ids: HashSet<String> = {
+            let guard = self
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            guard
+                .iter()
+                .filter(|(_, s)| !s.closed.load(Ordering::Acquire))
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        let guard = self
+            .recent_sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard
+            .iter()
+            .filter(|entry| !live_ids.contains(&entry.id))
+            .cloned()
+            .collect()
+    }
+
+    pub fn record_recent_session(&self, entry: RecentSessionEntry) {
+        upsert_recent_session_in_store(
+            &self.recent_sessions,
+            self.recent_sessions_path.as_deref(),
+            entry,
+        );
+    }
+
     pub fn close_all(&self) {
         let sessions: Vec<Arc<PtySession>> = {
             let mut guard = self
@@ -814,6 +963,7 @@ impl PtyManager {
             guard.drain().map(|(_, session)| session).collect()
         };
         for session in sessions {
+            self.record_recent_session(session.to_recent_entry("dormant"));
             session.close_handles();
         }
     }
@@ -825,6 +975,32 @@ impl PtyManager {
         preset: &str,
         dir: &str,
         label: &str,
+        cols: u16,
+        rows: u16,
+        sender: Option<EventSender>,
+        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+    ) -> Result<Value, String> {
+        self.start_session_with_options(
+            explicit_id,
+            preset,
+            dir,
+            label,
+            "",
+            cols,
+            rows,
+            sender,
+            task_guard,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_session_with_options(
+        &self,
+        explicit_id: &str,
+        preset: &str,
+        dir: &str,
+        label: &str,
+        cli_session_id: &str,
         cols: u16,
         rows: u16,
         sender: Option<EventSender>,
@@ -848,6 +1024,7 @@ impl PtyManager {
                 inner_preset,
                 &work_dir,
                 label,
+                cli_session_id,
                 cols,
                 rows,
                 sender,
@@ -864,10 +1041,14 @@ impl PtyManager {
         } else {
             label.trim().to_string()
         };
+        let work_dir_str = work_dir.to_string_lossy().into_owned();
 
         let session = Arc::new(PtySession {
-            _id: id.clone(),
-            _label: lbl.clone(),
+            id: id.clone(),
+            preset: preset.to_string(),
+            dir: work_dir_str.clone(),
+            label: Mutex::new(lbl.clone()),
+            cli_session_id: cli_session_id.trim().to_string(),
             backend: PtyBackend::Local {
                 handles: Mutex::new(LocalConPtyHandles {
                     hpcon: Some(hpcon.0),
@@ -887,9 +1068,12 @@ impl PtyManager {
         if let Some(old_session) = replaced {
             old_session.close_handles();
         }
+        self.record_recent_session(session.to_recent_entry("dormant"));
 
         let id_bg = id.clone();
         let sessions_bg = Arc::clone(&self.sessions);
+        let recent_bg = Arc::clone(&self.recent_sessions);
+        let recent_path_bg = self.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let session_waiter = Arc::clone(&session);
         let proc_raw = proc_handle.0 as isize;
@@ -941,7 +1125,13 @@ impl PtyManager {
             session_bg.close_handles();
             let exit_code = waiter.join().unwrap_or(0);
 
-            remove_session_if_current(&sessions_bg, &id_bg, &session_bg);
+            if remove_session_if_current(&sessions_bg, &id_bg, &session_bg) {
+                upsert_recent_session_in_store(
+                    &recent_bg,
+                    recent_path_bg.as_deref(),
+                    session_bg.to_recent_entry("closed"),
+                );
+            }
 
             if let Some(tx) = sender {
                 tx(RpcEvent {
@@ -954,7 +1144,7 @@ impl PtyManager {
         Ok(json!({
             "id": id,
             "preset": preset,
-            "dir": work_dir.to_string_lossy(),
+            "dir": work_dir_str,
             "label": lbl
         }))
     }
@@ -1023,11 +1213,20 @@ impl PtyManager {
     }
 
     pub fn rename(&self, id: &str, new_label: &str) -> Result<String, String> {
-        let guard = self.sessions.lock().expect("pty sessions mutex");
-        let _ = guard
-            .get(id)
-            .ok_or_else(|| format!("unknown pty session: {id}"))?;
-        Ok(new_label.trim().to_string())
+        let trimmed = new_label.trim().to_string();
+        let session = {
+            let guard = self.sessions.lock().expect("pty sessions mutex");
+            guard
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("unknown pty session: {id}"))?
+        };
+        *session
+            .label
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = trimmed.clone();
+        self.record_recent_session(session.to_recent_entry("dormant"));
+        Ok(trimmed)
     }
 
     pub fn list_sessions(&self) -> Value {
@@ -1036,9 +1235,14 @@ impl PtyManager {
             .values()
             .filter(|s| !s.closed.load(Ordering::Acquire))
             .map(|s| {
+                let lbl = s
+                    .label
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
                 json!({
-                    "id": s._id,
-                    "label": s._label,
+                    "id": s.id,
+                    "label": lbl,
                     "active": true
                 })
             })
@@ -1060,11 +1264,22 @@ impl PtyManager {
         }
     }
 
+    pub fn sleep(&self, id: &str) -> bool {
+        let session = self.sessions.lock().expect("pty sessions mutex").remove(id);
+        let Some(s) = session else {
+            return false;
+        };
+        self.record_recent_session(s.to_recent_entry("dormant"));
+        s.close_handles();
+        true
+    }
+
     pub fn close(&self, id: &str) -> bool {
         let session = self.sessions.lock().expect("pty sessions mutex").remove(id);
         let Some(s) = session else {
             return false;
         };
+        self.record_recent_session(s.to_recent_entry("closed"));
         s.close_handles();
         true
     }
@@ -1076,6 +1291,7 @@ impl PtyManager {
         preset: &str,
         work_dir: &Path,
         label: &str,
+        cli_session_id: &str,
         cols: u16,
         rows: u16,
         sender: Option<EventSender>,
@@ -1187,9 +1403,14 @@ impl PtyManager {
             label.trim().to_string()
         };
 
+        let full_preset = format!("admin:{preset}");
+        let work_dir_str = work_dir.to_string_lossy().into_owned();
         let session = Arc::new(PtySession {
-            _id: id.to_string(),
-            _label: lbl.clone(),
+            id: id.to_string(),
+            preset: full_preset.clone(),
+            dir: work_dir_str.clone(),
+            label: Mutex::new(lbl.clone()),
+            cli_session_id: cli_session_id.trim().to_string(),
             backend: PtyBackend::ElevatedBridge {
                 ctrl_writer: Mutex::new(ctrl_writer),
             },
@@ -1205,19 +1426,33 @@ impl PtyManager {
         if let Some(old_session) = replaced {
             old_session.close_handles();
         }
+        self.record_recent_session(session.to_recent_entry("dormant"));
 
         let id_bg = id.to_string();
         let sessions_bg = Arc::clone(&self.sessions);
+        let recent_bg = Arc::clone(&self.recent_sessions);
+        let recent_path_bg = self.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
 
         std::thread::spawn(move || {
-            run_elevated_session_output_loop(reader, id_bg, sessions_bg, session_bg, sender);
+            run_elevated_session_output_loop(
+                reader,
+                id_bg,
+                sessions_bg,
+                Arc::clone(&session_bg),
+                sender,
+            );
+            upsert_recent_session_in_store(
+                &recent_bg,
+                recent_path_bg.as_deref(),
+                session_bg.to_recent_entry("closed"),
+            );
         });
 
         Ok(json!({
             "id": id,
-            "preset": format!("admin:{preset}"),
-            "dir": work_dir.to_string_lossy(),
+            "preset": full_preset,
+            "dir": work_dir_str,
             "label": lbl
         }))
     }
@@ -1739,16 +1974,56 @@ pub fn prepare_worktree(dir: &str, id: &str) -> Value {
     json!({ "ok": true, "worktreePath": base.to_string_lossy(), "isWorktree": false })
 }
 
-pub fn suggest_dirs() -> Vec<String> {
+fn push_suggested_dir(
+    dirs: &mut Vec<SuggestedDir>,
+    seen: &mut HashSet<String>,
+    candidate: &Path,
+    reason: &str,
+) {
+    if crate::dialogs::validate_local_path(candidate).is_err() || !candidate.is_dir() {
+        return;
+    }
+    let path_str = candidate.to_string_lossy().into_owned();
+    let dedup_key = path_str.trim_end_matches(['\\', '/']).to_ascii_lowercase();
+    if dedup_key.is_empty() || !seen.insert(dedup_key) {
+        return;
+    }
+    let label = candidate
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path_str.as_str())
+        .to_string();
+    dirs.push(SuggestedDir {
+        path: path_str,
+        label,
+        reason: reason.to_string(),
+    });
+}
+
+pub fn suggest_dirs(active_path: Option<&str>) -> Vec<SuggestedDir> {
     let mut dirs = Vec::new();
+    let mut seen = HashSet::new();
+    if let Some(raw) = active_path {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = Path::new(trimmed);
+            if crate::dialogs::validate_local_path(p).is_ok() {
+                if p.is_dir() {
+                    push_suggested_dir(&mut dirs, &mut seen, p, "note");
+                } else if let Some(parent) = p.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        push_suggested_dir(&mut dirs, &mut seen, parent, "note");
+                    }
+                }
+            }
+        }
+    }
     if let Ok(cwd) = std::env::current_dir() {
-        dirs.push(cwd.to_string_lossy().into_owned());
+        push_suggested_dir(&mut dirs, &mut seen, &cwd, "cwd");
     }
     if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-        let s = home.to_string_lossy().into_owned();
-        if !dirs.contains(&s) {
-            dirs.push(s);
-        }
+        push_suggested_dir(&mut dirs, &mut seen, &home, "home");
     }
     dirs
 }
@@ -2110,8 +2385,11 @@ mod tests {
             .open("NUL")
             .expect("open NUL mock writer");
         Arc::new(PtySession {
-            _id: id.to_string(),
-            _label: id.to_string(),
+            id: id.to_string(),
+            preset: "shell".to_string(),
+            dir: String::new(),
+            label: Mutex::new(id.to_string()),
+            cli_session_id: String::new(),
             backend: PtyBackend::Local {
                 handles: Mutex::new(LocalConPtyHandles {
                     hpcon: None,
@@ -2329,8 +2607,11 @@ mod tests {
         let mgr = PtyManager::new();
         let guard = crate::host_lifecycle::ActiveTaskGuard::new();
         let session = Arc::new(PtySession {
-            _id: "elev-exit".to_string(),
-            _label: "Admin cmd".to_string(),
+            id: "elev-exit".to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
             backend: PtyBackend::ElevatedBridge {
                 ctrl_writer: Mutex::new(ctrl_w),
             },
@@ -2441,8 +2722,11 @@ mod tests {
         let mgr = PtyManager::new();
         let guard = crate::host_lifecycle::ActiveTaskGuard::new();
         let session = Arc::new(PtySession {
-            _id: "elev-unit".to_string(),
-            _label: "Admin cmd".to_string(),
+            id: "elev-unit".to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
             backend: PtyBackend::ElevatedBridge {
                 ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
             },
@@ -2518,8 +2802,11 @@ mod tests {
         let mgr = PtyManager::new();
         let guard = crate::host_lifecycle::ActiveTaskGuard::new();
         let session = Arc::new(PtySession {
-            _id: "elev-eof".to_string(),
-            _label: "Admin cmd".to_string(),
+            id: "elev-eof".to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
             backend: PtyBackend::ElevatedBridge {
                 ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
             },
@@ -3216,5 +3503,98 @@ mod tests {
         assert!(mgr.close("pty-guard-test"));
         assert!(!guard.is_active());
         assert_eq!(guard.active_count(), 0);
+    }
+
+    #[test]
+    fn suggest_dirs_returns_structured_note_cwd_home_and_rejects_unsafe_paths() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-suggest-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let note_file = root.join("plan.md");
+        std::fs::write(&note_file, "# Plan").unwrap();
+
+        let from_file = suggest_dirs(Some(&note_file.to_string_lossy()));
+        assert!(!from_file.is_empty());
+        assert_eq!(from_file[0].path, root.to_string_lossy());
+        assert_eq!(from_file[0].reason, "note");
+        assert!(!from_file[0].label.is_empty());
+        assert!(from_file
+            .iter()
+            .any(|d| d.reason == "cwd" || d.reason == "home"));
+
+        let from_dir = suggest_dirs(Some(&root.to_string_lossy()));
+        assert_eq!(from_dir[0].path, root.to_string_lossy());
+        assert_eq!(from_dir[0].reason, "note");
+
+        for unsafe_path in [
+            r"\\127.0.0.1\share\note.md",
+            r"\\.\pipe\syki",
+            r"C:\project\note.md:ads",
+            "C:\\project\\note\0.md",
+        ] {
+            let fallback = suggest_dirs(Some(unsafe_path));
+            assert!(
+                fallback.iter().all(|d| d.reason != "note"),
+                "unsafe active path must not be suggested: {unsafe_path:?}"
+            );
+            assert!(
+                !fallback.is_empty(),
+                "fallback to cwd/home must remain available for {unsafe_path:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn recent_sessions_persist_across_restarts_and_cap_at_limit() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki-recent-{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        {
+            let mgr = PtyManager::with_data_dir(&data_dir);
+            for i in 0..(MAX_RECENT_SESSIONS + 5) {
+                mgr.record_recent_session(RecentSessionEntry {
+                    id: format!("sess-{i}"),
+                    preset: "cc".to_string(),
+                    dir: format!(r"C:\repo\p{i}"),
+                    label: format!("task-{i}"),
+                    cli_session_id: format!("cli-{i}"),
+                    status: if i % 2 == 0 {
+                        "closed".to_string()
+                    } else {
+                        "dormant".to_string()
+                    },
+                    updated_at: 1000 + i as u64,
+                });
+            }
+            let list = mgr.recent_sessions();
+            assert_eq!(list.len(), MAX_RECENT_SESSIONS);
+            assert_eq!(list[0].id, format!("sess-{}", MAX_RECENT_SESSIONS + 4));
+            assert_eq!(
+                list[0].cli_session_id,
+                format!("cli-{}", MAX_RECENT_SESSIONS + 4)
+            );
+        }
+
+        // Reload in a fresh manager (simulating app restart)
+        let reloaded = PtyManager::with_data_dir(&data_dir);
+        let entries = reloaded.recent_sessions();
+        assert_eq!(entries.len(), MAX_RECENT_SESSIONS);
+        assert_eq!(entries[0].id, format!("sess-{}", MAX_RECENT_SESSIONS + 4));
+        assert_eq!(entries[0].preset, "cc");
+        assert_eq!(
+            entries[0].dir,
+            format!(r"C:\repo\p{}", MAX_RECENT_SESSIONS + 4)
+        );
+
+        let _ = std::fs::remove_dir_all(data_dir);
     }
 }
