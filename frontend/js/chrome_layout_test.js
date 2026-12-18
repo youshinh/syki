@@ -344,9 +344,9 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
 {
   const fs = require('fs');
   const path = require('path');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const html = fs.readFileSync(path.join(__dirname, '..', 'partials', 'context-menu.html'), 'utf8');
   const ctxMatch = html.match(/<div id="context-menu"[^>]*>([\s\S]*?)<\/div>\s*<!-- Context Submenu/);
-  assert.ok(ctxMatch, '#context-menu block exists in index.html');
+  assert.ok(ctxMatch, '#context-menu block exists in partials/context-menu.html');
   const block = ctxMatch[1];
 
   const coreIds = [

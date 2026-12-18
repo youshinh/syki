@@ -420,10 +420,111 @@ function createFakeEnv() {
     const expectedH = 200 * (Math.floor(22.4 * 64) / 64); // 4478.125
     assert.equal(ed.__sykiVirtualEditor.spacerEl.style.height, expectedH + 'px');
     assert.equal(ed.scrollHeight, Math.round(expectedH + 32)); // + 16px padTop + 16px padBottom
+    const shadowStyle = shadowRoot.children.find((c) => c.tagName === 'STYLE');
+    assert.ok(shadowStyle && shadowStyle.textContent.includes('contain:layout style size'), 'Shadow input style must include CSS layout containment');
   } finally {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
   }
+}
+
+// 8. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const note200 = Array.from({ length: 200 }, (_, i) => `Line ${i}: hello 😀`).join('\n');
+  ed.value = note200;
+  env.flushRaf();
+
+  // Spy on LineBuffer.getValue to verify plain typing + read helpers never trigger lines.join('\n')
+  let getValueCalls = 0;
+  const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+  ve.buffer.getValue = function () {
+    getValueCalls++;
+    return origGetValue();
+  };
+
+  // Spy on ensureCaretVisible to verify applyTransaction defers it to rAF
+  let ensureCalls = 0;
+  const origEnsure = ve.ensureCaretVisible.bind(ve);
+  ve.ensureCaretVisible = function () {
+    ensureCalls++;
+    return origEnsure();
+  };
+
+  // Spy on style.height writes on caretEl and inputEl
+  let caretHeightWrites = 0;
+  let inputHeightWrites = 0;
+  let caretHeightVal = ve.caretEl.style.height;
+  let inputHeightVal = ve.inputEl.style.height;
+  Object.defineProperty(ve.caretEl.style, 'height', {
+    configurable: true,
+    get() { return caretHeightVal; },
+    set(v) { caretHeightWrites++; caretHeightVal = v; }
+  });
+  Object.defineProperty(ve.inputEl.style, 'height', {
+    configurable: true,
+    get() { return inputHeightVal; },
+    set(v) { inputHeightWrites++; inputHeightVal = v; }
+  });
+
+  // Focus & move caret to line 100 (below initial viewport of 20 lines)
+  ed.focus();
+  env.flushRaf();
+  const off100 = ve.buffer.lineColToOffset(100, 5);
+  ed.setSelectionRange(off100, off100);
+  env.flushRaf();
+  caretHeightWrites = 0;
+  inputHeightWrites = 0;
+
+  // Type a character with ensureCaretVisible: true -> must NOT call ensureCaretVisible synchronously
+  ve.applyTransaction(off100, off100, 'X', { ensureCaretVisible: true, dispatchInput: false });
+  assert.equal(ensureCalls, 0, 'applyTransaction must defer ensureCaretVisible to rAF');
+  assert.equal(getValueCalls, 0, 'applyTransaction must not call LineBuffer.getValue()');
+
+  // Inspect lightweight read helpers and last edit delta without triggering getValue()
+  const edit = ve.getLastEdit();
+  assert.ok(edit);
+  assert.equal(edit.pos, off100);
+  assert.equal(edit.removed, '');
+  assert.equal(edit.inserted, 'X');
+  assert.equal(VirtualEditor.getLastEdit(ed), edit);
+  assert.equal(VirtualEditor.charAt(ed, off100), 'X');
+  assert.equal(VirtualEditor.charCodeAt(ed, off100), 'X'.charCodeAt(0));
+  assert.equal(VirtualEditor.slice(ed, off100 - 5, off100 + 2), 'Line X1');
+  assert.equal(VirtualEditor.getLineCount(ed), 200);
+  assert.deepEqual(VirtualEditor.offsetToLineCol(ed, off100 + 1), { line: 100, col: 6 });
+  assert.equal(ve.getCharCount(), note200.length + 1 - 200, 'getCharCount subtracts 200 emoji surrogate pairs');
+  assert.equal(getValueCalls, 0, 'Lightweight read helpers must never trigger LineBuffer.getValue()');
+
+  // Flush rAF -> deferred ensureCaretVisible runs and scrolls viewport to line 100
+  env.flushRaf();
+  assert.equal(ensureCalls, 1, 'Deferred ensureCaretVisible must run in rAF renderNow');
+  assert.ok(ed.scrollTop > 1500, `Viewport must scroll to reveal line 100 (got scrollTop=${ed.scrollTop})`);
+  assert.ok(String(ve.inputEl.style.transform || '').startsWith('translate3d('), 'inputEl must position via translate3d');
+  assert.equal(caretHeightWrites, 0, 'Redundant caretEl.style.height writes must be skipped when lineHeight is unchanged');
+  assert.equal(inputHeightWrites, 0, 'Redundant inputEl.style.height writes must be skipped when lineHeight is unchanged');
+
+  // consumeLastEdit returns delta once and then null
+  const consumed = ve.consumeLastEdit();
+  assert.equal(consumed, edit);
+  assert.equal(ve.consumeLastEdit(), null);
+
+  // Cached scrollTop avoids native getter calls during renderNow
+  let nativeGetCount = 0;
+  let mockNativeScrollTop = ed.scrollTop;
+  ve._nativeScrollTopDesc = {
+    get() { nativeGetCount++; return mockNativeScrollTop; },
+    set(v) { mockNativeScrollTop = v; }
+  };
+  ve._cachedScrollTop = mockNativeScrollTop;
+  ve._scrollTopSynced = true;
+  ve.applyTransaction(off100 + 1, off100 + 1, 'Y', { ensureCaretVisible: true, dispatchInput: false });
+  env.flushRaf();
+  assert.equal(nativeGetCount, 0, 'Typing inside viewport must not read native scrollTop');
 }
 
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade)');

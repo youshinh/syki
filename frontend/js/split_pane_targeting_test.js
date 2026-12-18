@@ -229,6 +229,7 @@ function createSplitHarness(opts = {}) {
     uniqueAnchorLabel: (_tabId, label) => label,
     escapeHtml: (s) => String(s),
     borrowedApiKey: () => '',
+    async ensureSecondaryPaneHydrated() { return true; },
     async ensureMermaidLibraries() {},
     applyMermaidTone: () => 'dark',
     removeMermaidLeftovers() {},

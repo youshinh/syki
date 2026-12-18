@@ -213,16 +213,24 @@
     }
   }
 
-  function init() {
-    statTasksEl = document.getElementById('stat-tasks');
-    statTasksCountEl = document.getElementById('stat-tasks-count');
+  let panelHydrator = null;
+  let globalListenersBound = false;
+  let statTasksFallbackClick = null;
+
+  function bindPanelDom() {
     tasksPanelEl = document.getElementById('running-tasks-panel');
     tasksListEl = document.getElementById('tasks-panel-list');
     activeCountBadgeEl = document.getElementById('tasks-active-count');
+    if (!tasksPanelEl) return false;
 
     if (panelController && typeof panelController.destroy === 'function') {
       panelController.destroy();
       panelController = null;
+    }
+
+    if (statTasksEl && statTasksFallbackClick && typeof statTasksEl.removeEventListener === 'function') {
+      statTasksEl.removeEventListener('click', statTasksFallbackClick);
+      statTasksFallbackClick = null;
     }
 
     if (statTasksEl && tasksPanelEl && global.A11y && typeof global.A11y.bindPopover === 'function') {
@@ -251,69 +259,87 @@
           priorOpenerEl = null;
         }
       });
-    } else if (statTasksEl) {
-      statTasksEl.addEventListener('click', () => {
-        togglePanel();
-      });
+    } else if (statTasksEl && !statTasksFallbackClick) {
+      statTasksFallbackClick = () => { togglePanel(); };
+      statTasksEl.addEventListener('click', statTasksFallbackClick);
     }
 
-    if (typeof document.addEventListener === 'function') {
-      document.addEventListener('pointerdown', (e) => {
-        if (!isPanelVisible || !panelController) return;
-        const target = e && e.target;
-        if (!target) return;
-        const inPanel = tasksPanelEl && typeof tasksPanelEl.contains === 'function' && tasksPanelEl.contains(target);
-        const inTrigger = statTasksEl && (target === statTasksEl || (typeof statTasksEl.contains === 'function' && statTasksEl.contains(target)));
-        if (!inPanel && !inTrigger) {
-          closingByOutsidePointer = true;
-        }
-      }, true);
-    }
-
-    if (tasksListEl) {
+    if (tasksListEl && !tasksListEl.__sykiTasksBound) {
+      tasksListEl.__sykiTasksBound = true;
       tasksListEl.addEventListener('mousedown', () => { listPressedAt = Date.now(); });
     }
-    // After the release: the click it completes is dispatched first, then the list catches up
-    document.addEventListener('mouseup', () => {
-      if (!listPressedAt) return;
-      listPressedAt = 0;
-      setTimeout(renderUI, 0);
-    });
 
     const btnClose = document.getElementById('btn-tasks-close');
-    if (btnClose) {
+    if (btnClose && !btnClose.__sykiTasksBound) {
+      btnClose.__sykiTasksBound = true;
       btnClose.addEventListener('click', () => {
         hidePanel();
       });
     }
 
     const btnClear = document.getElementById('btn-tasks-clear-history');
-    if (btnClear) {
+    if (btnClear && !btnClear.__sykiTasksBound) {
+      btnClear.__sykiTasksBound = true;
       btnClear.addEventListener('click', () => {
         clearHistory();
       });
     }
+    return true;
+  }
 
-    // Global keyboard shortcut: Alt+T (Option+T on macOS) to toggle tasks panel.
-    // On macOS, holding Option composes 't' into '†' in e.key, so e.key checks
-    // alone would never match; e.code stays the physical 'KeyT' regardless.
-    document.addEventListener('keydown', (e) => {
-      if (e.altKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
-        e.preventDefault();
-        togglePanel();
-        return;
-      }
-      if (e.key === 'Escape' && isPanelVisible && !panelController) {
-        hidePanel();
-      }
-    });
+  function init() {
+    statTasksEl = document.getElementById('stat-tasks');
+    statTasksCountEl = document.getElementById('stat-tasks-count');
+    bindPanelDom();
 
-    // Render once as soon as the window becomes visible again (tray restore),
-    // since list rebuilds are skipped while hidden.
-    if (typeof document.addEventListener === 'function') {
-      document.addEventListener('visibilitychange', () => {
-        if (!document.hidden) renderUI();
+    if (!panelController && statTasksEl && !statTasksFallbackClick) {
+      statTasksFallbackClick = () => { togglePanel(); };
+      statTasksEl.addEventListener('click', statTasksFallbackClick);
+    }
+
+    if (!globalListenersBound) {
+      globalListenersBound = true;
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('pointerdown', (e) => {
+          if (!isPanelVisible || !panelController) return;
+          const target = e && e.target;
+          if (!target) return;
+          const inPanel = tasksPanelEl && typeof tasksPanelEl.contains === 'function' && tasksPanelEl.contains(target);
+          const inTrigger = statTasksEl && (target === statTasksEl || (typeof statTasksEl.contains === 'function' && statTasksEl.contains(target)));
+          if (!inPanel && !inTrigger) {
+            closingByOutsidePointer = true;
+          }
+        }, true);
+      }
+
+      // After the release: the click it completes is dispatched first, then the list catches up
+      document.addEventListener('mouseup', () => {
+        if (!listPressedAt) return;
+        listPressedAt = 0;
+        setTimeout(renderUI, 0);
       });
+
+      // Global keyboard shortcut: Alt+T (Option+T on macOS) to toggle tasks panel.
+      // On macOS, holding Option composes 't' into '†' in e.key, so e.key checks
+      // alone would never match; e.code stays the physical 'KeyT' regardless.
+      document.addEventListener('keydown', (e) => {
+        if (e.altKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
+          e.preventDefault();
+          togglePanel();
+          return;
+        }
+        if (e.key === 'Escape' && isPanelVisible && !panelController) {
+          hidePanel();
+        }
+      });
+
+      // Render once as soon as the window becomes visible again (tray restore),
+      // since list rebuilds are skipped while hidden.
+      if (typeof document.addEventListener === 'function') {
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) renderUI();
+        });
+      }
     }
 
     renderUI();
@@ -484,7 +510,16 @@
   }
 
   function showPanel() {
-    if (!tasksPanelEl) return;
+    if (!tasksPanelEl) {
+      if (!bindPanelDom()) {
+        if (typeof panelHydrator === 'function') {
+          Promise.resolve(panelHydrator()).then(() => {
+            if (bindPanelDom()) showPanel();
+          }).catch(() => {});
+        }
+        return;
+      }
+    }
     if (panelController) {
       if (panelController.isOpen()) {
         isPanelVisible = true;
@@ -746,6 +781,9 @@
   // Global export
   global.TaskManager = {
     init: init,
+    setPanelHydrator: function (fn) {
+      panelHydrator = typeof fn === 'function' ? fn : null;
+    },
     addTask: addTask,
     updateTask: updateTask,
     cancelTask: cancelTask,

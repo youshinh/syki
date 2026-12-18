@@ -11,6 +11,17 @@ console.log('=== a11y.js ===');
 
 const FRONTEND_DIR = path.resolve(__dirname, '..');
 
+function readAllFrontendHtml() {
+  const partialsDir = path.join(FRONTEND_DIR, 'partials');
+  return [
+    fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8'),
+    ...fs.readdirSync(partialsDir)
+      .filter((name) => name.endsWith('.html'))
+      .sort()
+      .map((name) => fs.readFileSync(path.join(partialsDir, name), 'utf8')),
+  ].join('\n');
+}
+
 function loadI18n() {
   const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(FRONTEND_DIR, 'js', f), 'utf8')).join('\n');
   const ctx = { window: {} };
@@ -171,10 +182,12 @@ function makeButton(text, title) {
 
   // 3b. Verify distinct SVG glyphs across #header-actions and #secondary-pane-header
   const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const secondaryPaneHtml = fs.readFileSync(path.join(partialsDir, 'secondary-pane.html'), 'utf8');
+  const combinedHeaderHtml = indexHtml + '\n' + secondaryPaneHtml;
   const extractButtonSvg = (id) => {
     const re = new RegExp('<button[^>]*id="' + id + '"[^>]*>([\\s\\S]*?)<\\/button>');
-    const m = indexHtml.match(re);
-    assert.ok(m, 'Expected button #' + id + ' in index.html');
+    const m = combinedHeaderHtml.match(re);
+    assert.ok(m, 'Expected button #' + id + ' in index.html or partials/secondary-pane.html');
     const svgMatch = m[1].match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/);
     assert.ok(svgMatch, 'Expected <svg> inside #' + id);
     return svgMatch[1].replace(/\s+/g, ' ').trim();
@@ -183,9 +196,9 @@ function makeButton(text, title) {
   assert.notStrictEqual(extractButtonSvg('btn-pty-link-to-left'), extractButtonSvg('btn-secondary-sync'), '#btn-pty-link-to-left must not duplicate #btn-secondary-sync link icon');
 
   const headerSection = indexHtml.slice(indexHtml.indexOf('id="header-actions"'), indexHtml.indexOf('</header>'));
-  const secondaryHeaderStart = indexHtml.indexOf('id="secondary-pane-header"');
-  const secondaryHeaderEnd = indexHtml.indexOf('id="secondary-editor-pane"', secondaryHeaderStart);
-  const secondarySection = indexHtml.slice(secondaryHeaderStart, secondaryHeaderEnd);
+  const secondaryHeaderStart = secondaryPaneHtml.indexOf('id="secondary-pane-header"');
+  const secondaryHeaderEnd = secondaryPaneHtml.indexOf('id="secondary-editor-pane"', secondaryHeaderStart);
+  const secondarySection = secondaryPaneHtml.slice(secondaryHeaderStart, secondaryHeaderEnd);
   for (const [label, section] of [['#header-actions', headerSection], ['#secondary-pane-header', secondarySection]]) {
     const seenSvgs = new Map();
     const btnRe = /<button\b[^>]*id="([^"]+)"[^>]*>([\s\S]*?)<\/button>/g;
@@ -287,9 +300,9 @@ function makeFakeDom(lang) {
   return { doc, html, body, editor, editorSecondary, hint, termHint, agentPane, xtermInput, helpBtn };
 }
 
-// 4. Markup wiring in frontend/index.html for editor exit hint
+// 4. Markup wiring in frontend/index.html + partials for editor exit hint
 {
-  const html = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const html = readAllFrontendHtml();
   assert.match(
     html,
     /<textarea\b[^>]*id="editor"[^>]*aria-describedby="stat-editor-exit-hint"/,
@@ -571,7 +584,7 @@ function makeFakeDom(lang) {
 
 // 8. Markup assertions for #stat-zoom, #zoom-popover, and partials/pii-confirm-modal.html
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   assert.match(
     indexHtml,
     /<button\b[^>]*id="stat-zoom"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="zoom-popover"/,
@@ -1106,7 +1119,7 @@ function makeFakeDom(lang) {
 
 // 10. Static live regions, skip link, heading hierarchy, and localized voice recovery markup
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
   const combinedHtml = indexHtml + '\n' + settingsHtml;
 
@@ -1366,7 +1379,7 @@ function makeFakeDom(lang) {
 
 // 13. Native button markup for floating-bar badges, native Tab order for scraps filter, and updated EN/JA hints
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   const scrapsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'scraps-search-modal.html'), 'utf8');
 
   assert.match(indexHtml, /<button\b[^>]*type="button"[^>]*id="inline-prompt-badge"[^>]*aria-pressed="false"/, '#inline-prompt-badge must be a native button with aria-pressed');
@@ -1898,7 +1911,7 @@ console.log('a11y_test: all assertions passed');
 
 // 19. Deferred zoom popover buttons declare ARIA labels, localize with skipTitles=true, and hydration refreshes A11y once
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
   const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
 
   // 19a. Static markup in #deferred-menus-template
@@ -1970,75 +1983,76 @@ console.log('a11y_test: all assertions passed');
   assert.strictEqual(zoomPopOut.getAttribute('aria-label'), I18N.en.zoomOutTitle, 'EN switch must restore #zoom-pop-out aria-label');
   assert.strictEqual(zoomPopIn.getAttribute('aria-label'), I18N.en.zoomInTitle, 'EN switch must restore #zoom-pop-in aria-label');
 
-  // 19c. ensureDeferredMenusHydrated() calls window.A11y.refresh(document) without duplicating MenuA11y.refresh(document),
+  // 19c. ensureModalHydrated() calls window.A11y.refresh(document) without duplicating MenuA11y.refresh(document),
   //      and falls back to window.MenuA11y.refresh(document) only when window.A11y.refresh is unavailable.
-  const hStart = appSrc.indexOf('  function ensureDeferredMenusHydrated() {');
-  const hEnd = appSrc.indexOf('\n  function isAnyContextMenuOpen()', hStart);
-  assert.ok(hStart > 0 && hEnd > hStart, 'should locate ensureDeferredMenusHydrated in app.js');
+  const hStart = appSrc.indexOf('  function ensureModalHydrated(');
+  const hEnd = appSrc.indexOf('\n  if (window.TaskManager &&', hStart);
+  assert.ok(hStart > 0 && hEnd > hStart, 'should locate ensureModalHydrated in app.js');
   const hydrateSrc = appSrc.slice(hStart, hEnd);
 
-  function runHydrateCase({ hasA11yRefresh, lang: caseLang }) {
+  async function runHydrateCase({ hasA11yRefresh, lang: caseLang }) {
     const calls = { a11y: [], menuA11y: [], translated: [] };
+    let hydratedEl = null;
     const fakeDoc = {
       getElementById: (id) => {
-        if (id === 'deferred-menus-template') {
+        if (id === 'zoom-popover') return hydratedEl;
+        if (id === 'app') {
           return {
-            parentNode: { insertBefore: () => {} },
-            content: {},
-            remove: () => {},
+            appendChild: () => { hydratedEl = { id: 'zoom-popover' }; },
           };
         }
-        return { id };
+        return null;
       },
+      createElement: () => ({ innerHTML: '', content: {} }),
     };
     const fakeWindow = {
-      ChromeLayout: { applyAll: () => {} },
       MenuA11y: { refresh: (d) => calls.menuA11y.push(d) },
       A11y: hasA11yRefresh ? { refresh: (d) => calls.a11y.push(d) } : {},
     };
     const hCtx = {
-      deferredMenusHydrated: false,
-      contextMenu: null,
-      tabContextMenu: null,
-      agentTabContextMenu: null,
-      statusContextMenu: null,
-      ctxOpenToSide: null,
-      ctxPreviewSide: null,
-      ctxSaveAs: null,
+      Promise,
+      Map,
+      modalHydrationPromises: new Map(),
+      ensureDeferredBootCss: async () => {},
+      ensureDeferredBootScripts: async () => {},
+      fetch: async () => ({ ok: true, status: 200, text: async () => '<div id="zoom-popover"></div>' }),
       document: fakeDoc,
       window: fakeWindow,
       config: { general: { language: caseLang } },
-      bindDeferredMenuSubmenus: () => {},
-      bindDeferredFormatSubmenu: () => {},
-      bindDeferredContextMenuActions: () => {},
-      bindDeferredPopovers: () => {},
-      bindZoomPopover: () => {},
+      updateShortcutLabels: () => {},
       translateDomSubtree: (el, skipTitles) => calls.translated.push({ id: el.id, skipTitles }),
     };
-    vm.runInNewContext(hydrateSrc + '\nensureDeferredMenusHydrated();\nensureDeferredMenusHydrated();', hCtx);
+    vm.runInNewContext(hydrateSrc, hCtx);
+    await hCtx.ensureModalHydrated('zoom-popover', 'partials/zoom-popover.html', () => {}, { skipTitles: true });
+    await hCtx.ensureModalHydrated('zoom-popover', 'partials/zoom-popover.html', () => {}, { skipTitles: true });
     return { calls, fakeDoc };
   }
 
-  const withA11y = runHydrateCase({ hasA11yRefresh: true, lang: 'ja' });
-  assert.strictEqual(withA11y.calls.a11y.length, 1, 'ensureDeferredMenusHydrated must call window.A11y.refresh(document) once');
-  assert.strictEqual(withA11y.calls.a11y[0], withA11y.fakeDoc, 'window.A11y.refresh must receive document');
-  assert.strictEqual(withA11y.calls.menuA11y.length, 0, 'ensureDeferredMenusHydrated must not directly duplicate MenuA11y.refresh when A11y.refresh is available');
-  assert.ok(
-    withA11y.calls.translated.some((t) => t.id === 'zoom-popover' && t.skipTitles === true),
-    'JA hydration must call translateDomSubtree on zoom-popover with skipTitles=true'
-  );
+  (async () => {
+    const withA11y = await runHydrateCase({ hasA11yRefresh: true, lang: 'ja' });
+    assert.strictEqual(withA11y.calls.a11y.length, 1, 'ensureModalHydrated must call window.A11y.refresh(document) once');
+    assert.strictEqual(withA11y.calls.a11y[0], withA11y.fakeDoc, 'window.A11y.refresh must receive document');
+    assert.strictEqual(withA11y.calls.menuA11y.length, 0, 'ensureModalHydrated must not directly duplicate MenuA11y.refresh when A11y.refresh is available');
+    assert.ok(
+      withA11y.calls.translated.some((t) => t.id === 'zoom-popover' && t.skipTitles === true),
+      'JA hydration must call translateDomSubtree on zoom-popover with skipTitles=true'
+    );
 
-  const withoutA11y = runHydrateCase({ hasA11yRefresh: false, lang: 'en' });
-  assert.strictEqual(withoutA11y.calls.a11y.length, 0);
-  assert.strictEqual(withoutA11y.calls.menuA11y.length, 1, 'ensureDeferredMenusHydrated must fall back to window.MenuA11y.refresh(document) when A11y.refresh is unavailable');
-  assert.strictEqual(withoutA11y.calls.menuA11y[0], withoutA11y.fakeDoc);
+    const withoutA11y = await runHydrateCase({ hasA11yRefresh: false, lang: 'en' });
+    assert.strictEqual(withoutA11y.calls.a11y.length, 0);
+    assert.strictEqual(withoutA11y.calls.menuA11y.length, 1, 'ensureModalHydrated must fall back to window.MenuA11y.refresh(document) when A11y.refresh is unavailable');
+    assert.strictEqual(withoutA11y.calls.menuA11y[0], withoutA11y.fakeDoc);
 
-  console.log('PASS: Deferred zoom button ARIA labels, EN/JA translation, and A11y.refresh hydration verified.');
+    console.log('PASS: Deferred zoom button ARIA labels, EN/JA translation, and A11y.refresh hydration verified.');
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
 }
 
 // 20. Ask Bar progress bar accessible names and Diagram mode missing-model status announcements
 {
-  const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+  const indexHtml = readAllFrontendHtml();
 
   const diagramBarMatch = indexHtml.match(/<progress\b[^>]*\bid="inline-prompt-diagram-bar"[^>]*>/);
   assert.ok(diagramBarMatch, 'Missing #inline-prompt-diagram-bar in frontend/index.html');
@@ -2098,7 +2112,7 @@ console.log('a11y_test: all assertions passed');
 
   // Extract and exercise the #btn-inline-diagram-mode click handler from app.js
   const clickStart = appSrc.indexOf('  if (btnInlineDiagramMode) {');
-  const clickEnd = appSrc.indexOf('\n  function setInlineDiagramInstallUi(opts) {', clickStart);
+  const clickEnd = appSrc.indexOf('\n  if (btnInlineDiagramInstall) {', clickStart);
   assert.ok(clickStart > 0 && clickEnd > clickStart, 'should locate #btn-inline-diagram-mode click handler in app.js');
   const clickHandlerSrc = appSrc.slice(clickStart, clickEnd);
 
@@ -2538,7 +2552,7 @@ console.log('a11y_test: all assertions passed');
     }
 
     // ---- Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8) ----
-    const indexHtmlSrc = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const indexHtmlSrc = readAllFrontendHtml();
     const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
 
     const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
@@ -2570,7 +2584,7 @@ console.log('a11y_test: all assertions passed');
     // 22. Shared bindRecoverySurface controller, #voice-inline-banner landmark & live announcements, and #voice-recovery-bar focus handoff
     {
       // 21a. Markup contract: #voice-inline-banner uses role="region" without aria-live
-      const voiceBannerTag = indexHtml.match(/<div\b[^>]*\bid="voice-inline-banner"[^>]*>/);
+      const voiceBannerTag = indexHtmlSrc.match(/<div\b[^>]*\bid="voice-inline-banner"[^>]*>/);
       assert.ok(voiceBannerTag, 'Missing #voice-inline-banner in frontend/index.html');
       assert.match(voiceBannerTag[0], /\brole="region"/, '#voice-inline-banner must declare role="region"');
       assert.ok(!/\baria-live=/.test(voiceBannerTag[0]), '#voice-inline-banner must not declare aria-live');
@@ -2834,6 +2848,11 @@ console.log('a11y_test: all assertions passed');
             settingsCalls.push(tab);
             dom.settingsInput.focus();
           },
+          ensureModalHydrated: async (id, _p, cb) => {
+            const el = dom.doc.getElementById(id);
+            if (typeof cb === 'function') cb(el);
+            return el;
+          },
           console
         };
         vm.runInNewContext(
@@ -3010,6 +3029,8 @@ console.log('a11y_test: all assertions passed');
           get isPreviewMode() { return isPreviewModeState; },
           set isPreviewMode(v) { isPreviewModeState = v; },
           ensureFeature: async () => {},
+          ensureModalHydrated: async () => findReplaceBar,
+          bindFindReplaceBarOnce: () => {},
           getSearchSeed: () => '',
           togglePreview: async () => { togglePreviewCalls++; isPreviewModeState = !isPreviewModeState; },
           syncFindScopeIndicator: () => {},
@@ -3068,7 +3089,7 @@ console.log('a11y_test: all assertions passed');
         const cliSyncEnd = appSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
         assert.ok(cliSyncStart !== -1 && cliSyncEnd !== -1, 'should locate syncCliFilterPreviewExpanded and toggleCliFilterPreview in app.js');
 
-        const openCmdStart = appSrc.indexOf('  function openCommandBar(mode) {');
+        const openCmdStart = appSrc.indexOf('  async function openCommandBar(mode) {');
         const openCmdEnd = appSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
         assert.ok(openCmdStart !== -1 && openCmdEnd !== -1, 'should locate openCommandBar in app.js');
 
@@ -3108,6 +3129,7 @@ console.log('a11y_test: all assertions passed');
           btnCliFilterExpand,
           cliFilterInput,
           findReplaceBar,
+          ensureCliFilterBarHydrated: async () => true,
           cliBadgeVerdict: '',
           isAiCliMode: false,
           isCliFilterRunning: false,
@@ -3156,7 +3178,7 @@ console.log('a11y_test: all assertions passed');
         // openCommandBar() resets preview hidden & aria-expanded="false"
         cliFilterPreview.classList.remove('hidden');
         btnCliFilterExpand.setAttribute('aria-expanded', 'true');
-        cliSandbox.openCommandBar('cli');
+        await cliSandbox.openCommandBar('cli');
         assert.strictEqual(cliFilterPreview.classList.contains('hidden'), true, 'openCommandBar() hides #cli-filter-preview');
         assert.strictEqual(btnCliFilterExpand.getAttribute('aria-expanded'), 'false', 'openCommandBar() sets aria-expanded="false"');
 
@@ -3400,7 +3422,7 @@ console.log('a11y_test: all assertions passed');
 
     // Agent loop status badge & stop button ARIA semantics (WCAG 2.2 SC 4.1.3 / SC 4.1.2)
     {
-      const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+      const indexHtml = readAllFrontendHtml();
 
       // 1. Markup contract for #pty-loop-badge
       const badgeMatch = indexHtml.match(/<span\b[^>]*\bid="pty-loop-badge"[^>]*>/);
@@ -3945,7 +3967,7 @@ console.log('a11y_test: all assertions passed');
 
     // 23. Help menu dialog semantics, A11y.bindPopover wiring, and focus restoration
     {
-      const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
+      const indexHtml = readAllFrontendHtml();
       const helpBtnMatch = indexHtml.match(/<button\b[^>]*id="btn-help"[^>]*>[\s\S]*?<\/button>/);
       assert.ok(helpBtnMatch, 'index.html must contain #btn-help button');
       const helpBtnBlock = helpBtnMatch[0];
@@ -4161,6 +4183,7 @@ console.log('a11y_test: all assertions passed');
           openSettings: (tab) => { calls.settingsTab = tab; },
           openExternalUrl: (url) => { calls.externalUrls.push({ url, activeElement: doc.activeElement }); },
           releaseNotesUrlFor: (ver) => `https://github.com/youshinh/syki/releases/tag/v${ver}`,
+          ensureModalHydrated: async () => helpMenu,
         };
 
         vm.runInNewContext(
@@ -4251,6 +4274,7 @@ console.log('a11y_test: all assertions passed');
         const h = makeHelpHarness({ omitHelpMenu: true });
         assert.strictEqual(h.ctx.helpMenuController, null);
         h.btnHelp.click();
+        await new Promise((r) => setImmediate(r));
         assert.strictEqual(h.calls.aboutOpened, 1, 'clicking #btn-help without #help-menu must fall back to openAboutDialog');
       }
 

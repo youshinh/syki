@@ -41,7 +41,7 @@ const SETUP_BUTTON_HANDLER_SRC = extractSlice(
 
 const CHOICE_HANDLERS_SRC = extractSlice(
   APP_SRC,
-  "const btnAiChoiceLite = document.getElementById('btn-ai-choice-lite');",
+  'function setInlineLiteInstallUi(opts) {',
   '// --- Command bar (Ctrl+E):'
 );
 
@@ -145,6 +145,15 @@ function createHarness(opts = {}) {
     inlinePromptSetup,
     btnInlinePromptSetup,
     inlinePromptChoice,
+    inlinePromptChoiceActions,
+    inlinePromptLiteProgress,
+    inlinePromptLiteStatus,
+    inlinePromptLiteBar,
+    btnAiChoiceLite,
+    btnAiChoiceLocal,
+    btnAiChoiceCloud,
+    btnAiChoiceLater,
+    btnAiChoiceLiteCancel,
     btnInlinePromptSend,
     liteDownloading: false,
     liteDownloadPct: 0,
@@ -441,12 +450,12 @@ function createHarness(opts = {}) {
     console.log('PASS: Active lite and diagram downloads update #stat-ai live and clear on terminal states');
   }
 
-  // 10. Download size disclosure contract (~2.5 GB / 約2.5 GB) in index.html, settings-modal.html, and i18n.js
+  // 10. Download size disclosure contract (~2.5 GB / 約2.5 GB) in inline-prompt-bar.html, settings-modal.html, and i18n.js
   {
-    const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+    const inlinePromptHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'inline-prompt-bar.html'), 'utf8');
     const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
     const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    assert.match(indexHtml, /id="btn-ai-choice-lite"[^>]*>Install syki-lite \(~2\.5 GB\)<\/button>/);
+    assert.match(inlinePromptHtml, /id="btn-ai-choice-lite"[^>]*>Install syki-lite \(~2\.5 GB\)<\/button>/);
     assert.match(settingsHtml, /id="btn-lite-install"[^>]*>モデルをダウンロード \(約2\.5 GB\)<\/button>/);
     assert.match(i18nSrc, /aiChoiceLite:\s*"Install syki-lite \(~2\.5 GB\)"/);
     assert.match(i18nSrc, /aiChoiceLite:\s*"syki-lite を導入（約2\.5 GB）"/);

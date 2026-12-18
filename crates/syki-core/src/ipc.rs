@@ -51,6 +51,7 @@ use windows::Win32::System::Pipes::{
 };
 #[cfg(feature = "full")]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use crate::rpc::RuntimeEnv;
 #[cfg(feature = "full")]
@@ -265,6 +266,21 @@ pub fn is_pipe_available(pipe_name: &str) -> bool {
             GetLastError() == ERROR_SEM_TIMEOUT
         }
     }
+}
+
+/// Grants foreground activation permission to the target GUI process (`pid`),
+/// falling back to `ASFW_ANY` if `pid == 0` or the PID-scoped grant fails.
+pub fn allow_set_foreground_for_pid(pid: u32) {
+    allow_set_foreground_with(pid, |target| unsafe {
+        AllowSetForegroundWindow(target).is_ok()
+    });
+}
+
+fn allow_set_foreground_with(pid: u32, mut grant: impl FnMut(u32) -> bool) {
+    if pid != 0 && grant(pid) {
+        return;
+    }
+    let _ = grant(ASFW_ANY);
 }
 
 /// Sends a single [`IpcEnvelope`] over the Windows Named Pipe and waits for [`IpcReply`].
@@ -1034,5 +1050,32 @@ mod tests {
             "expected fail-fast after server shutdown mid-wait, took {:?}",
             elapsed2
         );
+    }
+
+    #[test]
+    fn allow_set_foreground_prefers_pid_and_falls_back_to_asfw_any() {
+        // 1. Non-zero PID succeeds -> single PID-scoped grant without ASFW_ANY fallback.
+        let mut calls_ok = Vec::new();
+        allow_set_foreground_with(4242, |target| {
+            calls_ok.push(target);
+            true
+        });
+        assert_eq!(calls_ok, vec![4242]);
+
+        // 2. Non-zero PID fails -> falls back to ASFW_ANY.
+        let mut calls_fallback = Vec::new();
+        allow_set_foreground_with(4242, |target| {
+            calls_fallback.push(target);
+            false
+        });
+        assert_eq!(calls_fallback, vec![4242, ASFW_ANY]);
+
+        // 3. Zero PID -> goes directly to ASFW_ANY.
+        let mut calls_zero = Vec::new();
+        allow_set_foreground_with(0, |target| {
+            calls_zero.push(target);
+            true
+        });
+        assert_eq!(calls_zero, vec![ASFW_ANY]);
     }
 }

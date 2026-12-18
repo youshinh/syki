@@ -1,0 +1,19 @@
+    <!-- Running Tasks Panel (Drawer / HUD) -->
+    <div id="running-tasks-panel" class="running-tasks-panel hidden" role="dialog" aria-modal="false" aria-labelledby="tasks-panel-title-text" data-syki-part="running-tasks">
+      <div class="tasks-panel-header">
+        <div class="tasks-panel-title">
+          <svg class="tasks-title-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
+          </svg>
+          <span id="tasks-panel-title-text" class="tasks-title-text" data-i18n="runningTasksTitle">実行中タスク</span>
+          <span class="tasks-active-badge" id="tasks-active-count">0</span>
+        </div>
+        <div class="tasks-panel-controls">
+          <button id="btn-tasks-clear-history" class="btn-task-action" data-i18n="taskClearButton" data-i18n-title="taskClearTitle" title="Clear history">Clear</button>
+          <button id="btn-tasks-close" class="btn-task-action" data-i18n-title="taskCloseTitle" title="Close (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="tasks-panel-body" id="tasks-panel-list">
+        <!-- Live task cards and recent history dynamically injected -->
+      </div>
+    </div>
