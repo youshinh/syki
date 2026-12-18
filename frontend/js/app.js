@@ -73,7 +73,6 @@
   const SPECIAL_PASTE_WINDOW_MS = 1000;
   let cursorAuraTimer = null;
   let cursorAuraFadeTimer = null;
-  let lastCursorAuraPos = -1;
   const CURSOR_AURA_IDLE_DELAY = 700;
 
   // Hidden off-screen caret-measurement mirrors, one per editor (see
@@ -5262,7 +5261,6 @@
     });
     return agentController;
   }
-  window.__sykiAgentController = ensureAgentController;
 
   function syncAgentRunningBadge() {
     const has = !!(agentController && agentController.hasRunningSession());
@@ -17493,7 +17491,6 @@ OUTPUT FORMAT:
       getWorkspaceRootPath: function () { return workspaceRootPath; },
       openAiModelsSettings: openAiModelsSettings,
       rememberCloudConsent: rememberCloudConsent,
-      onDeepDialogChange: function (open) { deepDialogOpen = open; },
       dom: {
         scrapsSearchModal: getScrapsSearchModal(),
         scrapsSearchInput: getScrapsSearchInput(),
@@ -17503,7 +17500,6 @@ OUTPUT FORMAT:
     });
     return searchWorkbench;
   }
-  let deepDialogOpen = false;
   if (btnSearchScraps) btnSearchScraps.onclick = () => openScrapsSearchModal();
   async function openScrapsSearchModal() {
     await Promise.all([
@@ -17512,15 +17508,6 @@ OUTPUT FORMAT:
     ]);
     const wb = ensureSearchWorkbench();
     return wb ? wb.open() : undefined;
-  }
-  function closeScrapsSearchModal() { const wb = ensureSearchWorkbench(); return wb ? wb.close() : undefined; }
-  async function setScrapsSearchMode(mode) {
-    await Promise.all([
-      ensureModalHydrated('scraps-search-modal', 'partials/scraps-search-modal.html'),
-      ensureFeature('search')
-    ]);
-    const wb = ensureSearchWorkbench();
-    return wb ? wb.setMode(mode) : undefined;
   }
 
   // Brings the tab that shows a scrap file up to date after something appended to that file (CLI pipe, Quick Capture, hot folder,
@@ -17745,7 +17732,7 @@ OUTPUT FORMAT:
   function isDialogOpen() {
     const shown = (el) => !!el && !el.classList.contains('hidden');
     return shown(getSettingsModal()) || shown(getGotoLineModal()) || shown(getQuickPickModal()) || shown(getConfirmModal()) ||
-      shown(getScrapsSearchModal()) || deepDialogOpen || printPanelOpen ||
+      shown(getScrapsSearchModal()) || printPanelOpen ||
       !!(window.AboutDialog && window.AboutDialog.isOpen && window.AboutDialog.isOpen());
   }
 
@@ -19461,12 +19448,7 @@ OUTPUT FORMAT:
   if (statIme) statIme.onclick = () => toggleIME();
   initStatusAI();
 
-  // Header Help button: a small menu (online manual, the release notes when an update is known, About syki::sok).
-  if (btnHelp) {
-    btnHelp.setAttribute('aria-haspopup', 'true');
-    btnHelp.setAttribute('aria-expanded', 'false');
-    btnHelp.onclick = () => openHelpMenu();
-  }
+  // Header Help button: wired via A11y.bindPopover in the help menu section below (with openHelpMenu fallback when absent).
 
   // --- Responsive Header Overflow Menu (ResizeObserver + ChromeLayout + MenuA11y) ---
   let headerOverflowRaf = 0;
@@ -26044,35 +26026,24 @@ OUTPUT FORMAT:
   // The Help button opens a small menu under itself: Welcome note, keyboard shortcuts,
   // release notes when an update is known, and About syki::sok.
   let helpMenuHandlers = null;
+  let helpMenuController = null;
 
   function isHelpMenuOpen() {
+    if (helpMenuController) return helpMenuController.isOpen();
     return !!helpMenu && !helpMenu.classList.contains('hidden');
   }
 
-  function closeHelpMenu(refocus) {
-    if (!isHelpMenuOpen()) return;
-    helpMenu.classList.add('hidden');
-    if (btnHelp) btnHelp.setAttribute('aria-expanded', 'false');
-    if (helpMenuHandlers) {
-      document.removeEventListener('mousedown', helpMenuHandlers.down, true);
-      document.removeEventListener('keydown', helpMenuHandlers.key, true);
-      helpMenuHandlers = null;
-    }
-    if (refocus) {
-      const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
-      const moreRect = btnHeaderOverflow && typeof btnHeaderOverflow.getBoundingClientRect === 'function' ? btnHeaderOverflow.getBoundingClientRect() : null;
-      const target = (helpRect && (helpRect.width || helpRect.height))
-        ? btnHelp
-        : ((moreRect && (moreRect.width || moreRect.height)) ? btnHeaderOverflow : getActiveEditor());
-      if (target && typeof target.focus === 'function') target.focus();
-    }
+  function restoreHelpMenuFocus() {
+    const helpRect = btnHelp && typeof btnHelp.getBoundingClientRect === 'function' ? btnHelp.getBoundingClientRect() : null;
+    const moreRect = btnHeaderOverflow && typeof btnHeaderOverflow.getBoundingClientRect === 'function' ? btnHeaderOverflow.getBoundingClientRect() : null;
+    const target = (helpRect && (helpRect.width || helpRect.height))
+      ? btnHelp
+      : ((moreRect && (moreRect.width || moreRect.height)) ? btnHeaderOverflow : getActiveEditor());
+    if (target && typeof target.focus === 'function') target.focus();
   }
 
-  function openHelpMenu() {
-    if (!helpMenu) {
-      openAboutDialog();
-      return;
-    }
+  function positionHelpMenu() {
+    if (!helpMenu) return;
     // Anchor under #btn-help when visible, #btn-header-overflow on narrow viewports, or the top-right corner of #header
     // if the user manually hid #btn-help in toolbar customization.
     let rect = (btnHelp && typeof btnHelp.getBoundingClientRect === 'function') ? btnHelp.getBoundingClientRect() : null;
@@ -26089,10 +26060,12 @@ OUTPUT FORMAT:
         rect = { bottom: 36, right: Math.max(8, (window.innerWidth || 0) - 8) };
       }
     }
-    if (isHelpMenuOpen()) {
-      closeHelpMenu(true);
-      return;
-    }
+    helpMenu.style.top = Math.round(rect.bottom + 6) + 'px';
+    helpMenu.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
+  }
+
+  function prepareHelpMenuOpen() {
+    if (!helpMenu) return false;
     const known = updateState.status === 'newer';
     if (helpMenuUpdate) helpMenuUpdate.classList.toggle('hidden', !known);
     if (known) {
@@ -26104,8 +26077,65 @@ OUTPUT FORMAT:
       applyUpdateBadge();
     }
     helpMenu.setAttribute('aria-label', t('helpTitle'));
-    helpMenu.style.top = Math.round(rect.bottom + 6) + 'px';
-    helpMenu.style.right = Math.max(8, Math.round(window.innerWidth - rect.right)) + 'px';
+    return known;
+  }
+
+  function handleHelpMenuArrowKey(e) {
+    if (!helpMenu || (e.key !== 'ArrowDown' && e.key !== 'ArrowUp')) return;
+    if (!isHelpMenuOpen()) return;
+    const items = Array.prototype.filter.call(helpMenu.querySelectorAll('button'), (b) => b.offsetParent !== null);
+    if (!items.length) return;
+    e.preventDefault();
+    const at = items.indexOf(document.activeElement);
+    const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
+    items[next].focus();
+  }
+
+  if (btnHelp && helpMenu && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    helpMenuController = window.A11y.bindPopover({
+      trigger: btnHelp,
+      popover: helpMenu,
+      onOpen: () => prepareHelpMenuOpen(),
+      position: positionHelpMenu,
+      initialFocus: () => (updateState.status === 'newer' ? btnHelpMenuNotes : (btnHelpMenuWelcome || btnHelpMenuAbout)),
+      restoreFocus: restoreHelpMenuFocus
+    });
+    helpMenu.addEventListener('keydown', handleHelpMenuArrowKey);
+  } else if (btnHelp) {
+    btnHelp.onclick = () => openHelpMenu();
+  }
+
+  function closeHelpMenu(refocus) {
+    if (!isHelpMenuOpen()) return;
+    if (helpMenuController) {
+      helpMenuController.close({ focus: !!refocus });
+      return;
+    }
+    helpMenu.classList.add('hidden');
+    if (btnHelp) btnHelp.setAttribute('aria-expanded', 'false');
+    if (helpMenuHandlers) {
+      document.removeEventListener('mousedown', helpMenuHandlers.down, true);
+      document.removeEventListener('keydown', helpMenuHandlers.key, true);
+      helpMenuHandlers = null;
+    }
+    if (refocus) restoreHelpMenuFocus();
+  }
+
+  function openHelpMenu() {
+    if (!helpMenu) {
+      openAboutDialog();
+      return;
+    }
+    if (helpMenuController) {
+      helpMenuController.toggle();
+      return;
+    }
+    if (isHelpMenuOpen()) {
+      closeHelpMenu(true);
+      return;
+    }
+    const known = prepareHelpMenuOpen();
+    positionHelpMenu();
     helpMenu.classList.remove('hidden');
     if (btnHelp) btnHelp.setAttribute('aria-expanded', 'true');
     helpMenuHandlers = {
@@ -26123,12 +26153,7 @@ OUTPUT FORMAT:
           // page: leaving it hidden-but-focused sent Tab to the top of the page)
           closeHelpMenu(true);
         } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-          const items = Array.prototype.filter.call(helpMenu.querySelectorAll('button'), (b) => b.offsetParent !== null);
-          if (!items.length) return;
-          e.preventDefault();
-          const at = items.indexOf(document.activeElement);
-          const next = e.key === 'ArrowDown' ? (at + 1) % items.length : (at <= 0 ? items.length - 1 : at - 1);
-          items[next].focus();
+          handleHelpMenuArrowKey(e);
         }
       }
     };
@@ -26153,7 +26178,7 @@ OUTPUT FORMAT:
   if (btnHelpMenuAbout) btnHelpMenuAbout.onclick = () => { closeHelpMenu(false); openAboutDialog(); };
   if (btnHelpMenuNotes) {
     btnHelpMenuNotes.onclick = () => {
-      closeHelpMenu(false);
+      closeHelpMenu(true);
       openExternalUrl(updateState.url || releaseNotesUrlFor(updateState.latest));
     };
   }
@@ -27047,28 +27072,6 @@ OUTPUT FORMAT:
     openVoiceSettings: function () { return openSettings('media'); },
     showVoiceBanner: showVoiceBanner,
     hideVoiceBanner: hideVoiceBanner
-  };
-
-  // Expose test and screenshot automation helpers safely
-  window.__testHelper = {
-    toggleSplitMode,
-    openSplitEditor,
-    openPreviewToSide,
-    closeSecondaryPane,
-    openQuickPick,
-    openInlinePromptBar,
-    convertSelectionToMermaid,
-    renderMermaidToImage,
-    generateImageFromMermaid,
-    generateImagePromptFromMermaid,
-    triggerAICorrection,
-    createTab,
-    getActiveEditor,
-    applyLanguage,
-    openAboutDialog,
-    checkForAppUpdates,
-    askDestination,
-    config
   };
 
   function scheduleDeferredBootScripts() {

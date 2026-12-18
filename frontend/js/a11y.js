@@ -1012,7 +1012,10 @@
       doc.removeEventListener('keydown', onDocKey, true);
       if (win && typeof win.removeEventListener === 'function') win.removeEventListener('resize', onResize);
       if (typeof opts.onClose === 'function') opts.onClose();
-      if (closeOpts && closeOpts.focus && typeof trigger.focus === 'function') trigger.focus();
+      if (closeOpts && closeOpts.focus) {
+        if (typeof opts.restoreFocus === 'function') opts.restoreFocus();
+        else if (typeof trigger.focus === 'function') trigger.focus();
+      }
     }
 
     function onTriggerClick(e) {

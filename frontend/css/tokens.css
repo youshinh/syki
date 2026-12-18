@@ -47,7 +47,6 @@ body.dark-theme {
   --bg-header: #252526;
   --bg-tab: #2d2d2d;
   --bg-editor: #1e1e1e;
-  --bg-line-num: #1e1e1e;
   --bg-modal: #252526;
   --bg-input: #3c3c3c;
   --bg-btn: #333333;
@@ -138,7 +137,6 @@ body.dark-theme {
   --line-row: rgba(255, 255, 255, 0.06);
   --border-input: rgba(255, 255, 255, 0.42);
   --border-button: rgba(255, 255, 255, 0.45);
-  --border-statusbar-badge: rgba(255, 255, 255, 0.50);
   --border-btn-action: rgba(255, 255, 255, 0.42);
 
   /* Switches */
@@ -316,6 +314,16 @@ body.dark-theme {
   --icon-select-chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%239d9d9d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
 }
 
+/* Result blocks: the bars beside the line numbers (result_blocks.js; app.js updateResultAccent). Bright green on the
+   line that opens a block, light green on the lines of the result, dark green on the line that closes it. The gutter
+   is #1e1e1e in every theme, so each theme block below tunes the hue to sit with its accent. */
+body.dark-theme,
+body.theme-olive {
+  --result-open: #a6c26a;
+  --result-body: #8cb84d;
+  --result-close: #5b8a32;
+}
+
 /* Theme Option: Classic VS Code Blue */
 body.theme-blue {
   --bg-statusbar: #0074c2;
@@ -336,7 +344,9 @@ body.theme-blue {
   --text-on-accent-hover: var(--wall);
   --text-on-statusbar: #ffffff;
   --text-on-statusbar-muted: #f2f7fc;
-  --border-statusbar-badge: rgba(255, 255, 255, 0.72);
+  --result-open: #6cb6ff;
+  --result-body: #3b9ee0;
+  --result-close: #1e75b8;
 }
 
 /* Theme Option: Dark Olive (Default) */
@@ -369,6 +379,9 @@ body.theme-forest {
   --bar-bottom-rgb: 31 64 55;
   --aura-gradient: radial-gradient(circle, rgba(100, 200, 175, 0.24) 0%, rgba(46, 140, 115, 0.11) 40%, rgba(30, 90, 75, 0.03) 65%, transparent 75%);
   --text-on-accent-hover: var(--text-on-accent);
+  --result-open: #7fc8b0;
+  --result-body: #4fa38c;
+  --result-close: #328570;
 }
 
 /* Theme Option: Charcoal Monochrome */
@@ -384,6 +397,9 @@ body.theme-charcoal {
   --bar-bottom-rgb: 51 51 51;
   --aura-gradient: radial-gradient(circle, rgba(220, 220, 230, 0.20) 0%, rgba(160, 160, 170, 0.09) 40%, rgba(120, 120, 130, 0.02) 65%, transparent 75%);
   --text-on-accent-hover: var(--text-on-accent);
+  --result-open: #d8d8d8;
+  --result-body: #a0a0a0;
+  --result-close: #707070;
 }
 
 /* Theme Option: Vermilion (v2) */
@@ -401,33 +417,6 @@ body.theme-vermilion {
   /* the text on the full accent of a tab and hovered primary button: the fill is light, white reads at 4.2:1 or less, the wall colour at 4.9 or more */
   --tab-ink-hi: var(--wall);
   --text-on-accent-hover: var(--wall);
-}
-
-/* Result blocks: the bars beside the line numbers (result_blocks.js; app.js updateResultAccent). Bright green on the
-   line that opens a block, light green on the lines of the result, dark green on the line that closes it. The gutter
-   is #1e1e1e in every theme, so each set only tunes the hue to sit with the theme's accent. */
-body.dark-theme,
-body.theme-olive {
-  --result-open: #a6c26a;
-  --result-body: #8cb84d;
-  --result-close: #5b8a32;
-}
-body.theme-blue {
-  --result-open: #6cb6ff;
-  --result-body: #3b9ee0;
-  --result-close: #1e75b8;
-}
-body.theme-forest {
-  --result-open: #7fc8b0;
-  --result-body: #4fa38c;
-  --result-close: #328570;
-}
-body.theme-charcoal {
-  --result-open: #d8d8d8;
-  --result-body: #a0a0a0;
-  --result-close: #707070;
-}
-body.theme-vermilion {
   --result-open: #f1977c;
   --result-body: #e07353;
   --result-close: #b05035;
@@ -465,7 +454,6 @@ body.look-paper {
   --bg-header: #e6e6e1;
   --bg-tab: #ecece7;
   --bg-editor: #fbfbf9;
-  --bg-line-num: #fbfbf9;
   --bg-modal: #ffffff;
   --bg-input: #f2f2ee;
   --bg-btn: #eeeee9;
@@ -543,7 +531,6 @@ body.look-paper {
   --line-row: rgba(22, 23, 27, 0.07);
   --border-input: rgba(22, 23, 27, 0.5);
   --border-button: rgba(22, 23, 27, 0.52);
-  --border-statusbar-badge: rgba(22, 23, 27, 0.50);
   --border-btn-action: rgba(22, 23, 27, 0.50);
 
   /* Switches */

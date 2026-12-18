@@ -637,6 +637,30 @@ impl Drop for StartingResetGuard<'_> {
     }
 }
 
+trait StreamSpawner:
+    FnMut(
+    bool,
+    Arc<AtomicBool>,
+    Arc<Mutex<Vec<f32>>>,
+    Arc<Mutex<u32>>,
+    Arc<Mutex<u16>>,
+    mpsc::SyncSender<Result<(), String>>,
+) -> std::thread::JoinHandle<()>
+{
+}
+
+impl<F> StreamSpawner for F where
+    F: FnMut(
+        bool,
+        Arc<AtomicBool>,
+        Arc<Mutex<Vec<f32>>>,
+        Arc<Mutex<u32>>,
+        Arc<Mutex<u16>>,
+        mpsc::SyncSender<Result<(), String>>,
+    ) -> std::thread::JoinHandle<()>
+{
+}
+
 /// Manages active WASAPI meeting recording session.
 #[derive(Default)]
 pub struct MeetingRecorder {
@@ -684,14 +708,7 @@ impl MeetingRecorder {
         spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            mpsc::SyncSender<Result<(), String>>,
-        ) -> std::thread::JoinHandle<()>,
+        F: StreamSpawner,
     {
         self.start_with_spawner_timeout_and_guard(timeout, None, spawn_stream)
     }
@@ -703,14 +720,7 @@ impl MeetingRecorder {
         spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            mpsc::SyncSender<Result<(), String>>,
-        ) -> std::thread::JoinHandle<()>,
+        F: StreamSpawner,
     {
         self.start_with_spawner_timeout_and_guard(STREAM_INIT_TIMEOUT, task_guard, spawn_stream)
     }
@@ -722,14 +732,7 @@ impl MeetingRecorder {
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
-        F: FnMut(
-            bool,
-            Arc<AtomicBool>,
-            Arc<Mutex<Vec<f32>>>,
-            Arc<Mutex<u32>>,
-            Arc<Mutex<u16>>,
-            mpsc::SyncSender<Result<(), String>>,
-        ) -> std::thread::JoinHandle<()>,
+        F: StreamSpawner,
     {
         let lb_stop = Arc::new(AtomicBool::new(false));
         let mic_stop = Arc::new(AtomicBool::new(false));

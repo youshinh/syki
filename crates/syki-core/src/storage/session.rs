@@ -115,6 +115,8 @@ pub enum SessionSaveDurability {
 struct SessionStoreState {
     /// Highest committed `contentRev` per tab ID for monotonic buffer guards.
     committed_revs: HashMap<String, u64>,
+    /// Highest committed monotonic `saveSeq` for whole-delta ordering guards.
+    committed_seq: Option<u64>,
 }
 
 /// Reads and atomically persists editor tab/pane session JSON and per-tab buffers.
@@ -412,6 +414,19 @@ impl SessionStore {
             }
         }
 
+        // Parse optional monotonic saveSeq (top-level or embedded in manifest) for
+        // whole-delta ordering, including structural-only tab-open/close races.
+        let incoming_save_seq = match root_obj
+            .get("saveSeq")
+            .filter(|v| !v.is_null())
+            .or_else(|| manifest_obj.get("saveSeq").filter(|v| !v.is_null()))
+        {
+            None => None,
+            Some(val) => Some(val.as_u64().ok_or_else(|| {
+                invalid_input("session delta saveSeq must be a non-negative integer")
+            })?),
+        };
+
         // Parse optional per-tab bufferRevs map (takes precedence over manifest tab contentRev).
         let mut incoming_buffer_revs: HashMap<&str, u64> = manifest_revs.clone();
         if let Some(revs_val) = root_obj.get("bufferRevs") {
@@ -464,7 +479,13 @@ impl SessionStore {
         let session_missing_before_save = !self.path.exists();
         if session_missing_before_save {
             state.committed_revs.clear();
+            state.committed_seq = None;
         }
+
+        let is_stale_seq = match (incoming_save_seq, state.committed_seq) {
+            (Some(inc), Some(cur)) => inc < cur,
+            _ => false,
+        };
 
         // Filter out stale buffer writes whose incoming contentRev is lower than
         // the last committed revision for that tab.
@@ -491,12 +512,19 @@ impl SessionStore {
                 .unwrap_or(false)
         });
 
-        // If the entire payload is stale (no fresh buffer writes and no removals),
-        // avoid regressing session.json with an older manifest snapshot.
-        if (skipped_stale_buffer || manifest_has_stale_tab)
-            && fresh_writes.is_empty()
-            && pending_removals.is_empty()
-        {
+        let removal_has_stale_tab = pending_removals.iter().any(|(tab_id, _)| {
+            incoming_buffer_revs
+                .get(tab_id)
+                .or_else(|| manifest_revs.get(tab_id))
+                .zip(state.committed_revs.get(*tab_id))
+                .map(|(inc, cur)| inc < cur)
+                .unwrap_or(false)
+        });
+
+        // Abort any stale delta unconditionally before touching disk so an older
+        // snapshot cannot write partial buffers, regress session.json, or sweep
+        // live buffers created by newer deltas.
+        if is_stale_seq || skipped_stale_buffer || manifest_has_stale_tab || removal_has_stale_tab {
             return Ok(());
         }
 
@@ -539,12 +567,18 @@ impl SessionStore {
             }
         }
 
-        // Step 3: Delete stale buffers and sweep orphans only when removals occurred
-        // or session.json was missing before this save (e.g. manual session reset).
+        if let Some(seq) = incoming_save_seq {
+            state.committed_seq = Some(state.committed_seq.map_or(seq, |cur| cur.max(seq)));
+        }
+
+        // Step 3: Delete stale buffers and sweep orphans only after a non-stale
+        // manifest has committed, and only when removals occurred or session.json
+        // was missing before this save (e.g. manual session reset).
         let has_removals = !pending_removals.is_empty();
         for (tab_id, buf_path) in pending_removals {
-            let is_stale_removal = manifest_revs
+            let is_stale_removal = incoming_buffer_revs
                 .get(tab_id)
+                .or_else(|| manifest_revs.get(tab_id))
                 .zip(state.committed_revs.get(tab_id))
                 .map(|(inc, cur)| inc < cur)
                 .unwrap_or(false);
@@ -1315,5 +1349,260 @@ mod tests {
         let loaded_sync: Value =
             serde_json::from_str(&store.load_raw().expect("load full sync")).expect("parse");
         assert_eq!(loaded_sync["tabs"][0]["content"], "shutdown durable body");
+    }
+
+    #[test]
+    fn stale_delta_with_remove_buffers_does_not_regress_manifest_or_sweep_newer_tabs() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // Newer delta commits tab-1 at rev 5 and newly created tab-2 at rev 1.
+        let newer = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 5 },
+                    { "id": "tab-2", "title": "new.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": {
+                "tab-1": "tab-1 rev 5",
+                "tab-2": "tab-2 fresh draft"
+            },
+            "bufferRevs": { "tab-1": 5, "tab-2": 1 },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(&newer.to_string(), SessionSaveDurability::FullSync)
+            .expect("commit newer delta");
+
+        // Stale delta from before tab-2 existed arrives with tab-1 at rev 3 and a non-empty removeBuffers.
+        let stale_with_removals = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 3 }
+                ]
+            },
+            "buffers": { "tab-1": "tab-1 stale rev 3" },
+            "bufferRevs": { "tab-1": 3 },
+            "removeBuffers": ["closed-old-tab"]
+        });
+        store
+            .save_delta_raw_with_durability(
+                &stale_with_removals.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("stale delta with removals should return Ok");
+
+        // Neither session.json nor tab-2.txt may be regressed or swept.
+        assert!(
+            store.buffers_dir().join("tab-2.txt").exists(),
+            "newer tab-2 buffer must not be swept by a stale delta"
+        );
+        let loaded: Value =
+            serde_json::from_str(&store.load_raw().expect("load_raw")).expect("parse");
+        assert_eq!(loaded["activeTabId"], "tab-2");
+        assert_eq!(loaded["tabs"].as_array().unwrap().len(), 2);
+        assert_eq!(loaded["tabs"][0]["content"], "tab-1 rev 5");
+        assert_eq!(loaded["tabs"][0]["contentRev"], 5);
+        assert_eq!(loaded["tabs"][1]["content"], "tab-2 fresh draft");
+
+        // Also verify a stale removal whose tab is absent from manifest_revs but present in bufferRevs.
+        let stale_removal_only = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    { "id": "tab-2", "title": "new.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": {},
+            "bufferRevs": { "tab-1": 2 },
+            "removeBuffers": ["tab-1"]
+        });
+        store
+            .save_delta_raw_with_durability(
+                &stale_removal_only.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("stale removal-only delta should return Ok");
+        assert!(
+            store.buffers_dir().join("tab-1.txt").exists(),
+            "tab-1 buffer must not be removed by stale bufferRevs removal"
+        );
+        let loaded2: Value =
+            serde_json::from_str(&store.load_raw().expect("load_raw 2")).expect("parse 2");
+        assert_eq!(loaded2["tabs"].as_array().unwrap().len(), 2);
+        assert_eq!(loaded2["tabs"][0]["content"], "tab-1 rev 5");
+    }
+
+    #[test]
+    fn stale_delta_with_fresh_writes_aborts_entire_payload_before_disk_writes() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // Commit tab-1 at rev 5.
+        let newer = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 5 }
+                ]
+            },
+            "buffers": { "tab-1": "rev-5" },
+            "bufferRevs": { "tab-1": 5 },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(&newer.to_string(), SessionSaveDurability::FullSync)
+            .expect("save rev 5");
+
+        // Stale delta has tab-1 at rev 2 (stale) alongside a "fresh" write for tab-other.
+        let stale_mixed = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-other",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 2 },
+                    { "id": "tab-other", "title": "other.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": {
+                "tab-1": "stale-rev-2",
+                "tab-other": "should-not-be-written"
+            },
+            "bufferRevs": { "tab-1": 2, "tab-other": 1 },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(
+                &stale_mixed.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("stale mixed delta returns Ok");
+
+        assert!(
+            !store.buffers_dir().join("tab-other.txt").exists(),
+            "stale delta must abort before writing fresh_writes buffers"
+        );
+        let loaded: Value =
+            serde_json::from_str(&store.load_raw().expect("load_raw")).expect("parse");
+        assert_eq!(loaded["activeTabId"], "tab-1");
+        assert_eq!(loaded["tabs"].as_array().unwrap().len(), 1);
+        assert_eq!(loaded["tabs"][0]["content"], "rev-5");
+        assert_eq!(loaded["tabs"][0]["contentRev"], 5);
+    }
+
+    #[test]
+    fn save_seq_prevents_structural_tab_close_versus_tab_create_race_and_resets_when_missing() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // Seed initial tab-1 (seq 1).
+        let seq1 = json!({
+            "saveSeq": 1,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": { "tab-1": "initial" },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(&seq1.to_string(), SessionSaveDurability::Autosave)
+            .expect("seq 1");
+
+        // Newer structural delta (seq 3): tab-2 was created (tab-1 stayed at rev 1).
+        let seq3_create = json!({
+            "saveSeq": 3,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 },
+                    { "id": "tab-2", "title": "created.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": { "tab-2": "newly created tab" },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(
+                &seq3_create.to_string(),
+                SessionSaveDurability::FullSync,
+            )
+            .expect("seq 3");
+
+        // Older structural delta (seq 2): closed tab-old before tab-2 existed.
+        // No tab contentRev is lower than committed, so only saveSeq catches this race.
+        let seq2_close = json!({
+            "saveSeq": 2,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "a.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": {},
+            "removeBuffers": ["tab-old"]
+        });
+        store
+            .save_delta_raw_with_durability(
+                &seq2_close.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("stale seq 2 returns Ok");
+
+        assert!(
+            store.buffers_dir().join("tab-2.txt").exists(),
+            "stale structural delta must not sweep newly created tab-2 buffer"
+        );
+        let loaded: Value =
+            serde_json::from_str(&store.load_raw().expect("load_raw")).expect("parse");
+        assert_eq!(loaded["activeTabId"], "tab-2");
+        assert_eq!(loaded["tabs"].as_array().unwrap().len(), 2);
+        assert_eq!(loaded["tabs"][1]["content"], "newly created tab");
+
+        // Invalid non-integer saveSeq is rejected before touching disk.
+        let bad_seq = json!({
+            "saveSeq": "not-a-number",
+            "manifest": { "version": 2, "tabs": [] }
+        });
+        assert!(store
+            .save_delta_raw_with_durability(&bad_seq.to_string(), SessionSaveDurability::Autosave)
+            .is_err());
+
+        // Deleting session.json resets committed_seq so a fresh session starting at saveSeq 1
+        // succeeds and sweeps orphaned buffers.
+        std::fs::remove_file(store.path()).expect("remove session.json");
+        let fresh_seq1 = json!({
+            "saveSeq": 1,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "fresh-1",
+                "tabs": [
+                    { "id": "fresh-1", "title": "fresh.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": { "fresh-1": "after reset" },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(
+                &fresh_seq1.to_string(),
+                SessionSaveDurability::Autosave,
+            )
+            .expect("fresh seq 1 after manual reset");
+        assert!(!store.buffers_dir().join("tab-1.txt").exists());
+        assert!(!store.buffers_dir().join("tab-2.txt").exists());
+        assert!(store.buffers_dir().join("fresh-1.txt").exists());
     }
 }

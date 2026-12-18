@@ -972,6 +972,7 @@
     fanchorDropLabel: "Insert as link",
     fanchorHintLocal: "{mod}+click to open / Alt+click to show its location",
     fanchorHintRemote: "{mod}+click to open in the browser",
+    fanchorImagePreviewAlt: "Image preview",
 
     // General Tab
     lookLabel: "Look:",
@@ -1624,9 +1625,11 @@
     ghostLocalDesc: "Japanese text-prediction model (178 MB + 24 MB CPU runtime · MIT · ~85ms · auto-sleep)",
     ghostBtnInstall: "Download & Enable",
     ghostBtnUse: "Switch to syki-ghost",
+    ghostLocalProgressLabel: "syki-ghost download progress",
     decisionLocalDescPrefix: "Local intent-routing model (163.9 MB / ",
     decisionLocalDescSuffix: " / ~18–68ms · auto-sleep)",
     decisionBtnUse: "Switch to syki-decision",
+    decisionLocalProgressLabel: "syki-decision download progress",
     cancel: "Cancel",
     localRemoveBtn: "Remove",
     localCheckingStatus: "Checking...",

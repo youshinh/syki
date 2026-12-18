@@ -107,8 +107,41 @@ const REPO_ROOT = path.resolve(HERE, '..');
     const res = checkCssDuplicateSelectors(tmpRoot);
     assert.equal(res.ok, false);
     assert.equal(res.status, 'fail');
+    assert.match(res.detail, /frontend\/css\/style\.css/);
     assert.match(res.detail, /\.modal-small/);
     assert.match(res.detail, /L1, L3/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// 5. checkCssDuplicateSelectors scans all CSS files under frontend/css/ and reports relative file paths.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-dup-multi-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.writeFileSync(path.join(cssDir, 'style.css'), '.clean-rule { color: inherit; }\n');
+    fs.writeFileSync(
+      path.join(cssDir, 'chrome.css'),
+      [
+        '#header { height: 38px; }',
+        '#status-bar { height: 24px; }',
+        '#header { --linenum-w: 44px; }',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      [
+        'body.theme-blue { --accent-color: #0074c2; }',
+        'body.theme-blue { --result-open: #6cb6ff; }',
+      ].join('\n'),
+    );
+    const res = checkCssDuplicateSelectors(tmpRoot);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'fail');
+    assert.match(res.detail, /frontend\/css\/chrome\.css: #header \(L1, L3\)/);
+    assert.match(res.detail, /frontend\/css\/tokens\.css: body\.theme-blue \(L1, L2\)/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

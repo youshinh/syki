@@ -234,7 +234,8 @@ where
 
 /// Verifies a ZIP archive stream against `expected_sha256` and extracts matching entries
 /// into `dest_dir` only after the full archive digest matches.
-pub fn verify_and_extract_zip_from_reader<R, F>(
+#[cfg(test)]
+pub(crate) fn verify_and_extract_zip_from_reader<R, F>(
     reader: &mut R,
     expected_sha256: &str,
     total_size: u64,

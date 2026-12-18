@@ -40,7 +40,8 @@
       fanchorFileTooLarge: '{name} は大きすぎます（25MB超）',
       fanchorDropLabel: 'リンクとして挿入',
       fanchorHintLocal: '{mod}+クリックで開く / Alt+クリックで場所を表示',
-      fanchorHintRemote: '{mod}+クリックでブラウザで開く'
+      fanchorHintRemote: '{mod}+クリックでブラウザで開く',
+      fanchorImagePreviewAlt: '画像プレビュー'
     },
     en: {
       fanchorOpenFailed: 'Could not open the file: {error}',
@@ -50,7 +51,8 @@
       fanchorFileTooLarge: '{name} is too large (over 25MB)',
       fanchorDropLabel: 'Insert as link',
       fanchorHintLocal: '{mod}+click to open / Alt+click to show its location',
-      fanchorHintRemote: '{mod}+click to open in the browser'
+      fanchorHintRemote: '{mod}+click to open in the browser',
+      fanchorImagePreviewAlt: 'Image preview'
     }
   };
 
@@ -397,7 +399,7 @@
       if (!m[1]) continue; // not an image
       const target = m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : m[5]);
       if (!target || isRemoteScheme(target) || isNetworkPath(target) || hasParentTraversal(target)) continue;
-      out.push({ start: m.index, end: m.index + m[0].length, target: target });
+      out.push({ start: m.index, end: m.index + m[0].length, label: m[2], target: target });
       if (out.length > MAX_HOVER_LINKS) break;
     }
     return out;
@@ -574,7 +576,11 @@
 
   // ---- hover preview --------------------------------------------------------------------------
 
+  const TOOLTIP_HIDE_DELAY_MS = 180;
   let hoverTimer = null;
+  let hideTimer = null;
+  let isTooltipHovered = false;
+  let tooltipSession = 0;
   let tooltipEl = null;
   let hoverListenersBound = false;
 
@@ -585,7 +591,7 @@
     style.textContent =
       '.fanchor-tooltip{position:fixed;z-index:var(--z-popover);display:none;padding:4px;border-radius:6px;' +
       'background:var(--bg-modal);border:1px solid var(--border-color);' +
-      'box-shadow:var(--shadow-tooltip);pointer-events:none;}' +
+      'box-shadow:var(--shadow-tooltip);pointer-events:auto;}' +
       '.fanchor-tooltip img{display:block;max-width:240px;max-height:180px;object-fit:contain;}' +
       '.fanchor-hint{padding:2px 6px;font-size:12px;line-height:1.5;white-space:nowrap;' +
       'color:var(--text-main);}' +
@@ -617,17 +623,56 @@
     global.document.head.appendChild(style);
   }
 
+  function isInTooltip(node) {
+    if (!tooltipEl || !node) return false;
+    if (node === tooltipEl) return true;
+    return typeof tooltipEl.contains === 'function' ? tooltipEl.contains(node) : false;
+  }
+
+  function cancelHideTooltip() {
+    clearTimeout(hideTimer);
+    hideTimer = null;
+  }
+
   function hideTooltip() {
+    tooltipSession++;
     clearTimeout(hoverTimer);
+    hoverTimer = null;
+    cancelHideTooltip();
+    isTooltipHovered = false;
     if (tooltipEl) tooltipEl.style.display = 'none';
   }
 
+  function scheduleHideTooltip() {
+    if (isTooltipHovered) return;
+    if (!tooltipEl || tooltipEl.style.display === 'none') return;
+    if (hideTimer) return;
+    hideTimer = setTimeout(() => {
+      hideTimer = null;
+      if (!isTooltipHovered) hideTooltip();
+    }, TOOLTIP_HIDE_DELAY_MS);
+  }
+
   // The tooltip shows an image preview (src, may be empty) and/or a one-line hint on how to open.
-  function showTooltip(clientX, clientY, src, hint) {
+  function showTooltip(clientX, clientY, src, hint, altText) {
     ensureStyles();
+    cancelHideTooltip();
     if (!tooltipEl) {
       tooltipEl = global.document.createElement('div');
       tooltipEl.className = 'fanchor-tooltip';
+      if (typeof tooltipEl.setAttribute === 'function') tooltipEl.setAttribute('role', 'tooltip');
+      if (typeof tooltipEl.addEventListener === 'function') {
+        tooltipEl.addEventListener('mouseenter', () => {
+          isTooltipHovered = true;
+          cancelHideTooltip();
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        });
+        tooltipEl.addEventListener('mouseleave', () => {
+          isTooltipHovered = false;
+          scheduleHideTooltip();
+        });
+      }
       tooltipEl.appendChild(global.document.createElement('img'));
       const hintEl = global.document.createElement('div');
       hintEl.className = 'fanchor-hint';
@@ -636,7 +681,13 @@
     }
     const img = tooltipEl.querySelector ? tooltipEl.querySelector('img') : tooltipEl.children[0];
     if (img) {
-      if (src) img.src = src;
+      if (src) {
+        img.src = src;
+        const trimmedAlt = typeof altText === 'string' ? altText.trim() : '';
+        img.alt = trimmedAlt || tr(global.SykiBridge, 'fanchorImagePreviewAlt');
+      } else {
+        img.alt = '';
+      }
       img.style.display = src ? 'block' : 'none';
     }
     const hintEl = tooltipEl.querySelector ? tooltipEl.querySelector('.fanchor-hint') : tooltipEl.children[1];
@@ -644,9 +695,33 @@
       hintEl.textContent = hint || '';
       hintEl.style.display = hint ? 'block' : 'none';
     }
-    tooltipEl.style.left = (clientX + 16) + 'px';
-    tooltipEl.style.top = (clientY + 16) + 'px';
     tooltipEl.style.display = 'block';
+    const vw = (typeof global.innerWidth === 'number' && global.innerWidth > 0)
+      ? global.innerWidth
+      : ((global.document && global.document.documentElement && global.document.documentElement.clientWidth) || 0);
+    const vh = (typeof global.innerHeight === 'number' && global.innerHeight > 0)
+      ? global.innerHeight
+      : ((global.document && global.document.documentElement && global.document.documentElement.clientHeight) || 0);
+    const rect = typeof tooltipEl.getBoundingClientRect === 'function' ? tooltipEl.getBoundingClientRect() : null;
+    const tw = (rect && rect.width) || tooltipEl.offsetWidth || 0;
+    const th = (rect && rect.height) || tooltipEl.offsetHeight || 0;
+    const margin = 8;
+    let left = clientX + 16;
+    let top = clientY + 16;
+    if (vw > 0) {
+      if (tw > 0 && left + tw + margin > vw) left = Math.max(margin, vw - tw - margin);
+      else left = Math.max(margin, Math.min(left, vw - margin));
+    } else if (left < 0) {
+      left = 0;
+    }
+    if (vh > 0) {
+      if (th > 0 && top + th + margin > vh) top = Math.max(margin, vh - th - margin);
+      else top = Math.max(margin, Math.min(top, vh - margin));
+    } else if (top < 0) {
+      top = 0;
+    }
+    tooltipEl.style.left = left + 'px';
+    tooltipEl.style.top = top + 'px';
   }
 
   function lineOf(text, index) {
@@ -690,14 +765,16 @@
       const withinY = localY >= coords.top && localY <= coords.top + lineHeight;
       const withinX = localX >= coords.left && localX <= coords.left + approxWidth;
       if (withinY && withinX) {
+        const session = tooltipSession;
         const noteDir = await noteDirOf(bridge, editor);
+        if (session !== tooltipSession) return;
         const src = resolveLocalImageSrc(link.target, noteDir);
-        if (src) showTooltip(clientX, clientY, src);
-        else hideTooltip();
+        if (src) showTooltip(clientX, clientY, src, '', link.label);
+        else scheduleHideTooltip();
         return;
       }
     }
-    hideTooltip();
+    scheduleHideTooltip();
   }
 
   // ---- link marks -------------------------------------------------------------------------------
@@ -1117,27 +1194,40 @@
   async function checkHover(editor, clientX, clientY) {
     const layer = layers.get(editor);
     if (!layer || !layer.hasAnyLinks) return checkHoverLegacy(editor, clientX, clientY);
-    if (layer.spans.length === 0) { hideTooltip(); return; }
+    if (layer.spans.length === 0) { scheduleHideTooltip(); return; }
     const item = hitTest(editor, clientX, clientY);
-    if (!item) { hideTooltip(); return; }
+    if (!item) { scheduleHideTooltip(); return; }
     const bridge = global.SykiBridge;
     const link = item.link;
     const hint = tr(bridge, link.remote ? 'fanchorHintRemote' : 'fanchorHintLocal', { mod: modKey() });
+    const session = tooltipSession;
     let src = '';
     if (link.isImage && !link.remote && bridge) {
       const noteDir = await noteDirOf(bridge, editor);
+      if (session !== tooltipSession) return;
       src = resolveLocalImageSrc(link.target, noteDir);
     }
-    showTooltip(clientX, clientY, src, hint);
+    showTooltip(clientX, clientY, src, hint, link.label);
   }
 
   function onMouseMove(event) {
-    if (!event || !event.target) { hideTooltip(); clearHot(); return; }
+    if (!event || !event.target) { scheduleHideTooltip(); clearHot(); return; }
     const target = event.target;
+    if (isInTooltip(target)) {
+      cancelHideTooltip();
+      clearTimeout(hoverTimer);
+      hoverTimer = null;
+      if (hotEditor) clearHot();
+      return;
+    }
     const editor = target.tagName === 'TEXTAREA'
       ? target
       : (typeof target.closest === 'function' ? target.closest('#editor, #editor-secondary') : null);
-    if (!editor) { hideTooltip(); clearHot(); return; }
+    if (!editor) {
+      if (!isTooltipHovered) scheduleHideTooltip();
+      clearHot();
+      return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey) scheduleHot(editor, event);
     else if (hotEditor) clearHot();
     const x = event.clientX;
@@ -1193,7 +1283,7 @@
     if (hoverListenersBound) return;
     hoverListenersBound = true;
     global.document.addEventListener('mousemove', onMouseMove);
-    global.document.addEventListener('mouseleave', hideTooltip, true);
+    global.document.addEventListener('mouseleave', scheduleHideTooltip, true);
     global.document.addEventListener('scroll', hideTooltip, true);
     global.document.addEventListener('keydown', hideTooltip);
     global.document.addEventListener('keyup', onKeyUp);

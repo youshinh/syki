@@ -661,7 +661,7 @@ function createSplitHarness(opts = {}) {
   // 10. SykiBridge.notifyEdited and SykiBridge.getNoteDirForEditor target the editor's tab/folder, not activePane
   {
     const bridgeStart = APP_SRC.indexOf('  window.SykiBridge = {');
-    const bridgeEnd = APP_SRC.indexOf('\n  // Expose test and screenshot automation helpers safely', bridgeStart);
+    const bridgeEnd = APP_SRC.indexOf('\n  function scheduleDeferredBootScripts()', bridgeStart);
     assert.ok(bridgeStart !== -1 && bridgeEnd !== -1, 'failed to locate window.SykiBridge block in app.js');
     const bridgeBlock = APP_SRC.slice(bridgeStart, bridgeEnd);
 
