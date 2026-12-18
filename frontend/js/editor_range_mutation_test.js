@@ -577,4 +577,52 @@ function createHarness(opts) {
   assert.strictEqual(brokenEd.selectionStart, 10);
 })();
 
+// 14. VirtualEditor atomic edit followed by recordAutoHistory does not double-record _lastEdit
+(function virtualEditorAtomicEditConsumesLastEditForUndo() {
+  const { sandbox, editorEl, tab, tabUndoHistory } = createHarness({
+    value: 'alpha\nbeta\ngamma',
+    selectionStart: 0,
+    selectionEnd: 16,
+  });
+
+  let pendingDelta = null;
+  editorEl.__sykiVirtualEditor = {
+    applyTransaction(start, end, text, opts) {
+      const removed = editorEl.value.slice(start, end);
+      const next = editorEl.value.slice(0, start) + text + editorEl.value.slice(end);
+      editorEl.value = next;
+      const caret = start + text.length;
+      editorEl.selectionStart = caret;
+      editorEl.selectionEnd = caret;
+      pendingDelta = {
+        pos: start,
+        oldEnd: end,
+        newEnd: caret,
+        removed,
+        inserted: text,
+        selBefore: { start, end },
+        selAfter: { start: caret, end: caret },
+      };
+      if (!opts || opts.dispatchInput !== false) {
+        editorEl.dispatchEvent({ type: 'input', bubbles: true });
+      }
+    },
+    consumeLastEdit() {
+      const d = pendingDelta;
+      pendingDelta = null;
+      return d;
+    },
+  };
+
+  sandbox.insertTextWithUndo('    alpha\n    beta\n    gamma', editorEl);
+  // Simulate applyTabIndent / writeTabText calling onEditorInput -> recordAutoHistory right after recordAtomicTabEdit
+  sandbox.recordAutoHistory(editorEl, tab);
+
+  assert.strictEqual(editorEl.value, '    alpha\n    beta\n    gamma');
+  assert.strictEqual(tabUndoHistory.getStats(tab.id).undoCount, 1, 'atomic edit + trailing recordAutoHistory must keep 1 undo entry');
+  const undone = tabUndoHistory.undo(tab.id, editorEl.value);
+  assert.ok(undone, 'undo must succeed without text-drift stack clear');
+  assert.strictEqual(undone.text, 'alpha\nbeta\ngamma');
+})();
+
 console.log('editor_range_mutation_test.js: all tests passed');

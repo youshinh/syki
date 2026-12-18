@@ -2263,7 +2263,11 @@
   }
 
   function recordAutoHistory(editor, tab, selStart, selEnd) {
-    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    const ve = editor && editor.__sykiVirtualEditor;
+    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) {
+      if (ve && typeof ve.consumeLastEdit === 'function') ve.consumeLastEdit();
+      return;
+    }
     const bi = pendingBeforeInput.get(editor);
     const hasBi = !!(bi && bi.active);
     if (hasBi) bi.active = false;
@@ -2278,18 +2282,15 @@
     const afterEnd = typeof selEnd === 'number' ? selEnd : editor.selectionEnd;
     const atomic = !!(bulkAtomic || (hasBi && bi.atomic));
     const scrollTop = getCachedScrollTop(editor);
-    const ve = editor.__sykiVirtualEditor;
-    if (ve && !bulkAtomic && typeof tabUndoHistory.recordDelta === 'function') {
-      const delta = ve.consumeLastEdit();
-      if (delta) {
-        const recorded = tabUndoHistory.recordDelta(tab.id, delta, {
-          selBefore: selBefore || delta.selBefore,
-          selAfter: { start: afterStart, end: afterEnd },
-          scrollTop: scrollTop,
-          atomic: atomic,
-        });
-        if (recorded) return;
-      }
+    const delta = ve && typeof ve.consumeLastEdit === 'function' ? ve.consumeLastEdit() : null;
+    if (delta && !bulkAtomic && typeof tabUndoHistory.recordDelta === 'function') {
+      const recorded = tabUndoHistory.recordDelta(tab.id, delta, {
+        selBefore: selBefore || delta.selBefore,
+        selAfter: { start: afterStart, end: afterEnd },
+        scrollTop: scrollTop,
+        atomic: atomic,
+      });
+      if (recorded) return;
     }
     tabUndoHistory.record(tab.id, editor.value, {
       selBefore: selBefore,
@@ -2301,6 +2302,8 @@
   }
 
   function recordAtomicTabEdit(editor, beforeText, selBefore) {
+    const ve = editor && editor.__sykiVirtualEditor;
+    if (ve && typeof ve.consumeLastEdit === 'function') ve.consumeLastEdit();
     if (!tabUndoHistory || !editor) return;
     const tabId = getTabIdForEditor(editor);
     if (!tabId || editor.value === beforeText) return;
@@ -2399,6 +2402,8 @@
       syncCodeBlockIMEMode(editor);
       return true;
     } finally {
+      const ve = editor && editor.__sykiVirtualEditor;
+      if (ve && typeof ve.consumeLastEdit === 'function') ve.consumeLastEdit();
       suppressAutoHistoryDepth--;
       isApplyingUndoRedo = false;
     }
@@ -10749,6 +10754,9 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
+    if (editorEl && editorEl.__sykiVirtualEditor && typeof editorEl.__sykiVirtualEditor.consumeLastEdit === 'function') {
+      editorEl.__sykiVirtualEditor.consumeLastEdit();
+    }
     if (tabUndoHistory && activeTabId) {
       const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
       tabUndoHistory.record(activeTabId, editorEl.value, {
@@ -10945,6 +10953,9 @@
         }
       } finally {
         suppressAutoHistoryDepth--;
+      }
+      if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.consumeLastEdit === 'function') {
+        editorSecondary.__sykiVirtualEditor.consumeLastEdit();
       }
       if (tabUndoHistory && secondaryTabId) {
         const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
