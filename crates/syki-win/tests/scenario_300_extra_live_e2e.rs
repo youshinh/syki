@@ -1060,7 +1060,7 @@ fn run_scenario_300_extra_rust_live() {
             if !g.is_active() || g.active_count() != 1 {
                 return Err("guard count wrong".into());
             }
-            tok.release();
+            drop(tok);
             if g.is_active() || !h.detach() || h.state() != CanvasState::Detached {
                 return Err("failed to detach after guard release".into());
             }

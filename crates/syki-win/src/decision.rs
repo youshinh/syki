@@ -98,7 +98,8 @@ pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> b
 }
 
 /// Returns the standard 8 `syki` intent choices matching training data.
-pub fn standard_syki_choices() -> Vec<DecisionChoice> {
+#[cfg(test)]
+fn standard_syki_choices() -> Vec<DecisionChoice> {
     vec![
         DecisionChoice {
             id: "ask_ai".to_string(),
@@ -498,30 +499,8 @@ pub fn is_side_effect_choice_id(id: &str) -> bool {
 
 const SIDE_EFFECT_SECOND_CHOICE_MIN_PROB: f64 = 0.45;
 
-/// Evaluates `completion_probabilities` with temperature `temp` and enforces the side-effect guard.
-/// Returns `(selected_choice_id, reason_note, guarded)`.
-pub fn apply_side_effect_guard(
-    raw_token: &str,
-    probs_by_choice: &[Option<f64>],
-    choices: &[DecisionChoice],
-    fallback_id: &str,
-    temp: f64,
-    threshold: f64,
-) -> (String, String, bool) {
-    let allowed = vec![true; choices.len()];
-    let (chosen, note, guarded, _) = apply_side_effect_guard_with_mask(
-        raw_token,
-        probs_by_choice,
-        &allowed,
-        choices,
-        fallback_id,
-        temp,
-        threshold,
-    );
-    (chosen, note, guarded)
-}
-
-/// Mask-aware variant of `apply_side_effect_guard`.
+/// Evaluates `completion_probabilities` with temperature `temp` and enforces the side-effect guard
+/// with an allowed-choice mask.
 /// Excludes `!allowed[i]` from probability normalization, top selection, and 2nd-choice fallback,
 /// and prefers `fallback_id` when the 2nd-best safe choice probability is below `0.45`.
 pub fn apply_side_effect_guard_with_mask(
@@ -1338,13 +1317,14 @@ mod tests {
     #[test]
     fn side_effect_guard_blocks_low_confidence_side_effect_and_allows_high_confidence() {
         let choices = standard_syki_choices();
+        let allowed = vec![true; choices.len()];
         // Case 1: index 6 (run_cli) is top-1 with logprob -0.5, index 0 (ask_ai) has -0.8
         // With T=1.5: exp(-0.5/1.5)=0.7165, exp(-0.8/1.5)=0.5866 -> p(6) ~ 0.55 < 0.85 -> fallback to ask_ai
         let mut probs = vec![Some(-10.0); 8];
         probs[0] = Some(-0.8);
         probs[6] = Some(-0.5);
-        let (chosen, reason, guarded) =
-            apply_side_effect_guard("6", &probs, &choices, "ask_ai", 1.5, 0.85);
+        let (chosen, reason, guarded, _) =
+            apply_side_effect_guard_with_mask("6", &probs, &allowed, &choices, "ask_ai", 1.5, 0.85);
         assert!(guarded, "expected guard to trigger: {reason}");
         assert_eq!(chosen, "ask_ai");
 
@@ -1352,8 +1332,15 @@ mod tests {
         let mut high_probs = vec![Some(-10.0); 8];
         high_probs[0] = Some(-8.0);
         high_probs[5] = Some(-0.01);
-        let (chosen2, _reason2, guarded2) =
-            apply_side_effect_guard("5", &high_probs, &choices, "ask_ai", 1.5, 0.85);
+        let (chosen2, _reason2, guarded2, _) = apply_side_effect_guard_with_mask(
+            "5",
+            &high_probs,
+            &allowed,
+            &choices,
+            "ask_ai",
+            1.5,
+            0.85,
+        );
         assert!(!guarded2);
         assert_eq!(chosen2, "send_agent");
     }
