@@ -2255,6 +2255,32 @@ fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     }
 }
 
+fn should_focus_webview_on_navigate(visible: bool, frontend_ready: bool) -> bool {
+    visible && frontend_ready
+}
+
+fn run_attached_activate_step(
+    frontend_ready: bool,
+    on_upgrade_visible: impl FnOnce(),
+    on_resume_webview: impl FnOnce(),
+    on_show_controller: impl FnOnce(),
+    on_bring_foreground: impl FnOnce(),
+    on_move_focus: impl FnOnce(),
+) -> bool {
+    if frontend_ready {
+        on_upgrade_visible();
+    }
+    on_resume_webview();
+    if frontend_ready {
+        on_show_controller();
+    }
+    on_bring_foreground();
+    if frontend_ready {
+        on_move_focus();
+    }
+    frontend_ready
+}
+
 fn apply_preload_and_navigate(
     hwnd: HWND,
     state: &WindowState,
@@ -2279,7 +2305,10 @@ fn apply_preload_and_navigate(
         state.nav_ready.store(true, Ordering::Release);
         if visible {
             let _ = SetForegroundWindow(hwnd);
-            if let Some(ctrl) = controller {
+            if let (true, Some(ctrl)) = (
+                should_focus_webview_on_navigate(visible, state.frontend_ready.is_ready()),
+                controller,
+            ) {
                 let _ = ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC);
             }
         }
@@ -3141,35 +3170,47 @@ extern "system" fn host_wnd_proc(
                     let env_opt = state.environment.borrow().clone();
                     if let Some(env) = env_opt.as_ref() {
                         crate::assets::prewarm_boot_assets();
-                        if matches!(
-                            attach_webview_controller(
-                                hwnd,
-                                env,
-                                state,
-                                false,
-                                PreloadSource::BuildFresh,
-                            ),
-                            Ok(false)
-                        ) {
-                            state.preload.upgrade_visible();
-                        }
+                        let _ = attach_webview_controller(
+                            hwnd,
+                            env,
+                            state,
+                            false,
+                            PreloadSource::BuildFresh,
+                        );
                     }
                 } else {
-                    state.preload.upgrade_visible();
-                    if let Some(wv) = state.webview.borrow().as_ref() {
-                        set_webview_memory_low(wv, false);
-                        if let Ok(wv3) = windows::core::Interface::cast::<ICoreWebView2_3>(wv) {
-                            let _ = unsafe { wv3.Resume() };
-                        }
-                    }
-                    if let Some(ctrl) = state.controller.borrow().as_ref() {
-                        let _ = unsafe { ctrl.SetIsVisible(true) };
-                    }
-                    bring_window_to_foreground(hwnd);
-                    if let Some(ctrl) = state.controller.borrow().as_ref() {
-                        let _ =
-                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
-                    }
+                    let frontend_ready = state.frontend_ready.is_ready();
+                    run_attached_activate_step(
+                        frontend_ready,
+                        || {
+                            state.preload.upgrade_visible();
+                        },
+                        || {
+                            if let Some(wv) = state.webview.borrow().as_ref() {
+                                set_webview_memory_low(wv, false);
+                                if let Ok(wv3) =
+                                    windows::core::Interface::cast::<ICoreWebView2_3>(wv)
+                                {
+                                    let _ = unsafe { wv3.Resume() };
+                                }
+                            }
+                        },
+                        || {
+                            if let Some(ctrl) = state.controller.borrow().as_ref() {
+                                let _ = unsafe { ctrl.SetIsVisible(true) };
+                            }
+                        },
+                        || {
+                            bring_window_to_foreground(hwnd);
+                        },
+                        || {
+                            if let Some(ctrl) = state.controller.borrow().as_ref() {
+                                let _ = unsafe {
+                                    ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC)
+                                };
+                            }
+                        },
+                    );
                 }
                 if state.frontend_ready.is_ready() {
                     if let Some(wv) = state.webview.borrow().as_ref() {
@@ -5963,49 +6004,138 @@ mod tests {
     }
 
     #[test]
-    fn reentrant_activate_upgrades_hidden_attach_and_detach_clears_stale_early_input() {
+    fn reentrant_activate_preserves_hidden_attach_until_readiness_and_clears_stale_early_input() {
         let coord = PreloadCoordinator::new();
+        let early_input = RefCell::new(EarlyStartupInput::default());
+        let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+        let event_pump_scheduled = AtomicBool::new(false);
 
         // 1. WM_APP_ENSURE_ATTACHED begins hidden attach; WM_APP_ACTIVATE arrives re-entrantly.
         let g_hidden = coord
             .try_begin_attach(false)
             .expect("ensure_attached should start");
         assert!(coord.deliver(g_hidden, "window.__sykiPreload = {};".to_string()));
-        // Re-entrant attach_webview_controller(..., false, PreloadSource::BuildFresh) returns early (None),
-        // and WM_APP_ACTIVATE upgrades visibility so the window does not stall hidden.
+        // Re-entrant attach_webview_controller(..., false, PreloadSource::BuildFresh) returns early (None).
+        // WM_APP_ACTIVATE must NOT upgrade visibility before frontend_ready so Boot Membrane stays
+        // visible and hwnd keeps focus for early keystroke buffering.
         assert!(coord.try_begin_attach(false).is_none());
-        coord.upgrade_visible();
-        assert!(coord.effective_visible(g_hidden));
-        let ready = coord
-            .mark_attach_ready(g_hidden)
-            .expect("upgraded preload should complete");
-        coord.finish_attach(g_hidden, true);
-        assert!(ready.visible);
+        assert!(
+            !coord.effective_visible(g_hidden),
+            "re-entrant WM_APP_ACTIVATE must leave effective_visible false while attach is in flight"
+        );
 
-        // 2. Keystrokes buffered before app_ready are discarded on hide/detach and never replayed.
-        let early_input = RefCell::new(EarlyStartupInput::default());
-        let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
-        let event_pump_scheduled = AtomicBool::new(false);
-        for unit in "stale".encode_utf16() {
+        // User types while attach finishes before app_ready.
+        for unit in "abc".encode_utf16() {
             early_input.borrow_mut().push_utf16_unit(unit);
         }
         early_input.borrow_mut().pending_voice = true;
-        early_input.borrow_mut().clear();
 
+        let ready = coord
+            .mark_attach_ready(g_hidden)
+            .expect("hidden preload should complete");
+        coord.finish_attach(g_hidden, true);
+        assert!(
+            !ready.visible,
+            "controller must stay hidden until app_ready / uiReady"
+        );
+
+        // Once app_ready arrives on the visible window, flush_early_startup_and_reveal reveals
+        // WebView2, transfers focus, and flushes buffered keystrokes.
         let mut reveal_calls = 0usize;
         let mut pump_posts = 0usize;
         let revealed = run_app_ready_reveal_and_flush(
-            false,
+            true,
             &early_input,
             &event_queue,
             &event_pump_scheduled,
             || reveal_calls += 1,
             || pump_posts += 1,
         );
-        assert!(!revealed);
-        assert_eq!(reveal_calls, 0);
-        assert_eq!(pump_posts, 0);
-        assert!(event_queue.lock().unwrap().is_empty());
+        assert!(revealed);
+        assert_eq!(reveal_calls, 1);
+        assert_eq!(pump_posts, 1);
+        let queued = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("startup:early_input must be enqueued on app_ready");
+        let parsed: serde_json::Value = serde_json::from_str(&queued).expect("valid json");
+        assert_eq!(parsed["topic"], "startup:early_input");
+        assert_eq!(parsed["payload"]["chars"], "abc");
+        assert_eq!(parsed["payload"]["voice"], true);
+
+        // 2. Keystrokes buffered before app_ready are discarded on hide/detach and never replayed.
+        let stale_input = RefCell::new(EarlyStartupInput::default());
+        let stale_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+        let stale_pump_scheduled = AtomicBool::new(false);
+        for unit in "stale".encode_utf16() {
+            stale_input.borrow_mut().push_utf16_unit(unit);
+        }
+        stale_input.borrow_mut().pending_voice = true;
+        stale_input.borrow_mut().clear();
+
+        let mut stale_reveal_calls = 0usize;
+        let mut stale_pump_posts = 0usize;
+        let stale_revealed = run_app_ready_reveal_and_flush(
+            false,
+            &stale_input,
+            &stale_queue,
+            &stale_pump_scheduled,
+            || stale_reveal_calls += 1,
+            || stale_pump_posts += 1,
+        );
+        assert!(!stale_revealed);
+        assert_eq!(stale_reveal_calls, 0);
+        assert_eq!(stale_pump_posts, 0);
+        assert!(stale_queue.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn attached_activate_gates_reveal_and_focus_on_frontend_ready() {
+        // 1. Mid-boot activation after controller creation but before app_ready:
+        //    resumes WebView2 and brings hwnd to foreground without revealing or moving focus.
+        let cold_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let cold_revealed = run_attached_activate_step(
+            false,
+            || cold_steps.borrow_mut().push("upgrade_visible"),
+            || cold_steps.borrow_mut().push("resume_webview"),
+            || cold_steps.borrow_mut().push("show_controller"),
+            || cold_steps.borrow_mut().push("bring_foreground"),
+            || cold_steps.borrow_mut().push("move_focus"),
+        );
+        assert!(!cold_revealed);
+        assert_eq!(
+            *cold_steps.borrow(),
+            vec!["resume_webview", "bring_foreground"]
+        );
+
+        // 2. Warm activation when frontend_ready is already true preserves the full sequence.
+        let warm_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let warm_revealed = run_attached_activate_step(
+            true,
+            || warm_steps.borrow_mut().push("upgrade_visible"),
+            || warm_steps.borrow_mut().push("resume_webview"),
+            || warm_steps.borrow_mut().push("show_controller"),
+            || warm_steps.borrow_mut().push("bring_foreground"),
+            || warm_steps.borrow_mut().push("move_focus"),
+        );
+        assert!(warm_revealed);
+        assert_eq!(
+            *warm_steps.borrow(),
+            vec![
+                "upgrade_visible",
+                "resume_webview",
+                "show_controller",
+                "bring_foreground",
+                "move_focus",
+            ]
+        );
+
+        // 3. apply_preload_and_navigate must not move focus into WebView2 before frontend_ready.
+        assert!(!should_focus_webview_on_navigate(true, false));
+        assert!(!should_focus_webview_on_navigate(false, true));
+        assert!(!should_focus_webview_on_navigate(false, false));
+        assert!(should_focus_webview_on_navigate(true, true));
     }
 
     #[test]
