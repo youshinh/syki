@@ -976,13 +976,10 @@
 
   let starting = false; // getUserMedia is pending (possibly on a permission prompt)
 
-  // opts.raw: skip the second stage for this dictation, whatever the setting says.
-  // Mic + the PC's sound, recorded and mixed by the backend (Windows). Not a MediaRecorder: a meeting runs for a long time and is
-  // written to disk in pieces there; what comes back is the transcript of all of it.
-  async function startMeeting(bridge) {
+  function resolveActiveVoiceEditor(bridge) {
     if (!editorIsVisible(bridge)) {
       toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
+      return null;
     }
     let editor = bridge.getActiveEditor && bridge.getActiveEditor();
     if (!editor && global.document) {
@@ -991,8 +988,17 @@
     }
     if (!editor) {
       toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
+      return null;
     }
+    return editor;
+  }
+
+  // opts.raw: skip the second stage for this dictation, whatever the setting says.
+  // Mic + the PC's sound, recorded and mixed by the backend (Windows). Not a MediaRecorder: a meeting runs for a long time and is
+  // written to disk in pieces there; what comes back is the transcript of all of it.
+  async function startMeeting(bridge) {
+    const editor = resolveActiveVoiceEditor(bridge);
+    if (!editor) return;
     const backend = global.backend;
     const cfgBatch = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
     const preflight = await checkSpeechPreflight(cfgBatch, backend);
@@ -1133,19 +1139,8 @@
       toast(bridge, 'voiceMicDenied', null, ERROR_TOAST_MS);
       return;
     }
-    if (!editorIsVisible(bridge)) {
-      toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
-    }
-    let editor = bridge.getActiveEditor && bridge.getActiveEditor();
-    if (!editor && global.document) {
-      editor = global.document.getElementById('editor');
-      if (editor && typeof editor.focus === 'function') editor.focus();
-    }
-    if (!editor) {
-      toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
-    }
+    const editor = resolveActiveVoiceEditor(bridge);
+    if (!editor) return;
 
     // With the second stage on, a selection is what the dictation edits (speak-to-edit), and the whole
     // of it goes to the model: refuse one that is too big before the microphone is even asked for.

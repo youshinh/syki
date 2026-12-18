@@ -12,7 +12,7 @@
     { id: 'cmd', label: 'CMD', short: 'cmd' }
   ];
 
-  function parseSuggestedDirs(raw) {
+  function parseJsonArray(raw) {
     let list = raw;
     if (typeof list === 'string') {
       try {
@@ -21,7 +21,11 @@
         return [];
       }
     }
-    if (!Array.isArray(list)) return [];
+    return Array.isArray(list) ? list : [];
+  }
+
+  function parseSuggestedDirs(raw) {
+    const list = parseJsonArray(raw);
     const out = [];
     const seen = Object.create(null);
     for (let i = 0; i < list.length; i++) {
@@ -50,16 +54,7 @@
   }
 
   function parseRecentSessions(raw) {
-    let list = raw;
-    if (typeof list === 'string') {
-      try {
-        list = JSON.parse(list || '[]');
-      } catch (_) {
-        return [];
-      }
-    }
-    if (!Array.isArray(list)) return [];
-    return list.filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim());
+    return parseJsonArray(raw).filter((entry) => entry && typeof entry === 'object' && typeof entry.id === 'string' && entry.id.trim());
   }
 
   function pickFirstAvailablePreset(avail) {
@@ -703,16 +698,18 @@
     };
   }
 
-  function buildMakerPrompt(block, gateCmd, round, maxRounds, lang) {
+  function normalizeLoopPromptContext(block, gateCmd, round, maxRounds, lang) {
     const isEn = resolveAgentLang(block, lang) === 'en';
     const title = (block && block.title) || 'Task';
     const criteria = (block && Array.isArray(block.criteria) && block.criteria.length > 0)
       ? block.criteria
       : [isEn ? 'Meet the requirements without breaking existing behavior' : '既存の動作を壊さず要件を満たすこと'];
     const failures = (block && Array.isArray(block.failedMemory)) ? block.failedMemory.filter(Boolean) : [];
-    const cmd = gateCmd || 'git status --short';
-    const r = round || 1;
-    const mr = maxRounds || 3;
+    return { isEn, title, criteria, failures, cmd: gateCmd || 'git status --short', r: round || 1, mr: maxRounds || 3 };
+  }
+
+  function buildMakerPrompt(block, gateCmd, round, maxRounds, lang) {
+    const { isEn, title, criteria, failures, cmd, r, mr } = normalizeLoopPromptContext(block, gateCmd, round, maxRounds, lang);
     const lines = isEn
       ? [
         `[Autonomous Loop Round ${r}/${mr} - Maker]`,
@@ -750,15 +747,7 @@
   }
 
   function buildCheckerPrompt(block, gateCmd, makerOutput, round, maxRounds, lang) {
-    const isEn = resolveAgentLang(block, lang) === 'en';
-    const title = (block && block.title) || 'Task';
-    const criteria = (block && Array.isArray(block.criteria) && block.criteria.length > 0)
-      ? block.criteria
-      : [isEn ? 'Meet the requirements without breaking existing behavior' : '既存の動作を壊さず要件を満たすこと'];
-    const failures = (block && Array.isArray(block.failedMemory)) ? block.failedMemory.filter(Boolean) : [];
-    const cmd = gateCmd || 'git status --short';
-    const r = round || 1;
-    const mr = maxRounds || 3;
+    const { isEn, title, criteria, failures, cmd, r, mr } = normalizeLoopPromptContext(block, gateCmd, round, maxRounds, lang);
     const lines = isEn
       ? [
         `[Autonomous Loop Round ${r}/${mr} - Independent Checker]`,
@@ -3026,16 +3015,18 @@
         || o.preferredPreset
         || await resolvePreferredAgentPreset();
       const isEnLoop = resolveAgentLang(b, getControllerLang(), doc) === 'en';
+      const loopBase = {
+        id: loopId,
+        notePath: o.notePath || '',
+        noteTabId: o.noteTabId || '',
+        heading,
+        title: cleanTitle,
+        criteria: Array.isArray(b.criteria) ? b.criteria.filter(Boolean) : [],
+        failedMemory: Array.isArray(b.failedMemory) ? b.failedMemory.filter(Boolean) : [],
+        isEnglish: isEnLoop,
+      };
       if (!canReuseExplicit && ((Array.isArray(availPresets) && !availPresets.some((p) => p !== 'shell')) || makerPreset === 'shell')) {
-        const failedLoop = {
-          id: loopId,
-          notePath: o.notePath || '',
-          noteTabId: o.noteTabId || '',
-          heading,
-          title: cleanTitle,
-          criteria: Array.isArray(b.criteria) ? b.criteria.filter(Boolean) : [],
-          failedMemory: Array.isArray(b.failedMemory) ? b.failedMemory.filter(Boolean) : [],
-          isEnglish: isEnLoop,
+        const failedLoop = Object.assign({}, loopBase, {
           phase: 'failed',
           round: 1,
           maxRounds: Math.max(1, Number(b.maxRounds || o.maxRounds || 3)),
@@ -3046,7 +3037,7 @@
           statusText: isEnLoop
             ? 'No available AI agent (agy / codex / claude) found'
             : '利用可能な AI エージェント (agy / codex / claude) が見つかりません'
-        };
+        });
         loops.set(loopId, failedLoop);
         notifyLoopChange(failedLoop);
         return serializeLoop(failedLoop);
@@ -3080,15 +3071,7 @@
         ? explicitMakerSess.id
         : '';
 
-      const loop = {
-        id: loopId,
-        notePath: o.notePath || '',
-        noteTabId: o.noteTabId || '',
-        heading,
-        title: cleanTitle,
-        criteria: Array.isArray(b.criteria) ? b.criteria.filter(Boolean) : [],
-        failedMemory: Array.isArray(b.failedMemory) ? b.failedMemory.filter(Boolean) : [],
-        isEnglish: isEnLoop,
+      const loop = Object.assign({}, loopBase, {
         lastMakerOutput: '',
         phase: 'maker',
         round: startRound,
@@ -3109,7 +3092,7 @@
         submitTimer: null,
         submitDelayMs: typeof o.submitDelayMs === 'number' ? o.submitDelayMs : undefined,
         verdictDebounceMs: typeof o.verdictDebounceMs === 'number' ? o.verdictDebounceMs : undefined
-      };
+      });
       loops.set(loop.id, loop);
       await dispatchMakerRound(loop);
       return serializeLoop(loop);

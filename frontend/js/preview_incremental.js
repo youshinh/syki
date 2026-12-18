@@ -19,13 +19,10 @@
 
   const SKIP_TAGS = new Set(['a', 'svg', 'math', 'script', 'style']);
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+
   function escapeHtml(str) {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#39;');
+    return _platform && typeof _platform.escapeHtml === 'function' ? _platform.escapeHtml(str) : String(str || '');
   }
 
   function decodeBasicEntities(str) {
@@ -72,14 +69,9 @@
       const line = match[2];
       const cleanPath = filePath.trim();
       if (!cleanPath.startsWith('http:') && !cleanPath.startsWith('https:')) {
-        let absPath = cleanPath;
-        const isWindowsAbs = /^[a-zA-Z]:[\\\/]/.test(cleanPath);
-        const isUnixAbs = cleanPath.startsWith('/');
-        if (!isWindowsAbs && !isUnixAbs && normalizedBase) {
-          absPath = normalizedBase + '/' + cleanPath.replace(/\\/g, '/');
-        }
-
-        const vscodeUri = 'vscode://file/' + absPath.replace(/\\/g, '/') + ':' + line;
+        const resolved = _platform.resolveVscodeFileLink(cleanPath, line, normalizedBase);
+        const absPath = resolved.absPath;
+        const vscodeUri = resolved.vscodeUri;
         const prefixLen = fullMatch.indexOf(filePath);
         const beforeText = decoded.slice(lastIndex, match.index + prefixLen);
         if (beforeText) {

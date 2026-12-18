@@ -174,14 +174,7 @@
         el.removeAttribute('aria-invalid');
       }
       const errId = `${el.id}-error`;
-      if (typeof el.getAttribute === 'function' && typeof el.setAttribute === 'function') {
-        const cur = String(el.getAttribute('aria-describedby') || '').trim();
-        if (cur) {
-          const next = cur.split(/\s+/).filter((token) => token && token !== errId).join(' ');
-          if (next) el.setAttribute('aria-describedby', next);
-          else if (typeof el.removeAttribute === 'function') el.removeAttribute('aria-describedby');
-        }
-      }
+      syncDescribedByToken(el, errId, false);
       const errEl = doc.getElementById(errId);
       if (errEl && errEl.parentNode && typeof errEl.parentNode.removeChild === 'function') {
         errEl.parentNode.removeChild(errEl);
@@ -199,10 +192,7 @@
       const errId = `${el.id}-error`;
       if (typeof el.setAttribute === 'function') {
         el.setAttribute('aria-invalid', 'true');
-        const cur = String((typeof el.getAttribute === 'function' && el.getAttribute('aria-describedby')) || '').trim();
-        const tokens = cur ? cur.split(/\s+/).filter(Boolean) : [];
-        if (!tokens.includes(errId)) tokens.push(errId);
-        el.setAttribute('aria-describedby', tokens.join(' '));
+        syncDescribedByToken(el, errId, true);
       }
       if (typeof doc.createElement === 'function' && el.parentNode && typeof el.parentNode.insertBefore === 'function') {
         const errEl = doc.createElement('p');
@@ -1012,16 +1002,9 @@
   }
 
   function syncDescribedByToken(el, tokenId, active) {
-    if (!el || !tokenId || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
-    const cur = String(el.getAttribute('aria-describedby') || '').trim();
-    const tokens = cur ? cur.split(/\s+/).filter((tok) => tok && tok !== tokenId) : [];
-    if (active) tokens.push(tokenId);
-    if (tokens.length > 0) {
-      el.setAttribute('aria-describedby', tokens.join(' '));
-    } else if (typeof el.removeAttribute === 'function') {
-      el.removeAttribute('aria-describedby');
-    } else {
-      el.setAttribute('aria-describedby', '');
+    const a11y = (global && global.A11y) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./a11y.js') : null);
+    if (a11y && typeof a11y.syncDescribedByToken === 'function') {
+      a11y.syncDescribedByToken(el, tokenId, active);
     }
   }
 
