@@ -30,6 +30,7 @@ function makeHarness({
   hasActiveAgentSession = true,
   agentAlreadyOpen = false,
   routeResponse = null,
+  onInfographic = null,
   storage = makeMemoryStorage(),
 } = {}) {
   const shownMessages = [];
@@ -37,12 +38,15 @@ function makeHarness({
   const startLlmCalls = [];
   const searchOpenCalls = [];
   const agentSendCalls = [];
+  const agentOpenOpts = [];
+  const copiedTexts = [];
   const cancelledRewriteIds = [];
   const cancelledTaskIds = [];
   const cancelledImageIds = [];
   const pendingRequests = new Map();
   let searchCloseCalls = 0;
   let agentOpenCalls = 0;
+  let agentClearPendingCalls = 0;
   let secondaryCloseCalls = 0;
   let cliOpenCalls = 0;
   let cliCloseCalls = 0;
@@ -94,6 +98,9 @@ function makeHarness({
     sendTextToActive(text) {
       agentSendCalls.push(text);
       return hasActiveAgentSession;
+    },
+    clearPendingPrompt() {
+      agentClearPendingCalls++;
     }
   };
 
@@ -173,10 +180,15 @@ function makeHarness({
     needsCloudConsent: () => false,
     editorForTab: () => editor,
     ensureSearchWorkbench: () => searchWb,
-    openAgentPane: async () => {
+    openAgentPane: async (opts) => {
       agentOpenCalls++;
+      agentOpenOpts.push(opts || null);
       ctx.isSplitMode = true;
       ctx.secondaryViewMode = 'agent';
+    },
+    copyTextToClipboard: async (text) => {
+      copiedTexts.push(text);
+      return true;
     },
     closeSecondaryPane: () => {
       secondaryCloseCalls++;
@@ -189,6 +201,9 @@ function makeHarness({
     generateAiCliCommand: () => { cliGenerateCalls++; },
     generateImageFromMermaid: async () => {
       infographicCalls++;
+      if (typeof onInfographic === 'function') {
+        return onInfographic({ showMessage: ctx.showMessage, t: ctx.t });
+      }
       return 'img_1';
     },
     cancelImageRead: (reqId, opts) => {
@@ -273,6 +288,20 @@ function makeHarness({
 
   return {
     run: () => ctx.executeInlinePromptQuery(),
+    reopenAsk: (nextInput) => {
+      ctx.currentInlinePromptContext = {
+        tabId: 1,
+        mode: 'ask',
+        target: {
+          kind: targetText ? 'selection' : 'none',
+          text: targetText,
+          start: 0,
+          end: targetText.length
+        },
+        insertPos: targetText.length
+      };
+      inlinePromptInput.value = nextInput;
+    },
     getState: () => ({
       shownMessages,
       queryLLMCalls,
@@ -280,7 +309,10 @@ function makeHarness({
       searchOpenCalls,
       searchCloseCalls,
       agentOpenCalls,
+      agentOpenOpts,
+      agentClearPendingCalls,
       agentSendCalls,
+      copiedTexts,
       secondaryCloseCalls,
       cliOpenCalls,
       cliCloseCalls,
@@ -322,7 +354,11 @@ test('i18n routing toast strings have zero Intent -> / 意図判定 -> jargon in
     'intentRoutedRunCli',
     'intentRoutedInfographic',
     'intentOverrideAskAi',
-    'intentSendToAgentConfirm'
+    'intentSendToAgentConfirm',
+    'intentCopyPrompt',
+    'intentAgentReadyToSend',
+    'agentLauncherPendingTitle',
+    'agentLauncherPendingDismiss'
   ];
   for (const lang of ['en', 'ja']) {
     for (const k of keys) {
@@ -541,4 +577,99 @@ test('search_semantic, search_grep, and infographic routes show interactive over
     assert.equal(st.startLlmCalls.length, 1);
     assert.equal(st.history[0].correctedTo, 'ask_ai');
   }
+});
+
+test('repeating a fast-rule prompt after Ask AI override routes directly to ask_ai via saved correction', async () => {
+  const storage = makeMemoryStorage();
+  const prompt = 'Explain what curl -I returns for redirects';
+  const h = makeHarness({
+    lang: 'en',
+    inputValue: prompt,
+    storage
+  });
+
+  // First submission hits fast rule -> run_cli
+  await h.run();
+  let st = h.getState();
+  assert.equal(st.cliOpenCalls, 1);
+  assert.equal(st.startLlmCalls.length, 0);
+
+  // User clicks "Ask AI instead"
+  const toast = st.shownMessages[st.shownMessages.length - 1];
+  findAction(toast, I18N.en.intentOverrideAskAi).onClick();
+  await new Promise((r) => setTimeout(r, 20));
+  st = h.getState();
+  assert.equal(st.startLlmCalls.length, 1);
+  assert.equal(st.history[0].correctedTo, 'ask_ai');
+
+  // Repeating the same prompt must honor saved correction and skip run_cli
+  h.reopenAsk(prompt);
+  await h.run();
+  st = h.getState();
+  assert.equal(st.cliOpenCalls, 1, 'Fast rule must not re-open CLI bar after saved correction');
+  assert.equal(st.startLlmCalls.length, 2, 'Repeated prompt must route directly to Ask AI');
+});
+
+test('infographic route preserves diagnostic error toast when generateImageFromMermaid returns null', async () => {
+  for (const errKey of ['noMermaidFound', 'geminiKeyRequired']) {
+    const storage = makeMemoryStorage();
+    const h = makeHarness({
+      lang: 'en',
+      inputValue: 'turn this into an infographic',
+      storage,
+      onInfographic: ({ showMessage, t }) => {
+        showMessage(t(errKey), 4000);
+        return null;
+      }
+    });
+
+    await h.run();
+    const st = h.getState();
+    assert.equal(st.infographicCalls, 1);
+    assert.equal(st.shownMessages.length, 1, `Only ${errKey} toast should be shown`);
+    assert.equal(st.shownMessages[0].msg, I18N.en[errKey]);
+    assert.equal(st.shownMessages[0].duration, 4000);
+    assert.ok(
+      st.shownMessages.every((m) => m.msg !== I18N.en.intentRoutedInfographic),
+      'intentRoutedInfographic must never overwrite diagnostic error toast'
+    );
+  }
+});
+
+test('send_agent without active session preserves rawInstruction for staging/copy and still supports Ask AI override', async () => {
+  const storage = makeMemoryStorage();
+  const prompt = 'エージェントにテスト修正を依頼';
+  const h = makeHarness({
+    lang: 'en',
+    inputValue: prompt,
+    hasActiveAgentSession: false,
+    agentAlreadyOpen: false,
+    storage
+  });
+
+  await h.run();
+  let st = h.getState();
+  assert.equal(st.agentOpenCalls, 1);
+  assert.deepEqual(Object.assign({}, st.agentOpenOpts[0]), { pendingPrompt: prompt });
+  assert.equal(st.agentSendCalls.length, 0, 'Must not send text when no active session exists');
+
+  const toast = st.shownMessages[st.shownMessages.length - 1];
+  assert.equal(toast.msg, I18N.en.intentRoutedSendAgentNoSession);
+  assert.equal(toast.duration, 0);
+
+  const copyBtn = findAction(toast, I18N.en.intentCopyPrompt);
+  const overrideBtn = findAction(toast, I18N.en.intentOverrideAskAi);
+  assert.ok(copyBtn, 'Toast must offer Copy prompt button');
+  assert.ok(overrideBtn, 'Toast must offer Ask AI instead button');
+
+  copyBtn.onClick();
+  assert.deepEqual(h.getState().copiedTexts, [prompt]);
+
+  overrideBtn.onClick();
+  await new Promise((r) => setTimeout(r, 20));
+  st = h.getState();
+  assert.equal(st.agentClearPendingCalls, 1, 'Override must clear staged pending prompt');
+  assert.equal(st.secondaryCloseCalls, 1, 'Override must close newly opened Agent pane');
+  assert.equal(st.startLlmCalls.length, 1, 'Override must run Ask AI');
+  assert.equal(st.history[0].correctedTo, 'ask_ai');
 });

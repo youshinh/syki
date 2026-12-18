@@ -5474,7 +5474,8 @@
     if (ctrl && secondaryAgentPane) {
       await ctrl.openPane(secondaryAgentPane, {
         preserveFocus: !!o.preserveFocus,
-        skipLauncher: !!o.skipLauncher
+        skipLauncher: !!o.skipLauncher,
+        pendingPrompt: typeof o.pendingPrompt === 'string' ? o.pendingPrompt : ''
       });
     }
   }
@@ -13284,11 +13285,14 @@
         if (routed.route === 'send_agent') {
           const wasAgentOpen = isSplitMode && secondaryViewMode === 'agent';
           closeInlinePromptBar();
-          await openAgentPane();
+          await openAgentPane({ pendingPrompt: rawInstruction });
           const ctrl = ensureAgentController();
           const activeSession = ctrl && typeof ctrl.getActiveSession === 'function' ? ctrl.getActiveSession() : null;
           const hasActiveSession = !!(activeSession && activeSession.running);
           const undoAgent = () => {
+            if (ctrl && typeof ctrl.clearPendingPrompt === 'function') {
+              ctrl.clearPendingPrompt();
+            }
             if (!wasAgentOpen && isSplitMode && secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') {
               closeSecondaryPane();
             }
@@ -13313,10 +13317,23 @@
             });
           } else {
             showMessage(t('intentRoutedSendAgentNoSession'), 0, {
-              action: {
-                label: t('intentOverrideAskAi'),
-                onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
-              }
+              actions: [
+                {
+                  label: t('intentCopyPrompt'),
+                  onClick: () => {
+                    if (typeof copyTextToClipboard === 'function') {
+                      copyTextToClipboard(rawInstruction);
+                    } else if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                      navigator.clipboard.writeText(rawInstruction).catch(() => {});
+                    }
+                  }
+                },
+                {
+                  label: t('intentOverrideAskAi'),
+                  secondary: true,
+                  onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+                }
+              ]
             });
           }
           return;
@@ -13342,6 +13359,7 @@
         if (routed.route === 'infographic') {
           closeInlinePromptBar();
           const imgReqId = await generateImageFromMermaid();
+          if (!imgReqId) return;
           showMessage(t('intentRoutedInfographic'), 0, {
             action: {
               label: t('intentOverrideAskAi'),

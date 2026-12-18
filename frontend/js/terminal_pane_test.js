@@ -3676,6 +3676,69 @@ function makeMockEnv() {
     console.log('PASS: directory mismatch with active shell terminal enforces AI preset selection, worktree isolation, and missing-agent guard');
   }
 
+  {
+    const env = makeMockEnv();
+    const writes = [];
+    const shown = [];
+    const copied = [];
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      showMessage: (msg, duration, opts) => { shown.push({ msg, duration, opts }); },
+      copyTextToClipboard: async (text) => { copied.push(text); return true; },
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'shell']),
+        ptyStartWithOptions: async (_e, preset, dir) => JSON.stringify({ id: 'sess-pending-1', preset, dir }),
+        ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      }
+    });
+
+    const prompt = 'Fix failing intent router tests in frontend/js';
+    await ctrl.openPane(env.root, { pendingPrompt: prompt });
+    assert.strictEqual(ctrl.getPendingPrompt(), prompt, 'openPane must stage pendingPrompt when no session is running');
+
+    // Launcher must render the pending prompt banner with Copy and Dismiss buttons
+    const launcher = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    assert.ok(launcher, 'launcher element must exist');
+    const findByClass = (node, cls) => {
+      if (!node) return null;
+      if (node.className && String(node.className).split(/\s+/).includes(cls)) return node;
+      for (const ch of (node.children || [])) {
+        const hit = findByClass(ch, cls);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const pendingTextEl = findByClass(launcher, 'agent-launcher-pending-text');
+    assert.ok(pendingTextEl, 'launcher must show pending prompt text');
+    assert.strictEqual(pendingTextEl.textContent, prompt);
+
+    const copyBtn = findByClass(launcher, 'agent-launcher-pending-copy');
+    assert.ok(copyBtn, 'launcher banner must include Copy button');
+    copyBtn.onclick();
+    assert.deepStrictEqual(copied, [prompt]);
+
+    // Starting a session must NOT auto-inject into PTY, must clear pendingPrompt, and must show confirmation toast
+    await ctrl.startSession('cc', '/repo');
+    assert.strictEqual(writes.length, 0, 'must never auto-inject pending prompt into PTY on session start');
+    assert.strictEqual(ctrl.getPendingPrompt(), '', 'pending prompt must be cleared once handed off to confirmation toast');
+    assert.strictEqual(shown.length, 1);
+    assert.strictEqual(shown[0].duration, 0);
+    const sendAction = shown[0].opts && Array.isArray(shown[0].opts.actions) ? shown[0].opts.actions[0] : null;
+    assert.ok(sendAction && typeof sendAction.onClick === 'function', 'confirmation toast must offer Send to Agent action');
+
+    sendAction.onClick();
+    assert.strictEqual(writes.length, 1);
+    assert.strictEqual(writes[0].id, 'sess-pending-1');
+    assert.strictEqual(writes[0].text, TP.bracketedPaste(prompt));
+
+    passed++;
+    console.log('PASS: openPane pendingPrompt stages in launcher and offers explicit Send to Agent confirmation after session start');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
