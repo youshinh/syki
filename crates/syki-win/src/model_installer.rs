@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use serde_json::json;
@@ -18,6 +19,7 @@ use crate::rpc_dispatch::EventSender;
 pub const CANCELED_SENTINEL: &str = "__CANCELED__";
 
 /// Shared `llama-server.exe` runtime archive metadata used by managed local AI installers.
+pub const LLAMA_RUNTIME_DIR_NAME: &str = "runtime";
 pub const LLAMA_RUNTIME_FILE: &str = "llama-server.exe";
 pub const LLAMA_RUNTIME_URL: &str =
     "https://github.com/ggml-org/llama.cpp/releases/download/b12818/llama-b12818-bin-win-cpu-x64.zip";
@@ -25,6 +27,164 @@ pub const LLAMA_RUNTIME_SHA256: &str =
     "cc1e850be7b46be0e1e425c7c6df7eb2608970748862fd120611a1cd263e9d94";
 pub const LLAMA_RUNTIME_SIZE: u64 = 25_368_893;
 pub const LLAMA_RUNTIME_PATTERNS: &[&str] = &["llama-server.exe", "*.dll", "LICENSE*"];
+
+fn llama_runtime_install_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// Returns the dedicated app-owned directory for the shared `llama-server.exe` runtime (`<data_dir>/runtime`).
+pub fn runtime_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join(LLAMA_RUNTIME_DIR_NAME)
+}
+
+/// Returns trusted app-owned directories searched for `llama-server.exe` in priority order:
+/// 1. `<data_dir>/runtime` (dedicated shared runtime directory)
+/// 2. `<exe_dir>/runtime` (portable shared runtime directory)
+/// 3. Legacy feature folders under `<data_dir>` (`models`, `decision`, `ghost`)
+/// 4. Legacy portable folders under `<exe_dir>` (`decision`, `ghost`, `models`, `<exe_dir>`)
+pub fn trusted_llama_runtime_dirs(data_dir: Option<&Path>) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(dd) = data_dir {
+        dirs.push(runtime_dir(dd));
+    }
+    let exe_dir = current_exe_dir();
+    if let Some(ref ed) = exe_dir {
+        dirs.push(ed.join(LLAMA_RUNTIME_DIR_NAME));
+    }
+    if let Some(dd) = data_dir {
+        dirs.push(dd.join("models"));
+        dirs.push(dd.join("decision"));
+        dirs.push(dd.join("ghost"));
+    }
+    if let Some(ed) = exe_dir {
+        dirs.push(ed.join("decision"));
+        dirs.push(ed.join("ghost"));
+        dirs.push(ed.join("models"));
+        dirs.push(ed);
+    }
+    dirs
+}
+
+/// Resolves `bin_name` from [`trusted_llama_runtime_dirs`], rejecting symlinks that escape their trusted directory.
+pub fn resolve_llama_runtime_path_for(data_dir: Option<&Path>, bin_name: &str) -> Option<PathBuf> {
+    for dir in trusted_llama_runtime_dirs(data_dir) {
+        let candidate = dir.join(bin_name);
+        if !candidate.is_file() {
+            continue;
+        }
+        if let (Ok(canonical_dir), Ok(canonical_file)) = (
+            std::fs::canonicalize(&dir),
+            std::fs::canonicalize(&candidate),
+        ) {
+            if !canonical_file.starts_with(&canonical_dir) {
+                continue;
+            }
+        }
+        return Some(candidate);
+    }
+    None
+}
+
+/// Resolves `llama-server.exe` from [`trusted_llama_runtime_dirs`].
+pub fn resolve_llama_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
+    resolve_llama_runtime_path_for(data_dir, LLAMA_RUNTIME_FILE)
+}
+
+/// Returns `true` if any managed local AI model (`syki-lite`, `syki-diagram`,
+/// `syki-decision`, or `syki-ghost`) is still installed under `data_dir`.
+pub fn has_any_managed_local_model(data_dir: &Path) -> bool {
+    let models_dir = data_dir.join("models");
+    let lite_and_diagram_files = [
+        crate::lite_sidecar::LITE_V5_MODEL_FILE,
+        "syki-lite-v5-Q4_K_M.gguf",
+        crate::lite_sidecar::LITE_V4_MODEL_FILE,
+        crate::lite_sidecar::LITE_V3_MODEL_FILE,
+        crate::lite_sidecar::DIAGRAM_MODEL_FILE,
+    ];
+    if lite_and_diagram_files
+        .iter()
+        .any(|f| models_dir.join(f).is_file() || data_dir.join(f).is_file())
+    {
+        return true;
+    }
+    if data_dir
+        .join("decision")
+        .join(crate::decision::DECISION_MODEL_FILE)
+        .is_file()
+        || models_dir
+            .join(crate::decision::DECISION_MODEL_FILE)
+            .is_file()
+    {
+        return true;
+    }
+    if data_dir
+        .join("ghost")
+        .join(crate::ghost::GHOST_MODEL_FILE)
+        .is_file()
+    {
+        return true;
+    }
+    false
+}
+
+/// Migrates a legacy `llama-server.exe` (and its DLL/LICENSE files) out of `legacy_dir`
+/// into `<data_dir>/runtime` when another managed local AI model still needs the runtime.
+pub fn preserve_legacy_runtime_if_needed(data_dir: &Path, legacy_dir: &Path) -> Result<(), String> {
+    let _lock = llama_runtime_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let rt_dir = runtime_dir(data_dir);
+    if rt_dir.join(LLAMA_RUNTIME_FILE).is_file()
+        || !legacy_dir.join(LLAMA_RUNTIME_FILE).is_file()
+        || !has_any_managed_local_model(data_dir)
+    {
+        return Ok(());
+    }
+    std::fs::create_dir_all(&rt_dir).map_err(|e| e.to_string())?;
+    let entries = std::fs::read_dir(legacy_dir).map_err(|e| e.to_string())?;
+    for entry in entries.flatten() {
+        let src = entry.path();
+        if !src.is_file() {
+            continue;
+        }
+        let Some(name) = src.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let is_runtime_file =
+            lower == LLAMA_RUNTIME_FILE || lower.ends_with(".dll") || lower.starts_with("license");
+        if !is_runtime_file {
+            continue;
+        }
+        let dst = rt_dir.join(name);
+        if !dst.exists() {
+            std::fs::copy(&src, &dst).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes `<data_dir>/runtime` when no managed local AI model remains installed under `data_dir`.
+/// Serialized with [`llama_runtime_install_lock`] so it cannot race with concurrent installs.
+pub fn cleanup_runtime_if_unused(data_dir: &Path) -> Result<(), String> {
+    let _lock = llama_runtime_install_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !has_any_managed_local_model(data_dir) {
+        let rt_dir = runtime_dir(data_dir);
+        if rt_dir.exists() {
+            std::fs::remove_dir_all(&rt_dir).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
 
 /// Shared atomic installation state for a single offline AI installer module.
 pub struct InstallState {
@@ -165,9 +325,10 @@ impl InstallContext {
         }
     }
 
-    /// Downloads and extracts a SHA-256 verified ZIP archive into `self.dir()`.
-    pub fn download_verified_zip<F>(
+    /// Downloads and extracts a SHA-256 verified ZIP archive into `target_dir`.
+    pub fn download_verified_zip_into<F>(
         &self,
+        target_dir: &Path,
         step: &VerifiedZipStep<'_>,
         on_progress: F,
     ) -> Result<(), StepError>
@@ -180,7 +341,7 @@ impl InstallContext {
             step.expected_size,
             step.user_agent,
             self.cancel_flag(),
-            &self.dir,
+            target_dir,
             step.patterns,
             on_progress,
         ) {
@@ -190,9 +351,45 @@ impl InstallContext {
         }
     }
 
-    /// Downloads, extracts, and verifies the shared `llama-server.exe` runtime archive,
-    /// emitting progress, `"canceled"`, and `"error"` events on the `"runtime"` stage.
+    /// Downloads and extracts a SHA-256 verified ZIP archive into `self.dir()`.
+    pub fn download_verified_zip<F>(
+        &self,
+        step: &VerifiedZipStep<'_>,
+        on_progress: F,
+    ) -> Result<(), StepError>
+    where
+        F: FnMut(u64, u64),
+    {
+        self.download_verified_zip_into(&self.dir, step, on_progress)
+    }
+
+    /// Downloads, extracts, and verifies the shared `llama-server.exe` runtime archive into
+    /// `<data_dir>/runtime` under a process-wide shared lock so concurrent installers do not
+    /// overwrite each other.
+    pub fn run_shared_llama_runtime_step(
+        &self,
+        data_dir: &Path,
+        step: &LlamaRuntimeStep<'_>,
+    ) -> bool {
+        let target_dir = runtime_dir(data_dir);
+        self.run_llama_runtime_step_in_dir_with_zip(
+            &target_dir,
+            step,
+            &VerifiedZipStep {
+                url: LLAMA_RUNTIME_URL,
+                expected_sha256: LLAMA_RUNTIME_SHA256,
+                expected_size: LLAMA_RUNTIME_SIZE,
+                user_agent: step.user_agent,
+                patterns: LLAMA_RUNTIME_PATTERNS,
+            },
+        )
+    }
+
+    /// Downloads, extracts, and verifies the shared `llama-server.exe` runtime archive into
+    /// `self.dir()`, emitting progress, `"canceled"`, and `"error"` events on the `"runtime"` stage.
     /// Returns `true` only when extraction succeeds and `llama-server.exe` is present.
+    #[cfg(test)]
+    #[allow(dead_code)]
     pub fn run_llama_runtime_step(&self, step: &LlamaRuntimeStep<'_>) -> bool {
         self.run_llama_runtime_step_with_zip(
             step,
@@ -206,13 +403,54 @@ impl InstallContext {
         )
     }
 
+    #[cfg(test)]
     fn run_llama_runtime_step_with_zip(
         &self,
         step: &LlamaRuntimeStep<'_>,
         zip: &VerifiedZipStep<'_>,
     ) -> bool {
+        self.run_llama_runtime_step_in_dir_with_zip(&self.dir, step, zip)
+    }
+
+    fn run_llama_runtime_step_in_dir_with_zip(
+        &self,
+        target_dir: &Path,
+        step: &LlamaRuntimeStep<'_>,
+        zip: &VerifiedZipStep<'_>,
+    ) -> bool {
         self.emit("runtime", "progress", step.done, step.total, step.label);
-        match self.download_verified_zip(zip, |d, t| {
+        let _lock = llama_runtime_install_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if self.cancel_flag().load(Ordering::Acquire) {
+            self.emit("runtime", "canceled", step.done, step.total, "");
+            return false;
+        }
+        if target_dir.join(LLAMA_RUNTIME_FILE).is_file() {
+            let total = if step.use_stream_total && zip.expected_size > 0 {
+                zip.expected_size
+            } else {
+                step.total
+            };
+            self.emit(
+                "runtime",
+                "progress",
+                step.done + zip.expected_size,
+                total,
+                step.label,
+            );
+            return true;
+        }
+        if let Err(e) = std::fs::create_dir_all(target_dir) {
+            let msg = if step.error_prefix.is_empty() {
+                e.to_string()
+            } else {
+                format!("{}{e}", step.error_prefix)
+            };
+            self.emit("runtime", "error", step.done, step.error_total, &msg);
+            return false;
+        }
+        match self.download_verified_zip_into(target_dir, zip, |d, t| {
             let total = if step.use_stream_total && t > 0 {
                 t
             } else {
@@ -235,7 +473,7 @@ impl InstallContext {
                 return false;
             }
         }
-        if !self.dir.join(LLAMA_RUNTIME_FILE).is_file() {
+        if !target_dir.join(LLAMA_RUNTIME_FILE).is_file() {
             let msg = format!(
                 "{}{LLAMA_RUNTIME_FILE} not found in runtime archive",
                 step.error_prefix
@@ -1013,5 +1251,178 @@ mod tests {
         assert!(!guard.is_active());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trusted_llama_runtime_dirs_prioritizes_shared_runtime_dir() {
+        let root = temp_test_dir("rt-priority");
+        let data_dir = root.join("data");
+        let rt_dir = runtime_dir(&data_dir);
+        let legacy_decision = data_dir.join("decision");
+        let legacy_models = data_dir.join("models");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::create_dir_all(&legacy_decision).unwrap();
+        std::fs::create_dir_all(&legacy_models).unwrap();
+
+        let dirs = trusted_llama_runtime_dirs(Some(&data_dir));
+        assert_eq!(dirs.first(), Some(&rt_dir));
+
+        let legacy_bin = legacy_decision.join(LLAMA_RUNTIME_FILE);
+        std::fs::write(&legacy_bin, b"legacy").unwrap();
+        assert_eq!(
+            resolve_llama_runtime_path(Some(&data_dir)),
+            Some(legacy_bin)
+        );
+
+        let shared_bin = rt_dir.join(LLAMA_RUNTIME_FILE);
+        std::fs::write(&shared_bin, b"shared").unwrap();
+        assert_eq!(
+            resolve_llama_runtime_path(Some(&data_dir)),
+            Some(shared_bin)
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn concurrent_shared_llama_runtime_install_serializes_and_downloads_once() {
+        static STATE_A: InstallState = InstallState::new();
+        static STATE_B: InstallState = InstallState::new();
+
+        let root = temp_test_dir("rt-concurrent");
+        let data_dir = root.join("data");
+        let dir_a = data_dir.join("decision");
+        let dir_b = data_dir.join("models");
+        let rt_dir = runtime_dir(&data_dir);
+
+        let zip_bytes = make_stored_zip(&[
+            ("llama-server.exe", b"shared-llama-server"),
+            ("ggml.dll", b"shared-ggml-dll"),
+        ]);
+        let zip_sha = sha256_hex(&zip_bytes);
+        let zip_size = zip_bytes.len() as u64;
+        // One-shot server: if both installers tried to download, the second would fail.
+        let (url, server) = serve_runtime_zip(zip_bytes);
+
+        let start_barrier = Arc::new(Barrier::new(2));
+        let barrier_a = Arc::clone(&start_barrier);
+        let barrier_b = Arc::clone(&start_barrier);
+        let rt_a = rt_dir.clone();
+        let rt_b = rt_dir.clone();
+        let url_a = url.clone();
+        let url_b = url;
+        let sha_a = zip_sha.clone();
+        let sha_b = zip_sha;
+
+        let h_a = spawn_install(
+            &STATE_A,
+            "decision:install",
+            "busy",
+            "req-a".to_string(),
+            None,
+            dir_a,
+            move |ctx| {
+                barrier_a.wait();
+                let ok = ctx.run_llama_runtime_step_in_dir_with_zip(
+                    &rt_a,
+                    &LlamaRuntimeStep {
+                        done: 0,
+                        total: zip_size,
+                        error_total: zip_size,
+                        use_stream_total: false,
+                        label: "llama-server",
+                        user_agent: "syki-test/1.0",
+                        error_prefix: "",
+                    },
+                    &VerifiedZipStep {
+                        url: &url_a,
+                        expected_sha256: &sha_a,
+                        expected_size: zip_size,
+                        user_agent: "syki-test/1.0",
+                        patterns: LLAMA_RUNTIME_PATTERNS,
+                    },
+                );
+                assert!(ok, "installer A should succeed");
+            },
+        )
+        .expect("worker A should spawn");
+
+        let h_b = spawn_install(
+            &STATE_B,
+            "lite:install",
+            "busy",
+            "req-b".to_string(),
+            None,
+            dir_b,
+            move |ctx| {
+                barrier_b.wait();
+                let ok = ctx.run_llama_runtime_step_in_dir_with_zip(
+                    &rt_b,
+                    &LlamaRuntimeStep {
+                        done: 0,
+                        total: zip_size,
+                        error_total: 0,
+                        use_stream_total: true,
+                        label: "llama-server.exe",
+                        user_agent: "syki-test/1.0",
+                        error_prefix: "",
+                    },
+                    &VerifiedZipStep {
+                        url: &url_b,
+                        expected_sha256: &sha_b,
+                        expected_size: zip_size,
+                        user_agent: "syki-test/1.0",
+                        patterns: LLAMA_RUNTIME_PATTERNS,
+                    },
+                );
+                assert!(ok, "installer B should succeed");
+            },
+        )
+        .expect("worker B should spawn");
+
+        h_a.join().unwrap();
+        h_b.join().unwrap();
+        let _ = server.join();
+
+        assert_eq!(
+            std::fs::read(rt_dir.join(LLAMA_RUNTIME_FILE)).unwrap(),
+            b"shared-llama-server"
+        );
+        assert_eq!(
+            std::fs::read(rt_dir.join("ggml.dll")).unwrap(),
+            b"shared-ggml-dll"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cleanup_runtime_if_unused_preserves_runtime_until_last_model_removed() {
+        let root = temp_test_dir("rt-cleanup");
+        let data_dir = root.join("data");
+        let rt_dir = runtime_dir(&data_dir);
+        let models_dir = data_dir.join("models");
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::create_dir_all(&models_dir).unwrap();
+
+        let rt_bin = rt_dir.join(LLAMA_RUNTIME_FILE);
+        std::fs::write(&rt_bin, b"runtime").unwrap();
+        let lite_model = models_dir.join(crate::lite_sidecar::LITE_V5_MODEL_FILE);
+        std::fs::write(&lite_model, b"model").unwrap();
+
+        cleanup_runtime_if_unused(&data_dir).unwrap();
+        assert!(
+            rt_bin.is_file(),
+            "runtime must be preserved while a managed model exists"
+        );
+
+        std::fs::remove_file(&lite_model).unwrap();
+        cleanup_runtime_if_unused(&data_dir).unwrap();
+        assert!(
+            !rt_dir.exists(),
+            "runtime directory must be deleted when no managed model remains"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

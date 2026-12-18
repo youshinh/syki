@@ -31,10 +31,14 @@ function extractBraceBlock(source, signature) {
 }
 
 (async () => {
-  // 1. backend_proxy.js exposes listPlugins for deferred post-paint plugin discovery
+  // 1. backend_proxy.js exposes listPlugins and openPluginsFolder for deferred plugin discovery & folder access
   assert.ok(
     KEPT_METHODS.includes('listPlugins'),
     'backend_proxy.js KEPT_METHODS must include listPlugins'
+  );
+  assert.ok(
+    KEPT_METHODS.includes('openPluginsFolder'),
+    'backend_proxy.js KEPT_METHODS must include openPluginsFolder'
   );
 
   // 2. app.js does not use the broken document.readyState === 'loading' guard

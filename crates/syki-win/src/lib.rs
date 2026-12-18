@@ -17,6 +17,8 @@ pub mod llm;
 pub mod meeting_audio;
 pub(crate) mod model_installer;
 pub mod pii;
+pub(crate) mod pii_ort;
+pub(crate) mod pii_tokenizer;
 pub mod printing;
 pub mod pty;
 pub mod quick_capture;
