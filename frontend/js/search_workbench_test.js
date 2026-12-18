@@ -1622,6 +1622,163 @@ test('__onSemanticIdleProgress announces start transition politely via A11y.anno
   }
 });
 
+test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via getTabIdForEditor', async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const createIdx = appSrc.indexOf('window.SykiSearchWorkbench.create({');
+  assert.ok(createIdx !== -1, 'app.js must wire SykiSearchWorkbench.create');
+  const createBlock = appSrc.slice(createIdx, createIdx + 900);
+  assert.ok(createBlock.includes('getTab: getTab'), 'app.js must pass getTab to SykiSearchWorkbench.create');
+  assert.ok(createBlock.includes('getTabIdForEditor: getTabIdForEditor'), 'app.js must pass getTabIdForEditor to SykiSearchWorkbench.create');
+
+  const tabA = { id: 'tab-a', title: 'Note A', content: 'Primary A', isDirty: false };
+  const tabB = { id: 'tab-b', title: 'Note B', content: 'Secondary B', isDirty: false };
+  const editorPrimary = {
+    name: 'primary',
+    value: 'Primary A',
+    selectionStart: 9,
+    selectionEnd: 9,
+    getClientRects: () => [{ width: 100, height: 100 }],
+    focus() {}
+  };
+  const editorSecondary = {
+    name: 'secondary',
+    value: 'Secondary B',
+    selectionStart: 11,
+    selectionEnd: 11,
+    getClientRects: () => [{ width: 100, height: 100 }],
+    focus() {}
+  };
+
+  let activeEditor = editorPrimary;
+  let activeTab = tabA;
+  const inputCalls = [];
+  const inputListeners = {};
+
+  const { deps } = makeDeps();
+  deps.getActiveEditor = () => activeEditor;
+  deps.getActiveTab = () => activeTab;
+  deps.getTab = (id) => (id === tabA.id ? tabA : (id === tabB.id ? tabB : null));
+  deps.getTabIdForEditor = (ed) => (ed === editorSecondary ? tabB.id : (ed === editorPrimary ? tabA.id : null));
+  deps.insertTextWithUndo = (text, ed) => { ed.value += text; };
+  deps.onEditorInput = (ed, tab, immediate) => {
+    tab.content = ed.value;
+    tab.isDirty = true;
+    inputCalls.push({ editor: ed.name, tabId: tab.id, immediate });
+  };
+
+  let modalHidden = true;
+  const modal = {
+    addEventListener() {},
+    classList: {
+      remove(c) { if (c === 'hidden') modalHidden = false; },
+      add(c) { if (c === 'hidden') modalHidden = true; },
+      contains(c) { return c === 'hidden' ? modalHidden : false; }
+    }
+  };
+  const input = {
+    value: '',
+    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
+    focus() {},
+    select() {}
+  };
+  const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
+  deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
+
+  const prevWin = global.window;
+  const prevDoc = global.document;
+  global.document = { getElementById() { return null; }, activeElement: input };
+  global.window = Object.assign({}, prevWin || {}, {
+    ScrapQuote: require('./scrap_quote.js'),
+    backend: {
+      searchScraps: () => Promise.resolve([
+        { filePath: '/scraps/2026-10-03.md', fileName: '2026-10-03.md', matches: [{ lineNumber: 1, lineText: 'quoted line' }] }
+      ])
+    }
+  });
+
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+
+    // 1. Opened from primary editor; even if getActiveTab() would return tabB, quote updates tabA only
+    activeEditor = editorPrimary;
+    activeTab = tabB;
+    wb.openForRpc({ query: 'quoted' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    inputListeners.keydown.forEach((fn) => fn({
+      key: 'Enter',
+      shiftKey: true,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault() {},
+      stopPropagation() {}
+    }));
+
+    assert.strictEqual(inputCalls.length, 1);
+    assert.deepStrictEqual(inputCalls[0], { editor: 'primary', tabId: 'tab-a', immediate: true });
+    assert.ok(tabA.content.includes('quoted line'), 'primary tab must receive quoted line');
+    assert.strictEqual(tabA.isDirty, true);
+    assert.strictEqual(tabB.content, 'Secondary B', 'secondary tab must remain untouched');
+    assert.strictEqual(tabB.isDirty, false, 'secondary tab dirty state must remain untouched');
+
+    // 2. Opened from secondary editor; even if getActiveTab() returns tabA, quote updates tabB only
+    const tabABefore = tabA.content;
+    activeEditor = editorSecondary;
+    activeTab = tabA;
+    wb.openForRpc({ query: 'quoted' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    inputListeners.keydown.forEach((fn) => fn({
+      key: 'Enter',
+      shiftKey: true,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault() {},
+      stopPropagation() {}
+    }));
+
+    assert.strictEqual(inputCalls.length, 2);
+    assert.deepStrictEqual(inputCalls[1], { editor: 'secondary', tabId: 'tab-b', immediate: true });
+    assert.ok(tabB.content.includes('quoted line'), 'secondary tab must receive quoted line');
+    assert.strictEqual(tabB.isDirty, true);
+    assert.strictEqual(tabA.content, tabABefore, 'primary tab must remain untouched');
+
+    // 3. If getTabIdForEditor returns null (stale/unowned editor), do NOT fall back to getActiveTab
+    const tabBBefore = tabB.content;
+    const orphanEditor = {
+      name: 'orphan',
+      value: 'Orphan',
+      selectionStart: 6,
+      selectionEnd: 6,
+      getClientRects: () => [{ width: 100, height: 100 }],
+      focus() {}
+    };
+    activeEditor = orphanEditor;
+    activeTab = tabB;
+    wb.openForRpc({ query: 'quoted' });
+    await new Promise((r) => setTimeout(r, 0));
+
+    inputListeners.keydown.forEach((fn) => fn({
+      key: 'Enter',
+      shiftKey: true,
+      isComposing: false,
+      keyCode: 13,
+      preventDefault() {},
+      stopPropagation() {}
+    }));
+
+    assert.strictEqual(inputCalls.length, 2, 'unowned editor must not call onEditorInput on activeTab');
+    assert.strictEqual(tabB.content, tabBBefore, 'activeTab must not be mutated for unowned editor');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {
