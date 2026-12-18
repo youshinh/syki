@@ -259,7 +259,11 @@ fn try_send_ipc(
     }
 }
 
-fn append_scrap_and_notify(env: &RuntimeEnv, text: &str) -> Result<String, String> {
+fn append_scrap_and_notify(
+    env: &RuntimeEnv,
+    text: &str,
+    cached_store: Option<&JsonConfigStore>,
+) -> Result<String, String> {
     if let Ok(res) = try_send_ipc(
         env,
         "pipe",
@@ -272,8 +276,11 @@ fn append_scrap_and_notify(env: &RuntimeEnv, text: &str) -> Result<String, Strin
             return Ok(p.to_string());
         }
     }
-    let cfg = JsonConfigStore::new(env.data_dir.join("config.json"));
-    let scrap_dir = cfg.scrap_dir();
+    let scrap_dir = if let Some(cfg) = cached_store {
+        cfg.scrap_dir()
+    } else {
+        JsonConfigStore::new(env.data_dir.join("config.json")).scrap_dir()
+    };
     let path = ScrapStore::append_formatted(&scrap_dir, text, "").map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
 }
@@ -381,49 +388,56 @@ fn try_send_plugin_ipc(env: &RuntimeEnv, args: &[String]) -> Result<Value, Strin
 fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
     let env = RuntimeEnv::from_env();
     match cmd {
-        "config" => {
-            let store = JsonConfigStore::new(env.data_dir.join("config.json"));
-            match args.first().map(String::as_str) {
-                Some("get") => {
-                    let raw = store.load_raw().map_err(|e| e.to_string())?;
-                    let val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-                    if let Some(key) = args.get(1) {
-                        let out = syki_core::storage::config::get_config_value(&val, key)?;
-                        println!("{}", serde_json::to_string_pretty(&out).unwrap());
-                    } else {
-                        println!("{}", serde_json::to_string_pretty(&val).unwrap());
-                    }
-                    Ok(())
+        "config" => match args.first().map(String::as_str) {
+            Some("get") => {
+                let store = JsonConfigStore::new(env.data_dir.join("config.json"));
+                let raw = store.load_raw().map_err(|e| e.to_string())?;
+                let val: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                if let Some(key) = args.get(1) {
+                    let out = syki_core::storage::config::get_config_value(&val, key)?;
+                    println!("{}", serde_json::to_string_pretty(&out).unwrap());
+                } else {
+                    println!("{}", serde_json::to_string_pretty(&val).unwrap());
                 }
-                Some("set") => {
-                    let key = args.get(1).ok_or("usage: syki-cli config set <key> <value>")?;
-                    let raw_val = args.get(2).ok_or("usage: syki-cli config set <key> <value>")?;
-                    let parsed_val = serde_json::from_str::<Value>(raw_val)
-                        .unwrap_or_else(|_| Value::String(raw_val.clone()));
-                    // Validate against schema before IPC or disk write.
-                    let raw = store.load_raw().map_err(|e| e.to_string())?;
-                    let mut obj: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-                    syki_core::storage::config::set_config_value(&mut obj, key, parsed_val.clone())?;
-                    // Prefer routing through the running GUI instance so WebView2 receives live `config:changed`.
-                    if let Ok(res) = try_send_ipc(
-                        &env,
-                        "",
-                        "config.set",
-                        json!({ "key": key, "value": parsed_val }),
-                        String::new(),
-                        String::new(),
-                    ) {
-                        println!("{}", serde_json::to_string(&res).unwrap_or_else(|_| res.to_string()));
-                        return Ok(());
-                    }
-                    let next = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
-                    store.save_raw(&next).map_err(|e| e.to_string())?;
-                    println!("{}", json!({ "ok": true, "key": key }));
-                    Ok(())
-                }
-                _ => Err("usage: syki-cli config <get [key] | set <key> <value>>".to_string()),
+                Ok(())
             }
-        }
+            Some("set") => {
+                let key = args
+                    .get(1)
+                    .ok_or("usage: syki-cli config set <key> <value>")?;
+                let raw_val = args
+                    .get(2)
+                    .ok_or("usage: syki-cli config set <key> <value>")?;
+                let parsed_val = serde_json::from_str::<Value>(raw_val)
+                    .unwrap_or_else(|_| Value::String(raw_val.clone()));
+                // Validate against schema before IPC or disk I/O.
+                syki_core::storage::config::validate_config_value(key, &parsed_val)?;
+                // Prefer routing through the running GUI instance so WebView2 receives live `config:changed`.
+                if let Ok(res) = try_send_ipc(
+                    &env,
+                    "",
+                    "config.set",
+                    json!({ "key": key, "value": parsed_val }),
+                    String::new(),
+                    String::new(),
+                ) {
+                    println!(
+                        "{}",
+                        serde_json::to_string(&res).unwrap_or_else(|_| res.to_string())
+                    );
+                    return Ok(());
+                }
+                let store = JsonConfigStore::new(env.data_dir.join("config.json"));
+                let raw = store.load_raw().map_err(|e| e.to_string())?;
+                let mut obj: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+                syki_core::storage::config::set_config_value(&mut obj, key, parsed_val)?;
+                let next = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+                store.save_raw(&next).map_err(|e| e.to_string())?;
+                println!("{}", json!({ "ok": true, "key": key }));
+                Ok(())
+            }
+            _ => Err("usage: syki-cli config <get [key] | set <key> <value>>".to_string()),
+        },
         "scrap" => match args.first().map(String::as_str) {
             Some("dir") => {
                 let cfg = JsonConfigStore::new(env.data_dir.join("config.json"));
@@ -435,8 +449,13 @@ fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
                 if args.len() == 1 && std::io::stdin().is_terminal() {
                     return Err("usage: syki-cli scrap append <text|->".to_string());
                 }
-                let (text, truncated) = if args.get(1).map(String::as_str) == Some("-") || args.len() == 1 {
-                    let limit = JsonConfigStore::new(env.data_dir.join("config.json")).max_pipe_size_bytes();
+                let mut cached_store: Option<JsonConfigStore> = None;
+                let (text, truncated) = if args.get(1).map(String::as_str) == Some("-")
+                    || args.len() == 1
+                {
+                    let store = JsonConfigStore::new(env.data_dir.join("config.json"));
+                    let limit = store.max_pipe_size_bytes();
+                    cached_store = Some(store);
                     let input = read_capped_stdin(limit)?;
                     (input.text, input.truncated)
                 } else {
@@ -446,7 +465,7 @@ fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
                     println!("{}", json!({ "ok": true, "skipped": true, "reason": "empty input" }));
                     return Ok(());
                 }
-                let saved = append_scrap_and_notify(&env, &text)?;
+                let saved = append_scrap_and_notify(&env, &text, cached_store.as_ref())?;
                 println!("{}", json!({ "ok": true, "path": saved, "truncated": truncated }));
                 Ok(())
             }
@@ -631,12 +650,14 @@ fn main() {
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     if raw_args.is_empty() && !std::io::stdin().is_terminal() {
         let env = RuntimeEnv::from_env();
-        let limit = JsonConfigStore::new(env.data_dir.join("config.json")).max_pipe_size_bytes();
+        let store = JsonConfigStore::new(env.data_dir.join("config.json"));
+        let limit = store.max_pipe_size_bytes();
         match read_capped_stdin(limit).and_then(|input| {
             if input.text.trim().is_empty() {
                 return Ok((String::new(), false, true));
             }
-            append_scrap_and_notify(&env, &input.text).map(|path| (path, input.truncated, false))
+            append_scrap_and_notify(&env, &input.text, Some(&store))
+                .map(|path| (path, input.truncated, false))
         }) {
             Ok((_path, _truncated, true)) => {
                 println!(
@@ -904,5 +925,56 @@ mod tests {
         let err =
             dispatch_subcommand("tab", &["pdf".to_string(), "--out".to_string()]).unwrap_err();
         assert!(err.contains("cannot start with '-'"));
+    }
+
+    #[test]
+    fn config_set_rejects_invalid_key_and_type_without_disk_io() {
+        let err_unknown = dispatch_subcommand("config", &argv(&["set", "nosuch.key", "1"]))
+            .expect_err("unknown config key must fail");
+        assert!(err_unknown.contains("unknown config key"));
+
+        let err_type =
+            dispatch_subcommand("config", &argv(&["set", "scraps.maxPipeSizeMB", "not-int"]))
+                .expect_err("wrong value type must fail");
+        assert!(err_type.contains("invalid value type"));
+    }
+
+    #[test]
+    fn append_scrap_and_notify_reuses_cached_store_on_offline_fallback() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-cli-scrap-cache-{nanos}"));
+        let custom_scraps = root.join("custom-scraps");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let cfg_path = root.join("config.json");
+        let cfg_json = json!({
+            "scraps": {
+                "scrapDir": custom_scraps.to_string_lossy(),
+                "maxPipeSizeMB": 8
+            }
+        });
+        std::fs::write(&cfg_path, serde_json::to_string(&cfg_json).unwrap()).expect("write cfg");
+
+        let store = JsonConfigStore::new(&cfg_path);
+        assert_eq!(store.max_pipe_size_bytes(), 8 * 1024 * 1024);
+
+        let env = RuntimeEnv {
+            data_dir: root.clone(),
+            instance_id: format!("offline-test-{nanos}"),
+        };
+        let saved_path =
+            append_scrap_and_notify(&env, "cached fallback line", Some(&store)).expect("append");
+        assert!(
+            std::path::Path::new(&saved_path).starts_with(&custom_scraps),
+            "expected scrap under {}, got {}",
+            custom_scraps.display(),
+            saved_path
+        );
+        let body = std::fs::read_to_string(&saved_path).expect("read scrap");
+        assert!(body.contains("cached fallback line"));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

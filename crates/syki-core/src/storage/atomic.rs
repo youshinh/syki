@@ -115,6 +115,7 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
 
 /// Writes `data` to `path` atomically assuming its parent directory already
 /// exists, avoiding repeated `create_dir_all` calls in batch writes.
+#[cfg(feature = "full")]
 pub(crate) fn write_atomic_bytes_in_existing_dir(
     path: &std::path::Path,
     data: &[u8],
@@ -126,6 +127,7 @@ pub(crate) fn write_atomic_bytes_in_existing_dir(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "full")]
     use crate::storage::TextSignature;
 
     #[test]
@@ -136,6 +138,7 @@ mod tests {
         write_atomic_bytes(&target, &payload).expect("atomic write");
         let on_disk = std::fs::read(&target).expect("read back");
         assert_eq!(on_disk, payload);
+        #[cfg(feature = "full")]
         assert_eq!(
             TextSignature::from_bytes(&on_disk).sha256_hex,
             TextSignature::from_bytes(&payload).sha256_hex
@@ -215,6 +218,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn write_atomic_bytes_in_existing_dir_nosync_replaces_content_and_retries_transient_errors() {
         let dir = tempfile::tempdir().expect("temp dir");

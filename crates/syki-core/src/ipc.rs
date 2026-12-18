@@ -4,39 +4,61 @@
 //! stored atomically in `<data_dir>/ipc-session.json`.
 
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Read, Write};
+#[cfg(feature = "full")]
+use std::io::Read;
+use std::io::{BufRead, BufReader, Write};
+#[cfg(feature = "full")]
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
+#[cfg(feature = "full")]
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "full")]
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use windows::core::{HSTRING, PWSTR};
+use windows::core::HSTRING;
+#[cfg(feature = "full")]
+use windows::core::PWSTR;
+#[cfg(feature = "full")]
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY,
-    ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
+    CloseHandle, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
+use windows::Win32::Foundation::{
+    GetLastError, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT,
+};
+#[cfg(feature = "full")]
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
+#[cfg(feature = "full")]
 use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
+#[cfg(feature = "full")]
 use windows::Win32::Security::{
     GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
     TOKEN_USER,
 };
+#[cfg(feature = "full")]
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
 };
+use windows::Win32::System::Pipes::WaitNamedPipeW;
+#[cfg(feature = "full")]
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW, PIPE_READMODE_BYTE,
-    PIPE_TYPE_BYTE, PIPE_WAIT,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+    PIPE_WAIT,
 };
+#[cfg(feature = "full")]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::rpc::RuntimeEnv;
+#[cfg(feature = "full")]
 use crate::storage::atomic::write_atomic_bytes;
+
+/// Non-blocking `WaitNamedPipeW` timeout (`NMPWAIT_NOWAIT = 1`).
+/// Do NOT pass `0` (`NMPWAIT_USE_DEFAULT_WAIT`), which waits up to the pipe's default timeout (50 ms).
+const NMPWAIT_NOWAIT: u32 = 1;
 
 pub const MAX_IPC_LINE_BYTES: usize = 12 * 1024 * 1024;
 
@@ -130,6 +152,7 @@ pub fn session_file_path(env: &RuntimeEnv) -> PathBuf {
 }
 
 /// Generates a per-process 256-bit cryptographically random hex token via `BCryptGenRandom`.
+#[cfg(feature = "full")]
 pub fn generate_token() -> String {
     let mut buf = [0u8; 32];
     let status = unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
@@ -144,10 +167,12 @@ pub fn generate_token() -> String {
     hex
 }
 
+#[cfg(feature = "full")]
 pub struct CurrentUserPipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
+#[cfg(feature = "full")]
 impl CurrentUserPipeSecurity {
     pub fn new() -> Result<Self, String> {
         unsafe {
@@ -201,6 +226,7 @@ impl CurrentUserPipeSecurity {
     }
 }
 
+#[cfg(feature = "full")]
 impl Drop for CurrentUserPipeSecurity {
     fn drop(&mut self) {
         if !self.sd.0.is_null() {
@@ -212,8 +238,10 @@ impl Drop for CurrentUserPipeSecurity {
     }
 }
 
+#[cfg(feature = "full")]
 unsafe impl Send for CurrentUserPipeSecurity {}
 
+#[cfg(feature = "full")]
 pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -228,7 +256,15 @@ pub fn load_ipc_session(path: &Path) -> std::io::Result<IpcSession> {
 
 pub fn is_pipe_available(pipe_name: &str) -> bool {
     let pipe_h = HSTRING::from(pipe_name);
-    unsafe { WaitNamedPipeW(&pipe_h, 50).as_bool() }
+    unsafe {
+        if WaitNamedPipeW(&pipe_h, NMPWAIT_NOWAIT).as_bool() {
+            true
+        } else {
+            // Under NMPWAIT_NOWAIT, a busy pipe returns FALSE with ERROR_SEM_TIMEOUT,
+            // which still indicates an active listening instance.
+            GetLastError() == ERROR_SEM_TIMEOUT
+        }
+    }
 }
 
 /// Sends a single [`IpcEnvelope`] over the Windows Named Pipe and waits for [`IpcReply`].
@@ -284,6 +320,7 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
     serde_json::from_str::<IpcReply>(line.trim()).map_err(|e| format!("invalid ipc reply: {e}"))
 }
 
+#[cfg(feature = "full")]
 fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) -> Option<HANDLE> {
     let sa = pipe_sec.as_security_attributes();
     let h = unsafe {
@@ -306,6 +343,7 @@ fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) ->
 }
 
 /// Background Windows Named Pipe listener for single-instance & CLI RPC.
+#[cfg(feature = "full")]
 pub struct IpcPipeServer {
     pipe_name: String,
     session_path: PathBuf,
@@ -314,6 +352,7 @@ pub struct IpcPipeServer {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+#[cfg(feature = "full")]
 impl IpcPipeServer {
     pub fn start<F>(env: &RuntimeEnv, handler: F) -> Result<Self, String>
     where
@@ -501,6 +540,7 @@ impl IpcPipeServer {
     }
 }
 
+#[cfg(feature = "full")]
 impl Drop for IpcPipeServer {
     fn drop(&mut self) {
         self.stop();
@@ -557,6 +597,7 @@ mod tests {
     use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    #[cfg(feature = "full")]
     fn temp_env(label: &str) -> (PathBuf, RuntimeEnv) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -580,6 +621,7 @@ mod tests {
         assert_eq!(pipe_name_for(&env), r"\\.\pipe\syki-my_inst_01");
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn named_pipe_server_handles_authenticated_requests_and_rejects_bad_tokens() {
         let (dir, env) = temp_env("roundtrip");
@@ -672,6 +714,81 @@ mod tests {
     }
 
     #[test]
+    fn is_pipe_available_returns_false_fast_on_missing_pipe() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let missing_pipe = format!(r"\\.\pipe\syki-missing-avail-{nanos}");
+
+        let start = std::time::Instant::now();
+        let available = is_pipe_available(&missing_pipe);
+        let elapsed = start.elapsed();
+
+        assert!(!available);
+        assert!(
+            elapsed < Duration::from_millis(25),
+            "expected non-blocking check on missing pipe, took {:?}",
+            elapsed
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn is_pipe_available_returns_true_non_blocking_on_busy_pipe() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let pipe_name = format!(r"\\.\pipe\syki-busy-avail-{nanos}");
+        let pipe_h = HSTRING::from(pipe_name.as_str());
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let sa = pipe_sec.as_security_attributes();
+
+        // Single-instance pipe occupied by a holder client so WaitNamedPipeW sees a busy pipe.
+        let server_h = unsafe {
+            CreateNamedPipeW(
+                &pipe_h,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            )
+        };
+        assert!(server_h != INVALID_HANDLE_VALUE && !server_h.is_invalid());
+
+        let holder = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&pipe_name)
+            .expect("holder connect");
+
+        let start = std::time::Instant::now();
+        let available = is_pipe_available(&pipe_name);
+        let elapsed = start.elapsed();
+
+        drop(holder);
+        unsafe {
+            let _ = DisconnectNamedPipe(server_h);
+            let _ = CloseHandle(server_h);
+        }
+
+        assert!(
+            available,
+            "busy pipe must still report available under NMPWAIT_NOWAIT"
+        );
+        assert!(
+            elapsed < Duration::from_millis(25),
+            "is_pipe_available must not block 50ms on a busy pipe, took {:?}",
+            elapsed
+        );
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
     fn named_pipe_server_handles_rapid_back_to_back_and_concurrent_requests() {
         let (dir, env) = temp_env("rapid-concurrent");
         let mut server = IpcPipeServer::start(&env, |req| {
@@ -728,6 +845,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn named_pipe_server_restart_after_stop_releases_all_handles() {
         let (dir, env) = temp_env("restart");
@@ -753,6 +871,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn send_ipc_request_retries_busy_pipe_without_sleep_and_fails_fast_on_shutdown() {
         let nanos = SystemTime::now()
