@@ -10607,11 +10607,11 @@
     });
   }
 
-  function insertDateAtCursor() {
-    const editor = getActiveEditor();
+  function insertDateAtCursor(targetEditor) {
+    const editor = targetEditor || getActiveEditor();
     const dateStr = getFormattedDateTime('standard');
     insertTextWithUndo(dateStr, editor);
-    onEditorInput();
+    onEditorInput(editor);
   }
 
   // opts.quiet: a routine note (an automatic save). It shows as usual, but while the status bar is dimmed for writing (Zen) it
@@ -11258,50 +11258,13 @@
       }
       triggerCursorAuraDebounced();
     });
-    editorSecondary.addEventListener('input', () => {
+    editorSecondary.addEventListener('input', (e) => {
       if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
+      updateImeGuardianFenceCacheOnInput(editorSecondary, e);
       const secTab = getTab(secondaryTabId);
-      if (secTab) {
-        secTab.content = editorSecondary.value;
-        recordAutoHistory(editorSecondary, secTab);
-        if (!secTab.isDirty) {
-          secTab.isDirty = true;
-          patchTabItem(secTab.id);
-        }
-
-        // Zero-Taxonomy: If tab is unfiled/untitled, update tab title dynamically from 1st line
-        if (secTab.isAutoTitle && !secTab.path) {
-          const headSlice = editorSecondary.value.slice(0, 1024);
-          if (secTab._lastTitleHead !== headSlice) {
-            secTab._lastTitleHead = headSlice;
-            const newTitle = deriveTitleFromContent(headSlice);
-            if (newTitle && secTab.title !== `${newTitle}.md`) {
-              secTab.title = `${newTitle}.md`;
-              syncSecondaryTitle(secTab);
-              patchTabItem(secTab.id);
-              updateHeaderTitle();
-            }
-          }
-        }
-      }
-      if (secondaryTabId === activeTabId) {
-        mirrorEditorText(editorEl, editorSecondary);
-        cachedLineCount = 0;
-        scheduleUpdateLineNumbers();
-        if (isSplitMode || isPreviewMode) {
-          debouncedLivePreview();
-        }
-      }
+      onEditorInput(editorSecondary, secTab, false);
       if (agentBridge) agentBridge.scheduleLiveLoopInstructionSync(secTab);
-      scheduleUpdateSecondaryLineNumbers();
-      scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
-
-      // Auto-save debouncing for the secondary editor (the tab's own timer; see armAutoSave)
-      armAutoSave(secTab);
-
-      saveSessionDebounced();
-      scheduleMemoryTrim();
     });
 
     editorSecondary.addEventListener('scroll', () => {
@@ -11329,6 +11292,7 @@
 
     editorSecondary.addEventListener('click', () => {
       activePane = 'secondary';
+      syncCodeBlockIMEMode(editorSecondary);
       updatePaneFocusClasses();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
@@ -11339,11 +11303,17 @@
       if (window.FileAnchor && window.FileAnchor.handleEditorClick(editorSecondary, e)) { e.preventDefault(); }
     });
 
-    editorSecondary.addEventListener('keyup', () => {
+    editorSecondary.addEventListener('keyup', (e) => {
+      if (isComposing) return;
       resetLayoutContainerScrolls();
       activePane = 'secondary';
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
+      const k = e && e.key;
+      if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown' ||
+          k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown') {
+        syncCodeBlockIMEMode(editorSecondary);
+      }
     });
 
     editorSecondary.addEventListener('select', () => {
@@ -18502,6 +18472,12 @@ OUTPUT FORMAT:
   let formatSubmenuCloseTimer = null;
   let contextMenuTargetEditor = null;
 
+  function resolveContextMenuEditor() {
+    const ed = contextMenuTargetEditor || getActiveEditor();
+    contextMenuTargetEditor = null;
+    return ed;
+  }
+
   function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
     hideFormatSubmenu(true);
@@ -18603,7 +18579,7 @@ OUTPUT FORMAT:
         el.addEventListener('click', (e) => {
           e.stopPropagation();
           const act = el.getAttribute('data-format-action');
-          const targetEd = contextMenuTargetEditor || getActiveEditor();
+          const targetEd = resolveContextMenuEditor();
           hideAllContextMenus();
           executeMarkdownFormat(targetEd, act);
         });
@@ -18906,9 +18882,13 @@ OUTPUT FORMAT:
     contextMenuTargetDrawWrap = (!inDrawTextEditor && resolvedTarget && typeof resolvedTarget.closest === 'function')
       ? resolvedTarget.closest('.img-draw-wrap.is-editing')
       : null;
-    if (resolvedTarget === editorSecondary || (editorSecondary && resolvedOpener === editorSecondary)) {
+    if (resolvedTarget === editorSecondary) {
       contextMenuTargetEditor = editorSecondary;
-    } else if (resolvedTarget === editorEl || resolvedOpener === editorEl) {
+    } else if (resolvedTarget === editorEl) {
+      contextMenuTargetEditor = editorEl;
+    } else if (editorSecondary && resolvedOpener === editorSecondary) {
+      contextMenuTargetEditor = editorSecondary;
+    } else if (resolvedOpener === editorEl) {
       contextMenuTargetEditor = editorEl;
     } else {
       contextMenuTargetEditor = getActiveEditor();
@@ -19212,10 +19192,11 @@ OUTPUT FORMAT:
   if (ctxUndo) {
     ctxUndo.onclick = () => {
       contextMenu.classList.add('hidden');
-      const ed = getActiveEditor();
+      const ed = resolveContextMenuEditor();
       if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
         applyTabUndoRedo(ed, 'undo');
       } else {
+        if (ed && typeof ed.focus === 'function') ed.focus();
         document.execCommand('undo');
       }
     };
@@ -19224,10 +19205,11 @@ OUTPUT FORMAT:
   if (ctxRedo) {
     ctxRedo.onclick = () => {
       contextMenu.classList.add('hidden');
-      const ed = getActiveEditor();
+      const ed = resolveContextMenuEditor();
       if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
         applyTabUndoRedo(ed, 'redo');
       } else {
+        if (ed && typeof ed.focus === 'function') ed.focus();
         document.execCommand('redo');
       }
     };
@@ -19315,10 +19297,11 @@ OUTPUT FORMAT:
     const drawWrap = contextMenuTargetDrawWrap;
     contextMenuTargetDrawWrap = null;
     if (drawWrap && typeof drawWrap._imgDrawCut === 'function') {
+      contextMenuTargetEditor = null;
       drawWrap._imgDrawCut();
       return;
     }
-    const ed = getActiveEditor();
+    const ed = resolveContextMenuEditor();
     if (!ed || typeof ed.selectionStart !== 'number' || typeof ed.selectionEnd !== 'number') return;
     const start = ed.selectionStart;
     const end = ed.selectionEnd;
@@ -19334,10 +19317,11 @@ OUTPUT FORMAT:
     const drawWrap = contextMenuTargetDrawWrap;
     contextMenuTargetDrawWrap = null;
     if (drawWrap && typeof drawWrap._imgDrawCopy === 'function') {
+      contextMenuTargetEditor = null;
       drawWrap._imgDrawCopy();
       return;
     }
-    const ed = getActiveEditor();
+    const ed = resolveContextMenuEditor();
     const editorSelected = (ed && typeof ed.selectionStart === 'number' && typeof ed.selectionEnd === 'number' && ed.selectionEnd > ed.selectionStart)
       ? ed.value.slice(ed.selectionStart, ed.selectionEnd)
       : '';
@@ -19350,22 +19334,28 @@ OUTPUT FORMAT:
     const drawWrap = contextMenuTargetDrawWrap;
     contextMenuTargetDrawWrap = null;
     if (drawWrap && typeof drawWrap._imgDrawPaste === 'function') {
+      contextMenuTargetEditor = null;
       drawWrap._imgDrawPaste();
       return;
     }
+    const ed = resolveContextMenuEditor();
     if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
     navigator.clipboard.readText().then(text => {
-      insertTextWithUndo(text);
-      onEditorInput();
+      insertTextWithUndo(text, ed);
+      onEditorInput(ed);
     }).catch(() => {});
   };
   document.getElementById('ctx-select-all').onclick = () => {
     contextMenu.classList.add('hidden');
-    editorEl.select();
+    const ed = resolveContextMenuEditor();
+    if (!ed) return;
+    if (typeof ed.focus === 'function') ed.focus();
+    if (typeof ed.select === 'function') ed.select();
   };
   document.getElementById('ctx-insert-date').onclick = () => {
     contextMenu.classList.add('hidden');
-    insertDateAtCursor();
+    const ed = resolveContextMenuEditor();
+    insertDateAtCursor(ed);
   };
   document.getElementById('ctx-toggle-preview').onclick = () => {
     contextMenu.classList.add('hidden');
