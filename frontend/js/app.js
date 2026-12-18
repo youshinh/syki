@@ -5199,6 +5199,7 @@
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
       secondaryPreviewPane.innerHTML = '';
     }
+    closeAgentMermaidOverlay({ restoreFocus: false });
     if (secondaryAgentPane) secondaryAgentPane.classList.add('hidden');
     if (btnToggleSplit) btnToggleSplit.classList.remove('active');
     if (btnAgentSide) btnAgentSide.classList.remove('active');
@@ -5322,6 +5323,48 @@
     }
   }
 
+  let agentMermaidOverlayOpener = null;
+  let agentMermaidOverlayTitleSeq = 0;
+
+  function closeAgentMermaidOverlay(opts) {
+    const o = opts || {};
+    const shouldRestoreFocus = o.restoreFocus !== false;
+    const overlay = secondaryAgentPane && typeof secondaryAgentPane.querySelector === 'function'
+      ? secondaryAgentPane.querySelector('.agent-mermaid-overlay')
+      : null;
+    if (!overlay) {
+      agentMermaidOverlayOpener = null;
+      return false;
+    }
+    const opener = agentMermaidOverlayOpener;
+    agentMermaidOverlayOpener = null;
+    clearMermaidFocusIfPending(secondaryAgentPane, null, 0);
+    if (overlay.parentElement) {
+      overlay.parentElement.removeChild(overlay);
+    }
+    if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+      window.A11y.unregisterDialog(overlay, { doc: document, restoreFocus: shouldRestoreFocus });
+    } else if (shouldRestoreFocus) {
+      const canFocus = (el) => {
+        if (!el || el === document.body || el.disabled || typeof el.focus !== 'function') return false;
+        if (el.isConnected === false) return false;
+        if (el.classList && el.classList.contains('hidden')) return false;
+        if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
+        if (typeof el.getBoundingClientRect === 'function') {
+          const r = el.getBoundingClientRect();
+          if (!r || r.width <= 0 || r.height <= 0) return false;
+        }
+        return true;
+      };
+      const fallbackBtn = document.getElementById('btn-pty-mermaid-preview');
+      const target = canFocus(opener)
+        ? opener
+        : (canFocus(fallbackBtn) ? fallbackBtn : editorEl);
+      if (target && typeof target.focus === 'function') target.focus();
+    }
+    return true;
+  }
+
   async function showAgentMermaidOverlay() {
     const ctrl = ensureAgentController();
     if (!ctrl || !secondaryAgentPane) return;
@@ -5335,6 +5378,13 @@
       }
       return;
     }
+    const existingBeforeLoad = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
+    const activeBeforeOpen = document.activeElement;
+    const opener = existingBeforeLoad
+      ? (agentMermaidOverlayOpener || document.getElementById('btn-pty-mermaid-preview'))
+      : ((activeBeforeOpen && activeBeforeOpen !== document.body && !(activeBeforeOpen.closest && activeBeforeOpen.closest('.agent-mermaid-overlay')))
+        ? activeBeforeOpen
+        : document.getElementById('btn-pty-mermaid-preview'));
     let agentFocusRestoreSeq = 0;
     if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === secondaryAgentPane) {
       if (pendingMermaidFocusRestore.bound || pendingMermaidFocusRestore.cardIndex >= blocks.length) {
@@ -5346,15 +5396,29 @@
     }
     await ensureMermaidLibraries();
     const prev = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
-    if (prev && prev.parentElement) prev.parentElement.removeChild(prev);
+    if (prev) {
+      if (prev.parentElement) prev.parentElement.removeChild(prev);
+      if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+        window.A11y.unregisterDialog(prev, { doc: document, restoreFocus: false });
+      }
+    }
+    agentMermaidOverlayOpener = opener || null;
 
+    const titleId = `agent-mermaid-overlay-title-${++agentMermaidOverlayTitleSeq}`;
     const overlay = document.createElement('div');
     overlay.className = 'agent-mermaid-overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('data-a11y-dialog', 'true');
+    overlay.setAttribute('aria-labelledby', titleId);
 
     const bar = document.createElement('div');
     bar.className = 'agent-mermaid-bar';
     const label = document.createElement('span');
-    label.textContent = blocks.length > 1 ? `Mermaid Preview (${blocks.length})` : 'Mermaid Preview';
+    label.id = titleId;
+    label.textContent = blocks.length > 1
+      ? t('agentMermaidOverlayTitleMulti', { count: blocks.length })
+      : t('agentMermaidOverlayTitle', 'Mermaid Preview');
     bar.appendChild(label);
 
     const actions = document.createElement('div');
@@ -5369,16 +5433,19 @@
     insertBtn.onclick = () => {
       const md = blocks.map((c) => '```mermaid\n' + c + '\n```').join('\n\n');
       if (agentBridge) agentBridge.insertTextIntoLeftNote(md);
-      if (overlay.parentElement) overlay.parentElement.removeChild(overlay);
+      closeAgentMermaidOverlay({ restoreFocus: true });
     };
     actions.appendChild(insertBtn);
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'agent-launcher-btn';
+    const closeLabel = t('agentMermaidCloseBtn', 'Close Mermaid preview');
+    closeBtn.setAttribute('aria-label', closeLabel);
+    closeBtn.setAttribute('title', closeLabel);
     closeBtn.textContent = '×';
     closeBtn.onclick = () => {
-      if (overlay.parentElement) overlay.parentElement.removeChild(overlay);
+      closeAgentMermaidOverlay({ restoreFocus: true });
     };
     actions.appendChild(closeBtn);
     bar.appendChild(actions);
@@ -5388,6 +5455,18 @@
     body.className = 'agent-mermaid-body markdown-body' + (blocks.length > 1 ? ' multi' : '');
     overlay.appendChild(body);
     secondaryAgentPane.appendChild(overlay);
+
+    if (window.A11y && typeof window.A11y.registerDialog === 'function') {
+      window.A11y.registerDialog(overlay, {
+        doc: document,
+        opener: agentMermaidOverlayOpener,
+        fallbackFocus: () => document.getElementById('btn-pty-mermaid-preview'),
+        initialFocus: insertBtn,
+        skipInitialFocus: agentFocusRestoreSeq > 0
+      });
+    } else if (agentFocusRestoreSeq === 0 && typeof insertBtn.focus === 'function') {
+      insertBtn.focus();
+    }
 
     const renderInto = async (targetEl, code, suffix) => {
       const pre = document.createElement('pre');
@@ -5467,6 +5546,12 @@
         card.appendChild(svgWrap);
         body.appendChild(card);
         await renderInto(svgWrap, code, String(i));
+      }
+    }
+    if (agentFocusRestoreSeq > 0 && overlay.isConnected !== false) {
+      const activeAfter = document.activeElement;
+      if (!activeAfter || activeAfter === document.body || activeAfter === document.documentElement || !(overlay.contains && overlay.contains(activeAfter))) {
+        if (typeof insertBtn.focus === 'function') insertBtn.focus();
       }
     }
   }
@@ -17718,7 +17803,13 @@ OUTPUT FORMAT:
     }
     // Focus isolation: when the embedded terminal has keyboard focus, let Ctrl+C/Ctrl+N/Ctrl+//Tab go directly to the PTY,
     // while still honoring host exit shortcuts (Ctrl/Cmd+1 and focusChrome / Shift+focusChrome).
-    if (window.TerminalPane && window.TerminalPane.isTerminalElement(document.activeElement)) {
+    const activeInMermaidOverlay = !!(document.activeElement && typeof document.activeElement.closest === 'function' && document.activeElement.closest('.agent-mermaid-overlay'));
+    if (window.TerminalPane && window.TerminalPane.isTerminalElement(document.activeElement) && !activeInMermaidOverlay) {
+      if (e.key === 'Escape' && secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {
+        e.preventDefault();
+        closeAgentMermaidOverlay({ restoreFocus: true });
+        return;
+      }
       if (isCtrl && !e.altKey && !e.shiftKey && (e.key === '1' || e.key === '2')) {
         e.preventDefault();
         if (e.key === '1' && editorEl) {
@@ -17919,6 +18010,11 @@ OUTPUT FORMAT:
       const _quickPickModal = getQuickPickModal();
       if (_quickPickModal && !_quickPickModal.classList.contains('hidden')) {
         closeQuickPick();
+        return;
+      }
+      if (secondaryAgentPane && secondaryAgentPane.querySelector('.agent-mermaid-overlay')) {
+        e.preventDefault();
+        closeAgentMermaidOverlay({ restoreFocus: true });
         return;
       }
       if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {

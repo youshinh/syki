@@ -93,8 +93,37 @@
     return r.width > 0 && r.height > 0;
   }
 
+  const DIALOG_SELECTOR = '.modal-backdrop, [data-a11y-dialog="true"]';
+
+  function isA11yDialog(el) {
+    return !!(el && typeof el.getAttribute === 'function' && el.getAttribute('data-a11y-dialog') === 'true');
+  }
+
+  function isDialogElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    return !!((el.classList && el.classList.contains('modal-backdrop')) || isA11yDialog(el));
+  }
+
+  function closestDialog(el) {
+    if (!el || typeof el.closest !== 'function') return null;
+    return el.closest('.modal-backdrop') || el.closest('[data-a11y-dialog="true"]');
+  }
+
+  function dialogCardOf(backdrop) {
+    if (!backdrop) return null;
+    const modalCard = typeof backdrop.querySelector === 'function' ? backdrop.querySelector('.modal-card') : null;
+    if (modalCard) return modalCard;
+    if (isA11yDialog(backdrop)) return backdrop;
+    return backdrop.firstElementChild || null;
+  }
+
   function openDialogs(doc) {
-    return Array.prototype.filter.call(doc.querySelectorAll('.modal-backdrop'), function (b) { return !b.classList.contains('hidden'); });
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    return Array.prototype.filter.call(doc.querySelectorAll(DIALOG_SELECTOR), function (b) {
+      if (b.classList && b.classList.contains('hidden')) return false;
+      if (b.closest && b.closest('.hidden')) return false;
+      return true;
+    });
   }
 
   function labelButtons(doc) {
@@ -117,7 +146,7 @@
 
   function markDialog(backdrop) {
     if (!backdrop || typeof backdrop.querySelector !== 'function') return null;
-    const card = backdrop.querySelector('.modal-card') || backdrop.firstElementChild;
+    const card = dialogCardOf(backdrop);
     if (!card) return null;
     const backdropRole = backdrop.getAttribute && backdrop.getAttribute('role');
     if (card !== backdrop && (backdropRole === 'dialog' || backdropRole === 'alertdialog')) {
@@ -149,7 +178,7 @@
   }
 
   function markDialogs(doc) {
-    doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
+    doc.querySelectorAll(DIALOG_SELECTOR).forEach(function (backdrop) {
       markDialog(backdrop);
     });
   }
@@ -697,15 +726,15 @@
   function captureOpener(doc, explicitOpener) {
     if (explicitOpener) return explicitOpener;
     const active = doc && doc.activeElement;
-    if (active && active !== doc.body && !(active.closest && active.closest('.modal-backdrop'))) {
+    if (active && active !== doc.body && !closestDialog(active)) {
       return active;
     }
     return lastOutside;
   }
 
   function ensureDialogFocus(backdrop, doc, state) {
-    if (!backdrop || backdrop.isConnected === false || backdrop.classList.contains('hidden')) return;
-    const card = backdrop.querySelector('.modal-card') || backdrop.firstElementChild || backdrop;
+    if (!backdrop || backdrop.isConnected === false || (backdrop.classList && backdrop.classList.contains('hidden'))) return;
+    const card = dialogCardOf(backdrop) || backdrop;
     const active = doc && doc.activeElement;
     if (active && active !== doc.body && !active.disabled && card.contains && card.contains(active)) return;
     const preferred = resolveFocusTarget(card, state && state.initialFocus);
@@ -728,14 +757,22 @@
 
   function scheduleFocusRestore(backdrop, doc, state) {
     const opener = state && state.opener;
+    const fallbackFocus = state && state.fallbackFocus;
     const restore = function () {
       if (backdrop && backdrop.isConnected !== false && backdrop.classList && !backdrop.classList.contains('hidden')) return;
       if (openDialogs(doc).length > 0) return;
       const a = doc && doc.activeElement;
       if (a && a !== doc.body && a.isConnected !== false && !(backdrop && backdrop.contains && backdrop.contains(a))) return;
-      const target = (opener && opener.isConnected !== false && !opener.disabled && isVisible(opener))
-        ? opener
-        : (doc && doc.getElementById ? doc.getElementById('editor') : null);
+      let target = null;
+      if (opener && opener.isConnected !== false && !opener.disabled && isVisible(opener)) {
+        target = opener;
+      } else if (fallbackFocus) {
+        const fb = resolveFocusTarget(doc, fallbackFocus);
+        if (fb && fb.isConnected !== false && !fb.disabled && isVisible(fb)) target = fb;
+      }
+      if (!target && doc && doc.getElementById) {
+        target = doc.getElementById('editor');
+      }
       if (target && typeof target.focus === 'function') target.focus();
     };
     if (typeof global.requestAnimationFrame === 'function') {
@@ -756,19 +793,23 @@
         wasOpen: false,
         initialFocus: options && options.initialFocus !== undefined ? options.initialFocus : null,
         explicitOpener: options && options.opener !== undefined ? options.opener : null,
+        fallbackFocus: options && options.fallbackFocus !== undefined ? options.fallbackFocus : null,
         classObserver: null
       };
       dialogState.set(backdrop, state);
     } else if (options) {
       if (options.initialFocus !== undefined) state.initialFocus = options.initialFocus;
       if (options.opener !== undefined) state.explicitOpener = options.opener;
+      if (options.fallbackFocus !== undefined) state.fallbackFocus = options.fallbackFocus;
     }
 
     const isOpen = !backdrop.classList.contains('hidden');
     if (isOpen && !state.wasOpen) {
       state.wasOpen = true;
       state.opener = captureOpener(doc, state.explicitOpener);
-      ensureDialogFocus(backdrop, doc, state);
+      if (!(options && options.skipInitialFocus)) {
+        ensureDialogFocus(backdrop, doc, state);
+      }
     }
 
     if (!state.classObserver && global.MutationObserver) {
@@ -795,9 +836,31 @@
     return watchDialog(backdrop, doc, options || {});
   }
 
+  function unregisterDialog(backdrop, options) {
+    if (!backdrop) return null;
+    const opts = options || {};
+    const doc = opts.doc || (backdrop.ownerDocument) || global.document;
+    const st = dialogState.get(backdrop);
+    if (!st) return null;
+    if (st.classObserver) {
+      try { st.classObserver.disconnect(); } catch (e) { /* ignore */ }
+      st.classObserver = null;
+    }
+    const wasOpen = st.wasOpen;
+    st.wasOpen = false;
+    dialogState.delete(backdrop);
+    if (typeof backdrop.removeAttribute === 'function') {
+      backdrop.removeAttribute('data-a11y-watched');
+    }
+    if (wasOpen && opts.restoreFocus !== false) {
+      scheduleFocusRestore(backdrop, doc, st);
+    }
+    return st.opener || null;
+  }
+
   function watchNewDialogs(doc) {
     if (!global.MutationObserver) return;
-    doc.querySelectorAll('.modal-backdrop').forEach(function (backdrop) {
+    doc.querySelectorAll(DIALOG_SELECTOR).forEach(function (backdrop) {
       if (backdrop.getAttribute('data-a11y-watched') === '1') return;
       watchDialog(backdrop, doc);
     });
@@ -812,7 +875,7 @@
         if (m.addedNodes && m.addedNodes.length) {
           for (let j = 0; j < m.addedNodes.length; j++) {
             const node = m.addedNodes[j];
-            if (node && node.nodeType === 1 && node.classList && node.classList.contains('modal-backdrop')) {
+            if (isDialogElement(node)) {
               watchDialog(node, doc);
             }
           }
@@ -820,18 +883,8 @@
         if (m.removedNodes && m.removedNodes.length) {
           for (let j = 0; j < m.removedNodes.length; j++) {
             const node = m.removedNodes[j];
-            if (node && node.nodeType === 1 && node.classList && node.classList.contains('modal-backdrop')) {
-              const st = dialogState.get(node);
-              if (st) {
-                if (st.classObserver) {
-                  try { st.classObserver.disconnect(); } catch (e) { /* ignore */ }
-                  st.classObserver = null;
-                }
-                if (st.wasOpen) {
-                  st.wasOpen = false;
-                  scheduleFocusRestore(node, doc, st);
-                }
-              }
+            if (isDialogElement(node)) {
+              unregisterDialog(node, { doc: doc });
             }
           }
         }
@@ -842,7 +895,7 @@
   function watchDialogs(doc) {
     doc.addEventListener('focusin', function (e) {
       const t = e.target;
-      if (t && t.closest && !t.closest('.modal-backdrop')) lastOutside = t;
+      if (t && !closestDialog(t)) lastOutside = t;
     });
     doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
     watchNewDialogs(doc);
@@ -1033,6 +1086,7 @@
     init: init,
     refresh: refresh,
     registerDialog: registerDialog,
+    unregisterDialog: unregisterDialog,
     bindPopover: bindPopover,
     announce: announce,
     activateSkipLink: activateSkipLink,
