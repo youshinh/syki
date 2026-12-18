@@ -851,6 +851,11 @@ pub fn stop_decision_server_async() {
     SIDECAR.stop_async();
 }
 
+/// Reaps the managed `syki-decision` sidecar asynchronously on detach when no lease is active.
+pub fn reap_decision_server_if_idle_async() {
+    let _ = SIDECAR.reap_if_idle_async();
+}
+
 pub fn decision_dir(data_dir: &Path) -> PathBuf {
     if let Some(ed) = exe_dir() {
         let portable = ed.join("decision");

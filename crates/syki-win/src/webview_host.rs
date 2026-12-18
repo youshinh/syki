@@ -825,6 +825,20 @@ impl ResourceWorkerPool {
         });
         let _ = tx.send(job);
     }
+
+    /// Signals idle resource worker threads to exit once queued jobs finish.
+    ///
+    /// Non-blocking: drops the channel sender without joining threads on the UI
+    /// thread. The next deferred resource request lazily respawns `RESOURCE_WORKERS`.
+    fn shutdown(&self) {
+        let tx = self.tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(tx);
+    }
+
+    #[cfg(test)]
+    fn has_workers(&self) -> bool {
+        self.tx.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
 }
 
 fn serialize_rpc_response(resp: &RpcResponse) -> String {
@@ -925,7 +939,7 @@ fn spawn_rpc_workers(
 /// 2 interactive search workers spawned lazily on the first [`RpcLane::Search`] call, and
 /// 4 blocking workers spawned lazily on the first [`RpcLane::Blocking`] call.
 struct RpcWorkerPool {
-    fast_tx: Mutex<mpsc::Sender<RpcRequest>>,
+    fast_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     session_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     io_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     search_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
@@ -950,7 +964,7 @@ impl RpcWorkerPool {
             Arc::clone(&notify),
         );
         Self {
-            fast_tx: Mutex::new(fast_tx),
+            fast_tx: Mutex::new(Some(fast_tx)),
             session_tx: Mutex::new(None),
             io_tx: Mutex::new(None),
             search_tx: Mutex::new(None),
@@ -968,7 +982,15 @@ impl RpcWorkerPool {
         match serde_json::from_str::<RpcRequest>(raw_json) {
             Ok(req) => match (self.lane_classifier)(req.method.as_str()) {
                 RpcLane::Fast => {
-                    let tx = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let mut slot = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let tx = slot.get_or_insert_with(|| {
+                        spawn_rpc_workers(
+                            FAST_RPC_WORKERS,
+                            Arc::clone(&self.rpc_handler),
+                            Arc::clone(&self.event_queue),
+                            Arc::clone(&self.notify),
+                        )
+                    });
                     let _ = tx.send(req);
                 }
                 RpcLane::Session => {
@@ -1031,6 +1053,43 @@ impl RpcWorkerPool {
         }
     }
 
+    /// Signals all active lane worker threads to exit once queued requests drain.
+    ///
+    /// Non-blocking: drops each lane's channel sender without joining threads on
+    /// the UI thread. Subsequent `submit_raw` calls lazily respawn lanes on demand.
+    fn shutdown(&self) {
+        let fast = self
+            .fast_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let session = self
+            .session_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let io = self.io_tx.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let search = self
+            .search_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        let blocking = self
+            .blocking_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        drop((fast, session, io, search, blocking));
+    }
+
+    #[cfg(test)]
+    fn has_fast_pool(&self) -> bool {
+        self.fast_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
+
     #[cfg(test)]
     fn has_session_pool(&self) -> bool {
         self.session_tx
@@ -1061,6 +1120,28 @@ impl RpcWorkerPool {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
+    }
+}
+
+fn shutdown_host_worker_pools(
+    rpc_pool: &Mutex<Option<Arc<RpcWorkerPool>>>,
+    resource_pool: &Mutex<Option<Arc<ResourceWorkerPool>>>,
+) {
+    let rpc = rpc_pool
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned();
+    if let Some(pool) = rpc {
+        pool.shutdown();
+    }
+    let res = resource_pool
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .cloned();
+    if let Some(pool) = res {
+        pool.shutdown();
     }
 }
 
@@ -4082,6 +4163,7 @@ extern "system" fn host_wnd_proc(
                             }
                             crate::quick_capture::evict_hidden_quick_capture_popup();
                             crate::assets::clear_asset_cache();
+                            shutdown_host_worker_pools(&state.rpc_pool, &state.resource_pool);
                             invoke_detach_callback(&state.on_detach);
                             unsafe {
                                 let _ = SetTimer(
@@ -5528,6 +5610,127 @@ mod tests {
     }
 
     #[test]
+    fn rpc_worker_pool_shutdown_clears_all_lanes_drains_inflight_and_respawns_on_reattach() {
+        let enter_barrier = Arc::new(std::sync::Barrier::new(2));
+        let release_barrier = Arc::new(std::sync::Barrier::new(2));
+        let enter_cb = Arc::clone(&enter_barrier);
+        let release_cb = Arc::clone(&release_barrier);
+
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, notify_rx) = new_notify_channel();
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if req.id == "inflight-fast" {
+                    enter_cb.wait();
+                    release_cb.wait();
+                }
+                RpcResponse::ok(&req.id, serde_json::json!({ "method": req.method }))
+            });
+
+        let classifier: RpcLaneClassifier = Arc::new(|method: &str| match method {
+            "mFast" => RpcLane::Fast,
+            "mSession" => RpcLane::Session,
+            "mIo" => RpcLane::Io,
+            "mSearch" => RpcLane::Search,
+            _ => RpcLane::Blocking,
+        });
+
+        let pool = RpcWorkerPool::new(handler, classifier, Arc::clone(&event_queue), notify);
+        assert!(pool.has_fast_pool());
+
+        // Populate all 5 lanes so every lane has active worker threads.
+        for (id, method) in [
+            ("warm-session", "mSession"),
+            ("warm-io", "mIo"),
+            ("warm-search", "mSearch"),
+            ("warm-blocking", "mBlocking"),
+        ] {
+            pool.submit_raw(&format!(
+                r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
+            ));
+            notify_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .expect("warm lane RPC should complete");
+        }
+        event_queue.lock().unwrap().clear();
+        assert!(pool.has_fast_pool());
+        assert!(pool.has_session_pool());
+        assert!(pool.has_io_pool());
+        assert!(pool.has_search_pool());
+        assert!(pool.has_blocking_pool());
+
+        // Hold one in-flight fast RPC across detach shutdown.
+        pool.submit_raw(r#"{"id":"inflight-fast","method":"mFast","params":{}}"#);
+        enter_barrier.wait();
+
+        let t0 = std::time::Instant::now();
+        pool.shutdown();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(50),
+            "RpcWorkerPool::shutdown must remain non-blocking"
+        );
+        assert!(!pool.has_fast_pool());
+        assert!(!pool.has_session_pool());
+        assert!(!pool.has_io_pool());
+        assert!(!pool.has_search_pool());
+        assert!(!pool.has_blocking_pool());
+
+        // Release the in-flight RPC and confirm it finishes cleanly without dropping its reply.
+        release_barrier.wait();
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("in-flight RPC must still deliver reply after shutdown");
+        let inflight_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("in-flight reply queued");
+        let parsed: RpcResponse = serde_json::from_str(&inflight_reply).unwrap();
+        assert!(parsed.ok);
+        assert_eq!(parsed.id, "inflight-fast");
+
+        // Reattach: repeated cycles lazily respawn every lane and deliver replies cleanly.
+        for cycle in 0..2 {
+            for (suffix, method) in [
+                ("fast", "mFast"),
+                ("session", "mSession"),
+                ("io", "mIo"),
+                ("search", "mSearch"),
+                ("blocking", "mBlocking"),
+            ] {
+                let id = format!("reattach-{cycle}-{suffix}");
+                pool.submit_raw(&format!(
+                    r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
+                ));
+                notify_rx
+                    .recv_timeout(std::time::Duration::from_secs(2))
+                    .expect("respawned lane RPC should complete");
+                let raw = event_queue
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .expect("respawned reply queued");
+                let resp: RpcResponse = serde_json::from_str(&raw).unwrap();
+                assert!(resp.ok);
+                assert_eq!(resp.id, id);
+            }
+            assert!(pool.has_fast_pool());
+            assert!(pool.has_session_pool());
+            assert!(pool.has_io_pool());
+            assert!(pool.has_search_pool());
+            assert!(pool.has_blocking_pool());
+
+            pool.shutdown();
+            assert!(!pool.has_fast_pool());
+            assert!(!pool.has_session_pool());
+            assert!(!pool.has_io_pool());
+            assert!(!pool.has_search_pool());
+            assert!(!pool.has_blocking_pool());
+        }
+    }
+
+    #[test]
     fn reclassified_blocking_rpcs_do_not_stall_fast_interactive_rpcs() {
         let heavy_methods = [
             "ptyStartWithOptions",
@@ -6035,6 +6238,90 @@ mod tests {
             active_pending_ids.remove(&batch[0].id).is_none(),
             "stale completion after detach must be ignored safely"
         );
+    }
+
+    #[test]
+    fn resource_worker_pool_shutdown_drains_inflight_and_respawns_lazily() {
+        let enter_barrier = Arc::new(std::sync::Barrier::new(2));
+        let release_barrier = Arc::new(std::sync::Barrier::new(2));
+        let enter_cb = Arc::clone(&enter_barrier);
+        let release_cb = Arc::clone(&release_barrier);
+
+        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Arc::new(Mutex::new(wake_tx));
+        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = wake_tx.lock().unwrap().send(());
+        });
+
+        let handler: Arc<DynamicRouteHandler> = Arc::new(Box::new(move |req| {
+            if req.rel_path.contains("hold.png") {
+                enter_cb.wait();
+                release_cb.wait();
+            }
+            Some(ResourceResponse::simple(200, "image/png", b"OK".to_vec()))
+        }));
+
+        let pool = ResourceWorkerPool::new(
+            handler,
+            Arc::clone(&completed_queue),
+            Arc::clone(&pump_scheduled),
+            post_wake,
+        );
+        assert!(!pool.has_workers());
+
+        pool.submit(ResourceJob {
+            id: 10,
+            request: DynamicRouteRequest::get("/api/image?path=hold.png"),
+        });
+        enter_barrier.wait();
+        assert!(pool.has_workers());
+
+        let t0 = std::time::Instant::now();
+        pool.shutdown();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(50),
+            "ResourceWorkerPool::shutdown must remain non-blocking"
+        );
+        assert!(!pool.has_workers());
+
+        // In-flight resource job must still complete cleanly after shutdown.
+        release_barrier.wait();
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("in-flight resource job should finish");
+        let (batch, _) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 10);
+
+        // Next submission lazily respawns workers.
+        pool.submit(ResourceJob {
+            id: 11,
+            request: DynamicRouteRequest::get("/api/image?path=after-reattach.png"),
+        });
+        assert!(pool.has_workers());
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("respawned resource worker should complete job");
+        let (batch2, _) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert_eq!(batch2.len(), 1);
+        assert_eq!(batch2[0].id, 11);
+
+        // Helper drains both pools safely and tolerates uninitialized slots.
+        let rpc_slot: Mutex<Option<Arc<RpcWorkerPool>>> = Mutex::new(None);
+        let res_slot: Mutex<Option<Arc<ResourceWorkerPool>>> = Mutex::new(Some(Arc::new(pool)));
+        shutdown_host_worker_pools(&rpc_slot, &res_slot);
+        assert!(!res_slot.lock().unwrap().as_ref().unwrap().has_workers());
     }
 
     #[test]
