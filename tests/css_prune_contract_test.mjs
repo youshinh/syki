@@ -128,8 +128,6 @@ const REPO_ROOT = path.resolve(HERE, '..');
         '  --used-in-js: #222222;',
         '  --bg-statusbar: #333333;',
         '  --bg-preview: #444444;',
-        '  --bg-line-num: #555555;',
-        '  --border-statusbar-badge: #666666;',
         '}',
       ].join('\n'),
     );
@@ -198,6 +196,32 @@ const REPO_ROOT = path.resolve(HERE, '..');
     assert.equal(res.status, 'fail');
     assert.match(res.detail, /--only-comment-ref/);
     assert.doesNotMatch(res.detail, /--commented-out-decl/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
+// 9. checkUnusedCssTokens fails when a token is referenced only in tests/.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-tokens-test-only-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    const testsDir = path.join(tmpRoot, 'tests');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.mkdirSync(testsDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      ':root {\n  --test-only-tok: #123456;\n}\n',
+    );
+    fs.writeFileSync(
+      path.join(testsDir, 'sample_test.mjs'),
+      'const tok = "--test-only-tok";\n',
+    );
+    const res = checkUnusedCssTokens(tmpRoot);
+    assert.equal(res.ok, false);
+    assert.equal(res.status, 'fail');
+    assert.match(res.detail, /--test-only-tok/);
+    assert.match(res.detail, /frontend\/css\/tokens\.css/);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

@@ -78,6 +78,9 @@
   right: 0;
   height: var(--ov-top);
   background-color: rgb(var(--bar-top-rgb) / var(--bar-a));
+  /* --linenum-digits and --editor-fs are written on #header by app.js (four digits fit the 44px gutter; from five on it grows by the
+     width of a digit, about 0.6em of the editor's font). */
+  --linenum-w: max(44px, calc(13px + var(--linenum-digits, 0) * var(--editor-fs, 14px) * 0.6));
 }
 
 #status-bar {
@@ -127,13 +130,7 @@ body[data-bars="glass"] #status-bar {
 
 /* The title of the note in the header (the file name, nothing else), left-aligned to where the text starts: the strip's width (the
    index tabs stand on the window's edge, css/style.css), the gutter's width and the text's margin. app.js (updateHeaderTitle) keeps its
-   text. It takes the room the icons leave (flex: 1, min-width: 0), so a long name is cut with an ellipsis before it reaches them.
-   --linenum-digits and --editor-fs are written on #header by app.js (four digits fit the 44px gutter; from five on it grows by the
-   width of a digit, about 0.6em of the editor's font). */
-#header {
-  --linenum-w: max(44px, calc(13px + var(--linenum-digits, 0) * var(--editor-fs, 14px) * 0.6));
-}
-
+   text. It takes the room the icons leave (flex: 1, min-width: 0), so a long name is cut with an ellipsis before it reaches them. */
 #header-title {
   flex: 1 1 0;
   min-width: 0;
@@ -552,13 +549,11 @@ body.dark-theme.high-contrast {
   --line-row: rgb(var(--ink-rgb) / 0.28);
   --text-on-statusbar: var(--text-active);
   --text-on-statusbar-muted: var(--text-active);
-  --border-statusbar-badge: var(--text-active);
 }
 
 body.look-paper.high-contrast {
   --text-on-statusbar: var(--text-main);
   --text-on-statusbar-muted: var(--text-main);
-  --border-statusbar-badge: var(--text-main);
 }
 
 body.zen-mode.high-contrast {
@@ -586,13 +581,11 @@ body.zen-mode.high-contrast {
     --line-row: rgb(var(--ink-rgb) / 0.28);
     --text-on-statusbar: var(--text-active);
     --text-on-statusbar-muted: var(--text-active);
-    --border-statusbar-badge: var(--text-active);
   }
 
   body.look-paper {
     --text-on-statusbar: var(--text-main);
     --text-on-statusbar-muted: var(--text-main);
-    --border-statusbar-badge: var(--text-main);
   }
 
   body.zen-mode {
@@ -602,15 +595,7 @@ body.zen-mode.high-contrast {
 
 /* ---- User Interface Refinements: Minimal Quiet Chrome ---------------------------------------- */
 
-/* 1. Split view: hide active pane accent line on the header */
-body[data-view="pair"] #editor-pane.pane-focused::before,
-body[data-view="pair"] #secondary-pane.pane-focused::before,
-body[data-view="side"] #editor-pane.pane-focused::before,
-body[data-view="side"] #secondary-pane.pane-focused::before {
-  display: none;
-}
-
-/* 2. Line numbers: compact margins (inherits --linenum-a contrast token) */
+/* 1. Line numbers: compact margins (inherits --linenum-a contrast token) */
 #workspace #line-numbers,
 #workspace .secondary-editor-pane .line-numbers {
   width: 36px;
