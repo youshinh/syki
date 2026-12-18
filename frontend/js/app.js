@@ -5305,7 +5305,15 @@
       } catch (err) {
         removeMermaidLeftovers(id);
         clearMermaidFocusIfPending(secondaryAgentPane, Number(suffix), agentFocusRestoreSeq);
-        pre.innerHTML = '<div class="mermaid-error" style="color:var(--coral);">' + escapeHtml(t('mermaidError', 'Mermaid syntax error: ')) + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+        if (err && err.sykiUnsupportedDiagram) {
+          pre.innerHTML =
+            '<div class="mermaid-error mermaid-unsupported" style="color:var(--text-muted);">' +
+            '<div>' + escapeHtml(t('mermaidUnsupportedDiagram', { type: err.sykiUnsupportedDiagram })) + '</div>' +
+            '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(code) + '</code></pre>' +
+            '</div>';
+        } else {
+          pre.innerHTML = '<div class="mermaid-error" style="color:var(--coral);">' + escapeHtml(t('mermaidError', 'Mermaid syntax error: ')) + escapeHtml(err && err.message ? err.message : String(err)) + '</div>';
+        }
       }
     };
 
@@ -5965,13 +5973,21 @@
             removeMermaidLeftovers(id + '-retry');
             clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
             if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
-            const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
-            container.innerHTML =
-              '<div class="mermaid-error" style="color:var(--coral);">' +
-              escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
-              '<div style="margin-top:4px;font-size:12px;color:var(--text-muted);">' + escapeHtml(hint) + '</div>' +
-              '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
-              '</div>';
+            if (err && err.sykiUnsupportedDiagram) {
+              container.innerHTML =
+                '<div class="mermaid-error mermaid-unsupported" style="color:var(--text-muted);">' +
+                '<div>' + escapeHtml(t('mermaidUnsupportedDiagram', { type: err.sykiUnsupportedDiagram })) + '</div>' +
+                '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
+                '</div>';
+            } else {
+              const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
+              container.innerHTML =
+                '<div class="mermaid-error" style="color:var(--coral);">' +
+                escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
+                '<div style="margin-top:4px;font-size:12px;color:var(--text-muted);">' + escapeHtml(hint) + '</div>' +
+                '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
+                '</div>';
+            }
           }
         });
       });

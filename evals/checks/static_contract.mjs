@@ -858,8 +858,6 @@ export function checkFrontendJsReferences(repoRoot) {
   };
 }
 
-const SYNC_BODY_BOOT_JS = new Set(['js/boot_look.js']);
-
 function stripRustCfgTest(src) {
   const idx = src.search(/^[ \t]*#\[cfg\(test\)\]/m);
   return idx >= 0 ? src.slice(0, idx) : src;
@@ -876,7 +874,7 @@ function collectInlinedHtmlAssets(html) {
   const scriptRe = /<script\b[^>]*src=["'](js\/[^"']+)["'][^>]*>\s*<\/script>/gi;
   while ((m = scriptRe.exec(html))) {
     const rel = m[1].split(/[?#]/)[0];
-    if (!SYNC_BODY_BOOT_JS.has(rel)) inlined.add(rel);
+    inlined.add(rel);
   }
   return inlined;
 }

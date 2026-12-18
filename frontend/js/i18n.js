@@ -162,6 +162,7 @@ const I18N = {
     editorSecondaryPlaceholder: "Type markdown here...",
     rendererLoading: "Loading renderer...",
     mermaidError: "Mermaid syntax error: ",
+    mermaidUnsupportedDiagram: "Unsupported Mermaid diagram type ({type}): not included in Syki's offline bundle.",
     previewLargeNotice: "Showing the first {shown} of {total} characters to keep scrolling and typing responsive.",
     previewRenderFullBtn: "Render full preview",
 
@@ -1911,6 +1912,7 @@ const I18N = {
     editorSecondaryPlaceholder: "ここにマークダウンを入力...",
     rendererLoading: "レンダラー読み込み中...",
     mermaidError: "Mermaid構文エラー: ",
+    mermaidUnsupportedDiagram: "未対応の Mermaid 図タイプ ({type}): オフライン同梱バンドルには含まれていません。",
     previewLargeNotice: "快適な動作を保つため、全 {total} 文字のうち先頭 {shown} 文字を表示しています。",
     previewRenderFullBtn: "全文をプレビュー",
 
