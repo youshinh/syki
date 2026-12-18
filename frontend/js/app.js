@@ -8644,8 +8644,8 @@
         const left = document.createElement('span');
         left.textContent = `${timeStr} · ${item.kind} · ${item.model} · ${item.security}`;
         const right = document.createElement('span');
+        right.className = `ai-activity-status ${item.ok ? 'is-ok' : 'is-error'}`;
         right.textContent = statusStr;
-        right.style.color = item.ok ? 'var(--accent-color, #4f8cff)' : '#ef4444';
         top.appendChild(left);
         top.appendChild(right);
         row.appendChild(top);
@@ -8689,6 +8689,9 @@
     clearBtn.addEventListener('click', () => {
       try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch (_) {}
       renderList([]);
+      if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+        window.A11y.announce(t('aiHistoryEmpty') || 'No AI activity recorded yet.', 'polite', document);
+      }
     });
     closeBtn.addEventListener('click', closeModal);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
