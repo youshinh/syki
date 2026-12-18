@@ -608,6 +608,12 @@
       window.LineGutter.invalidate(editorEl);
       if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
     }
+    if (editorEl && editorEl.__sykiVirtualEditor && typeof editorEl.__sykiVirtualEditor.invalidateMetrics === 'function') {
+      editorEl.__sykiVirtualEditor.invalidateMetrics();
+    }
+    if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.invalidateMetrics === 'function') {
+      editorSecondary.__sykiVirtualEditor.invalidateMetrics();
+    }
     scheduleUpdateLineNumbers();
     scheduleUpdateSecondaryLineNumbers();
   }
@@ -662,13 +668,13 @@
     editor.scrollTop = targetScroll;
     if (editor === editorSecondary) {
       cachedSecondaryScrollTop = targetScroll;
-      if (secondaryLineNumbers) {
+      if (secondaryLineNumbers && !(editorSecondary && editorSecondary.__sykiVirtualEditor)) {
         secondaryLineNumbers.scrollTop = targetScroll;
         lastSyncedSecondaryGutterScrollTop = targetScroll;
       }
     } else {
       cachedPrimaryScrollTop = targetScroll;
-      if (lineNumbersEl) {
+      if (lineNumbersEl && !(editorEl && editorEl.__sykiVirtualEditor)) {
         lineNumbersEl.scrollTop = targetScroll;
         lastSyncedPrimaryGutterScrollTop = targetScroll;
       }
@@ -4379,6 +4385,114 @@
   const GUTTER_BLOCK_LINES = 1000;
   const lineGutters = new WeakMap(); // gutter element -> { blocks: [<div>], lines: rendered line count }
 
+  // Virtualized line gutter: renders only visible + overscan line numbers from VirtualEditor's
+  // unified viewport window inside a single fixed-height viewport container translated with translate3d.
+  function renderVirtualLineGutter(el, vp) {
+    if (!el || !vp) return false;
+    let gutter = lineGutters.get(el);
+    if (!gutter || !gutter.virtual) {
+      const vpEl = document.createElement('div');
+      vpEl.className = 'syki-gutter-viewport';
+      const textNode = document.createTextNode('');
+      vpEl.appendChild(textNode);
+      const existingAccent = el.querySelector ? el.querySelector('.result-accent') : null;
+      el.textContent = '';
+      el.appendChild(vpEl);
+      if (existingAccent) el.appendChild(existingAccent);
+      if (el.scrollTop) el.scrollTop = 0;
+      gutter = {
+        virtual: true,
+        viewportEl: vpEl,
+        textNode: textNode,
+        blocks: [vpEl],
+        lines: 0,
+        wrapped: false,
+        texts: [],
+        digits: 0,
+        lastRows: null,
+        rowsRevision: -1,
+        firstLine: -1,
+        lastLine: -1,
+        lastY: NaN
+      };
+      lineGutters.set(el, gutter);
+    }
+
+    let changed = false;
+    const lines = Math.max(1, vp.lineCount || 1);
+    const digits = String(lines).length;
+    if (el.style && gutter.digits !== digits) {
+      gutter.digits = digits;
+      el.style.minWidth = digits > 4 ? `calc(13px + ${digits}ch)` : '';
+      if (el.id === 'line-numbers' && typeof noteHeaderGutterDigits === 'function') noteHeaderGutterDigits(digits);
+      changed = true;
+    }
+
+    const firstLine = vp.firstLine || 0;
+    const lastLine = Math.max(firstLine, Math.min(lines - 1, vp.lastLine || 0));
+    const rows = vp.rows || null;
+    const rowsRevision = vp.rowsRevision || 0;
+    if (
+      gutter.firstLine !== firstLine ||
+      gutter.lastLine !== lastLine ||
+      gutter.lines !== lines ||
+      gutter.lastRows !== rows ||
+      gutter.rowsRevision !== rowsRevision
+    ) {
+      let s = '';
+      if (rows && window.LineGutter && typeof window.LineGutter.gutterBlockText === 'function') {
+        s = window.LineGutter.gutterBlockText(firstLine, lastLine + 1, rows);
+      } else {
+        for (let n = firstLine + 1; n <= lastLine + 1; n++) s += n + '\n';
+      }
+      if (gutter.textNode.nodeValue !== s) {
+        gutter.textNode.nodeValue = s;
+        changed = true;
+      }
+      gutter.firstLine = firstLine;
+      gutter.lastLine = lastLine;
+      gutter.lines = lines;
+      gutter.wrapped = !!rows;
+      gutter.lastRows = rows;
+      gutter.rowsRevision = rowsRevision;
+    }
+
+    const gutterY = (vp.containerY || 0) - (vp.scrollTop || 0);
+    if (gutter.lastY !== gutterY) {
+      gutter.viewportEl.style.transform = 'translate3d(0,' + gutterY + 'px,0)';
+      gutter.lastY = gutterY;
+    }
+
+    const accentState = resultAccents.get(el);
+    if (accentState && accentState.overlay) {
+      const accentY = -(vp.scrollTop || 0);
+      if (accentState.lastScrollY !== accentY) {
+        accentState.overlay.style.transform = 'translate3d(0,' + accentY + 'px,0)';
+        accentState.lastScrollY = accentY;
+      }
+    }
+
+    return changed;
+  }
+
+  if (editorEl && editorEl.__sykiVirtualEditor && typeof editorEl.__sykiVirtualEditor.onViewportChange === 'function') {
+    editorEl.__sykiVirtualEditor.onViewportChange((vp) => {
+      cachedLineCount = vp.lineCount;
+      cachedPrimaryScrollTop = vp.scrollTop || 0;
+      lastSyncedPrimaryGutterScrollTop = cachedPrimaryScrollTop;
+      renderVirtualLineGutter(lineNumbersEl, vp);
+    });
+  }
+  if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.onViewportChange === 'function') {
+    editorSecondary.__sykiVirtualEditor.onViewportChange((vp) => {
+      if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers) return;
+      cachedSecondaryLineCount = vp.lineCount;
+      cachedSecondaryScrollTop = vp.scrollTop || 0;
+      lastSyncedSecondaryGutterScrollTop = cachedSecondaryScrollTop;
+      renderVirtualLineGutter(secondaryLineNumbers, vp);
+    });
+  }
+
   // `rows` (from LineGutter.rowsFor) is how many screen rows each logical line takes when some lines
   // wrap; the number then sits on the line's first row and the wrapped rows stay blank. Without it
   // the gutter is the plain 1..N.
@@ -4465,6 +4579,11 @@
   function syncPrimaryGutterScrollNow() {
     primaryGutterScrollRaf = 0;
     if (!lineNumbersEl || !editorEl) return;
+    if (editorEl.__sykiVirtualEditor) {
+      const vp = editorEl.__sykiVirtualEditor.getViewportState();
+      if (vp) renderVirtualLineGutter(lineNumbersEl, vp);
+      return;
+    }
     const target = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = target;
     if (lineNumbersEl.scrollTop !== target) {
@@ -4475,6 +4594,10 @@
 
   function schedulePrimaryGutterScrollSync() {
     if (!lineNumbersEl || !editorEl) return;
+    if (editorEl.__sykiVirtualEditor) {
+      editorEl.__sykiVirtualEditor.scheduleRender();
+      return;
+    }
     if (typeof requestAnimationFrame === 'function') {
       if (primaryGutterScrollRaf) return;
       primaryGutterScrollRaf = requestAnimationFrame(syncPrimaryGutterScrollNow);
@@ -4486,6 +4609,11 @@
   function syncSecondaryGutterScrollNow() {
     secondaryGutterScrollRaf = 0;
     if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers || !editorSecondary) return;
+    if (editorSecondary.__sykiVirtualEditor) {
+      const vp = editorSecondary.__sykiVirtualEditor.getViewportState();
+      if (vp) renderVirtualLineGutter(secondaryLineNumbers, vp);
+      return;
+    }
     const target = editorSecondary.scrollTop || 0;
     cachedSecondaryScrollTop = target;
     if (secondaryLineNumbers.scrollTop !== target) {
@@ -4496,6 +4624,10 @@
 
   function scheduleSecondaryGutterScrollSync() {
     if (!secondaryLineNumbers || !editorSecondary) return;
+    if (editorSecondary.__sykiVirtualEditor) {
+      editorSecondary.__sykiVirtualEditor.scheduleRender();
+      return;
+    }
     if (typeof requestAnimationFrame === 'function') {
       if (secondaryGutterScrollRaf) return;
       secondaryGutterScrollRaf = requestAnimationFrame(syncSecondaryGutterScrollNow);
@@ -4505,7 +4637,11 @@
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
-    if (editorEl && editorEl.__sykiVirtualEditor) editorEl.__sykiVirtualEditor.invalidateMetrics();
+    if (editorEl && editorEl.__sykiVirtualEditor) {
+      editorEl.__sykiVirtualEditor.invalidateMetrics();
+      updateResultAccent(lineNumbersEl, editorEl, rows);
+      return;
+    }
     const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
     cachedLineCount = lines;
     const gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
@@ -4522,6 +4658,18 @@
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
+    if (editorEl && editorEl.__sykiVirtualEditor) {
+      const ve = editorEl.__sykiVirtualEditor;
+      cachedLineCount = ve.buffer.getLineCount();
+      const vp = ve.getViewportState();
+      if (vp && vp.bufferVersion === ve.buffer.version && !ve._dirty && !ve._dirtyRows) {
+        renderVirtualLineGutter(lineNumbersEl, vp);
+      } else {
+        ve.scheduleRender();
+      }
+      updateResultAccent(lineNumbersEl, editorEl, (vp && vp.rows) || ve._rows || null);
+      return;
+    }
     const wasReset = cachedLineCount === 0;
     const rows = lineRowsOf(editorEl);
     const unwrappedLines = (!rows && window.LineGutter && window.LineGutter.unwrappedLineCount)
@@ -4570,6 +4718,12 @@
   // by about a pixel per hundred rows (the bars would sit two lines off at line 5,000). The height of the first block of
   // numbers divided by the rows in it does not drift: the numbers are laid out by the same engine as the text.
   function gutterRowPitch(el, rows) {
+    if (el === lineNumbersEl && editorEl && editorEl.__sykiVirtualEditor) {
+      return editorEl.__sykiVirtualEditor._lineHeight || NaN;
+    }
+    if (el === secondaryLineNumbers && editorSecondary && editorSecondary.__sykiVirtualEditor) {
+      return editorSecondary.__sykiVirtualEditor._lineHeight || NaN;
+    }
     const g = lineGutters.get(el);
     const block = g && g.blocks[0];
     if (!block || !(g.lines > 0)) return NaN;
@@ -5506,7 +5660,11 @@
 
   function onSecondaryGutterReconcile(_editor, rows) {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
-    if (editorSecondary.__sykiVirtualEditor) editorSecondary.__sykiVirtualEditor.invalidateMetrics();
+    if (editorSecondary.__sykiVirtualEditor) {
+      editorSecondary.__sykiVirtualEditor.invalidateMetrics();
+      updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+      return;
+    }
     const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
     cachedSecondaryLineCount = lines;
     const gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
@@ -5520,6 +5678,18 @@
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
+    if (editorSecondary.__sykiVirtualEditor) {
+      const ve = editorSecondary.__sykiVirtualEditor;
+      cachedSecondaryLineCount = ve.buffer.getLineCount();
+      const vp = ve.getViewportState();
+      if (vp && vp.bufferVersion === ve.buffer.version && !ve._dirty && !ve._dirtyRows) {
+        renderVirtualLineGutter(secondaryLineNumbers, vp);
+      } else {
+        ve.scheduleRender();
+      }
+      updateResultAccent(secondaryLineNumbers, editorSecondary, (vp && vp.rows) || ve._rows || null);
+      return;
+    }
     const wasReset = cachedSecondaryLineCount === 0;
     const val = editorSecondary.value;
     const rows = lineRowsOf(editorSecondary);
@@ -10756,8 +10926,10 @@
     scheduleResetLayoutContainerScrolls();
     const st = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = st;
-    lineNumbersEl.scrollTop = st;
-    lastSyncedPrimaryGutterScrollTop = st;
+    if (!editorEl.__sykiVirtualEditor) {
+      lineNumbersEl.scrollTop = st;
+      lastSyncedPrimaryGutterScrollTop = st;
+    }
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -10873,7 +11045,7 @@
       scheduleResetLayoutContainerScrolls();
       const st = editorSecondary.scrollTop || 0;
       cachedSecondaryScrollTop = st;
-      if (secondaryLineNumbers) {
+      if (secondaryLineNumbers && !editorSecondary.__sykiVirtualEditor) {
         secondaryLineNumbers.scrollTop = st;
         lastSyncedSecondaryGutterScrollTop = st;
       }
@@ -24811,7 +24983,7 @@ OUTPUT FORMAT:
         editorEl.scrollTop = editorEl.scrollHeight;
         const st = editorEl.scrollTop || 0;
         cachedPrimaryScrollTop = st;
-        if (lineNumbersEl) {
+        if (lineNumbersEl && !editorEl.__sykiVirtualEditor) {
           lineNumbersEl.scrollTop = st;
           lastSyncedPrimaryGutterScrollTop = st;
         }
@@ -26202,7 +26374,7 @@ OUTPUT FORMAT:
     const target = Math.max(0, top - Math.floor(viewHeight / 3));
     editor.scrollTop = target;
     const gutter = editor === editorSecondary ? secondaryLineNumbers : lineNumbersEl;
-    if (gutter) gutter.scrollTop = target;
+    if (gutter && !editor.__sykiVirtualEditor) gutter.scrollTop = target;
     if (editor === editorEl && ghostSuggestion) syncGhostScroll();
   }
 

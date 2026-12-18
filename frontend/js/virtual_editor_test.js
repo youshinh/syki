@@ -426,4 +426,77 @@ function createFakeEnv() {
   }
 }
 
+// 8. Keyed line recycling preserves DOM identity & onViewportChange + inline links
+{
+  const env = createFakeEnv();
+  const prevFA = global.FileAnchor;
+  global.FileAnchor = {
+    scanLinks(text) {
+      const out = [];
+      const re = /(!)?\[([^\]]*)\]\(([^)]+)\)/g;
+      let m;
+      while ((m = re.exec(text))) {
+        out.push({ start: m.index, end: m.index + m[0].length, label: m[2], target: m[3], isImage: !!m[1], remote: /^https?:/i.test(m[3]) });
+      }
+      return out;
+    },
+    segmentText(text, links) {
+      const out = [];
+      let pos = 0;
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (l.start > pos) out.push({ text: text.slice(pos, l.start), link: -1 });
+        out.push({ text: text.slice(l.start, l.end), link: i });
+        pos = l.end;
+      }
+      if (pos < text.length) out.push({ text: text.slice(pos), link: -1 });
+      return out;
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const vpUpdates = [];
+    ve.onViewportChange((vp) => vpUpdates.push(vp));
+
+    const lines = Array.from({ length: 200 }, (_, i) => {
+      if (i === 10) return 'Check [spec](./spec.md) and ![pic](./img.png)';
+      return `Line ${i}: body`;
+    });
+    ed.value = lines.join('\n');
+    env.flushRaf();
+
+    assert.ok(vpUpdates.length >= 1, 'onViewportChange should fire on render');
+    const firstVp = vpUpdates[vpUpdates.length - 1];
+    assert.equal(firstVp.firstLine, 0);
+    assert.equal(firstVp.lineCount, 200);
+
+    // Inline link spans rendered inside line 10
+    const visibleSpans = ve.getVisibleLinkSpans();
+    assert.equal(visibleSpans.length, 2, 'Line 10 should render 2 inline link spans');
+    assert.equal(visibleSpans[0].el.className, 'lnk');
+    assert.equal(visibleSpans[1].el.className, 'lnk lnk-img');
+
+    // Capture DOM node identity for line 15 before scrolling by 3 lines
+    const line15Before = ve._activeLines.get(15);
+    assert.ok(line15Before, 'Line 15 should be active before scroll');
+    let textSetCount = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(line15Before), 'textContent');
+    Object.defineProperty(line15Before, 'textContent', {
+      get() { return origDesc.get.call(this); },
+      set(v) { textSetCount++; origDesc.set.call(this, v); }
+    });
+
+    ed.scrollTop = Math.round(3 * 22.4);
+    env.flushRaf();
+
+    const line15After = ve._activeLines.get(15);
+    assert.strictEqual(line15After, line15Before, 'Unchanged visible line 15 must retain identical DOM node after scroll');
+    assert.equal(textSetCount, 0, 'Unchanged visible line 15 must not rewrite textContent on scroll');
+  } finally {
+    if (prevFA === undefined) delete global.FileAnchor;
+    else global.FileAnchor = prevFA;
+  }
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade)');
