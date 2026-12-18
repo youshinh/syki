@@ -48,7 +48,17 @@ fn pii_filter_e2e_fail_closed_and_live_rpc() {
 
     let status_bad = state.dispatch(&rpc_req("p1", "getPiiModelStatus", json!([])));
     assert!(status_bad.ok, "getPiiModelStatus should succeed");
-    assert_eq!(status_bad.result.unwrap()["installed"], true);
+    let status_val = status_bad.result.unwrap();
+    assert_eq!(status_val["available"], false);
+    assert_eq!(status_val["installed"], false);
+    assert!(
+        status_val["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("SHA-256 mismatch"),
+        "Expected SHA-256 mismatch status error, got: {:?}",
+        status_val["error"]
+    );
 
     let fail_closed = state.dispatch(&rpc_req(
         "p2",
