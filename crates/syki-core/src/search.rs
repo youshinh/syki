@@ -2646,6 +2646,9 @@ mod tests {
 
     #[test]
     fn load_cached_entries_reuses_search_worker_pool_without_spawning_threads() {
+        let _pool_guard = SEARCH_WORKER_POOL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let dir = temp_dir("reload_pool_reuse");
         let mut to_load = Vec::new();
         for i in 0..48usize {
