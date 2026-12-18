@@ -278,8 +278,10 @@
 .voice-inline-banner-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  max-width: 100%;
 }
 
 /* Pending Voice Recovery Bar (AAA) */
@@ -350,8 +352,36 @@
 .voice-recovery-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  flex-shrink: 0;
+  flex-shrink: 1;
+  max-width: 100%;
+}
+
+@media (max-width: 520px) {
+  .voice-inline-banner-main {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+
+  .voice-inline-banner-text,
+  .voice-inline-banner-meta,
+  .voice-recovery-text {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  .voice-inline-banner-meta {
+    flex-shrink: 1;
+    max-width: 100%;
+  }
+
+  .voice-recovery-body {
+    flex: 1 1 100%;
+  }
 }
 
 /* Floating Dictation / Meeting Transcription Rescue Pill */
