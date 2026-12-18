@@ -969,6 +969,7 @@
     fanchorDropLabel: "Insert as link",
     fanchorHintLocal: "{mod}+click to open / Alt+click to show its location",
     fanchorHintRemote: "{mod}+click to open in the browser",
+    fanchorImagePreviewAlt: "Image preview",
 
     // General Tab
     lookLabel: "Look:",
