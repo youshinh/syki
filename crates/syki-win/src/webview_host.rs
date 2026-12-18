@@ -667,6 +667,7 @@ pub struct WebViewHostConfig {
 pub type RpcLaneClassifier = Arc<dyn Fn(&str) -> RpcLane + Send + Sync>;
 
 const FAST_RPC_WORKERS: usize = 4;
+const SESSION_RPC_WORKERS: usize = 1;
 const IO_RPC_WORKERS: usize = 2;
 const SEARCH_RPC_WORKERS: usize = 2;
 const BLOCKING_RPC_WORKERS: usize = 4;
@@ -917,12 +918,14 @@ fn spawn_rpc_workers(
     tx
 }
 
-/// Four-lane RPC worker pool: 4 persistent fast workers spawned upfront,
+/// Five-lane RPC worker pool: 4 persistent fast workers spawned upfront,
+/// 1 FIFO session persistence worker spawned lazily on the first [`RpcLane::Session`] call,
 /// 2 persistence I/O workers spawned lazily on the first [`RpcLane::Io`] call,
 /// 2 interactive search workers spawned lazily on the first [`RpcLane::Search`] call, and
 /// 4 blocking workers spawned lazily on the first [`RpcLane::Blocking`] call.
 struct RpcWorkerPool {
     fast_tx: Mutex<mpsc::Sender<RpcRequest>>,
+    session_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     io_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     search_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
     blocking_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
@@ -947,6 +950,7 @@ impl RpcWorkerPool {
         );
         Self {
             fast_tx: Mutex::new(fast_tx),
+            session_tx: Mutex::new(None),
             io_tx: Mutex::new(None),
             search_tx: Mutex::new(None),
             blocking_tx: Mutex::new(None),
@@ -957,13 +961,25 @@ impl RpcWorkerPool {
         }
     }
 
-    /// Parses `raw_json` into [`RpcRequest`] once and routes it to the fast, io, search, or blocking lane.
+    /// Parses `raw_json` into [`RpcRequest`] once and routes it to the fast, session, io, search, or blocking lane.
     /// Malformed JSON enqueues the exact `invalid rpc request:` error envelope immediately.
     fn submit_raw(&self, raw_json: &str) {
         match serde_json::from_str::<RpcRequest>(raw_json) {
             Ok(req) => match (self.lane_classifier)(req.method.as_str()) {
                 RpcLane::Fast => {
                     let tx = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = tx.send(req);
+                }
+                RpcLane::Session => {
+                    let mut slot = self.session_tx.lock().unwrap_or_else(|e| e.into_inner());
+                    let tx = slot.get_or_insert_with(|| {
+                        spawn_rpc_workers(
+                            SESSION_RPC_WORKERS,
+                            Arc::clone(&self.rpc_handler),
+                            Arc::clone(&self.event_queue),
+                            Arc::clone(&self.notify),
+                        )
+                    });
                     let _ = tx.send(req);
                 }
                 RpcLane::Io => {
@@ -1012,6 +1028,14 @@ impl RpcWorkerPool {
                 (self.notify)();
             }
         }
+    }
+
+    #[cfg(test)]
+    fn has_session_pool(&self) -> bool {
+        self.session_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
     }
 
     #[cfg(test)]
@@ -5007,7 +5031,7 @@ mod tests {
             "io pool must be spawned lazily on first persistence RPC"
         );
 
-        h.submit_batch("io", &["saveSessionDelta", "appendEditLedger"]);
+        h.submit_batch("io", &["saveFile", "appendEditLedger"]);
         h.enter_barrier.wait();
         assert!(
             h.pool.has_io_pool(),
@@ -5029,6 +5053,107 @@ mod tests {
             "persistence I/O RPC should finish after barrier release",
         );
         RpcLaneHarness::assert_drained_ok_prefix(&drained, IO_RPC_WORKERS, "io-");
+    }
+
+    #[test]
+    fn session_lane_serializes_saves_in_fifo_order_without_stalling_fast_rpc() {
+        let exec_order = Arc::new(Mutex::new(Vec::<String>::new()));
+        let exec_order_handler = Arc::clone(&exec_order);
+        let first_entered = Arc::new(std::sync::Barrier::new(2));
+        let first_entered_handler = Arc::clone(&first_entered);
+        let release_first = Arc::new(std::sync::Barrier::new(2));
+        let release_first_handler = Arc::clone(&release_first);
+        let event_queue = Arc::new(Mutex::new(VecDeque::<String>::new()));
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(move |req: &RpcRequest| {
+                if classify_rpc_lane(&req.method) == RpcLane::Session {
+                    exec_order_handler
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(req.id.clone());
+                    if req.id == "sess-1" {
+                        first_entered_handler.wait();
+                        release_first_handler.wait();
+                    }
+                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "session" }))
+                } else {
+                    RpcResponse::ok(&req.id, serde_json::json!({ "lane": "fast" }))
+                }
+            });
+
+        let pool = RpcWorkerPool::new(
+            handler,
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+        assert!(
+            !pool.has_session_pool(),
+            "session pool must be spawned lazily on first session save RPC"
+        );
+
+        // Enqueue 4 overlapping session saves alternating async and sync methods.
+        for (id, method) in [
+            ("sess-1", "saveSessionDelta"),
+            ("sess-2", "saveSessionDeltaSync"),
+            ("sess-3", "saveSessionDelta"),
+            ("sess-4", "saveSessionDeltaSync"),
+        ] {
+            pool.submit_raw(&format!(
+                r#"{{"id":"{id}","method":"{method}","params":[]}}"#
+            ));
+        }
+        first_entered.wait();
+        assert!(
+            pool.has_session_pool(),
+            "session pool should be initialized once session save RPCs arrive"
+        );
+
+        // While sess-1 is blocked on the single session worker, fast RPCs still complete immediately
+        // and sess-2..sess-4 must not have started executing yet.
+        pool.submit_raw(r#"{"id":"fast-probe","method":"setIMEMode","params":[]}"#);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let mut saw_fast = false;
+        while std::time::Instant::now() < deadline {
+            let q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.iter().any(|s| s.contains("fast-probe")) {
+                saw_fast = true;
+                break;
+            }
+            drop(q);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            saw_fast,
+            "fast RPC must not stall while session lane is busy"
+        );
+        assert_eq!(
+            *exec_order.lock().unwrap_or_else(|e| e.into_inner()),
+            vec!["sess-1".to_string()],
+            "single-worker session lane must not start sess-2 before sess-1 completes"
+        );
+
+        // Release sess-1 and verify all 4 session saves execute in strict FIFO order.
+        release_first.wait();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if exec_order.lock().unwrap_or_else(|e| e.into_inner()).len() == 4 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(
+            *exec_order.lock().unwrap_or_else(|e| e.into_inner()),
+            vec![
+                "sess-1".to_string(),
+                "sess-2".to_string(),
+                "sess-3".to_string(),
+                "sess-4".to_string(),
+            ],
+            "session saves must execute in strict FIFO submission order"
+        );
     }
 
     #[test]
