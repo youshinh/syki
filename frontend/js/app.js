@@ -13601,11 +13601,25 @@
       barVoice = window.BarVoice.create({
         document: document, window: window, navigator: navigator, VoiceInput: window.VoiceInput,
         getConfig: () => config, getBackend: () => window.backend, t: (key, params) => t(key, params),
+        openVoiceSettings: () => openSettings('media'),
+        formatError: (err, cfg) => {
+          const rawText = err && typeof err === 'object' ? String(err.message != null ? err.message : err) : String(err == null ? '' : err);
+          const structured = formatStructuredBackendError(err);
+          const redacted = redactLlmSecrets((structured && structured.message) || rawText);
+          if (structured && structured.code && structured.message && structured.message !== rawText) {
+            return redacted;
+          }
+          return plainLlmError(redacted, cfg || (config && config.voice));
+        },
         onSetupNeeded: (preflight) => {
-          const key = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+          const helpers = window.VoiceInput && window.VoiceInput.helpers;
+          const fallbackKey = preflight && preflight.kind === 'local' ? 'voiceSetupLocalMissing' : 'voiceSetupCloudMissing';
+          const text = (helpers && typeof helpers.formatPreflightSetupMessage === 'function')
+            ? helpers.formatPreflightSetupMessage(preflight, (k, p) => t(k, p))
+            : t(fallbackKey);
           showVoiceBanner({
             kind: 'setup',
-            text: t(key),
+            text: text,
             showInstallLocal: !(preflight && preflight.localReady),
             showSettings: true,
             showCheckAudio: false

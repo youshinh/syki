@@ -145,13 +145,65 @@
 }
 
 .bar-voice-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding: 2px 12px 6px;
   font-size: 12px;
   color: var(--text-muted);
 }
 
+.bar-voice-status.hidden {
+  display: none;
+}
+
 .bar-voice-status.is-error {
   color: var(--coral);
+}
+
+.bar-voice-status-text {
+  min-width: 0;
+  flex: 1 1 180px;
+}
+
+.bar-voice-status-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.bar-voice-status-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-modal);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+
+.bar-voice-status-btn:hover {
+  background: var(--bg-hover-subtle);
+}
+
+.bar-voice-status-btn.is-primary {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+  color: var(--text-on-accent);
+}
+
+.bar-voice-status-btn.is-primary:hover {
+  filter: brightness(1.1);
 }
 
 @keyframes bar-voice-pulse {

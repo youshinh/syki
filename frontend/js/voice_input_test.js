@@ -1772,6 +1772,397 @@ function rescueAnchor(id) {
     }
   }
 
+  // 16. checkSpeechPreflight and notifySetupNeeded surface localized reasonCode diagnostics and clean fallbacks.
+  {
+    const localCfg = {
+      voice: {
+        includeSystemAudio: false,
+        apiKey: '',
+        realtime: { engine: 'whisper-local', whisper: { cloudFallback: false } }
+      }
+    };
+    const prevVoiceProfiles = global.VoiceProfiles;
+    global.VoiceProfiles = require('./voice_profiles.js');
+    try {
+      const cases = [
+        {
+          name: 'runtime_missing',
+          local: { ready: false, reasonCode: 'runtime_missing', reason: 'raw runtime missing' },
+          expectedCode: 'runtime_missing',
+          expectedText: 'T:speechReasonRuntimeMissing'
+        },
+        {
+          name: 'custom_url_https_only',
+          local: { ready: false, reasonCode: 'custom_url_https_only', reason: 'raw https only' },
+          expectedCode: 'custom_url_https_only',
+          expectedText: 'T:speechReasonCustomUrlHttpsOnly'
+        },
+        {
+          name: 'custom_sha256_invalid',
+          local: { ready: false, reasonCode: 'custom_sha256_invalid', reason: 'raw sha256' },
+          expectedCode: 'custom_sha256_invalid',
+          expectedText: 'T:speechReasonCustomSha256Invalid'
+        },
+        {
+          name: 'model_missing',
+          local: { ready: false, reasonCode: 'model_missing', reason: 'raw model missing' },
+          expectedCode: 'model_missing',
+          expectedText: 'T:speechReasonModelMissing'
+        },
+        {
+          name: 'unknown_code_falls_back_to_raw_reason',
+          local: { ready: false, reasonCode: 'future_unmapped_code', reason: 'Custom backend diagnostic' },
+          expectedCode: 'future_unmapped_code',
+          expectedText: 'Custom backend diagnostic'
+        },
+        {
+          name: 'empty_code_and_reason_falls_back_to_local_missing',
+          local: { ready: false, reasonCode: '', reason: '' },
+          expectedCode: '',
+          expectedText: 'T:voiceSetupLocalMissing'
+        }
+      ];
+
+      for (const tc of cases) {
+        const pf = await VI.checkSpeechPreflight(
+          VI.resolveVoiceConfig(localCfg),
+          { getSpeechStatus: () => JSON.stringify({ available: false, local: tc.local }) }
+        );
+        assert.strictEqual(pf.ready, false, tc.name + ': ready=false');
+        assert.strictEqual(pf.kind, 'local', tc.name + ': kind=local');
+        assert.strictEqual(pf.reasonCode, tc.expectedCode, tc.name + ': reasonCode exposed');
+
+        // VoiceInput.start -> bridge.showVoiceBanner receives formatted message
+        const banners = [];
+        makeBridge({
+          getConfig: () => localCfg,
+          showVoiceBanner: (opts) => banners.push(opts)
+        });
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: false, local: tc.local }))
+        };
+        await VI.start();
+        assert.strictEqual(banners.length, 1, tc.name + ': banner shown');
+        assert.strictEqual(banners[0].text, tc.expectedText, tc.name + ': banner text matches expected diagnostic');
+
+        // VoiceInput.start -> toast fallback (no showVoiceBanner) receives formatted message
+        const toasts = [];
+        makeBridge({
+          getConfig: () => localCfg,
+          showMessage: (text, ms, opts) => toasts.push({ text, ms, opts }),
+          openVoiceSettings: () => {}
+        });
+        await VI.start();
+        assert.strictEqual(toasts.length, 1, tc.name + ': toast fallback shown');
+        assert.strictEqual(toasts[0].text, tc.expectedText, tc.name + ': toast fallback text matches expected diagnostic');
+      }
+      console.log('PASS: checkSpeechPreflight and notifySetupNeeded surface localized reasonCode diagnostics and fallbacks.');
+    } finally {
+      if (prevVoiceProfiles === undefined) delete global.VoiceProfiles;
+      else global.VoiceProfiles = prevVoiceProfiles;
+    }
+  }
+
+  // 17. BarVoice: cancel during starting/writing preserves typed input, ignores late results, formats/redacts errors, and renders working Retry / Voice Settings controls.
+  {
+    const BarVoice = require('./bar_voice.js');
+    const GoText = require('./go_text.js');
+    const LlmError = require('./llm_error.js');
+    const prevVoiceProfiles = global.VoiceProfiles;
+    global.VoiceProfiles = require('./voice_profiles.js');
+
+    try {
+      const makeDomEl = (tag) => {
+        const classes = new Set();
+        const el = {
+          tag: tag || 'div',
+          className: '',
+          textContent: '',
+          innerHTML: '',
+          title: '',
+          disabled: false,
+          value: '',
+          attrs: {},
+          classes,
+          children: [],
+          listeners: {},
+          parentNode: null,
+          get firstChild() { return this.children[0] || null; },
+          setAttribute(k, v) { this.attrs[k] = v; },
+          getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+          addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+          appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+          removeChild(child) { child.parentNode = null; this.children = this.children.filter((c) => c !== child); return child; },
+          insertBefore(child) { child.parentNode = this; this.children.push(child); return child; },
+          click() {
+            const ev = { preventDefault() {}, stopPropagation() {} };
+            (this.listeners.click || []).slice().forEach((fn) => fn(ev));
+          },
+          dispatchEvent() {},
+          setSelectionRange() {},
+          focus() {},
+          classList: {
+            add(c) { classes.add(c); },
+            remove(c) { classes.delete(c); },
+            toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+            contains(c) { return classes.has(c); }
+          }
+        };
+        return el;
+      };
+
+      const tr = (k, p) => {
+        if (k === 'barVoiceFailed' && p && p.error !== undefined) return 'FAILED:' + p.error;
+        return 'T:' + k;
+      };
+
+      // 17a. Cancel during starting (pending getUserMedia) and writing (in-flight transcription) preserves typed text and ignores late results.
+      {
+        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
+        const barRow = makeDomEl('div');
+        const barWrap = makeDomEl('div');
+        barRow.parentNode = barWrap;
+        const barInput = makeDomEl('input');
+        barInput.value = 'typed before voice';
+
+        let resolveMic = null;
+        let tracksStopped = 0;
+        let lastReqId = '';
+        class CancelTestRecorder {
+          constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
+          start() { this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+            if (this.onstop) this.onstop();
+          }
+          static isTypeSupported() { return true; }
+        }
+        const bv = BarVoice.create({
+          document: fakeDoc,
+          window: global,
+          navigator: {
+            mediaDevices: {
+              getUserMedia: () => new Promise((resolve) => {
+                resolveMic = () => resolve({ getTracks: () => [{ stop() { tracksStopped++; } }] });
+              })
+            }
+          },
+          VoiceInput: global.VoiceInput,
+          MediaRecorder: CancelTestRecorder,
+          Blob: global.Blob,
+          blobToBase64: () => Promise.resolve('QUJD'),
+          getConfig: () => ({ voice: { apiKey: 'AIzaSySecretKey1234567890' } }),
+          getBackend: () => ({
+            getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+            transcribeAudioAsync: (reqId) => { lastReqId = reqId; return Promise.resolve(); }
+          }),
+          t: tr,
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+          setInterval: () => 1,
+          clearInterval: () => {}
+        });
+        bv.attach('ask', { input: barInput, row: barRow, send: makeDomEl('button') });
+        const btn = barRow.children[0];
+        const statusEl = barWrap.children[0];
+
+        // Starting phase -> button stays enabled with barVoiceCancel label, clicking cancels
+        bv.toggle('ask');
+        await tick();
+        assert.strictEqual(bv.phase('ask'), 'starting');
+        assert.strictEqual(btn.disabled, false, 'bar button stays enabled during starting');
+        assert.strictEqual(btn.title, 'T:barVoiceCancel');
+        assert.strictEqual(btn.getAttribute('aria-label'), 'T:barVoiceCancel');
+
+        bv.toggle('ask');
+        assert.strictEqual(bv.phase('ask'), 'idle', 'toggle cancels starting phase');
+        assert.strictEqual(barInput.value, 'typed before voice', 'typed text preserved after starting cancel');
+        // Late mic permission resolution releases stream immediately
+        resolveMic();
+        await tick();
+        assert.strictEqual(tracksStopped, 1, 'late mic stream tracks are stopped after cancel');
+        assert.strictEqual(bv.phase('ask'), 'idle');
+
+        // Writing phase -> button stays enabled with barVoiceCancel label, clicking cancels and ignores late handleResult
+        bv.toggle('ask');
+        await tick();
+        resolveMic();
+        await tick();
+        assert.strictEqual(bv.phase('ask'), 'listening');
+        bv.toggle('ask'); // stop -> writing
+        await tick();
+        assert.strictEqual(bv.phase('ask'), 'writing');
+        assert.strictEqual(btn.disabled, false, 'bar button stays enabled during writing');
+        assert.strictEqual(btn.title, 'T:barVoiceCancel');
+        assert.strictEqual(btn.getAttribute('aria-label'), 'T:barVoiceCancel');
+
+        const cancelledReqId = lastReqId;
+        assert.ok(cancelledReqId.startsWith('bar_ask_'));
+        bv.toggle('ask'); // cancel writing
+        assert.strictEqual(bv.phase('ask'), 'idle', 'toggle cancels writing phase');
+        assert.strictEqual(statusEl.classList.contains('hidden'), true, 'status cleared on cancel');
+        assert.strictEqual(barInput.value, 'typed before voice', 'typed text preserved after writing cancel');
+
+        // Late result for cancelled request is ignored
+        assert.strictEqual(bv.handleResult(cancelledReqId, 'late transcript', ''), true);
+        assert.strictEqual(barInput.value, 'typed before voice', 'late result after cancel must not mutate input');
+      }
+
+      // 17b. Failure formatting (redacting API keys + localizing GoText speech errors) and Retry / Voice Settings buttons.
+      {
+        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
+        const barRow = makeDomEl('div');
+        const barWrap = makeDomEl('div');
+        barRow.parentNode = barWrap;
+        const barInput = makeDomEl('input');
+
+        let settingsOpened = 0;
+        let encodeShouldFail = false;
+        const sentCalls = [];
+        const timers = [];
+        let micStarts = 0;
+
+        class RecoveryRecorder {
+          constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
+          start() { this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+            if (this.onstop) this.onstop();
+          }
+          static isTypeSupported() { return true; }
+        }
+
+        const bv = BarVoice.create({
+          document: fakeDoc,
+          window: global,
+          navigator: {
+            mediaDevices: {
+              getUserMedia: () => {
+                micStarts++;
+                return Promise.resolve({ getTracks: () => [{ stop() {} }] });
+              }
+            }
+          },
+          VoiceInput: global.VoiceInput,
+          GoText: GoText,
+          LlmError: LlmError,
+          MediaRecorder: RecoveryRecorder,
+          Blob: global.Blob,
+          blobToBase64: () => (encodeShouldFail ? Promise.reject(new Error('encode boom ?key=AIzaSySecretEncodeKey12345')) : Promise.resolve('RETAINED_B64')),
+          getConfig: () => ({ general: { language: 'en' }, voice: { apiKey: 'AIzaSyConfiguredSecretKey999' } }),
+          getBackend: () => ({
+            getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+            transcribeAudioAsync: (reqId, b64, mime, reqJson) => {
+              sentCalls.push({ reqId, b64, mime, reqJson });
+              return Promise.resolve();
+            }
+          }),
+          openVoiceSettings: () => { settingsOpened++; },
+          t: tr,
+          setTimeout: (fn, ms) => { timers.push({ fn, ms, cleared: false }); return timers.length; },
+          clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cleared = true; },
+          setInterval: () => 1,
+          clearInterval: () => {}
+        });
+        bv.attach('ask', { input: barInput, row: barRow, send: makeDomEl('button') });
+        const statusEl = barWrap.children[0];
+
+        // Case 1: handleResult error with leaked API key -> redacted + Retry & Voice Settings rendered
+        bv.toggle('ask');
+        await tick();
+        bv.toggle('ask'); // stop -> send
+        await tick();
+        assert.strictEqual(sentCalls.length, 1);
+        assert.strictEqual(micStarts, 1);
+        bv.handleResult(
+          sentCalls[0].reqId,
+          '',
+          'API error (401): https://generativelanguage.googleapis.com/v1?key=AIzaSyConfiguredSecretKey999'
+        );
+        assert.strictEqual(statusEl.classList.contains('is-error'), true);
+        assert.strictEqual(statusEl.children.length, 2, 'status renders text span and actions span');
+        const errText1 = statusEl.children[0].textContent;
+        assert.ok(!errText1.includes('AIzaSyConfiguredSecretKey999'), 'API key must be redacted from bar voice error: ' + errText1);
+        assert.ok(errText1.includes('***'), 'redacted marker present: ' + errText1);
+        const actionBtns1 = statusEl.children[1].children;
+        assert.strictEqual(actionBtns1.length, 2, 'Retry and Voice Settings buttons rendered');
+        assert.strictEqual(actionBtns1[0].textContent, 'T:voiceRescueRetry');
+        assert.strictEqual(actionBtns1[1].textContent, 'T:voiceOpenSettings');
+
+        // Clicking Voice Settings calls openVoiceSettings
+        actionBtns1[1].click();
+        assert.strictEqual(settingsOpened, 1, 'Voice Settings button invokes openVoiceSettings');
+
+        // Clicking Retry re-sends retained audio payload without reopening microphone
+        actionBtns1[0].click();
+        assert.strictEqual(micStarts, 1, 'Retry with retained payload does not reopen microphone');
+        assert.strictEqual(sentCalls.length, 2, 'Retry re-dispatches transcribeAudioAsync');
+        assert.strictEqual(sentCalls[1].b64, 'RETAINED_B64', 'Retry re-sends retained base64 payload');
+
+        // Case 2: Structured GoText speech error -> localized via GoText
+        bv.handleResult(sentCalls[1].reqId, '', 'local speech spawn failed: missing exe');
+        const errText2 = statusEl.children[0].textContent;
+        assert.strictEqual(errText2, 'FAILED:T:errCodeSpeechProcessSpawnFailed', 'structured speech error localized via GoText');
+
+        // Case 3: Retry again -> watchdog timeout -> renders Retry & Voice Settings -> Retry succeeds and clears payload
+        statusEl.children[1].children[0].click();
+        assert.strictEqual(sentCalls.length, 3);
+        timers.at(-1).fn(); // fire watchdog timeout
+        assert.strictEqual(statusEl.children[0].textContent, 'T:barVoiceTimeout');
+        assert.strictEqual(statusEl.children[1].children.length, 2, 'timeout renders Retry and Voice Settings');
+
+        statusEl.children[1].children[0].click(); // retry after timeout
+        assert.strictEqual(sentCalls.length, 4);
+        bv.handleResult(sentCalls[3].reqId, 'hello world', '');
+        assert.strictEqual(barInput.value, 'hello world');
+
+        // Case 4: Encoding failure -> API key redacted, and clicking Retry starts a fresh recording
+        encodeShouldFail = true;
+        bv.toggle('ask');
+        await tick();
+        assert.strictEqual(micStarts, 2);
+        bv.toggle('ask'); // stop -> encode fails
+        await tick();
+        const errText4 = statusEl.children[0].textContent;
+        assert.ok(!errText4.includes('AIzaSySecretEncodeKey12345'), 'encode error redacts API key');
+        encodeShouldFail = false;
+        statusEl.children[1].children[0].click(); // Retry -> starts fresh recording since no payload retained
+        await tick();
+        assert.strictEqual(micStarts, 3, 'Retry after encode failure starts a fresh recording');
+        bv.cancel('ask');
+
+        // Case 5: BarVoice preflight failure renders formatted diagnostic in status
+        const pfBarRow = makeDomEl('div');
+        const pfBarWrap = makeDomEl('div');
+        pfBarRow.parentNode = pfBarWrap;
+        const pfBv = BarVoice.create({
+          document: fakeDoc,
+          window: global,
+          navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [] }) } },
+          VoiceInput: global.VoiceInput,
+          MediaRecorder: RecoveryRecorder,
+          getConfig: () => ({ voice: { realtime: { engine: 'whisper-local', whisper: { cloudFallback: false } } } }),
+          getBackend: () => ({
+            transcribeAudioAsync: () => Promise.resolve(),
+            getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: false, local: { ready: false, reasonCode: 'runtime_missing', reason: 'raw' } }))
+          }),
+          t: tr
+        });
+        pfBv.attach('ask', { input: makeDomEl('input'), row: pfBarRow, send: makeDomEl('button') });
+        pfBv.toggle('ask');
+        await tick();
+        assert.strictEqual(pfBarWrap.children[0].textContent, 'T:speechReasonRuntimeMissing', 'BarVoice preflight status shows formatted diagnostic');
+      }
+
+      console.log('PASS: BarVoice supports cancel during starting/writing, error redaction/localization, and Retry/Voice Settings recovery.');
+    } finally {
+      if (prevVoiceProfiles === undefined) delete global.VoiceProfiles;
+      else global.VoiceProfiles = prevVoiceProfiles;
+    }
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');
