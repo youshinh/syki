@@ -7907,6 +7907,8 @@
       wrapError: o.wrapError,
       cancelReplacement: typeof o.cancelReplacement === 'string' ? o.cancelReplacement : '',
       restoreOnError: !!o.restoreOnError,
+      keepInteractiveToast: !!o.keepInteractiveToast,
+      onResultApplied: typeof o.onResultApplied === 'function' ? o.onResultApplied : undefined,
       onFailure: o.onFailure,
       onFinish: o.onFinish
     });
@@ -7958,7 +7960,7 @@
 
   // The request itself cannot be aborted on the Go side, so cancelling forgets it: the anchor goes away and the
   // late answer finds nothing waiting for it (see the pendingLLMRequests guard in __onLLMResult).
-  function cancelLlmTask(reqId) {
+  function cancelLlmTask(reqId, opts) {
     const info = pendingLLMRequests.get(reqId);
     if (!info || !info.isTask) return false;
     pendingLLMRequests.delete(reqId);
@@ -7970,7 +7972,23 @@
       applyAnchorReplacement(info.tabId, info.anchorId, info.cancelReplacement || '', info.baseline);
     }
     finishLlmTask(reqId, info, 'canceled');
-    showMessage(t('llmTaskCanceled'), 2500);
+    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
+    return true;
+  }
+
+  function cancelRewriteRequest(reqId, opts) {
+    const info = pendingLLMRequests.get(reqId);
+    if (!info || !info.isRewrite) return false;
+    pendingLLMRequests.delete(reqId);
+    clearPendingLLMTimer(reqId);
+    updateLLMIndicator();
+
+    const text = getTabText(info.tabId);
+    if (text !== null && text.indexOf(info.anchorId) !== -1) {
+      applyAnchorReplacement(info.tabId, info.anchorId, info.originalText, info.baseline);
+    }
+    finishLlmTask(reqId, info, 'canceled');
+    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
   }
 
@@ -8092,7 +8110,7 @@
 
   // Stops waiting for an image being read (cancel in the task panel). Like cancelLlmTask: the request cannot be aborted on the Go side,
   // so it is forgotten; the waiting text goes with the line breaks it came with, and the late answer finds nothing waiting for it.
-  function cancelImageRead(reqId) {
+  function cancelImageRead(reqId, opts) {
     const info = pendingLLMRequests.get(reqId);
     if (!info || !info.listed) return false;
     pendingLLMRequests.delete(reqId);
@@ -8103,7 +8121,7 @@
     const landOn = whole && text !== null && text.indexOf(whole) !== -1 ? whole : info.anchorId;
     if (text !== null && text.indexOf(landOn) !== -1) applyAnchorReplacement(info.tabId, landOn, '', info.baseline);
     finishLlmTask(reqId, info, 'canceled');
-    showMessage(t('llmTaskCanceled'), 2500);
+    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
   }
 
@@ -8847,6 +8865,9 @@
     const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || shouldRestoreNonTask;
     const nothingToRestore = restoreOnly && liveText !== null && liveText.indexOf(landOn) === -1;
     if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline);
+    if (!nothingToRestore && !errorText && !isRollback && !emptyAnswer && typeof reqInfo.onResultApplied === 'function') {
+      try { reqInfo.onResultApplied(replacement); } catch (_) {}
+    }
     if (!nothingToRestore && window.EditLedger && config.general && config.general.editLedger === true) {
       const cfg = reqCfg;
       const edEl = reqInfo.tabId === activeTabId ? editorEl : (isSplitMode && reqInfo.tabId === secondaryTabId ? editorSecondary : null);
@@ -8906,24 +8927,25 @@
     }
 
     const elsewhere = () => t('llmInsertedInOther', { title: notViewedTitle });
+    const completionToastOpts = reqInfo.keepInteractiveToast ? { quiet: true } : undefined;
     if (reqInfo.isCorrection) {
       if (isRollback) {
         showMessage(t('aiCorrectionRestored'), 4000);
       } else {
-        showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000);
+        showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000, completionToastOpts);
       }
     } else if (reqInfo.isRewrite) {
       if (isRollback) {
         showMessage(t('aiCorrectionRestored'), 4000);
       } else {
-        showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000);
+        showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000, completionToastOpts);
       }
     } else if (errorText) {
       showMessage(`${t('llmError')}${plainLlmError(errorText, reqCfg)}`, 5000, { important: true });
     } else if (emptyAnswer) {
       showMessage(`${t('llmError')}${t('llmEmptyAnswer')}`, 5000, { important: true });
     } else {
-      showMessage(notViewedTitle ? elsewhere() : t('llmResponseInserted'), 3000);
+      showMessage(notViewedTitle ? elsewhere() : t('llmResponseInserted'), 3000, completionToastOpts);
     }
   };
 
@@ -10219,6 +10241,13 @@
     if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
       const r = statusOverflowMenu.getBoundingClientRect();
       if (r && r.height > 0) {
+        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
+        return;
+      }
+    }
+    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden')) {
+      const r = cliFilterBar.getBoundingClientRect();
+      if (r && r.height > 0 && (window.innerHeight - r.top) < 220) {
         floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
         return;
       }
@@ -12530,14 +12559,47 @@
     }
   }
 
-  async function executeInlinePromptQuery() {
+  async function executeInlinePromptQuery(overrideOpts) {
     if (!currentInlinePromptContext) return;
     await ensureFeature('ai');
 
     const ctx = currentInlinePromptContext;
+    const bypassIntentRouter = !!(overrideOpts && typeof overrideOpts === 'object' && overrideOpts.bypassIntentRouter === true) || !!ctx.bypassIntentRouter;
     const rawInstruction = inlinePromptInput.value.trim();
     let instruction = rawInstruction;
     let isDiagramRoute = false;
+    let routedIntentMeta = null;
+    const originalCtxSnapshot = {
+      tabId: ctx.tabId,
+      target: ctx.target ? Object.assign({}, ctx.target) : null,
+      insertPos: ctx.insertPos,
+      textAtOpen: ctx.textAtOpen,
+      targetRaw: ctx.targetRaw,
+      caret: ctx.caret,
+      seenStart: ctx.seenStart,
+      seenEnd: ctx.seenEnd,
+      recordInstruction: !!ctx.recordInstruction,
+      onSubmit: ctx.onSubmit || null,
+      mode: 'ask',
+      diagramMode: false,
+      bypassIntentRouter: true
+    };
+    const runIntentOverride = (historyId, routedFrom, undoFn) => {
+      if (typeof undoFn === 'function') {
+        try { undoFn(); } catch (e) { console.warn('Intent override undo failed:', e); }
+      }
+      if (window.IntentRouter && typeof window.IntentRouter.recordCorrection === 'function') {
+        window.IntentRouter.recordCorrection(historyId, 'ask_ai', {
+          text: rawInstruction,
+          route: routedFrom
+        });
+      }
+      currentInlinePromptContext = Object.assign({}, originalCtxSnapshot, {
+        target: originalCtxSnapshot.target ? Object.assign({}, originalCtxSnapshot.target) : null
+      });
+      if (inlinePromptInput) inlinePromptInput.value = rawInstruction;
+      executeInlinePromptQuery({ bypassIntentRouter: true });
+    };
     const forceSykiDiagram = !ctx.onSubmit && ctx.mode !== 'rewrite' && Boolean(ctx.diagramMode);
     if (forceSykiDiagram) {
       isDiagramRoute = true;
@@ -12592,7 +12654,7 @@
     }
 
     // Intent Router (Decision Model + UI State + History): fast-route natural language before LLM checks
-    if (!forceSykiDiagram && !ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
+    if (!bypassIntentRouter && !forceSykiDiagram && !ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
       const routerEnabled = !!(config && config.action && config.action.enabled !== false && config.action.intentRouter !== false);
       if (routerEnabled) {
         const uiState = {
@@ -12618,22 +12680,68 @@
           const wb = ensureSearchWorkbench();
           const canMeaning = !!(config && config.semantic && config.semantic.enabled);
           if (wb) wb.openForRpc({ mode: canMeaning ? 'meaning' : 'exact', query: routed.query || rawInstruction });
-          showMessage(t(canMeaning ? 'intentRoutedSearchSemantic' : 'intentRoutedSearchGrep'), 2500);
+          showMessage(t(canMeaning ? 'intentRoutedSearchSemantic' : 'intentRoutedSearchGrep'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (wb && typeof wb.close === 'function') wb.close();
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'search_grep') {
           closeInlinePromptBar();
           const wb = ensureSearchWorkbench();
           if (wb) wb.openForRpc({ mode: 'exact', query: routed.query || rawInstruction });
-          showMessage(t('intentRoutedSearchGrep'), 2500);
+          showMessage(t('intentRoutedSearchGrep'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (wb && typeof wb.close === 'function') wb.close();
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'send_agent') {
+          const wasAgentOpen = isSplitMode && secondaryViewMode === 'agent';
           closeInlinePromptBar();
           await openAgentPane();
           const ctrl = ensureAgentController();
-          const sent = ctrl && typeof ctrl.sendTextToActive === 'function' ? ctrl.sendTextToActive(rawInstruction) : false;
-          showMessage(t(sent ? 'intentRoutedSendAgent' : 'intentRoutedSendAgentNoSession'), 3000);
+          const activeSession = ctrl && typeof ctrl.getActiveSession === 'function' ? ctrl.getActiveSession() : null;
+          const hasActiveSession = !!(activeSession && activeSession.running);
+          const undoAgent = () => {
+            if (!wasAgentOpen && isSplitMode && secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') {
+              closeSecondaryPane();
+            }
+          };
+          if (hasActiveSession) {
+            showMessage(t('intentRoutedSendAgent'), 0, {
+              actions: [
+                {
+                  label: t('intentSendToAgentConfirm'),
+                  onClick: () => {
+                    if (ctrl && typeof ctrl.sendTextToActive === 'function') {
+                      ctrl.sendTextToActive(rawInstruction);
+                    }
+                  }
+                },
+                {
+                  label: t('intentOverrideAskAi'),
+                  secondary: true,
+                  onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+                }
+              ]
+            });
+          } else {
+            showMessage(t('intentRoutedSendAgentNoSession'), 0, {
+              action: {
+                label: t('intentOverrideAskAi'),
+                onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+              }
+            });
+          }
           return;
         }
         if (routed.route === 'run_cli') {
@@ -12642,24 +12750,44 @@
           if (cliFilterInput) {
             cliFilterInput.value = rawInstruction;
             if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped();
+            if (typeof cliFilterInput.focus === 'function') cliFilterInput.focus();
           }
-          showMessage(t('intentRoutedRunCli'), 2500);
-          generateAiCliCommand();
+          showMessage(t('intentRoutedRunCli'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (typeof closeCliFilterBar === 'function') closeCliFilterBar();
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'infographic') {
           closeInlinePromptBar();
-          showMessage(t('intentRoutedInfographic'), 2500);
-          generateImageFromMermaid();
+          const imgReqId = await generateImageFromMermaid();
+          showMessage(t('intentRoutedInfographic'), 0, {
+            action: {
+              label: t('intentOverrideAskAi'),
+              onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
+                if (imgReqId && typeof cancelImageRead === 'function') {
+                  cancelImageRead(imgReqId, { silent: true });
+                }
+              })
+            }
+          });
           return;
         }
         if (routed.route === 'edit_note' && ctx.target && ctx.target.kind !== 'note' && ctx.target.kind !== 'none' && ctx.target.text) {
           ctx.mode = 'rewrite';
-          showMessage(t('intentRoutedEditNote'), 2200);
+          routedIntentMeta = { route: 'edit_note', historyId: routed.historyId };
         } else if (routed.route === 'diagram') {
           isDiagramRoute = true;
-          instruction = `Mermaid図（flowchart / sequenceDiagram / erDiagram 等）で簡潔に図解してください。コードブロック \`\`\`mermaid ... \`\`\` を含めてください。\n\n${rawInstruction}`;
-          showMessage(t('intentRoutedDiagram'), 2200);
+          routedIntentMeta = { route: 'diagram', historyId: routed.historyId };
+          const targetHint = (ctx.target && ctx.target.text) || '';
+          const isJaDiagram = isJapanesePromptContext(`${targetHint}\n${rawInstruction}`);
+          instruction = isJaDiagram
+            ? `Mermaid図（flowchart / sequenceDiagram / erDiagram 等）で簡潔に図解してください。コードブロック \`\`\`mermaid ... \`\`\` を含めてください。\n\n${rawInstruction}`
+            : `Create a concise Mermaid diagram (such as flowchart, sequenceDiagram, or erDiagram) illustrating the request. Include a \`\`\`mermaid ... \`\`\` code block.\n\n${rawInstruction}`;
         }
       }
     }
@@ -12677,6 +12805,9 @@
     }
     if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
       if (liteDownloading) return;
+      if (bypassIntentRouter && typeof inlinePromptBar !== 'undefined' && inlinePromptBar) {
+        inlinePromptBar.classList.remove('hidden');
+      }
       setInlinePromptChoiceState(false);
       setInlinePromptSetupState(true);
       if (btnInlinePromptSetup) btnInlinePromptSetup.focus();
@@ -12720,6 +12851,9 @@
 
     // The first request to a cloud host asks once, here in the bar (general.cloudConsent); nothing is written into the note before the answer.
     if (!forceSykiDiagram && needsCloudConsent()) {
+      if (bypassIntentRouter && typeof inlinePromptBar !== 'undefined' && inlinePromptBar) {
+        inlinePromptBar.classList.remove('hidden');
+      }
       setInlinePromptConsent(true);
       if (btnInlinePromptConsentAllow) btnInlinePromptConsentAllow.focus();
       return;
@@ -12805,6 +12939,8 @@
       }
       updateStatusBar();
 
+      let landedRewriteText = null;
+      const isRoutedEditNote = !!(routedIntentMeta && routedIntentMeta.route === 'edit_note');
       registerPendingLLMRequest(reqId, {
         tabId: curTab.id,
         tabPath: curTab.path || '',
@@ -12821,6 +12957,8 @@
         baseline: baseline,
         persistRestore: originalText,
         isRewrite: true,
+        keepInteractiveToast: isRoutedEditNote,
+        onResultApplied: isRoutedEditNote ? (text) => { landedRewriteText = text; } : undefined,
         injectedNerves: nerveApplied.injectedNerves,
         nerveVersion: nerveApplied.nerveVersion,
         slot: nerveApplied.slot,
@@ -12830,7 +12968,30 @@
       });
 
       updateLLMIndicator();
-      showMessage(t('rewriteInProgress'), 3000);
+      if (isRoutedEditNote) {
+        const editHistoryId = routedIntentMeta.historyId;
+        showMessage(t('intentRoutedEditNote'), 0, {
+          action: {
+            label: t('intentOverrideAskAi'),
+            onClick: () => runIntentOverride(editHistoryId, 'edit_note', () => {
+              const cancelled = typeof cancelRewriteRequest === 'function' ? cancelRewriteRequest(reqId, { silent: true }) : false;
+              if (!cancelled && typeof landedRewriteText === 'string' && landedRewriteText && typeof applyAnchorReplacement === 'function') {
+                applyAnchorReplacement(curTab.id, landedRewriteText, originalText, baseline);
+              }
+              const ed = editorForTab(curTab.id);
+              if (ed && typeof ed.setSelectionRange === 'function') {
+                const restoreStart = span.start;
+                const restoreEnd = span.start + originalText.length;
+                if (ed.value.substring(restoreStart, restoreEnd) === originalText) {
+                  ed.setSelectionRange(restoreStart, restoreEnd);
+                }
+              }
+            })
+          }
+        });
+      } else {
+        showMessage(t('rewriteInProgress'), 3000);
+      }
 
       if (window.backend && window.backend.queryLLMAsync) {
         window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(routedRewrite.cfg));
@@ -12947,7 +13108,9 @@
     updateStatusBar();
     closeInlinePromptBar();
 
-    const askReqId = startLlmTask({
+    let landedDiagramText = null;
+    const isRoutedDiagram = !!(routedIntentMeta && routedIntentMeta.route === 'diagram');
+    const askReqId = await startLlmTask({
       tabId: curTab.id,
       prompt: askPromptToSend,
       piiMappings: askPiiMappings,
@@ -12962,6 +13125,8 @@
       wrapResult: wrapResult,
       wrapError: wrapError,
       restoreOnError: true,
+      keepInteractiveToast: isRoutedDiagram,
+      onResultApplied: isRoutedDiagram ? (text) => { landedDiagramText = text; } : undefined,
       baseline: baseline,
       persistRestore: '',
       onFailure: (errorText) => showAskFailure({
@@ -12985,6 +13150,20 @@
         }
       } : undefined
     });
+    if (isRoutedDiagram) {
+      const diagramHistoryId = routedIntentMeta.historyId;
+      showMessage(t('intentRoutedDiagram'), 0, {
+        action: {
+          label: t('intentOverrideAskAi'),
+          onClick: () => runIntentOverride(diagramHistoryId, 'diagram', () => {
+            const cancelled = askReqId && typeof cancelLlmTask === 'function' ? cancelLlmTask(askReqId, { silent: true }) : false;
+            if (!cancelled && typeof landedDiagramText === 'string' && landedDiagramText && typeof applyAnchorReplacement === 'function') {
+              applyAnchorReplacement(curTab.id, landedDiagramText, '', baseline);
+            }
+          })
+        }
+      });
+    }
   }
 
   // AI Typo, Mistake & Context Correction (Alt+C / Cmd+Shift+C)
@@ -14410,7 +14589,7 @@ OUTPUT FORMAT:
   async function generateImageFromMermaid() {
     clearGhostText();
     const { editor, tab: curTab, previewPane: targetPreviewPane } = getActivePaneTarget();
-    if (!curTab || !editor) return;
+    if (!curTab || !editor) return null;
 
     const selStart = editor.selectionStart;
     const selEnd = editor.selectionEnd;
@@ -14439,7 +14618,7 @@ OUTPUT FORMAT:
     }
     if (!sourceText) {
       showMessage(t('noMermaidFound'), 4000);
-      return;
+      return null;
     }
 
     // Ensure Gemini endpoint is used for image generation (do not inherit local vision baseUrl)
@@ -14460,18 +14639,18 @@ OUTPUT FORMAT:
     ]);
     if (!apiKey && (!window.backend || !window.backend.generateImageAsync)) {
       showMessage(t('geminiKeyRequired'), 4000);
-      return;
+      return null;
     }
 
     if (!window.InfographicPrompt) {
       try {
         await ensureFeature('ai');
       } catch (e) {
-        return;
+        return null;
       }
     }
     const infoPromptMod = window.InfographicPrompt;
-    if (!infoPromptMod) return;
+    if (!infoPromptMod) return null;
 
     const reqId = genReqId('img_');
     const anchorId = `[${t('generatingImageAnchor')}]`;
@@ -14548,6 +14727,7 @@ OUTPUT FORMAT:
         window.__onLLMResult(reqId, `![Generated Diagram](https://placehold.co/800x450/252526/ffffff?text=Gemini+Infographic)`, '');
       }, 2500);
     }
+    return reqId;
   }
 
   async function generateImagePromptFromMermaid() {
