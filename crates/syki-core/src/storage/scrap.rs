@@ -106,8 +106,11 @@ impl ScrapStore {
         }
         file.write_all(entry.as_bytes())?;
         file.sync_all()?;
-        crate::search::invalidate_search_cache(&resolved_dir);
-        crate::semindex::invalidate_semantic_freshness_cache(&resolved_dir);
+        #[cfg(feature = "full")]
+        {
+            crate::search::invalidate_search_cache(&resolved_dir);
+            crate::semindex::invalidate_semantic_freshness_cache(&resolved_dir);
+        }
         Ok(target)
     }
 
@@ -143,10 +146,13 @@ impl ScrapStore {
         }
         let updated = content.replacen(marker, replacement, 1);
         crate::storage::atomic::write_atomic_bytes(scrap_path, updated.as_bytes())?;
-        if let Some(parent) = scrap_path.parent() {
-            crate::search::invalidate_search_cache(parent);
+        #[cfg(feature = "full")]
+        {
+            if let Some(parent) = scrap_path.parent() {
+                crate::search::invalidate_search_cache(parent);
+            }
+            crate::semindex::invalidate_semantic_freshness_cache_for_path(scrap_path);
         }
-        crate::semindex::invalidate_semantic_freshness_cache_for_path(scrap_path);
         Ok(true)
     }
 }

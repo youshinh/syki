@@ -234,11 +234,20 @@ function makeFakeDom() {
     assert.match(indexHtml, /id="stat-high-contrast"[^>]*class="[^"]*\bhidden\b/, '#stat-high-contrast must start hidden in index.html');
     assert.match(indexHtml, /id="stat-pii"[^>]*class="[^"]*\bhidden\b/, '#stat-pii must start hidden in index.html');
 
-    // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with both options
+    // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with all five options
     assert.match(indexHtml, /id="stat-encoding"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="encoding-popover"/, '#stat-encoding must expose popover ARIA attributes');
     assert.match(indexHtml, /id="encoding-popover"[^>]*role="dialog"/, '#encoding-popover dialog must exist in index.html');
     assert.match(indexHtml, /id="encoding-opt-utf8"[^>]*data-encoding="UTF-8"/, '#encoding-opt-utf8 must exist');
     assert.match(indexHtml, /id="encoding-opt-sjis"[^>]*data-encoding="Shift_JIS"/, '#encoding-opt-sjis must exist');
+    assert.match(indexHtml, /id="encoding-opt-eucjp"[^>]*data-encoding="EUC-JP"/, '#encoding-opt-eucjp must exist');
+    assert.match(indexHtml, /id="encoding-opt-utf16le"[^>]*data-encoding="UTF-16LE"/, '#encoding-opt-utf16le must exist');
+    assert.match(indexHtml, /id="encoding-opt-utf16be"[^>]*data-encoding="UTF-16BE"/, '#encoding-opt-utf16be must exist');
+
+    // bindDeferredPopovers queries all .encoding-popover-opt buttons dynamically and focuses active encoding
+    const bindPopMatch = appJs.match(/function bindDeferredPopovers\(\)\s*\{[\s\S]*?\n  \}/);
+    assert.ok(bindPopMatch, 'bindDeferredPopovers() must exist in app.js');
+    assert.match(bindPopMatch[0], /encodingPopover\.querySelectorAll\(['"]\.encoding-popover-opt['"]\)/, 'bindDeferredPopovers must query all .encoding-popover-opt buttons');
+    assert.match(bindPopMatch[0], /encodingOpts\.find\(/, 'bindDeferredPopovers initialFocus must match active encoding from encodingOpts');
 
     // Direct one-click toggleEncoding() binding on #stat-encoding must be removed
     assert.ok(!/statEncoding\.onclick\s*=\s*\(\)\s*=>\s*toggleEncoding\(\)/.test(appJs), 'statEncoding must not bind one-click toggleEncoding()');
@@ -276,13 +285,32 @@ function makeFakeDom() {
     assert.strictEqual(renderCalls, 0);
     assert.strictEqual(toasts.length, 0);
 
-    // Selecting different encoding mutates tab.encoding and marks tab dirty
-    assert.strictEqual(setEncoding('Shift_JIS'), true, 'picking Shift_JIS must switch encoding');
-    assert.strictEqual(tab.encoding, 'Shift_JIS');
-    assert.strictEqual(tab.isDirty, true, 'tab.isDirty must become true when encoding changed');
-    assert.strictEqual(statEncoding.textContent, 'Shift_JIS');
-    assert.strictEqual(renderCalls, 1);
-    assert.strictEqual(toasts.length, 1);
+    // Selecting unsupported encodings is a complete no-op without mutating tab
+    for (const invalid of ['ISO-8859-1', 'utf-8', '', null, undefined, 123]) {
+      assert.strictEqual(setEncoding(invalid), false, `unsupported encoding ${String(invalid)} must be a no-op`);
+    }
+    assert.strictEqual(tab.encoding, 'UTF-8');
+    assert.strictEqual(tab.isDirty, false, 'tab.isDirty must remain false after unsupported encodings');
+    assert.strictEqual(statEncoding.textContent, 'UTF-8');
+    assert.strictEqual(renderCalls, 0);
+    assert.strictEqual(toasts.length, 0);
+
+    // Selecting each supported encoding mutates tab.encoding, updates #stat-encoding, and marks tab dirty
+    const transitions = ['Shift_JIS', 'EUC-JP', 'UTF-16LE', 'UTF-16BE', 'UTF-8'];
+    transitions.forEach((enc, i) => {
+      tab.isDirty = false;
+      assert.strictEqual(setEncoding(enc), true, `picking ${enc} must switch encoding`);
+      assert.strictEqual(tab.encoding, enc);
+      assert.strictEqual(tab.isDirty, true, `tab.isDirty must become true when switching to ${enc}`);
+      assert.strictEqual(statEncoding.textContent, enc);
+      assert.strictEqual(renderCalls, i + 1);
+      assert.strictEqual(toasts.length, i + 1);
+      assert.strictEqual(toasts[i], `encodingSwitched:${enc}`);
+      // Picking the now-active encoding again is a no-op
+      assert.strictEqual(setEncoding(enc), false, `picking active ${enc} again must be a no-op`);
+      assert.strictEqual(renderCalls, i + 1);
+      assert.strictEqual(toasts.length, i + 1);
+    });
 
     console.log('PASS: contextual status bar toggles and guarded encoding selection behave as expected');
   }

@@ -26,6 +26,8 @@
 
   const BREAKER_PREFIX = 'syki:plugin:boot:';
   const DEFAULT_CALLBACK_TIMEOUT_MS = 30000;
+  const DEFAULT_INIT_TIMEOUT_MS = 15000;
+  const DEFAULT_MAX_CONCURRENT_LOADS = 4;
   const SHADOW_SLOTS = new Set(['side-panel', 'floating', 'modal']);
   const ALLOWED_EXACT_PERMISSIONS = new Set([
     'llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty',
@@ -177,6 +179,13 @@
     return err;
   }
 
+  function createInitTimeoutError(pluginId, timeoutMs) {
+    const err = new Error('Plugin "' + pluginId + '" initialization timed out after ' + timeoutMs + 'ms');
+    err.name = 'TimeoutError';
+    err.code = 'INIT_TIMEOUT';
+    return err;
+  }
+
   function resolveTimeoutMs(val, fallback) {
     if (typeof val === 'number' && Number.isFinite(val) && val > 0) {
       return val;
@@ -325,7 +334,7 @@
     return null;
   }
 
-  function renderDeclarativeNode(desc, hostEl, hostApi, invokeCallback, depth) {
+  function renderDeclarativeNode(desc, hostEl, hostApi, invokeCallback, depth, onCallbackError) {
     const d = depth || 0;
     if (d > 16 || !desc || typeof desc !== 'object') return null;
     const el = createElementForPanel(hostEl, hostApi, desc.tag);
@@ -348,14 +357,30 @@
       }
     }
     if (typeof invokeCallback === 'function' && typeof el.addEventListener === 'function') {
+      const safeInvoke = function (callbackId, args) {
+        try {
+          const res = invokeCallback(callbackId, args);
+          if (res && typeof res.catch === 'function') {
+            res.catch(function (err) {
+              if (typeof onCallbackError === 'function') {
+                onCallbackError(err);
+              }
+            });
+          }
+        } catch (err) {
+          if (typeof onCallbackError === 'function') {
+            onCallbackError(err);
+          }
+        }
+      };
       if (desc.onClickId) {
         el.addEventListener('click', function () {
-          invokeCallback(desc.onClickId, [{ type: 'click', value: el.value }]);
+          safeInvoke(desc.onClickId, [{ type: 'click', value: el.value }]);
         });
       }
       if (desc.onInputId) {
         el.addEventListener('input', function () {
-          invokeCallback(desc.onInputId, [{ type: 'input', value: el.value }]);
+          safeInvoke(desc.onInputId, [{ type: 'input', value: el.value }]);
         });
       }
       if (desc.onSubmitId) {
@@ -370,13 +395,13 @@
               values[key] = inp.value;
             }
           }
-          invokeCallback(desc.onSubmitId, [{ type: 'submit', values }]);
+          safeInvoke(desc.onSubmitId, [{ type: 'submit', values }]);
         });
       }
     }
     if (Array.isArray(desc.children) && typeof el.appendChild === 'function') {
       for (let i = 0; i < desc.children.length; i += 1) {
-        const childEl = renderDeclarativeNode(desc.children[i], hostEl, hostApi, invokeCallback, d + 1);
+        const childEl = renderDeclarativeNode(desc.children[i], hostEl, hostApi, invokeCallback, d + 1, onCallbackError);
         if (childEl) el.appendChild(childEl);
       }
     }
@@ -646,6 +671,11 @@
         }
       }
 
+      function onPanelCallbackError(err) {
+        if (isAbortError(err)) return;
+        recordError('panel:' + panelId, err);
+      }
+
       function applyDeclarativeDescriptor(desc) {
         if (!targetRoot || !desc || typeof desc !== 'object') return;
         const nodes = Array.isArray(desc.nodes) ? desc.nodes : null;
@@ -664,7 +694,7 @@
 
         if (nodes && typeof targetRoot.appendChild === 'function') {
           for (let i = 0; i < nodes.length; i += 1) {
-            const rendered = renderDeclarativeNode(nodes[i], hostEl, host, invokeCallback, 0);
+            const rendered = renderDeclarativeNode(nodes[i], hostEl, host, invokeCallback, 0, onPanelCallbackError);
             if (rendered) targetRoot.appendChild(rendered);
           }
         } else if (templateText !== null && typeof targetRoot.appendChild === 'function') {
@@ -1390,6 +1420,12 @@
     const customImporter = typeof opts.importer === 'function' ? opts.importer : null;
     const workerUrl = typeof opts.workerUrl === 'string' && opts.workerUrl.trim() ? opts.workerUrl.trim() : null;
     const callbackTimeoutMs = resolveTimeoutMs(opts.callbackTimeoutMs, DEFAULT_CALLBACK_TIMEOUT_MS);
+    const initTimeoutMs = resolveTimeoutMs(opts.initTimeoutMs, DEFAULT_INIT_TIMEOUT_MS);
+    const maxConcurrentLoads = (
+      typeof opts.maxConcurrentLoads === 'number' &&
+      Number.isFinite(opts.maxConcurrentLoads) &&
+      opts.maxConcurrentLoads >= 1
+    ) ? Math.floor(opts.maxConcurrentLoads) : DEFAULT_MAX_CONCURRENT_LOADS;
     const policyCheck = typeof opts.policyCheck === 'function'
       ? opts.policyCheck
       : function denyByDefault() { return false; };
@@ -1406,6 +1442,45 @@
     const records = new Map();
     const entriesById = new Map();
     const activeScopes = new Map();
+    const loadGenerations = new Map();
+    const inFlightLoads = new Map();
+    const breakerTokens = new Map();
+
+    function nextGeneration(id) {
+      const next = (loadGenerations.get(id) || 0) + 1;
+      loadGenerations.set(id, next);
+      return next;
+    }
+
+    function isCurrentGeneration(id, token) {
+      return loadGenerations.get(id) === token;
+    }
+
+    function releaseBreakerForToken(id, token) {
+      if (breakerTokens.get(id) === token) {
+        breakerTokens.delete(id);
+        if (breaker && typeof breaker.markReady === 'function') {
+          breaker.markReady(id);
+        }
+      }
+    }
+
+    function cancelInFlight(id) {
+      const inflight = inFlightLoads.get(id);
+      if (inflight) {
+        inFlightLoads.delete(id);
+        try { inflight.abort(); } catch (_) {}
+      }
+    }
+
+    function disposePluginResources(id) {
+      cancelInFlight(id);
+      const scope = activeScopes.get(id);
+      if (scope) {
+        activeScopes.delete(id);
+        try { scope.dispose(); } catch (_) {}
+      }
+    }
 
     function ensureRecord(entry) {
       const id = String(entry.id);
@@ -1440,6 +1515,8 @@
       const id = rec.id;
 
       if (entry.enabled === false) {
+        nextGeneration(id);
+        disposePluginResources(id);
         rec.status = 'disabled';
         rec.lastError = null;
         return Object.assign({}, rec);
@@ -1452,228 +1529,376 @@
         return Object.assign({}, rec);
       }
 
-      let grantedPermissions = [];
-      try {
-        const decision = await policyCheck(entry);
-        const allowed = (typeof decision === 'object' && decision !== null)
-          ? Boolean(decision.allowed)
-          : Boolean(decision);
-        if (!allowed) {
-          const isPendingApproval = Boolean(
-            decision && typeof decision === 'object' && decision.status === 'pending_approval'
+      const token = nextGeneration(id);
+      cancelInFlight(id);
+
+      let aborted = false;
+      let scope = null;
+      let onCancel = null;
+      const inflightEntry = {
+        token,
+        get scope() { return scope; },
+        abort() {
+          if (aborted) return;
+          aborted = true;
+          if (onCancel) {
+            const fn = onCancel;
+            onCancel = null;
+            try { fn(); } catch (_) {}
+          }
+          if (scope) {
+            try { scope.dispose(); } catch (_) {}
+          }
+          releaseBreakerForToken(id, token);
+        },
+      };
+      inFlightLoads.set(id, inflightEntry);
+
+      function isSuperseded() {
+        return aborted || !isCurrentGeneration(id, token) || Boolean(scope && scope.isDisposed());
+      }
+
+      function clearInFlight() {
+        if (inFlightLoads.get(id) === inflightEntry) {
+          inFlightLoads.delete(id);
+        }
+      }
+
+      function awaitWithInitGuard(promise, onAbortOrTimeout) {
+        return new Promise(function (resolve, reject) {
+          let settled = false;
+          let timer = null;
+
+          function cleanup() {
+            if (timer !== null) {
+              clearTimeout(timer);
+              timer = null;
+            }
+            if (onCancel === cancelHandler) {
+              onCancel = null;
+            }
+          }
+
+          function finish(ok, val) {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            if (ok) {
+              resolve(val);
+            } else {
+              reject(val);
+            }
+          }
+
+          function cancelHandler() {
+            if (typeof onAbortOrTimeout === 'function') {
+              try { onAbortOrTimeout(); } catch (_) {}
+            }
+            finish(false, createAbortError('Plugin "' + id + '" load cancelled'));
+          }
+
+          if (isSuperseded()) {
+            cancelHandler();
+            return;
+          }
+
+          onCancel = cancelHandler;
+
+          if (initTimeoutMs > 0) {
+            timer = setTimeout(function () {
+              if (typeof onAbortOrTimeout === 'function') {
+                try { onAbortOrTimeout(); } catch (_) {}
+              }
+              finish(false, createInitTimeoutError(id, initTimeoutMs));
+            }, initTimeoutMs);
+            if (timer && typeof timer.unref === 'function') {
+              timer.unref();
+            }
+          }
+
+          Promise.resolve(promise).then(
+            function (val) { finish(true, val); },
+            function (err) { finish(false, err); }
           );
-          rec.status = isPendingApproval ? 'pending_approval' : 'blocked';
-          rec.loadMs = 0;
+        });
+      }
+
+      try {
+        let grantedPermissions = [];
+        try {
+          const decision = await policyCheck(entry);
+          if (isSuperseded()) {
+            return Object.assign({}, records.get(id) || rec);
+          }
+          const allowed = (typeof decision === 'object' && decision !== null)
+            ? Boolean(decision.allowed)
+            : Boolean(decision);
+          if (!allowed) {
+            const isPendingApproval = Boolean(
+              decision && typeof decision === 'object' && decision.status === 'pending_approval'
+            );
+            rec.status = isPendingApproval ? 'pending_approval' : 'blocked';
+            rec.loadMs = 0;
+            if (decision && typeof decision === 'object' && decision.sha256) {
+              rec.sha256 = String(decision.sha256);
+            }
+            if (decision && typeof decision === 'object' && Array.isArray(decision.requestedPermissions)) {
+              rec.requestedPermissions = filterAllowedPermissions(decision.requestedPermissions);
+            }
+            rec.grantedPermissions = [];
+            rec.policyReason = (decision && decision.reason)
+              ? String(decision.reason)
+              : (isPendingApproval ? 'Approval required' : 'Blocked by policy');
+            rec.lastError = rec.policyReason;
+            return Object.assign({}, rec);
+          }
           if (decision && typeof decision === 'object' && decision.sha256) {
             rec.sha256 = String(decision.sha256);
           }
-          if (decision && typeof decision === 'object' && Array.isArray(decision.requestedPermissions)) {
-            rec.requestedPermissions = filterAllowedPermissions(decision.requestedPermissions);
+          if (decision && typeof decision === 'object' && Array.isArray(decision.permissions)) {
+            grantedPermissions = filterAllowedPermissions(decision.permissions);
+          } else if (Array.isArray(entry.grantedPermissions)) {
+            grantedPermissions = filterAllowedPermissions(entry.grantedPermissions);
           }
+          rec.grantedPermissions = grantedPermissions.slice();
+          rec.policyReason = null;
+        } catch (err) {
+          if (isSuperseded()) {
+            return Object.assign({}, records.get(id) || rec);
+          }
+          rec.status = 'blocked';
+          rec.loadMs = 0;
           rec.grantedPermissions = [];
-          rec.policyReason = (decision && decision.reason)
-            ? String(decision.reason)
-            : (isPendingApproval ? 'Approval required' : 'Blocked by policy');
+          rec.policyReason = formatError(err);
           rec.lastError = rec.policyReason;
           return Object.assign({}, rec);
         }
-        if (decision && typeof decision === 'object' && decision.sha256) {
-          rec.sha256 = String(decision.sha256);
+
+        if (isSuperseded()) {
+          return Object.assign({}, records.get(id) || rec);
         }
-        if (decision && typeof decision === 'object' && Array.isArray(decision.permissions)) {
-          grantedPermissions = filterAllowedPermissions(decision.permissions);
-        } else if (Array.isArray(entry.grantedPermissions)) {
-          grantedPermissions = filterAllowedPermissions(entry.grantedPermissions);
+
+        // Dispose any stale scope (and terminate any existing worker) before starting fresh.
+        if (activeScopes.has(id)) {
+          try { activeScopes.get(id).dispose(); } catch (_) {}
+          activeScopes.delete(id);
         }
-        rec.grantedPermissions = grantedPermissions.slice();
-        rec.policyReason = null;
-      } catch (err) {
-        rec.status = 'blocked';
-        rec.loadMs = 0;
-        rec.grantedPermissions = [];
-        rec.policyReason = formatError(err);
-        rec.lastError = rec.policyReason;
-        return Object.assign({}, rec);
-      }
 
-      // Dispose any stale scope (and terminate any existing worker) before starting fresh.
-      if (activeScopes.has(id)) {
-        try { activeScopes.get(id).dispose(); } catch (_) {}
-        activeScopes.delete(id);
-      }
+        const url = overrideUrl || entry.url || pluginModuleUrl(id, entry.rev !== undefined ? entry.rev : 1);
+        const startedAt = now();
+        if (breaker && typeof breaker.markStarting === 'function') {
+          breaker.markStarting(id);
+          breakerTokens.set(id, token);
+        }
 
-      const url = overrideUrl || entry.url || pluginModuleUrl(id, entry.rev !== undefined ? entry.rev : 1);
-      const startedAt = now();
-      if (breaker && typeof breaker.markStarting === 'function') {
-        breaker.markStarting(id);
-      }
-
-      let scope = null;
-      rec.lastError = null;
-      try {
-        scope = createPluginScope(id, hostApi, {
-          permissions: grantedPermissions,
-          callbackTimeoutMs,
-          onError(err) {
-            rec.lastError = formatError(err);
-          },
-        });
-
-        if (customImporter) {
-          const mod = await customImporter(url);
-          const modName = (mod && mod.default && typeof mod.default.name === 'string' && mod.default.name.trim())
-            ? mod.default.name.trim()
-            : ((mod && typeof mod.name === 'string' && mod.name.trim()) ? mod.name.trim() : '');
-          if (modName) rec.name = modName;
-          const initFn = resolveInitFn(mod);
-          if (!initFn) {
-            throw new Error('Plugin module does not export an init(api) function');
-          }
-          const maybeDisposable = await initFn(scope.api);
-          if (maybeDisposable) {
-            scope.track(maybeDisposable);
-          }
-        } else {
-          const spawned = spawnPluginWorker(workerUrl);
-          scope.track(function terminateWorker() {
-            spawned.terminate();
-          });
-
-          let initSettled = false;
-          let initResolve = null;
-          let initReject = null;
-          const initPromise = new Promise(function (resolve, reject) {
-            initResolve = resolve;
-            initReject = reject;
-          });
-
-          let activeCallbacks = false;
-          scope.connectPort(spawned.hostPort, {
+        rec.lastError = null;
+        try {
+          scope = createPluginScope(id, hostApi, {
+            permissions: grantedPermissions,
             callbackTimeoutMs,
-            onActivityChange(busy) {
-              activeCallbacks = Boolean(busy);
-              if (initSettled) {
-                spawned.setIdle(!activeCallbacks);
+            onError(err) {
+              if (isCurrentGeneration(id, token) && records.get(id) === rec) {
+                rec.lastError = formatError(err);
               }
             },
           });
 
-          listenPort(spawned.hostPort, function onLoadLifecycle(msg) {
-            if (initSettled || !msg || typeof msg !== 'object') return;
-            if (msg.type === 'loaded') {
-              initSettled = true;
-              if (typeof msg.name === 'string' && msg.name.trim()) {
-                rec.name = msg.name.trim();
-              }
-              initResolve();
-            } else if (msg.type === 'loadError') {
-              initSettled = true;
-              initReject(deserializeError(msg.error, 'Plugin error'));
-            }
-          });
-
-          function handlePostInitFailure(err) {
-            if (!scope || scope.isDisposed()) return;
+          if (isSuperseded()) {
             scope.dispose();
-            if (activeScopes.get(id) === scope) {
-              activeScopes.delete(id);
-            }
-            rec.status = 'error';
-            rec.lastError = formatError(err);
-            if (typeof hostApi.toast === 'function') {
-              try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
-            }
+            return Object.assign({}, records.get(id) || rec);
           }
 
-          const onWorkerError = function (ev) {
-            const err = ev instanceof Error ? ev : new Error((ev && ev.message) || 'Plugin worker error');
-            if (!initSettled) {
-              initSettled = true;
-              initReject(err);
-            } else {
-              handlePostInitFailure(err);
+          if (customImporter) {
+            await awaitWithInitGuard((async function runCustomImporter() {
+              const mod = await customImporter(url);
+              if (isSuperseded()) return;
+              const modName = (mod && mod.default && typeof mod.default.name === 'string' && mod.default.name.trim())
+                ? mod.default.name.trim()
+                : ((mod && typeof mod.name === 'string' && mod.name.trim()) ? mod.name.trim() : '');
+              if (modName) rec.name = modName;
+              const initFn = resolveInitFn(mod);
+              if (!initFn) {
+                throw new Error('Plugin module does not export an init(api) function');
+              }
+              const maybeDisposable = await initFn(scope.api);
+              if (maybeDisposable) {
+                scope.track(maybeDisposable);
+              }
+            })());
+            if (isSuperseded()) {
+              scope.dispose();
+              return Object.assign({}, records.get(id) || rec);
             }
-          };
+          } else {
+            const spawned = spawnPluginWorker(workerUrl);
+            scope.track(function terminateWorker() {
+              spawned.terminate();
+            });
 
-          if (typeof spawned.worker.on === 'function') {
-            spawned.worker.on('error', onWorkerError);
-            spawned.worker.on('exit', function (code) {
-              if (!initSettled) {
+            let initSettled = false;
+            let initResolve = null;
+            let initReject = null;
+            const initPromise = new Promise(function (resolve, reject) {
+              initResolve = resolve;
+              initReject = reject;
+            });
+
+            let activeCallbacks = false;
+            scope.connectPort(spawned.hostPort, {
+              callbackTimeoutMs,
+              onActivityChange(busy) {
+                activeCallbacks = Boolean(busy);
+                if (initSettled) {
+                  spawned.setIdle(!activeCallbacks);
+                }
+              },
+            });
+
+            listenPort(spawned.hostPort, function onLoadLifecycle(msg) {
+              if (initSettled || !msg || typeof msg !== 'object') return;
+              if (msg.type === 'loaded') {
                 initSettled = true;
-                initReject(new Error('Plugin worker exited prematurely (code ' + code + ')'));
-              } else {
-                handlePostInitFailure(new Error('Plugin worker exited unexpectedly (code ' + code + ')'));
+                if (!isSuperseded() && typeof msg.name === 'string' && msg.name.trim()) {
+                  rec.name = msg.name.trim();
+                }
+                initResolve();
+              } else if (msg.type === 'loadError') {
+                initSettled = true;
+                initReject(deserializeError(msg.error, 'Plugin error'));
               }
             });
-          } else if (typeof spawned.worker.addEventListener === 'function') {
-            spawned.worker.addEventListener('error', onWorkerError);
-          } else {
-            spawned.worker.onerror = onWorkerError;
+
+            function handlePostInitFailure(err) {
+              if (!scope || scope.isDisposed() || !isCurrentGeneration(id, token)) return;
+              scope.dispose();
+              if (activeScopes.get(id) === scope) {
+                activeScopes.delete(id);
+              }
+              if (records.get(id) !== rec) return;
+              rec.status = 'error';
+              rec.lastError = formatError(err);
+              if (typeof hostApi.toast === 'function') {
+                try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
+              }
+            }
+
+            const onWorkerError = function (ev) {
+              const err = ev instanceof Error ? ev : new Error((ev && ev.message) || 'Plugin worker error');
+              if (!initSettled) {
+                initSettled = true;
+                initReject(err);
+              } else {
+                handlePostInitFailure(err);
+              }
+            };
+
+            if (typeof spawned.worker.on === 'function') {
+              spawned.worker.on('error', onWorkerError);
+              spawned.worker.on('exit', function (code) {
+                if (!initSettled) {
+                  initSettled = true;
+                  initReject(new Error('Plugin worker exited prematurely (code ' + code + ')'));
+                } else {
+                  handlePostInitFailure(new Error('Plugin worker exited unexpectedly (code ' + code + ')'));
+                }
+              });
+            } else if (typeof spawned.worker.addEventListener === 'function') {
+              spawned.worker.addEventListener('error', onWorkerError);
+            } else {
+              spawned.worker.onerror = onWorkerError;
+            }
+
+            let resolvedModuleUrl = url;
+            if (spawned.kind === 'web' && typeof location !== 'undefined' && location && location.href) {
+              try {
+                resolvedModuleUrl = new URL(url, location.href).href;
+              } catch (_) {}
+            }
+
+            spawned.worker.postMessage(
+              {
+                type: 'init',
+                pluginId: id,
+                url: resolvedModuleUrl,
+                capabilities: sanitizeForClone(hostApi.capabilities || {}, 0),
+                locale: (hostApi.sys && hostApi.sys.locale) || 'ja',
+                port: spawned.workerPort,
+              },
+              [spawned.workerPort]
+            );
+
+            await awaitWithInitGuard(initPromise, function markInitSettled() {
+              initSettled = true;
+            });
+            if (isSuperseded()) {
+              scope.dispose();
+              return Object.assign({}, records.get(id) || rec);
+            }
+            spawned.setIdle(!activeCallbacks);
           }
 
-          let resolvedModuleUrl = url;
-          if (spawned.kind === 'web' && typeof location !== 'undefined' && location && location.href) {
-            try {
-              resolvedModuleUrl = new URL(url, location.href).href;
-            } catch (_) {}
+          if (isSuperseded()) {
+            scope.dispose();
+            return Object.assign({}, records.get(id) || rec);
           }
 
-          spawned.worker.postMessage(
-            {
-              type: 'init',
-              pluginId: id,
-              url: resolvedModuleUrl,
-              capabilities: sanitizeForClone(hostApi.capabilities || {}, 0),
-              locale: (hostApi.sys && hostApi.sys.locale) || 'ja',
-              port: spawned.workerPort,
-            },
-            [spawned.workerPort]
-          );
-
-          await initPromise;
-          if (scope.isDisposed()) {
-            return Object.assign({}, rec);
+          activeScopes.set(id, scope);
+          rec.status = 'active';
+          rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
+        } catch (err) {
+          const superseded = isSuperseded();
+          if (scope) {
+            try { scope.dispose(); } catch (_) {}
           }
-          spawned.setIdle(!activeCallbacks);
-        }
-
-        activeScopes.set(id, scope);
-        rec.status = 'active';
-        rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
-      } catch (err) {
-        if (scope) scope.dispose();
-        rec.status = 'error';
-        rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
-        rec.lastError = formatError(err);
-        if (typeof hostApi.toast === 'function') {
-          try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
+          if (superseded) {
+            return Object.assign({}, records.get(id) || rec);
+          }
+          rec.status = 'error';
+          rec.loadMs = Math.max(0, Math.round((now() - startedAt) * 1000) / 1000);
+          rec.lastError = formatError(err);
+          if (typeof hostApi.toast === 'function') {
+            try { hostApi.toast('[' + id + '] ' + rec.lastError, 'error'); } catch (_) {}
+          }
         }
       } finally {
-        if (breaker && typeof breaker.markReady === 'function') {
-          breaker.markReady(id);
-        }
+        clearInFlight();
+        releaseBreakerForToken(id, token);
       }
 
       return Object.assign({}, rec);
     }
 
     async function loadAll(entries) {
-      const list = Array.isArray(entries) ? entries : [];
-      for (let i = 0; i < list.length; i += 1) {
-        const entry = list[i];
-        if (!entry || !entry.id) continue;
-        await loadOne(entry);
+      const list = (Array.isArray(entries) ? entries : []).filter(function (entry) {
+        return Boolean(entry && entry.id);
+      });
+      if (list.length === 0) {
+        return getStatus();
       }
+      for (let i = 0; i < list.length; i += 1) {
+        ensureRecord(list[i]);
+      }
+      const concurrency = Math.min(maxConcurrentLoads, list.length);
+      let nextIndex = 0;
+      async function workerLoop() {
+        while (nextIndex < list.length) {
+          const idx = nextIndex;
+          nextIndex += 1;
+          await loadOne(list[idx]);
+        }
+      }
+      const workers = [];
+      for (let i = 0; i < concurrency; i += 1) {
+        workers.push(workerLoop());
+      }
+      await Promise.all(workers);
       return getStatus();
     }
 
     async function reload(pluginId, rev) {
       const id = String(pluginId);
-      const existingScope = activeScopes.get(id);
-      if (existingScope) {
-        existingScope.dispose();
-        activeScopes.delete(id);
-      }
+      nextGeneration(id);
+      disposePluginResources(id);
       const prevEntry = entriesById.get(id) || { id, name: id };
       const nextEntry = Object.assign({}, prevEntry, { rev });
       const url = pluginModuleUrl(id, rev);
@@ -1682,11 +1907,8 @@
 
     function unload(pluginId) {
       const id = String(pluginId);
-      const scope = activeScopes.get(id);
-      if (scope) {
-        scope.dispose();
-        activeScopes.delete(id);
-      }
+      nextGeneration(id);
+      disposePluginResources(id);
       const rec = records.get(id);
       if (rec) {
         rec.status = 'unloaded';
@@ -1695,18 +1917,19 @@
 
     function remove(pluginId) {
       const id = String(pluginId);
-      const scope = activeScopes.get(id);
-      if (scope) {
-        try { scope.dispose(); } catch (_) {}
-        activeScopes.delete(id);
-      }
+      nextGeneration(id);
+      disposePluginResources(id);
       records.delete(id);
       entriesById.delete(id);
     }
 
     function prune(validIds) {
       const keep = new Set(Array.isArray(validIds) ? validIds.map(String) : []);
-      for (const id of Array.from(records.keys())) {
+      const allIds = new Set();
+      for (const id of records.keys()) allIds.add(id);
+      for (const id of inFlightLoads.keys()) allIds.add(id);
+      for (const id of activeScopes.keys()) allIds.add(id);
+      for (const id of allIds) {
         if (!keep.has(id)) {
           remove(id);
         }
@@ -1714,12 +1937,22 @@
     }
 
     function disposeAll() {
+      const allIds = new Set();
+      for (const id of records.keys()) allIds.add(id);
+      for (const id of inFlightLoads.keys()) allIds.add(id);
+      for (const id of activeScopes.keys()) allIds.add(id);
+      for (const id of allIds) {
+        nextGeneration(id);
+      }
+      for (const id of Array.from(inFlightLoads.keys())) {
+        cancelInFlight(id);
+      }
       for (const scope of activeScopes.values()) {
         try { scope.dispose(); } catch (_) {}
       }
       activeScopes.clear();
       for (const rec of records.values()) {
-        if (rec.status === 'active') {
+        if (rec.status === 'active' || rec.status === 'pending') {
           rec.status = 'unloaded';
         }
       }

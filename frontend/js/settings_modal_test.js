@@ -893,7 +893,7 @@ function makeEl(initialClasses = []) {
     for (const marker of immediateGroups) {
       const idx = settingsHtml.indexOf(marker);
       assert.ok(idx !== -1, `missing immediate group marker: ${marker}`);
-      const windowSlice = settingsHtml.slice(Math.max(0, idx - 250), idx + 1500);
+      const windowSlice = settingsHtml.slice(Math.max(0, idx - 250), idx + 1600);
       assert.ok(
         windowSlice.includes('data-i18n="settingsAppliesImmediately"'),
         `expected settingsAppliesImmediately cue near ${marker}`

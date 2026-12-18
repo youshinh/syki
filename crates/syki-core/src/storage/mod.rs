@@ -11,13 +11,17 @@ pub mod atomic;
 pub mod config;
 pub mod note;
 pub mod scrap;
+#[cfg(feature = "full")]
 pub mod session;
+#[cfg(feature = "full")]
 pub mod watch;
 
 pub use config::{ConfigStore, JsonConfigStore};
 pub use note::{normalize_fs_path, NoteFileStore};
 pub use scrap::ScrapStore;
+#[cfg(feature = "full")]
 pub use session::{SessionSaveDurability, SessionStore};
+#[cfg(feature = "full")]
 pub use watch::ActiveFileWatcher;
 
 /// Content fingerprint of a byte blob: lowercase SHA-256 hex plus byte length.
@@ -25,6 +29,7 @@ pub use watch::ActiveFileWatcher;
 /// Every note read through [`NoteFileStore`] carries one, and every
 /// conflict-checked save compares against the signature the caller originally
 /// loaded, so an external edit is detected instead of silently clobbered.
+#[cfg(feature = "full")]
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct TextSignature {
     /// Lowercase, 64-character hex digest of the raw bytes.
@@ -33,6 +38,7 @@ pub struct TextSignature {
     pub byte_len: u64,
 }
 
+#[cfg(feature = "full")]
 impl TextSignature {
     /// Hashes `raw` and reports the digest together with its byte length.
     pub fn from_bytes(raw: &[u8]) -> Self {
@@ -54,6 +60,7 @@ impl TextSignature {
 
 /// A note as it exists on disk: where it came from, how it was decoded and
 /// the signature of the exact bytes that were read.
+#[cfg(feature = "full")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedNote {
     /// Path the bytes were read from.
@@ -108,6 +115,7 @@ pub(crate) fn fixture_path(name: &str) -> std::path::PathBuf {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "full")]
     #[test]
     fn text_signature_is_lowercase_64_hex_and_length_sensitive() {
         let sig = TextSignature::from_bytes(b"hello");
@@ -143,6 +151,7 @@ mod tests {
         assert!(storage_json.to_string().starts_with("json error: "));
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn signature_round_trips_through_json() {
         let sig = TextSignature::from_bytes(b"round trip");
