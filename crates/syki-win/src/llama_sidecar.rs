@@ -280,23 +280,25 @@ impl LlamaSidecar {
     #[cfg(not(windows))]
     fn apply_creation_flags(&self, _cmd: &mut Command) {}
 
-    fn take_idle_child(&self) -> Option<Child> {
-        let mut st = self.state().lock().ok()?;
+    fn take_idle_child_if(&self, require_idle_timeout: bool) -> Option<Child> {
+        let shared = self.shared.get()?;
+        let mut st = shared.state.lock().ok()?;
         if let Some(mut child) = st.child.take() {
             if let Ok(Some(_)) = child.try_wait() {
                 st.port = 0;
                 st.model_path = None;
                 st.in_flight = 0;
                 st.lease_epoch = st.lease_epoch.wrapping_add(1);
-                self.shared().in_flight_cv.notify_all();
+                shared.in_flight_cv.notify_all();
                 None
             } else if st.in_flight == 0
-                && st.last_used.elapsed() >= Duration::from_secs(self.config.idle_sleep_secs)
+                && (!require_idle_timeout
+                    || st.last_used.elapsed() >= Duration::from_secs(self.config.idle_sleep_secs))
             {
                 st.port = 0;
                 st.model_path = None;
                 st.lease_epoch = st.lease_epoch.wrapping_add(1);
-                self.shared().in_flight_cv.notify_all();
+                shared.in_flight_cv.notify_all();
                 Some(child)
             } else {
                 st.child = Some(child);
@@ -305,6 +307,10 @@ impl LlamaSidecar {
         } else {
             None
         }
+    }
+
+    fn take_idle_child(&self) -> Option<Child> {
+        self.take_idle_child_if(true)
     }
 
     #[cfg(test)]
@@ -647,6 +653,22 @@ impl LlamaSidecar {
     pub fn stop_async(&self) {
         if let Some(child) = self.take_child_for_stop() {
             std::thread::spawn(move || terminate_child(child));
+        }
+    }
+
+    /// Lease-safe, non-blocking idle reclamation for detach teardown paths.
+    ///
+    /// If a sidecar child is currently running and unleased (`in_flight == 0`),
+    /// increments `lease_epoch`, clears `child`, `port`, and `model_path` immediately,
+    /// and terminates the child process on a background thread without waiting for
+    /// `idle_sleep_secs`. Leaves leased sidecars (`in_flight > 0`) and in-progress
+    /// startups untouched.
+    pub fn reap_if_idle_async(&self) -> bool {
+        if let Some(child) = self.take_idle_child_if(false) {
+            std::thread::spawn(move || terminate_child(child));
+            true
+        } else {
+            false
         }
     }
 
@@ -1261,6 +1283,88 @@ mod tests {
             attempts.load(Ordering::SeqCst),
             1,
             "stop() must prevent any further retry attempts"
+        );
+        assert_eq!(sidecar.status(), (false, 0));
+    }
+
+    #[test]
+    fn reap_if_idle_async_terminates_unleased_sidecar_before_idle_timeout() {
+        // test_sidecar uses idle_sleep_secs = 300.
+        let sidecar = test_sidecar("/v1");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        // Never-started sidecar returns false without initializing shared state.
+        assert!(!sidecar.reap_if_idle_async());
+        assert!(sidecar.shared.get().is_none());
+
+        let lease = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-reap-idle.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("startup should succeed");
+        let epoch_before = sidecar.state().lock().unwrap().lease_epoch;
+        drop(lease);
+
+        let t0 = Instant::now();
+        assert!(
+            sidecar.reap_if_idle_async(),
+            "unleased sidecar must be reaped immediately without waiting for idle_sleep_secs"
+        );
+        assert!(
+            t0.elapsed() < Duration::from_millis(50),
+            "reap_if_idle_async must remain non-blocking"
+        );
+        assert_eq!(sidecar.status(), (false, 0));
+        assert_eq!(
+            sidecar.state().lock().unwrap().lease_epoch,
+            epoch_before.wrapping_add(1),
+            "reap_if_idle_async must advance lease_epoch"
+        );
+        assert!(
+            !sidecar.reap_if_idle_async(),
+            "subsequent reap on already-stopped sidecar must be a no-op"
+        );
+
+        // Immediate restart after detach reap must succeed cleanly.
+        let lease2 = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-reap-idle-restart.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("restart after reap_if_idle_async should succeed");
+        assert!(lease2.url().ends_with("/v1"));
+        assert!(sidecar.status().0);
+    }
+
+    #[test]
+    fn reap_if_idle_async_leaves_leased_sidecar_running_until_lease_drops() {
+        let sidecar = test_sidecar("/completion");
+        let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
+
+        let lease = sidecar
+            .ensure_running_with(
+                PathBuf::from("test-reap-leased.gguf"),
+                |_, _| spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("startup should succeed");
+        let (running_before, port_before) = sidecar.status();
+        assert!(running_before && port_before > 0);
+
+        assert!(
+            !sidecar.reap_if_idle_async(),
+            "reap_if_idle_async must leave a leased sidecar (in_flight > 0) untouched"
+        );
+        assert_eq!(sidecar.status(), (true, port_before));
+
+        drop(lease);
+
+        assert!(
+            sidecar.reap_if_idle_async(),
+            "reap_if_idle_async must reap sidecar once active lease drops"
         );
         assert_eq!(sidecar.status(), (false, 0));
     }
