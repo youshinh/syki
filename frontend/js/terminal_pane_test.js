@@ -107,6 +107,77 @@ check('readXtermTheme falls back cleanly without DOM', () => {
   assert.deepStrictEqual(t, {});
 });
 
+check('readXtermTheme populates selectionBackground and all 16 ANSI colors on Ink and Paper', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const tokensCss = fs.readFileSync(path.join(__dirname, '..', 'css', 'tokens.css'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '');
+  const extractBlock = (selector) => {
+    const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|\\})\\s*${escaped}\\s*\\{([^{}]+)\\}`);
+    const m = re.exec(tokensCss);
+    assert.ok(m, `Expected ${selector} block in tokens.css`);
+    const out = {};
+    for (const line of m[1].split(';')) {
+      const idx = line.indexOf(':');
+      if (idx === -1) continue;
+      const k = line.slice(0, idx).trim();
+      const v = line.slice(idx + 1).trim();
+      if (k.startsWith('--')) out[k] = v;
+    }
+    return out;
+  };
+  const inkVars = extractBlock('body.dark-theme');
+  const paperVars = Object.assign({}, inkVars, extractBlock('body.look-paper'));
+  const ansiKeys = [
+    'black', 'red', 'green', 'yellow', 'blue', 'magenta', 'cyan', 'white',
+    'brightBlack', 'brightRed', 'brightGreen', 'brightYellow',
+    'brightBlue', 'brightMagenta', 'brightCyan', 'brightWhite',
+  ];
+  for (const [label, vars] of [['ink', inkVars], ['paper', paperVars]]) {
+    const doc = { body: {} };
+    const win = {
+      getComputedStyle: () => ({
+        getPropertyValue: (name) => vars[name] || '',
+      }),
+    };
+    const theme = TP.readXtermTheme(doc, win);
+    assert.ok(theme.background, `${label}: background must be populated`);
+    assert.ok(theme.foreground, `${label}: foreground must be populated`);
+    assert.ok(theme.cursor, `${label}: cursor must be populated`);
+    assert.strictEqual(theme.selectionBackground, vars['--selection-bg'], `${label}: selectionBackground must match --selection-bg`);
+    assert.ok(theme.selectionBackground, `${label}: selectionBackground must be non-empty`);
+    for (const k of ansiKeys) {
+      assert.ok(theme[k], `${label}: ANSI color "${k}" must be populated`);
+    }
+  }
+  // Verify Ink and Paper produce distinct light/dark terminal palettes and selection highlights
+  const inkTheme = TP.readXtermTheme({ body: {} }, { getComputedStyle: () => ({ getPropertyValue: (n) => inkVars[n] || '' }) });
+  const paperTheme = TP.readXtermTheme({ body: {} }, { getComputedStyle: () => ({ getPropertyValue: (n) => paperVars[n] || '' }) });
+  assert.notStrictEqual(inkTheme.background, paperTheme.background);
+  assert.notStrictEqual(inkTheme.selectionBackground, paperTheme.selectionBackground);
+  assert.notStrictEqual(inkTheme.red, paperTheme.red);
+  assert.notStrictEqual(inkTheme.blue, paperTheme.blue);
+});
+
+check('readXtermTheme honors user.css overrides of --term-* and --selection-bg', () => {
+  const customVars = {
+    '--bg-editor': '#fbfbf9',
+    '--text-main': '#16171b',
+    '--accent-color': '#0069b0',
+    '--selection-bg': 'rgba(255, 0, 128, 0.25)',
+    '--term-red': '#aa0033',
+    '--term-bright-cyan': '#007788',
+  };
+  const theme = TP.readXtermTheme(
+    { body: {} },
+    { getComputedStyle: () => ({ getPropertyValue: (name) => customVars[name] || '' }) }
+  );
+  assert.strictEqual(theme.selectionBackground, 'rgba(255, 0, 128, 0.25)');
+  assert.strictEqual(theme.red, '#aa0033');
+  assert.strictEqual(theme.brightCyan, '#007788');
+});
+
 check('parsePtyLink and note anchor formatters handle session identifiers and labels', () => {
   assert.strictEqual(TP.parsePtyLink('syki-pty://cc-1'), 'cc-1');
   assert.strictEqual(TP.parsePtyLink('https://example.com'), '');
