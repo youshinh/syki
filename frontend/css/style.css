@@ -3242,7 +3242,7 @@ span.katex-error {
   background: var(--bg-context);
   border: 1px solid var(--border-color);
   border-radius: 6px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-popover);
   color: var(--text-main);
   font-size: 12px;
 }

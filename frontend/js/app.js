@@ -627,6 +627,12 @@
       if (typeof applySplitRatio === 'function') applySplitRatio();
     }
     if (changed.look) refreshDiagramsForLook();
+    if (!appearancePreviewing && (changed.look || changed.accent || changed.highContrast)) {
+      syncQcThemeCacheIfNeeded();
+      if (agentController && typeof agentController.syncTheme === 'function') {
+        agentController.syncTheme();
+      }
+    }
     return changed;
   }
 
@@ -673,16 +679,22 @@
   }
 
   function applyTheme() {
+    const wasPreviewing = appearancePreviewing;
     appearancePreviewing = false;
     applyTabBarTop();
     applyTabDock();
     applyTabStripWidth();
+    let changed = null;
     if (window.Appearance) {
       const ap = window.Appearance.fromConfig(config);
-      applyAppearance(ap);
+      changed = applyAppearance(ap);
       rememberLook(ap);
     } else if (typeof invalidateCharPixelMirrors === 'function') invalidateCharPixelMirrors();
-    if (agentController && typeof agentController.syncTheme === 'function') {
+    const syncedInApply = !!(changed && (changed.look || changed.accent || changed.highContrast));
+    if (wasPreviewing && !syncedInApply) {
+      syncQcThemeCacheIfNeeded();
+    }
+    if (!syncedInApply && agentController && typeof agentController.syncTheme === 'function') {
       agentController.syncTheme();
     }
   }

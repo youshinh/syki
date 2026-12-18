@@ -359,6 +359,17 @@ for (const tok of ['--sheet', '--text-main', '--border-color', '--shadow-popover
   );
 }
 
+const encodingPopRule = /\.encoding-popover\s*\{([^}]*)\}/s.exec(cleanStyleCss);
+assert.ok(encodingPopRule, 'style.css must define .encoding-popover rule');
+assert.ok(
+  /box-shadow:\s*var\(--shadow-popover\)/.test(encodingPopRule[1]),
+  'style.css .encoding-popover must use box-shadow: var(--shadow-popover)',
+);
+assert.ok(
+  !/box-shadow:[^;]*rgba\(/i.test(encodingPopRule[1]),
+  'style.css .encoding-popover must not hardcode an rgba() box-shadow literal',
+);
+
 const definedTokens = new Set([...cleanTokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
 const COLOR_PROPS = new Set([
   'color',
@@ -795,6 +806,33 @@ for (const look of LOOKS) {
     // Req 16: Mermaid gray/neutral card tokens >= 4.5:1
     check(`${id} mermaid gray body (--text-mermaid-gray on --bg-mermaid-gray)`, contrastOver(t['--text-mermaid-gray'], t['--bg-mermaid-gray']), 4.5);
     check(`${id} mermaid gray header (--text-mermaid-gray-header on --bg-mermaid-gray-header)`, contrastOver(t['--text-mermaid-gray-header'], t['--bg-mermaid-gray-header']), 4.5);
+
+    // Req 17: Embedded terminal selection background and all 16 ANSI foreground tokens meet readable contrast
+    const editorBgRgb = parseColor(t['--bg-editor']).rgb;
+    assert.ok(t['--selection-bg'], `${id} must define --selection-bg`);
+    const selBgRgb = composite(editorBgRgb, parseColor(t['--selection-bg']));
+    check(`${id} terminal selection (--text-main on --selection-bg over --bg-editor)`, Appearance.contrast(parseColor(t['--text-main']).rgb, selBgRgb), 4.5);
+    for (const termTok of [
+      '--term-black', '--term-red', '--term-green', '--term-yellow',
+      '--term-blue', '--term-magenta', '--term-cyan', '--term-white',
+      '--term-bright-black', '--term-bright-red', '--term-bright-green', '--term-bright-yellow',
+      '--term-bright-blue', '--term-bright-magenta', '--term-bright-cyan', '--term-bright-white',
+    ]) {
+      assert.ok(t[termTok], `${id} must define ${termTok}`);
+      check(`${id} terminal ANSI ${termTok} on --bg-editor`, contrastOver(t[termTok], t['--bg-editor']), 4.5);
+    }
+
+    // Req 18: AI result gutter bars (--result-open, --result-body, --result-close) >= 3.0:1 against --bg-line-num
+    for (const resTok of ['--result-open', '--result-body', '--result-close']) {
+      assert.ok(t[resTok], `${id} must define ${resTok}`);
+      check(`${id} result gutter ${resTok} on --bg-line-num`, contrastOver(t[resTok], t['--bg-line-num']), 3.0);
+    }
+    if (look === 'paper' && accent !== 'olive') {
+      const paperOlive = resolveTokensFor('paper', 'olive');
+      assert.notStrictEqual(t['--result-open'], paperOlive['--result-open'], `${id} must override Paper olive --result-open`);
+      assert.notStrictEqual(t['--result-body'], paperOlive['--result-body'], `${id} must override Paper olive --result-body`);
+      assert.notStrictEqual(t['--result-close'], paperOlive['--result-close'], `${id} must override Paper olive --result-close`);
+    }
   }
 }
 
@@ -815,6 +853,10 @@ for (const look of LOOKS) {
     const focusColor = look === 'paper' ? ct['--accent-hover'] : ct['--accent-label'];
     for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
       check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);
+    }
+    for (const resTok of ['--result-open', '--result-body', '--result-close']) {
+      assert.ok(/^#[0-9a-f]{6}$/.test(ct[resTok]), `custom ${look}/${hex} must output hex ${resTok}`);
+      check(`custom ${look}/${hex} ${resTok} on --bg-line-num`, contrastOver(ct[resTok], baseTokens['--bg-line-num']), 3.0);
     }
     const customMainBg = parseColor(baseTokens['--bg-main']).rgb;
     const customSolidBar = look === 'paper' ? parseColor(baseTokens['--bg-statusbar']).rgb : parseColor(ct['--bg-statusbar']).rgb;

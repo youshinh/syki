@@ -245,14 +245,25 @@
       out['--text-on-accent'] = rgbToHex(on);
       out['--text-on-accent-hover'] = rgbToHex(onColor(hover));
       out['--text-badge'] = rgbToHex(on);
+      const resOpen = tune(h, Math.min(s, 0.85), Math.min(fl + 0.08, 0.55), (c) => contrast(c, PAPER.page) >= 3.2, -1);
+      const resBody = tune(h, Math.min(s * 0.85, 0.75), Math.min(fl + 0.14, 0.6), (c) => contrast(c, PAPER.page) >= 3.0, -1);
+      const resClose = tune(h, Math.min(s, 0.85), Math.max(fl - 0.08, 0.12), (c) => contrast(c, PAPER.page) >= 4.5, -1);
       out['--aura-gradient'] = 'radial-gradient(circle, ' + rgbaOf(fill, 0.12) + ' 0%, ' + rgbaOf(fill, 0.05) + ' 45%, ' + rgbaOf(fill, 0) + ' 75%)';
+      out['--result-open'] = rgbToHex(resOpen);
+      out['--result-body'] = rgbToHex(resBody);
+      out['--result-close'] = rgbToHex(resClose);
     } else {
       const on = onColor(base);
       const hover = tune(h, s, Math.min(hsl[2] + 0.08, 0.9), (c) => contrast(c, INK.page) >= 4.5, 1);
+      const hoverL = rgbToHsl(hover)[2];
       const label = tune(h, Math.min(s, 0.7), 0.74, (c) => contrast(c, INK.light) >= 4.5, 1);
+      const labelL = rgbToHsl(label)[2];
       const active = tune(h, Math.min(s * 0.5, 0.5), 0.26, (c) => contrast(WHITE, c) >= 7 && contrast(INK_SOFT, c) >= 4.5, -1);
       const activeL = rgbToHsl(active)[2];
       const bar = tune(h, Math.min(s * 0.45, 0.5), 0.2, (c) => contrast(WHITE, c) >= 7, -1);
+      const resOpen = tune(h, Math.min(s, 0.85), Math.max(labelL, 0.68), (c) => contrast(c, INK.page) >= 4.5, 1);
+      const resBody = tune(h, Math.min(s, 0.85), Math.min(Math.max(hoverL, 0.52), 0.72), (c) => contrast(c, INK.page) >= 3.5, 1);
+      const resClose = tune(h, Math.min(s, 0.85), Math.max(hoverL - 0.14, 0.32), (c) => contrast(c, INK.page) >= 3.0, 1);
       out['--accent-color'] = rgbToHex(base);
       out['--accent-hover'] = rgbToHex(hover);
       out['--accent-label'] = rgbToHex(label);
@@ -272,6 +283,9 @@
       const tint = noteTintFor(hover);
       if (tint !== NOTE_TINT_INK) out['--note-tint-a'] = String(tint);
       out['--aura-gradient'] = 'radial-gradient(circle, ' + rgbaOf(label, 0.15) + ' 0%, ' + rgbaOf(base, 0.07) + ' 45%, ' + rgbaOf(base, 0) + ' 75%)';
+      out['--result-open'] = rgbToHex(resOpen);
+      out['--result-body'] = rgbToHex(resBody);
+      out['--result-close'] = rgbToHex(resClose);
     }
     return out;
   }
