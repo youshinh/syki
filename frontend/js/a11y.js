@@ -1007,6 +1007,115 @@
     }
   }
 
+  function formatFootnoteBackrefLabel(num, doc) {
+    const n = String(num == null ? '' : num).trim();
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('footnoteBackrefLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        params: { n: n },
+        fallback: 'Back to footnote reference {n}'
+      });
+    }
+    return 'Back to footnote reference ' + n;
+  }
+
+  function buildHtmlPreviewTitle(noteTitle, doc) {
+    const title = String(noteTitle == null ? '' : noteTitle).trim();
+    const i18n = resolveI18n();
+    if (title) {
+      if (i18n && typeof i18n.translate === 'function') {
+        return i18n.translate('htmlPreviewFrameTitleWithNote', {
+          doc: doc || global.document,
+          defaultLang: 'en',
+          params: { title: title },
+          fallback: 'HTML preview: {title}'
+        });
+      }
+      return 'HTML preview: ' + title;
+    }
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('htmlPreviewFrameTitle', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'HTML preview'
+      });
+    }
+    return 'HTML preview';
+  }
+
+  function extractFootnoteBackrefNum(link) {
+    if (!link || typeof link.getAttribute !== 'function') return '';
+    const href = link.getAttribute('href') || '';
+    const hrefMatch = /#fnref-(\d+)$/.exec(href);
+    if (hrefMatch) return hrefMatch[1];
+    const parentLi = typeof link.closest === 'function' ? link.closest('li[id^="fn-"]') : link.parentElement;
+    if (parentLi && parentLi.id) {
+      const liMatch = /^fn-(\d+)$/.exec(parentLi.id);
+      if (liMatch) return liMatch[1];
+    }
+    return '';
+  }
+
+  // Shared preview accessibility helper for both #preview-pane and #secondary-preview-pane.
+  // Applies static tabindex="0" to scrollable code blocks and .mermaid-card-body containers
+  // without synchronous layout reads, removes duplicate tabindex on pre.mermaid-card, and
+  // refreshes localized footnote back-reference labels and HTML preview iframe titles.
+  function enhancePreviewRoot(root, doc) {
+    if (!root || typeof root.querySelectorAll !== 'function') return;
+    const ownerDoc = doc || root.ownerDocument || global.document;
+
+    const pres = root.querySelectorAll('pre');
+    for (let i = 0; i < pres.length; i++) {
+      const pre = pres[i];
+      if (pre.classList && typeof pre.classList.contains === 'function' && pre.classList.contains('mermaid-card')) {
+        if (typeof pre.removeAttribute === 'function') pre.removeAttribute('tabindex');
+      } else if (typeof pre.setAttribute === 'function' && pre.getAttribute('tabindex') !== '0') {
+        pre.setAttribute('tabindex', '0');
+      }
+    }
+
+    const mermaidBodies = root.querySelectorAll('.mermaid-card-body');
+    for (let i = 0; i < mermaidBodies.length; i++) {
+      const bodyEl = mermaidBodies[i];
+      if (typeof bodyEl.setAttribute === 'function' && bodyEl.getAttribute('tabindex') !== '0') {
+        bodyEl.setAttribute('tabindex', '0');
+      }
+    }
+
+    const backrefs = root.querySelectorAll('a.footnote-backref');
+    for (let i = 0; i < backrefs.length; i++) {
+      const link = backrefs[i];
+      const num = extractFootnoteBackrefNum(link);
+      if (num && typeof link.setAttribute === 'function') {
+        link.setAttribute('aria-label', formatFootnoteBackrefLabel(num, ownerDoc));
+      }
+    }
+
+    const frames = root.querySelectorAll('iframe.html-preview-frame');
+    for (let i = 0; i < frames.length; i++) {
+      const frame = frames[i];
+      const noteTitle = (frame.dataset && frame.dataset.noteTitle) ||
+        (typeof frame.getAttribute === 'function' ? (frame.getAttribute('data-note-title') || '') : '');
+      const nextTitle = buildHtmlPreviewTitle(noteTitle, ownerDoc);
+      if (typeof frame.setAttribute === 'function') {
+        frame.setAttribute('title', nextTitle);
+      } else {
+        frame.title = nextTitle;
+      }
+    }
+  }
+
+  function refreshPreviewAccessibility(doc) {
+    doc = doc || global.document;
+    if (!doc || typeof doc.getElementById !== 'function') return;
+    const primary = doc.getElementById('preview-pane');
+    if (primary) enhancePreviewRoot(primary, doc);
+    const secondary = doc.getElementById('secondary-preview-pane');
+    if (secondary) enhancePreviewRoot(secondary, doc);
+  }
+
   // Everything that depends on the current text (and newly hydrated dialogs): call again after the UI language changes or a modal partial is inserted.
   function refresh(doc) {
     doc = doc || global.document;
@@ -1019,6 +1128,7 @@
     if (applyTabs) applyTabs();
     if (global.MenuA11y && typeof global.MenuA11y.refresh === 'function') global.MenuA11y.refresh(doc);
     syncEditorExitHint(doc);
+    refreshPreviewAccessibility(doc);
   }
 
   function init(doc) {
@@ -1046,6 +1156,10 @@
     wireSkipLinks: wireSkipLinks,
     needsLabel: needsLabel,
     buildButtonLabel: buildButtonLabel,
+    formatFootnoteBackrefLabel: formatFootnoteBackrefLabel,
+    buildHtmlPreviewTitle: buildHtmlPreviewTitle,
+    enhancePreviewRoot: enhancePreviewRoot,
+    refreshPreviewAccessibility: refreshPreviewAccessibility,
     nextTrapIndex: nextTrapIndex,
     neighbourIndex: neighbourIndex,
     trapTab: trapTab,

@@ -5588,7 +5588,7 @@
 
   function openExternalFromHtmlPreview(e) {
     let fromFrame = false;
-    document.querySelectorAll('#html-preview-frame').forEach((frame) => {
+    document.querySelectorAll('.html-preview-frame').forEach((frame) => {
       if (frame.contentWindow && frame.contentWindow === e.source) fromFrame = true;
     });
     const activation = navigator.userActivation;
@@ -5731,7 +5731,7 @@
     targetPane.classList.add('html-mode');
     if (targetPane === secondaryPreviewPane) syncSecondaryPrintButton();
     trackOwnInput(); // see openExternalFromHtmlPreview: a page that starts running now must not ride on the input that opened it
-    let frame = targetPane.querySelector('#html-preview-frame');
+    let frame = targetPane.querySelector('.html-preview-frame');
 
     const helperScript = `
 <script>
@@ -5770,10 +5770,19 @@
       fullDoc = rawHtml + helperScript;
     }
 
+    const frameId = (targetPane === secondaryPreviewPane || targetPane.id === 'secondary-preview-pane')
+      ? 'html-preview-frame-secondary'
+      : 'html-preview-frame-primary';
+    const noteTitle = (tabObj && typeof tabObj.title === 'string') ? tabObj.title.trim() : '';
+    const frameTitle = (window.A11y && typeof window.A11y.buildHtmlPreviewTitle === 'function')
+      ? window.A11y.buildHtmlPreviewTitle(noteTitle, document)
+      : (noteTitle ? t('htmlPreviewFrameTitleWithNote', { title: noteTitle }) : t('htmlPreviewFrameTitle'));
+
     if (!frame) {
       targetPane.innerHTML = '';
       frame = document.createElement('iframe');
-      frame.id = 'html-preview-frame';
+      frame.id = frameId;
+      frame.className = 'html-preview-frame';
       frame.setAttribute('sandbox', 'allow-scripts allow-modals allow-forms');
       frame.style.width = '100%';
       frame.style.height = '100%';
@@ -5781,7 +5790,12 @@
       frame.style.display = 'block';
       frame.style.background = 'var(--bg-html-page)';
       targetPane.appendChild(frame);
+    } else {
+      frame.id = frameId;
+      frame.classList.add('html-preview-frame');
     }
+    frame.dataset.noteTitle = noteTitle;
+    frame.title = frameTitle;
 
     // A page with pictures next to it is shown once they are read in; any other at once. A newer render makes an older one that is still
     // reading pictures give up.
@@ -5876,6 +5890,9 @@
       targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
+      if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+        window.A11y.enhancePreviewRoot(targetPane, document);
+      }
       return;
     }
 
@@ -5925,12 +5942,16 @@
     }
     const paneMermaidGen = targetPane._mermaidRenderGen || 0;
 
-    // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
+    // Resolve local image paths, apply preview accessibility, and collect Mermaid blocks ONLY inside newly created/updated sections
     const mermaidJobs = [];
     const imageDrawRoots = [];
     for (let r = 0; r < dirtyRoots.length; r++) {
       const root = dirtyRoots[r];
       if (!root) continue;
+
+      if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+        window.A11y.enhancePreviewRoot(root, document);
+      }
 
       try {
         const imgs = root.querySelectorAll('img');
@@ -6396,7 +6417,7 @@
       if (maxEditorScroll > 0) {
         const ratio = editorEl.scrollTop / maxEditorScroll;
         const targetPane = secondaryPreviewPane;
-        const frame = targetPane.querySelector('#html-preview-frame');
+        const frame = targetPane.querySelector('.html-preview-frame');
         if (frame && frame.contentWindow) {
           frame.contentWindow.postMessage({ type: 'scrollRatio', ratio: ratio }, '*');
         } else {
