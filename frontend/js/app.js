@@ -2190,6 +2190,12 @@
     if (agentBridge && typeof agentBridge.trimIdleMemory === 'function') {
       agentBridge.trimIdleMemory();
     }
+    if (!isPreviewMode && typeof previewPane !== 'undefined' && previewPane && previewPane.childNodes && previewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
+      clearHiddenPreviewPane(previewPane);
+    }
+    if ((!isSplitMode || secondaryViewMode !== 'preview') && typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.childNodes && secondaryPreviewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
+      clearHiddenPreviewPane(secondaryPreviewPane);
+    }
     if (window.backend && window.backend.trimMemory) {
       try {
         window.backend.trimMemory();
@@ -3228,6 +3234,12 @@
     if (isSplitMode && secondaryViewMode === 'preview') {
       flushActiveImageDrawings(secondaryPreviewPane);
     }
+    if (typeof previewPaneTabId !== 'undefined' && tabId !== previewPaneTabId && typeof clearHiddenPreviewPane === 'function') {
+      clearHiddenPreviewPane(previewPane);
+      if (!isPreviewMode && typeof scheduleMemoryTrim === 'function') {
+        scheduleMemoryTrim(1000);
+      }
+    }
     activeTabId = tabId;
     const tab = getTab(tabId);
     if (!tab) return;
@@ -3580,6 +3592,9 @@
     if (rpcAutoSaveTimers) {
       clearTimeout(rpcAutoSaveTimers.get(tabId));
       rpcAutoSaveTimers.delete(tabId);
+    }
+    if (typeof previewPaneTabId !== 'undefined' && tabId === previewPaneTabId && !isPreviewMode && typeof clearHiddenPreviewPane === 'function') {
+      clearHiddenPreviewPane(previewPane);
     }
   }
 
@@ -4912,6 +4927,29 @@
     sheet.scrollTop += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? sheet.clientHeight : 1);
   }
 
+  let previewPaneTabId = null;
+
+  function clearHiddenPreviewPane(pane) {
+    if (!pane) return;
+    pane._mermaidRenderGen = (pane._mermaidRenderGen || 0) + 1;
+    if (typeof window !== 'undefined' && window.PreviewIncremental) {
+      if (typeof window.PreviewIncremental.resetPaneState === 'function') {
+        window.PreviewIncremental.resetPaneState(pane);
+      } else if (typeof window.PreviewIncremental.cancelPendingMount === 'function') {
+        window.PreviewIncremental.cancelPendingMount(pane);
+      }
+    }
+    pane.innerHTML = '';
+    if (pane === previewPane) previewPaneTabId = null;
+  }
+
+  function flushPreviewMountIfPending(pane) {
+    if (pane && typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
+      return window.PreviewIncremental.flushPendingMount(pane);
+    }
+    return null;
+  }
+
   // 1-Screen Toggle: Editor ⇄ Preview
   async function togglePreview() {
     clearGhostText();
@@ -4924,9 +4962,26 @@
     if (isPreviewMode) {
       const activeTab = getActiveTab();
       if (activeTab) activeTab.content = editorEl.value;
+      const isTable = isTableDocument(activeTab && (activeTab.path || activeTab.title));
+      const canReusePreview = !!(
+        activeTab &&
+        !isTable &&
+        previewPaneTabId === activeTab.id &&
+        !previewPane.classList.contains('html-mode') &&
+        !previewPane.classList.contains('table-mode') &&
+        previewPane.childNodes.length > 0 &&
+        window.PreviewIncremental &&
+        typeof window.PreviewIncremental.isPaneReusable === 'function' &&
+        window.PreviewIncremental.isPaneReusable(previewPane)
+      );
 
-      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
-      previewPane.innerHTML = `<div style="color:var(--text-dim); padding:20px;">${t('rendererLoading')}</div>`;
+      if (!canReusePreview) {
+        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
+        previewPaneTabId = null;
+        if (!mdInstance || isTable) {
+          previewPane.innerHTML = `<div style="color:var(--text-dim); padding:20px;">${t('rendererLoading')}</div>`;
+        }
+      }
       editorPane.classList.add('hidden');
       previewPane.classList.remove('hidden');
       if (btnTogglePreview) {
@@ -4937,7 +4992,7 @@
       applyViewMode();
 
       hideCursorAura(true);
-      if (!isTableDocument(activeTab && (activeTab.path || activeTab.title))) {
+      if (!isTable) {
         await ensureRendererLibraries();
       }
       await renderPreview();
@@ -4954,8 +5009,14 @@
       }
     } else {
       flushActiveImageDrawings(previewPane);
-      if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
-      previewPane.innerHTML = '';
+      const hasPending = !!(window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewPane));
+      const isSpecialMode = previewPane.classList.contains('html-mode') || previewPane.classList.contains('table-mode');
+      if (hasPending || isSpecialMode) {
+        clearHiddenPreviewPane(previewPane);
+      } else {
+        const activeTab = getActiveTab();
+        previewPaneTabId = activeTab ? activeTab.id : null;
+      }
       previewPane.classList.add('hidden');
       editorPane.classList.remove('hidden');
       if (btnTogglePreview) {
@@ -5158,6 +5219,7 @@
     editorPane.style.flex = '';
     if (secondaryPreviewPane) {
       flushActiveImageDrawings(secondaryPreviewPane);
+      secondaryPreviewPane._mermaidRenderGen = (secondaryPreviewPane._mermaidRenderGen || 0) + 1;
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
       secondaryPreviewPane.innerHTML = '';
     }
@@ -5863,6 +5925,7 @@
     if (isHtmlDocument(text, (tabObj && (tabObj.path || tabObj.title)) || '')) {
       targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
+      if (targetPane === previewPane) previewPaneTabId = null;
       const fencedPage = unwrapFencedHtmlDocument(text);
       renderHtmlPreviewTo(fencedPage !== null ? fencedPage : text, targetPane, tabObj);
       return;
@@ -5875,8 +5938,13 @@
     if (!mdInstance) {
       targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
+      if (targetPane === previewPane) previewPaneTabId = null;
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
       return;
+    }
+
+    if (targetPane === previewPane) {
+      previewPaneTabId = tabObj ? tabObj.id : null;
     }
 
     let previewSlice = { text: text, truncated: false, shownChars: text.length, totalChars: text.length };
@@ -5889,184 +5957,218 @@
     const noteDir = (tabObj && tabObj.path) ? tabObj.path.replace(/[\\\/][^\\\/]+$/, '') : '';
     const baseDir = resolvePreviewBaseDir(tabObj);
 
+    const batchState = {
+      paneMermaidGen: targetPane._mermaidRenderGen || 0,
+      mermaidCardOffset: 0
+    };
+
+    const enhanceRenderedBatch = (dirtyRoots, shouldDeduplicateHeadings, isFinalBatch) => {
+      if ((targetPane._mermaidRenderGen || 0) !== batchState.paneMermaidGen) {
+        return;
+      }
+      if (shouldDeduplicateHeadings && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+        window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
+      }
+      if (!dirtyRoots || dirtyRoots.length === 0) {
+        if (isFinalBatch && pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === targetPane && !pendingMermaidFocusRestore.bound) {
+          pendingMermaidFocusRestore = null;
+        }
+        return;
+      }
+
+      const paneMermaidGen = batchState.paneMermaidGen;
+      // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
+      const mermaidJobs = [];
+      const imageDrawRoots = [];
+      for (let r = 0; r < dirtyRoots.length; r++) {
+        const root = dirtyRoots[r];
+        if (!root) continue;
+
+        try {
+          const imgs = root.querySelectorAll('img');
+          if (imgs.length > 0) imageDrawRoots.push(root);
+          imgs.forEach(img => {
+            // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
+            // "Application Support", non-ASCII file names) so /api/image gets the real path.
+            const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
+            if (fullPath === null) return;
+            // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
+            if (fullPath === '') { img.removeAttribute('src'); return; }
+            img.dataset.localImagePath = fullPath;
+            if (noteDir) img.dataset.noteDir = noteDir;
+            img.src = '/api/image?path=' + encodeURIComponent(fullPath);
+          });
+        } catch (e) {
+          console.warn('Failed to resolve local preview images:', e);
+        }
+
+        const blocks = root.querySelectorAll('pre code.language-mermaid');
+        if (blocks.length > 0) {
+          const sectionGen = (root._mermaidSectionGen || 0) + 1;
+          root._mermaidSectionGen = sectionGen;
+          blocks.forEach(block => {
+            mermaidJobs.push({ block: block, root: root, sectionGen: sectionGen, cardIndex: batchState.mermaidCardOffset++ });
+          });
+        }
+      }
+
+      if (imageDrawRoots.length > 0) {
+        ensureImageDrawLibrary().then(() => {
+          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen) return;
+          if (!window.ImageDraw || typeof window.ImageDraw.enhancePreviewImages !== 'function') return;
+          const drawHelpers = {
+            t: t,
+            noteDir: noteDir,
+            loadImageDrawing: (p, dir) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
+              ? window.backend.loadImageDrawing(p, dir || noteDir || '')
+              : Promise.resolve(null),
+            saveImageDrawing: (p, j, dir) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
+              ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
+              : Promise.resolve(false),
+            copyCanvasToClipboard: writeCanvasPngToClipboard,
+            showToast: (msg) => showMessage(msg, 2500)
+          };
+          for (let i = 0; i < imageDrawRoots.length; i++) {
+            if (imageDrawRoots[i].isConnected) {
+              window.ImageDraw.enhancePreviewImages(imageDrawRoots[i], drawHelpers);
+            }
+          }
+        });
+      }
+
+      let paneFocusRestoreSeq = 0;
+      if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === targetPane) {
+        const targetIdx = pendingMermaidFocusRestore.cardIndex;
+        const matchedInBatch = !pendingMermaidFocusRestore.bound && mermaidJobs.some((job) => job.cardIndex === targetIdx);
+        if (matchedInBatch) {
+          pendingMermaidFocusRestore.bound = true;
+          paneFocusRestoreSeq = pendingMermaidFocusRestore.seq;
+        } else if (isFinalBatch && !pendingMermaidFocusRestore.bound) {
+          pendingMermaidFocusRestore = null;
+        }
+      }
+
+      // Render Mermaid diagrams on demand (only for dirty sections)
+      if (mermaidJobs.length > 0) {
+        ensureMermaidLibraries().then(() => {
+          if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) {
+            clearMermaidFocusIfPending(targetPane, null, paneFocusRestoreSeq);
+            return;
+          }
+          const tone = applyMermaidTone();
+          mermaidJobs.forEach(async (job) => {
+            const { block, root, sectionGen, cardIndex } = job;
+            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) {
+              clearMermaidFocusIfPending(targetPane, cardIndex, paneFocusRestoreSeq);
+              return;
+            }
+            const diagramCode = block.textContent;
+            const container = block.parentElement;
+            if (!container || !container.isConnected) {
+              clearMermaidFocusIfPending(targetPane, cardIndex, paneFocusRestoreSeq);
+              return;
+            }
+            container.dataset.mermaidSrc = diagramCode; // printing draws a dark-tone diagram again in the light tone (print_preview.js)
+            const id = 'mermaid-svg-' + cardIndex + '-' + Date.now();
+            try {
+              let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(diagramCode) ? sanitizeMermaidSubgraphs(diagramCode) : diagramCode;
+              if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+                drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
+              }
+              let svg;
+              try {
+                svg = (await window.mermaid.render(id, drawn)).svg;
+              } catch (firstErr) {
+                removeMermaidLeftovers(id);
+                const sanitized = sanitizeMermaidSubgraphs(drawn);
+                if (sanitized !== drawn) {
+                  drawn = sanitized;
+                  svg = (await window.mermaid.render(id + '-retry', drawn)).svg;
+                } else {
+                  throw firstErr;
+                }
+              }
+              if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) {
+                removeMermaidLeftovers(id);
+                removeMermaidLeftovers(id + '-retry');
+                clearMermaidFocusIfPending(targetPane, cardIndex, paneFocusRestoreSeq);
+                return;
+              }
+              container.dataset.mermaidSrc = drawn;
+              container.innerHTML = svg;
+              window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
+              restoreMermaidFocusIfPending(targetPane, cardIndex, container, paneFocusRestoreSeq);
+            } catch (err) {
+              removeMermaidLeftovers(id);
+              removeMermaidLeftovers(id + '-retry');
+              clearMermaidFocusIfPending(targetPane, cardIndex, paneFocusRestoreSeq);
+              if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
+              if (err && err.sykiUnsupportedDiagram) {
+                container.innerHTML =
+                  '<div class="mermaid-error mermaid-unsupported" style="color:var(--text-muted);">' +
+                  '<div>' + escapeHtml(t('mermaidUnsupportedDiagram', { type: err.sykiUnsupportedDiagram })) + '</div>' +
+                  '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
+                  '</div>';
+              } else {
+                const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
+                container.innerHTML =
+                  '<div class="mermaid-error" style="color:var(--coral);">' +
+                  escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
+                  '<div style="margin-top:4px;font-size:12px;color:var(--text-muted);">' + escapeHtml(hint) + '</div>' +
+                  '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
+                  '</div>';
+              }
+            }
+          });
+        });
+      }
+    };
+
     // Render Markdown incrementally by section (caching unchanged sections and linkifying VS Code
     // paths on the HTML string before DOM insertion), keeping incremental patching active while
     // global definitions (footnotes / reference links) stay unchanged.
     let dirtyRoots;
     let isFullRender = false;
+    let isRebuild = false;
+    let shouldDeduplicateHeadings = false;
+    let hasPendingChunks = false;
     if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
       const result = window.PreviewIncremental.renderPane(targetPane, rawText, {
         mdInstance: mdInstance,
         baseDir: baseDir,
-        noteDir: noteDir
+        noteDir: noteDir,
+        sync: !!(opts && opts.sync),
+        onBatch: (batchInfo) => {
+          const batchDirty = batchInfo && batchInfo.dirtyElements ? batchInfo.dirtyElements : [];
+          const batchHeadings = !!(batchInfo && batchInfo.headingsChanged);
+          enhanceRenderedBatch(batchDirty, batchHeadings, !!(batchInfo && batchInfo.done));
+        }
       });
       dirtyRoots = result.dirtyElements;
       isFullRender = !!result.fullFallback;
-      if (window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
-        const shouldDeduplicateHeadings = isFullRender
-          ? dirtyRoots.length > 0
-          : (typeof result.headingsChanged === 'boolean'
-            ? result.headingsChanged
-            : dirtyRoots.some((root) => root && typeof root.querySelector === 'function' && !!root.querySelector('h1, h2, h3, h4, h5, h6')));
-        if (shouldDeduplicateHeadings) {
-          window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
-        }
-      }
+      isRebuild = !!result.isRebuild;
+      hasPendingChunks = !!result.pending;
+      shouldDeduplicateHeadings = isFullRender
+        ? dirtyRoots.length > 0
+        : (typeof result.headingsChanged === 'boolean'
+          ? result.headingsChanged
+          : dirtyRoots.some((root) => root && typeof root.querySelector === 'function' && !!root.querySelector('h1, h2, h3, h4, h5, h6')));
     } else {
       const html = mdInstance.render(rawText);
       targetPane.innerHTML = html;
       linkifyVsCodePaths(targetPane, tabObj);
       dirtyRoots = [targetPane];
       isFullRender = true;
+      isRebuild = true;
+      shouldDeduplicateHeadings = true;
     }
 
-    if (isFullRender) {
+    if (isFullRender || isRebuild) {
       targetPane._mermaidRenderGen = (targetPane._mermaidRenderGen || 0) + 1;
     }
-    const paneMermaidGen = targetPane._mermaidRenderGen || 0;
+    batchState.paneMermaidGen = targetPane._mermaidRenderGen || 0;
 
-    // Resolve local image paths and collect Mermaid blocks ONLY inside newly created/updated sections
-    const mermaidJobs = [];
-    const imageDrawRoots = [];
-    for (let r = 0; r < dirtyRoots.length; r++) {
-      const root = dirtyRoots[r];
-      if (!root) continue;
-
-      try {
-        const imgs = root.querySelectorAll('img');
-        if (imgs.length > 0) imageDrawRoots.push(root);
-        imgs.forEach(img => {
-          // preview_images.js: decodes the percent-escapes markdown-it puts in `src` (a space in
-          // "Application Support", non-ASCII file names) so /api/image gets the real path.
-          const fullPath = window.PreviewImages.resolveLocalImagePath(img.getAttribute('src'), noteDir);
-          if (fullPath === null) return;
-          // '' is a network path (//host/share/x.png): nothing is requested, the image just stays empty.
-          if (fullPath === '') { img.removeAttribute('src'); return; }
-          img.dataset.localImagePath = fullPath;
-          if (noteDir) img.dataset.noteDir = noteDir;
-          img.src = '/api/image?path=' + encodeURIComponent(fullPath);
-        });
-      } catch (e) {
-        console.warn('Failed to resolve local preview images:', e);
-      }
-
-      const blocks = root.querySelectorAll('pre code.language-mermaid');
-      if (blocks.length > 0) {
-        const sectionGen = (root._mermaidSectionGen || 0) + 1;
-        root._mermaidSectionGen = sectionGen;
-        blocks.forEach(block => {
-          mermaidJobs.push({ block: block, root: root, sectionGen: sectionGen });
-        });
-      }
-    }
-
-    if (imageDrawRoots.length > 0) {
-      ensureImageDrawLibrary().then(() => {
-        if (!window.ImageDraw || typeof window.ImageDraw.enhancePreviewImages !== 'function') return;
-        const drawHelpers = {
-          t: t,
-          noteDir: noteDir,
-          loadImageDrawing: (p, dir) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
-            ? window.backend.loadImageDrawing(p, dir || noteDir || '')
-            : Promise.resolve(null),
-          saveImageDrawing: (p, j, dir) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
-            ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
-            : Promise.resolve(false),
-          copyCanvasToClipboard: writeCanvasPngToClipboard,
-          showToast: (msg) => showMessage(msg, 2500)
-        };
-        for (let i = 0; i < imageDrawRoots.length; i++) {
-          if (imageDrawRoots[i].isConnected) {
-            window.ImageDraw.enhancePreviewImages(imageDrawRoots[i], drawHelpers);
-          }
-        }
-      });
-    }
-
-    let paneFocusRestoreSeq = 0;
-    if (pendingMermaidFocusRestore && pendingMermaidFocusRestore.pane === targetPane) {
-      if (pendingMermaidFocusRestore.bound || mermaidJobs.length === 0 || pendingMermaidFocusRestore.cardIndex >= mermaidJobs.length) {
-        pendingMermaidFocusRestore = null;
-      } else {
-        pendingMermaidFocusRestore.bound = true;
-        paneFocusRestoreSeq = pendingMermaidFocusRestore.seq;
-      }
-    }
-
-    // Render Mermaid diagrams on demand (only for dirty sections)
-    if (mermaidJobs.length > 0) {
-      ensureMermaidLibraries().then(() => {
-        if (!window.mermaid || (targetPane._mermaidRenderGen || 0) !== paneMermaidGen) {
-          clearMermaidFocusIfPending(targetPane, null, paneFocusRestoreSeq);
-          return;
-        }
-        const tone = applyMermaidTone();
-        mermaidJobs.forEach(async (job, idx) => {
-          const { block, root, sectionGen } = job;
-          if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen) {
-            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
-            return;
-          }
-          const diagramCode = block.textContent;
-          const container = block.parentElement;
-          if (!container || !container.isConnected) {
-            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
-            return;
-          }
-          container.dataset.mermaidSrc = diagramCode; // printing draws a dark-tone diagram again in the light tone (print_preview.js)
-          const id = 'mermaid-svg-' + idx + '-' + Date.now();
-          try {
-            let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(diagramCode) ? sanitizeMermaidSubgraphs(diagramCode) : diagramCode;
-            if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
-              drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
-            }
-            let svg;
-            try {
-              svg = (await window.mermaid.render(id, drawn)).svg;
-            } catch (firstErr) {
-              removeMermaidLeftovers(id);
-              const sanitized = sanitizeMermaidSubgraphs(drawn);
-              if (sanitized !== drawn) {
-                drawn = sanitized;
-                svg = (await window.mermaid.render(id + '-retry', drawn)).svg;
-              } else {
-                throw firstErr;
-              }
-            }
-            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) {
-              removeMermaidLeftovers(id);
-              removeMermaidLeftovers(id + '-retry');
-              clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
-              return;
-            }
-            container.dataset.mermaidSrc = drawn;
-            container.innerHTML = svg;
-            window.MermaidTone.decorate(container, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(container, diagramCode));
-            restoreMermaidFocusIfPending(targetPane, idx, container, paneFocusRestoreSeq);
-          } catch (err) {
-            removeMermaidLeftovers(id);
-            removeMermaidLeftovers(id + '-retry');
-            clearMermaidFocusIfPending(targetPane, idx, paneFocusRestoreSeq);
-            if ((targetPane._mermaidRenderGen || 0) !== paneMermaidGen || root._mermaidSectionGen !== sectionGen || !container.isConnected) return;
-            if (err && err.sykiUnsupportedDiagram) {
-              container.innerHTML =
-                '<div class="mermaid-error mermaid-unsupported" style="color:var(--text-muted);">' +
-                '<div>' + escapeHtml(t('mermaidUnsupportedDiagram', { type: err.sykiUnsupportedDiagram })) + '</div>' +
-                '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
-                '</div>';
-            } else {
-              const hint = '例: subgraph id["名前"] のように引用符で囲むと描画できます。';
-              container.innerHTML =
-                '<div class="mermaid-error" style="color:var(--coral);">' +
-                escapeHtml(t('mermaidError')) + escapeHtml(err.message) +
-                '<div style="margin-top:4px;font-size:12px;color:var(--text-muted);">' + escapeHtml(hint) + '</div>' +
-                '<pre style="margin-top:6px;white-space:pre-wrap;"><code>' + escapeHtml(diagramCode) + '</code></pre>' +
-                '</div>';
-            }
-          }
-        });
-      });
-    }
+    enhanceRenderedBatch(dirtyRoots, shouldDeduplicateHeadings, !hasPendingChunks);
 
     // Manage large-note truncation notice without disturbing cached section elements
     let existingNotice = null;
@@ -6149,6 +6251,7 @@
       await ensureTablePreviewLibrary();
       if (window.TablePreview) {
         if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
+        previewPaneTabId = null;
         window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
         return;
       }
@@ -6314,6 +6417,7 @@
       };
       try {
         if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
+        flushPreviewMountIfPending(printTarget().pane);
         restore = await window.PrintPreview.prepare(printTarget().pane, {
           resetMermaid: resetMermaid,
           styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
@@ -6355,10 +6459,14 @@
           t: t,
           backend: window.backend,
           note: () => { const tab = printTarget().tab; return { title: tab ? tab.title : '', path: tab ? tab.path : '' }; },
-          prepare: () => window.PrintPreview.prepare(printTarget().pane, {
-            resetMermaid: resetMermaid,
-            styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
-          }),
+          prepare: () => {
+            const target = printTarget().pane;
+            flushPreviewMountIfPending(target);
+            return window.PrintPreview.prepare(target, {
+              resetMermaid: resetMermaid,
+              styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+            });
+          },
           systemPrint: () => window.print(), // the diagrams are already light while the panel is open
           withNativeDialog: withNativeDialog,
           showMessage: showMessage,
@@ -16285,8 +16393,9 @@ OUTPUT FORMAT:
     const hadPending = !!findSearchTimer;
     flushPendingSearch();
     if (isPreviewFindActive()) {
+      const hasPending = !!(typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewPane));
       const detached = previewFindMatches.length > 0 && previewPane && !previewPane.contains(previewFindMatches[0]);
-      if (previewFindMatches.length === 0 || detached) {
+      if (previewFindMatches.length === 0 || detached || hasPending) {
         searchMatches();
         return true;
       }
@@ -16330,6 +16439,9 @@ OUTPUT FORMAT:
     if (isPreviewFindActive()) {
       findMatches = [];
       findSearchedText = null;
+      if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
+        window.PreviewIncremental.flushPendingMount(previewPane);
+      }
       try {
         previewFindMatches = engine.highlightPreviewMatches(previewPane, query, {
           useRegex: isRegex,
@@ -17017,12 +17129,21 @@ OUTPUT FORMAT:
       const decoded = decodeURIComponent(rawId);
       if (decoded && decoded !== rawId) candidates.push(decoded);
     } catch (e) { /* ignore malformed URI sequences */ }
-    for (let c = 0; c < candidates.length; c++) {
-      const id = candidates[c];
-      const byAttr = pane.querySelectorAll('[id]');
-      for (let i = 0; i < byAttr.length; i++) {
-        if (byAttr[i].id === id) return byAttr[i];
+    const lookup = () => {
+      for (let c = 0; c < candidates.length; c++) {
+        const id = candidates[c];
+        const byAttr = pane.querySelectorAll('[id]');
+        for (let i = 0; i < byAttr.length; i++) {
+          if (byAttr[i].id === id) return byAttr[i];
+        }
       }
+      return null;
+    };
+    const found = lookup();
+    if (found) return found;
+    if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(pane)) {
+      window.PreviewIncremental.flushPendingMount(pane);
+      return lookup();
     }
     return null;
   }
@@ -26344,6 +26465,7 @@ OUTPUT FORMAT:
       if (previewPane.classList.contains('html-mode')) {
         rpcFail('invalid_params', 'an HTML page has no print layout: only a Markdown note can be saved as a PDF');
       }
+      flushPreviewMountIfPending(previewPane);
       await waitForDiagrams(previewPane, 4000);
       if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
       if (!window.PrintPanel) await loadScript('js/print_panel.js?v=1.0.1');

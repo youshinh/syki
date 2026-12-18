@@ -8,6 +8,36 @@
   'use strict';
 
   const MAX_CACHE_ENTRIES = 2000;
+  const DEFAULT_INITIAL_MIN_SECTIONS = 12;
+  const DEFAULT_INITIAL_MAX_SECTIONS = 20;
+  const DEFAULT_INITIAL_BUDGET_MS = 8;
+  const DEFAULT_CHUNK_BUDGET_MS = 8;
+
+  function nowMs() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+      ? performance.now()
+      : Date.now();
+  }
+
+  function getDefaultScheduleFrame() {
+    if (typeof global !== 'undefined' && typeof global.requestAnimationFrame === 'function') {
+      return function (cb) { return global.requestAnimationFrame(cb); };
+    }
+    if (typeof requestAnimationFrame === 'function') {
+      return function (cb) { return requestAnimationFrame(cb); };
+    }
+    return null;
+  }
+
+  function getDefaultCancelFrame() {
+    if (typeof global !== 'undefined' && typeof global.cancelAnimationFrame === 'function') {
+      return function (id) { return global.cancelAnimationFrame(id); };
+    }
+    if (typeof cancelAnimationFrame === 'function') {
+      return function (id) { return cancelAnimationFrame(id); };
+    }
+    return null;
+  }
 
   // Match preview_markdown.js VSCODE_PATH_REGEX exactly.
   const VSCODE_PATH_REGEX = /(?:^|[\s\(\[\'"])((?:[a-zA-Z]:[\\\/]|\/|\.\/|\.\.\/)?(?:[\w\.\-\_\\\/]+?\.[a-zA-Z][a-zA-Z0-9]*)):(\d+)(?::(\d+))?/g;
@@ -522,6 +552,17 @@
     return st;
   }
 
+  function getPaneState(container) {
+    if (!container) return null;
+    if (paneStates) {
+      return paneStates.get(container) || null;
+    }
+    for (let i = 0; i < fallbackStateList.length; i++) {
+      if (fallbackStateList[i].container === container) return fallbackStateList[i].state;
+    }
+    return null;
+  }
+
   function createEmptyState() {
     return {
       mode: 'none', // 'none' | 'incremental' | 'full'
@@ -535,11 +576,32 @@
       footnoteOrder: [],
       footnoteTailEl: null,
       lastFullText: null,
-      lastFullFirstChild: null
+      lastFullFirstChild: null,
+      renderGen: 0,
+      complete: false,
+      pendingMount: null
     };
   }
 
+  function cancelPendingMountState(st, bumpGen) {
+    if (!st) return false;
+    const hadPending = !!st.pendingMount;
+    if (st.pendingMount) {
+      const pending = st.pendingMount;
+      st.pendingMount = null;
+      if (pending.frameId !== null && pending.frameId !== undefined && typeof pending.cancelFrame === 'function') {
+        try { pending.cancelFrame(pending.frameId); } catch (_) {}
+      }
+      pending.frameId = null;
+    }
+    if (bumpGen) {
+      st.renderGen = (st.renderGen || 0) + 1;
+    }
+    return hadPending;
+  }
+
   function clearPaneStateFields(st) {
+    cancelPendingMountState(st, true);
     st.mode = 'none';
     st.entries = [];
     st.globalSignature = '';
@@ -549,23 +611,36 @@
     st.footnoteTailEl = null;
     st.lastFullText = null;
     st.lastFullFirstChild = null;
+    st.complete = false;
   }
 
   function resetPaneState(container) {
-    if (!container) return;
-    if (paneStates) {
-      const st = paneStates.get(container);
-      if (st) {
-        clearPaneStateFields(st);
-      }
-      return;
+    const st = getPaneState(container);
+    if (st) {
+      clearPaneStateFields(st);
     }
-    for (let i = 0; i < fallbackStateList.length; i++) {
-      if (fallbackStateList[i].container === container) {
-        clearPaneStateFields(fallbackStateList[i].state);
-        return;
-      }
-    }
+  }
+
+  function cancelPendingMount(container) {
+    const st = getPaneState(container);
+    if (!st) return false;
+    return cancelPendingMountState(st, true);
+  }
+
+  function hasPendingMount(container) {
+    const st = getPaneState(container);
+    return !!(st && st.pendingMount);
+  }
+
+  function isPaneReusable(container) {
+    const st = getPaneState(container);
+    if (!st) return false;
+    return (
+      st.mode === 'incremental' &&
+      st.complete === true &&
+      !st.pendingMount &&
+      isIncrementalDomIntact(container, st.entries, st.footnoteTailEl)
+    );
   }
 
   function cacheGet(cache, key) {
@@ -803,9 +878,148 @@
     return { html: linkedHtml, footnoteIds: footnoteIds, hit: false };
   }
 
+  function appendFragmentBeforeNotice(container, frag) {
+    const notice = findNoticeElement(container);
+    if (notice && notice.parentNode === container) {
+      container.insertBefore(frag, notice);
+    } else {
+      container.appendChild(frag);
+    }
+  }
+
+  function mountSectionBatch(container, st, doc, job, minCount, maxEnd, budgetMs, isInitial) {
+    const nextSections = job.nextSections;
+    const nextKeys = job.nextKeys;
+    const total = nextSections.length;
+    const hardEnd = Math.min(total, maxEnd);
+    const frag = doc.createDocumentFragment();
+    const dirtyElements = [];
+    let renderedSections = 0;
+    let headingsChanged = false;
+    let mountedInBatch = 0;
+    const startMs = budgetMs > 0 ? nowMs() : 0;
+
+    let i = job.nextIndex;
+    while (i < hardEnd) {
+      const res = renderSectionHtml(nextSections[i], job.mdInstance, job.baseDir, st.htmlCache, job.globalCtx);
+      if (!res.hit) renderedSections++;
+      const hasHeading = htmlHasHeading(res.html);
+      if (hasHeading) headingsChanged = true;
+      const el = doc.createElement('div');
+      el.className = 'md-section';
+      el.innerHTML = res.html;
+      frag.appendChild(el);
+      st.entries.push({ key: nextKeys[i], el: el, hasHeading: hasHeading, footnoteIds: res.footnoteIds });
+      dirtyElements.push(el);
+      i++;
+      mountedInBatch++;
+      if (budgetMs > 0 && mountedInBatch >= minCount && i < hardEnd && (nowMs() - startMs) >= budgetMs) {
+        break;
+      }
+    }
+    job.nextIndex = i;
+
+    const done = i >= total;
+    if (done) {
+      const nextFootnoteOrder = job.sharedFnState
+        ? job.sharedFnState.order.map(function (fn) { return fn.id; })
+        : [];
+      let nextFootnoteTailEl = null;
+      if (nextFootnoteOrder.length > 0) {
+        const tailHtml = renderFootnoteTailHtml(nextFootnoteOrder, job.footnoteDefs, job.mdInstance, job.baseDir);
+        if (tailHtml) {
+          nextFootnoteTailEl = doc.createElement('div');
+          nextFootnoteTailEl.className = 'md-section md-footnotes-tail';
+          nextFootnoteTailEl.innerHTML = tailHtml;
+          frag.appendChild(nextFootnoteTailEl);
+          dirtyElements.push(nextFootnoteTailEl);
+        }
+      }
+      st.footnoteOrder = nextFootnoteOrder;
+      st.footnoteTailEl = nextFootnoteTailEl;
+      st.complete = true;
+    }
+
+    if (isInitial) {
+      container.innerHTML = '';
+      container.appendChild(frag);
+    } else if (dirtyElements.length > 0) {
+      appendFragmentBeforeNotice(container, frag);
+    }
+
+    return {
+      dirtyElements: dirtyElements,
+      renderedSections: renderedSections,
+      headingsChanged: headingsChanged,
+      done: done,
+      mountedSections: st.entries.length,
+      totalSections: total
+    };
+  }
+
+  function scheduleNextMountChunk(container, st, doc, job) {
+    job.frameId = job.scheduleFrame(function () {
+      job.frameId = null;
+      if (st.pendingMount !== job || st.renderGen !== job.gen) {
+        return;
+      }
+      const batch = mountSectionBatch(container, st, doc, job, 1, job.nextSections.length, job.chunkBudgetMs, false);
+      if (batch.done) {
+        st.pendingMount = null;
+      }
+      if (typeof job.onBatch === 'function') {
+        job.onBatch({
+          dirtyElements: batch.dirtyElements,
+          headingsChanged: batch.headingsChanged,
+          done: batch.done,
+          gen: job.gen,
+          mountedSections: batch.mountedSections,
+          totalSections: batch.totalSections
+        });
+      }
+      if (!batch.done && st.pendingMount === job && st.renderGen === job.gen) {
+        scheduleNextMountChunk(container, st, doc, job);
+      }
+    });
+  }
+
+  function flushPendingMount(container) {
+    const st = getPaneState(container);
+    if (!st || !st.pendingMount) {
+      return { flushed: false, dirtyElements: [], headingsChanged: false, mountedSections: st ? st.entries.length : 0, totalSections: st ? st.entries.length : 0 };
+    }
+    const job = st.pendingMount;
+    st.pendingMount = null;
+    if (job.frameId !== null && job.frameId !== undefined && typeof job.cancelFrame === 'function') {
+      try { job.cancelFrame(job.frameId); } catch (_) {}
+    }
+    job.frameId = null;
+    const doc = container.ownerDocument || (typeof document !== 'undefined' ? document : null);
+    const batch = mountSectionBatch(container, st, doc, job, job.nextSections.length, job.nextSections.length, 0, false);
+    if (typeof job.onBatch === 'function') {
+      job.onBatch({
+        dirtyElements: batch.dirtyElements,
+        headingsChanged: batch.headingsChanged,
+        done: true,
+        gen: job.gen,
+        mountedSections: batch.mountedSections,
+        totalSections: batch.totalSections
+      });
+    }
+    return {
+      flushed: true,
+      dirtyElements: batch.dirtyElements,
+      headingsChanged: batch.headingsChanged,
+      mountedSections: batch.mountedSections,
+      totalSections: batch.totalSections
+    };
+  }
+
   // Renders rawText into container using incremental section patching. Keeps incremental
   // patching active when global constructs (footnotes / reference links) are present and
   // globalSignature is unchanged, rebuilding sections cleanly when globalSignature changes.
+  // On full rebuilds, mounts an initial viewport-first batch synchronously and schedules
+  // remaining sections in time-budgeted animation-frame chunks when chunked mode is active.
   function renderPane(container, rawText, options) {
     const opts = options || {};
     const mdInstance = opts.mdInstance;
@@ -813,6 +1027,8 @@
     const noteDir = opts.noteDir || '';
     const doc = container.ownerDocument || (typeof document !== 'undefined' ? document : null);
     const st = getOrCreatePaneState(container);
+    const hadPending = cancelPendingMountState(st, true);
+    const gen = st.renderGen;
 
     const split = splitMarkdownSections(rawText);
     const nextSections = split.sections;
@@ -820,8 +1036,10 @@
     const nextKeys = nextSections.map(function (s) { return sectionKeyPrefix + s; });
 
     // If baseDir, noteDir, or globalSignature changed, or pane was not in incremental mode,
-    // or external code mutated DOM, rebuild sections cleanly.
+    // or a previous chunked mount was incomplete, or external code mutated DOM, rebuild sections cleanly.
     const canPatch =
+      !hadPending &&
+      st.complete === true &&
       st.mode === 'incremental' &&
       st.baseDir === baseDir &&
       st.noteDir === noteDir &&
@@ -853,62 +1071,68 @@
         }
         : null;
 
-      const frag = doc.createDocumentFragment();
-      const newEntries = new Array(nextSections.length);
-      const dirtyElements = [];
-      let renderedSections = 0;
-      let headingsChanged = prevHadHeading;
-
-      for (let i = 0; i < nextSections.length; i++) {
-        const res = renderSectionHtml(nextSections[i], mdInstance, baseDir, st.htmlCache, globalCtx);
-        if (!res.hit) renderedSections++;
-        const hasHeading = htmlHasHeading(res.html);
-        if (hasHeading) headingsChanged = true;
-        const el = doc.createElement('div');
-        el.className = 'md-section';
-        el.innerHTML = res.html;
-        frag.appendChild(el);
-        newEntries[i] = { key: nextKeys[i], el: el, hasHeading: hasHeading, footnoteIds: res.footnoteIds };
-        dirtyElements.push(el);
-      }
-
-      const nextFootnoteOrder = sharedFnState
-        ? sharedFnState.order.map(function (fn) { return fn.id; })
-        : [];
-      let nextFootnoteTailEl = null;
-      if (nextFootnoteOrder.length > 0) {
-        const tailHtml = renderFootnoteTailHtml(nextFootnoteOrder, footnoteDefs, mdInstance, baseDir);
-        if (tailHtml) {
-          nextFootnoteTailEl = doc.createElement('div');
-          nextFootnoteTailEl.className = 'md-section md-footnotes-tail';
-          nextFootnoteTailEl.innerHTML = tailHtml;
-          frag.appendChild(nextFootnoteTailEl);
-          dirtyElements.push(nextFootnoteTailEl);
-        }
-      }
-
-      container.innerHTML = '';
-      container.appendChild(frag);
       st.mode = 'incremental';
-      st.entries = newEntries;
+      st.entries = [];
       st.baseDir = baseDir;
       st.noteDir = noteDir;
       st.globalSignature = split.globalSignature;
       st.parsedReferences = parsedReferences;
       st.footnoteDefs = footnoteDefs;
-      st.footnoteOrder = nextFootnoteOrder;
-      st.footnoteTailEl = nextFootnoteTailEl;
+      st.footnoteOrder = [];
+      st.footnoteTailEl = null;
       st.lastFullText = null;
       st.lastFullFirstChild = null;
+      st.complete = false;
+
+      const scheduleFrame = typeof opts.scheduleFrame === 'function' ? opts.scheduleFrame : getDefaultScheduleFrame();
+      const cancelFrame = typeof opts.cancelFrame === 'function' ? opts.cancelFrame : getDefaultCancelFrame();
+      const useChunked = opts.sync !== true && opts.chunked !== false && typeof scheduleFrame === 'function';
+      const initialMin = opts.initialMinSections > 0 ? opts.initialMinSections : DEFAULT_INITIAL_MIN_SECTIONS;
+      const initialMax = opts.initialMaxSections > 0 ? opts.initialMaxSections : DEFAULT_INITIAL_MAX_SECTIONS;
+      const initialBudgetMs = opts.initialBudgetMs > 0 ? opts.initialBudgetMs : DEFAULT_INITIAL_BUDGET_MS;
+      const chunkBudgetMs = opts.chunkBudgetMs > 0 ? opts.chunkBudgetMs : DEFAULT_CHUNK_BUDGET_MS;
+
+      const job = {
+        gen: gen,
+        frameId: null,
+        nextIndex: 0,
+        nextSections: nextSections,
+        nextKeys: nextKeys,
+        mdInstance: mdInstance,
+        baseDir: baseDir,
+        globalCtx: globalCtx,
+        sharedFnState: sharedFnState,
+        footnoteDefs: footnoteDefs,
+        onBatch: typeof opts.onBatch === 'function' ? opts.onBatch : null,
+        scheduleFrame: scheduleFrame,
+        cancelFrame: cancelFrame,
+        chunkBudgetMs: chunkBudgetMs
+      };
+
+      const shouldSplitInitial = useChunked && nextSections.length > initialMin;
+      const batch = shouldSplitInitial
+        ? mountSectionBatch(container, st, doc, job, initialMin, Math.min(nextSections.length, initialMax), initialBudgetMs, true)
+        : mountSectionBatch(container, st, doc, job, nextSections.length, nextSections.length, 0, true);
+
+      const headingsChanged = prevHadHeading || batch.headingsChanged;
+      const pending = !batch.done;
+      if (pending) {
+        st.pendingMount = job;
+        scheduleNextMountChunk(container, st, doc, job);
+      }
 
       return {
         mode: 'incremental',
-        dirtyElements: dirtyElements,
+        dirtyElements: batch.dirtyElements,
         totalSections: nextSections.length,
-        renderedSections: renderedSections,
-        reusedSections: nextSections.length - renderedSections,
+        mountedSections: batch.mountedSections,
+        renderedSections: batch.renderedSections,
+        reusedSections: batch.mountedSections - batch.renderedSections,
         fullFallback: false,
-        headingsChanged: headingsChanged
+        headingsChanged: headingsChanged,
+        pending: pending,
+        isRebuild: true,
+        gen: gen
       };
     }
 
@@ -925,10 +1149,14 @@
         mode: 'incremental',
         dirtyElements: [],
         totalSections: nextSections.length,
+        mountedSections: nextSections.length,
         renderedSections: 0,
         reusedSections: nextSections.length,
         fullFallback: false,
-        headingsChanged: false
+        headingsChanged: false,
+        pending: false,
+        isRebuild: false,
+        gen: gen
       };
     }
 
@@ -1055,10 +1283,14 @@
       mode: 'incremental',
       dirtyElements: dirtyElements,
       totalSections: nextSections.length,
+      mountedSections: nextSections.length,
       renderedSections: renderedSections,
       reusedSections: Math.max(0, nextSections.length - dirtySectionCount),
       fullFallback: false,
-      headingsChanged: headingsChanged
+      headingsChanged: headingsChanged,
+      pending: false,
+      isRebuild: false,
+      gen: gen
     };
   }
 
@@ -1067,7 +1299,11 @@
     linkifyVsCodePathsHtml: linkifyVsCodePathsHtml,
     diffSectionKeys: diffSectionKeys,
     renderPane: renderPane,
-    resetPaneState: resetPaneState
+    resetPaneState: resetPaneState,
+    cancelPendingMount: cancelPendingMount,
+    hasPendingMount: hasPendingMount,
+    flushPendingMount: flushPendingMount,
+    isPaneReusable: isPaneReusable
   };
 
   global.PreviewIncremental = api;

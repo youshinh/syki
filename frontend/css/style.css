@@ -1935,8 +1935,12 @@ body[data-view="pair"] .secondary-editor-pane {
   color: var(--text-main);
   overflow-y: auto;
   line-height: 1.7;
+}
+
+#preview-pane > .md-section,
+.secondary-preview-pane > .md-section {
   content-visibility: auto;
-  contain-intrinsic-size: 500px;
+  contain-intrinsic-size: auto 120px;
 }
 
 body[data-view="preview"] #preview-pane {
