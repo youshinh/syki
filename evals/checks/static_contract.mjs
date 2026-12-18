@@ -1702,6 +1702,74 @@ export function checkI18nContract(repoRoot) {
   };
 }
 
+const DISALLOWED_TEST_HELPER_PATTERNS = [
+  {
+    id: 'inline extractFunction',
+    re: /\b(?:function\s+extractFunction\b|(?:const|let|var)\s+extractFunction\s*=)/,
+    hint: 'use tests/helpers/source_extract.js (extractFunctionSource)',
+  },
+  {
+    id: 'inline createGuardTracker',
+    re: /\b(?:function\s+createGuardTracker\b|(?:const|let|var)\s+createGuardTracker\s*=)/,
+    hint: 'use tests/helpers/vm_harness.js (createGuardTracker)',
+  },
+  {
+    id: 'inline richEl',
+    re: /\b(?:function\s+richEl\b|(?:const|let|var)\s+richEl\s*=)/,
+    hint: 'use tests/helpers/mock_dom.js (createMockNode)',
+  },
+  {
+    id: 'inline fakeEditor with setRangeText',
+    re: /\b(?:function\s+fakeEditor\b|(?:const|let|var)\s+fakeEditor\s*=)/,
+    extraRe: /\bsetRangeText\s*\(/,
+    hint: 'use tests/helpers/mock_dom.js (createMockTextarea)',
+  },
+  {
+    id: 'inline class MockClassList',
+    re: /\bclass\s+MockClassList\b/,
+    hint: 'use tests/helpers/mock_dom.js (createMockClassList)',
+  },
+  {
+    id: 'standalone class MockElement',
+    re: /\bclass\s+MockElement\s*\{/,
+    hint: 'use tests/helpers/mock_dom.js (createMockNode)',
+  },
+];
+
+export function findDisallowedTestHelperBoilerplate(src) {
+  const hits = [];
+  for (const rule of DISALLOWED_TEST_HELPER_PATTERNS) {
+    if (rule.re.test(src) && (!rule.extraRe || rule.extraRe.test(src))) {
+      hits.push(`${rule.id} (${rule.hint})`);
+    }
+  }
+  return hits;
+}
+
+export function checkFrontendTestHelperContract(repoRoot) {
+  const jsDir = path.join(repoRoot, 'frontend', 'js');
+  if (!fs.existsSync(jsDir)) {
+    return { ok: false, status: 'fail', detail: 'frontend/js missing' };
+  }
+  const testFiles = walkFiles(jsDir, (n) => n.endsWith('_test.js')).sort();
+  const offending = [];
+  for (const p of testFiles) {
+    const src = fs.readFileSync(p, 'utf8');
+    const hits = findDisallowedTestHelperBoilerplate(src);
+    if (hits.length > 0) {
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${hits.join(', ')}`);
+    }
+  }
+  return {
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 disallowed inline test helper clones across ${testFiles.length} frontend/js/*_test.js file(s)`
+      : `disallowed test helper boilerplate in ${offending.length} file(s): ${offending.join('; ')}`,
+  };
+}
+
 export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
   const checks = {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
@@ -1718,6 +1786,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.asset_manifest': checkFrontendAssetManifest(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
     'frontend.js_syntax': checkJsSyntax(repoRoot),
+    'frontend.test_helper_contract': checkFrontendTestHelperContract(repoRoot),
     'plugins.js_syntax': checkPluginJsSyntax(repoRoot),
     'scripts.js_syntax': checkScriptsJsSyntax(repoRoot),
     'frontend.i18n_contract': checkI18nContract(repoRoot),

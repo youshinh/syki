@@ -99,37 +99,56 @@ const LG = require('./line_gutter.js');
   assert.strictEqual(LG.rowsFor({ value: 'text', clientWidth: 800 }), null, 'no document: plain numbering');
 })();
 
+const { installDeferredTimers } = require('../../tests/helpers/vm_harness.js');
+
+const DEFAULT_GUTTER_COMPUTED_STYLE = {
+  fontFamily: 'monospace',
+  fontSize: '14px',
+  fontWeight: '400',
+  fontStyle: 'normal',
+  lineHeight: '20px',
+  letterSpacing: '0px',
+  padding: '0px',
+  paddingLeft: '0px',
+  paddingRight: '0px',
+  tabSize: '4',
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'normal',
+  overflowWrap: 'break-word',
+};
+
+function makeGutterEl(getRect) {
+  const el = {
+    style: {},
+    children: [],
+    _text: '',
+    setAttribute() {},
+    appendChild(node) {
+      if (node && node._isFragment) {
+        for (const c of node.children) el.children.push(c);
+        node.children = [];
+      } else {
+        el.children.push(node);
+      }
+    },
+    get textContent() { return el._text; },
+    set textContent(v) { el._text = String(v); if (v === '') el.children = []; },
+    getBoundingClientRect() { return getRect(el); },
+  };
+  return el;
+}
+
 function withMockDom(fn) {
   const prevDoc = global.document;
   const prevGcs = global.getComputedStyle;
   const prevRo = global.ResizeObserver;
   const mirrorNodes = [];
-  function makeEl() {
-    const el = {
-      style: {},
-      children: [],
-      _text: '',
-      setAttribute() {},
-      appendChild(node) {
-        if (node && node._isFragment) {
-          for (const c of node.children) el.children.push(c);
-          node.children = [];
-        } else {
-          el.children.push(node);
-        }
-      },
-      get textContent() { return el._text; },
-      set textContent(v) { el._text = String(v); if (v === '') el.children = []; },
-      getBoundingClientRect() {
-        // Wrap at ~20 chars per line based on mirror width (or 40 chars when wider)
-        const w = parseFloat(el._mirrorWidth) || 200;
-        const charsPerRow = Math.max(1, Math.floor(w / 10));
-        const rows = Math.max(1, Math.ceil(el._text.length / charsPerRow));
-        return { height: rows * 20 };
-      }
-    };
-    return el;
-  }
+  const makeEl = () => makeGutterEl((el) => {
+    const w = parseFloat(el._mirrorWidth) || 200;
+    const charsPerRow = Math.max(1, Math.floor(w / 10));
+    const rows = Math.max(1, Math.ceil(el._text.length / charsPerRow));
+    return { height: rows * 20 };
+  });
   let activeMirror = null;
   global.document = {
     body: {
@@ -350,65 +369,28 @@ function withMockCanvasDom(opts, fn) {
   const prevGcs = global.getComputedStyle;
   const prevRo = global.ResizeObserver;
   const prevCanvas = global.HTMLCanvasElement;
-  const prevRaf = global.requestAnimationFrame;
-  const prevCancelRaf = global.cancelAnimationFrame;
-  const prevSetTimeout = global.setTimeout;
-  const prevClearTimeout = global.clearTimeout;
+  const timers = installDeferredTimers(global);
 
   let bcrCalls = 0;
-  let rafId = 0;
-  let timerId = 0;
-  const rafQueue = new Map();
-  const timerQueue = new Map();
-
-  function makeEl() {
-    const el = {
-      style: {},
-      children: [],
-      _text: '',
-      setAttribute() {},
-      appendChild(node) {
-        if (node && node._isFragment) {
-          for (const c of node.children) el.children.push(c);
-          node.children = [];
-        } else {
-          el.children.push(node);
-        }
-      },
-      get textContent() { return el._text; },
-      set textContent(v) { el._text = String(v); if (v === '') el.children = []; },
-      getBoundingClientRect() {
-        bcrCalls++;
-        if (opts && typeof opts.measureDomRows === 'function') {
-          return { height: opts.measureDomRows(el._text) * 20 };
-        }
-        const charsPerRow = 20;
-        const rows = Math.max(1, Math.ceil(el._text.length / charsPerRow));
-        return { height: rows * 20 };
-      }
-    };
-    return el;
-  }
-
-  // Monospace mock: ASCII = 8px, CJK/fullwidth (> 0x2E7F) = 16px
+  const measured = [];
+  const defaultMeasureWidth = (s) => {
+    let w = 0;
+    for (let i = 0; i < s.length; i++) w += s.charCodeAt(i) > 0x2E7F ? 16 : 8;
+    return w;
+  };
   const mockCtx = {
     font: '',
     measureText(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        const c = s.charCodeAt(i);
-        w += c > 0x2E7F ? 16 : 8;
-      }
-      return { width: w };
-    }
+      measured.push(s);
+      const width = opts && typeof opts.measureWidth === 'function'
+        ? opts.measureWidth(s)
+        : defaultMeasureWidth(s);
+      return { width };
+    },
   };
 
   global.HTMLCanvasElement = function () {};
   global.ResizeObserver = function () {};
-  global.requestAnimationFrame = (cb) => { const id = ++rafId; rafQueue.set(id, cb); return id; };
-  global.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
-  global.setTimeout = (cb) => { const id = ++timerId; timerQueue.set(id, cb); return id; };
-  global.clearTimeout = (id) => { timerQueue.delete(id); };
 
   global.document = {
     body: { appendChild() {} },
@@ -416,55 +398,35 @@ function withMockCanvasDom(opts, fn) {
       if (tag === 'canvas') {
         return { getContext(kind) { return kind === '2d' ? mockCtx : null; } };
       }
-      return makeEl();
+      return makeGutterEl((el) => {
+        bcrCalls++;
+        if (opts && typeof opts.measureDomRows === 'function') {
+          return { height: opts.measureDomRows(el._text) * 20 };
+        }
+        const rows = opts && opts.defaultRowsOne ? 1 : Math.max(1, Math.ceil(el._text.length / 20));
+        return { height: rows * 20 };
+      });
     },
     createDocumentFragment() {
       return { _isFragment: true, children: [], appendChild(c) { this.children.push(c); } };
-    }
+    },
   };
-  global.getComputedStyle = () => ({
-    fontFamily: 'monospace',
-    fontSize: '14px',
-    fontWeight: '400',
-    fontStyle: 'normal',
-    lineHeight: '20px',
-    letterSpacing: '0px',
-    padding: '0px',
-    paddingLeft: '0px',
-    paddingRight: '0px',
-    tabSize: '4',
-    whiteSpace: 'pre-wrap',
-    wordBreak: 'normal',
-    overflowWrap: 'break-word'
-  });
-
-  function flushDeferred() {
-    while (rafQueue.size > 0 || timerQueue.size > 0) {
-      const rafs = Array.from(rafQueue.entries());
-      rafQueue.clear();
-      for (const [, cb] of rafs) cb();
-      const timers = Array.from(timerQueue.entries());
-      timerQueue.clear();
-      for (const [, cb] of timers) cb();
-    }
-  }
+  global.getComputedStyle = () => Object.assign({}, DEFAULT_GUTTER_COMPUTED_STYLE, opts && opts.fontFamily ? { fontFamily: opts.fontFamily } : {});
 
   try {
     fn({
+      measured,
       getBcrCalls: () => bcrCalls,
       resetBcrCalls: () => { bcrCalls = 0; },
-      flushDeferred: flushDeferred,
-      pendingCount: () => rafQueue.size + timerQueue.size
+      flushDeferred: timers.flushDeferred,
+      pendingCount: timers.pendingCount,
     });
   } finally {
     global.document = prevDoc;
     global.getComputedStyle = prevGcs;
     global.ResizeObserver = prevRo;
     global.HTMLCanvasElement = prevCanvas;
-    global.requestAnimationFrame = prevRaf;
-    global.cancelAnimationFrame = prevCancelRaf;
-    global.setTimeout = prevSetTimeout;
-    global.clearTimeout = prevClearTimeout;
+    timers.restore();
   }
 }
 
@@ -928,116 +890,10 @@ function withMockCanvasDom(opts, fn) {
 })();
 
 function withCustomCanvasDom(opts, fn) {
-  const prevDoc = global.document;
-  const prevGcs = global.getComputedStyle;
-  const prevRo = global.ResizeObserver;
-  const prevCanvas = global.HTMLCanvasElement;
-  const prevRaf = global.requestAnimationFrame;
-  const prevCancelRaf = global.cancelAnimationFrame;
-  const prevSetTimeout = global.setTimeout;
-  const prevClearTimeout = global.clearTimeout;
-
-  let bcrCalls = 0;
-  let rafId = 0;
-  let timerId = 0;
-  const rafQueue = new Map();
-  const timerQueue = new Map();
-  const measured = [];
-
-  const mockCtx = {
-    font: '',
-    measureText(s) {
-      measured.push(s);
-      return { width: opts.measureWidth(s) };
-    }
-  };
-
-  function makeEl() {
-    const el = {
-      style: {},
-      children: [],
-      _text: '',
-      setAttribute() {},
-      appendChild(node) {
-        if (node && node._isFragment) {
-          for (const c of node.children) el.children.push(c);
-          node.children = [];
-        } else {
-          el.children.push(node);
-        }
-      },
-      get textContent() { return el._text; },
-      set textContent(v) { el._text = String(v); if (v === '') el.children = []; },
-      getBoundingClientRect() {
-        bcrCalls++;
-        const rows = typeof opts.measureDomRows === 'function' ? opts.measureDomRows(el._text) : 1;
-        return { height: rows * 20 };
-      }
-    };
-    return el;
-  }
-
-  global.HTMLCanvasElement = function () {};
-  global.ResizeObserver = function () {};
-  global.requestAnimationFrame = (cb) => { const id = ++rafId; rafQueue.set(id, cb); return id; };
-  global.cancelAnimationFrame = (id) => { rafQueue.delete(id); };
-  global.setTimeout = (cb) => { const id = ++timerId; timerQueue.set(id, cb); return id; };
-  global.clearTimeout = (id) => { timerQueue.delete(id); };
-
-  global.document = {
-    body: { appendChild() {} },
-    createElement(tag) {
-      if (tag === 'canvas') return { getContext: (k) => (k === '2d' ? mockCtx : null) };
-      return makeEl();
-    },
-    createDocumentFragment() {
-      return { _isFragment: true, children: [], appendChild(c) { this.children.push(c); } };
-    }
-  };
-  global.getComputedStyle = () => ({
-    fontFamily: opts.fontFamily || 'Consolas, monospace',
-    fontSize: '14px',
-    fontWeight: '400',
-    fontStyle: 'normal',
-    lineHeight: '20px',
-    letterSpacing: '0px',
-    padding: '0px',
-    paddingLeft: '0px',
-    paddingRight: '0px',
-    tabSize: '4',
-    whiteSpace: 'pre-wrap',
-    wordBreak: 'normal',
-    overflowWrap: 'break-word'
-  });
-
-  function flushDeferred() {
-    while (rafQueue.size > 0 || timerQueue.size > 0) {
-      const rafs = Array.from(rafQueue.entries());
-      rafQueue.clear();
-      for (const [, cb] of rafs) cb();
-      const timers = Array.from(timerQueue.entries());
-      timerQueue.clear();
-      for (const [, cb] of timers) cb();
-    }
-  }
-
-  try {
-    fn({
-      measured: measured,
-      getBcrCalls: () => bcrCalls,
-      pendingCount: () => rafQueue.size + timerQueue.size,
-      flushDeferred: flushDeferred
-    });
-  } finally {
-    global.document = prevDoc;
-    global.getComputedStyle = prevGcs;
-    global.ResizeObserver = prevRo;
-    global.HTMLCanvasElement = prevCanvas;
-    global.requestAnimationFrame = prevRaf;
-    global.cancelAnimationFrame = prevCancelRaf;
-    global.setTimeout = prevSetTimeout;
-    global.clearTimeout = prevClearTimeout;
-  }
+  return withMockCanvasDom(
+    Object.assign({ fontFamily: 'Consolas, monospace', defaultRowsOne: true }, opts || {}),
+    fn
+  );
 }
 
 (function testMonospaceAsciiAndCjkUniformFastPathSkipsPerGlyphMeasureText() {
@@ -1115,21 +971,31 @@ function withCustomCanvasDom(opts, fn) {
   });
 })();
 
+function measureMixedCjk(s) {
+  let w = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 128) w += 7.7;
+    else if (c >= 0x3040 && c <= 0x309F) w += 14.328125; // Hiragana
+    else w += 14; // Kanji, Katakana, CJK punct, etc.
+  }
+  return w;
+}
+
+function measureUniformMono(s) {
+  let w = 0;
+  for (let i = 0; i < s.length; i++) {
+    w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+  }
+  return w;
+}
+
 (function testPerScriptCjkBucketsAndProportionalWithinScriptFallback() {
   // 1) Mixed fallback fonts (like Chrome default stack): Hiragana = 14.328125px, Kanji & punct = 14px.
   //    Each script block gets its own uniform bucket -> zero per-glyph measureText calls after probing,
   //    and uniformEps (0.01px) applies so 0.25px-from-edge lines do NOT trigger DOM mirror reflows.
   withCustomCanvasDom({
-    measureWidth(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        const c = s.charCodeAt(i);
-        if (c < 128) w += 7.7;
-        else if (c >= 0x3040 && c <= 0x309F) w += 14.328125; // Hiragana
-        else w += 14; // Kanji, Katakana, CJK punct, etc.
-      }
-      return w;
-    },
+    measureWidth: measureMixedCjk,
     measureDomRows() { return 2; }
   }, (env) => {
     // 14 Kanji * 14px = 196px (0.25px from 196.25px), plus mixed Hiragana + Kanji + punct line.
@@ -1209,13 +1075,7 @@ function withCustomCanvasDom(opts, fn) {
 
 (function testUniformMonospaceTightensUncertainReconciliation() {
   withCustomCanvasDom({
-    measureWidth(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
-      }
-      return w;
-    },
+    measureWidth: measureUniformMono,
     measureDomRows() { return 2; }
   }, (env) => {
     // 14 CJK chars * 14px = 196px. At clientWidth = 196.25px, row 1 is 0.25px from contentWidth:
@@ -1250,13 +1110,7 @@ function withCustomCanvasDom(opts, fn) {
 
 (function testViewportWindowedScanningAndBackgroundChunkReconcile() {
   withCustomCanvasDom({
-    measureWidth(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
-      }
-      return w;
-    }
+    measureWidth: measureUniformMono
   }, (env) => {
     // 400 lines: each line is 40 ASCII chars + unique suffix so none hit cache.
     // width=200px, fontSize=14px -> units = 14, spaceW = 7px -> 28 ASCII chars/row -> actual = 2 rows.
@@ -1294,13 +1148,7 @@ function withCustomCanvasDom(opts, fn) {
 
 (function testChunkCancellationAndScrollReprioritization() {
   withCustomCanvasDom({
-    measureWidth(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
-      }
-      return w;
-    }
+    measureWidth: measureUniformMono
   }, (env) => {
     const lines = Array.from({ length: 400 }, (_, i) => `item_${String(i).padStart(4, '0')}_` + 'b'.repeat(34));
     const listeners = new Map();
@@ -1358,16 +1206,7 @@ function withCustomCanvasDom(opts, fn) {
   // contentWidth = 196px, fontSize = 14px -> wrapUnits = floor(196 / 14) = 14.
   // Hiragana is 14.328125px (> 1em), so 14 Hiragana chars = 200.59px > 196px -> wraps to 2 rows!
   withCustomCanvasDom({
-    measureWidth(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        const c = s.charCodeAt(i);
-        if (c < 128) w += 7.7;
-        else if (c >= 0x3040 && c <= 0x309F) w += 14.328125;
-        else w += 14;
-      }
-      return w;
-    }
+    measureWidth: measureMixedCjk
   }, (env) => {
     const editor = {
       value: 'あいうえおかきくけこさしすせ', // 14 Hiragana chars (len === wrapUnits === 14)
@@ -1383,13 +1222,7 @@ function withCustomCanvasDom(opts, fn) {
 
 (function testExactRowsForFlushesOffscreenChunksSynchronously() {
   withCustomCanvasDom({
-    measureWidth(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
-      }
-      return w;
-    }
+    measureWidth: measureUniformMono
   }, (env) => {
     const lines = Array.from({ length: 300 }, (_, i) => `para_${String(i).padStart(4, '0')}_` + 'c'.repeat(34));
     const editor = {

@@ -329,14 +329,30 @@
     return raw || 'F6';
   }
 
-  function ensureDescribedByToken(el, hintId) {
-    if (!el || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
+  function syncDescribedByToken(el, tokenId, active) {
+    if (!el || !tokenId || typeof el.getAttribute !== 'function' || typeof el.setAttribute !== 'function') return;
     const cur = String(el.getAttribute('aria-describedby') || '').trim();
-    const tokens = cur ? cur.split(/\s+/) : [];
-    if (tokens.indexOf(hintId) === -1) {
-      tokens.push(hintId);
+    const tokens = cur ? cur.split(/\s+/).filter(function (tok) { return tok && tok !== tokenId; }) : [];
+    if (active) tokens.push(tokenId);
+    if (tokens.length > 0) {
       el.setAttribute('aria-describedby', tokens.join(' '));
+    } else if (typeof el.removeAttribute === 'function') {
+      el.removeAttribute('aria-describedby');
+    } else {
+      el.setAttribute('aria-describedby', '');
     }
+  }
+
+  function ensureDescribedByToken(el, hintId) {
+    syncDescribedByToken(el, hintId, true);
+  }
+
+  function handleEscapeClose(e, onClose) {
+    if (e.key !== 'Escape' || typeof onClose !== 'function') return false;
+    e.preventDefault();
+    if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    onClose(e);
+    return true;
   }
 
   function ensureEditorDescribedBy(doc) {
@@ -539,13 +555,7 @@
         }
         return;
       }
-      if (e.key === 'Escape') {
-        if (typeof o.onClose === 'function') {
-          e.preventDefault();
-          if (typeof e.stopPropagation === 'function') e.stopPropagation();
-          o.onClose(e);
-        }
-      }
+      handleEscapeClose(e, o.onClose);
     }
 
     if (barEl && typeof barEl.addEventListener === 'function') {
@@ -664,13 +674,7 @@
     function onKeyDown(e) {
       if (!e || isImeComposingKey(e)) return;
       if (typeof o.isOpen === 'function' && !o.isOpen()) return;
-      if (e.key === 'Escape') {
-        if (typeof o.onClose === 'function') {
-          e.preventDefault();
-          if (typeof e.stopPropagation === 'function') e.stopPropagation();
-          o.onClose(e);
-        }
-      }
+      handleEscapeClose(e, o.onClose);
     }
 
     if (surfaceEl && typeof surfaceEl.addEventListener === 'function') {
@@ -1105,6 +1109,7 @@
     syncEditorExitHint: syncEditorExitHint,
     updateEditorExitHintVisibility: updateEditorExitHintVisibility,
     resolveEditorExitShortcut: resolveEditorExitShortcut,
+    syncDescribedByToken: syncDescribedByToken,
     ensureTerminalDescribedBy: ensureTerminalDescribedBy,
     isTerminalInputElement: isTerminalInputElement,
     FOCUSABLE: FOCUSABLE

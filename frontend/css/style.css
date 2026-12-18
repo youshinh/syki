@@ -6116,7 +6116,9 @@ mark.preview-find-match.active {
 }
 #about-modal .modal-footer {
   flex: none;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
   height: 56px;
   box-sizing: border-box;
   padding: 0 24px;

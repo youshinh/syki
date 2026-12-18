@@ -181,13 +181,10 @@
   // File-backed entries store metadata only (no `content`) so session.json stays compact.
   const HISTORY_MAX = 20;
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
+
   function historyPathKey(p) {
-    let key = String(p || '').replace(/\\/g, '/');
-    if (/^\/\/\?\/UNC\//i.test(key)) key = '//' + key.slice(8);
-    else if (key.startsWith('//?/')) key = key.slice(4);
-    key = key.replace(/\/+$/, '');
-    if (/^[A-Za-z]:\//.test(key) || key.indexOf('//') === 0) key = key.toLowerCase();
-    return key;
+    return _platform && typeof _platform.normalizePathKey === 'function' ? _platform.normalizePathKey(p) : String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
   }
 
   function historyLimit(max) {

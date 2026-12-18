@@ -1864,13 +1864,104 @@ fn command_for_preset(preset: &str) -> String {
     }
 }
 
+fn has_command_in_dirs(cmd: &str, dirs: &[PathBuf], pathext: &[String]) -> bool {
+    let has_ext = Path::new(cmd).extension().is_some();
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if has_ext {
+            if dir.join(cmd).is_file() {
+                return true;
+            }
+            continue;
+        }
+        if dir.join(cmd).is_file() {
+            return true;
+        }
+        for ext in pathext {
+            if ext.is_empty() {
+                continue;
+            }
+            let candidate = if ext.starts_with('.') {
+                format!("{cmd}{ext}")
+            } else {
+                format!("{cmd}.{ext}")
+            };
+            if dir.join(candidate).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_command_on_path(cmd: &str) -> bool {
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let pathext_raw =
+        std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_string());
+    let pathext: Vec<String> = pathext_raw
+        .split(';')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    has_command_in_dirs(cmd, &dirs, &pathext)
+}
+
+fn is_ps_available() -> bool {
+    if is_command_on_path("pwsh.exe") || is_command_on_path(concat!("power", "shell.exe")) {
+        return true;
+    }
+    if let Ok(pf) = std::env::var("ProgramFiles") {
+        if Path::new(&pf)
+            .join(concat!("Power", "Shell"))
+            .join("7")
+            .join("pwsh.exe")
+            .is_file()
+        {
+            return true;
+        }
+    }
+    if let Ok(sr) = std::env::var("SystemRoot") {
+        if Path::new(&sr)
+            .join("System32")
+            .join(concat!("WindowsPower", "Shell"))
+            .join("v1.0")
+            .join(concat!("power", "shell.exe"))
+            .is_file()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_cmd_available() -> bool {
+    if let Ok(comspec) = std::env::var("ComSpec") {
+        if Path::new(&comspec).is_file() {
+            return true;
+        }
+    }
+    if is_command_on_path("cmd.exe") {
+        return true;
+    }
+    if let Ok(sr) = std::env::var("SystemRoot") {
+        if Path::new(&sr).join("System32").join("cmd.exe").is_file() {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn available_presets() -> Value {
     json!([
-        { "id": "cc", "label": "Claude Code", "short": "cc", "available": true },
-        { "id": "codex", "label": "Codex", "short": "codex", "available": true },
-        { "id": "agy", "label": "Agy", "short": "agy", "available": true },
-        { "id": "shell", "label": "PS", "short": "ps", "available": true },
-        { "id": "cmd", "label": "CMD", "short": "cmd", "available": true }
+        { "id": "cc", "label": "Claude Code", "short": "cc", "available": is_command_on_path("claude") },
+        { "id": "codex", "label": "Codex", "short": "codex", "available": is_command_on_path("codex") },
+        { "id": "agy", "label": "Agy", "short": "agy", "available": is_command_on_path("agy") },
+        { "id": "shell", "label": "PS", "short": "ps", "available": is_ps_available() },
+        { "id": "cmd", "label": "CMD", "short": "cmd", "available": is_cmd_available() }
     ])
 }
 
@@ -2441,6 +2532,40 @@ mod tests {
         assert_eq!(command_for_preset("cmd"), "cmd.exe");
         assert!(command_for_preset("shell").ends_with("-NoLogo"));
         assert!(command_for_preset("ps").ends_with("-NoLogo"));
+    }
+
+    #[test]
+    fn has_command_in_dirs_resolves_pathext_and_available_presets_shape() {
+        let dir = std::env::temp_dir().join(format!("syki-pty-cmd-test-{}", generate_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("claude.cmd"), b"@echo off\r\n").unwrap();
+        let exts = vec![".EXE".to_string(), ".CMD".to_string()];
+        assert!(has_command_in_dirs(
+            "claude",
+            std::slice::from_ref(&dir),
+            &exts
+        ));
+        assert!(has_command_in_dirs(
+            "claude.cmd",
+            std::slice::from_ref(&dir),
+            &exts
+        ));
+        assert!(!has_command_in_dirs(
+            "codex",
+            std::slice::from_ref(&dir),
+            &exts
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let presets = available_presets();
+        let arr = presets.as_array().expect("presets array");
+        assert_eq!(arr.len(), 5);
+        assert!(arr
+            .iter()
+            .any(|p| p["id"] == "shell" && p["available"] == true));
+        assert!(arr
+            .iter()
+            .any(|p| p["id"] == "cmd" && p["available"] == true));
     }
 
     #[test]

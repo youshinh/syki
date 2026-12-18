@@ -630,8 +630,8 @@
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
       bridge.replaceAnchor(tabId, buildTranscribingAnchor(id), buildRescueAnchor(id));
     }
-    showRescuePill(bridge, id, tabId, buildRescueAnchor(id));
-    toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
+    const shown = showRescuePill(bridge, id, tabId, buildRescueAnchor(id), tr(bridge, toastKey));
+    if (!shown) toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
   }
 
   function armWatchdog(id, cfg) {
@@ -852,9 +852,9 @@
     }
   }
 
-  function showRescuePill(bridge, id, tabId, rescueAnchor) {
+  function showRescuePill(bridge, id, tabId, rescueAnchor, message) {
     const doc = global.document;
-    if (!doc || !doc.body || typeof doc.createElement !== 'function') return;
+    if (!doc || !doc.body || typeof doc.createElement !== 'function') return false;
     hideRescuePill();
     const pill = doc.createElement('div');
     pill.id = 'voice-rescue-pill';
@@ -865,7 +865,7 @@
     }
     const label = doc.createElement('span');
     label.className = 'voice-rescue-pill-label';
-    label.textContent = tr(bridge, 'voiceRescuePillTitle');
+    label.textContent = message || tr(bridge, 'voiceRescuePillTitle');
 
     const actions = doc.createElement('div');
     actions.className = 'voice-rescue-pill-actions';
@@ -927,6 +927,7 @@
       });
       rescuePillA11y.rememberOpener();
     }
+    return true;
   }
 
   // ---- recording lifecycle --------------------------------------------------------------------
@@ -976,13 +977,10 @@
 
   let starting = false; // getUserMedia is pending (possibly on a permission prompt)
 
-  // opts.raw: skip the second stage for this dictation, whatever the setting says.
-  // Mic + the PC's sound, recorded and mixed by the backend (Windows). Not a MediaRecorder: a meeting runs for a long time and is
-  // written to disk in pieces there; what comes back is the transcript of all of it.
-  async function startMeeting(bridge) {
+  function resolveActiveVoiceEditor(bridge) {
     if (!editorIsVisible(bridge)) {
       toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
+      return null;
     }
     let editor = bridge.getActiveEditor && bridge.getActiveEditor();
     if (!editor && global.document) {
@@ -991,8 +989,17 @@
     }
     if (!editor) {
       toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
+      return null;
     }
+    return editor;
+  }
+
+  // opts.raw: skip the second stage for this dictation, whatever the setting says.
+  // Mic + the PC's sound, recorded and mixed by the backend (Windows). Not a MediaRecorder: a meeting runs for a long time and is
+  // written to disk in pieces there; what comes back is the transcript of all of it.
+  async function startMeeting(bridge) {
+    const editor = resolveActiveVoiceEditor(bridge);
+    if (!editor) return;
     const backend = global.backend;
     const cfgBatch = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
     const preflight = await checkSpeechPreflight(cfgBatch, backend);
@@ -1133,19 +1140,8 @@
       toast(bridge, 'voiceMicDenied', null, ERROR_TOAST_MS);
       return;
     }
-    if (!editorIsVisible(bridge)) {
-      toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
-    }
-    let editor = bridge.getActiveEditor && bridge.getActiveEditor();
-    if (!editor && global.document) {
-      editor = global.document.getElementById('editor');
-      if (editor && typeof editor.focus === 'function') editor.focus();
-    }
-    if (!editor) {
-      toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
-    }
+    const editor = resolveActiveVoiceEditor(bridge);
+    if (!editor) return;
 
     // With the second stage on, a selection is what the dictation edits (speak-to-edit), and the whole
     // of it goes to the model: refuse one that is too big before the microphone is even asked for.
@@ -1540,8 +1536,11 @@
         clearInflightTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
         entry.timedOut = true;
       }
-      showRescuePill(bridge, id, tabId, rescueAnchor);
-      toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+      const failMsg = tr(bridge, 'voiceTranscribeFailed', { error: err });
+      const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
+      if (!shown) {
+        toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+      }
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
       // useful to insert then (the transcript is an instruction), so the selection is put back.
