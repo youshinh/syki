@@ -2930,23 +2930,6 @@ span.katex-error {
   color: var(--text-on-statusbar-muted);
   opacity: 1;
 }
-.status-pii {
-  justify-content: center;
-  padding: 0 7px;
-}
-.status-pii svg {
-  display: block;
-  flex-shrink: 0;
-}
-.status-pii:not(.status-disabled) .pii-shield-off {
-  display: none;
-}
-.status-pii.status-disabled .pii-shield-on {
-  display: none;
-}
-.status-pii.status-disabled .pii-shield-off {
-  display: block;
-}
 /* Each button carries 3px of its own room around the pill: the gap between pills stays 12px. */
 .status-right {
   gap: 6px;
@@ -3020,6 +3003,13 @@ span.katex-error {
    in the corner of the pill while a prediction request is out (no change of width, so the bar does not shift). */
 .status-ai.status-ai-unset {
   color: var(--status-warn);
+}
+.status-ai[data-pii="off"]:not(.status-ai-error) {
+  color: var(--status-warn);
+}
+.status-ai[data-pii="off"]:not(.status-ai-error)::before {
+  border-style: dashed;
+  border-color: var(--status-warn);
 }
 .status-ai.status-ai-error {
   color: var(--status-error);
