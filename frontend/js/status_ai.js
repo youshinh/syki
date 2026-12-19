@@ -71,7 +71,7 @@
     if (!configured) return { kind: 'unset', model: '' };
     const text = (cfg && cfg.text) || {};
     const local = typeof isLocalFn === 'function' ? isLocalFn : fallbackIsLocal;
-    return { kind: local(text.baseUrl) ? 'local' : 'cloud', model: String(text.model == null ? '' : text.model).trim() };
+    return { kind: local(text.baseUrl, text) ? 'local' : 'cloud', model: String(text.model == null ? '' : text.model).trim() };
   }
 
   // The three helpers as the popover shows them. Read defensively: an old config file lacks whole groups.
@@ -85,7 +85,7 @@
 
   // How the item looks and what its tooltip says. `predict` is the last text-prediction outcome ({ state: 'error', message }).
   // The keys are i18n keys; the caller translates. `opensSettings` is true when a click should skip the popover.
-  function itemView(state, predict) {
+  function itemView(state, predict, piiActive) {
     if (state.kind === 'downloading') {
       const pct = Number.isFinite(state.pct) ? Math.max(0, Math.min(99, Math.floor(state.pct))) : 0;
       return {
@@ -94,25 +94,43 @@
         labelVars: { pct: pct },
         titleKey: 'statAiTitleInstalling',
         titleVars: { pct: pct },
+        ariaLabelKey: null,
+        pii: null,
         opensSettings: false,
         opensDownload: true
       };
     }
     if (state.kind === 'unset') {
-      return { level: 'unset', labelKey: 'statAiNotSet', labelVars: null, titleKey: 'statAiTitleNotSet', titleVars: {}, opensSettings: true, opensDownload: false };
+      return { level: 'unset', labelKey: 'statAiNotSet', labelVars: null, titleKey: 'statAiTitleNotSet', titleVars: {}, ariaLabelKey: null, pii: null, opensSettings: true, opensDownload: false };
     }
+    const pii = state.kind === 'cloud' ? (piiActive === false ? 'off' : 'on') : null;
     if (predict && predict.state === 'error') {
-      return { level: 'error', labelKey: 'statAiError', labelVars: null, titleKey: 'statAiTitleError', titleVars: { error: predict.message || '' }, opensSettings: false, opensDownload: false };
+      return { level: 'error', labelKey: 'statAiError', labelVars: null, titleKey: 'statAiTitleError', titleVars: { error: predict.message || '' }, ariaLabelKey: null, pii: pii, opensSettings: false, opensDownload: false };
     }
     if (predict && predict.state === 'paused') {
-      return { level: 'paused', labelKey: 'statAiPaused', labelVars: null, titleKey: 'statAiTitlePaused', titleVars: {}, opensSettings: false, opensDownload: false };
+      return { level: 'paused', labelKey: 'statAiPaused', labelVars: null, titleKey: 'statAiTitlePaused', titleVars: {}, ariaLabelKey: null, pii: pii, opensSettings: false, opensDownload: false };
+    }
+    if (state.kind === 'cloud') {
+      return {
+        level: 'ok',
+        labelKey: 'statAiCloud',
+        labelVars: null,
+        titleKey: pii === 'off' ? 'statAiTitleCloudPiiOff' : 'statAiTitleCloudPiiOn',
+        titleVars: { model: state.model },
+        ariaLabelKey: pii === 'off' ? 'statAiAriaCloudPiiOff' : 'statAiAriaCloudPiiOn',
+        pii: pii,
+        opensSettings: false,
+        opensDownload: false
+      };
     }
     return {
       level: 'ok',
-      labelKey: state.kind === 'local' ? 'statAiLocal' : 'statAiCloud',
+      labelKey: 'statAiLocal',
       labelVars: null,
-      titleKey: state.kind === 'local' ? 'statAiTitleLocal' : 'statAiTitleCloud',
+      titleKey: 'statAiTitleLocal',
       titleVars: { model: state.model },
+      ariaLabelKey: null,
+      pii: null,
       opensSettings: false,
       opensDownload: false
     };
@@ -189,17 +207,24 @@
 
     function drawItem() {
       const st = state();
-      view = itemView(st, predict);
+      const piiOn = typeof deps.isPiiActive === 'function' ? !!deps.isPiiActive() : true;
+      view = itemView(st, predict, piiOn);
       // The words, not just their keys: a change of the UI language changes the words behind the same keys.
       const label = view.labelVars ? t(view.labelKey, view.labelVars) : t(view.labelKey);
       const title = t(view.titleKey, view.titleVars);
+      const ariaLabel = view.ariaLabelKey ? t(view.ariaLabelKey) : '';
       const isDownloading = view.level === 'downloading';
       const pctKey = isDownloading ? String(st.pct) : '';
-      const key = [view.level, view.labelKey, label, title, open, predict.state === 'busy', pctKey].join('|');
+      const piiKey = view.pii || '';
+      const key = [view.level, view.labelKey, label, title, ariaLabel, piiKey, open, predict.state === 'busy', pctKey].join('|');
       if (key !== lastKey) {
         lastKey = key;
         setText(trigger, label);
         trigger.title = title;
+        if (ariaLabel) setAttr(trigger, 'aria-label', ariaLabel);
+        else trigger.removeAttribute('aria-label');
+        if (view.pii) setAttr(trigger, 'data-pii', view.pii);
+        else trigger.removeAttribute('data-pii');
         trigger.classList.toggle('status-ai-unset', view.level === 'unset');
         trigger.classList.toggle('status-ai-error', view.level === 'error');
         trigger.classList.toggle('status-ai-paused', view.level === 'paused');
@@ -309,8 +334,9 @@
         btn.addEventListener('click', function () {
           const res = typeof fn === 'function' ? fn() : null;
           if (res && typeof res.then === 'function') {
-            res.then(function () { drawPop(); }, function () { drawPop(); });
+            res.then(function () { drawItem(); drawPop(); }, function () { drawItem(); drawPop(); });
           } else {
+            drawItem();
             drawPop();
           }
         });

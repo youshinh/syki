@@ -356,9 +356,8 @@ async function checkAsync(name, fn) {
     assert.strictEqual(tabs[3].content, updatedText, 'reload plan must adopt disk text');
     assert.deepStrictEqual(h.flaggedTabs, ['t-conflict'], 'conflict plan must flag unsaved tab');
     assert.strictEqual(tabs[5].diskMissing, true, 'missing file must be marked diskMissing');
-    assert.strictEqual(h.messages.length, 2);
-    assert.ok(h.messages[0].startsWith('diskChangedWhileClosed:'));
-    assert.ok(h.messages[1].startsWith('diskMissingWhileClosed:'));
+    assert.strictEqual(h.messages.length, 1);
+    assert.strictEqual(h.messages[0], 'diskChangedAndMissingWhileClosed:{"refreshed":1,"missing":1}');
   });
 
   await checkAsync('verifyRestoredTabsAgainstDisk falls back to readFileByPath when checkFilesDiskSig is absent', async () => {
