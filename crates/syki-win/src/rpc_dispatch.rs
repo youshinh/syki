@@ -124,13 +124,20 @@ pub enum RpcLane {
 /// Session persistence RPC methods routed to the single-worker FIFO [`RpcLane::Session`].
 const SESSION_RPC_METHODS: &[&str] = &["saveSessionDelta", "saveSessionDeltaSync"];
 
-/// Persistence and note-save RPC methods routed to [`RpcLane::Io`].
+/// Persistence, config, trust-registry, and note-save RPC methods routed to [`RpcLane::Io`].
 const IO_RPC_METHODS: &[&str] = &[
     "appendEditLedger",
     "saveFile",
     "saveFileChecked",
     "saveFileCheckedAsync",
     "createNoteInFolder",
+    "saveConfig",
+    "saveNerveState",
+    "saveQcThemeCache",
+    "approvePlugin",
+    "setPluginDevMode",
+    "approveProgram",
+    "approvePty",
 ];
 
 /// Interactive query and disk-freshness RPC methods routed to [`RpcLane::Search`].
@@ -149,19 +156,16 @@ const SEARCH_RPC_METHODS: &[&str] = &[
 /// unclassified methods) defaults to [`RpcLane::Blocking`] so it cannot starve
 /// the 4-thread fast worker pool.
 const FAST_RPC_METHODS: &[&str] = &[
-    // App metadata, startup, config, session, and workspace state (16)
+    // App metadata, startup, config, session, and workspace state (13)
     "getAppVersion",
     "getAppInfo",
     "getPlatformCapabilities",
     "uiReady",
     "getConfig",
-    "saveConfig",
     "getSession",
     "getStartupFile",
     "getScrapDir",
     "getNerveState",
-    "saveNerveState",
-    "saveQcThemeCache",
     "fileTypesStatus",
     "getPolicyAuditLog",
     "getAvailableSkillsJSON",
@@ -201,11 +205,6 @@ const FAST_RPC_METHODS: &[&str] = &[
     "ptyRecentSessions",
     "ptyDetectGate",
     "ptySuggestDirs",
-    // Policy approvals and developer mode toggles (4)
-    "approvePlugin",
-    "setPluginDevMode",
-    "approveProgram",
-    "approvePty",
     // Non-blocking async-spawning RPCs, status queries, and cancellations (38)
     "retypeWithImeAsync",
     "runCommandFilterAsync",
@@ -3358,7 +3357,7 @@ impl CoreState {
                     },
                 };
                 let path = self.env.data_dir.join("qc-theme-cache.json");
-                match syki_core::storage::atomic::write_atomic_bytes(&path, &bytes) {
+                match syki_core::storage::atomic::write_atomic_bytes_nosync(&path, &bytes) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => {
                         RpcResponse::err(&req.id, format!("failed to save qc theme cache: {e}"))
@@ -6997,6 +6996,23 @@ mod tests {
             );
         }
 
+        let disk_write_io_methods = [
+            "saveConfig",
+            "saveNerveState",
+            "saveQcThemeCache",
+            "approvePlugin",
+            "setPluginDevMode",
+            "approveProgram",
+            "approvePty",
+        ];
+        for method in disk_write_io_methods {
+            assert_eq!(
+                classify_rpc_lane(method),
+                RpcLane::Io,
+                "expected disk-writing method {method} to classify as RpcLane::Io"
+            );
+        }
+
         let fast_methods = [
             "readFileByPath",
             "ptyWrite",
@@ -7004,7 +7020,6 @@ mod tests {
             "ptyClose",
             "setIMEMode",
             "getConfig",
-            "saveConfig",
             "getSession",
             "getAppVersion",
             "uiReady",
@@ -7019,6 +7034,47 @@ mod tests {
                 "expected {method} to classify as RpcLane::Fast"
             );
         }
+    }
+
+    #[test]
+    fn save_qc_theme_cache_writes_without_sync_all_while_save_config_syncs() {
+        let (root, state) = temp_env("qc-theme-cache-nosync");
+
+        syki_core::storage::atomic::reset_sync_all_count();
+        let saved = state.dispatch(&req(
+            "saveQcThemeCache",
+            json!([{ "theme": "dark", "bg": "#111111" }]),
+        ));
+        assert!(
+            saved.ok,
+            "saveQcThemeCache should succeed: {:?}",
+            saved.error
+        );
+        assert_eq!(
+            syki_core::storage::atomic::sync_all_count(),
+            0,
+            "saveQcThemeCache must use write_atomic_bytes_nosync without calling file.sync_all()"
+        );
+        let raw = std::fs::read_to_string(root.join("qc-theme-cache.json"))
+            .expect("qc-theme-cache.json should be written");
+        assert!(raw.contains("\"dark\""));
+        assert!(raw.contains("\"#111111\""));
+
+        // Verify durable user-critical state writes still invoke file.sync_all().
+        syki_core::storage::atomic::reset_sync_all_count();
+        let cfg_saved = state.dispatch(&req(
+            "saveConfig",
+            json!([r#"{"general":{"editLedger":false}}"#]),
+        ));
+        assert!(
+            cfg_saved.ok,
+            "saveConfig should succeed: {:?}",
+            cfg_saved.error
+        );
+        assert!(
+            syki_core::storage::atomic::sync_all_count() > 0,
+            "saveConfig must preserve file.sync_all() durability"
+        );
     }
 
     #[test]
