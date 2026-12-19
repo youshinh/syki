@@ -26,6 +26,8 @@
       'cfg-shortcuts-filter',
       'cfg-show-advanced',
       'cfg-text-tier-select',
+      'cfg-pii-dict-term',
+      'cfg-pii-dict-category',
     ]);
 
     const URL_VALIDATION_FIELDS = [
@@ -86,6 +88,9 @@
     }
 
     function isLiveConfigDirty() {
+      if (deps.isPiiDictionaryDirty && deps.isPiiDictionaryDirty()) {
+        return true;
+      }
       const snap = deps.getSnapshot ? deps.getSnapshot() : null;
       const config = deps.getConfig ? deps.getConfig() : null;
       if (!snap || !config) return false;

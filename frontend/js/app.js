@@ -946,8 +946,8 @@
     renderImeStatus();
     renderPiiStatus();
     updateActionStatus();
-    if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
-    if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
+    if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
+    if (btnToggleSplit) btnToggleSplit.title = formatTitleWithShortcut(t('splitViewTitle'), 'toggleSplit');
     if (btnHeaderOverflow) {
       const moreLabel = t('headerMoreActionsTitle');
       btnHeaderOverflow.title = moreLabel;
@@ -5069,7 +5069,7 @@
       previewPane.classList.remove('hidden');
       if (btnTogglePreview) {
         btnTogglePreview.classList.add('active');
-        btnTogglePreview.title = t('edit');
+        btnTogglePreview.title = typeof formatTogglePreviewTitle === 'function' ? formatTogglePreviewTitle() : t('edit');
       }
       syncStripMode(); // the preview alone has no strip
       applyViewMode();
@@ -5104,7 +5104,7 @@
       editorPane.classList.remove('hidden');
       if (btnTogglePreview) {
         btnTogglePreview.classList.remove('active');
-        btnTogglePreview.title = t('togglePreviewTitle');
+        btnTogglePreview.title = typeof formatTogglePreviewTitle === 'function' ? formatTogglePreviewTitle() : t('togglePreviewTitle');
       }
       syncStripMode();
       applyViewMode();
@@ -7793,11 +7793,23 @@
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
     const rememberEl = document.getElementById('pii-confirm-remember');
+    const rememberLabelEl = document.getElementById('pii-confirm-remember-label');
+    const rememberNoteEl = document.getElementById('pii-confirm-remember-note');
     if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
       return Promise.resolve(null);
     }
     if (rememberEl) {
       rememberEl.checked = false;
+      rememberEl.disabled = false;
+      if (typeof rememberEl.removeAttribute === 'function') {
+        rememberEl.removeAttribute('aria-describedby');
+      }
+    }
+    if (rememberLabelEl && rememberLabelEl.classList) {
+      rememberLabelEl.classList.remove('is-disabled');
+    }
+    if (rememberNoteEl && rememberNoteEl.classList) {
+      rememberNoteEl.classList.add('hidden');
     }
     if (destEl) {
       destEl.textContent = formatPiiDestinationLabel(llmCfg);
@@ -7823,7 +7835,7 @@
       const nextText = (uncheckedMappings.length > 0 && window.PiiMasker)
         ? window.PiiMasker.unmaskText(res.maskedText, uncheckedMappings)
         : String(res.maskedText || '');
-      return { activeMappings, maskedHits, nextText };
+      return { activeMappings, maskedHits, nextText, uncheckedCount: uncheckedMappings.length };
     };
 
     const PREVIEW_TRUNCATE_LIMIT = 1000;
@@ -7855,6 +7867,28 @@
       if (previewToggleBtn) {
         previewToggleBtn.setAttribute('aria-expanded', previewExpanded ? 'true' : 'false');
         previewToggleBtn.textContent = t(previewExpanded ? 'piiConfirmShowExcerpt' : 'piiConfirmShowFull');
+      }
+      const hasUnchecked = sel.uncheckedCount > 0;
+      if (rememberEl) {
+        if (hasUnchecked) {
+          rememberEl.checked = false;
+        }
+        rememberEl.disabled = hasUnchecked;
+        if (rememberNoteEl) {
+          if (hasUnchecked) {
+            if (typeof rememberEl.setAttribute === 'function') {
+              rememberEl.setAttribute('aria-describedby', 'pii-confirm-remember-note');
+            }
+          } else if (typeof rememberEl.removeAttribute === 'function') {
+            rememberEl.removeAttribute('aria-describedby');
+          }
+        }
+      }
+      if (rememberLabelEl && rememberLabelEl.classList) {
+        rememberLabelEl.classList.toggle('is-disabled', hasUnchecked);
+      }
+      if (rememberNoteEl && rememberNoteEl.classList) {
+        rememberNoteEl.classList.toggle('hidden', !hasUnchecked);
       }
     };
     const onTogglePreview = () => {
@@ -7913,7 +7947,8 @@
           resolve({ accepted: false });
           return;
         }
-        if (rememberEl && rememberEl.checked && window.PiiMasker && typeof window.localStorage !== 'undefined') {
+        const sel = computeSelection();
+        if (rememberEl && rememberEl.checked && !rememberEl.disabled && sel.uncheckedCount === 0 && window.PiiMasker && typeof window.localStorage !== 'undefined') {
           const current = window.PiiMasker.loadMaskSettings(window.localStorage);
           window.PiiMasker.saveMaskSettings(window.localStorage, {
             enabled: current.enabled,
@@ -7923,7 +7958,6 @@
           setPredictStatus('ok');
           syncPiiMaskSettingsUi();
         }
-        const sel = computeSelection();
         const sendHash = computePayloadFnv1a64(sel.nextText);
         resolve({
           accepted: true,
@@ -15646,21 +15680,21 @@ OUTPUT FORMAT:
       {
         id: 'cmd_preview_side',
         title: t('cmdPalettePreviewSide'),
-        desc: t('cmdPalettePreviewSideDesc', { sc: getShortcutDisplay('previewToSide', isMac ? 'Cmd+Option+V' : 'Ctrl+Alt+V') }),
+        desc: paletteDescWithShortcut('cmdPalettePreviewSideDesc', 'previewToSide'),
         iconSvg: icon('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'),
         action: () => openPreviewToSide()
       },
       {
         id: 'cmd_goto_heading',
         title: t('cmdPaletteGotoHeading'),
-        desc: t('cmdPaletteGotoHeadingDesc', { sc: getShortcutDisplay('gotoHeading', isMac ? 'Cmd+Shift+G' : 'Ctrl+Shift+G') }),
+        desc: paletteDescWithShortcut('cmdPaletteGotoHeadingDesc', 'gotoHeading'),
         iconSvg: icon('<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>'),
         action: () => openQuickPick('headings')
       },
       {
         id: 'cmd_agent_side',
         title: t('agentPaneTitle'),
-        desc: isMac ? 'Cmd+Option+T' : 'Ctrl+Alt+T',
+        desc: formatShortcutForDisplay('Ctrl+Alt+T'),
         iconSvg: icon('<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>'),
         action: () => toggleAgentPane()
       },
@@ -15748,26 +15782,25 @@ OUTPUT FORMAT:
     clearGhostText();
 
     // Prepare default items: actions & commands
-    const newTabSc = getShortcutDisplay('newTab', isMac ? 'Cmd+N' : 'Ctrl+N');
     const baseCommands = [
       {
         id: 'cmd_new_tab',
         title: t('cmdPaletteNewTab'),
-        desc: t('cmdPaletteNewTabDesc', { sc: newTabSc }),
+        desc: paletteDescWithShortcut('cmdPaletteNewTabDesc', 'newTab'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>',
         action: () => createTab()
       },
       {
         id: 'cmd_open_file',
         title: t('cmdPaletteOpenFile'),
-        desc: t('cmdPaletteOpenFileDesc', { sc: getShortcutDisplay('openFile', isMac ? 'Cmd+O' : 'Ctrl+O') }),
+        desc: paletteDescWithShortcut('cmdPaletteOpenFileDesc', 'openFile'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5.1 20 2.2-8.5A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
         action: () => openFile()
       },
       {
         id: 'cmd_open_folder',
         title: t('cmdPaletteOpenFolder'),
-        desc: t('cmdPaletteOpenFolderDesc', { sc: getShortcutDisplay('openFolder', isMac ? 'Cmd+Shift+O' : 'Ctrl+Shift+O') }),
+        desc: paletteDescWithShortcut('cmdPaletteOpenFolderDesc', 'openFolder'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         action: () => openFolder()
       },
@@ -15874,7 +15907,7 @@ OUTPUT FORMAT:
       {
         id: 'cmd_ai_correct',
         title: t('cmdPaletteAiCorrect'),
-        desc: t('cmdPaletteAiCorrectDesc', { sc: getShortcutDisplay('aiCorrection', isMac ? 'Cmd+Shift+C' : 'Alt+C') }),
+        desc: paletteDescWithShortcut('cmdPaletteAiCorrectDesc', 'aiCorrection'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
         action: () => triggerAICorrection()
       },
@@ -15903,21 +15936,21 @@ OUTPUT FORMAT:
       {
         id: 'cmd_toggle_zen',
         title: t('cmdPaletteToggleZen'),
-        desc: t('cmdPaletteToggleZenDesc', { sc: getShortcutDisplay('zenMode', isMac ? 'Ctrl+Cmd+Z' : 'Shift+F11') }),
+        desc: paletteDescWithShortcut('cmdPaletteToggleZenDesc', 'zenMode'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
         action: () => toggleZenMode()
       },
       {
         id: 'cmd_toggle_fullscreen',
         title: t('cmdPaletteToggleFullscreen'),
-        desc: t('cmdPaletteToggleFullscreenDesc', { sc: getShortcutDisplay('toggleFullscreen', isMac ? 'Ctrl+Cmd+F' : 'F11') }),
+        desc: paletteDescWithShortcut('cmdPaletteToggleFullscreenDesc', 'toggleFullscreen'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
         action: () => toggleFullscreen()
       },
       {
         id: 'cmd_toggle_split',
         title: t('cmdPaletteToggleSplit'),
-        desc: t('cmdPaletteToggleSplitDesc', { sc: getShortcutDisplay('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\') }),
+        desc: paletteDescWithShortcut('cmdPaletteToggleSplitDesc', 'toggleSplit'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><line x1="12" y1="3" x2="12" y2="21"/></svg>',
         action: () => toggleSplitMode()
       }
@@ -17711,6 +17744,7 @@ OUTPUT FORMAT:
       flashEditorLine: flashEditorLine,
       getWorkspaceRootPath: function () { return workspaceRootPath; },
       openAiModelsSettings: openAiModelsSettings,
+      formatScrapsSearchPlaceholder: formatScrapsSearchPlaceholder,
       rememberCloudConsent: rememberCloudConsent,
       dom: {
         scrapsSearchModal: getScrapsSearchModal(),
@@ -19905,7 +19939,8 @@ OUTPUT FORMAT:
 
     headerOverflowMenu.appendChild(createHeaderOverflowDivider());
 
-    const quickPickSc = getShortcutDisplay('quickPick', isMac ? 'Cmd+Shift+P' : 'Ctrl+Shift+P');
+    const quickPickEff = getEffectiveShortcut('quickPick');
+    const quickPickSc = quickPickEff ? formatShortcutForDisplay(quickPickEff) : '';
     const cmdPaletteItem = createHeaderOverflowUtilityItem({
       actionId: 'command-palette',
       iconSvg: '<svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"></path></svg>',
@@ -20499,6 +20534,7 @@ OUTPUT FORMAT:
       refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
+      isPiiDictionaryDirty: () => isPiiDictionaryDirty(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -20705,7 +20741,12 @@ OUTPUT FORMAT:
 
     const setLabel = (id, sc) => {
       const el = document.getElementById(id);
-      if (el && sc) el.textContent = formatShortcutForDisplay(sc);
+      if (el) el.textContent = sc ? formatShortcutForDisplay(sc) : '';
+    };
+    const setChildShortcut = (parentId, sc) => {
+      const parent = document.getElementById(parentId);
+      const el = parent && typeof parent.querySelector === 'function' ? parent.querySelector('.shortcut') : null;
+      if (el) el.textContent = sc ? formatShortcutForDisplay(sc) : '';
     };
     setLabel('sc-ctx-undo', isMac ? 'Cmd+Z' : 'Ctrl+Z');
     setLabel('sc-ctx-redo', isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y');
@@ -20713,36 +20754,33 @@ OUTPUT FORMAT:
     setLabel('sc-ctx-copy', isMac ? 'Cmd+C' : 'Ctrl+C');
     setLabel('sc-ctx-paste', isMac ? 'Cmd+V' : 'Ctrl+V');
     setLabel('sc-ctx-select-all', isMac ? 'Cmd+A' : 'Ctrl+A');
-    setLabel('sc-ctx-find', config.shortcuts.find);
-    setLabel('sc-ctx-replace', config.shortcuts.replace);
-    setLabel('sc-ctx-goto-line', config.shortcuts.gotoLine);
-    setLabel('sc-ctx-quick-pick', config.shortcuts.quickPick);
-    setLabel('sc-ctx-open-folder', config.shortcuts.openFolder);
-    setLabel('sc-ctx-ai-correct', config.shortcuts.aiCorrection);
-    setLabel('sc-ctx-convert-mermaid', config.shortcuts.convertMermaid);
-    setLabel('sc-ctx-mermaid-to-image', config.shortcuts.mermaidToImage);
-    setLabel('sc-ctx-save-txt', config.shortcuts.exportPlainText);
-    setLabel('sc-ctx-insert-date', config.shortcuts.insertDate);
-    setLabel('sc-ctx-toggle-preview', config.shortcuts.togglePreview);
-    const previewSideScEl = document.getElementById('sc-ctx-preview-side');
-    if (previewSideScEl) previewSideScEl.textContent = config.shortcuts.previewToSide ? formatShortcutForDisplay(config.shortcuts.previewToSide) : '';
-    // Unlike setLabel, an unassigned voice-input shortcut must blank its label, not keep a stale one.
-    const voiceScEl = document.getElementById('sc-ctx-voice-input');
-    if (voiceScEl) voiceScEl.textContent = config.shortcuts.voiceInput ? formatShortcutForDisplay(config.shortcuts.voiceInput) : '';
-    const zenScEl = document.getElementById('sc-ctx-zen');
-    if (zenScEl) zenScEl.textContent = config.shortcuts.zenMode ? formatShortcutForDisplay(config.shortcuts.zenMode) : '';
-    const fullscreenScEl = document.getElementById('sc-ctx-fullscreen');
-    if (fullscreenScEl) fullscreenScEl.textContent = config.shortcuts.toggleFullscreen ? formatShortcutForDisplay(config.shortcuts.toggleFullscreen) : '';
-    const askScEl = document.getElementById('sc-ctx-inline-prompt');
-    if (askScEl) askScEl.textContent = config.shortcuts.inlinePrompt ? formatShortcutForDisplay(config.shortcuts.inlinePrompt) : '';
-    const commandBarScEl = document.getElementById('sc-ctx-command-bar');
-    if (commandBarScEl) commandBarScEl.textContent = config.shortcuts.commandBar ? formatShortcutForDisplay(config.shortcuts.commandBar) : '';
-    const tabReopenScEl = document.getElementById('sc-tab-ctx-reopen-closed');
-    if (tabReopenScEl) tabReopenScEl.textContent = config.shortcuts.reopenClosedTab ? formatShortcutForDisplay(config.shortcuts.reopenClosedTab) : '';
+    setLabel('sc-ctx-find', getEffectiveShortcut('find'));
+    setLabel('sc-ctx-replace', getEffectiveShortcut('replace'));
+    setLabel('sc-ctx-goto-line', getEffectiveShortcut('gotoLine'));
+    setLabel('sc-ctx-quick-pick', getEffectiveShortcut('quickPick'));
+    setLabel('sc-ctx-open-folder', getEffectiveShortcut('openFolder'));
+    setLabel('sc-ctx-ai-correct', getEffectiveShortcut('aiCorrection'));
+    setLabel('sc-ctx-convert-mermaid', getEffectiveShortcut('convertMermaid'));
+    setLabel('sc-ctx-mermaid-to-image', getEffectiveShortcut('mermaidToImage'));
+    setLabel('sc-ctx-save-txt', getEffectiveShortcut('exportPlainText'));
+    setLabel('sc-ctx-insert-date', getEffectiveShortcut('insertDate'));
+    setLabel('sc-ctx-toggle-preview', getEffectiveShortcut('togglePreview'));
+    setLabel('sc-ctx-preview-side', getEffectiveShortcut('previewToSide'));
+    setLabel('sc-ctx-open-to-side', getEffectiveShortcut('toggleSplit'));
+    setLabel('sc-ctx-save-as', getEffectiveShortcut('saveFileAs'));
+    setLabel('sc-ctx-voice-input', getEffectiveShortcut('voiceInput'));
+    setLabel('sc-ctx-zen', getEffectiveShortcut('zenMode'));
+    setLabel('sc-ctx-fullscreen', getEffectiveShortcut('toggleFullscreen'));
+    setLabel('sc-ctx-inline-prompt', getEffectiveShortcut('inlinePrompt'));
+    setLabel('sc-ctx-command-bar', getEffectiveShortcut('commandBar'));
+    setLabel('sc-tab-ctx-reopen-closed', getEffectiveShortcut('reopenClosedTab'));
+    setChildShortcut('tab-ctx-new-file', getEffectiveShortcut('newTab'));
+    setChildShortcut('tab-ctx-open-file', getEffectiveShortcut('openFile'));
+    setChildShortcut('tab-ctx-close', getEffectiveShortcut('closeTab'));
+    setChildShortcut('tab-ctx-open-to-side', getEffectiveShortcut('toggleSplit'));
 
     const setFormatLabel = (id, key) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = config.shortcuts[key] ? formatShortcutForDisplay(config.shortcuts[key]) : '';
+      setLabel(id, getEffectiveShortcut(key));
     };
     setFormatLabel('sc-ctx-fmt-bold', 'formatBold');
     setFormatLabel('sc-ctx-fmt-italic', 'formatItalic');
@@ -20756,48 +20794,74 @@ OUTPUT FORMAT:
     setFormatLabel('sc-ctx-fmt-ordered-list', 'formatOrderedList');
     setFormatLabel('sc-ctx-fmt-task-list', 'formatTaskList');
 
-    const getSc = (key, fallback) => formatShortcutForDisplay((config.shortcuts && config.shortcuts[key]) || fallback);
-    // The i18n titles already end in a default "(Ctrl+O)": drop it before appending the configured one.
-    const baseTitle = (text) => (window.ChromeLayout ? window.ChromeLayout.stripShortcut(text) : text);
+    // A cleared shortcut leaves the tooltip without a combo; default/custom shortcuts use platform modifiers.
+    const titleWithKey = (label, key) => formatTitleWithShortcut(label, key);
+    const titleWithFixedShortcut = (label, combo) => `${stripShortcutFromLabel(label)} (${formatShortcutForDisplay(combo)})`;
 
-    if (btnNewTab) btnNewTab.title = `${baseTitle(t('newTabTitle'))} (${getSc('newTab', isMac ? 'Cmd+N' : 'Ctrl+N')})`;
+    if (btnNewTab) btnNewTab.title = titleWithKey(t('newTabTitle'), 'newTab');
     const pinEl = document.getElementById('btn-pin-tabs');
     if (pinEl) pinEl.title = t((typeof isTabsPinned !== 'undefined' && isTabsPinned) ? 'unpinTabsTitle' : 'pinTabsTitle');
-    if (btnOpenFile) btnOpenFile.title = `${baseTitle(t('openFileTitle'))} (${getSc('openFile', isMac ? 'Cmd+O' : 'Ctrl+O')})`;
-    if (btnOpenFolder) btnOpenFolder.title = `${baseTitle(t('openFolderTitle'))} (${getSc('openFolder', isMac ? 'Cmd+Shift+O' : 'Ctrl+Shift+O')})`;
-    if (btnSaveFile) btnSaveFile.title = `${baseTitle(t('saveFileTitle'))} (${getSc('saveFile', isMac ? 'Cmd+S' : 'Ctrl+S')})`;
-    if (btnFind) btnFind.title = `${baseTitle(t('findTitle'))} (${getSc('find', isMac ? 'Cmd+F' : 'Ctrl+F')})`;
-    if (btnSearchScraps) btnSearchScraps.title = `${baseTitle(t('searchScrapsTitle'))} (${getSc('searchScraps', isMac ? 'Cmd+Shift+F' : 'Ctrl+Shift+F')})`;
-    if (btnHeaderLLM) btnHeaderLLM.title = `${baseTitle(t('llmTitle'))} (${getSc('inlinePrompt', isMac ? 'Cmd+L' : 'Ctrl+L')})`;
-    if (btnToggleSplit) btnToggleSplit.title = `${baseTitle(t('splitViewTitle'))} (${getSc('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\')})`;
-    if (btnTogglePreview) btnTogglePreview.title = `${isPreviewMode ? t('edit') : baseTitle(t('togglePreviewTitle'))} (${getSc('togglePreview', isMac ? 'Cmd+P' : 'Ctrl+P')})`;
+    if (btnOpenFile) btnOpenFile.title = titleWithKey(t('openFileTitle'), 'openFile');
+    if (btnOpenFolder) btnOpenFolder.title = titleWithKey(t('openFolderTitle'), 'openFolder');
+    if (btnSaveFile) btnSaveFile.title = titleWithKey(t('saveFileTitle'), 'saveFile');
+    if (btnFind) btnFind.title = titleWithKey(t('findTitle'), 'find');
+    if (btnSearchScraps) btnSearchScraps.title = titleWithKey(t('searchScrapsTitle'), 'searchScraps');
+    if (btnHeaderLLM) btnHeaderLLM.title = titleWithKey(t('llmTitle'), 'inlinePrompt');
+    if (btnToggleSplit) btnToggleSplit.title = titleWithKey(t('splitViewTitle'), 'toggleSplit');
+    if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
     const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
-    if (quickCaptureBtnEl) {
-      quickCaptureBtnEl.title = config.shortcuts.quickCapture
-        ? `${baseTitle(t('quickCaptureTitle'))} (${formatShortcutForDisplay(config.shortcuts.quickCapture)})`
-        : baseTitle(t('quickCaptureTitle'));
-    }
-    if (btnVoiceInput) {
-      // The shortcut may have been cleared: then the tooltip carries no combo at all.
-      btnVoiceInput.title = config.shortcuts.voiceInput
-        ? `${baseTitle(t('voiceInputTitle'))} (${formatShortcutForDisplay(config.shortcuts.voiceInput)})`
-        : baseTitle(t('voiceInputTitle'));
-    }
-    if (btnPreviewSide) {
-      // A cleared or changed shortcut shows in the tooltip like the others.
-      btnPreviewSide.title = config.shortcuts.previewToSide
-        ? `${baseTitle(t('previewToSideTitle'))} (${formatShortcutForDisplay(config.shortcuts.previewToSide)})`
-        : baseTitle(t('previewToSideTitle'));
-    }
-    // A cleared shortcut leaves the tooltip without a combo, like the voice button.
-    const titleWithKey = (label, key) => (config.shortcuts && config.shortcuts[key])
-      ? `${baseTitle(label)} (${formatShortcutForDisplay(config.shortcuts[key])})`
-      : baseTitle(label);
+    if (quickCaptureBtnEl) quickCaptureBtnEl.title = titleWithKey(t('quickCaptureTitle'), 'quickCapture');
+    if (btnVoiceInput) btnVoiceInput.title = titleWithKey(t('voiceInputTitle'), 'voiceInput');
+    if (btnPreviewSide) btnPreviewSide.title = titleWithKey(t('previewToSideTitle'), 'previewToSide');
+    if (btnAgentSide) btnAgentSide.title = titleWithFixedShortcut(t('agentPaneTitle'), 'Ctrl+Alt+T');
     if (btnZen) btnZen.title = titleWithKey(t('zenToggleTitle'), 'zenMode');
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
+
+    // Platform-specific modifier formatting for localized placeholders, Find bar tooltips, and Task list button.
+    const editorElForHint = document.getElementById('editor');
+    if (editorElForHint) {
+      const inlinePromptSc = formatShortcutForDisplay(getEffectiveShortcut('inlinePrompt') || 'Ctrl+L');
+      editorElForHint.placeholder = t('editorPlaceholder').replace('Ctrl+L', inlinePromptSc);
+    }
+    const scrapsSearchInputEl = document.getElementById('scraps-search-input');
+    if (scrapsSearchInputEl && scrapsSearchInputEl.placeholder !== t('scrapsSearchPlaceholderMeaning')) {
+      scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder();
+    }
+    const toggleReplaceBtnEl = document.getElementById('btn-toggle-replace');
+    if (toggleReplaceBtnEl) toggleReplaceBtnEl.title = titleWithKey(t('tipToggleReplace'), 'replace');
+    const findCaseBtnEl = document.getElementById('btn-find-case');
+    if (findCaseBtnEl) findCaseBtnEl.title = titleWithFixedShortcut(t('tipMatchCase'), 'Alt+C');
+    const findWordBtnEl = document.getElementById('btn-find-word');
+    if (findWordBtnEl) findWordBtnEl.title = titleWithFixedShortcut(t('tipMatchWord'), 'Alt+W');
+    const findRegexBtnEl = document.getElementById('btn-find-regex');
+    if (findRegexBtnEl) findRegexBtnEl.title = titleWithFixedShortcut(t('tipRegex'), 'Alt+R');
+    const statTasksBtnEl = document.getElementById('stat-tasks');
+    if (statTasksBtnEl) statTasksBtnEl.title = titleWithFixedShortcut(t('taskListTitle'), 'Alt+T');
+
     if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
     }
+  }
+
+  function stripShortcutFromLabel(text) {
+    return (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(text)
+      : String(text || '').replace(/\s*[(（][^()（）]*[)）]\s*$/, '').trim();
+  }
+
+  function formatTitleWithShortcut(label, actionKey) {
+    const base = stripShortcutFromLabel(label);
+    const sc = getEffectiveShortcut(actionKey);
+    return sc ? `${base} (${formatShortcutForDisplay(sc)})` : base;
+  }
+
+  function formatTogglePreviewTitle() {
+    return formatTitleWithShortcut(isPreviewMode ? t('edit') : t('togglePreviewTitle'), 'togglePreview');
+  }
+
+  function formatScrapsSearchPlaceholder() {
+    const sc = formatShortcutForDisplay(getEffectiveShortcut('searchScraps') || 'Ctrl+Shift+F');
+    return t('scrapsSearchPlaceholder').replace('Ctrl+Shift+F', sc);
   }
 
   let activeRecordingAction = null;
@@ -22722,6 +22786,17 @@ OUTPUT FORMAT:
   let piiMaskUiBound = false;
   let pendingPiiDictionary = [];
 
+  function isPiiDictionaryDirty() {
+    if (!window.PiiMasker || typeof window.PiiMasker.loadDictionary !== 'function') return false;
+    if (!document.getElementById('cfg-pii-dict-list')) return false;
+    const storage = typeof window.localStorage !== 'undefined' ? window.localStorage : null;
+    const saved = window.PiiMasker.loadDictionary(storage);
+    const current = typeof window.PiiMasker.normalizeDictionary === 'function'
+      ? window.PiiMasker.normalizeDictionary(pendingPiiDictionary)
+      : (Array.isArray(pendingPiiDictionary) ? pendingPiiDictionary : []);
+    return JSON.stringify(current) !== JSON.stringify(saved);
+  }
+
   function renderPiiDictionaryList() {
     const listEl = document.getElementById('cfg-pii-dict-list');
     if (!listEl) return;
@@ -22753,6 +22828,9 @@ OUTPUT FORMAT:
       removeBtn.addEventListener('click', () => {
         pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
         renderPiiDictionaryList();
+        if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
+          settingsModalController.updateDirtyUi();
+        }
       });
       item.appendChild(termSpan);
       item.appendChild(catSpan);
@@ -22778,6 +22856,9 @@ OUTPUT FORMAT:
       : next;
     termEl.value = '';
     renderPiiDictionaryList();
+    if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
+      settingsModalController.updateDirtyUi();
+    }
   }
 
   function applyPiiMaskDetailsState(enabled) {

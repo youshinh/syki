@@ -4667,13 +4667,10 @@ pub fn run_webview_host_with_handle(
             &init_dark_title as *const _ as *const _,
             std::mem::size_of::<i32>() as u32,
         );
-        let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = UpdateWindow(hwnd);
     }
-    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
-    // Trigger host readiness (including IpcPipeServer::start) right after ShowWindow/UpdateWindow
-    // and strictly before CreateCoreWebView2EnvironmentWithOptions (ADR-0002) so IPC binds early
+    // Trigger host readiness (including IpcPipeServer::start) strictly before
+    // CreateCoreWebView2EnvironmentWithOptions (ADR-0002) so IPC binds early
     // and never delays entry into GetMessageW after attach_webview_controller.
     let has_on_ready = on_ready.is_some();
     if let Some(cb) = on_ready {
@@ -4766,6 +4763,14 @@ pub fn run_webview_host_with_handle(
         )
         .map_err(webview2_com::Error::WindowsError)?;
     }
+
+    // Show the host frame without a synchronous UpdateWindow so GetMessageW runs
+    // immediately and dispatches WM_APP_ENV_READY (starting CreateCoreWebView2Controller)
+    // before WM_PAINT runs paint_boot_membrane (posted messages outrank WM_PAINT).
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOW);
+    }
+    write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
     let _ = apply_hotkey(hwnd, HOTKEY_ID_MAIN, &init_main_hk);
     let _ = apply_hotkey(hwnd, HOTKEY_ID_QUICKCAPTURE, &init_qc_hk);

@@ -1262,6 +1262,14 @@ body.high-contrast .ai-cloud-chip {
   flex-wrap: wrap;
 }
 
+.pii-confirm-remember-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
 .pii-confirm-remember {
   display: flex;
   align-items: center;
@@ -1271,9 +1279,22 @@ body.high-contrast .ai-cloud-chip {
   cursor: pointer;
 }
 
+.pii-confirm-remember.is-disabled {
+  color: var(--text-muted);
+  cursor: not-allowed;
+}
+
 .pii-confirm-remember-checkbox {
   width: auto;
   margin: 0;
+  flex-shrink: 0;
+}
+
+.pii-confirm-remember-note {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-muted);
+  padding-left: 20px;
 }
 
 .pii-confirm-actions {
