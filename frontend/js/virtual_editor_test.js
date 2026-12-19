@@ -170,7 +170,12 @@ class FakeElement {
   }
 }
 
-function createFakeEnv() {
+function createFakeEnv(opts) {
+  const o = opts || {};
+  const padTopPx = (typeof o.padTop === 'number' ? o.padTop : 16) + 'px';
+  const padBottomPx = (typeof o.padBottom === 'number' ? o.padBottom : 16) + 'px';
+  const padLeftPx = (typeof o.padLeft === 'number' ? o.padLeft : 8) + 'px';
+  const padRightPx = (typeof o.padRight === 'number' ? o.padRight : 8) + 'px';
   const rafQueue = [];
   let rafSeq = 1;
   const winListeners = new Map();
@@ -191,14 +196,19 @@ function createFakeEnv() {
       return {
         fontSize: '14px',
         lineHeight: '22.4px',
-        paddingTop: '16px',
-        paddingBottom: '16px',
-        paddingLeft: '8px',
-        paddingRight: '8px',
+        paddingTop: padTopPx,
+        paddingBottom: padBottomPx,
+        paddingLeft: padLeftPx,
+        paddingRight: padRightPx,
+        padding: `${padTopPx} ${padRightPx} ${padBottomPx} ${padLeftPx}`,
         tabSize: '4',
         fontStyle: 'normal',
         fontWeight: '400',
-        fontFamily: 'monospace'
+        fontFamily: 'monospace',
+        letterSpacing: '0px',
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'normal',
+        overflowWrap: 'break-word'
       };
     },
     addEventListener(type, fn) {
@@ -1125,6 +1135,303 @@ function parseTranslate3d(transformStr) {
   } finally {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
+  }
+}
+
+// 17. 60-Kanji wrapped caret coords, per-row selection rects, and row-1 left-edge hit-testing (209px)
+{
+  const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 209 });
+  const prevDoc = global.document;
+  const prevHTMLCanvas = global.HTMLCanvasElement;
+  const prevSharedCanvas = global.__sykiMeasureCanvas;
+  const fakeCtx = {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return { width: w };
+    }
+  };
+  global.document = env.doc;
+  global.HTMLCanvasElement = function HTMLCanvasElement() {};
+  global.__sykiMeasureCanvas = { doc: env.doc, ctx: fakeCtx };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    ed.clientWidth = 209;
+    ve.invalidateMetrics();
+    env.flushRaf();
+
+    const kanji60 = '漢'.repeat(60);
+    ed.value = kanji60;
+    ed.focus();
+    env.flushRaf();
+
+    // 14 Kanji per row (14 * 14 = 196px <= 209px); offset 56 is start of row 4 -> top = round(4 * 22.390625) = 90, left = 0
+    const c56 = ve.getCharPixelCoords(56);
+    assert.deepEqual(c56, { top: 90, left: 0 }, 'getCharPixelCoords(56) on 60 Kanji in 209px must return row 4 at left=0');
+
+    // Caret and IME sink stay anchored at (top=90, left=0)
+    ed.setSelectionRange(56, 56);
+    env.flushRaf();
+    assert.deepEqual(parseTranslate3d(ve.caretEl.style.transform), { left: 0, top: 90 });
+    assert.deepEqual(parseTranslate3d(ve.inputEl.style.transform), { left: 0, top: 90 });
+
+    // setSelectionRange(20, 25): 1 rect on row 1 inside [0, 209px] with height = _lineHeight
+    ed.setSelectionRange(20, 25);
+    env.flushRaf();
+    const selRow1 = ve._selPool.filter((el) => el.style.display !== 'none');
+    assert.equal(selRow1.length, 1, 'setSelectionRange(20, 25) must render 1 selection rect on row 1');
+    const selRow1Pos = parseTranslate3d(selRow1[0].style.transform);
+    const selRow1W = parseFloat(selRow1[0].style.width);
+    assert.equal(selRow1Pos.top, Math.round(ve._lineHeight), 'Selection rect must sit on visual row 1');
+    assert.equal(selRow1Pos.left, 6 * 14, 'Row 1 selection starts at col 20 - 14 = 6 chars (84px)');
+    assert.equal(selRow1W, 5 * 14, 'Row 1 selection spans 5 Kanji (70px)');
+    assert.ok(selRow1Pos.left >= 0 && selRow1Pos.left + selRow1W <= 209, 'Row 1 selection must stay inside [0, 209px]');
+    assert.equal(parseFloat(selRow1[0].style.height), ve._lineHeight, 'Selection rect height must equal one visual row');
+
+    // setSelectionRange(0, 25): 2 rects for rows 0 and 1
+    ed.setSelectionRange(0, 25);
+    env.flushRaf();
+    const selTwoRows = ve._selPool.filter((el) => el.style.display !== 'none');
+    assert.equal(selTwoRows.length, 2, 'setSelectionRange(0, 25) must render 2 selection rects for rows 0 and 1');
+    assert.equal(parseTranslate3d(selTwoRows[0].style.transform).top, 0);
+    assert.equal(parseTranslate3d(selTwoRows[1].style.transform).top, Math.round(ve._lineHeight));
+
+    // _hitTestClient at row 1 left edge (localX = 0) returns offset 14 instead of 15
+    const hitRow1Start = ve._hitTestClient(0, ve._lineHeight + 4);
+    assert.equal(hitRow1Start, 14, '_hitTestClient at row 1 left edge must return offset 14');
+  } finally {
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevHTMLCanvas === undefined) delete global.HTMLCanvasElement;
+    else global.HTMLCanvasElement = prevHTMLCanvas;
+    if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
+    else global.__sykiMeasureCanvas = prevSharedCanvas;
+  }
+}
+
+// 18. Emoji UTF-16 surrogate pair navigation (ArrowRight/ArrowLeft) and _xToCol snapping
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  ed.value = '😀a';
+  ed.setSelectionRange(0, 0);
+  env.flushRaf();
+
+  const inputEl = ve.inputEl;
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ed.selectionStart, 2, 'ArrowRight over emoji surrogate pair must move selectionStart from 0 to 2');
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+  assert.equal(ed.selectionStart, 0, 'ArrowLeft over emoji surrogate pair must return selectionStart from 2 to 0');
+
+  // _xToCol must never return index 1 (low surrogate) for any targetX
+  for (let x = 0; x <= 40; x += 1) {
+    const col = ve._xToCol('😀a', x);
+    assert.notEqual(col, 1, `_xToCol("😀a", ${x}) must never land on low-surrogate index 1`);
+  }
+
+  // Non-canvas fallback: half-width katakana uses _charWidth, surrogate pair counts as 1 glyph (_fontSize)
+  assert.equal(ve._measurePrefixWidth('😀', 2), ve._fontSize, 'Surrogate pair fallback width must be 1em, not 2em');
+  assert.equal(ve._measurePrefixWidth('ｱｲｳ', 3), 3 * ve._charWidth, 'Half-width katakana fallback must use _charWidth');
+}
+
+// 19. staysSingleRow fast path for tabs and >1em Hiragana, plus space-based tab stops
+{
+  // 19a. "\t".repeat(7) + applyTransaction(7, 7, "x") in 209px width -> 2 rows in both VE and getCachedRows()
+  const envTab = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 209 });
+  const edTab = VirtualEditor.mount(envTab.ta);
+  const veTab = edTab.__sykiVirtualEditor;
+  edTab.clientWidth = 209;
+  veTab.invalidateMetrics();
+  envTab.flushRaf();
+
+  edTab.value = '\t'.repeat(7);
+  envTab.flushRaf();
+  veTab.applyTransaction(7, 7, 'x', { dispatchInput: false });
+  assert.equal(veTab.getCachedRows(), null, 'Tab edit must not leave stale 1-row cachedRows before render');
+  envTab.flushRaf();
+  assert.equal(veTab._lineRowCount(0), 2, 'VirtualEditor must report 2 rows for 7 tabs + x in 209px');
+  const tabCached = veTab.getCachedRows();
+  assert.ok(tabCached && tabCached.rows && tabCached.rows[0] === 2, 've.getCachedRows() must report 2 rows');
+
+  // 19b. "あ".repeat(13) + applyTransaction(13, 13, "あ") at 14.328125px width in 197px -> 2 rows
+  const envHira = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 197 });
+  const prevDoc = global.document;
+  const prevHTMLCanvas = global.HTMLCanvasElement;
+  const prevSharedCanvas = global.__sykiMeasureCanvas;
+  const hiraCtx = {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c === 32) w += 5; // proportional space width !== 'M' width
+        else if (c === 77) w += 12; // 'M'
+        else if (c >= 0x3040 && c <= 0x309F) w += 14.328125;
+        else w += 7;
+      }
+      return { width: w };
+    }
+  };
+  global.document = envHira.doc;
+  global.HTMLCanvasElement = function HTMLCanvasElement() {};
+  global.__sykiMeasureCanvas = { doc: envHira.doc, ctx: hiraCtx };
+  try {
+    const edHira = VirtualEditor.mount(envHira.ta);
+    const veHira = edHira.__sykiVirtualEditor;
+    edHira.clientWidth = 197;
+    veHira.invalidateMetrics();
+    envHira.flushRaf();
+
+    // Verify _readMetrics aligns tab-stop width to space (' ') width = 5, not 'M' = 12
+    assert.equal(veHira._charWidth, 5, '_readMetrics must use space width (5) instead of M width (12)');
+
+    edHira.value = 'あ'.repeat(13);
+    envHira.flushRaf();
+    assert.equal(veHira._lineRowCount(0), 1);
+
+    veHira.applyTransaction(13, 13, 'あ', { dispatchInput: false });
+    assert.equal(veHira.getCachedRows(), null, '>1em Hiragana edit must invalidate cachedRows');
+    envHira.flushRaf();
+    assert.equal(veHira._lineRowCount(0), 2, 'VirtualEditor must report 2 rows for 14 Hiragana at 14.328125px in 197px');
+    const hiraCached = veHira.getCachedRows();
+    assert.ok(hiraCached && hiraCached.rows && hiraCached.rows[0] === 2, 've.getCachedRows() must report 2 rows');
+  } finally {
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevHTMLCanvas === undefined) delete global.HTMLCanvasElement;
+    else global.HTMLCanvasElement = prevHTMLCanvas;
+    if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
+    else global.__sykiMeasureCanvas = prevSharedCanvas;
+  }
+}
+
+// 20. Bounded 128-line LRU wrap-slice cache & clearing on text edits and metric invalidation
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  env.flushRaf();
+
+  for (let i = 0; i < 150; i++) {
+    ve._getLineWrapSlices(`unique line ${i} with enough text`, 200);
+  }
+  assert.ok(ve._wrapSliceCache.size <= 128, `Wrap-slice cache must stay <= 128 entries (got ${ve._wrapSliceCache.size})`);
+
+  // Touching an older entry refreshes its LRU position so it survives eviction
+  const hotKey = 'unique line 25 with enough text';
+  assert.ok(ve._wrapSliceCache.has(hotKey));
+  ve._getLineWrapSlices(hotKey, 200);
+  ve._getLineWrapSlices('eviction trigger line', 200);
+  assert.ok(ve._wrapSliceCache.has(hotKey), 'Recently queried line must be retained by LRU');
+
+  // Text edit clears wrap-slice cache
+  ve.applyTransaction(0, 0, 'x', { dispatchInput: false });
+  assert.equal(ve._wrapSliceCache.size, 0, 'applyTransaction must clear wrap-slice cache');
+
+  // Metric invalidation clears wrap-slice cache
+  ve._getLineWrapSlices('repopulated line', 200);
+  assert.equal(ve._wrapSliceCache.size, 1);
+  ve.invalidateMetrics();
+  assert.equal(ve._wrapSliceCache.size, 0, 'invalidateMetrics must clear wrap-slice cache');
+}
+
+// 21. Integration: 135,000-character note receives LineGutter.onReconcile updates in VirtualEditor
+{
+  const LineGutterReal = require('./line_gutter.js');
+  const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 200, clientHeight: 200 });
+  const prevLineGutter = global.LineGutter;
+  const prevDoc = global.document;
+  const prevGcs = global.getComputedStyle;
+  const prevRaf = global.requestAnimationFrame;
+  const prevCaf = global.cancelAnimationFrame;
+  const prevSetTimeout = global.setTimeout;
+  const prevClearTimeout = global.clearTimeout;
+  const prevHTMLCanvas = global.HTMLCanvasElement;
+  const prevSharedCanvas = global.__sykiMeasureCanvas;
+
+  const timerQueue = [];
+  let nextTimerId = 1;
+  const fakeCtx = {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return { width: w };
+    }
+  };
+
+  global.document = env.doc;
+  global.getComputedStyle = env.win.getComputedStyle;
+  global.requestAnimationFrame = env.win.requestAnimationFrame;
+  global.cancelAnimationFrame = env.win.cancelAnimationFrame;
+  global.setTimeout = (fn) => {
+    const id = nextTimerId++;
+    timerQueue.push({ id, fn });
+    return id;
+  };
+  global.clearTimeout = (id) => {
+    const idx = timerQueue.findIndex((t) => t.id === id);
+    if (idx >= 0) timerQueue.splice(idx, 1);
+  };
+  global.HTMLCanvasElement = function HTMLCanvasElement() {};
+  global.__sykiMeasureCanvas = { doc: env.doc, ctx: fakeCtx };
+  global.LineGutter = LineGutterReal;
+
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    ed.clientWidth = 200;
+    ed.clientHeight = 200;
+    ve.invalidateMetrics();
+    env.flushRaf();
+
+    // ~135,000 chars: 2,950 lines of 45 ASCII chars (7px each -> 2 rows actual, 4 rows off-screen estimate)
+    const lines = Array.from({ length: 2950 }, (_, i) => `k_${String(i).padStart(4, '0')}_` + 'a'.repeat(38));
+    ed.value = lines.join('\n');
+    env.flushRaf();
+    assert.ok(ed.value.length > 130000 && ed.value.length < 150000);
+    assert.equal(ve._lineRowCount(0), 2, 'visible line 0 measured synchronously');
+    assert.equal(ve._lineRowCount(2949), 4, 'off-screen line starts with estimate');
+
+    // Drain background chunk rAF + setTimeout cycles
+    let guard = 0;
+    while ((env.rafQueue.length > 0 || timerQueue.length > 0) && guard++ < 500) {
+      env.flushRaf();
+      const batch = timerQueue.splice(0, timerQueue.length);
+      for (const item of batch) item.fn();
+    }
+    env.flushRaf();
+
+    assert.equal(ve._lineRowCount(2949), 2, 'VirtualEditor receives exact 2-row update via LineGutter.onReconcile on 135k note');
+    const cached = ve.getCachedRows();
+    assert.ok(cached && cached.rows && cached.rows[2949] === 2, 'getCachedRows reflects reconciled 135k row counts');
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevGcs === undefined) delete global.getComputedStyle;
+    else global.getComputedStyle = prevGcs;
+    if (prevRaf === undefined) delete global.requestAnimationFrame;
+    else global.requestAnimationFrame = prevRaf;
+    if (prevCaf === undefined) delete global.cancelAnimationFrame;
+    else global.cancelAnimationFrame = prevCaf;
+    if (prevSetTimeout === undefined) delete global.setTimeout;
+    else global.setTimeout = prevSetTimeout;
+    if (prevClearTimeout === undefined) delete global.clearTimeout;
+    else global.clearTimeout = prevClearTimeout;
+    if (prevHTMLCanvas === undefined) delete global.HTMLCanvasElement;
+    else global.HTMLCanvasElement = prevHTMLCanvas;
+    if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
+    else global.__sykiMeasureCanvas = prevSharedCanvas;
   }
 }
 

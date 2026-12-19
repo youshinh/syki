@@ -86,11 +86,13 @@
 
   // Kinsoku: characters that should not start a wrapped line (no break before).
   const NO_BREAK_BEFORE = new Set(Array.from(
-    '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ.,;:!?)]}'
+    '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ' +
+    '｡｣､･ｧｨｩｪｫｬｭｮｯｰﾞﾟ' +
+    '.,;:!?)]}'
   ));
 
   // Kinsoku: opening brackets that should not end a wrapped line (no break after).
-  const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【([{'));
+  const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【｢([{'));
 
   function isZeroLetterSpacing(ls) {
     if (!ls || ls === 'normal' || ls === '0px' || ls === '0') return true;
@@ -434,26 +436,66 @@
     return w;
   }
 
-  // Measures wrapped visual row count for a single logical line using Canvas 2D metrics.
+  function isSurrogatePairAt(str, idx, end) {
+    return (
+      idx + 1 < end &&
+      (str.charCodeAt(idx) & 0xFC00) === 0xD800 &&
+      (str.charCodeAt(idx + 1) & 0xFC00) === 0xDC00
+    );
+  }
+
+  function fallbackGlyphWidth(code, step, fontSize, spaceW) {
+    if (step === 2) return fontSize;
+    if (code >= 0xFF61 && code <= 0xFF9F) return spaceW;
+    if (code >= 0xFF00 && code <= 0xFFEF && !(code >= 0xFF01 && code <= 0xFF60) && !(code >= 0xFFE0 && code <= 0xFFE6)) {
+      return spaceW;
+    }
+    return code >= 0x1100 ? fontSize : spaceW;
+  }
+
+  // Core soft-wrap layout shared by LineGutter (`measureLineCanvas`) and VirtualEditor (`measureLineSegments`).
   // Matches CSS `white-space: pre-wrap; overflow-wrap: break-word; word-break: normal`.
-  // Returns { rows, uncertain } where `uncertain` is true when any row lands close to contentWidth.
-  function measureLineCanvas(line, ctx, st, style, contentWidth) {
-    if (!(contentWidth > 0) || line.length === 0) return { rows: 1, uncertain: false };
-    const tabSize = style.tabSizeNum > 0 ? style.tabSizeNum : 4;
-    const spaceW = st.spaceWidth > 0 ? st.spaceWidth : (style.fontSizeNum * 0.6);
+  // When `collectSegments` is false, allocates no segment array and returns `{ rows, uncertain }`.
+  // When `collectSegments` is true, returns `{ rows, uncertain, segments }` where each segment is
+  // `{ startCol, endCol, width }`.
+  function layoutLineCanvas(line, ctx, st, style, contentWidth, collectSegments) {
+    const len = typeof line === 'string' ? line.length : 0;
+    if (!(contentWidth > 0) || len === 0) {
+      if (collectSegments) {
+        return { rows: 1, uncertain: false, segments: [{ startCol: 0, endCol: len, width: 0 }] };
+      }
+      return { rows: 1, uncertain: false };
+    }
+    const fontSizeNum = (style && style.fontSizeNum > 0) ? style.fontSizeNum : 14;
+    const tabSize = (style && style.tabSizeNum > 0) ? style.tabSizeNum : 4;
+    let state = st;
+    if (ctx && (!state || !state.asciiWidths)) {
+      const sw = ctx.measureText(' ').width;
+      state = {
+        asciiWidths: new Float64Array(128).fill(-1),
+        glyphWidths: new Map(),
+        spaceWidth: sw > 0 ? sw : (fontSizeNum * 0.6),
+        isMonospace: false,
+        cjkBucketWidths: null
+      };
+      state.asciiWidths[32] = sw;
+    }
+    const spaceW = (state && state.spaceWidth > 0) ? state.spaceWidth : (fontSizeNum * 0.6);
     const tabStopPx = tabSize * spaceW;
-    const stdEps = st.isMonospace ? 0.5 : Math.max(1.2, contentWidth * 0.004);
+    const isMono = !!(state && state.isMonospace);
+    const stdEps = isMono ? 0.5 : Math.max(1.2, contentWidth * 0.004);
     const uniformEps = 1e-2;
     const limit = contentWidth + 1e-4;
-    const asciiWidths = st.asciiWidths;
-    const buckets = st.cjkBucketWidths;
+    const asciiWidths = state ? state.asciiWidths : null;
+    const buckets = state ? state.cjkBucketWidths : null;
 
     let rows = 1;
     let x = 0;
+    let rowStart = 0;
     let nearStdEdge = false;
     let nearUniformEdge = false;
-    let allUniform = !!st.isMonospace;
-    const len = line.length;
+    let allUniform = isMono;
+    const segments = collectSegments ? [] : null;
     let i = 0;
 
     function checkEdge(val) {
@@ -462,6 +504,34 @@
         nearStdEdge = true;
         if (dist <= uniformEps) nearUniformEdge = true;
       }
+    }
+
+    function measureGlyph(idx, step) {
+      const jc = line.charCodeAt(idx);
+      if (!ctx) {
+        allUniform = false;
+        return fallbackGlyphWidth(jc, step, fontSizeNum, spaceW);
+      }
+      if (step === 2) {
+        allUniform = false;
+        const pair = line.slice(idx, idx + 2);
+        let w = state.glyphWidths.get(pair);
+        if (w === undefined) {
+          w = ctx.measureText(pair).width;
+          if (state.glyphWidths.size < 4096) state.glyphWidths.set(pair, w);
+        }
+        return w;
+      }
+      if (jc < 128) {
+        if (jc < 0x20 || jc === 0x7F) allUniform = false;
+        const aw = asciiWidths[jc];
+        return aw >= 0 ? aw : charWidth(ctx, state, line.charAt(idx), jc);
+      }
+      const b = buckets ? cjkScriptBucket(jc) : -1;
+      const bw = b >= 0 ? buckets[b] : 0;
+      if (bw > 0) return bw;
+      allUniform = false;
+      return charWidth(ctx, state, line.charAt(idx), jc);
     }
 
     while (i < len) {
@@ -484,14 +554,36 @@
       }
 
       // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster with Kinsoku).
-      let segEnd = i + 1;
+      let segEnd = i + (isSurrogatePairAt(line, i, len) ? 2 : 1);
       const firstCjk = isCjkCode(code);
       if (firstCjk) {
-        // Opening bracket attaches to following char.
+        // Opening bracket attaches to following char; if that char starts a non-CJK/Latin word,
+        // absorb the complete following word instead of only its first character.
+        let attachedNonCjk = false;
         while (segEnd < len && NO_BREAK_AFTER.has(line.charAt(segEnd - 1))) {
           const nc = line.charCodeAt(segEnd);
           if (nc === 32 || nc === 9) break;
-          segEnd++;
+          const step = isSurrogatePairAt(line, segEnd, len) ? 2 : 1;
+          segEnd += step;
+          if (!isCjkCode(nc)) {
+            attachedNonCjk = true;
+            break;
+          }
+        }
+        if (attachedNonCjk) {
+          while (segEnd < len) {
+            const nc = line.charCodeAt(segEnd);
+            if (nc === 32 || nc === 9) break;
+            const nch = line.charAt(segEnd);
+            if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(line.charAt(segEnd - 1))) {
+              break;
+            }
+            const step = isSurrogatePairAt(line, segEnd, len) ? 2 : 1;
+            segEnd += step;
+            if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
+              break;
+            }
+          }
         }
         // Closing punctuation / small kana attaches to preceding char.
         while (segEnd < len && NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
@@ -505,7 +597,8 @@
           if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(line.charAt(segEnd - 1))) {
             break;
           }
-          segEnd++;
+          const step = isSurrogatePairAt(line, segEnd, len) ? 2 : 1;
+          segEnd += step;
           // Break opportunity after hyphen if followed by non-closing char.
           if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
             break;
@@ -515,26 +608,18 @@
 
       // Measure the segment width.
       let segW = 0;
-      for (let j = i; j < segEnd; j++) {
-        const jc = line.charCodeAt(j);
-        if (jc < 128) {
-          if (jc < 0x20 || jc === 0x7F) allUniform = false;
-          const aw = asciiWidths[jc];
-          segW += aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
-        } else {
-          const b = buckets ? cjkScriptBucket(jc) : -1;
-          const bw = b >= 0 ? buckets[b] : 0;
-          if (bw > 0) {
-            segW += bw;
-          } else {
-            allUniform = false;
-            segW += charWidth(ctx, st, line.charAt(j), jc);
-          }
-        }
+      for (let j = i; j < segEnd; ) {
+        const step = isSurrogatePairAt(line, j, segEnd) ? 2 : 1;
+        segW += measureGlyph(j, step);
+        j += step;
       }
 
       if (x > 0 && x + segW > limit) {
         checkEdge(x + segW);
+        if (segments) {
+          segments.push({ startCol: rowStart, endCol: i, width: Math.min(contentWidth, x) });
+        }
+        rowStart = i;
         rows++;
         x = 0;
       }
@@ -544,32 +629,47 @@
         checkEdge(x);
       } else {
         // Segment itself is wider than contentWidth -> break character-by-character (overflow-wrap: break-word).
-        for (let j = i; j < segEnd; j++) {
-          const jc = line.charCodeAt(j);
-          let cw;
-          if (jc < 128) {
-            const aw = asciiWidths[jc];
-            cw = aw >= 0 ? aw : charWidth(ctx, st, line.charAt(j), jc);
-          } else {
-            const b = buckets ? cjkScriptBucket(jc) : -1;
-            const bw = b >= 0 ? buckets[b] : 0;
-            cw = bw > 0 ? bw : charWidth(ctx, st, line.charAt(j), jc);
-          }
+        for (let j = i; j < segEnd; ) {
+          const step = isSurrogatePairAt(line, j, segEnd) ? 2 : 1;
+          const cw = measureGlyph(j, step);
           if (x > 0 && x + cw > limit) {
             checkEdge(x + cw);
+            if (segments) {
+              segments.push({ startCol: rowStart, endCol: j, width: Math.min(contentWidth, x) });
+            }
+            rowStart = j;
             rows++;
             x = cw;
           } else {
             x += cw;
             checkEdge(x);
           }
+          j += step;
         }
       }
 
       i = segEnd;
     }
 
-    return { rows: rows, uncertain: allUniform ? nearUniformEdge : nearStdEdge };
+    if (segments && (rowStart < len || segments.length === 0)) {
+      segments.push({ startCol: rowStart, endCol: len, width: Math.min(contentWidth, x) });
+    }
+
+    const uncertain = allUniform ? nearUniformEdge : nearStdEdge;
+    return segments ? { rows: rows, uncertain: uncertain, segments: segments } : { rows: rows, uncertain: uncertain };
+  }
+
+  // Measures wrapped visual row count for a single logical line using Canvas 2D metrics.
+  // Matches CSS `white-space: pre-wrap; overflow-wrap: break-word; word-break: normal`.
+  // Returns { rows, uncertain } where `uncertain` is true when any row lands close to contentWidth.
+  function measureLineCanvas(line, ctx, st, style, contentWidth) {
+    return layoutLineCanvas(line, ctx, st, style, contentWidth, false);
+  }
+
+  // Shared pure wrap-layout helper returning visual row slices ({ startCol, endCol, width })
+  // using the exact same Canvas 2D metrics, Kinsoku sets, and space-based tab stops as measureLineCanvas.
+  function measureLineSegments(line, ctx, st, style, contentWidth) {
+    return layoutLineCanvas(line, ctx, st, style, contentWidth, true);
   }
 
   const CHUNK_MAX_LINES = 128;
@@ -852,7 +952,7 @@
     }
     st.lastRows = nextRows;
     st.wrappedCount = wrappedCount;
-    if (st.reconcileListeners && typeof text === 'string' && text.length <= MAX_CHARS) {
+    if (st.reconcileListeners && typeof text === 'string' && text.length <= st.lastMaxChars) {
       st.reconcileListeners.forEach(function (fn) {
         try { fn(editor, nextRows); } catch (e) { /* listener error must not break gutter */ }
       });
@@ -1502,11 +1602,44 @@
     return st.lastText === editor.value ? st.unwrappedLines : 0;
   }
 
+  // Returns visual row slices ({ startCol, endCol, width }) for a single logical line in `editor`
+  // using the same cached Canvas 2D metrics, Kinsoku sets, and space-based tab stops as rowsFor.
+  function wrapLine(editor, line, contentWidth) {
+    if (typeof line !== 'string' || line.length === 0) {
+      return [{ startCol: 0, endCol: 0, width: 0 }];
+    }
+    const st = editor ? stateOf(editor) : null;
+    let style = st && st.cachedStyle && !st.metricsDirty ? st.cachedStyle : null;
+    if (!style && editor && typeof global.getComputedStyle === 'function') {
+      style = readStyleMetrics(editor);
+      if (st) st.cachedStyle = style;
+    }
+    if (!style) {
+      style = { fontSizeNum: 14, tabSizeNum: 4, padX: 0, styleSig: '' };
+    }
+    let cw = contentWidth;
+    if (!(typeof cw === 'number' && cw > 0) && editor) {
+      const w = (st && st.cachedWidth > 0 && !st.metricsDirty) ? st.cachedWidth : (editor.clientWidth || 0);
+      cw = w - (style.padX || 0);
+    }
+    if (!(cw > 0)) {
+      return [{ startCol: 0, endCol: line.length, width: 0 }];
+    }
+    const ctx = getCanvasCtx();
+    if (ctx && st) {
+      const sig = st.sig || (style.styleSig + '|' + (cw + (style.padX || 0)));
+      ensureCanvasFont(ctx, st, style, sig);
+    }
+    return measureLineSegments(line, ctx, st, style, cw).segments;
+  }
+
   global.LineGutter = {
     rowsFor: rowsFor,
     exactRowsFor: exactRowsFor,
     unwrappedLineCount: unwrappedLineCount,
     gutterBlockText: gutterBlockText,
+    measureLineSegments: measureLineSegments,
+    wrapLine: wrapLine,
     invalidate: invalidate,
     onReconcile: onReconcile
   };
@@ -1520,6 +1653,8 @@
       cjkScriptBucket: cjkScriptBucket,
       isFullwidthCjkCode: isFullwidthCjkCode,
       measureLineCanvas: measureLineCanvas,
+      measureLineSegments: measureLineSegments,
+      wrapLine: wrapLine,
       gutterBlockText: gutterBlockText,
       rowsFor: rowsFor,
       exactRowsFor: exactRowsFor,
