@@ -96,20 +96,26 @@ if (-not (Test-Path $cliExe)) {
     $psi.FileName = $cliExe
     $psi.Arguments = '--version'
     $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $false
+    $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
     $psi.CreateNoWindow = $true
     # Warm OS page cache once before timing
     $warm = [System.Diagnostics.Process]::Start($psi)
+    $warmOutTask = $warm.StandardOutput.ReadToEndAsync()
     $null = $warm.StandardError.ReadToEnd()
     $warm.WaitForExit()
+    $null = $warmOutTask.GetAwaiter().GetResult()
+    $warm.Dispose()
     for ($i = 0; $i -lt 5; $i++) {
       $sw = [Diagnostics.Stopwatch]::StartNew()
       $p = [System.Diagnostics.Process]::Start($psi)
+      $outTask = $p.StandardOutput.ReadToEndAsync()
       $stderr = $p.StandardError.ReadToEnd()
       $p.WaitForExit()
       $sw.Stop()
+      $null = $outTask.GetAwaiter().GetResult()
       if ($p.ExitCode -ne 0) { $verOk = $false }
+      $p.Dispose()
       $osSpawnTimes += $sw.Elapsed.TotalMilliseconds
       if ($stderr -match 'SYKI_CLI_STARTUP_MS=([0-9]+(?:\.[0-9]+)?)') {
         $internalTimes += [double]$Matches[1]
