@@ -2,10 +2,30 @@
 // incremental edit shifting, cache invalidation on backtick/split/merge/complex edits,
 // and isInsideCodeOrUrl / getRomajiSuggestion behavior.
 const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 global.window = global;
 require('./ime_guardian.js');
-const { IMEGuardian, planImeRetypeFallback } = global;
+require('./virtual_editor.js');
+require('./tab_undo_history.js');
+const {
+  IMEGuardian,
+  romajiToHiragana,
+  planImeRetypeFallback,
+  newImeKeyLog,
+  resetImeKeyLog,
+  imeKeyLogPush,
+  englishRetypeCandidate,
+  normalizeZenkakuCode,
+  normalizeZenkakuMarkdownPrefix,
+  isInLineCommentOrString,
+  shouldSkipCodeZenkakuNormalization,
+} = global;
+const { LineBuffer } = global.VirtualEditor;
+const TabUndoHistory = global.TabUndoHistory;
 
 // Helper: verify cached guardian matches a fresh uncached guardian at every cursor offset.
 function assertParityEverywhere(guardian, text, label) {
@@ -283,6 +303,446 @@ function assertParityEverywhere(guardian, text, label) {
     null,
     'caret moved away from pos when keys never arrived'
   );
+})();
+
+(function romajiToHiraganaCases() {
+  assert.strictEqual(romajiToHiragana('konnichiha'), 'こんにちは');
+  assert.strictEqual(romajiToHiragana('konnichiwa'), 'こんにちわ');
+  assert.strictEqual(romajiToHiragana('gakkou'), 'がっこう');
+  assert.strictEqual(romajiToHiragana('kitte'), 'きって');
+  assert.strictEqual(romajiToHiragana('shashin'), 'しゃしん');
+  assert.strictEqual(romajiToHiragana('chotto'), 'ちょっと');
+  assert.strictEqual(romajiToHiragana('tsukue'), 'つくえ');
+  assert.strictEqual(romajiToHiragana('ryokou'), 'りょこう');
+  assert.strictEqual(romajiToHiragana('nihon'), 'にほん');
+  assert.strictEqual(romajiToHiragana("kin'en"), 'きんえん');
+  assert.strictEqual(romajiToHiragana('ra-men'), 'らーめん');
+  assert.strictEqual(romajiToHiragana('TOKYO'), 'ときょ');
+  assert.strictEqual(romajiToHiragana('hello'), 'へっlお');
+  assert.strictEqual(romajiToHiragana(''), '');
+})();
+
+(function isLikelyJapaneseRomajiCases() {
+  const g = new IMEGuardian();
+  assert.strictEqual(g.isLikelyJapaneseRomaji('konnichiwa'), true);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('arigatou'), true);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('shinkansen'), true);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('gakkou'), true);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('ryokou'), true);
+
+  // Too short or empty
+  assert.strictEqual(g.isLikelyJapaneseRomaji(''), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('ka'), false);
+
+  // English words and prefixes shielded
+  assert.strictEqual(g.isLikelyJapaneseRomaji('the'), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('return'), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('component'), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('make'), false);
+
+  // Unconvertible ASCII letters / illegal consonant clusters / low vowel density
+  assert.strictEqual(g.isLikelyJapaneseRomaji('hello'), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('strict'), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('kraft'), false);
+  assert.strictEqual(g.isLikelyJapaneseRomaji('nnk'), false);
+})();
+
+(function normalizeZenkakuCodeCases() {
+  assert.strictEqual(normalizeZenkakuCode(''), '');
+  assert.strictEqual(normalizeZenkakuCode(null), null);
+  assert.strictEqual(normalizeZenkakuCode('（１＋２）；'), '(1+2);');
+  assert.strictEqual(normalizeZenkakuCode('　'), ' ');
+  assert.strictEqual(normalizeZenkakuCode('“hello”'), '"hello"');
+  assert.strictEqual(normalizeZenkakuCode('‘x’'), "'x'");
+  assert.strictEqual(normalizeZenkakuCode('￥¥'), '\\\\');
+  assert.strictEqual(normalizeZenkakuCode('〜'), '~');
+  assert.strictEqual(normalizeZenkakuCode('日本語そのまま'), '日本語そのまま');
+})();
+
+(function normalizeZenkakuMarkdownPrefixCases() {
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix(''), '');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix(null), null);
+
+  // Requirement 1: Japanese ellipses and triple middle-dots must NOT become code fences
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('…'), '…');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('……'), '……');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  ……'), '  ……');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('・・・'), '・・・');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  ・・・js'), '  ・・・js');
+
+  // Remaining code fence triggers still work
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('｀｀｀'), '```');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  ｀｀｀ｊｓ'), '  ```js');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix("'''py"), '```py');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('"""ts'), '```ts');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('@@@rust'), '```rust');
+
+  // Requirement 2: Ordered lists require explicit trailing whitespace (preserve decimals)
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('1.'), '1.');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('１．'), '１．');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  １．'), '  １．');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('12.'), '12.');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('１． '), '1. ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('１．　'), '1. ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix(' １． '), ' 1. ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('1.　'), '1. ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('  １２．\t'), '  12. ');
+
+  // Other Markdown prefix triggers remain intact
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＃＃ '), '## ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('##　'), '## ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＃　見出し'), '# 見出し');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('・ '), '- ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('-　'), '- ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('＞'), '> ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('>　'), '> ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('｜a｜b｜'), '|a|b|');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('ーーー'), '---');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('- ［ ］'), '- [ ] ');
+  assert.strictEqual(normalizeZenkakuMarkdownPrefix('- ［ｘ］todo'), '- [x] todo');
+})();
+
+(function imeKeyLogAndEnglishRetypeCases() {
+  const log = newImeKeyLog();
+  assert.deepStrictEqual(log, { text: '', valid: true, spaced: false });
+
+  // Basic key sequence + Shift + ignored keys + trailing Space
+  imeKeyLogPush(log, { code: 'ShiftLeft', shiftKey: true });
+  imeKeyLogPush(log, { code: 'KeyH', shiftKey: true });
+  imeKeyLogPush(log, { code: 'KeyE' });
+  imeKeyLogPush(log, { code: 'KeyL' });
+  imeKeyLogPush(log, { code: 'KeyL' });
+  imeKeyLogPush(log, { code: 'KeyO' });
+  imeKeyLogPush(log, { code: 'Space' });
+  imeKeyLogPush(log, { code: 'Enter' });
+  assert.strictEqual(log.valid, true);
+  assert.strictEqual(log.spaced, true);
+  assert.strictEqual(log.text, 'Hello');
+
+  // Typing after Space invalidates
+  imeKeyLogPush(log, { code: 'KeyW' });
+  assert.strictEqual(log.valid, false);
+
+  // Reset restores clean state
+  resetImeKeyLog(log);
+  assert.deepStrictEqual(log, { text: '', valid: true, spaced: false });
+
+  // CapsLock toggles case; modifier keys invalidate; leading Space invalidates
+  imeKeyLogPush(log, { code: 'KeyA', capsLock: true, shiftKey: false });
+  imeKeyLogPush(log, { code: 'KeyB', getModifierState: (m) => m === 'CapsLock', shiftKey: true });
+  assert.strictEqual(log.text, 'Ab');
+  imeKeyLogPush(log, { code: 'KeyC', ctrlKey: true });
+  assert.strictEqual(log.valid, false);
+
+  resetImeKeyLog(log);
+  imeKeyLogPush(log, { code: 'Space' });
+  assert.strictEqual(log.valid, false);
+
+  resetImeKeyLog(log);
+  imeKeyLogPush(log, { code: 'Digit1' });
+  assert.strictEqual(log.valid, false);
+
+  // englishRetypeCandidate cases
+  assert.strictEqual(englishRetypeCandidate('hello', 'へっlお'), 'hello');
+  assert.strictEqual(englishRetypeCandidate('Hello', 'へっlお'), 'Hello');
+  assert.strictEqual(englishRetypeCandidate('abc', 'あbc'), null, 'too short (< 4)');
+  assert.strictEqual(englishRetypeCandidate('a'.repeat(33), 'あ'), null, 'too long (> 32)');
+  assert.strictEqual(englishRetypeCandidate('hi12', 'ひ12'), null, 'non-alpha keys');
+  assert.strictEqual(englishRetypeCandidate('hello', 'hello'), null, 'already ASCII');
+  assert.strictEqual(englishRetypeCandidate('hello', ''), null, 'empty committed');
+  assert.strictEqual(englishRetypeCandidate('make', 'まけ'), null, 'fully converts as romaji');
+})();
+
+(function lexicalCodeGuardCases() {
+  // Single-line comments
+  assert.strictEqual(isInLineCommentOrString('// comment'), true);
+  assert.strictEqual(isInLineCommentOrString('const x = 1; // '), true);
+  assert.strictEqual(isInLineCommentOrString('# python comment'), true);
+  assert.strictEqual(isInLineCommentOrString('SELECT 1 -- sql'), true);
+
+  // Unclosed vs closed strings and escaped quotes
+  assert.strictEqual(isInLineCommentOrString('const s = "hello'), true);
+  assert.strictEqual(isInLineCommentOrString('const s = "hello\\"'), true);
+  assert.strictEqual(isInLineCommentOrString('const s = "hello" + '), false);
+  assert.strictEqual(isInLineCommentOrString("const s = 'hello"), true);
+  assert.strictEqual(isInLineCommentOrString('const s = `template'), true);
+  assert.strictEqual(isInLineCommentOrString('const s = `template', { allowBacktickQuote: false }), false);
+  assert.strictEqual(isInLineCommentOrString('const s = "not // a comment" + '), false);
+
+  // shouldSkipCodeZenkakuNormalization
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('// ', '注意（重要）'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('// ', '（１）'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('# ', '（１）'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('-- ', '（１）'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('const s = "', '完了！'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('const s = "', '！"'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('', '// ！'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('const x = ', '日本語（１）'), true);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('const x = ', '（１）'), false);
+  assert.strictEqual(shouldSkipCodeZenkakuNormalization('const x = "ok" + ', '１'), false);
+})();
+
+(function versionedLineBufferApplySimpleEditCases() {
+  const g = new IMEGuardian();
+  const buf = new LineBuffer('ab\n```\ncode\n```\nend');
+
+  // Spy on LineBuffer.getValue to guarantee it is NEVER invoked
+  let getValueCalls = 0;
+  buf.getValue = function () {
+    getValueCalls++;
+    throw new Error('LineBuffer.getValue() must not be called');
+  };
+
+  const readBufferText = (b) => b.lines.join('\n');
+
+  // Warm cache directly from LineBuffer without calling getValue()
+  assert.strictEqual(g.isInsideCodeBlock(buf, 7), true);
+  assert.strictEqual(getValueCalls, 0);
+  const cachedEnds = g._fenceEnds;
+  assert.deepStrictEqual(cachedEnds, [6, 15]);
+  assert.strictEqual(g._fenceBuffer, buf);
+  assert.strictEqual(g._fenceVersion, buf.version);
+
+  // Repeated query is an O(log F) cache hit
+  assert.strictEqual(g.isInsideCodeBlock(buf, 15), false);
+  assert.strictEqual(g._fenceEnds, cachedEnds);
+  assert.strictEqual(getValueCalls, 0);
+
+  // 1. Insert before fences
+  buf.replaceRange(1, 1, 'XYZ');
+  assert.strictEqual(g.applySimpleEdit(buf, 1, '', 'XYZ', buf.version), true);
+  assert.strictEqual(g._fenceEnds, cachedEnds, 'shifts in-place without rescanning');
+  assert.deepStrictEqual(g._fenceEnds, [9, 18]);
+  assert.strictEqual(g._fenceVersion, buf.version);
+  assert.strictEqual(g.isInsideCodeBlock(buf, 9), true);
+  assert.strictEqual(g.isInsideCodeBlock(buf, 18), false);
+  assert.strictEqual(getValueCalls, 0);
+
+  // 2. Insert between fences (including newline)
+  buf.replaceRange(10, 10, 'hello\n');
+  assert.strictEqual(g.applySimpleEdit(buf, 10, '', 'hello\n', buf.version), true);
+  assert.strictEqual(g._fenceEnds, cachedEnds);
+  assert.deepStrictEqual(g._fenceEnds, [9, 24]);
+  assert.strictEqual(getValueCalls, 0);
+
+  // 3. Delete before fences
+  const removed = buf.slice(1, 4);
+  buf.replaceRange(1, 4, '');
+  assert.strictEqual(g.applySimpleEdit(buf, 1, removed, '', buf.version), true);
+  assert.strictEqual(g._fenceEnds, cachedEnds);
+  assert.deepStrictEqual(g._fenceEnds, [6, 21]);
+  assert.strictEqual(getValueCalls, 0);
+
+  // Verify full parity against fresh string guardian
+  const snapshot = readBufferText(buf);
+  const fresh = new IMEGuardian();
+  for (let pos = 0; pos <= snapshot.length; pos++) {
+    assert.strictEqual(g.isInsideCodeBlock(buf, pos), fresh.isInsideCodeBlock(snapshot, pos));
+  }
+  assert.strictEqual(getValueCalls, 0);
+
+  // 4. Backtick insertion invalidates cleanly and next query rescans without getValue()
+  buf.replaceRange(0, 0, '`');
+  assert.strictEqual(g.applySimpleEdit(buf, 0, '', '`', buf.version), false);
+  assert.strictEqual(g._fenceEnds, null);
+  assert.strictEqual(g.isInsideCodeBlock(buf, 7), true);
+  assert.strictEqual(getValueCalls, 0);
+
+  // 5. Version gap invalidates safely
+  buf.replaceRange(0, 0, 'a'); // skipped
+  buf.replaceRange(0, 0, 'b'); // version jumped by 2
+  assert.strictEqual(g.applySimpleEdit(buf, 0, '', 'b', buf.version), false);
+  assert.strictEqual(g._fenceEnds, null);
+  assert.strictEqual(getValueCalls, 0);
+})();
+
+(function appIntegrationTwoStepUndoAndVirtualEditorSync() {
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  function extractListenerBlock(src, marker) {
+    const start = src.indexOf(marker);
+    assert.ok(start !== -1, `Could not find ${marker} in app.js`);
+    const lineStart = src.lastIndexOf('\n', start) + 1;
+    const indent = src.slice(lineStart, start);
+    const closeMarker = `\n${indent}});`;
+    const end = src.indexOf(closeMarker, start);
+    assert.ok(end !== -1, `Could not find end of ${marker}`);
+    return src.slice(start, end + closeMarker.length);
+  }
+
+  const syncFnSrc = extractFunctionSource(appSrc, 'function syncCodeBlockIMEModeNow(editor)');
+  const guardFnSrc = extractFunctionSource(appSrc, 'function handleZenkakuGuardOnCompositionEnd(editor, committedData)');
+  const cacheFnSrc = extractFunctionSource(appSrc, 'function updateImeGuardianFenceCacheOnInput(editor, e)');
+  const primaryCompEndSrc = extractListenerBlock(appSrc, "editorEl.addEventListener('compositionend', (e) => {");
+  const secondaryCompEndSrc = extractListenerBlock(appSrc, "editorSecondary.addEventListener('compositionend', (e) => {");
+
+  function makeMockEditor(initial) {
+    const listeners = new Map();
+    const ed = {
+      value: initial,
+      selectionStart: initial.length,
+      selectionEnd: initial.length,
+      setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev) {
+        for (const fn of (listeners.get(type) || [])) fn(ev);
+      },
+    };
+    return ed;
+  }
+
+  const editorEl = makeMockEditor('');
+  const editorSecondary = makeMockEditor('');
+  const tabUndoHistory = TabUndoHistory.createManager({ coalesceMs: 600 });
+  tabUndoHistory.syncBaseline('tab-1', '');
+  tabUndoHistory.syncBaseline('tab-2', '');
+
+  const guardian = new IMEGuardian();
+  let onEditorInputCalls = 0;
+  const setImeModeCalls = [];
+
+  const ctx = vm.createContext({
+    config: { general: { imeGuardian: true } },
+    platformCapabilities: { nativeImeSwitch: true },
+    window: { backend: { setIMEMode(v) { setImeModeCalls.push(v); } } },
+    lastInCodeBlock: false,
+    isComposing: false,
+    suppressAutoHistoryDepth: 0,
+    cachedPrimaryScrollTop: 0,
+    cachedSecondaryScrollTop: 0,
+    activeTabId: 'tab-1',
+    secondaryTabId: 'tab-2',
+    pendingCompositionSnap: new WeakMap(),
+    tabUndoHistory,
+    agentBridge: null,
+    editorEl,
+    editorSecondary,
+    imeGuardianInstance: guardian,
+    getImeGuardian: () => guardian,
+    getActiveEditor: () => editorEl,
+    getTab: (id) => ({ id }),
+    normalizeZenkakuCode,
+    normalizeZenkakuMarkdownPrefix,
+    shouldSkipCodeZenkakuNormalization,
+    offerEnglishRetype() {},
+    triggerCursorAuraDebounced() {},
+    onEditorInput() { onEditorInputCalls++; },
+    replaceRangeWithUndo(ed, from, to, text) {
+      ed.value = ed.value.slice(0, from) + text + ed.value.slice(to);
+      ed.setSelectionRange(from + text.length, from + text.length);
+    },
+  });
+
+  vm.runInContext(
+    `${syncFnSrc}\n${guardFnSrc}\n${cacheFnSrc}\n${primaryCompEndSrc}\n${secondaryCompEndSrc}`,
+    ctx
+  );
+
+  // 1. Two-step undo in primary editor on Zenkaku prefix rewrite (＃  -> # )
+  ctx.pendingCompositionSnap.set(editorEl, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorEl.value = '＃　';
+  editorEl.setSelectionRange(2, 2);
+  onEditorInputCalls = 0;
+  editorEl.dispatch('compositionend', { data: '＃　' });
+  assert.strictEqual(editorEl.value, '# ', 'primary editor rewrote ＃　 to # ');
+  assert.strictEqual(onEditorInputCalls, 1, 'onEditorInput must be called once when guard rewrites');
+
+  const pUndo1 = tabUndoHistory.undo('tab-1', editorEl.value);
+  assert.ok(pUndo1, 'first Ctrl+Z must exist');
+  assert.strictEqual(pUndo1.text, '＃　', 'first Ctrl+Z restores committed Japanese text');
+  const pUndo2 = tabUndoHistory.undo('tab-1', pUndo1.text);
+  assert.ok(pUndo2, 'second Ctrl+Z must exist');
+  assert.strictEqual(pUndo2.text, '', 'second Ctrl+Z restores pre-composition text');
+
+  // 2. Two-step undo in secondary editor on Zenkaku prefix rewrite (１．　 -> 1. )
+  ctx.pendingCompositionSnap.set(editorSecondary, { text: '', sel: { start: 0, end: 0 }, scrollTop: 0 });
+  editorSecondary.value = '１．　';
+  editorSecondary.setSelectionRange(3, 3);
+  onEditorInputCalls = 0;
+  editorSecondary.dispatch('compositionend', { data: '１．　' });
+  assert.strictEqual(editorSecondary.value, '1. ', 'secondary editor rewrote １．　 to 1. ');
+  assert.strictEqual(onEditorInputCalls, 1, 'secondary onEditorInput must be called once when guard rewrites');
+
+  const sUndo1 = tabUndoHistory.undo('tab-2', editorSecondary.value);
+  assert.ok(sUndo1, 'secondary first Ctrl+Z must exist');
+  assert.strictEqual(sUndo1.text, '１．　', 'secondary first Ctrl+Z restores committed Japanese text');
+  const sUndo2 = tabUndoHistory.undo('tab-2', sUndo1.text);
+  assert.ok(sUndo2, 'secondary second Ctrl+Z must exist');
+  assert.strictEqual(sUndo2.text, '', 'secondary second Ctrl+Z restores pre-composition text');
+
+  // 3. Closing-fence check inside code block does NOT rewrite … or ・・・
+  editorEl.value = '```js\n……';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  assert.strictEqual(ctx.handleZenkakuGuardOnCompositionEnd(editorEl, '……'), false);
+  assert.strictEqual(editorEl.value, '```js\n……');
+
+  editorEl.value = '```js\n・・・';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  assert.strictEqual(ctx.handleZenkakuGuardOnCompositionEnd(editorEl, '・・・'), false);
+  assert.strictEqual(editorEl.value, '```js\n・・・');
+
+  // 4. Lexical code guard preserves comments & strings, normalizes bare code tokens
+  editorEl.value = '```js\n// 注意（重要）';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  assert.strictEqual(ctx.handleZenkakuGuardOnCompositionEnd(editorEl, '注意（重要）'), false);
+  assert.strictEqual(editorEl.value, '```js\n// 注意（重要）');
+
+  editorEl.value = '```js\nconst s = "完了！"';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  assert.strictEqual(ctx.handleZenkakuGuardOnCompositionEnd(editorEl, '完了！"'), false);
+  assert.strictEqual(editorEl.value, '```js\nconst s = "完了！"');
+
+  editorEl.value = '```py\n# （１）';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  assert.strictEqual(ctx.handleZenkakuGuardOnCompositionEnd(editorEl, '（１）'), false);
+  assert.strictEqual(editorEl.value, '```py\n# （１）');
+
+  editorEl.value = '```js\nconst x = （１）';
+  editorEl.setSelectionRange(editorEl.value.length, editorEl.value.length);
+  assert.strictEqual(ctx.handleZenkakuGuardOnCompositionEnd(editorEl, '（１）'), true);
+  assert.strictEqual(editorEl.value, '```js\nconst x = (1)');
+
+  // 5. VirtualEditor delta cache + syncCodeBlockIMEModeNow without LineBuffer.getValue()
+  const veBuffer = new LineBuffer('intro\n```js\nconst a = 1;\n```\ntail');
+  let veGetValueCalls = 0;
+  veBuffer.getValue = function () {
+    veGetValueCalls++;
+    throw new Error('syncCodeBlockIMEModeNow must not call LineBuffer.getValue()');
+  };
+  let lastEdit = null;
+  const veEditor = {
+    selectionStart: 12,
+    selectionEnd: 12,
+    get value() { return veBuffer.getValue(); },
+    __sykiVirtualEditor: {
+      buffer: veBuffer,
+      getLastEdit: () => lastEdit,
+    },
+  };
+
+  guardian.invalidateFenceCache();
+  ctx.lastInCodeBlock = false;
+  setImeModeCalls.length = 0;
+
+  ctx.syncCodeBlockIMEModeNow(veEditor);
+  assert.deepStrictEqual(setImeModeCalls, [false], 'detected inside code block via LineBuffer');
+  assert.strictEqual(veGetValueCalls, 0);
+  const veEndsRef = guardian._fenceEnds;
+  assert.deepStrictEqual(veEndsRef, [9, 28]);
+
+  // Simulate non-backtick typing before the fence: shifts cached fence offsets in-place
+  veBuffer.replaceRange(0, 0, 'hi ');
+  lastEdit = { pos: 0, removed: '', inserted: 'hi ', version: veBuffer.version };
+  veEditor.selectionStart = 15;
+  ctx.updateImeGuardianFenceCacheOnInput(veEditor, { inputType: 'insertText', data: 'hi ' });
+  assert.strictEqual(guardian._fenceEnds, veEndsRef, 'shifted in-place via applySimpleEdit');
+  assert.deepStrictEqual(guardian._fenceEnds, [12, 31]);
+
+  ctx.syncCodeBlockIMEModeNow(veEditor);
+  assert.strictEqual(veGetValueCalls, 0, 'zero LineBuffer.getValue() calls across edit + sync');
 })();
 
 console.log('ime_guardian_test: all assertions passed');

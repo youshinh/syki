@@ -7382,14 +7382,21 @@
     if (platformCapabilities.nativeImeSwitch === false) return;
     const ed = editor || getActiveEditor();
     if (!ed) return;
-    // Fast path: 0ns bailout if no backticks exist in text
-    if (ed.value.indexOf('`') === -1) {
-      if (lastInCodeBlock) lastInCodeBlock = false;
-      return;
-    }
     const guardian = getImeGuardian();
     if (!guardian || !guardian.isInsideCodeBlock) return;
-    const inCode = guardian.isInsideCodeBlock(ed.value, ed.selectionStart);
+    const ve = ed.__sykiVirtualEditor || null;
+    let inCode;
+    if (ve && ve.buffer) {
+      inCode = guardian.isInsideCodeBlock(ve.buffer, ed.selectionStart);
+    } else {
+      // Fast path: 0ns bailout if no backticks exist in text
+      const val = ed.value;
+      if (val.indexOf('`') === -1) {
+        if (lastInCodeBlock) lastInCodeBlock = false;
+        return;
+      }
+      inCode = guardian.isInsideCodeBlock(val, ed.selectionStart);
+    }
     if (inCode && !lastInCodeBlock) {
       lastInCodeBlock = true;
       try {
@@ -7428,7 +7435,7 @@
     if (guardian && guardian.isInsideCode && guardian.isInsideCode(val, pos)) {
       const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
       const linePrefix = val.substring(lineStart, pos);
-      if (/^[ \t]*(・{3}|'{3}|"{3}|@{3}|…+|｀{3})[ \t]*$/.test(linePrefix)) {
+      if (/^[ \t]*('{3}|"{3}|@{3}|｀{3})[ \t]*$/.test(linePrefix)) {
         const indent = linePrefix.match(/^[ \t]*/)[0];
         replaceRangeWithUndo(ed, lineStart, pos, indent + '```');
         ed.setSelectionRange(lineStart + indent.length + 3, lineStart + indent.length + 3);
@@ -7436,9 +7443,21 @@
         return true;
       }
       if (typeof normalizeZenkakuCode === 'function') {
+        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(val, pos));
+        const lexicalOpts = { allowBacktickQuote: inCodeBlock };
+        const lexicalPrefixFor = (beforeStr) => {
+          if (inCodeBlock) return beforeStr;
+          const bt = beforeStr.lastIndexOf('`');
+          return bt >= 0 ? beforeStr.slice(bt + 1) : beforeStr;
+        };
         const committed = committedData || '';
         const len = committed.length;
         if (len > 0 && pos >= len && val.substring(pos - len, pos) === committed) {
+          const beforeCommit = lexicalPrefixFor(val.substring(lineStart, pos - len));
+          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
+              shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
+            return false;
+          }
           const norm = normalizeZenkakuCode(committed);
           if (norm !== committed) {
             replaceRangeWithUndo(ed, pos - len, pos, norm);
@@ -7448,6 +7467,11 @@
           }
         } else if (pos >= 1) {
           const char = val.charAt(pos - 1);
+          const beforeChar = lexicalPrefixFor(val.substring(lineStart, pos - 1));
+          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
+              shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
+            return false;
+          }
           const norm = normalizeZenkakuCode(char);
           if (norm !== char) {
             replaceRangeWithUndo(ed, pos - 1, pos, norm);
@@ -11379,9 +11403,23 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editorEl);
     pendingCompositionSnap.delete(editorEl);
+    const committedText = editorEl.value;
+    const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
+    const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
+    if (tabUndoHistory && activeTabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+      tabUndoHistory.record(activeTabId, committedText, {
+        prevText: typeof prevText === 'string' ? prevText : '',
+        selBefore: compSnap ? compSnap.sel : undefined,
+        selAfter: committedSel,
+        scrollTop: compScrollTop,
+        atomic: true,
+      });
+    }
+    let guardHandled = false;
     suppressAutoHistoryDepth++;
     try {
-      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
+      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
       offerEnglishRetype(e && e.data);
       if (!guardHandled) {
         onEditorInput(editorEl, getTab(activeTabId), false);
@@ -11389,13 +11427,12 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (tabUndoHistory && activeTabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+    if (guardHandled && tabUndoHistory && activeTabId && editorEl.value !== committedText) {
       tabUndoHistory.record(activeTabId, editorEl.value, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
+        prevText: committedText,
+        selBefore: committedSel,
         selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-        scrollTop: compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop,
+        scrollTop: cachedPrimaryScrollTop,
         atomic: true,
       });
     }
@@ -11408,9 +11445,15 @@
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
     if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
-    if (imeGuardianInstance._fenceText === null) return;
+    if (imeGuardianInstance._fenceText === null && !imeGuardianInstance._fenceBuffer) return;
     if (editor && editor.__sykiVirtualEditor) {
-      imeGuardianInstance.invalidateFenceCache();
+      const ve = editor.__sykiVirtualEditor;
+      const lastEdit = typeof ve.getLastEdit === 'function' ? ve.getLastEdit() : null;
+      if (lastEdit && ve.buffer && imeGuardianInstance._fenceBuffer === ve.buffer) {
+        imeGuardianInstance.applySimpleEdit(ve.buffer, lastEdit.pos, lastEdit.removed, lastEdit.inserted, lastEdit.version);
+      } else {
+        imeGuardianInstance.invalidateFenceCache();
+      }
       return;
     }
     const newText = editor.value;
@@ -11585,22 +11628,35 @@
       isComposing = false;
       const compSnap = pendingCompositionSnap.get(editorSecondary);
       pendingCompositionSnap.delete(editorSecondary);
+      const committedText = editorSecondary.value;
+      const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
+      const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
+      if (tabUndoHistory && secondaryTabId) {
+        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+        tabUndoHistory.record(secondaryTabId, committedText, {
+          prevText: typeof prevText === 'string' ? prevText : '',
+          selBefore: compSnap ? compSnap.sel : undefined,
+          selAfter: committedSel,
+          scrollTop: compScrollTop,
+          atomic: true,
+        });
+      }
+      let guardHandled = false;
       suppressAutoHistoryDepth++;
       try {
-        const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
+        guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
         if (!guardHandled) {
           onEditorInput(editorSecondary, getTab(secondaryTabId), false);
         }
       } finally {
         suppressAutoHistoryDepth--;
       }
-      if (tabUndoHistory && secondaryTabId) {
-        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+      if (guardHandled && tabUndoHistory && secondaryTabId && editorSecondary.value !== committedText) {
         tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
-          prevText: typeof prevText === 'string' ? prevText : '',
-          selBefore: compSnap ? compSnap.sel : undefined,
+          prevText: committedText,
+          selBefore: committedSel,
           selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-          scrollTop: compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop,
+          scrollTop: cachedSecondaryScrollTop,
           atomic: true,
         });
       }

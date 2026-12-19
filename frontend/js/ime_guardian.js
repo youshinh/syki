@@ -133,6 +133,58 @@
     return res;
   }
 
+  const JAPANESE_KANA_KANJI_RE = /[\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uFF66-\uFF9F]/;
+
+  // Line-local lexical check: returns true if the end of `linePrefix` sits inside a
+  // single-line comment (//, #, --) or an unclosed quoted string (", ', or `).
+  function isInLineCommentOrString(linePrefix, opts) {
+    if (!linePrefix) return false;
+    const allowBacktickQuote = !opts || opts.allowBacktickQuote !== false;
+    let quote = '';
+    for (let i = 0; i < linePrefix.length; i++) {
+      const ch = linePrefix.charAt(i);
+      if (quote) {
+        if (ch === '\\' && i + 1 < linePrefix.length) {
+          i++;
+          continue;
+        }
+        if (ch === quote) {
+          quote = '';
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'" || (allowBacktickQuote && ch === '`')) {
+        quote = ch;
+        continue;
+      }
+      if (ch === '/' && i + 1 < linePrefix.length && linePrefix.charAt(i + 1) === '/') {
+        return true;
+      }
+      if (ch === '#') {
+        return true;
+      }
+      if (ch === '-' && i + 1 < linePrefix.length && linePrefix.charAt(i + 1) === '-') {
+        return true;
+      }
+    }
+    return quote !== '';
+  }
+
+  // Returns true when normalizeZenkakuCode should be skipped for `committed` inserted
+  // immediately after `beforeCommit` on the current line inside a code context.
+  function shouldSkipCodeZenkakuNormalization(beforeCommit, committed, opts) {
+    if (committed && JAPANESE_KANA_KANJI_RE.test(committed)) {
+      return true;
+    }
+    if (isInLineCommentOrString(beforeCommit, opts)) {
+      return true;
+    }
+    if (committed && isInLineCommentOrString((beforeCommit || '') + committed, opts)) {
+      return true;
+    }
+    return false;
+  }
+
   function normalizeZenkakuMarkdownPrefix(prefix) {
     if (!prefix) return prefix;
 
@@ -146,16 +198,7 @@
     // 1b. Python-style triple quotes: ''' or """
     m = prefix.match(/^([ \t]*)('{3}|"{3})([a-zA-Z0-9]*)$/);
     if (m) return m[1] + '```' + m[3];
-    // 1c. JIS slash key 3 times with IME on: ・・・
-    m = prefix.match(/^([ \t]*)・{3}([0-9a-zA-Z０-９ａ-ｚＡ-Ｚ]*)$/);
-    if (m) {
-      const lang = m[2].replace(/[０-９ａ-ｚＡ-Ｚ]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0));
-      return m[1] + '```' + lang;
-    }
-    // 1d. Ellipsis: … or ……
-    m = prefix.match(/^([ \t]*)…+$/);
-    if (m) return m[1] + '```';
-    // 1e. JIS @ key missing Shift: @@@
+    // 1c. JIS @ key missing Shift: @@@
     m = prefix.match(/^([ \t]*)@{3}([a-zA-Z0-9]*)$/);
     if (m) return m[1] + '```' + m[2];
 
@@ -191,8 +234,8 @@
     m = prefix.match(/^([ \t]*)([-*+])　$/);
     if (m) return m[1] + m[2] + ' ';
 
-    // 6. Ordered list: ^([ \t]*)([0-9０-９]+)[\.．][ \t　]?$ (space optional)
-    m = prefix.match(/^([ \t]*)([0-9０-９]+)[\.．][ \t　]?$/);
+    // 6. Ordered list: ^([ \t]*)([0-9０-９]+)[\.．][ \t　]$ (explicit trailing whitespace required)
+    m = prefix.match(/^([ \t]*)([0-9０-９]+)[\.．][ \t　]$/);
     if (m) {
       const asciiDigits = m[2].replace(/[０-９]/g, d => String.fromCharCode(d.charCodeAt(0) - 0xFEE0));
       return m[1] + asciiDigits + '. ';
@@ -223,6 +266,9 @@
       this.vowels = new Set(['a', 'e', 'i', 'o', 'u']);
       this._fenceText = null;
       this._fenceEnds = null;
+      this._fenceBuffer = null;
+      this._fenceVersion = -1;
+      this._fenceLength = -1;
 
       // Layer 1: Compact English Prefix & Common Word Shield (O(1) lookups to avoid false positives)
       this.englishWords = new Set([
@@ -250,6 +296,13 @@
     invalidateFenceCache() {
       this._fenceText = null;
       this._fenceEnds = null;
+      this._fenceBuffer = null;
+      this._fenceVersion = -1;
+      this._fenceLength = -1;
+    }
+
+    _isLineBuffer(obj) {
+      return !!(obj && typeof obj === 'object' && Array.isArray(obj.lines) && typeof obj.version === 'number');
     }
 
     _getFenceEnds(text) {
@@ -268,14 +321,130 @@
       }
       this._fenceText = text;
       this._fenceEnds = ends;
+      this._fenceBuffer = null;
+      this._fenceVersion = -1;
+      this._fenceLength = -1;
+      return ends;
+    }
+
+    // Scan LineBuffer.lines line-by-line without calling LineBuffer.getValue().
+    _getFenceEndsFromBuffer(buffer) {
+      if (this._fenceBuffer === buffer && this._fenceVersion === buffer.version && this._fenceEnds !== null) {
+        return this._fenceEnds;
+      }
+      const ends = [];
+      const lines = buffer.lines;
+      let lineStart = 0;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const len = line.length;
+        if (len >= 3) {
+          let from = 0;
+          while (from + 3 <= len) {
+            const idx = line.indexOf('```', from);
+            if (idx === -1) break;
+            const end = idx + 3;
+            ends.push(lineStart + end);
+            from = end;
+          }
+        }
+        lineStart += len + 1;
+      }
+      this._fenceText = null;
+      this._fenceBuffer = buffer;
+      this._fenceVersion = buffer.version;
+      this._fenceLength = typeof buffer.totalLength === 'number' ? buffer.totalLength : Math.max(0, lineStart - 1);
+      this._fenceEnds = ends;
       return ends;
     }
 
     // Incrementally shift cached fence offsets for simple single-side non-backtick
-    // edits (pure insertion or pure deletion). Any backtick edit, split/merge across
-    // adjacent backticks, or complex edit invalidates the cache so the next query
-    // recomputes exact fence positions.
-    applySimpleEdit(newText, editPos, removedCount, insertedText) {
+    // edits (pure insertion or pure deletion). Supports both plain strings (backward
+    // compatible) and versioned LineBuffer objects without calling LineBuffer.getValue().
+    // Any backtick edit, split/merge across adjacent backticks, version gap, or complex
+    // edit invalidates the cache so the next query recomputes exact fence positions.
+    applySimpleEdit(newText, editPos, removedCount, insertedText, version) {
+      if (this._isLineBuffer(newText)) {
+        const buffer = newText;
+        if (this._fenceBuffer !== buffer || this._fenceEnds === null) {
+          return false;
+        }
+        const ins = typeof insertedText === 'string' ? insertedText : '';
+        const removedStr = typeof removedCount === 'string' ? removedCount : null;
+        const delLen = removedStr !== null ? removedStr.length : (typeof removedCount === 'number' ? removedCount : -1);
+        const nextVersion = typeof version === 'number' ? version : buffer.version;
+        const nextTotalLen = typeof buffer.totalLength === 'number' ? buffer.totalLength : -1;
+
+        if (
+          typeof editPos !== 'number' ||
+          delLen < 0 ||
+          editPos < 0 ||
+          editPos + delLen > this._fenceLength ||
+          nextTotalLen !== this._fenceLength - delLen + ins.length
+        ) {
+          this.invalidateFenceCache();
+          return false;
+        }
+        if (delLen === 0 && ins.length === 0) {
+          if (nextVersion !== this._fenceVersion) {
+            this.invalidateFenceCache();
+            return false;
+          }
+          return true;
+        }
+        if (nextVersion !== this._fenceVersion + 1) {
+          this.invalidateFenceCache();
+          return false;
+        }
+        if (delLen > 0 && ins.length > 0) {
+          this.invalidateFenceCache();
+          return false;
+        }
+        if (ins.indexOf('`') !== -1) {
+          this.invalidateFenceCache();
+          return false;
+        }
+        if (delLen > 0) {
+          if (removedStr === null || removedStr.indexOf('`') !== -1) {
+            this.invalidateFenceCache();
+            return false;
+          }
+        }
+        if (typeof buffer.slice !== 'function') {
+          this.invalidateFenceCache();
+          return false;
+        }
+        if (ins.length > 0 && buffer.slice(editPos, editPos + ins.length) !== ins) {
+          this.invalidateFenceCache();
+          return false;
+        }
+        const leftIsBacktick = editPos > 0 && buffer.slice(editPos - 1, editPos) === '`';
+        const rightIdx = editPos + ins.length;
+        const rightIsBacktick = rightIdx < nextTotalLen && buffer.slice(rightIdx, rightIdx + 1) === '`';
+        if (leftIsBacktick && rightIsBacktick) {
+          this.invalidateFenceCache();
+          return false;
+        }
+
+        const delta = ins.length - delLen;
+        const ends = this._fenceEnds;
+        if (delta !== 0 && ends.length > 0) {
+          let lo = 0;
+          let hi = ends.length;
+          while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (ends[mid] <= editPos) lo = mid + 1;
+            else hi = mid;
+          }
+          for (let i = lo; i < ends.length; i++) {
+            ends[i] += delta;
+          }
+        }
+        this._fenceVersion = nextVersion;
+        this._fenceLength = nextTotalLen;
+        return true;
+      }
+
       if (this._fenceText === null || this._fenceEnds === null) {
         return false;
       }
@@ -349,7 +518,7 @@
     // Layer 0: AST Lexical Shield (O(log F) with cached fence offsets)
     isInsideCodeBlock(text, cursor) {
       if (!text || cursor <= 0) return false;
-      const ends = this._getFenceEnds(text);
+      const ends = this._isLineBuffer(text) ? this._getFenceEndsFromBuffer(text) : this._getFenceEnds(text);
       let lo = 0;
       let hi = ends.length;
       while (lo < hi) {
@@ -555,4 +724,6 @@
   global.englishRetypeCandidate = englishRetypeCandidate;
   global.normalizeZenkakuCode = normalizeZenkakuCode;
   global.normalizeZenkakuMarkdownPrefix = normalizeZenkakuMarkdownPrefix;
+  global.isInLineCommentOrString = isInLineCommentOrString;
+  global.shouldSkipCodeZenkakuNormalization = shouldSkipCodeZenkakuNormalization;
 })(typeof window !== 'undefined' ? window : this);
