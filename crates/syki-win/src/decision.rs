@@ -98,8 +98,8 @@ pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> b
 }
 
 /// Returns the standard 8 `syki` intent choices matching training data.
-#[cfg(test)]
-fn standard_syki_choices() -> Vec<DecisionChoice> {
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn standard_syki_choices() -> Vec<DecisionChoice> {
     vec![
         DecisionChoice {
             id: "ask_ai".to_string(),

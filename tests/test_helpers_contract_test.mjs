@@ -99,6 +99,10 @@ const vmHarness = require('./helpers/vm_harness.js');
   assert.ok(betaSrc.includes('return y * 2;'));
   const both = sourceExtract.extractFunctionSources(src, ['function alpha(', /async\s+function\s+beta\s*\(/]);
   assert.ok(both.includes('function alpha(') && both.includes('async function beta('));
+  const slice = sourceExtract.extractSlice(src, 'function alpha(', 'async function beta(');
+  assert.ok(slice.includes('return x + 1;') && !slice.includes('return y * 2;'));
+  assert.throws(() => sourceExtract.extractSlice(src, 'missingStart', 'async function beta('));
+  assert.throws(() => sourceExtract.extractSlice(src, 'function alpha(', 'missingEnd'));
 }
 
 // 4. vm_harness.js: loadI18n, createTranslator, createGuardTracker, createDeferredScheduler, createMemoryStorage
@@ -142,13 +146,15 @@ const vmHarness = require('./helpers/vm_harness.js');
 {
   assert.ok(findDisallowedTestHelperBoilerplate('function extractFunction(src, sig) {}').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('const extractFunction = (s) => s;').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('function extractSlice(src, a, b) {}').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('const extractSlice = (s, a, b) => s;').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('function createGuardTracker() {}').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('function richEl(tag) {}').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('function fakeEditor(v) { return { setRangeText() {} }; }').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('class MockClassList {}').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('class MockElement { constructor() {} }').length > 0);
   assert.equal(findDisallowedTestHelperBoilerplate('class MockElement extends MockNode {}').length, 0);
-  assert.equal(findDisallowedTestHelperBoilerplate('const { extractFunctionSource } = require("../../tests/helpers/source_extract.js");').length, 0);
+  assert.equal(findDisallowedTestHelperBoilerplate('const { extractFunctionSource, extractSlice } = require("../../tests/helpers/source_extract.js");').length, 0);
 
   const res = checkFrontendTestHelperContract(repoRoot);
   assert.equal(res.ok, true, res.detail);

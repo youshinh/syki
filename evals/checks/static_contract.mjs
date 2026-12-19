@@ -1872,6 +1872,11 @@ const DISALLOWED_TEST_HELPER_PATTERNS = [
     hint: 'use tests/helpers/source_extract.js (extractFunctionSource)',
   },
   {
+    id: 'inline extractSlice',
+    re: /\b(?:function\s+extractSlice\b|(?:const|let|var)\s+extractSlice\s*=)/,
+    hint: 'use tests/helpers/source_extract.js (extractSlice)',
+  },
+  {
     id: 'inline createGuardTracker',
     re: /\b(?:function\s+createGuardTracker\b|(?:const|let|var)\s+createGuardTracker\s*=)/,
     hint: 'use tests/helpers/vm_harness.js (createGuardTracker)',

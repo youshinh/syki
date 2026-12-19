@@ -1,6 +1,37 @@
 // Unit tests for terminal_pane.js (pure helpers and session controller without DOM/PTY).
 const assert = require('assert');
+const { loadI18n } = require('../../tests/helpers/vm_harness.js');
 const TP = require('./terminal_pane.js');
+
+const TEST_I18N = loadI18n();
+function makeI18nT(lang) {
+  return (key, fallback, params) => {
+    let text = (TEST_I18N[lang] && TEST_I18N[lang][key]) || fallback || key;
+    if (params && typeof params === 'object') {
+      for (const [k, v] of Object.entries(params)) {
+        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
+      }
+    }
+    return text;
+  };
+}
+
+function getLauncherParts(root) {
+  const launcherEl = root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+  const card = launcherEl.children[0];
+  const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
+  return {
+    launcherEl,
+    card,
+    cliRow: card.children.find((c) => c.className === 'agent-preset-grid'),
+    dirList: card.children.find((c) => c.className === 'agent-dir-list'),
+    errorBanner: card.children.find((c) => c.className && c.className.includes('agent-launcher-error')),
+    guideEl: card.children.find((c) => c.className && c.className.includes('agent-preset-guidance')),
+    histList: card.children.find((c) => c.className === 'agent-history-list'),
+    actions,
+    startBtn: actions ? actions.children.find((c) => c.className && c.className.includes('primary')) : null
+  };
+}
 
 let passed = 0;
 function check(name, fn) {
@@ -1727,23 +1758,9 @@ function makeMockEnv() {
 
   // Test: classifyStartupError maps approval cancel, missing CLI, UAC cancel, xterm load, backend unavailable, and generic errors in EN & JA
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-    const makeT = (lang) => (key, fallback, params) => {
-      let text = (I18N[lang] && I18N[lang][key]) || fallback || key;
-      if (params && typeof params === 'object') {
-        for (const [k, v] of Object.entries(params)) {
-          text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
-        }
-      }
-      return text;
-    };
-
+    const I18N = TEST_I18N;
     for (const lang of ['en', 'ja']) {
-      const tr = makeT(lang);
+      const tr = makeI18nT(lang);
       const c1 = TP.classifyStartupError(new Error('PTY denied by policy (Ask): requires explicit user approval'), 'cc', tr);
       assert.strictEqual(c1.code, 'approval_canceled');
       assert.strictEqual(c1.message, I18N[lang].agentErrApprovalCanceled);
@@ -1893,11 +1910,8 @@ function makeMockEnv() {
     const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
     await ctrl.openPane(env.root);
 
-    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-    const card = launcherEl.children[0];
-    const errorBanner = card.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const { launcherEl, errorBanner, histList } = getLauncherParts(env.root);
     const retryBtn = errorBanner.children[1].children[0];
-    const histList = card.children.find((c) => c.className === 'agent-history-list');
     const resumeBtn = histList.children[0].children[2];
 
     await resumeBtn.onclick();
@@ -1917,12 +1931,6 @@ function makeMockEnv() {
 
   // Test: preset availability badges render in EN and JA from ensureAvailablePresets()
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-
     for (const [lang, expectedBadge] of [['en', 'Not installed'], ['ja', '未インストール']]) {
       const env = makeMockEnv();
       const backend = {
@@ -1932,12 +1940,10 @@ function makeMockEnv() {
         doc: env.doc,
         win: env.win,
         backend,
-        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+        t: makeI18nT(lang)
       });
       await ctrl.openPane(env.root);
-      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-      const card = launcherEl.children[0];
-      const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+      const { cliRow } = getLauncherParts(env.root);
       const btns = cliRow.children;
 
       // cc and codex are unavailable; agy, shell, cmd are available
@@ -1977,12 +1983,8 @@ function makeMockEnv() {
       backend
     });
     await ctrl.openPane(env.root);
-    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-    const card = launcherEl.children[0];
-    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    const { cliRow, startBtn } = getLauncherParts(env.root);
     const btns = cliRow.children;
-    const startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
-      .children.find((c) => c.className && c.className.includes('primary'));
 
     assert.strictEqual(btns[0]._attrs['data-available'], 'false');
     assert.strictEqual(btns[1]._attrs['data-available'], 'true');
@@ -3171,11 +3173,6 @@ function makeMockEnv() {
         ptyPrepareWorktree: async (dir) => {
           worktreeCalled += 1;
           return JSON.stringify({ dir: dir + '/.worktrees/loop-1', isolated: true });
-        },
-        ptyStartWithOptions: async (_e, preset, dir) => {
-          const id = `${preset}-${spawned.length + 1}`;
-          spawned.push({ id, preset, dir });
-          return JSON.stringify({ id, preset, dir });
         }
       },
       ctrlOverrides: { verdictDebounceMs: undefined, idleTurnMs: undefined }
@@ -3238,12 +3235,6 @@ function makeMockEnv() {
 
   // Test: empty Working Folder list renders guided empty state in EN and JA
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-
     for (const [lang, expectedTitle, expectedHint] of [
       ['en', 'No suggested or recent folders yet.', 'Browse...'],
       ['ja', '候補フォルダや履歴はまだありません。', '参照...']
@@ -3258,12 +3249,10 @@ function makeMockEnv() {
         doc: env.doc,
         win: env.win,
         backend,
-        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+        t: makeI18nT(lang)
       });
       await ctrl.openPane(env.root);
-      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-      const card = launcherEl.children[0];
-      const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+      const { dirList } = getLauncherParts(env.root);
       assert.strictEqual(dirList.children.length, 1);
       assert.strictEqual(dirList.children[0].className, 'agent-dir-empty');
       const text = collectText(dirList);
@@ -3292,12 +3281,7 @@ function makeMockEnv() {
     const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
     await ctrl.openPane(env.root);
 
-    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-    const card = launcherEl.children[0];
-    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
-    const guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
-    const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
-    const startBtn = actions.children.find((c) => c.className && c.className.includes('primary'));
+    const { cliRow, guideEl, startBtn } = getLauncherParts(env.root);
 
     // Auto-selects PowerShell ('shell') when all AI CLIs are uninstalled
     const psBtn = cliRow.children[3];
@@ -3373,12 +3357,7 @@ function makeMockEnv() {
 
   // Test: Japanese UI language translates CLI heading, folder reason tags, and loop badges
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-    const tJa = (k) => (I18N.ja && I18N.ja[k]) || k;
+    const tJa = makeI18nT('ja');
 
     const env = makeMockEnv();
     const backend = {
@@ -3836,12 +3815,6 @@ function makeMockEnv() {
 
   // Test: Copy button copies runnable install commands with EN/JA feedback and hides for non-command prose (agy)
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-
     for (const [lang, expectedCopy, expectedCopied] of [
       ['en', 'Copy', 'Copied'],
       ['ja', 'コピー', 'コピーしました']
@@ -3858,7 +3831,7 @@ function makeMockEnv() {
         win: env.win,
         backend,
         copyTextToClipboard: async (text) => { copied.push(text); return true; },
-        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+        t: makeI18nT(lang)
       });
       await ctrl.showLauncher(env.root);
 
