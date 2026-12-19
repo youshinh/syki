@@ -290,16 +290,26 @@ pub fn stop_lite_server() {
     DIAGRAM_SIDECAR.stop();
 }
 
-/// Non-blocking variant of [`stop_lite_server`] for UI-thread teardown paths (e.g., tray hide).
+/// Non-blocking variant of [`stop_lite_server`] for explicit teardown paths.
 pub fn stop_lite_server_async() {
     LITE_SIDECAR.stop_async();
     DIAGRAM_SIDECAR.stop_async();
 }
 
-/// Non-blocking, lease-safe idle reclamation for both `syki-lite` and `syki-diagram` on detach.
+/// Non-blocking, lease-safe idle reclamation for both `syki-lite` and `syki-diagram` on tray hide and detach.
 pub fn reap_lite_server_if_idle_async() {
     let _ = LITE_SIDECAR.reap_if_idle_async();
     let _ = DIAGRAM_SIDECAR.reap_if_idle_async();
+}
+
+#[cfg(test)]
+pub(crate) fn lite_sidecar_for_test() -> &'static LlamaSidecar {
+    &LITE_SIDECAR
+}
+
+#[cfg(test)]
+pub(crate) fn diagram_sidecar_for_test() -> &'static LlamaSidecar {
+    &DIAGRAM_SIDECAR
 }
 
 /// Returns installation & running status for `syki-lite` and `syki-diagram` models and runtime.
@@ -555,7 +565,6 @@ pub fn install_lite_async(
 mod tests {
     use super::*;
     use std::sync::atomic::Ordering;
-    use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
     use crate::test_http::{MockHttpResponse, MockHttpServer};
@@ -699,10 +708,7 @@ mod tests {
     }
 
     fn test_serial_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        crate::test_support::sidecar_test_serial_lock()
     }
 
     struct StopOnDrop;
