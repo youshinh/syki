@@ -34,8 +34,10 @@ if (-not $OutDir) {
 }
 
 if (-not $SkipBuild) {
-  cargo build --locked --release --workspace
-  if ($LASTEXITCODE -ne 0) { throw "cargo build --locked --release failed" }
+  cargo build --locked --release -p syki-gui
+  if ($LASTEXITCODE -ne 0) { throw "cargo build --locked --release -p syki-gui failed" }
+  cargo build --locked --release -p syki-cli
+  if ($LASTEXITCODE -ne 0) { throw "cargo build --locked --release -p syki-cli failed" }
 }
 
 $stage = Join-Path $OutDir "stage-v$Version"
