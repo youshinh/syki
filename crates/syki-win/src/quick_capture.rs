@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
     FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode,
     SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
-    DEFAULT_PITCH, DT_CENTER, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HDC, HFONT, HGDIOBJ, NULL_BRUSH,
-    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HDC, HFONT,
+    HGDIOBJ, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
@@ -37,13 +37,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
     GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow,
-    LoadCursorW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
+    LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
     SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, CW_USEDEFAULT,
-    GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, LWA_ALPHA, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_DRAWITEM, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT,
-    WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO, IDYES, LWA_ALPHA, MB_DEFBUTTON3,
+    MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW,
+    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -56,12 +57,15 @@ const ID_BTN_SAVE: usize = 102;
 const ID_BTN_CANCEL: usize = 103;
 const ID_BTN_CAPTURE: usize = 104;
 const ID_BTN_MIC: usize = 105;
+const ID_BTN_RETRY_AUDIO: usize = 106;
+const ID_BTN_DISCARD_AUDIO: usize = 107;
 const WM_APP_MIC_TRANSCRIBED: u32 = WM_APP + 1;
 const WM_APP_SAVE_COMPLETED: u32 = WM_APP + 2;
 
 const ES_MULTILINE: u32 = 0x0004;
 const ES_AUTOVSCROLL: u32 = 0x0040;
 const ES_WANTRETURN: u32 = 0x1000;
+const EN_CHANGE: u32 = 0x0300;
 const BS_OWNERDRAW: u32 = 0x000B;
 const BN_CLICKED: u32 = 0;
 const ODS_SELECTED: u32 = 0x0001;
@@ -250,8 +254,151 @@ fn format_vision_ocr_error(
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TranscriptionErrorKind {
+    Auth,
+    RateLimit,
+    Network,
+    LocalModel,
+    Provider,
+}
+
+fn classify_transcription_error(raw: &str) -> TranscriptionErrorKind {
+    let lower = raw.to_ascii_lowercase();
+    if contains_any(&lower, &["api\u{30AD}\u{30FC}"]) {
+        return TranscriptionErrorKind::Auth;
+    }
+    if contains_any(
+        &lower,
+        &[
+            "local speech",
+            "engine/model",
+            "model not installed",
+            "model file",
+            "whisper-cli",
+            "sherpa-onnx",
+            "speech.exe",
+            "ggml",
+            "gguf",
+            "onnx",
+        ],
+    ) {
+        return TranscriptionErrorKind::LocalModel;
+    }
+    if contains_any(
+        &lower,
+        &["\u{63A5}\u{7D9A}\u{30A8}\u{30E9}\u{30FC}", "winhttp"],
+    ) {
+        return TranscriptionErrorKind::Network;
+    }
+    match classify_vision_ocr_error(raw) {
+        VisionOcrErrorKind::Auth => TranscriptionErrorKind::Auth,
+        VisionOcrErrorKind::RateLimit => TranscriptionErrorKind::RateLimit,
+        VisionOcrErrorKind::Network => TranscriptionErrorKind::Network,
+        VisionOcrErrorKind::Provider => TranscriptionErrorKind::Provider,
+    }
+}
+
+fn format_transcription_failed_hint(
+    locale: UiLocale,
+    kind: TranscriptionErrorKind,
+    has_wav: bool,
+) -> String {
+    match (locale, kind, has_wav) {
+        (UiLocale::Ja, TranscriptionErrorKind::Auth, true) => {
+            "音声変換失敗(認証): 再試行・保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::RateLimit, true) => {
+            "音声変換失敗(制限): 再試行・保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::Network, true) => {
+            "音声変換失敗(通信): 再試行・保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::LocalModel, true) => {
+            "音声変換失敗(ローカルモデル): 再試行・保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::Provider, true) => {
+            "音声変換失敗(プロバイダ): 再試行・保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::Auth, false) => {
+            "音声変換失敗(認証): そのまま保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::RateLimit, false) => {
+            "音声変換失敗(制限): そのまま保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::Network, false) => {
+            "音声変換失敗(通信): そのまま保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::LocalModel, false) => {
+            "音声変換失敗(ローカルモデル): そのまま保存可".to_string()
+        }
+        (UiLocale::Ja, TranscriptionErrorKind::Provider, false) => {
+            "音声変換失敗(プロバイダ): そのまま保存可".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::Auth, true) => {
+            "Voice failed (Auth). Retry or save.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::RateLimit, true) => {
+            "Voice failed (Rate limit). Retry or save.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::Network, true) => {
+            "Voice failed (Network). Retry or save.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::LocalModel, true) => {
+            "Voice failed (Local model). Retry or save.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::Provider, true) => {
+            "Voice failed (Provider). Retry or save.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::Auth, false) => {
+            "Voice failed (Auth). Save note as-is.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::RateLimit, false) => {
+            "Voice failed (Rate limit). Save note as-is.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::Network, false) => {
+            "Voice failed (Network). Save note as-is.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::LocalModel, false) => {
+            "Voice failed (Local model). Save note as-is.".to_string()
+        }
+        (UiLocale::En, TranscriptionErrorKind::Provider, false) => {
+            "Voice failed (Provider). Save note as-is.".to_string()
+        }
+    }
+}
+
+fn pending_audio_only_save_hint(locale: UiLocale) -> String {
+    match locale {
+        UiLocale::Ja => "録音を変換・破棄するか、メモを入力して保存してください".to_string(),
+        UiLocale::En => "Retry or discard audio, or add a note to save.".to_string(),
+    }
+}
+
+fn audio_discarded_status_hint(locale: UiLocale) -> String {
+    match locale {
+        UiLocale::Ja => "録音を破棄しました".to_string(),
+        UiLocale::En => "Staged audio discarded".to_string(),
+    }
+}
+
+fn dismiss_confirm_prompt_text(locale: UiLocale) -> &'static str {
+    match locale {
+        UiLocale::Ja => {
+            "未保存のメモ・画像・録音があります。\n\nはい: 下書きを破棄して閉じる\nいいえ: 下書きを保持して閉じる\nキャンセル: 編集を続ける"
+        }
+        UiLocale::En => {
+            "You have unsaved notes, screenshots, or audio.\n\nYes: Discard draft and close\nNo: Keep draft for next open\nCancel: Stay open"
+        }
+    }
+}
+
 fn quick_capture_button_label_w(id: usize, locale: UiLocale) -> PCWSTR {
     match (id, locale) {
+        (ID_BTN_RETRY_AUDIO, UiLocale::Ja) => w!("音声を再変換"),
+        (ID_BTN_RETRY_AUDIO, UiLocale::En) => w!("Retry audio"),
+        (ID_BTN_DISCARD_AUDIO, UiLocale::Ja) => w!("録音を破棄"),
+        (ID_BTN_DISCARD_AUDIO, UiLocale::En) => w!("Discard audio"),
         (ID_BTN_CAPTURE, UiLocale::Ja) => w!("画面キャプチャ"),
         (ID_BTN_CAPTURE, UiLocale::En) => w!("Capture screenshot"),
         (ID_BTN_MIC, UiLocale::Ja) => w!("音声入力"),
@@ -266,6 +413,10 @@ fn quick_capture_button_label_w(id: usize, locale: UiLocale) -> PCWSTR {
 
 fn quick_capture_button_tooltip_w(id: usize, locale: UiLocale) -> PCWSTR {
     match (id, locale) {
+        (ID_BTN_RETRY_AUDIO, UiLocale::Ja) => w!("録音をもう一度文字起こし"),
+        (ID_BTN_RETRY_AUDIO, UiLocale::En) => w!("Retry audio transcription"),
+        (ID_BTN_DISCARD_AUDIO, UiLocale::Ja) => w!("保持中の録音を破棄"),
+        (ID_BTN_DISCARD_AUDIO, UiLocale::En) => w!("Discard staged audio"),
         (ID_BTN_CAPTURE, UiLocale::Ja) => w!("画面キャプチャ"),
         (ID_BTN_CAPTURE, UiLocale::En) => w!("Capture screenshot"),
         (ID_BTN_MIC, UiLocale::Ja) => w!("音声入力"),
@@ -329,17 +480,6 @@ fn save_failed_status_hint(locale: UiLocale) -> String {
     match locale {
         UiLocale::Ja => "保存に失敗しました。再試行またはコピーしてください".to_string(),
         UiLocale::En => "Save failed. Retry or copy your note.".to_string(),
-    }
-}
-
-fn transcription_failed_status_hint(locale: UiLocale, has_wav: bool) -> String {
-    match (locale, has_wav) {
-        (UiLocale::Ja, true) => "音声変換失敗(録音保持)。再試行または再保存可".to_string(),
-        (UiLocale::Ja, false) => "音声変換に失敗しました。そのまま再保存できます".to_string(),
-        (UiLocale::En, true) => {
-            "Transcription failed (audio kept). Retry or save as-is.".to_string()
-        }
-        (UiLocale::En, false) => "Transcription failed. You can retry or save as-is.".to_string(),
     }
 }
 
@@ -490,6 +630,32 @@ fn load_staged_draft(data_dir: &Path) -> Result<Option<StagedDraft>, String> {
 fn clear_staged_draft(data_dir: &Path) {
     let _ = std::fs::remove_file(pending_draft_manifest_path(data_dir));
     let _ = std::fs::remove_dir_all(pending_draft_assets_dir(data_dir));
+}
+
+fn remove_staged_wav_file(wav_path: &Path) {
+    if wav_path.is_file() {
+        let _ = std::fs::remove_file(wav_path);
+    }
+}
+
+fn discard_staged_audio(
+    data_dir: &Path,
+    text: &str,
+    snapshots: &[Vec<u8>],
+    pending_wav_path: &mut Option<PathBuf>,
+) -> bool {
+    let removed = if let Some(wav_path) = pending_wav_path.take() {
+        remove_staged_wav_file(&wav_path);
+        true
+    } else {
+        false
+    };
+    if !text.trim().is_empty() || !snapshots.is_empty() {
+        let _ = stage_pending_draft(data_dir, text, snapshots, None);
+    } else {
+        clear_staged_draft(data_dir);
+    }
+    removed
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -677,35 +843,213 @@ static POPUP_OPEN: AtomicBool = AtomicBool::new(false);
 static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static QC_WAV_SEQ: AtomicU64 = AtomicU64::new(1);
+static DISMISS_PROMPT_OPEN: AtomicBool = AtomicBool::new(false);
 
-unsafe fn set_saving_controls_enabled(hwnd: HWND, enabled: bool) {
-    for id in [ID_BTN_SAVE, ID_BTN_CAPTURE, ID_BTN_MIC] {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DismissPromptChoice {
+    DiscardAndClose,
+    KeepDraftAndClose,
+    StayOpen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DismissOutcome {
+    DiscardAndClose,
+    KeepDraftAndClose,
+    StayOpen,
+}
+
+fn has_unsaved_capture_draft(
+    body: &str,
+    snapshots: &[Vec<u8>],
+    has_active_mic: bool,
+    transcribing: bool,
+    pending_wav_path: Option<&Path>,
+) -> bool {
+    !body.trim().is_empty()
+        || !snapshots.is_empty()
+        || has_active_mic
+        || transcribing
+        || pending_wav_path.is_some_and(Path::is_file)
+}
+
+fn resolve_dismiss_request<F>(has_unsaved_content: bool, prompt_user: F) -> DismissOutcome
+where
+    F: FnOnce() -> DismissPromptChoice,
+{
+    if !has_unsaved_content {
+        return DismissOutcome::DiscardAndClose;
+    }
+    match prompt_user() {
+        DismissPromptChoice::DiscardAndClose => DismissOutcome::DiscardAndClose,
+        DismissPromptChoice::KeepDraftAndClose => DismissOutcome::KeepDraftAndClose,
+        DismissPromptChoice::StayOpen => DismissOutcome::StayOpen,
+    }
+}
+
+fn apply_dismiss_outcome(
+    outcome: DismissOutcome,
+    data_dir: &Path,
+    body: &str,
+    snapshots: &[Vec<u8>],
+    pending_wav_path: Option<&Path>,
+) {
+    match outcome {
+        DismissOutcome::DiscardAndClose => {
+            if let Some(wav) = pending_wav_path {
+                remove_staged_wav_file(wav);
+            }
+            clear_staged_draft(data_dir);
+        }
+        DismissOutcome::KeepDraftAndClose => {
+            let valid_wav = pending_wav_path.filter(|p| p.is_file());
+            if !body.trim().is_empty() || !snapshots.is_empty() || valid_wav.is_some() {
+                let _ = stage_pending_draft(data_dir, body, snapshots, valid_wav);
+            } else {
+                clear_staged_draft(data_dir);
+            }
+        }
+        DismissOutcome::StayOpen => {}
+    }
+}
+
+unsafe fn sync_quick_capture_controls(hwnd: HWND) {
+    let (is_saving, is_transcribing, is_recording, has_pending_audio, has_direct_save) =
+        if let Ok(guard) = ACTIVE_CTX.lock() {
+            if let Some(ctx) = guard.as_ref() {
+                let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+                let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
+                let has_direct_save =
+                    has_direct_save_content(&body, &ctx.snapshots, ctx.mic.is_some());
+                (
+                    ctx.saving || ctx.pending_save_after_transcribe,
+                    ctx.transcribing,
+                    ctx.mic.is_some(),
+                    has_pending_audio,
+                    has_direct_save,
+                )
+            } else {
+                (false, false, false, false, false)
+            }
+        } else {
+            (false, false, false, false, false)
+        };
+
+    let save_enabled = !is_saving && (!has_pending_audio || has_direct_save);
+    if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_SAVE as i32) {
+        let _ = EnableWindow(btn, save_enabled);
+        let _ = InvalidateRect(Some(btn), None, true);
+    }
+    for id in [ID_BTN_CAPTURE, ID_BTN_MIC] {
         if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
-            let _ = EnableWindow(btn, enabled);
+            let _ = EnableWindow(btn, !is_saving);
+            let _ = InvalidateRect(Some(btn), None, true);
+        }
+    }
+    let audio_ctrl_enabled = has_pending_audio && !is_saving && !is_transcribing && !is_recording;
+    for id in [ID_BTN_RETRY_AUDIO, ID_BTN_DISCARD_AUDIO] {
+        if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
+            let _ = ShowWindow(btn, if has_pending_audio { SW_SHOW } else { SW_HIDE });
+            let _ = EnableWindow(btn, audio_ctrl_enabled);
             let _ = InvalidateRect(Some(btn), None, true);
         }
     }
     let _ = InvalidateRect(Some(hwnd), None, false);
 }
 
-unsafe fn hide_quick_capture_popup(hwnd: HWND) {
-    let mut dir_to_clear: Option<PathBuf> = None;
+unsafe fn hide_quick_capture_popup_with_mode(hwnd: HWND, clear_draft: bool) {
+    let mut dismiss_payload: Option<(PathBuf, StagedDraft)> = None;
     if let Ok(mut guard) = ACTIVE_CTX.lock() {
         if let Some(ctx) = guard.as_mut() {
+            let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+            let snapshots = std::mem::take(&mut ctx.snapshots);
+            let pending_wav = ctx.pending_wav_path.take();
+            dismiss_payload = Some((
+                ctx.data_dir.clone(),
+                StagedDraft {
+                    text: body,
+                    snapshots,
+                    wav_path: pending_wav,
+                },
+            ));
             ctx.reset_active_operations();
-            ctx.snapshots.clear();
             ctx.status_hint.clear();
             ctx.status_hint_is_error = false;
-            dir_to_clear = Some(ctx.data_dir.clone());
             let _ = SetWindowTextW(HWND(ctx.edit_hwnd as *mut _), w!(""));
         }
     }
-    if let Some(dir) = dir_to_clear {
-        clear_staged_draft(&dir);
+    if let Some((dir, draft)) = dismiss_payload {
+        let outcome = if clear_draft {
+            DismissOutcome::DiscardAndClose
+        } else {
+            DismissOutcome::KeepDraftAndClose
+        };
+        apply_dismiss_outcome(
+            outcome,
+            &dir,
+            &draft.text,
+            &draft.snapshots,
+            draft.wav_path.as_deref(),
+        );
     }
-    set_saving_controls_enabled(hwnd, true);
+    sync_quick_capture_controls(hwnd);
     POPUP_OPEN.store(false, Ordering::Release);
     let _ = ShowWindow(hwnd, SW_HIDE);
+}
+
+unsafe fn hide_quick_capture_popup(hwnd: HWND) {
+    hide_quick_capture_popup_with_mode(hwnd, true);
+}
+
+unsafe fn request_dismiss_quick_capture_popup(hwnd: HWND) {
+    if DISMISS_PROMPT_OPEN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let _guard = PaintGuard::new(|| {
+        DISMISS_PROMPT_OPEN.store(false, Ordering::Release);
+    });
+
+    let (has_unsaved, locale) = if let Ok(guard) = ACTIVE_CTX.lock() {
+        if let Some(ctx) = guard.as_ref() {
+            let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+            let unsaved = has_unsaved_capture_draft(
+                &body,
+                &ctx.snapshots,
+                ctx.mic.is_some(),
+                ctx.transcribing,
+                ctx.pending_wav_path.as_deref(),
+            );
+            (unsaved, load_qc_locale(&ctx.data_dir))
+        } else {
+            (false, UiLocale::En)
+        }
+    } else {
+        (false, UiLocale::En)
+    };
+
+    let outcome = resolve_dismiss_request(has_unsaved, || {
+        let title = HSTRING::from(quick_capture_window_title(locale));
+        let body = HSTRING::from(dismiss_confirm_prompt_text(locale));
+        let res = MessageBoxW(
+            Some(hwnd),
+            &body,
+            &title,
+            MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3,
+        );
+        if res == IDYES {
+            DismissPromptChoice::DiscardAndClose
+        } else if res == IDNO {
+            DismissPromptChoice::KeepDraftAndClose
+        } else {
+            DismissPromptChoice::StayOpen
+        }
+    });
+
+    match outcome {
+        DismissOutcome::DiscardAndClose => hide_quick_capture_popup_with_mode(hwnd, true),
+        DismissOutcome::KeepDraftAndClose => hide_quick_capture_popup_with_mode(hwnd, false),
+        DismissOutcome::StayOpen => {}
+    }
 }
 
 struct MicCaptureState {
@@ -939,12 +1283,13 @@ fn resolve_mic_transcription_completion(
                 pending_wav_path: None,
             }
         }
-        Err((_err, wav_path)) => {
+        Err((err, wav_path)) => {
             let kept_wav = wav_path.filter(|p| p.is_file());
             let has_wav = kept_wav.is_some();
+            let kind = classify_transcription_error(&err);
             MicTranscriptionCompletionAction::FinishInteractive {
                 updated_text: None,
-                status_hint: transcription_failed_status_hint(locale, has_wav),
+                status_hint: format_transcription_failed_hint(locale, kind, has_wav),
                 is_error: true,
                 pending_wav_path: kept_wav,
             }
@@ -968,14 +1313,78 @@ where
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RetryAudioAction {
+    IgnoreBusy,
+    MissingAudio,
+    StartRetry { gen: u64, wav_path: PathBuf },
+}
+
+fn decide_retry_audio_action(
+    saving: bool,
+    pending_save_after_transcribe: bool,
+    transcribing: bool,
+    is_recording: bool,
+    pending_wav_path: Option<&Path>,
+    transcription_gen: &mut u64,
+) -> RetryAudioAction {
+    if saving || pending_save_after_transcribe || transcribing || is_recording {
+        return RetryAudioAction::IgnoreBusy;
+    }
+    let Some(wav_path) = pending_wav_path.filter(|p| p.is_file()) else {
+        return RetryAudioAction::MissingAudio;
+    };
+    *transcription_gen = transcription_gen.wrapping_add(1);
+    RetryAudioAction::StartRetry {
+        gen: *transcription_gen,
+        wav_path: wav_path.to_path_buf(),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SaveRequestDecision {
     IgnoreBusy,
     DeferUntilTranscribed,
     DismissEmpty,
+    PromptPendingAudioOnly,
     StartSave { job_gen: u64 },
 }
 
+fn has_direct_save_content(body: &str, snapshots: &[Vec<u8>], has_active_mic: bool) -> bool {
+    !body.trim().is_empty() || !snapshots.is_empty() || has_active_mic
+}
+
+fn decide_save_request_with_audio<F>(
+    saving: bool,
+    pending_save_after_transcribe: bool,
+    transcribing: bool,
+    save_gen: &mut u64,
+    inspect_content: F,
+) -> SaveRequestDecision
+where
+    F: FnOnce() -> (bool, bool),
+{
+    if saving || pending_save_after_transcribe {
+        return SaveRequestDecision::IgnoreBusy;
+    }
+    if transcribing {
+        return SaveRequestDecision::DeferUntilTranscribed;
+    }
+    let (has_direct_save, has_pending_wav) = inspect_content();
+    if !has_direct_save {
+        return if has_pending_wav {
+            SaveRequestDecision::PromptPendingAudioOnly
+        } else {
+            SaveRequestDecision::DismissEmpty
+        };
+    }
+    match decide_save_action(saving, save_gen) {
+        Some(job_gen) => SaveRequestDecision::StartSave { job_gen },
+        None => SaveRequestDecision::IgnoreBusy,
+    }
+}
+
+#[cfg(test)]
 fn decide_save_request<F>(
     saving: bool,
     pending_save_after_transcribe: bool,
@@ -986,19 +1395,13 @@ fn decide_save_request<F>(
 where
     F: FnOnce() -> bool,
 {
-    if saving || pending_save_after_transcribe {
-        return SaveRequestDecision::IgnoreBusy;
-    }
-    if transcribing {
-        return SaveRequestDecision::DeferUntilTranscribed;
-    }
-    if !has_saveable_content() {
-        return SaveRequestDecision::DismissEmpty;
-    }
-    match decide_save_action(saving, save_gen) {
-        Some(job_gen) => SaveRequestDecision::StartSave { job_gen },
-        None => SaveRequestDecision::IgnoreBusy,
-    }
+    decide_save_request_with_audio(
+        saving,
+        pending_save_after_transcribe,
+        transcribing,
+        save_gen,
+        || (has_saveable_content(), false),
+    )
 }
 
 fn decide_save_action(saving: bool, save_gen: &mut u64) -> Option<u64> {
@@ -1086,6 +1489,7 @@ where
     let _ = stage_pending_draft(data_dir, &body, snapshots, existing_wav_path.as_deref());
 
     let mut transcribed_text: Option<String> = None;
+    let mut remaining_wav = existing_wav_path.clone();
     if let Some(transcribe) = transcribe_step {
         match transcribe(data_dir) {
             Ok(txt) => {
@@ -1093,6 +1497,7 @@ where
                     body = merge_transcript_text(&body, &txt);
                     transcribed_text = Some(txt);
                 }
+                remaining_wav = None;
                 let _ = stage_pending_draft(data_dir, &body, snapshots, None);
             }
             Err((error, wav_path)) => {
@@ -1109,10 +1514,13 @@ where
     match save_step(data_dir, &body, snapshots) {
         Ok(saved_path) => {
             clear_staged_draft(data_dir);
+            if let Some(wav) = existing_wav_path.as_deref() {
+                remove_staged_wav_file(wav);
+            }
             SaveWorkerOutcome::Saved(saved_path)
         }
         Err(error) => {
-            let _ = stage_pending_draft(data_dir, &body, snapshots, None);
+            let _ = stage_pending_draft(data_dir, &body, snapshots, remaining_wav.as_deref());
             SaveWorkerOutcome::SaveFailed {
                 error,
                 transcribed_text,
@@ -1531,11 +1939,6 @@ where
     transcribe_wav(data_dir, &wav_path).map_err(|err| (err, Some(wav_path)))
 }
 
-enum PendingTranscribeSource {
-    ActiveMic(MicCaptureState),
-    ExistingWav(PathBuf),
-}
-
 fn stop_mic_and_transcribe_with_wav_using<S, T>(
     data_dir: &Path,
     mic: MicCaptureState,
@@ -1574,7 +1977,7 @@ struct SaveJob {
 }
 
 unsafe fn spawn_save_job(hwnd: HWND, job: SaveJob) {
-    set_saving_controls_enabled(hwnd, false);
+    sync_quick_capture_controls(hwnd);
 
     let SaveJob {
         job_gen,
@@ -1588,29 +1991,18 @@ unsafe fn spawn_save_job(hwnd: HWND, job: SaveJob) {
     } = job;
 
     std::thread::spawn(move || {
-        let transcribe_source = match active_mic {
-            Some(mic) => Some(PendingTranscribeSource::ActiveMic(mic)),
-            None => existing_wav
-                .clone()
-                .map(PendingTranscribeSource::ExistingWav),
-        };
-        let transcribe_step = transcribe_source.map(|source| {
+        let transcribe_step = active_mic.map(|mic| {
             let body_for_stage = body.clone();
             let snaps_for_stage = snaps.clone();
-            move |data_dir: &Path| match source {
-                PendingTranscribeSource::ActiveMic(mic) => {
-                    stop_mic_and_transcribe_with_wav(data_dir, mic, |wav_path| {
-                        let _ = stage_pending_draft(
-                            data_dir,
-                            &body_for_stage,
-                            &snaps_for_stage,
-                            Some(wav_path),
-                        );
-                    })
-                }
-                PendingTranscribeSource::ExistingWav(wav_path) => {
-                    retry_staged_wav_with(data_dir, wav_path, transcribe_staged_wav)
-                }
+            move |data_dir: &Path| {
+                stop_mic_and_transcribe_with_wav(data_dir, mic, |wav_path| {
+                    let _ = stage_pending_draft(
+                        data_dir,
+                        &body_for_stage,
+                        &snaps_for_stage,
+                        Some(wav_path),
+                    );
+                })
             }
         });
         let outcome = execute_transactional_save(
@@ -1653,7 +2045,7 @@ unsafe extern "system" fn edit_subclass_proc(
         let vk = w_param.0 as u16;
         if vk == VK_ESCAPE.0 {
             if let Ok(parent) = GetParent(hwnd) {
-                hide_quick_capture_popup(parent);
+                request_dismiss_quick_capture_popup(parent);
                 return LRESULT(0);
             }
         } else if vk == VK_RETURN.0 && (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
@@ -1712,6 +2104,8 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     let (glyph, badge, is_save, active_rec) = match id {
         ID_BTN_SAVE => ("\u{E724}", String::new(), true, false),
         ID_BTN_CANCEL => ("\u{E711}", String::new(), false, false),
+        ID_BTN_RETRY_AUDIO => ("\u{E72C}", String::new(), false, false),
+        ID_BTN_DISCARD_AUDIO => ("\u{E74D}", String::new(), false, false),
         ID_BTN_CAPTURE => (
             "\u{E722}",
             if snap_cnt > 0 {
@@ -1841,14 +2235,16 @@ impl<F: FnOnce()> Drop for PaintGuard<F> {
 
 fn snapshot_paint_state(
     active_ctx: &Mutex<Option<Box<QuickCaptureContext>>>,
-) -> Option<(QcTheme, String, bool, isize)> {
+) -> Option<(QcTheme, String, bool, isize, bool)> {
     let guard = active_ctx.lock().ok()?;
     let ctx = guard.as_ref()?;
+    let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
     Some((
         ctx.theme,
         ctx.status_hint.clone(),
         ctx.status_hint_is_error,
         ctx.hint_font,
+        has_pending_audio,
     ))
 }
 
@@ -1916,7 +2312,8 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
 
-            let Some((theme, hint, hint_is_error, hint_font)) = snapshot_paint_state(&ACTIVE_CTX)
+            let Some((theme, hint, hint_is_error, hint_font, has_pending_audio)) =
+                snapshot_paint_state(&ACTIVE_CTX)
             else {
                 return LRESULT(0);
             };
@@ -1951,11 +2348,16 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 let mut hint_rc = RECT {
                     left: 20,
                     top: rc.bottom - 48,
-                    right: rc.right - 208,
+                    right: rc.right - if has_pending_audio { 300 } else { 208 },
                     bottom: rc.bottom - 14,
                 };
                 let mut hint_w: Vec<u16> = hint.encode_utf16().collect();
-                let _ = DrawTextW(hdc, &mut hint_w, &mut hint_rc, DT_VCENTER | DT_SINGLELINE);
+                let _ = DrawTextW(
+                    hdc,
+                    &mut hint_w,
+                    &mut hint_rc,
+                    DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                );
             }
 
             LRESULT(0)
@@ -1982,7 +2384,117 @@ unsafe extern "system" fn quick_capture_wnd_proc(
         WM_COMMAND => {
             let cmd_id = w_param.0 & 0xFFFF;
             let notify = (w_param.0 >> 16) as u32;
-            if cmd_id == ID_BTN_CAPTURE && (notify == BN_CLICKED || l_param.0 == 0) {
+            if cmd_id == ID_EDIT && notify == EN_CHANGE {
+                let has_pending_audio = ACTIVE_CTX
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|c| c.pending_wav_path.is_some()))
+                    .unwrap_or(false);
+                if has_pending_audio {
+                    sync_quick_capture_controls(hwnd);
+                }
+                return LRESULT(0);
+            } else if cmd_id == ID_BTN_RETRY_AUDIO && (notify == BN_CLICKED || l_param.0 == 0) {
+                let retry_job = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                    if let Some(ctx) = guard.as_mut() {
+                        match decide_retry_audio_action(
+                            ctx.saving,
+                            ctx.pending_save_after_transcribe,
+                            ctx.transcribing,
+                            ctx.mic.is_some(),
+                            ctx.pending_wav_path.as_deref(),
+                            &mut ctx.transcription_gen,
+                        ) {
+                            RetryAudioAction::IgnoreBusy => None,
+                            RetryAudioAction::MissingAudio => {
+                                let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+                                discard_staged_audio(
+                                    &ctx.data_dir,
+                                    &body,
+                                    &ctx.snapshots,
+                                    &mut ctx.pending_wav_path,
+                                );
+                                ctx.status_hint.clear();
+                                ctx.status_hint_is_error = false;
+                                None
+                            }
+                            RetryAudioAction::StartRetry { gen, wav_path } => {
+                                ctx.transcribing = true;
+                                ctx.pending_mic_result = None;
+                                let locale = load_qc_locale(&ctx.data_dir);
+                                ctx.status_hint = transcribing_status_hint(locale);
+                                ctx.status_hint_is_error = false;
+                                Some((ctx.data_dir.clone(), wav_path, gen, hwnd.0 as isize))
+                            }
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+
+                sync_quick_capture_controls(hwnd);
+
+                if let Some((dir, wav_path, gen, target_hwnd)) = retry_job {
+                    let _ = dispatch_mic_transcription_async(
+                        gen,
+                        move || retry_staged_wav_with(&dir, wav_path, transcribe_staged_wav),
+                        move |job_gen, result| {
+                            let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                                if let Some(ctx) = guard.as_mut() {
+                                    store_transcription_result(
+                                        ctx.transcription_gen,
+                                        &mut ctx.pending_mic_result,
+                                        job_gen,
+                                        result,
+                                    )
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
+                            };
+                            if stored
+                                && target_hwnd != 0
+                                && POPUP_HWND.load(Ordering::Acquire) == target_hwnd
+                            {
+                                let _ = PostMessageW(
+                                    Some(HWND(target_hwnd as *mut _)),
+                                    WM_APP_MIC_TRANSCRIBED,
+                                    WPARAM(job_gen as usize),
+                                    LPARAM(0),
+                                );
+                            }
+                        },
+                    );
+                }
+                return LRESULT(0);
+            } else if cmd_id == ID_BTN_DISCARD_AUDIO && (notify == BN_CLICKED || l_param.0 == 0) {
+                if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                    if let Some(ctx) = guard.as_mut() {
+                        if ctx.saving
+                            || ctx.pending_save_after_transcribe
+                            || ctx.transcribing
+                            || ctx.mic.is_some()
+                        {
+                            return LRESULT(0);
+                        }
+                        let body = read_edit_text(HWND(ctx.edit_hwnd as *mut _));
+                        let locale = load_qc_locale(&ctx.data_dir);
+                        discard_staged_audio(
+                            &ctx.data_dir,
+                            &body,
+                            &ctx.snapshots,
+                            &mut ctx.pending_wav_path,
+                        );
+                        ctx.status_hint = audio_discarded_status_hint(locale);
+                        ctx.status_hint_is_error = false;
+                    }
+                }
+                sync_quick_capture_controls(hwnd);
+                return LRESULT(0);
+            } else if cmd_id == ID_BTN_CAPTURE && (notify == BN_CLICKED || l_param.0 == 0) {
                 let (is_saving, accent_bgr, locale) = ACTIVE_CTX
                     .lock()
                     .ok()
@@ -2016,10 +2528,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 }
                 let _ = ShowWindow(hwnd, SW_SHOW);
                 let _ = SetForegroundWindow(hwnd);
-                if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_CAPTURE as i32) {
-                    let _ = InvalidateRect(Some(btn), None, true);
-                }
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                sync_quick_capture_controls(hwnd);
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_MIC && (notify == BN_CLICKED || l_param.0 == 0) {
                 let mut should_start_mic: Option<(PathBuf, UiLocale)> = None;
@@ -2069,6 +2578,9 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             if POPUP_OPEN.load(Ordering::Acquire) {
                                 if let Ok(mut guard) = ACTIVE_CTX.lock() {
                                     if let Some(ctx) = guard.as_mut() {
+                                        if let Some(old_wav) = ctx.pending_wav_path.take() {
+                                            remove_staged_wav_file(&old_wav);
+                                        }
                                         ctx.mic = Some(mic);
                                         ctx.status_hint = recording_status_hint(locale);
                                         ctx.status_hint_is_error = false;
@@ -2094,10 +2606,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     }
                 }
 
-                if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_MIC as i32) {
-                    let _ = InvalidateRect(Some(btn), None, true);
-                }
-                let _ = InvalidateRect(Some(hwnd), None, false);
+                sync_quick_capture_controls(hwnd);
 
                 if let Some((mic, dir, body, snaps, gen, target_hwnd)) = stop_job {
                     let _ = dispatch_mic_transcription_async(
@@ -2153,6 +2662,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     Ignore,
                     Defer,
                     Dismiss,
+                    PromptPendingAudioOnly,
                     Launch(SaveJob),
                 }
 
@@ -2165,7 +2675,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         let pending_wav_path = &ctx.pending_wav_path;
                         let mut captured_body = String::new();
                         let mut captured_wav: Option<PathBuf> = None;
-                        let decision = decide_save_request(
+                        let decision = decide_save_request_with_audio(
                             ctx.saving,
                             ctx.pending_save_after_transcribe,
                             ctx.transcribing,
@@ -2173,11 +2683,13 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             || {
                                 captured_body = read_edit_text(HWND(edit_hwnd as *mut _));
                                 captured_wav = pending_wav_path.clone().filter(|p| p.is_file());
-                                has_saveable_capture_content(
-                                    &captured_body,
-                                    snapshots,
-                                    has_active_mic,
-                                    captured_wav.as_deref(),
+                                (
+                                    has_direct_save_content(
+                                        &captured_body,
+                                        snapshots,
+                                        has_active_mic,
+                                    ),
+                                    captured_wav.is_some(),
                                 )
                             },
                         );
@@ -2191,6 +2703,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                 SaveCommandOutcome::Defer
                             }
                             SaveRequestDecision::DismissEmpty => SaveCommandOutcome::Dismiss,
+                            SaveRequestDecision::PromptPendingAudioOnly => {
+                                let locale = load_qc_locale(&ctx.data_dir);
+                                ctx.status_hint = pending_audio_only_save_hint(locale);
+                                ctx.status_hint_is_error = true;
+                                SaveCommandOutcome::PromptPendingAudioOnly
+                            }
                             SaveRequestDecision::StartSave { job_gen } => {
                                 let active_mic = ctx.mic.take();
                                 reset_transcription_fields(
@@ -2202,10 +2720,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                 ctx.saving = true;
                                 ctx.pending_save_result = None;
                                 let locale = load_qc_locale(&ctx.data_dir);
-                                ctx.status_hint = saving_status_hint(
-                                    locale,
-                                    active_mic.is_some() || captured_wav.is_some(),
-                                );
+                                ctx.status_hint = saving_status_hint(locale, active_mic.is_some());
                                 ctx.status_hint_is_error = false;
                                 let snaps = ctx.snapshots.clone();
                                 let _ = stage_pending_draft(
@@ -2235,8 +2750,8 @@ unsafe extern "system" fn quick_capture_wnd_proc(
 
                 match command_outcome {
                     SaveCommandOutcome::Ignore => {}
-                    SaveCommandOutcome::Defer => {
-                        set_saving_controls_enabled(hwnd, false);
+                    SaveCommandOutcome::Defer | SaveCommandOutcome::PromptPendingAudioOnly => {
+                        sync_quick_capture_controls(hwnd);
                     }
                     SaveCommandOutcome::Dismiss => {
                         hide_quick_capture_popup(hwnd);
@@ -2247,7 +2762,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 }
                 return LRESULT(0);
             } else if cmd_id == ID_BTN_CANCEL {
-                hide_quick_capture_popup(hwnd);
+                request_dismiss_quick_capture_popup(hwnd);
                 return LRESULT(0);
             }
             DefWindowProcW(hwnd, msg, w_param, l_param)
@@ -2283,19 +2798,21 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     SaveWorkerOutcome::Saved(_) => {
                         hide_quick_capture_popup(hwnd);
                     }
-                    SaveWorkerOutcome::TranscriptionFailed { wav_path, .. } => {
-                        let has_wav = wav_path.as_ref().is_some_and(|p| p.is_file());
+                    SaveWorkerOutcome::TranscriptionFailed { error, wav_path } => {
+                        let kept_wav = wav_path.filter(|p| p.is_file());
+                        let has_wav = kept_wav.is_some();
+                        let kind = classify_transcription_error(&error);
                         if let Ok(mut guard) = ACTIVE_CTX.lock() {
                             if let Some(ctx) = guard.as_mut() {
                                 if ctx.save_gen == msg_gen {
-                                    ctx.pending_wav_path = wav_path;
+                                    ctx.pending_wav_path = kept_wav;
                                     ctx.status_hint =
-                                        transcription_failed_status_hint(locale, has_wav);
+                                        format_transcription_failed_hint(locale, kind, has_wav);
                                     ctx.status_hint_is_error = true;
                                 }
                             }
                         }
-                        set_saving_controls_enabled(hwnd, true);
+                        sync_quick_capture_controls(hwnd);
                     }
                     SaveWorkerOutcome::SaveFailed {
                         transcribed_text, ..
@@ -2309,13 +2826,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         if let Ok(mut guard) = ACTIVE_CTX.lock() {
                             if let Some(ctx) = guard.as_mut() {
                                 if ctx.save_gen == msg_gen {
-                                    ctx.pending_wav_path = None;
                                     ctx.status_hint = save_failed_status_hint(locale);
                                     ctx.status_hint_is_error = true;
                                 }
                             }
                         }
-                        set_saving_controls_enabled(hwnd, true);
+                        sync_quick_capture_controls(hwnd);
                     }
                 }
             }
@@ -2411,7 +2927,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         if let Some(job) = deferred_job {
                             spawn_save_job(hwnd, job);
                         } else {
-                            set_saving_controls_enabled(hwnd, true);
+                            sync_quick_capture_controls(hwnd);
                         }
                     }
                     MicTranscriptionCompletionAction::FinishInteractive {
@@ -2453,14 +2969,8 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         if let Some(dir) = dir_to_clear {
                             clear_staged_draft(&dir);
                         }
-                        if is_error || deferred_save {
-                            set_saving_controls_enabled(hwnd, true);
-                        } else {
-                            if let Ok(btn) = GetDlgItem(Some(hwnd), ID_BTN_MIC as i32) {
-                                let _ = InvalidateRect(Some(btn), None, true);
-                            }
-                            let _ = InvalidateRect(Some(hwnd), None, false);
-                        }
+                        let _ = deferred_save;
+                        sync_quick_capture_controls(hwnd);
                     }
                 }
             }
@@ -2471,7 +2981,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             DefWindowProcW(hwnd, msg, w_param, l_param)
         }
         WM_CLOSE => {
-            hide_quick_capture_popup(hwnd);
+            request_dismiss_quick_capture_popup(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {
@@ -2569,7 +3079,14 @@ unsafe fn register_button_tooltip(
 }
 
 unsafe fn sync_button_labels_and_tooltips(hwnd: HWND, tooltip: HWND, locale: UiLocale) {
-    for id in [ID_BTN_CAPTURE, ID_BTN_MIC, ID_BTN_CANCEL, ID_BTN_SAVE] {
+    for id in [
+        ID_BTN_RETRY_AUDIO,
+        ID_BTN_DISCARD_AUDIO,
+        ID_BTN_CAPTURE,
+        ID_BTN_MIC,
+        ID_BTN_CANCEL,
+        ID_BTN_SAVE,
+    ] {
         if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
             let _ = SetWindowTextW(btn, quick_capture_button_label_w(id, locale));
             register_button_tooltip(
@@ -2680,7 +3197,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             let title_h = HSTRING::from(quick_capture_window_title(locale));
             let _ = SetWindowTextW(hwnd, &title_h);
             sync_button_labels_and_tooltips(hwnd, tooltip_hwnd, locale);
-            set_saving_controls_enabled(hwnd, true);
+            sync_quick_capture_controls(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
             if let Some(eh) = edit_hwnd {
@@ -2805,21 +3322,27 @@ fn create_quick_capture_window(
             None,
         )
         .unwrap_or_default();
-        let mut ctrls = [edit_hwnd; 5];
-        for (idx, (id, x_off)) in [
-            (ID_BTN_CAPTURE, 192),
-            (ID_BTN_MIC, 146),
-            (ID_BTN_CANCEL, 100),
-            (ID_BTN_SAVE, 54),
+        let mut ctrls = [edit_hwnd; 7];
+        for (idx, (id, x_off, initially_visible)) in [
+            (ID_BTN_RETRY_AUDIO, 284, false),
+            (ID_BTN_DISCARD_AUDIO, 238, false),
+            (ID_BTN_CAPTURE, 192, true),
+            (ID_BTN_MIC, 146, true),
+            (ID_BTN_CANCEL, 100, true),
+            (ID_BTN_SAVE, 54, true),
         ]
         .into_iter()
         .enumerate()
         {
+            let mut style = WS_CHILD.0 | WS_TABSTOP.0 | BS_OWNERDRAW;
+            if initially_visible {
+                style |= WS_VISIBLE.0;
+            }
             let btn = CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("BUTTON"),
                 quick_capture_button_label_w(id, locale),
-                WINDOW_STYLE(WS_CHILD.0 | WS_VISIBLE.0 | WS_TABSTOP.0 | BS_OWNERDRAW),
+                WINDOW_STYLE(style),
                 width - x_off,
                 height - 52,
                 38,
@@ -2928,6 +3451,7 @@ fn create_quick_capture_window(
         }
 
         POPUP_HWND.store(hwnd.0 as isize, Ordering::Release);
+        sync_quick_capture_controls(hwnd);
         if show_now {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
@@ -4127,7 +4651,14 @@ mod tests {
                 .to_string()
                 .unwrap()
         };
-        for id in [ID_BTN_CAPTURE, ID_BTN_MIC, ID_BTN_CANCEL, ID_BTN_SAVE] {
+        for id in [
+            ID_BTN_RETRY_AUDIO,
+            ID_BTN_DISCARD_AUDIO,
+            ID_BTN_CAPTURE,
+            ID_BTN_MIC,
+            ID_BTN_CANCEL,
+            ID_BTN_SAVE,
+        ] {
             for locale in [UiLocale::Ja, UiLocale::En] {
                 assert!(!label(id, locale).is_empty());
                 assert!(!tip(id, locale).is_empty());
@@ -4530,7 +5061,11 @@ mod tests {
             en_action,
             MicTranscriptionCompletionAction::FinishInteractive {
                 updated_text: None,
-                status_hint: transcription_failed_status_hint(UiLocale::En, true),
+                status_hint: format_transcription_failed_hint(
+                    UiLocale::En,
+                    TranscriptionErrorKind::Provider,
+                    true,
+                ),
                 is_error: true,
                 pending_wav_path: Some(wav_path.clone()),
             }
@@ -4547,52 +5082,375 @@ mod tests {
             ja_action,
             MicTranscriptionCompletionAction::FinishInteractive {
                 updated_text: None,
-                status_hint: transcription_failed_status_hint(UiLocale::Ja, true),
+                status_hint: format_transcription_failed_hint(
+                    UiLocale::Ja,
+                    TranscriptionErrorKind::Provider,
+                    true,
+                ),
                 is_error: true,
                 pending_wav_path: Some(wav_path.clone()),
             }
         );
 
-        // Stage draft as WM_APP_MIC_TRANSCRIBED does on error, then retry via ExistingWav on Save.
+        // Stage draft as WM_APP_MIC_TRANSCRIBED does on error, then retry explicitly via retry_staged_wav_with.
         stage_pending_draft(&dir, "typed context", &[], Some(&wav_path)).unwrap();
         let recovered = load_staged_draft(&dir).unwrap().expect("staged draft");
         assert_eq!(recovered.text, "typed context");
         assert_eq!(recovered.wav_path, Some(wav_path.clone()));
 
-        let saved_target = dir.join("2026-12-17.md");
-        let target_clone = saved_target.clone();
-        let mut saved_body = String::new();
-        let retry_wav = wav_path.clone();
-        let outcome = execute_transactional_save(
-            &dir,
-            "typed context".to_string(),
-            &[],
-            Some(wav_path.clone()),
-            Some(move |data_dir: &Path| {
-                let source = PendingTranscribeSource::ExistingWav(retry_wav);
-                match source {
-                    PendingTranscribeSource::ExistingWav(p) => {
-                        retry_staged_wav_with(data_dir, p, |d, wav| {
-                            transcribe_staged_wav_with(d, wav, |_, _, _| {
-                                Ok("retried voice".to_string())
-                            })
-                        })
-                    }
-                    PendingTranscribeSource::ActiveMic(_) => unreachable!(),
-                }
-            }),
-            |_, text, _| {
-                saved_body = text.to_string();
-                Ok(Some(target_clone))
-            },
-        );
-        assert_eq!(outcome, SaveWorkerOutcome::Saved(Some(saved_target)));
-        assert_eq!(saved_body, "typed context\r\nretried voice");
+        let retry_res = retry_staged_wav_with(&dir, wav_path.clone(), |d, wav| {
+            transcribe_staged_wav_with(d, wav, |_, _, _| Ok("retried voice".to_string()))
+        });
+        assert_eq!(retry_res, Ok("retried voice".to_string()));
         assert!(
             !wav_path.exists(),
             "retried WAV must be removed after transcription succeeds"
         );
+        let merged = resolve_mic_transcription_completion(
+            "typed context",
+            false,
+            false,
+            retry_res,
+            UiLocale::En,
+        );
+        assert_eq!(
+            merged,
+            MicTranscriptionCompletionAction::FinishInteractive {
+                updated_text: Some("typed context\r\nretried voice".to_string()),
+                status_hint: "Voice input complete".to_string(),
+                is_error: false,
+                pending_wav_path: None,
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn decoupled_save_as_is_saves_text_and_snapshots_without_retranscribing_and_cleans_wav() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-save-as-is-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-failed-audio.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+        let snaps = vec![b"png-1".to_vec()];
+
+        let mut save_gen = 0u64;
+        let decision = decide_save_request_with_audio(false, false, false, &mut save_gen, || {
+            (
+                has_direct_save_content("typed note", &snaps, false),
+                wav_path.is_file(),
+            )
+        });
+        assert_eq!(decision, SaveRequestDecision::StartSave { job_gen: 1 });
+
+        let saved_target = dir.join("2026-12-18.md");
+        let target_clone = saved_target.clone();
+        let mut saved_body = String::new();
+        let mut saved_snaps: Vec<Vec<u8>> = Vec::new();
+        let outcome = execute_transactional_save(
+            &dir,
+            "typed note".to_string(),
+            &snaps,
+            Some(wav_path.clone()),
+            None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
+            |_, text, images| {
+                saved_body = text.to_string();
+                saved_snaps = images.to_vec();
+                Ok(Some(target_clone))
+            },
+        );
+        assert_eq!(outcome, SaveWorkerOutcome::Saved(Some(saved_target)));
+        assert_eq!(saved_body, "typed note");
+        assert_eq!(saved_snaps, snaps);
+        assert!(
+            !wav_path.exists(),
+            "staged WAV must be deleted on save-as-is success"
+        );
         assert!(!has_staged_draft(&dir));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn save_with_only_pending_failed_audio_prompts_instead_of_dismissing_or_looping() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-audio-only-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-audio-only.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+
+        let mut save_gen = 0u64;
+        let decision = decide_save_request_with_audio(false, false, false, &mut save_gen, || {
+            (
+                has_direct_save_content("   ", &[], false),
+                wav_path.is_file(),
+            )
+        });
+        assert_eq!(decision, SaveRequestDecision::PromptPendingAudioOnly);
+        assert_eq!(save_gen, 0);
+        assert!(!pending_audio_only_save_hint(UiLocale::En).is_empty());
+        assert!(!pending_audio_only_save_hint(UiLocale::Ja).is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn explicit_retry_audio_and_discard_audio_manage_wav_manifest_and_generations() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-retry-discard-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav_path = speech::voice_cache_dir(&dir).join("qc-explicit-retry.wav");
+        write_atomic_bytes(&wav_path, b"RIFFWAVE").unwrap();
+        let snaps = vec![b"snap-a".to_vec()];
+        stage_pending_draft(&dir, "draft body", &snaps, Some(&wav_path)).unwrap();
+
+        let mut gen = 0u64;
+        // Busy states are ignored without bumping generation.
+        assert_eq!(
+            decide_retry_audio_action(true, false, false, false, Some(&wav_path), &mut gen),
+            RetryAudioAction::IgnoreBusy
+        );
+        assert_eq!(
+            decide_retry_audio_action(false, true, false, false, Some(&wav_path), &mut gen),
+            RetryAudioAction::IgnoreBusy
+        );
+        assert_eq!(
+            decide_retry_audio_action(false, false, true, false, Some(&wav_path), &mut gen),
+            RetryAudioAction::IgnoreBusy
+        );
+        assert_eq!(
+            decide_retry_audio_action(false, false, false, true, Some(&wav_path), &mut gen),
+            RetryAudioAction::IgnoreBusy
+        );
+        assert_eq!(gen, 0);
+
+        // Idle with valid staged WAV starts retry and bumps generation.
+        assert_eq!(
+            decide_retry_audio_action(false, false, false, false, Some(&wav_path), &mut gen),
+            RetryAudioAction::StartRetry {
+                gen: 1,
+                wav_path: wav_path.clone(),
+            }
+        );
+        assert_eq!(gen, 1);
+
+        // Failed retry keeps WAV on disk.
+        let retry_err = retry_staged_wav_with(&dir, wav_path.clone(), |d, p| {
+            transcribe_staged_wav_with(d, p, |_, _, _| Err("HTTP 429 rate limit".to_string()))
+        });
+        assert!(retry_err.is_err());
+        assert!(wav_path.is_file());
+
+        // Discard Audio deletes WAV on disk, clears pending_wav_path, and preserves text/snapshots in manifest.
+        let mut pending = Some(wav_path.clone());
+        assert!(discard_staged_audio(
+            &dir,
+            "draft body",
+            &snaps,
+            &mut pending
+        ));
+        assert!(pending.is_none());
+        assert!(!wav_path.exists());
+        let restored = load_staged_draft(&dir).unwrap().expect("draft remains");
+        assert_eq!(restored.text, "draft body");
+        assert_eq!(restored.snapshots, snaps);
+        assert_eq!(restored.wav_path, None);
+
+        // Missing WAV returns MissingAudio without bumping generation.
+        assert_eq!(
+            decide_retry_audio_action(false, false, false, false, Some(&wav_path), &mut gen),
+            RetryAudioAction::MissingAudio
+        );
+        assert_eq!(gen, 1);
+
+        // Discarding audio when text & snapshots are empty clears the staged draft manifest entirely.
+        let wav_empty = speech::voice_cache_dir(&dir).join("qc-empty-discard.wav");
+        write_atomic_bytes(&wav_empty, b"RIFFWAVE").unwrap();
+        stage_pending_draft(&dir, "", &[], Some(&wav_empty)).unwrap();
+        let mut pending_empty = Some(wav_empty.clone());
+        assert!(discard_staged_audio(&dir, "  ", &[], &mut pending_empty));
+        assert!(!wav_empty.exists());
+        assert!(!has_staged_draft(&dir));
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transcription_error_classification_and_localized_hints_cover_all_categories() {
+        assert_eq!(
+            classify_transcription_error("Gemini APIキーが設定されていません"),
+            TranscriptionErrorKind::Auth
+        );
+        assert_eq!(
+            classify_transcription_error("Gemini APIエラー (401): Unauthorized"),
+            TranscriptionErrorKind::Auth
+        );
+        assert_eq!(
+            classify_transcription_error("Gemini APIエラー (429): RESOURCE_EXHAUSTED"),
+            TranscriptionErrorKind::RateLimit
+        );
+        assert_eq!(
+            classify_transcription_error("Gemini接続エラー: WinHttpSendRequest timed out"),
+            TranscriptionErrorKind::Network
+        );
+        assert_eq!(
+            classify_transcription_error("local speech engine/model not installed"),
+            TranscriptionErrorKind::LocalModel
+        );
+        assert_eq!(
+            classify_transcription_error("local speech failed: whisper-cli.exe exited 1"),
+            TranscriptionErrorKind::LocalModel
+        );
+        assert_eq!(
+            classify_transcription_error("Gemini APIエラー (500): internal server error"),
+            TranscriptionErrorKind::Provider
+        );
+
+        for kind in [
+            TranscriptionErrorKind::Auth,
+            TranscriptionErrorKind::RateLimit,
+            TranscriptionErrorKind::Network,
+            TranscriptionErrorKind::LocalModel,
+            TranscriptionErrorKind::Provider,
+        ] {
+            for has_wav in [true, false] {
+                let en = format_transcription_failed_hint(UiLocale::En, kind, has_wav);
+                let ja = format_transcription_failed_hint(UiLocale::Ja, kind, has_wav);
+                assert!(!en.is_empty());
+                assert!(!ja.is_empty());
+                assert_ne!(en, ja);
+            }
+        }
+
+        // Verify resolve_mic_transcription_completion propagates classified reason.
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-err-class-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = speech::voice_cache_dir(&dir).join("qc-err-class.wav");
+        write_atomic_bytes(&wav, b"RIFFWAVE").unwrap();
+
+        let action_en = resolve_mic_transcription_completion(
+            "note",
+            false,
+            false,
+            Err((
+                "local speech engine/model not installed".to_string(),
+                Some(wav.clone()),
+            )),
+            UiLocale::En,
+        );
+        assert_eq!(
+            action_en,
+            MicTranscriptionCompletionAction::FinishInteractive {
+                updated_text: None,
+                status_hint: format_transcription_failed_hint(
+                    UiLocale::En,
+                    TranscriptionErrorKind::LocalModel,
+                    true,
+                ),
+                is_error: true,
+                pending_wav_path: Some(wav.clone()),
+            }
+        );
+
+        let action_ja = resolve_mic_transcription_completion(
+            "note",
+            false,
+            false,
+            Err((
+                "Gemini APIキーが設定されていません".to_string(),
+                Some(wav.clone()),
+            )),
+            UiLocale::Ja,
+        );
+        assert_eq!(
+            action_ja,
+            MicTranscriptionCompletionAction::FinishInteractive {
+                updated_text: None,
+                status_hint: format_transcription_failed_hint(
+                    UiLocale::Ja,
+                    TranscriptionErrorKind::Auth,
+                    true,
+                ),
+                is_error: true,
+                pending_wav_path: Some(wav),
+            }
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn dismiss_guard_preserves_unsaved_draft_until_confirmed_discard() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-dismiss-guard-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = speech::voice_cache_dir(&dir).join("qc-dismiss-audio.wav");
+        write_atomic_bytes(&wav, b"RIFFWAVE").unwrap();
+        let snaps = vec![b"snap-1".to_vec()];
+
+        // Empty popup closes immediately without invoking prompt.
+        assert!(!has_unsaved_capture_draft("  ", &[], false, false, None));
+        let empty_outcome = resolve_dismiss_request(false, || {
+            panic!("prompt must not be shown when popup is empty")
+        });
+        assert_eq!(empty_outcome, DismissOutcome::DiscardAndClose);
+
+        // Text, snapshots, active mic, transcribing, or staged WAV all require confirmation.
+        assert!(has_unsaved_capture_draft("draft", &[], false, false, None));
+        assert!(has_unsaved_capture_draft("", &snaps, false, false, None));
+        assert!(has_unsaved_capture_draft("", &[], true, false, None));
+        assert!(has_unsaved_capture_draft("", &[], false, true, None));
+        assert!(has_unsaved_capture_draft("", &[], false, false, Some(&wav)));
+
+        // Stage an existing draft first.
+        stage_pending_draft(&dir, "unsaved text", &snaps, Some(&wav)).unwrap();
+
+        // 1. StayOpen does not clear staged draft or delete WAV.
+        let stay = resolve_dismiss_request(true, || DismissPromptChoice::StayOpen);
+        assert_eq!(stay, DismissOutcome::StayOpen);
+        apply_dismiss_outcome(stay, &dir, "unsaved text", &snaps, Some(&wav));
+        assert!(has_staged_draft(&dir));
+        assert!(wav.is_file());
+
+        // 2. KeepDraftAndClose preserves updated text, snapshots, and WAV for next open.
+        let keep = resolve_dismiss_request(true, || DismissPromptChoice::KeepDraftAndClose);
+        assert_eq!(keep, DismissOutcome::KeepDraftAndClose);
+        apply_dismiss_outcome(keep, &dir, "updated text", &snaps, Some(&wav));
+        let restored = load_staged_draft(&dir)
+            .unwrap()
+            .expect("kept draft must remain staged");
+        assert_eq!(restored.text, "updated text");
+        assert_eq!(restored.snapshots, snaps);
+        assert_eq!(restored.wav_path, Some(wav.clone()));
+        assert!(wav.is_file());
+
+        // 3. Confirmed DiscardAndClose removes staged draft and deletes staged WAV.
+        let discard = resolve_dismiss_request(true, || DismissPromptChoice::DiscardAndClose);
+        assert_eq!(discard, DismissOutcome::DiscardAndClose);
+        apply_dismiss_outcome(discard, &dir, "updated text", &snaps, Some(&wav));
+        assert!(!has_staged_draft(&dir));
+        assert!(!wav.exists());
+
+        // Localized dismiss confirmation prompt is non-empty in EN and JA.
+        assert!(!dismiss_confirm_prompt_text(UiLocale::En).is_empty());
+        assert!(!dismiss_confirm_prompt_text(UiLocale::Ja).is_empty());
 
         let _ = std::fs::remove_dir_all(dir);
     }
