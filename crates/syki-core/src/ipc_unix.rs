@@ -22,9 +22,9 @@ use crate::rpc::RuntimeEnv;
 #[cfg(feature = "full")]
 use crate::storage::atomic::write_atomic_bytes_nosync;
 
+use super::{IpcEnvelope, IpcReply};
 #[cfg(feature = "full")]
 use super::{IpcSession, MAX_IPC_LINE_BYTES};
-use super::{IpcEnvelope, IpcReply};
 
 /// Computes the instance-scoped Unix Domain Socket path.
 pub fn pipe_name_for(env: &RuntimeEnv) -> String {

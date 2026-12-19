@@ -69,9 +69,7 @@ use crate::storage::atomic::write_atomic_bytes_nosync;
 mod unix;
 
 #[cfg(unix)]
-pub use unix::{
-    allow_set_foreground_for_pid, is_pipe_available, pipe_name_for, send_ipc_request,
-};
+pub use unix::{allow_set_foreground_for_pid, is_pipe_available, pipe_name_for, send_ipc_request};
 #[cfg(all(unix, feature = "full"))]
 pub use unix::{generate_token, save_ipc_session, IpcPipeServer};
 

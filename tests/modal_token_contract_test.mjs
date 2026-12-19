@@ -164,4 +164,61 @@ body.dark-theme {
   }
 }
 
+// 7. Shared modal chrome spacing tokens, footer wrapping, button height parity, and DOM button order.
+{
+  const tokensCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend/css/tokens.css'), 'utf8');
+  const styleCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend/css/style.css'), 'utf8');
+  const modalsCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend/css/modals.css'), 'utf8');
+  const appJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend/js/app.js'), 'utf8');
+
+  assert.match(tokensCss, /--modal-pad-x:\s*18px\s*;/);
+  assert.match(tokensCss, /--modal-pad-y:\s*18px\s*;/);
+  assert.match(tokensCss, /--modal-header-pad-y:\s*12px\s*;/);
+  assert.match(tokensCss, /--modal-close-inset:\s*7px\s*;/);
+
+  assert.match(
+    styleCss,
+    /\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+calc\(var\(--modal-pad-x\)\s*-\s*var\(--modal-close-inset\)\)\s+var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)/s,
+    '.modal-header must compute right padding with --modal-pad-x minus --modal-close-inset',
+  );
+  assert.match(
+    styleCss,
+    /\.modal-body\s*\{[^}]*padding:\s*var\(--modal-pad-y\)\s+var\(--modal-pad-x\)/s,
+    '.modal-body must use --modal-pad-y and --modal-pad-x',
+  );
+  assert.match(
+    styleCss,
+    /\.modal-footer\s*\{[^}]*align-items:\s*center[^}]*flex-wrap:\s*wrap[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)/s,
+    '.modal-footer must set align-items: center, flex-wrap: wrap, and token padding',
+  );
+  assert.match(
+    styleCss,
+    /\.btn-primary\s*\{[^}]*border:\s*1px\s+solid\s+transparent/s,
+    '.btn-primary must use border: 1px solid transparent for intrinsic height parity with .btn-secondary',
+  );
+  assert.match(
+    styleCss,
+    /#about-body\s*\{[^}]*padding:\s*16px\s+var\(--modal-pad-x\)\s+var\(--modal-pad-y\)/s,
+    '#about-body must align bottom padding with #settings-modal via --modal-pad-y',
+  );
+  assert.match(
+    styleCss,
+    /#about-modal\s+\.modal-footer\s*\{[^}]*min-height:\s*56px[^}]*height:\s*auto[^}]*padding:\s*10px\s+var\(--modal-pad-x\)/s,
+    '#about-modal .modal-footer must use min-height: 56px, height: auto, and token horizontal padding',
+  );
+  assert.match(
+    modalsCss,
+    /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?#settings-modal,\s*#about-modal\s*\{[^}]*--modal-pad-x:\s*14px[^}]*--modal-pad-y:\s*18px/s,
+    'modals.css must override panel modal spacing tokens below 640px for both #settings-modal and #about-modal',
+  );
+  assert.ok(
+    !/#confirm-modal\.confirm-save-failure[^{]*\{[^}]*\border:\s*\d+/s.test(styleCss),
+    '#confirm-modal.confirm-save-failure must not use CSS order rules',
+  );
+  assert.ok(
+    !/modal-header-actions/.test(appJs),
+    'openAiActivityLogModal must not place actions in .modal-header-actions',
+  );
+}
+
 console.log('modal_token_contract_test.mjs: all assertions passed');
