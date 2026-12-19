@@ -1539,10 +1539,6 @@ body[data-view="side"] .pane-header {
 .secondary-pane-container.pane-compact #btn-secondary-print,
 .secondary-pane-container.pane-compact #btn-secondary-agent,
 .secondary-pane-container.pane-compact #btn-pty-loop-stop,
-.secondary-pane-container.pane-compact #btn-pty-link-to-left,
-.secondary-pane-container.pane-compact #btn-pty-done-next,
-.secondary-pane-container.pane-compact #btn-pty-sleep,
-.secondary-pane-container.pane-compact #btn-pty-relay,
 .secondary-pane-container.pane-compact #btn-pty-mermaid-preview,
 .secondary-pane-container.pane-compact #btn-pty-copy-to-left,
 .secondary-pane-container.pane-compact #btn-pty-summarize-to-left {
@@ -2008,72 +2004,16 @@ body[data-view="preview"] #preview-pane.html-mode {
   scrollbar-color: rgb(var(--ink-rgb) / 0.5) transparent;
 }
 
-/* The tag is a sibling after the pane, so it exists only while the pane is shown, and not over an HTML page. */
-.preview-badge,
-body[data-view="side"] .secondary-preview-badge:not([hidden]) {
-  align-items: center;
-  gap: 5px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--accent-color);
-  color: var(--text-badge);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 14px;
-  letter-spacing: 0.04em;
-  opacity: 0.95;
-  pointer-events: none;
-}
-
-.preview-badge {
-  display: none;
-  position: absolute;
-  right: 24px;
-  z-index: 6;
-  user-select: none !important;
-  -webkit-user-select: none !important;
-}
-
-.preview-badge svg,
-.secondary-preview-badge svg {
-  flex-shrink: 0;
-}
-
-#preview-pane:not(.hidden):not(.html-mode) ~ .preview-badge {
-  display: inline-flex;
-}
-
-/* Side preview badge */
-.secondary-preview-badge {
-  display: none !important;
-}
-
-body[data-view="side"] .secondary-preview-badge:not([hidden]) {
-  display: inline-flex !important;
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-body[data-view="side"] .secondary-pane-container.pane-compact .secondary-preview-badge:not([hidden]) {
-  padding: 3px 5px;
-  gap: 0;
-  pointer-events: auto;
-}
-
-.secondary-pane-container.pane-compact .secondary-preview-badge > span {
-  display: none;
-}
-
 body:not([data-view="side"]) #btn-secondary-sync {
   display: none !important;
 }
 
-/* The printer button sits left of the badge. Hidden unless the markdown preview is
-   shown, like the badge. print.css prints the preview and nothing else. */
+/* The printer button sits at the top right of the preview. Hidden unless the markdown preview is
+   shown. print.css prints the preview and nothing else. */
 .preview-print-btn {
   display: none;
   position: absolute;
-  right: 110px;
+  right: 24px;
   z-index: 7;
   min-width: var(--target-min);
   width: 28px;

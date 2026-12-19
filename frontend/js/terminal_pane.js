@@ -4277,16 +4277,6 @@
     }
 
     function updateHeaderUI(isAgentMode) {
-      const hiddenInHeader = [
-        'btn-pty-link-to-left',
-        'btn-pty-done-next',
-        'btn-pty-sleep',
-        'btn-pty-relay'
-      ];
-      for (let i = 0; i < hiddenInHeader.length; i++) {
-        const b = getById(hiddenInHeader[i]);
-        if (b) b.classList.add('hidden');
-      }
       const essentialIds = [
         'btn-pty-copy-to-left',
         'btn-pty-summarize-to-left'
@@ -4481,8 +4471,7 @@
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
           if (ctrl.selectSession) ctrl.selectSession(target.id);
-          const btn = getById('btn-pty-link-to-left');
-          if (btn) btn.click();
+          linkActiveSessionToLeftNote(ctrl);
         });
         bindAgentCtx('agent-ctx-done-next', () => {
           hideMenus();
@@ -4490,8 +4479,7 @@
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
           if (ctrl.selectSession) ctrl.selectSession(target.id);
-          const btn = getById('btn-pty-done-next');
-          if (btn) btn.click();
+          recordDoneNextToLeftNote(ctrl);
         });
         bindAgentCtx('agent-ctx-relay', () => {
           hideMenus();
@@ -4499,8 +4487,7 @@
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
           if (ctrl.selectSession) ctrl.selectSession(target.id);
-          const btn = getById('btn-pty-relay');
-          if (btn) btn.click();
+          relayActiveSessionOutput(ctrl);
         });
         bindAgentCtx('agent-ctx-loop-start', async () => {
           hideMenus();
@@ -4854,39 +4841,6 @@
           ctrl.stopLoop(loop.id, !!loop.stopRequested);
         }
       });
-      wireHeaderBtn('btn-pty-link-to-left', true, () => {
-        const ctrl = ensureCtrl();
-        const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        if (act) insertTextIntoLeftNote(formatNoteAnchor(act));
-      });
-      wireHeaderBtn('btn-pty-done-next', true, () => {
-        const ctrl = ensureCtrl();
-        const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        if (act) {
-          const out = ctrl.readActiveOutput(40);
-          const loopMeta = ctrl.getLoopForSession ? ctrl.getLoopForSession(act.id) : null;
-          insertTextIntoLeftNote(formatDoneNextBlock(act, out, loopMeta, getBridgeLang()));
-        }
-      });
-      wireHeaderBtn('btn-pty-sleep', false, () => {
-        const ctrl = ensureCtrl();
-        const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        if (act && ctrl.sleepSession) ctrl.sleepSession(act.id);
-      });
-      wireHeaderBtn('btn-pty-relay', true, () => {
-        const ctrl = ensureCtrl();
-        if (!ctrl) return;
-        const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        const others = (ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : []).filter((s) => s.running && (!act || s.id !== act.id));
-        if (others.length === 0) {
-          notifyMessage(t('agentRelayNoTarget', 'Open another agent session to relay output'), 3000);
-          return;
-        }
-        const out = ctrl.readActiveOutput(60);
-        if (!out) return;
-        const target = others[0];
-        if (target) ctrl.relayToSession(target.id, out);
-      });
       wireHeaderBtn('btn-pty-mermaid-preview', false, () => {
         if (typeof cfg.renderMermaidOverlay === 'function') cfg.renderMermaidOverlay();
       });
@@ -4913,6 +4867,36 @@
           insertTextIntoLeftNote('```\n' + out + '\n```');
         }
       });
+    }
+
+    function linkActiveSessionToLeftNote(ctrlOverride) {
+      const ctrl = ctrlOverride || ensureCtrl();
+      const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+      if (act) insertTextIntoLeftNote(formatNoteAnchor(act));
+    }
+
+    function recordDoneNextToLeftNote(ctrlOverride) {
+      const ctrl = ctrlOverride || ensureCtrl();
+      const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+      if (!act) return;
+      const out = ctrl.readActiveOutput(40);
+      const loopMeta = ctrl.getLoopForSession ? ctrl.getLoopForSession(act.id) : null;
+      insertTextIntoLeftNote(formatDoneNextBlock(act, out, loopMeta, getBridgeLang()));
+    }
+
+    function relayActiveSessionOutput(ctrlOverride) {
+      const ctrl = ctrlOverride || ensureCtrl();
+      if (!ctrl) return;
+      const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+      const others = (ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : []).filter((s) => s.running && (!act || s.id !== act.id));
+      if (others.length === 0) {
+        notifyMessage(t('agentRelayNoTarget', 'Open another agent session to relay output'), 3000);
+        return;
+      }
+      const out = ctrl.readActiveOutput(60);
+      if (!out) return;
+      const target = others[0];
+      if (target) ctrl.relayToSession(target.id, out);
     }
 
     function listLoops() {

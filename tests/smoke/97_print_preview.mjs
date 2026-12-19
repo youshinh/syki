@@ -70,14 +70,14 @@ export default {
     assert.equal(await s.ev("typeof window.PrintPreview + ',' + typeof window.PrintPanel"), 'undefined,undefined', 'the scripts are loaded on the first press, not at start-up');
     assert.equal(await s.ev("Array.from(document.querySelectorAll('script')).some(function (e) { return /print_(preview|panel)/.test(e.src); })"), false);
 
-    t.step('the preview shows the button at its top right, left of the badge and clear of it');
+    t.step('the preview shows the button at its top right with no redundant preview badge');
     await click(s, 'btn-toggle-preview');
     await s.waitFor("document.querySelectorAll('#preview-pane pre.mermaid-card svg[id^=mermaid]').length === 1 && document.querySelector('#preview-pane img') && document.querySelector('#preview-pane img').complete", { timeout: 20000 });
     assert.equal(await display('btn-preview-print'), 'flex');
-    const rects = await s.ev("(function () { var b = document.getElementById('btn-preview-print').getBoundingClientRect(), g = document.getElementById('preview-badge').getBoundingClientRect(); return { btnRight: b.right, badgeLeft: g.left, btnW: b.width, btnTop: b.top, badgeTop: g.top, paneTop: Math.max(document.getElementById('preview-pane').getBoundingClientRect().top, document.getElementById('header').getBoundingClientRect().bottom) }; })()");
-    assert.ok(rects.btnRight <= rects.badgeLeft, `the button ends (${rects.btnRight}) before the badge begins (${rects.badgeLeft})`);
+    assert.equal(await s.ev("document.getElementById('preview-badge')"), null, '#preview-badge is removed');
+    const rects = await s.ev("(function () { var b = document.getElementById('btn-preview-print').getBoundingClientRect(), p = document.getElementById('preview-pane').getBoundingClientRect(); return { btnRight: b.right, paneRight: p.right, btnW: b.width, btnTop: b.top, paneTop: Math.max(p.top, document.getElementById('header').getBoundingClientRect().bottom) }; })()");
+    assert.ok(rects.paneRight - rects.btnRight >= 16 && rects.paneRight - rects.btnRight <= 40, `the button sits cleanly near the top-right edge of the preview (gap=${rects.paneRight - rects.btnRight}px)`);
     assert.ok(rects.btnW >= 22 && rects.btnTop >= rects.paneTop && rects.btnTop < rects.paneTop + 30, 'a button of a usable size in the top row of the preview (the first row under the header bar, which floats over the top of the pane)');
-    assert.ok(Math.abs(rects.btnTop - rects.badgeTop) < 12, 'on the row of the badge');
     assert.deepEqual(await tones(), 'dark', 'the diagram is in the dark tone on screen');
 
     t.step('the first press opens the panel, loads the modules, draws the diagram light and asks for the preview once');
@@ -92,7 +92,7 @@ export default {
     const screenBgBefore = await css('#preview-pane', 'backgroundColor');
     await printMedia(true);
     try {
-      for (const id of ['header', 'status-bar', 'preview-badge', 'btn-preview-print', 'print-modal']) assert.equal(await display(id), 'none', `${id} is not printed`);
+      for (const id of ['header', 'status-bar', 'btn-preview-print', 'print-modal']) assert.equal(await display(id), 'none', `${id} is not printed`);
       assert.equal(await display('editor-pane'), 'none');
       assert.equal(await css('#preview-pane', 'display'), 'block');
       assert.equal(await css('#preview-pane', 'backgroundColor'), 'rgb(255, 255, 255)', 'white paper');

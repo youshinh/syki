@@ -183,17 +183,6 @@ function makeButton(text, title) {
   // 3b. Verify distinct SVG glyphs across #header-actions and #secondary-pane-header
   const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
   const secondaryPaneHtml = fs.readFileSync(path.join(partialsDir, 'secondary-pane.html'), 'utf8');
-  const combinedHeaderHtml = indexHtml + '\n' + secondaryPaneHtml;
-  const extractButtonSvg = (id) => {
-    const re = new RegExp('<button[^>]*id="' + id + '"[^>]*>([\\s\\S]*?)<\\/button>');
-    const m = combinedHeaderHtml.match(re);
-    assert.ok(m, 'Expected button #' + id + ' in index.html or partials/secondary-pane.html');
-    const svgMatch = m[1].match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/);
-    assert.ok(svgMatch, 'Expected <svg> inside #' + id);
-    return svgMatch[1].replace(/\s+/g, ' ').trim();
-  };
-  assert.notStrictEqual(extractButtonSvg('btn-pty-sleep'), extractButtonSvg('btn-zen'), '#btn-pty-sleep must not duplicate #btn-zen moon icon');
-  assert.notStrictEqual(extractButtonSvg('btn-pty-link-to-left'), extractButtonSvg('btn-secondary-sync'), '#btn-pty-link-to-left must not duplicate #btn-secondary-sync link icon');
 
   const headerSection = indexHtml.slice(indexHtml.indexOf('id="header-actions"'), indexHtml.indexOf('</header>'));
   const secondaryHeaderStart = secondaryPaneHtml.indexOf('id="secondary-pane-header"');
