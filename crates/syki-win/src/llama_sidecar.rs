@@ -656,7 +656,7 @@ impl LlamaSidecar {
         }
     }
 
-    /// Lease-safe, non-blocking idle reclamation for detach teardown paths.
+    /// Lease-safe, non-blocking idle reclamation for tray-hide and detach teardown paths.
     ///
     /// If a sidecar child is currently running and unleased (`in_flight == 0`),
     /// increments `lease_epoch`, clears `child`, `port`, and `model_path` immediately,

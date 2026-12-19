@@ -215,9 +215,14 @@ pub fn stop_ghost_server_async() {
     SIDECAR.stop_async();
 }
 
-/// Non-blocking, lease-safe idle reclamation for detach teardown paths.
+/// Non-blocking, lease-safe idle reclamation for tray-hide and detach teardown paths.
 pub fn reap_ghost_server_if_idle_async() {
     let _ = SIDECAR.reap_if_idle_async();
+}
+
+#[cfg(test)]
+pub(crate) fn sidecar_for_test() -> &'static LlamaSidecar {
+    &SIDECAR
 }
 
 pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {

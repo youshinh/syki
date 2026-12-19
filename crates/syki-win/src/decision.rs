@@ -851,9 +851,14 @@ pub fn stop_decision_server_async() {
     SIDECAR.stop_async();
 }
 
-/// Reaps the managed `syki-decision` sidecar asynchronously on detach when no lease is active.
+/// Reaps the managed `syki-decision` sidecar asynchronously on tray hide and detach when no lease is active.
 pub fn reap_decision_server_if_idle_async() {
     let _ = SIDECAR.reap_if_idle_async();
+}
+
+#[cfg(test)]
+pub(crate) fn sidecar_for_test() -> &'static LlamaSidecar {
+    &SIDECAR
 }
 
 pub fn decision_dir(data_dir: &Path) -> PathBuf {
