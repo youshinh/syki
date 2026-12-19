@@ -13,10 +13,17 @@ New-Item -ItemType Directory -Force -Path $tmpData | Out-Null
 $oldData = $env:SYKI_DATA_DIR
 $oldInst = $env:SYKI_INSTANCE_ID
 $oldDetach = $env:SYKI_IDLE_DETACH_MS
+$oldTrace = $env:SYKI_PERF_TRACE_FILE
 
 $env:SYKI_DATA_DIR = $tmpData
 $env:SYKI_INSTANCE_ID = "syki-bench-$PID"
 $env:SYKI_IDLE_DETACH_MS = "2500"
+if ([string]::IsNullOrWhiteSpace($env:SYKI_PERF_TRACE_FILE)) {
+  $env:SYKI_PERF_TRACE_FILE = Join-Path $tmpData 'perf-trace.jsonl'
+}
+
+$cleanInst = ($env:SYKI_INSTANCE_ID.Trim() -replace '[^A-Za-z0-9_-]', '_')
+if ([string]::IsNullOrEmpty($cleanInst)) { $cleanInst = 'primary' }
 
 function Get-TreeMem([int]$rootPid) {
   $procs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, WorkingSetSize
@@ -69,67 +76,140 @@ function Get-TreeMem([int]$rootPid) {
   }
 }
 
-function Wait-AppReady([int]$timeoutMs = 15000) {
+function Wait-PerfEvent(
+  [System.Threading.EventWaitHandle]$ev,
+  [int]$timeoutMs = 15000,
+  [Diagnostics.Stopwatch]$sw = $null
+) {
+  if ($null -eq $sw) {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+  }
+  if ($ev.WaitOne($timeoutMs)) {
+    return [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+  }
+  return $null
+}
+
+function Stop-GuiAndWait($proc) {
+  if ($null -eq $proc) { return }
+  Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+  try {
+    [void]$proc.WaitForExit(5000)
+  } catch {}
+}
+
+function Invoke-CliUi([string]$subcmd) {
   $prevErr = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
-      $out = (& $cli ui state 2>&1 | Out-String)
-      if ($LASTEXITCODE -eq 0 -and $out -match 'preview') {
-        return [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
-      }
-      Start-Sleep -Milliseconds 15
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
+      & $cli ui $subcmd *> $null
+      if ($LASTEXITCODE -eq 0) { return $true }
+      Start-Sleep -Milliseconds 50
     }
-    return $null
+    return $false
   } finally {
     $ErrorActionPreference = $prevErr
   }
 }
 
+function Wait-DetachedMem([int]$rootPid, [int]$timeoutMs = 5000) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $mem = Get-TreeMem $rootPid
+  while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+    if ($mem.procs -le 1 -and $mem.totalPwsMb -le 15.0 -and $mem.appPwsMb -le 5.0) {
+      return $mem
+    }
+    Start-Sleep -Milliseconds 100
+    $mem = Get-TreeMem $rootPid
+  }
+  return $mem
+}
+
+function Get-Median([object[]]$values) {
+  $valid = @($values | Where-Object { $null -ne $_ } | Sort-Object)
+  if ($valid.Count -eq 0) { return $null }
+  return $valid[[int][Math]::Floor($valid.Count / 2)]
+}
+
+$evAppReady = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, "Local\syki-perf-$cleanInst-app_ready")
+$evSuspended = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, "Local\syki-perf-$cleanInst-suspended")
+$evDetached = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, "Local\syki-perf-$cleanInst-detached")
+
 $guiProc = $null
 try {
   # 1. Cold-profile app_ready
+  [void]$evAppReady.Reset()
+  $sw = [Diagnostics.Stopwatch]::StartNew()
   $guiProc = Start-Process -FilePath $gui -PassThru
-  $coldReadyMs = Wait-AppReady 15000
-  Stop-Process -Id $guiProc.Id -Force -ErrorAction SilentlyContinue
+  $coldReadyMs = Wait-PerfEvent $evAppReady 15000 $sw
+  Stop-GuiAndWait $guiProc
   $guiProc = $null
-  Start-Sleep -Milliseconds 400
 
   # 2. Warm-profile app_ready (3 runs, keep the 3rd running)
   $warmRuns = @()
   for ($i = 0; $i -lt 3; $i++) {
+    [void]$evAppReady.Reset()
+    $sw = [Diagnostics.Stopwatch]::StartNew()
     $guiProc = Start-Process -FilePath $gui -PassThru
-    $ms = Wait-AppReady 15000
+    $ms = Wait-PerfEvent $evAppReady 15000 $sw
     $warmRuns += $ms
     if ($i -lt 2) {
-      Stop-Process -Id $guiProc.Id -Force -ErrorAction SilentlyContinue
+      Stop-GuiAndWait $guiProc
       $guiProc = $null
-      Start-Sleep -Milliseconds 400
     }
   }
-  $warmMedian = ($warmRuns | Sort-Object)[1]
+  $warmMedian = Get-Median $warmRuns
 
-  # 3. Attached -> SuspendedLowMem -> Detached -> Reattach
-  Start-Sleep -Milliseconds 1500
+  # 3. Attached -> SuspendedLowMem -> 3 warmed suspendedWakeMs samples
   $attachedMem = Get-TreeMem $guiProc.Id
 
-  & $cli ui hide *> $null
-  Start-Sleep -Milliseconds 1200
+  # Warmup hide/suspend -> capture suspendedMem -> warmup wake
+  [void]$evSuspended.Reset()
+  [void](Invoke-CliUi 'hide')
+  [void](Wait-PerfEvent $evSuspended 10000)
   $suspendedMem = Get-TreeMem $guiProc.Id
 
-  # Measure SuspendedLowMem wake (WebView2 still attached)
-  & $cli ui activate *> $null
-  $suspendedWakeMs = Wait-AppReady 5000
+  [void]$evAppReady.Reset()
+  [void](Invoke-CliUi 'activate')
+  [void](Wait-PerfEvent $evAppReady 5000)
 
-  # Re-hide and wait past SYKI_IDLE_DETACH_MS (2500ms) for full WebView2 detach
-  & $cli ui hide *> $null
-  Start-Sleep -Milliseconds 4200
-  $detachedMem = Get-TreeMem $guiProc.Id
+  $suspendedWakeRuns = @()
+  for ($i = 0; $i -lt 3; $i++) {
+    [void]$evSuspended.Reset()
+    [void](Invoke-CliUi 'hide')
+    [void](Wait-PerfEvent $evSuspended 10000)
 
-  # Measure Detached reattach wake (WebView2 recreated from scratch)
-  & $cli ui activate *> $null
-  $reattachWakeMs = Wait-AppReady 15000
+    [void]$evAppReady.Reset()
+    [void](Invoke-CliUi 'activate')
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $suspendedWakeRuns += (Wait-PerfEvent $evAppReady 5000 $sw)
+  }
+  $suspendedWakeMs = Get-Median $suspendedWakeRuns
+
+  # 4. Detached (wait for detached event, then poll Get-TreeMem) -> 3 warmed reattachWakeMs samples
+  [void]$evDetached.Reset()
+  [void](Invoke-CliUi 'hide')
+  [void](Wait-PerfEvent $evDetached 15000)
+  $detachedMem = Wait-DetachedMem $guiProc.Id 5000
+
+  # Warmup reattach wake
+  [void]$evAppReady.Reset()
+  [void](Invoke-CliUi 'activate')
+  [void](Wait-PerfEvent $evAppReady 15000)
+
+  $reattachWakeRuns = @()
+  for ($i = 0; $i -lt 3; $i++) {
+    [void]$evDetached.Reset()
+    [void](Invoke-CliUi 'hide')
+    [void](Wait-PerfEvent $evDetached 15000)
+
+    [void]$evAppReady.Reset()
+    [void](Invoke-CliUi 'activate')
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $reattachWakeRuns += (Wait-PerfEvent $evAppReady 15000 $sw)
+  }
+  $reattachWakeMs = Get-Median $reattachWakeRuns
   $reattachedMem = Get-TreeMem $guiProc.Id
 
   $sykiExeMb = [Math]::Round((Get-Item $gui).Length / 1MB, 2)
@@ -143,8 +223,10 @@ try {
     warmAppReadyMedianMs = $warmMedian
     attached = $attachedMem
     suspendedLowMem = $suspendedMem
+    suspendedWakeRunsMs = $suspendedWakeRuns
     suspendedWakeMs = $suspendedWakeMs
     detached = $detachedMem
+    reattachWakeRunsMs = $reattachWakeRuns
     reattachWakeMs = $reattachWakeMs
     reattached = $reattachedMem
   }
@@ -157,11 +239,14 @@ try {
   $jsonText
 } finally {
   if ($guiProc -and -not $guiProc.HasExited) {
-    Stop-Process -Id $guiProc.Id -Force -ErrorAction SilentlyContinue
+    Stop-GuiAndWait $guiProc
   }
+  if ($evAppReady) { $evAppReady.Dispose() }
+  if ($evSuspended) { $evSuspended.Dispose() }
+  if ($evDetached) { $evDetached.Dispose() }
   $env:SYKI_DATA_DIR = $oldData
   $env:SYKI_INSTANCE_ID = $oldInst
   $env:SYKI_IDLE_DETACH_MS = $oldDetach
-  Start-Sleep -Milliseconds 300
+  $env:SYKI_PERF_TRACE_FILE = $oldTrace
   Remove-Item -Recurse -Force $tmpData -ErrorAction SilentlyContinue
 }

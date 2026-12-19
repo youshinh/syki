@@ -712,6 +712,7 @@ fn main() {
     }
 
     let launcher_t0 = Instant::now();
+    syki_win::webview_host::init_perf_event_instance(&env.instance_id);
     syki_win::webview_host::write_perf_trace_event("launcher_start", 0.0);
 
     // CoreState initialization reads the trust/session registries and canonicalizes

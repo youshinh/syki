@@ -181,41 +181,72 @@ async function runBrowserBench(paramsPath, params) {
         setTimeout(finish, 80);
       })`);
     }
-    await s.ev(`(function () {
-      window.__atHb.max = 0;
-      window.__atHb.last = performance.now();
-      return 1;
-    })()`);
-
-    const typingSamples = [];
-    for (let i = 0; i < 40; i++) {
-      const k0 = performance.now();
-      await s.key('a');
-      await s.ev(`new Promise(function (r) {
-        var done = false;
-        var finish = function () { if (!done) { done = true; r(1); } };
-        requestAnimationFrame(function () { setTimeout(finish, 0); });
-        setTimeout(finish, 80);
-      })`);
-      typingSamples.push(performance.now() - k0);
-    }
-    const heartbeatMaxMs = Number(await s.ev('Math.round(window.__atHb.max)')) || 0;
-
-    // 2. Bulk insert latency (1500 lines)
-    const bulkLines = Array.from({ length: 1500 }, (_, i) => `Line ${i}: syki autotune payload text`).join('\n');
-    const b0 = performance.now();
-    await s.ev(`(function (payload) {
-      var ed = document.getElementById('editor');
-      ed.focus();
-      if (window.BulkInsert && window.BulkInsert.wanted(payload, ed.value)) {
-        window.BulkInsert.exec(ed, payload);
-      } else {
-        document.execCommand('insertText', false, payload);
+    const typingMedianRuns = [];
+    const typingP95Runs = [];
+    const heartbeatMaxRuns = [];
+    for (let pass = 0; pass < 3; pass++) {
+      await s.ev(`(function () {
+        var ed = document.getElementById('editor');
+        ed.focus();
+        window.__atHb.max = 0;
+        window.__atHb.last = performance.now();
+        return 1;
+      })()`);
+      const passTypingSamples = [];
+      for (let i = 0; i < 40; i++) {
+        const k0 = performance.now();
+        await s.key('a');
+        await s.ev(`new Promise(function (r) {
+          var done = false;
+          var finish = function () { if (!done) { done = true; r(1); } };
+          requestAnimationFrame(function () { setTimeout(finish, 0); });
+          setTimeout(finish, 80);
+        })`);
+        passTypingSamples.push(performance.now() - k0);
       }
-      return ed.value.length;
-    })(${JSON.stringify(bulkLines)})`);
-    await s.ev('new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(function () { r(1); }); }); })');
-    const bulkInsertMs = round2(performance.now() - b0);
+      const passHbMax = Number(await s.ev('Math.round(window.__atHb.max)')) || 0;
+      typingMedianRuns.push(median(passTypingSamples));
+      typingP95Runs.push(p95(passTypingSamples));
+      heartbeatMaxRuns.push(passHbMax);
+    }
+    const typingMedianMs = round2(median(typingMedianRuns));
+    const typingP95Ms = round2(median(typingP95Runs));
+    const heartbeatMaxMs = round2(median(heartbeatMaxRuns));
+
+    // 2. Bulk insert latency (1500 lines): 1 warmup pass + 3 measured passes
+    const bulkLines = Array.from({ length: 1500 }, (_, i) => `Line ${i}: syki autotune payload text`).join('\n');
+    async function runBulkInsertPass() {
+      await s.ev(`(function (txt) {
+        var ed = document.getElementById('editor');
+        ed.value = txt;
+        ed.dispatchEvent(new Event('input', { bubbles: true }));
+        ed.focus();
+        var end = ed.value.length;
+        ed.setSelectionRange(end, end);
+        return end;
+      })(${JSON.stringify(noteText)})`);
+      await s.ev('new Promise(function (r) { requestAnimationFrame(function () { r(1); }); })');
+      const b0 = performance.now();
+      await s.ev(`(function (payload) {
+        var ed = document.getElementById('editor');
+        ed.focus();
+        if (window.BulkInsert && window.BulkInsert.wanted(payload, ed.value)) {
+          window.BulkInsert.exec(ed, payload);
+        } else {
+          document.execCommand('insertText', false, payload);
+        }
+        return ed.value.length;
+      })(${JSON.stringify(bulkLines)})`);
+      await s.ev('new Promise(function (r) { requestAnimationFrame(function () { requestAnimationFrame(function () { r(1); }); }); })');
+      return performance.now() - b0;
+    }
+    // Warmup pass (discarded)
+    await runBulkInsertPass();
+    const bulkInsertRuns = [];
+    for (let pass = 0; pass < 3; pass++) {
+      bulkInsertRuns.push(await runBulkInsertPass());
+    }
+    const bulkInsertMs = round2(median(bulkInsertRuns));
 
     // 3. Deterministic Voice Input benchmark (first-speech latency + VAD pause overshoot + anchor roundtrip)
     const sampleIntervalMs = Number(params?.voice?.sampleIntervalMs || 200);
@@ -288,18 +319,28 @@ async function runBrowserBench(paramsPath, params) {
       };
     })(${sampleIntervalMs}, ${barSampleMs}, ${barMinVoicedMs}, ${streamBufferSize})`);
 
-    // 3b. Note search / find processing latency on 1500-line note
-    const findMs = await s.ev(`(function () {
+    // 3b. Note search / find processing latency on 1500-line note (1 warmup + 3 measured passes)
+    const findRuns = await s.ev(`(function () {
       var ed = document.getElementById('editor');
       var txt = ed ? ed.value : '';
-      var t0 = performance.now();
-      var total = 0;
-      for (var i = 0; i < 10; i++) {
-        var m = txt.match(/syki|autotune|Line/g);
-        if (m) total += m.length;
+      var runPass = function () {
+        var t0 = performance.now();
+        var total = 0;
+        for (var i = 0; i < 10; i++) {
+          var m = txt.match(/syki|autotune|Line/g);
+          if (m) total += m.length;
+        }
+        return (performance.now() - t0) / 10 + (total < 0 ? 1 : 0);
+      };
+      // Warmup pass
+      runPass();
+      var samples = [];
+      for (var p = 0; p < 3; p++) {
+        samples.push(runPass());
       }
-      return (performance.now() - t0) / 10 + (total < 0 ? 1 : 0);
+      return samples;
     })()`);
+    const findMs = median(Array.isArray(findRuns) ? findRuns : [Number(findRuns) || 0]);
 
     // 4. Processing metrics via CDP Performance + Heap
     const [{ metrics }, heap] = await Promise.all([
@@ -314,9 +355,9 @@ async function runBrowserBench(paramsPath, params) {
     return {
       cdpReadyMs,
       keyboard: {
-        typingMedianMs: round2(median(typingSamples)),
-        typingP95Ms: round2(p95(typingSamples)),
-        heartbeatMaxMs: round2(heartbeatMaxMs),
+        typingMedianMs,
+        typingP95Ms,
+        heartbeatMaxMs,
         bulkInsertMs
       },
       voice: {
