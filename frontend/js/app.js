@@ -5334,12 +5334,29 @@
   // divider's width is a custom property of the stylesheet (--split-w: the gutter, the grip, the thin line, a narrow window's smaller one), so
   // the pages stay equal whatever the divider looks like, and a window that is resized needs no script. The divider says the same to a
   // screen reader as aria-valuenow (a percent).
+  function isSplitStacked() {
+    if (!isSplitMode || !workspaceEl) return false;
+    if (window.getComputedStyle) {
+      const dir = window.getComputedStyle(workspaceEl).flexDirection;
+      if (dir === 'column' || dir === 'column-reverse') return true;
+      if (dir === 'row' || dir === 'row-reverse') return false;
+    }
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    return vw > 0 && vw <= 480;
+  }
+
+  function syncSplitOrientation() {
+    if (!paneResizer || typeof paneResizer.setAttribute !== 'function') return;
+    paneResizer.setAttribute('aria-orientation', isSplitStacked() ? 'horizontal' : 'vertical');
+  }
+
   function applySplitRatio() {
     if (!isSplitMode) return;
     const VL = window.ViewLayout;
     editorPane.style.flex = VL ? `0 0 ${VL.basisOf(splitRatio, '--split-w')}` : `0 0 ${(splitRatio * 100).toFixed(2)}%`;
     if (secondaryPane) secondaryPane.style.flex = `1 1 0`;
     if (VL && paneResizer && typeof paneResizer.setAttribute === 'function') paneResizer.setAttribute('aria-valuenow', String(VL.percentOf(splitRatio)));
+    syncSplitOrientation();
     invalidateCharPixelMirrors();
     if (typeof syncSecondaryPaneCompact === 'function') syncSecondaryPaneCompact();
   }
@@ -5352,32 +5369,38 @@
     const VL = window.ViewLayout;
 
     let isResizing = false;
-    let startX = 0;
-    let startLeftWidth = 0;
+    let startPos = 0;
+    let startPaneSize = 0;
 
     paneResizer.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      const stacked = isSplitStacked();
       isResizing = true;
-      startX = e.clientX;
-      startLeftWidth = editorPane.getBoundingClientRect().width;
+      startPos = stacked ? e.clientY : e.clientX;
+      startPaneSize = stacked ? editorPane.getBoundingClientRect().height : editorPane.getBoundingClientRect().width;
 
       paneResizer.classList.add('resizing');
-      document.body.style.cursor = 'col-resize';
+      document.body.style.cursor = stacked ? 'row-resize' : 'col-resize';
       document.body.style.userSelect = 'none';
       try { paneResizer.setPointerCapture(e.pointerId); } catch (_) {}
 
       const onPointerMove = (moveEv) => {
         if (!isResizing) return;
         const wsStyle = window.getComputedStyle ? window.getComputedStyle(workspaceEl) : null;
-        const padRight = wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0;
-        const totalWidth = workspaceEl.getBoundingClientRect().width - padRight;
-        if (totalWidth <= 0) return;
+        const wsRect = workspaceEl.getBoundingClientRect();
+        const pad = stacked
+          ? (wsStyle ? ((parseFloat(wsStyle.paddingTop) || 0) + (parseFloat(wsStyle.paddingBottom) || 0)) : 0)
+          : (wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0);
+        const totalSize = (stacked ? wsRect.height : wsRect.width) - pad;
+        if (totalSize <= 0) return;
 
         // the room to share is the window minus the divider (24px in a pair of pages), clamped to 15..85%
-        const dividerWidth = paneResizer.getBoundingClientRect().width;
+        const resizerRect = paneResizer.getBoundingClientRect();
+        const dividerSize = stacked ? resizerRect.height : resizerRect.width;
+        const delta = (stacked ? moveEv.clientY : moveEv.clientX) - startPos;
         const ratio = VL
-          ? VL.ratioAfterDrag(startLeftWidth, moveEv.clientX - startX, totalWidth, dividerWidth)
-          : Math.max(0.15, Math.min(0.85, (startLeftWidth + (moveEv.clientX - startX)) / totalWidth));
+          ? VL.ratioAfterDrag(startPaneSize, delta, totalSize, dividerSize)
+          : Math.max(0.15, Math.min(0.85, (startPaneSize + delta) / totalSize));
         if (ratio === null) return;
         splitRatio = ratio;
         applySplitRatio();
@@ -5407,7 +5430,7 @@
 
     paneResizer.addEventListener('keydown', (e) => {
       if (!VL || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-      const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey);
+      const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey, isSplitStacked());
       if (next === null) return;
       e.preventDefault();
       e.stopPropagation();
@@ -20784,7 +20807,47 @@ OUTPUT FORMAT:
     }
   }
   bindSecondaryOverflowAndResize();
-  window.addEventListener('resize', () => syncSecondaryPaneCompact(), { passive: true });
+
+  let lastStatusBarInsetPx = null;
+  function syncStatusBarInset(explicitHeight) {
+    const root = document.documentElement;
+    const sb = document.getElementById('status-bar');
+    if (!root || !root.style || !sb) return;
+    const vw = window.innerWidth || root.clientWidth || 0;
+    let nextPx = null;
+    if (vw > 0 && vw <= 520) {
+      const h = (typeof explicitHeight === 'number' && Number.isFinite(explicitHeight))
+        ? Math.ceil(explicitHeight)
+        : Math.ceil(typeof sb.getBoundingClientRect === 'function' ? sb.getBoundingClientRect().height : (sb.offsetHeight || 0));
+      if (h > 32) nextPx = h;
+    }
+    if (nextPx === lastStatusBarInsetPx) return;
+    lastStatusBarInsetPx = nextPx;
+    if (nextPx !== null) {
+      root.style.setProperty('--ov-inset-bottom', `${nextPx}px`);
+    } else {
+      root.style.removeProperty('--ov-inset-bottom');
+    }
+  }
+  const statusBarForInset = document.getElementById('status-bar');
+  if (statusBarForInset && typeof ResizeObserver === 'function') {
+    const statusBarResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries && entries[0];
+      const box = entry && entry.borderBoxSize && entry.borderBoxSize[0];
+      const h = box && typeof box.blockSize === 'number'
+        ? box.blockSize
+        : (entry && entry.contentRect ? entry.contentRect.height : undefined);
+      syncStatusBarInset(h);
+    });
+    statusBarResizeObserver.observe(statusBarForInset);
+  }
+  syncStatusBarInset();
+
+  window.addEventListener('resize', () => {
+    syncSecondaryPaneCompact();
+    if (isSplitMode) syncSplitOrientation();
+    syncStatusBarInset();
+  }, { passive: true });
 
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;

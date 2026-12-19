@@ -240,7 +240,7 @@ body.dark-theme {
 
 .status-ai-pop,
 .running-tasks-panel {
-  bottom: calc(var(--ov-bottom) + 6px);
+  bottom: calc(max(var(--ov-bottom), var(--ov-inset-bottom)) + 6px);
 }
 
 /* ---- Zen mode (the permanent switch, Shift+F11) ---------------------------------------------------------------------------------

@@ -47,11 +47,14 @@
 
   // What a key does to the divider (it has the keyboard focus): the new ratio, or null for a key it does not handle.
   //   ArrowLeft / ArrowRight  two points (ten with Shift)      Home / End  the narrowest / the widest left page      Enter  half and half
-  function ratioAfterKey(ratio, key, shift) {
+  //   ArrowUp / ArrowDown     same step when stacked vertically (horizontal separator)
+  function ratioAfterKey(ratio, key, shift, stacked) {
     const step = shift ? KEY_STEP_BIG : KEY_STEP;
     switch (key) {
       case 'ArrowLeft': return clampRatio(clampRatio(ratio) - step);
       case 'ArrowRight': return clampRatio(clampRatio(ratio) + step);
+      case 'ArrowUp': return stacked ? clampRatio(clampRatio(ratio) - step) : null;
+      case 'ArrowDown': return stacked ? clampRatio(clampRatio(ratio) + step) : null;
       case 'Home': return MIN_RATIO;
       case 'End': return MAX_RATIO;
       case 'Enter': return DEFAULT_RATIO;
