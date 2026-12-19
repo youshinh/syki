@@ -342,6 +342,144 @@ function createFakeEnv() {
   assert.equal(ed.value, 'Hello 日本語');
   assert.equal(ed.selectionStart, 9);
   assert.equal(inputEl.value, '', 'Hidden input sink must stay empty after compositionend');
+
+  // 5a. WebView2/Blink: no trailing input after compositionend -> subsequent printable input must not be dropped
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  inputEl.value = 'b';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'b' }));
+  assert.equal(ed.value, 'Hello 日本語ab');
+  assert.equal(ed.selectionStart, 11);
+}
+
+// 5b. Canceled IME composition (empty data) followed by printable input
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'にほんご';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
+  inputEl.value = '';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  assert.equal(ed.__sykiVirtualEditor._compDedupActive, false, 'Empty compositionend must not arm dedup guard');
+  assert.equal(ed.value, 'Hello ');
+
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello a');
+  assert.equal(ed.selectionStart, 7);
+}
+
+// 5c. Firefox same-turn trailing insertFromComposition & duplicate payload suppression
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ed.value, 'Hello 日本語');
+
+  // Immediate same-turn trailing insertFromComposition must be suppressed
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: '日本語' }));
+  assert.equal(ed.value, 'Hello 日本語', 'Trailing insertFromComposition must not duplicate committed text');
+  assert.equal(inputEl.value, '');
+
+  // Follow-up printable input inserts normally
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello 日本語a');
+  assert.equal(ed.selectionStart, 10);
+
+  // Same-turn duplicate input without inputType matching lastCommitted is also suppressed
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '仮名';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '仮名' }));
+  inputEl.value = '仮名';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+  assert.equal(ed.value, 'Hello 日本語a仮名', 'Trailing untyped duplicate input must not duplicate committed text');
+  inputEl.value = 'z';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' }));
+  assert.equal(ed.value, 'Hello 日本語a仮名z');
+}
+
+// 5d. Intermediate Enter / Backspace keydown and blur clear dedup guard
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Enter between compositionend and printable input
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+  assert.equal(ve._compDedupActive, false, 'Non-composing Enter keydown must clear dedup guard');
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello 日本語\na');
+
+  // Backspace between compositionend and printable input
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'テスト';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'テスト' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace' }));
+  assert.equal(ve._compDedupActive, false, 'Non-composing Backspace keydown must clear dedup guard');
+  inputEl.value = 'x';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
+  assert.equal(ed.value, 'Hello 日本語\naテスx');
+
+  // Blur clears dedup guard immediately
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'あ';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+  assert.equal(ve._compDedupActive, false, 'blur must clear dedup guard');
+}
+
+// 5e. Microtask clears dedup guard automatically after current event turn
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ve._compDedupActive, true, 'Guard is armed synchronously on non-empty compositionend');
+
+  queueMicrotask(() => {
+    assert.equal(ve._compDedupActive, false, 'Guard must auto-clear in microtask after current turn');
+    assert.equal(ve._compDedupText, '');
+    inputEl.value = '!';
+    inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
+    assert.equal(ed.value, 'Hello 日本語!');
+  });
 }
 
 // 6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation

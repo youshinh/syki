@@ -346,7 +346,9 @@
       this._compStart = 0;
       this._compEnd = 0;
       this._compText = '';
-      this._justEndedComp = false;
+      this._compDedupActive = false;
+      this._compDedupText = '';
+      this._compDedupToken = 0;
 
       // Cached layout metrics (refreshed on ResizeObserver / invalidateMetrics, never during render)
       this._metricsValid = false;
@@ -1117,6 +1119,7 @@
 
       inputEl.addEventListener('blur', () => {
         this._focused = false;
+        this._clearCompDedupGuard();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
         if (!this._shadowRoot) {
@@ -1140,7 +1143,7 @@
         this._compStart = this._selStart;
         this._compEnd = this._selEnd;
         this._compText = '';
-        this._justEndedComp = false;
+        this._clearCompDedupGuard();
         this.scheduleRender();
       });
 
@@ -1156,14 +1159,15 @@
         const cEnd = this._compEnd;
         this._isComposing = false;
         this._compText = '';
-        this._justEndedComp = true;
         inputEl.value = '';
         if (!this._disabled && !this._readOnly) {
+          this._armCompDedupGuard(committed);
           this.applyTransaction(cStart, cEnd, committed, {
             dispatchInput: false,
             ensureCaretVisible: true
           });
         } else {
+          this._clearCompDedupGuard();
           this.scheduleRender();
         }
       });
@@ -1172,12 +1176,16 @@
       inputEl.addEventListener('input', (e) => {
         if (this._isComposing) return;
         e.stopImmediatePropagation();
-        if (this._justEndedComp) {
-          this._justEndedComp = false;
-          inputEl.value = '';
-          return;
-        }
         const text = inputEl.value;
+        if (this._compDedupActive) {
+          const lastCommitted = this._compDedupText;
+          const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
+          this._clearCompDedupGuard();
+          if (inputType === 'insertFromComposition' || (text === lastCommitted && inputType !== 'insertText')) {
+            inputEl.value = '';
+            return;
+          }
+        }
         inputEl.value = '';
         if (this._disabled || this._readOnly || !text) return;
         this.applyTransaction(this._selStart, this._selEnd, text, {
@@ -1216,8 +1224,10 @@
       const parent = host.parentElement || this.doc;
       if (parent && typeof parent.addEventListener === 'function') {
         this._onDefaultKeyDown = (e) => {
-          if (e.defaultPrevented || this._isComposing) return;
+          if (this._isComposing) return;
           if (e.target !== inputEl && e.target !== host) return;
+          this._clearCompDedupGuard();
+          if (e.defaultPrevented) return;
           this._handleDefaultKeyDown(e);
         };
         this._onDefaultPaste = (e) => {
@@ -1671,7 +1681,38 @@
       };
     }
 
+    _clearCompDedupGuard() {
+      this._compDedupActive = false;
+      this._compDedupText = '';
+      this._compDedupToken++;
+    }
+
+    _armCompDedupGuard(committed) {
+      if (!committed) {
+        this._clearCompDedupGuard();
+        return;
+      }
+      this._compDedupActive = true;
+      this._compDedupText = committed;
+      const token = ++this._compDedupToken;
+      const clearIfCurrent = () => {
+        if (this._compDedupToken === token) {
+          this._compDedupActive = false;
+          this._compDedupText = '';
+        }
+      };
+      const qm = (this.win && typeof this.win.queueMicrotask === 'function')
+        ? this.win.queueMicrotask.bind(this.win)
+        : (typeof queueMicrotask === 'function' ? queueMicrotask : null);
+      if (qm) {
+        qm(clearIfCurrent);
+      } else {
+        Promise.resolve().then(clearIfCurrent);
+      }
+    }
+
     destroy() {
+      this._clearCompDedupGuard();
       if (this._rafId && typeof this.win.cancelAnimationFrame === 'function') {
         this.win.cancelAnimationFrame(this._rafId);
         this._rafId = 0;
