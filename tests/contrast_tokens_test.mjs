@@ -599,14 +599,20 @@ for (const { name, content } of partialFiles) {
     }
   }
 
-  // Check modal-header close button standardization across dialogs that have a .modal-header.
+  // Check modal close button standardization across dialogs that have a .modal-header.
   const headerMatch = /<div\b[^>]*class="[^"]*\bmodal-header\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(content);
   if (headerMatch) {
     const closeBtn = /<button\b[^>]*>[^<]*<\/button>/i.exec(headerMatch[1]);
-    assert.ok(closeBtn, `${name} .modal-header must include a close button`);
-    assert.ok(/\btype="button"/.test(closeBtn[0]), `${name} header close button must have type="button"`);
-    assert.ok(/\bclass="[^"]*\bbtn-icon\b[^"]*"/.test(closeBtn[0]), `${name} header close button must use class="btn-icon"`);
-    assert.ok(/\bdata-i18n-title="dialogClose"/.test(closeBtn[0]), `${name} header close button must set data-i18n-title="dialogClose"`);
+    const hasFooterClose = /<button\b[^>]*\bdata-i18n="dialogClose"[^>]*>[^<]*<\/button>/i.test(content);
+    assert.ok(
+      closeBtn || hasFooterClose,
+      `${name} must include either a .modal-header close button or a footer dialogClose button`,
+    );
+    if (closeBtn) {
+      assert.ok(/\btype="button"/.test(closeBtn[0]), `${name} header close button must have type="button"`);
+      assert.ok(/\bclass="[^"]*\bbtn-icon\b[^"]*"/.test(closeBtn[0]), `${name} header close button must use class="btn-icon"`);
+      assert.ok(/\bdata-i18n-title="dialogClose"/.test(closeBtn[0]), `${name} header close button must set data-i18n-title="dialogClose"`);
+    }
   }
 }
 

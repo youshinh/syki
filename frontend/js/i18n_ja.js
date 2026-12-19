@@ -253,7 +253,6 @@
     aiPopPredictError: "入力予測に失敗しました: {error}",
     aiPopPredictPaused: "個人情報を検出したためクラウド入力予測を一時停止しています。自動でマスクして続けるには、機密マスク設定で「自動でマスク」に切り替えてください。",
     aiPopPiiSettingsBtn: "機密マスク設定",
-    aiPopClose: "閉じる",
     toastAutosaveOn: "自動保存: オン",
     toastAutosaveOff: "自動保存: オフ",
     toastPredictionOn: "入力予測: オン",
