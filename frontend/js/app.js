@@ -950,7 +950,6 @@
     renderAutosaveStatus();
     renderHighContrastStatus();
     renderImeStatus();
-    renderPiiStatus();
     updateActionStatus();
     if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
     if (btnToggleSplit) btnToggleSplit.title = formatTitleWithShortcut(t('splitViewTitle'), 'toggleSplit');
@@ -1079,7 +1078,6 @@
   const statHighContrast = document.getElementById('stat-high-contrast');
   const statZoom = document.getElementById('stat-zoom');
   const statIme = document.getElementById('stat-ime');
-  const statPii = document.getElementById('stat-pii');
   const statAutosave = document.getElementById('stat-autosave');
   const statEncoding = document.getElementById('stat-encoding');
 
@@ -10640,6 +10638,8 @@
       if (trigger.style && typeof trigger.style.setProperty === 'function') {
         trigger.style.setProperty('--ai-download-pct', dl.pct + '%');
       }
+      trigger.removeAttribute('data-pii');
+      trigger.removeAttribute('aria-label');
       trigger.removeAttribute('aria-haspopup');
       trigger.setAttribute('aria-expanded', 'false');
       return;
@@ -10652,6 +10652,8 @@
     if (!configured) {
       trigger.textContent = t('statAiNotSet');
       trigger.title = t('statAiTitleNotSet');
+      trigger.removeAttribute('data-pii');
+      trigger.removeAttribute('aria-label');
       trigger.classList.add('status-ai-unset');
       trigger.classList.remove('status-ai-error', 'status-ai-paused');
       trigger.removeAttribute('aria-haspopup');
@@ -10660,7 +10662,16 @@
       const local = !isCloudEndpoint(textCfg);
       const model = String(textCfg.model == null ? '' : textCfg.model).trim();
       trigger.textContent = t(local ? 'statAiLocal' : 'statAiCloud');
-      trigger.title = t(local ? 'statAiTitleLocal' : 'statAiTitleCloud', { model });
+      if (local) {
+        trigger.title = t('statAiTitleLocal', { model });
+        trigger.removeAttribute('data-pii');
+        trigger.removeAttribute('aria-label');
+      } else {
+        const piiOn = isPiiMaskActive();
+        trigger.title = t(piiOn ? 'statAiTitleCloudPiiOn' : 'statAiTitleCloudPiiOff', { model });
+        trigger.setAttribute('data-pii', piiOn ? 'on' : 'off');
+        trigger.setAttribute('aria-label', t(piiOn ? 'statAiAriaCloudPiiOn' : 'statAiAriaCloudPiiOff'));
+      }
       trigger.classList.remove('status-ai-unset', 'status-ai-error', 'status-ai-paused');
       trigger.setAttribute('aria-haspopup', 'dialog');
     }
@@ -10723,26 +10734,6 @@
     }
   }
 
-  function renderPiiStatus() {
-    if (!statPii) return;
-    const textCfg = config && config.text;
-    const hasConfiguredEndpoint = Boolean(
-      textCfg && (
-        String(textCfg.provider || '').trim() ||
-        String(textCfg.baseUrl || '').trim() ||
-        String(textCfg.model || '').trim()
-      )
-    );
-    const cloud = hasConfiguredEndpoint && isCloudEndpoint(config && config.text);
-    statPii.classList.toggle('hidden', !cloud);
-    const on = isPiiMaskActive();
-    statPii.classList.toggle('status-disabled', !on);
-    statPii.setAttribute('aria-pressed', on ? 'true' : 'false');
-    const tip = on ? t('statPiiOnTooltip') : t('statPiiOffTooltip');
-    statPii.title = tip;
-    statPii.setAttribute('aria-label', tip);
-  }
-
   async function togglePiiMask() {
     if (typeof window.localStorage === 'undefined') return;
     if (!window.PiiMasker) {
@@ -10761,7 +10752,6 @@
       groups: current.groups
     });
     if (!nextEnabled) setPredictStatus('ok');
-    renderPiiStatus();
     refreshStatusAI();
     syncPiiMaskSettingsUi();
     if (typeof showMessage === 'function') {
@@ -11025,6 +11015,7 @@
       t,
       getConfig: () => config,
       isConfigured: () => isLlmConfigured(false),
+      isLocal: (baseUrl, textCfg) => !isCloudEndpoint(textCfg || { baseUrl }),
       getDownload: getActiveModelDownload,
       isPiiActive: () => isPiiMaskActive(),
       actions: {
@@ -20217,7 +20208,6 @@ OUTPUT FORMAT:
     });
     }
   }
-  if (statPii) statPii.onclick = () => togglePiiMask();
   if (statAutosave) statAutosave.onclick = () => handleAutosaveStatusClick();
   if (statHighContrast) statHighContrast.onclick = () => toggleHighContrast();
   bindDeferredPopovers();
@@ -20903,25 +20893,6 @@ OUTPUT FORMAT:
         () => (statIme.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
         () => toggleIME(),
         { fallbackKey: 'ime' }
-      );
-    }
-
-    // PII Masking (only for configured cloud AI endpoints)
-    const overflowTextCfg = config && config.text;
-    const overflowHasTextEndpoint = Boolean(
-      overflowTextCfg && (
-        String(overflowTextCfg.provider || '').trim() ||
-        String(overflowTextCfg.baseUrl || '').trim() ||
-        String(overflowTextCfg.model || '').trim()
-      )
-    );
-    if (statPii && overflowHasTextEndpoint && isCloudEndpoint(overflowTextCfg)) {
-      addToggleRow(
-        t('statOverflowPii'),
-        statPii,
-        () => (statPii.getAttribute('aria-pressed') === 'true' ? t('badgeOn') : t('badgeOff')),
-        () => togglePiiMask(),
-        { fallbackKey: 'pii-mask' }
       );
     }
 
@@ -24777,7 +24748,6 @@ OUTPUT FORMAT:
         if (!savedPii.enabled || savedPii.confirmMode === 'auto') {
           setPredictStatus('ok');
         }
-        renderPiiStatus();
       }
     }
 
@@ -24808,7 +24778,6 @@ OUTPUT FORMAT:
     // The status-bar toggles follow what was just saved: autosave, IME and the AI item (model label, switches).
     renderAutosaveStatus();
     renderImeStatus();
-    renderPiiStatus();
     refreshStatusAI();
     // Diagram colors: redraw the diagrams already on screen (preview panes only; nothing when unchanged).
     if (window.MermaidTone && (
@@ -25088,7 +25057,6 @@ OUTPUT FORMAT:
           applyChromeLayout(); // a no-op unless the backend copy differs from what is applied
           updateShortcutLabels();
           updateActionStatus();
-          renderPiiStatus();
           renderAutosaveStatus();
           renderImeStatus();
           if (shortcutMigrationDirty) {
