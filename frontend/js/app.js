@@ -2291,7 +2291,12 @@
   }
 
   function recordAutoHistory(editor, tab, selStart, selEnd) {
-    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) {
+      if ((isApplyingUndoRedo || suppressAutoHistoryDepth > 0) && editor && editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.consumeLastEdit === 'function') {
+        editor.__sykiVirtualEditor.consumeLastEdit();
+      }
+      return;
+    }
     const bi = pendingBeforeInput.get(editor);
     const hasBi = !!(bi && bi.active);
     if (hasBi) bi.active = false;
@@ -2330,6 +2335,9 @@
 
   function recordAtomicTabEdit(editor, beforeText, selBefore) {
     if (!tabUndoHistory || !editor) return;
+    if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.consumeLastEdit === 'function') {
+      editor.__sykiVirtualEditor.consumeLastEdit();
+    }
     const tabId = getTabIdForEditor(editor);
     if (!tabId || editor.value === beforeText) return;
     tabUndoHistory.record(tabId, editor.value, {
@@ -5632,7 +5640,8 @@
     if (ctrl && secondaryAgentPane) {
       await ctrl.openPane(secondaryAgentPane, {
         preserveFocus: !!o.preserveFocus,
-        skipLauncher: !!o.skipLauncher
+        skipLauncher: !!o.skipLauncher,
+        pendingPrompt: typeof o.pendingPrompt === 'string' ? o.pendingPrompt : ''
       });
     }
   }
@@ -12698,10 +12707,16 @@
   // mode: 'rewrite' (Ctrl+K) replaces the target with the answer instead of inserting below it (see
   // executeInlinePromptQuery); it needs actual text to rewrite, so — unlike the default ask — it does not
   // fall back to the whole note or an empty line.
-  async function openInlinePromptBar(opts) {
+  function openInlinePromptBar(opts) {
     ensureFeature('ai').catch(() => {});
     clearGhostText();
-    await ensureInlinePromptBarHydrated();
+    if (!inlinePromptBarBound) {
+      return ensureInlinePromptBarHydrated().then(() => openInlinePromptBarSync(opts));
+    }
+    return openInlinePromptBarSync(opts);
+  }
+
+  function openInlinePromptBarSync(opts) {
     syncInlineDiagramToggleUi();
     if (!inlinePromptBar) return;
     const o = opts || {};
@@ -12906,10 +12921,14 @@
   // A ready-made prompt from the palette: put in the input and counted as typed, so the bar does not fade away at the first click in
   // the note (panel_fade.js only counts input events, and a value set by the page raises none).
   function openAskBarWithPreset(text) {
-    openInlinePromptBar();
-    if (!inlinePromptInput || !isAskBarOpen()) return;
-    inlinePromptInput.value = text;
-    if (askBarFade && askBarFade.markTyped) askBarFade.markTyped();
+    const apply = () => {
+      if (!inlinePromptInput || !isAskBarOpen()) return;
+      inlinePromptInput.value = text;
+      if (askBarFade && askBarFade.markTyped) askBarFade.markTyped();
+    };
+    const res = openInlinePromptBar();
+    if (res && typeof res.then === 'function') res.then(apply);
+    else apply();
   }
 
   // True when the command bar is open with text in it that a close would lose (not a running or generating one: it is left alone).
@@ -13300,16 +13319,20 @@
       ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined }
       : {};
     if (f.diagramMode && f.mode !== 'rewrite') reopenOpts.diagramMode = true;
-    openInlinePromptBar(reopenOpts);
-    if (!isAskBarOpen()) {
-      showMessage(askFailureToast(f, failure), 7000, { important: true });
-      return true;
-    }
-    inlinePromptInput.value = f.instruction || '';
-    setInlinePromptError(failure);
-    inlinePromptInput.focus();
-    const end = inlinePromptInput.value.length;
-    try { inlinePromptInput.setSelectionRange(end, end); } catch (e) { /* not a text field in some tests */ }
+    const applyFailure = () => {
+      if (!isAskBarOpen()) {
+        showMessage(askFailureToast(f, failure), 7000, { important: true });
+        return;
+      }
+      inlinePromptInput.value = f.instruction || '';
+      setInlinePromptError(failure);
+      inlinePromptInput.focus();
+      const end = inlinePromptInput.value.length;
+      try { inlinePromptInput.setSelectionRange(end, end); } catch (e) { /* not a text field in some tests */ }
+    };
+    const res = openInlinePromptBar(reopenOpts);
+    if (res && typeof res.then === 'function') res.then(applyFailure);
+    else applyFailure();
     return true;
   }
 
@@ -13464,11 +13487,14 @@
         if (routed.route === 'send_agent') {
           const wasAgentOpen = isSplitMode && secondaryViewMode === 'agent';
           closeInlinePromptBar();
-          await openAgentPane();
+          await openAgentPane({ pendingPrompt: rawInstruction });
           const ctrl = ensureAgentController();
           const activeSession = ctrl && typeof ctrl.getActiveSession === 'function' ? ctrl.getActiveSession() : null;
           const hasActiveSession = !!(activeSession && activeSession.running);
           const undoAgent = () => {
+            if (ctrl && typeof ctrl.clearPendingPrompt === 'function') {
+              ctrl.clearPendingPrompt();
+            }
             if (!wasAgentOpen && isSplitMode && secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') {
               closeSecondaryPane();
             }
@@ -13493,17 +13519,30 @@
             });
           } else {
             showMessage(t('intentRoutedSendAgentNoSession'), 0, {
-              action: {
-                label: t('intentOverrideAskAi'),
-                onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
-              }
+              actions: [
+                {
+                  label: t('intentCopyPrompt'),
+                  onClick: () => {
+                    if (typeof copyTextToClipboard === 'function') {
+                      copyTextToClipboard(rawInstruction);
+                    } else if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                      navigator.clipboard.writeText(rawInstruction).catch(() => {});
+                    }
+                  }
+                },
+                {
+                  label: t('intentOverrideAskAi'),
+                  secondary: true,
+                  onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+                }
+              ]
             });
           }
           return;
         }
         if (routed.route === 'run_cli') {
           closeInlinePromptBar();
-          openCommandBar('ai');
+          await openCommandBar('ai');
           if (cliFilterInput) {
             cliFilterInput.value = rawInstruction;
             if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped();
@@ -13522,6 +13561,7 @@
         if (routed.route === 'infographic') {
           closeInlinePromptBar();
           const imgReqId = await generateImageFromMermaid();
+          if (!imgReqId) return;
           showMessage(t('intentRoutedInfographic'), 0, {
             action: {
               label: t('intentOverrideAskAi'),

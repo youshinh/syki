@@ -1050,6 +1050,8 @@
     let hooksRegistered = false;
     let availablePresetsCache = null;
     let startingSession = false;
+    let pendingPromptText = '';
+    let pendingPromptBannerEl = null;
     const loops = new Map();
     let loopsSeq = 0;
 
@@ -1719,6 +1721,47 @@
       errorBanner.appendChild(errorMsgEl);
       errorBanner.appendChild(errorActions);
       card.appendChild(errorBanner);
+
+      const stagedPrompt = (typeof o.pendingPrompt === 'string' && o.pendingPrompt.trim())
+        ? o.pendingPrompt.trim()
+        : pendingPromptText;
+      pendingPromptBannerEl = null;
+      if (stagedPrompt) {
+        pendingPromptText = stagedPrompt;
+        const pendingBanner = doc.createElement('div');
+        pendingBanner.className = 'agent-launcher-pending';
+        const pendingBody = doc.createElement('div');
+        pendingBody.className = 'agent-launcher-pending-body';
+        const pendingTitle = doc.createElement('div');
+        pendingTitle.className = 'agent-launcher-pending-title';
+        pendingTitle.textContent = t('agentLauncherPendingTitle', 'Saved prompt (ready after launch)');
+        const pendingTextEl = doc.createElement('div');
+        pendingTextEl.className = 'agent-launcher-pending-text';
+        pendingTextEl.textContent = stagedPrompt;
+        pendingBody.appendChild(pendingTitle);
+        pendingBody.appendChild(pendingTextEl);
+
+        const pendingActions = doc.createElement('div');
+        pendingActions.className = 'agent-launcher-pending-actions';
+        const pendingCopyBtn = doc.createElement('button');
+        pendingCopyBtn.type = 'button';
+        pendingCopyBtn.className = 'agent-launcher-pending-copy';
+        pendingCopyBtn.textContent = t('intentCopyPrompt', 'Copy prompt');
+        pendingCopyBtn.onclick = () => { copyText(stagedPrompt); };
+        const pendingDismissBtn = doc.createElement('button');
+        pendingDismissBtn.type = 'button';
+        pendingDismissBtn.className = 'agent-launcher-pending-dismiss';
+        pendingDismissBtn.textContent = '×';
+        pendingDismissBtn.setAttribute('aria-label', t('agentLauncherPendingDismiss', 'Discard saved prompt'));
+        pendingDismissBtn.onclick = () => { clearPendingPrompt(); };
+        pendingActions.appendChild(pendingCopyBtn);
+        pendingActions.appendChild(pendingDismissBtn);
+
+        pendingBanner.appendChild(pendingBody);
+        pendingBanner.appendChild(pendingActions);
+        card.appendChild(pendingBanner);
+        pendingPromptBannerEl = pendingBanner;
+      }
 
       const resumeItems = [];
       let startBtn = null;
@@ -2616,6 +2659,25 @@
       selectSession(session.id, { preserveFocus: !!o.preserveFocus });
       if (!o.preserveFocus && term && typeof term.focus === 'function') term.focus();
       notifyChange();
+      if (pendingPromptText) {
+        const queuedPrompt = pendingPromptText;
+        clearPendingPrompt();
+        if (typeof d.showMessage === 'function') {
+          d.showMessage(t('intentAgentReadyToSend', 'Agent session started — send your saved prompt?'), 0, {
+            actions: [
+              {
+                label: t('intentSendToAgentConfirm', 'Send to Agent'),
+                onClick: () => { sendTextToActive(queuedPrompt); }
+              },
+              {
+                label: t('intentCopyPrompt', 'Copy prompt'),
+                secondary: true,
+                onClick: () => { copyText(queuedPrompt); }
+              }
+            ]
+          });
+        }
+      }
       return session;
     }
 
@@ -2893,11 +2955,27 @@
       return teardownSessionView(id, 'ptyClose', opts);
     }
 
+    function getPendingPrompt() {
+      return pendingPromptText;
+    }
+
+    function clearPendingPrompt() {
+      pendingPromptText = '';
+      if (pendingPromptBannerEl && pendingPromptBannerEl.parentElement) {
+        pendingPromptBannerEl.parentElement.removeChild(pendingPromptBannerEl);
+      }
+      pendingPromptBannerEl = null;
+    }
+
     async function openPane(container, opts) {
       const o = opts || {};
       ensureDOM(container);
+      const nextPending = typeof o.pendingPrompt === 'string' ? o.pendingPrompt.trim() : '';
+      if (nextPending && !hasRunningSession()) {
+        pendingPromptText = nextPending;
+      }
       if (sessions.length === 0) {
-        if (!o.skipLauncher) await showLauncher(container);
+        if (!o.skipLauncher) await showLauncher(container, { pendingPrompt: pendingPromptText });
       } else {
         hideLauncher();
         selectSession(activeId || sessions[0].id, { preserveFocus: !!o.preserveFocus });
@@ -3436,6 +3514,8 @@
       relayToSession,
       sendToSession,
       sendTextToActive,
+      getPendingPrompt,
+      clearPendingPrompt,
       readActiveOutput,
       getLatestMermaid,
       getLatestMermaids,
