@@ -32,7 +32,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -41,9 +41,11 @@ jobs:
 
       - name: Rust Cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
 
       - name: Setup Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
@@ -100,28 +102,30 @@ jobs:
 
       - name: Upload Adopted Params Artifact
         if: steps.check.outputs.improved == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: weekly-autotune-adopted-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             config/perf_params.json
             docs/tuning-history-v2.jsonl
+          retention-days: 7
           if-no-files-found: error
 
       - name: Upload Autotune Summary Artifact
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: weekly-autotune-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             autotune-summary.json
             docs/tuning-history-v2.jsonl
+          retention-days: 14
           if-no-files-found: ignore
 
   commit-autotune:
     needs: autotune
     if: needs.autotune.outputs.improved == 'true'
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
@@ -138,51 +142,44 @@ jobs:
           permission-pull-requests: write
 
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Download Adopted Params Artifact
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.autotune.outputs.adopted_artifact }}
           path: autotune-adopted
 
       - name: Open or Update Autotune PR
-        shell: pwsh
+        shell: bash
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
+          set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main
           git checkout -B chore/weekly-autotune origin/main
-          Copy-Item -Path autotune-adopted/config/perf_params.json -Destination config/perf_params.json -Force
-          Copy-Item -Path autotune-adopted/docs/tuning-history-v2.jsonl -Destination docs/tuning-history-v2.jsonl -Force
-          Remove-Item -Recurse -Force autotune-adopted
+          cp -f autotune-adopted/config/perf_params.json config/perf_params.json
+          cp -f autotune-adopted/docs/tuning-history-v2.jsonl docs/tuning-history-v2.jsonl
+          rm -rf autotune-adopted
           git add config/perf_params.json docs/tuning-history-v2.jsonl
-          $staged = git diff --cached --name-only
-          if ($staged) {
+          if [[ -n "$(git diff --cached --name-only)" ]]; then
             git commit -m "perf(autotune): weekly zero-token parameter optimization"
             git push --force origin chore/weekly-autotune
-            $existingPr = gh pr list --head chore/weekly-autotune --base main --state open --json number --jq '.[0].number'
-            if (-not $existingPr) {
+            existing_pr="$(gh pr list --head chore/weekly-autotune --base main --state open --json number --jq '.[0].number')"
+            if [[ -z "${existing_pr}" ]]; then
               gh pr create --base main --head chore/weekly-autotune --title "perf(autotune): weekly zero-token parameter optimization" --body "Automated weekly zero-token performance parameter optimization from workflow run ${{ github.run_id }}."
-            }
-            $PSNativeCommandUseErrorActionPreference = $false
-            try {
-              $mergeOutput = gh pr merge chore/weekly-autotune --auto --squash 2>&1
-              $mergeExit = $LASTEXITCODE
-              if ($mergeExit -ne 0) {
-                Write-Host "Auto-merge already enabled, disabled in repo settings, or pending checks (exit $mergeExit): $mergeOutput"
-              } elseif ($mergeOutput) {
-                Write-Host $mergeOutput
-              }
-            } finally {
-              $PSNativeCommandUseErrorActionPreference = $true
-            }
-            $global:LASTEXITCODE = 0
-          }
+            fi
+            if merge_output="$(gh pr merge chore/weekly-autotune --auto --squash 2>&1)"; then
+              if [[ -n "${merge_output}" ]]; then
+                echo "${merge_output}"
+              fi
+            else
+              merge_exit=$?
+              echo "Auto-merge already enabled, disabled in repo settings, or pending checks (exit ${merge_exit}): ${merge_output}"
+            fi
+          fi
