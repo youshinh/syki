@@ -11426,9 +11426,14 @@
     warmEditorToolsLazily();
   });
   editorEl.addEventListener('blur', () => {
+    isComposing = false;
+    pendingCompositionSnap.delete(editorEl);
     hideCursorAura(true);
   });
   window.addEventListener('blur', () => {
+    isComposing = false;
+    pendingCompositionSnap.delete(editorEl);
+    if (editorSecondary) pendingCompositionSnap.delete(editorSecondary);
     hideCursorAura(true);
   });
 
@@ -11542,6 +11547,8 @@
     });
 
     editorSecondary.addEventListener('blur', () => {
+      isComposing = false;
+      pendingCompositionSnap.delete(editorSecondary);
       hideCursorAura(true);
     });
 
