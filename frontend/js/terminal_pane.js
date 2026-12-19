@@ -4209,6 +4209,15 @@
       if (adminShellEl && adminShellEl.classList) {
         adminShellEl.classList.toggle('hidden', isMacPlatform(win));
       }
+      const revealEl = getById('agent-ctx-reveal-explorer');
+      if (revealEl && isMacPlatform(win)) {
+        const labelEl = revealEl.querySelector ? revealEl.querySelector('.menu-label') : null;
+        if (labelEl) {
+          labelEl.textContent = getBridgeLang() === 'ja'
+            ? '作業フォルダを Finder で表示'
+            : 'Reveal Folder in Finder';
+        }
+      }
       const startEl = getById('agent-ctx-loop-start');
       const stopEl = getById('agent-ctx-loop-stop');
       const ctrl = getCtrl();

@@ -17,7 +17,7 @@
 | フロントエンドJSテスト | **120/122 PASS** | 失敗2件: `plugin_runtime_test.js`（Node 25の`localStorage`起因）、`smoke_infra_test.mjs`（サンドボックスの`127.0.0.1` bind制限） |
 
 ## 2. クレート別 Windows 依存の棚卸し
-
+おはよう
 ### `crates/syki-core`（最小修正で macOS 対応可能）
 - **`src/ipc.rs`（`windows::` 13箇所）**: Windows Named Pipe (`\\.\pipe\syki-<id>`)、`BCryptGenRandom`、`CurrentUserPipeSecurity`、`AllowSetForegroundWindow` を使用。
   - macOS 対応方針: `#[cfg(unix)]` で Unix Domain Socket (`UnixListener` / `UnixStream` + ソケットファイル権限 `0600` + CSPRNG トークン生成) に差し替える。`allow_set_foreground_for_pid` は Unix では no-op。

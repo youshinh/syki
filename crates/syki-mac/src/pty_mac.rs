@@ -230,11 +230,7 @@ impl PtyManager {
             let mut buf = [0u8; 8192];
             loop {
                 let n = unsafe {
-                    libc::read(
-                        master_fd,
-                        buf.as_mut_ptr() as *mut libc::c_void,
-                        buf.len(),
-                    )
+                    libc::read(master_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len())
                 };
                 if n > 0 {
                     let b64 = b64_encode(&buf[..n as usize]);
@@ -292,7 +288,10 @@ impl PtyManager {
 
     pub fn write_b64(&self, id: &str, b64: &str) -> Result<(), String> {
         let (fd, lock) = {
-            let map = self.sessions.lock().map_err(|_| "pty lock poisoned".to_string())?;
+            let map = self
+                .sessions
+                .lock()
+                .map_err(|_| "pty lock poisoned".to_string())?;
             let s = map
                 .get(id)
                 .ok_or_else(|| format!("unknown pty session: {id}"))?;
@@ -302,7 +301,9 @@ impl PtyManager {
         if bytes.is_empty() {
             return Ok(());
         }
-        let _guard = lock.lock().map_err(|_| "pty write lock poisoned".to_string())?;
+        let _guard = lock
+            .lock()
+            .map_err(|_| "pty write lock poisoned".to_string())?;
         let mut written = 0usize;
         while written < bytes.len() {
             let n = unsafe {
@@ -326,7 +327,10 @@ impl PtyManager {
 
     pub fn resize(&self, id: &str, cols: u16, rows: u16) -> Result<(), String> {
         let fd = {
-            let map = self.sessions.lock().map_err(|_| "pty lock poisoned".to_string())?;
+            let map = self
+                .sessions
+                .lock()
+                .map_err(|_| "pty lock poisoned".to_string())?;
             let s = map
                 .get(id)
                 .ok_or_else(|| format!("unknown pty session: {id}"))?;
@@ -477,8 +481,16 @@ fn b64_encode(input: &[u8]) -> String {
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -495,10 +507,7 @@ fn b64_val(b: u8) -> Result<u32, String> {
 }
 
 fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
@@ -509,8 +518,16 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
     for chunk in bytes.chunks_exact(4) {
         let a = b64_val(chunk[0])?;
         let b = b64_val(chunk[1])?;
-        let c = if chunk[2] == b'=' { 0 } else { b64_val(chunk[2])? };
-        let d = if chunk[3] == b'=' { 0 } else { b64_val(chunk[3])? };
+        let c = if chunk[2] == b'=' {
+            0
+        } else {
+            b64_val(chunk[2])?
+        };
+        let d = if chunk[3] == b'=' {
+            0
+        } else {
+            b64_val(chunk[3])?
+        };
         let n = (a << 18) | (b << 12) | (c << 6) | d;
         out.push(((n >> 16) & 0xff) as u8);
         if chunk[2] != b'=' {

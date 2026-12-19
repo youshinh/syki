@@ -526,8 +526,54 @@ jobs:
             $global:LASTEXITCODE = 0
           }
 
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    outputs:
+      release_mac_zip_artifact: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      - name: macOS Unit Tests
+        run: cargo test --locked -p syki-mac
+
+      - name: Build & Package macOS App Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build_mac.sh
+          mkdir -p dist-release-mac
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          fi
+          ZIP_NAME="syki-v${VER}-macos-arm64.zip"
+          ditto -c -k --keepParent dist/syki.app "dist-release-mac/${ZIP_NAME}"
+          (cd dist-release-mac && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS-macos-arm64.txt)
+          cat dist-release-mac/SHA256SUMS-macos-arm64.txt
+
+      - name: Upload macOS Release Artifact
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            dist-release-mac/syki-v*-macos-arm64.zip
+            dist-release-mac/SHA256SUMS-macos-arm64.txt
+          if-no-files-found: error
+
   publish-release:
-    needs: [node-checks, build-and-test, smoke-tests, perf-and-cli-gates]
+    needs: [node-checks, build-and-test, build-macos, smoke-tests, perf-and-cli-gates]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-latest
     timeout-minutes: 10
@@ -542,6 +588,12 @@ jobs:
         with:
           name: ${{ needs.build-and-test.outputs.release_zip_artifact }}
           path: dist-release
+
+      - name: Download macOS Release Artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.build-macos.outputs.release_mac_zip_artifact }}
+          path: dist-release-mac
 
       - name: Verify Release Checksums
         id: verify
@@ -571,12 +623,41 @@ jobs:
             throw "SHA-256 mismatch for ${zipName}: expected $expectedHash, got $actualHash"
           }
           Write-Host "Verified SHA-256 for $zipName ($actualHash)"
-          "zip_path=dist-release/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Attest Build Provenance
+          $macZipName = "syki-v$ver-macos-arm64.zip"
+          $macZip = Join-Path $PWD "dist-release-mac\$macZipName"
+          $macSums = Join-Path $PWD "dist-release-mac\SHA256SUMS-macos-arm64.txt"
+          if (-not (Test-Path $macZip)) { throw "Expected macOS release zip not found: $macZip" }
+          if (-not (Test-Path $macSums)) { throw "Expected macOS checksums file not found: $macSums" }
+          $macLines = @(Get-Content $macSums | Where-Object { $_.Trim() -ne "" })
+          if ($macLines.Count -ne 1) { throw "Expected 1 entry in SHA256SUMS-macos-arm64.txt, got $($macLines.Count)" }
+          if ($macLines[0] -notmatch '^([0-9a-f]{64})  (.+)$') {
+            throw "Malformed SHA256SUMS-macos-arm64.txt entry: $($macLines[0])"
+          }
+          $macExpectedHash = $Matches[1]
+          $macExpectedFile = $Matches[2].Trim()
+          if ($macExpectedFile -ne $macZipName) {
+            throw "SHA256SUMS-macos-arm64.txt filename mismatch: expected '$macZipName', got '$macExpectedFile'"
+          }
+          $macActualHash = (Get-FileHash -Path $macZip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($macActualHash -ne $macExpectedHash) {
+            throw "SHA-256 mismatch for ${macZipName}: expected $macExpectedHash, got $macActualHash"
+          }
+          Write-Host "Verified SHA-256 for $macZipName ($macActualHash)"
+
+          @("$actualHash  $zipName", "$macActualHash  $macZipName") | Set-Content -Path $sums -Encoding ascii
+          "zip_path=dist-release/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "mac_zip_path=dist-release-mac/$macZipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Attest Build Provenance (Windows)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.verify.outputs.zip_path }}
+
+      - name: Attest Build Provenance (macOS)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.verify.outputs.mac_zip_path }}
 
       - name: Publish GitHub Release on Tag
         shell: pwsh
@@ -586,8 +667,10 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $ver = $tag.TrimStart('v')
           $zip = Join-Path $PWD "dist-release\syki-v$ver-windows-x64.zip"
+          $macZip = Join-Path $PWD "dist-release-mac\syki-v$ver-macos-arm64.zip"
           $sums = Join-Path $PWD "dist-release\SHA256SUMS.txt"
           if (-not (Test-Path $zip)) { throw "Expected release zip not found: $zip" }
+          if (-not (Test-Path $macZip)) { throw "Expected macOS release zip not found: $macZip" }
           if (-not (Test-Path $sums)) { throw "Expected checksums file not found: $sums" }
           $exists = $true
           try { gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null | Out-Null } catch { $exists = $false }
@@ -595,8 +678,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           if ($exists) {
-            gh release upload $tag $zip $sums --repo $env:GITHUB_REPOSITORY --clobber
+            gh release upload $tag $zip $macZip $sums --repo $env:GITHUB_REPOSITORY --clobber
           } else {
-            gh release create $tag $zip $sums --repo $env:GITHUB_REPOSITORY --title "syki $tag" --generate-notes
+            gh release create $tag $zip $macZip $sums --repo $env:GITHUB_REPOSITORY --title "syki $tag" --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { throw "gh release publish failed with exit code $LASTEXITCODE" }

@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/privacy-local--first-71717a?style=flat-square&labelColor=3f3f46" alt="Local-First Privacy">
 </p>
 
-Windows 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
+Windows & macOS (Apple Silicon) 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
 
 <p align="center">
   <img src="img/poster_icon.gif?v=3" width="525" alt="syki">&nbsp;<img src="img/poster_spec.svg" width="305" alt="syki primitives">
@@ -24,7 +24,7 @@ Windows 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbs
 ### なぜ syki か
 
 - **ロックインゼロ:** プレーンな `.md` ファイル — 閉じた保管庫ではなく軽量の「膜」。
-- **圧倒的な速さ:** Warm 起動 ~300 ms、トレイ復帰 ~10 ms（Quick Capture ~1 ms）、解放待機時 ~1 MB。
+- **圧倒的な速さ:** Windows で Warm 起動 ~300 ms、トレイ復帰 ~10 ms（Quick Capture ~1 ms）、解放待機時 ~1 MB。macOS でも WKWebView シェルで ~1.5 s 起動。
 - **拡張可能:** Rust コアに `user.css` と `plugins/` で自在にカスタマイズ。
 
 ---
@@ -32,28 +32,38 @@ Windows 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbs
 ### 主な機能
 
 - **即時キャプチャ** — Win32 ポップアップ、画面切り抜き、WASAPI + クラウド/ローカル STT、Vision OCR
-- **Markdown スタジオ** — 分割タブ、IME Guardian、KaTeX / Mermaid、PDF エクスポート、内蔵 PTY
+- **Markdown スタジオ** — 分割タブ、IME Guardian、KaTeX / Mermaid、PDF エクスポート、内蔵 PTY（Windows ConPTY / macOS POSIX PTY）
 - **ハイブリッド検索** — 全文検索 + `mmap` SIMD 意味検索
 - **ハイブリッド AI** — ローカル/クラウド インライン書き換え、補完、Vision OCR、Gemini 画像生成
+- **macOS 対応 (`syki-mac`)** — WKWebView シェル、POSIX PTY、Finder 連携、エディタ内マイク入力 + ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）
 - **CLI & 拡張性** — `syki-cli` パイプ & RPC、`user.css`、`window.syki` JS プラグイン
 
 ---
 
 ### クイックスタート
 
-1. **起動:** [Releases](https://github.com/youshinh/syki/releases/latest) から `syki-*-windows-x64.zip` をダウンロードして解凍し、`syki.exe` を実行。
-2. **AI 連携:** `skills/syki/SKILL.md` を AI エージェントに追加し、自然言語で `syki` の設定・スタイル・拡張を指示。
+1. **Windows:** Releases から `syki-v<ver>-windows-x64.zip` をダウンロードして解凍し、`syki.exe` を実行。
+2. **macOS (Apple Silicon):** Releases から `syki-v<ver>-macos-arm64.zip` をダウンロードして解凍し、`syki.app` を起動（ソースからのビルドは `bash scripts/build_mac.sh`）。
+   - ローカル音声認識（`Haas-ja`）を使う場合は `nyosegawa/speech.cpp` をインストールし、WebM/M4A 変換用に `brew install ffmpeg` を入れてください。
+   - Quick Capture グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音などの Windows 固有機能は macOS 版では未対応です。
+3. **AI 連携:** `skills/syki/SKILL.md` を AI エージェントに追加し、自然言語で `syki` の設定・スタイル・拡張を指示。
 
 <details>
 <summary>リリースの検証（SHA-256 & Attestation）</summary>
 
 ```powershell
-# 同じリリースの SHA256SUMS.txt とハッシュを照合
+# Windows: 同じリリースの SHA256SUMS.txt とハッシュを照合
 Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 
 # 任意: GitHub Actions のビルドプロベナンスを検証
 gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
+```
+
+```bash
+# macOS (Apple Silicon)
+shasum -a 256 syki-v<ver>-macos-arm64.zip
+grep macos-arm64 SHA256SUMS.txt
 ```
 </details>
 

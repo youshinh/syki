@@ -12,10 +12,13 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod pty_mac;
+#[cfg(target_os = "macos")]
+mod speech_mac;
 
 #[cfg(target_os = "macos")]
 mod mac {
     use crate::pty_mac;
+    use crate::speech_mac;
     use std::borrow::Cow;
     use std::path::{Component, Path, PathBuf};
     use std::process::Command;
@@ -63,12 +66,68 @@ mod mac {
       if (type === 'message') listeners.delete(fn);
     }
   };
+
+  const applyMacUiPolish = function () {
+    const lang = String(document.documentElement.lang || '').toLowerCase();
+    const isJa = lang.indexOf('en') !== 0;
+
+    const tabReveal = document.querySelector('#tab-ctx-reveal-explorer .menu-label');
+    if (tabReveal) {
+      const next = isJa ? 'Finder で表示' : 'Reveal in Finder';
+      if (tabReveal.textContent !== next) tabReveal.textContent = next;
+    }
+
+    const agentReveal = document.querySelector('#agent-ctx-reveal-explorer .menu-label');
+    if (agentReveal) {
+      const next = isJa ? '作業フォルダを Finder で表示' : 'Reveal Folder in Finder';
+      if (agentReveal.textContent !== next) agentReveal.textContent = next;
+    }
+
+    for (const id of ['sendto-section', 'sendto-card', 'filetypes-card']) {
+      const el = document.getElementById(id);
+      if (el && !el.classList.contains('hidden')) {
+        el.classList.add('hidden');
+      }
+    }
+  };
+
+  const schedulePolish = function () {
+    applyMacUiPolish();
+    if (typeof MutationObserver === 'function' && document.documentElement) {
+      let pending = false;
+      const obs = new MutationObserver(function () {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(function () {
+          pending = false;
+          applyMacUiPolish();
+        });
+      });
+      obs.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['lang'],
+        childList: true,
+        subtree: true
+      });
+    }
+  };
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', schedulePolish, { once: true });
+  } else {
+    schedulePolish();
+  }
 })();
 "#;
 
     const E2E_INIT_SCRIPT: &str = r#"
 (function () {
   const errors = [];
+  const metrics = {};
+  const now = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+  const round2 = (v) => Math.round(v * 100) / 100;
+  const tScriptStart = now();
+
   window.addEventListener('error', (e) => errors.push(String(e.message || e.error || e)));
   window.addEventListener('unhandledrejection', (e) => errors.push('unhandledrejection: ' + String(e.reason)));
 
@@ -92,25 +151,35 @@ mod mac {
 
   const run = async () => {
     const steps = [];
+    const tRunStart = now();
     try {
+      let t0 = now();
       const backend = await waitForBackend(10000);
+      metrics.backendAttachMs = round2(now() - t0);
       steps.push('backend_attached');
 
+      t0 = now();
       const info = await backend.getAppInfo();
+      metrics.getAppInfoMs = round2(now() - t0);
       assert(info && info.os === 'darwin' && info.runtime === 'rust-wkwebview', 'unexpected getAppInfo: ' + JSON.stringify(info));
       steps.push('getAppInfo');
 
+      t0 = now();
       const caps = await backend.getPlatformCapabilities();
+      metrics.getPlatformCapabilitiesMs = round2(now() - t0);
       assert(caps && caps.os === 'darwin' && caps.nativeImeSwitch === false, 'unexpected caps: ' + JSON.stringify(caps));
       steps.push('getPlatformCapabilities');
 
+      t0 = now();
       const rawCfg = await backend.getConfig();
       assert(typeof rawCfg === 'string' && JSON.parse(rawCfg).general, 'getConfig must return JSON string');
       await backend.saveConfig(JSON.stringify({ general: { language: 'ja' }, scraps: { scrapDir: info.dataDir + '/scraps' } }));
       const savedCfg = JSON.parse(await backend.getConfig());
+      metrics.configRoundtripMs = round2(now() - t0);
       assert(savedCfg.general && savedCfg.general.language === 'ja', 'saveConfig did not persist');
       steps.push('config_roundtrip');
 
+      t0 = now();
       const delta = {
         manifest: {
           version: 2,
@@ -123,9 +192,11 @@ mod mac {
       };
       await backend.saveSessionDelta(JSON.stringify(delta));
       const reloaded = JSON.parse(await backend.getSession());
+      metrics.sessionRoundtripMs = round2(now() - t0);
       assert(reloaded.tabs && reloaded.tabs[0] && reloaded.tabs[0].content.includes('E2E日本語テスト'), 'session roundtrip failed');
       steps.push('session_roundtrip');
 
+      t0 = now();
       const scrapDir = await backend.getScrapDir();
       const created = await backend.createNoteInFolder(scrapDir, 'e2e_note', '# テスト\nユニーク検索語_xyz987\n');
       assert(created && created.success === true && created.sig, 'createNoteInFolder failed');
@@ -136,19 +207,36 @@ mod mac {
       const updated = await backend.saveFileChecked(created.path, '# 更新済\nユニーク検索語_xyz987\n', 'UTF-8', created.sig);
       assert(updated && updated.success === true && updated.conflict === false, 'saveFileChecked failed');
       const hits = await backend.searchScraps('ユニーク検索語_xyz987', 10, '');
+      metrics.fileCrudAndSearchMs = round2(now() - t0);
       assert(Array.isArray(hits) && hits.length >= 1, 'searchScraps did not find created note');
       steps.push('file_crud_and_search');
 
+      t0 = now();
       const editorEl = document.querySelector('textarea, [contenteditable="true"], #editor, .editor-container');
       assert(!!editorEl, 'editor DOM element not found');
+      metrics.editorDomCheckMs = round2(now() - t0);
       steps.push('editor_dom_mounted');
 
+      const tabReveal = document.querySelector('#tab-ctx-reveal-explorer .menu-label');
+      if (tabReveal) assert(tabReveal.textContent.includes('Finder'), 'tab reveal label should mention Finder, got: ' + tabReveal.textContent);
+      const agentReveal = document.querySelector('#agent-ctx-reveal-explorer .menu-label');
+      if (agentReveal) assert(agentReveal.textContent.includes('Finder'), 'agent reveal label should mention Finder, got: ' + agentReveal.textContent);
+      for (const id of ['sendto-section', 'sendto-card', 'filetypes-card']) {
+        const el = document.getElementById(id);
+        if (el) assert(el.classList.contains('hidden'), id + ' should be hidden on macOS');
+      }
+      steps.push('mac_ui_polish');
+
+      metrics.totalRunMs = round2(now() - tRunStart);
+      metrics.sinceInitScriptMs = round2(now() - tScriptStart);
       window.ipc.postMessage(JSON.stringify({
-        __sykiE2eReport: { ok: true, steps, consoleErrors: errors }
+        __sykiE2eReport: { ok: true, steps, metrics, consoleErrors: errors }
       }));
     } catch (err) {
+      metrics.totalRunMs = round2(now() - tRunStart);
+      metrics.sinceInitScriptMs = round2(now() - tScriptStart);
       window.ipc.postMessage(JSON.stringify({
-        __sykiE2eReport: { ok: false, error: String(err && err.message ? err.message : err), steps, consoleErrors: errors }
+        __sykiE2eReport: { ok: false, error: String(err && err.message ? err.message : err), steps, metrics, consoleErrors: errors }
       }));
     }
   };
@@ -209,6 +297,14 @@ mod mac {
             if let Some(proxy) = &self.proxy {
                 let _ = proxy.send_event(UserEvent::WindowAction(action));
             }
+        }
+
+        fn speech_emit(&self) -> Option<speech_mac::EmitJs> {
+            self.proxy.clone().map(|p| {
+                Arc::new(move |js: String| {
+                    let _ = p.send_event(UserEvent::EvalJs(js));
+                }) as speech_mac::EmitJs
+            })
         }
     }
 
@@ -669,12 +765,11 @@ mod mac {
             "getScrapDir" => Ok(json!(state.config.scrap_dir().to_string_lossy())),
             "searchScraps" => {
                 let query = param_str(params, 0);
-                let limit = param_at(params, 1)
-                    .and_then(|v| v.as_u64())
-                    .unwrap_or(50) as usize;
+                let limit = param_at(params, 1).and_then(|v| v.as_u64()).unwrap_or(50) as usize;
                 let filter_raw = param_str(params, 2);
                 let filter = ScrapFilter::parse(&filter_raw).unwrap_or_default();
-                let hits = search_scraps_parallel(&state.config.scrap_dir(), &query, limit, &filter);
+                let hits =
+                    search_scraps_parallel(&state.config.scrap_dir(), &query, limit, &filter);
                 serde_json::to_value(hits).map_err(|e| e.to_string())
             }
             "scrapFilterOptions" => {
@@ -733,7 +828,6 @@ mod mac {
             | "cancelGhostInstall"
             | "cancelDecisionInstall"
             | "cancelLiteInstall"
-            | "cancelSpeechInstall"
             | "cancelPiiFilterInstall"
             | "printPreviewClose"
             | "abortMeetingRecording"
@@ -742,13 +836,192 @@ mod mac {
             "meetingRecordingSupported" => Ok(json!(false)),
             "isSendToShortcutInstalled" => Ok(json!(false)),
             "fileTypesStatus" => Ok(json!({ "registered": false })),
-            "getGhostStatus"
-            | "getDecisionStatus"
-            | "getLiteStatus"
-            | "getPiiModelStatus"
-            | "getSpeechStatus" => Ok(json!({ "installed": false, "available": false })),
+            "getGhostStatus" | "getDecisionStatus" | "getLiteStatus" | "getPiiModelStatus" => {
+                Ok(json!({ "installed": false, "available": false }))
+            }
+
+            "getSpeechStatus" => {
+                let raw_cfg = param_str(params, 0);
+                let voice_cfg = if raw_cfg.is_empty() { "{}" } else { &raw_cfg };
+                Ok(speech_mac::get_speech_status(
+                    &state.env.data_dir,
+                    voice_cfg,
+                ))
+            }
+            "prefetchSpeechModel" => {
+                speech_mac::prefetch_model_async(state.env.data_dir.clone());
+                Ok(json!(true))
+            }
+            "installSpeechPartAsync" => {
+                let req_id = param_str(params, 0);
+                let part = {
+                    let p = param_str(params, 1);
+                    if p.is_empty() {
+                        "model".to_string()
+                    } else {
+                        p
+                    }
+                };
+                let voice_cfg = {
+                    let c = param_str(params, 2);
+                    if c.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        c
+                    }
+                };
+                speech_mac::install_speech_part_async(
+                    state.env.data_dir.clone(),
+                    req_id,
+                    part,
+                    voice_cfg,
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            "cancelSpeechInstall" => {
+                let req_id = param_str(params, 0);
+                let req_opt = if req_id.is_empty() {
+                    None
+                } else {
+                    Some(req_id.as_str())
+                };
+                speech_mac::cancel_speech_install(req_opt);
+                Ok(json!(true))
+            }
+            "removeSpeechPart" => {
+                let part = param_str(params, 0);
+                let voice_cfg = {
+                    let c = param_str(params, 1);
+                    if c.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        c
+                    }
+                };
+                speech_mac::remove_speech_part(&state.env.data_dir, &part, &voice_cfg)
+                    .map(|_| json!(""))
+            }
+            "validateWhisperModelFile" => {
+                let path = param_str(params, 0);
+                speech_mac::validate_whisper_model_file(Path::new(path.trim()))
+            }
+            "transcribeAudioAsync" => {
+                let req_id = param_str(params, 0);
+                let audio_b64 = param_str(params, 1);
+                let mime = {
+                    let m = param_str(params, 2);
+                    if m.is_empty() {
+                        "audio/webm".to_string()
+                    } else {
+                        m
+                    }
+                };
+                let voice_cfg = {
+                    let c = param_str(params, 3);
+                    if c.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        c
+                    }
+                };
+                speech_mac::transcribe_audio_async(
+                    state.env.data_dir.clone(),
+                    req_id,
+                    audio_b64,
+                    mime,
+                    voice_cfg,
+                    state.speech_emit(),
+                );
+                Ok(json!(true))
+            }
+            "transcribeVoiceCache" => {
+                let cache_path = param_str(params, 0);
+                let voice_cfg = {
+                    let c = param_str(params, 1);
+                    if c.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        c
+                    }
+                };
+                speech_mac::transcribe_cached_file_with_config(
+                    &state.env.data_dir,
+                    Path::new(cache_path.trim()),
+                    &voice_cfg,
+                    true,
+                )
+                .map(|t| json!(t))
+            }
+            "retryVoiceCacheAsync" => {
+                let req_id = param_str(params, 0);
+                let cache_path = param_str(params, 1);
+                let voice_cfg = {
+                    let c = param_str(params, 2);
+                    if c.is_empty() {
+                        "{}".to_string()
+                    } else {
+                        c
+                    }
+                };
+                let p = Path::new(cache_path.trim());
+                if let Err(e) =
+                    speech_mac::resolve_confined_voice_cache_path(&state.env.data_dir, p)
+                {
+                    Err(e)
+                } else {
+                    let data_dir = state.env.data_dir.clone();
+                    let emit = state.speech_emit();
+                    std::thread::spawn(move || {
+                        let (text, error) = match speech_mac::transcribe_cached_file_with_config(
+                            &data_dir,
+                            Path::new(cache_path.trim()),
+                            &voice_cfg,
+                            true,
+                        ) {
+                            Ok(t) => (t, String::new()),
+                            Err(e) => (String::new(), e),
+                        };
+                        if let Some(send) = emit {
+                            let payload = json!({
+                                "topic": "voice:result",
+                                "payload": {
+                                    "reqId": req_id,
+                                    "text": text,
+                                    "error": error,
+                                    "cachePath": cache_path,
+                                    "refineErr": ""
+                                }
+                            });
+                            if let Ok(js_payload) = serde_json::to_string(&payload) {
+                                send(format!("window.__sykiMacReceive && window.__sykiMacReceive({js_payload});"));
+                            }
+                        }
+                    });
+                    Ok(json!(true))
+                }
+            }
+            "listVoiceCaches" => {
+                let list = speech_mac::list_voice_caches(&state.env.data_dir);
+                serde_json::to_value(list).map_err(|e| e.to_string())
+            }
+            "keepVoiceCache" => {
+                let cache_path = param_str(params, 0);
+                speech_mac::keep_voice_cache(&state.env.data_dir, Path::new(cache_path.trim()))
+                    .map(|_| json!(true))
+            }
+            "discardVoiceCache" => {
+                let cache_path = param_str(params, 0);
+                speech_mac::discard_voice_cache(&state.env.data_dir, Path::new(cache_path.trim()))
+                    .map(|_| json!(true))
+            }
+            "discardAllVoiceCaches" => {
+                speech_mac::discard_all_voice_caches(&state.env.data_dir).map(|_| json!(true))
+            }
             "ptyAvailablePresets" => Ok(json!(pty_mac::PtyManager::available_presets_json())),
-            "ptySuggestDirs" => Ok(json!(pty_mac::PtyManager::suggest_dirs_json(&param_str(params, 0)))),
+            "ptySuggestDirs" => Ok(json!(pty_mac::PtyManager::suggest_dirs_json(&param_str(
+                params, 0
+            )))),
             "ptyPickFolder" => {
                 let script = r#"POSIX path of (choose folder with prompt "Choose working folder")"#;
                 Ok(osascript(script).map(Value::String).unwrap_or(Value::Null))
@@ -759,11 +1032,13 @@ mod mac {
                 let cols = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
                 let rows = param_at(params, 3).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
                 let proxy = state.proxy.clone();
-                state.pty.start("", &preset, &dir, "", "", cols, rows, move |js| {
-                    if let Some(p) = &proxy {
-                        let _ = p.send_event(UserEvent::EvalJs(js));
-                    }
-                })
+                state
+                    .pty
+                    .start("", &preset, &dir, "", "", cols, rows, move |js| {
+                        if let Some(p) = &proxy {
+                            let _ = p.send_event(UserEvent::EvalJs(js));
+                        }
+                    })
             }
             "ptyStartWithOptions" => {
                 let explicit_id = param_str(params, 0);
@@ -774,11 +1049,20 @@ mod mac {
                 let cols = param_at(params, 6).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
                 let rows = param_at(params, 7).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
                 let proxy = state.proxy.clone();
-                state.pty.start(&explicit_id, &preset, &dir, &label, &cli_session_id, cols, rows, move |js| {
-                    if let Some(p) = &proxy {
-                        let _ = p.send_event(UserEvent::EvalJs(js));
-                    }
-                })
+                state.pty.start(
+                    &explicit_id,
+                    &preset,
+                    &dir,
+                    &label,
+                    &cli_session_id,
+                    cols,
+                    rows,
+                    move |js| {
+                        if let Some(p) = &proxy {
+                            let _ = p.send_event(UserEvent::EvalJs(js));
+                        }
+                    },
+                )
             }
             "ptyWrite" => {
                 let id = param_str(params, 0);
@@ -792,7 +1076,9 @@ mod mac {
                 state.pty.resize(&id, cols, rows).map(|_| json!(true))
             }
             "ptyRename" => {
-                state.pty.rename(&param_str(params, 0), &param_str(params, 1));
+                state
+                    .pty
+                    .rename(&param_str(params, 0), &param_str(params, 1));
                 Ok(json!(true))
             }
             "ptyClose" | "ptySleep" => {
@@ -801,9 +1087,7 @@ mod mac {
             }
             "getAvailableSkillsJSON" => Ok(json!("[]")),
             "getSkillInstruction" => Ok(json!("")),
-            "listPlugins" | "listVoiceCaches" | "ptyRecentSessions" | "getPolicyAuditLog" => {
-                Ok(json!([]))
-            }
+            "listPlugins" | "ptyRecentSessions" | "getPolicyAuditLog" => Ok(json!([])),
             "resolveDroppedFilePaths" => Ok(json!([])),
             "appendEditLedger" => Ok(json!(true)),
             "getNerveState" => Ok(json!("")),
@@ -818,7 +1102,23 @@ mod mac {
         }
     }
 
+    fn current_rss_kb() -> Option<u64> {
+        let pid = std::process::id().to_string();
+        let out = Command::new("ps")
+            .args(["-o", "rss=", "-p", &pid])
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u64>()
+            .ok()
+    }
+
     pub fn run() {
+        let start_instant = std::time::Instant::now();
         let e2e_mode = std::env::var("SYKI_E2E_TEST").as_deref() == Ok("1");
         let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
         let proxy = event_loop.create_proxy();
@@ -863,11 +1163,26 @@ mod mac {
                     return;
                 };
                 if let Some(report) = val.get("__sykiE2eReport") {
+                    let mut enriched = report.clone();
+                    if let Some(obj) = enriched.as_object_mut() {
+                        let wall_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
+                        obj.insert(
+                            "wallStartupToReportMs".to_string(),
+                            json!((wall_ms * 100.0).round() / 100.0),
+                        );
+                        if let Some(rss_kb) = current_rss_kb() {
+                            obj.insert("rssKb".to_string(), json!(rss_kb));
+                            obj.insert(
+                                "rssMb".to_string(),
+                                json!(((rss_kb as f64 / 1024.0) * 10.0).round() / 10.0),
+                            );
+                        }
+                    }
                     println!(
                         "SYKI_E2E_REPORT={}",
-                        serde_json::to_string(report).unwrap_or_default()
+                        serde_json::to_string(&enriched).unwrap_or_default()
                     );
-                    let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    let ok = enriched.get("ok").and_then(Value::as_bool).unwrap_or(false);
                     if let Ok(mut code) = e2e_exit_for_ipc.lock() {
                         *code = Some(if ok { 0 } else { 1 });
                     }
@@ -1079,7 +1394,11 @@ mod mac {
             let created = call(
                 &state,
                 "createNoteInFolder",
-                json!([scraps.to_string_lossy(), "memo", "# 見出し\nテスト語_abc123\n"]),
+                json!([
+                    scraps.to_string_lossy(),
+                    "memo",
+                    "# 見出し\nテスト語_abc123\n"
+                ]),
             );
             assert!(created.ok);
             let created_val = created.result.unwrap();
