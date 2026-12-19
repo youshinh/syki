@@ -37,9 +37,9 @@ use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreateSolidBrush,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect, SelectObject, SetBkMode,
     SetTextColor, UpdateWindow, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
-    DEFAULT_PITCH, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, FF_MODERN, FF_SWISS, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SRCCOPY,
-    TRANSPARENT,
+    DEFAULT_PITCH, DRAW_TEXT_FORMAT, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
+    DT_SINGLELINE, DT_VCENTER, FF_MODERN, FF_SWISS, HDC, HGDIOBJ, OUT_DEFAULT_PRECIS, PAINTSTRUCT,
+    SRCCOPY, TRANSPARENT,
 };
 use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -2241,6 +2241,32 @@ fn scale_dpi_px(px: i32, dpi: u32) -> i32 {
     ((px * dpi as i32) + 48) / 96
 }
 
+fn draw_utf16_text_if_non_empty<F>(text: &str, draw: F) -> bool
+where
+    F: FnOnce(&mut [u16]),
+{
+    if text.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return false;
+    }
+    draw(&mut wide);
+    true
+}
+
+unsafe fn draw_boot_membrane_text(
+    hdc: HDC,
+    text: &str,
+    rc: &mut RECT,
+    format: DRAW_TEXT_FORMAT,
+) -> bool {
+    draw_utf16_text_if_non_empty(text, |wide| {
+        let _ = DrawTextW(hdc, wide, rc, format);
+    })
+}
+
 unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowState) {
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
@@ -2466,10 +2492,9 @@ unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowState) {
         right: (cw - scale_dpi_px(16, dpi)).max(text_left + 1),
         bottom: header_h,
     };
-    let mut title_w: Vec<u16> = view.title.encode_utf16().collect();
-    let _ = DrawTextW(
+    let _ = draw_boot_membrane_text(
         mem_dc,
-        &mut title_w,
+        &view.title,
         &mut title_rc,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
@@ -2492,10 +2517,9 @@ unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowState) {
         right: (cw - scale_dpi_px(14, dpi)).max(scale_dpi_px(15, dpi)),
         bottom: ch,
     };
-    let mut stat_w: Vec<u16> = status_text.encode_utf16().collect();
-    let _ = DrawTextW(
+    let _ = draw_boot_membrane_text(
         mem_dc,
-        &mut stat_w,
+        &status_text,
         &mut stat_rc,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
@@ -7951,6 +7975,54 @@ mod tests {
         let view = compose_boot_membrane_view(&snap, &EarlyStartupInput::default(), 20);
         assert_eq!(view.title, "");
         assert_eq!(view.lines, vec![String::new()]);
+    }
+
+    #[test]
+    fn boot_membrane_draw_text_skips_empty_utf16_slices() {
+        let palette = BootMembranePalette::from_config_value(None);
+        let mut snap = BootMembraneSnapshot {
+            title: "2026-12-18.md".to_string(),
+            content: "detached body".to_string(),
+            palette,
+            font_px: 15,
+        };
+        snap.clear_text_buffers();
+        let view = compose_boot_membrane_view(&snap, &EarlyStartupInput::default(), 20);
+        assert!(view.title.is_empty());
+
+        let mut draw_calls = 0usize;
+        let title_drawn = draw_utf16_text_if_non_empty(&view.title, |_| {
+            draw_calls += 1;
+        });
+        assert!(!title_drawn);
+        assert_eq!(draw_calls, 0);
+
+        let empty_stat_drawn = draw_utf16_text_if_non_empty("", |_| {
+            draw_calls += 1;
+        });
+        assert!(!empty_stat_drawn);
+        assert_eq!(draw_calls, 0);
+
+        // SAFETY: Empty text returns before calling Win32 DrawTextW, so HDC::default() is never dereferenced.
+        let mut rc = RECT::default();
+        let gdi_empty_drawn = unsafe {
+            draw_boot_membrane_text(
+                HDC::default(),
+                &view.title,
+                &mut rc,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+            )
+        };
+        assert!(!gdi_empty_drawn);
+
+        let mut captured_wide: Vec<u16> = Vec::new();
+        let non_empty_drawn = draw_utf16_text_if_non_empty("メモ.md", |wide| {
+            draw_calls += 1;
+            captured_wide.extend_from_slice(wide);
+        });
+        assert!(non_empty_drawn);
+        assert_eq!(draw_calls, 1);
+        assert_eq!(captured_wide, "メモ.md".encode_utf16().collect::<Vec<_>>());
     }
 
     #[test]

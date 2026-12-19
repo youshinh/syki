@@ -76,18 +76,57 @@ function Get-TreeMem([int]$rootPid) {
   }
 }
 
+function Format-ExitCodeHex([int]$code) {
+  $u32 = [BitConverter]::ToUInt32([BitConverter]::GetBytes($code), 0)
+  return ('0x{0:X8}' -f $u32)
+}
+
 function Wait-PerfEvent(
   [System.Threading.EventWaitHandle]$ev,
+  [System.Diagnostics.Process]$proc = $null,
   [int]$timeoutMs = 15000,
+  [string]$phase = 'ready',
   [Diagnostics.Stopwatch]$sw = $null
 ) {
   if ($null -eq $sw) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
   }
-  if ($ev.WaitOne($timeoutMs)) {
-    return [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+  while ($true) {
+    if ($null -ne $proc) {
+      $proc.Refresh()
+      if ($proc.HasExited) {
+        $exitCode = [int]$proc.ExitCode
+        return [ordered]@{
+          ms = $null
+          status = 'exited'
+          phase = $phase
+          exitCode = $exitCode
+          exitCodeHex = (Format-ExitCodeHex $exitCode)
+        }
+      }
+    }
+    $remaining = [int]($timeoutMs - $sw.ElapsedMilliseconds)
+    if ($remaining -le 0) {
+      break
+    }
+    $slice = [Math]::Min(50, $remaining)
+    if ($ev.WaitOne($slice)) {
+      return [ordered]@{
+        ms = [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+        status = 'ready'
+        phase = $phase
+        exitCode = $null
+        exitCodeHex = $null
+      }
+    }
   }
-  return $null
+  return [ordered]@{
+    ms = $null
+    status = 'timeout'
+    phase = $phase
+    exitCode = $null
+    exitCodeHex = $null
+  }
 }
 
 function Stop-GuiAndWait($proc) {
@@ -98,16 +137,24 @@ function Stop-GuiAndWait($proc) {
   } catch {}
 }
 
-function Invoke-CliUi([string]$subcmd) {
+function Invoke-CliUi([string]$phase, [string]$subcmd) {
   $prevErr = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
+    $lastCode = 0
+    $lastOut = ''
     for ($attempt = 0; $attempt -lt 5; $attempt++) {
-      & $cli ui $subcmd *> $null
-      if ($LASTEXITCODE -eq 0) { return $true }
+      $lastOut = (& $cli ui $subcmd 2>&1 | Out-String).Trim()
+      $lastCode = $LASTEXITCODE
+      if ($lastCode -eq 0) { return $null }
       Start-Sleep -Milliseconds 50
     }
-    return $false
+    return [ordered]@{
+      phase = $phase
+      args = "ui $subcmd"
+      exitCode = $lastCode
+      output = $lastOut
+    }
   } finally {
     $ErrorActionPreference = $prevErr
   }
@@ -137,23 +184,46 @@ $evSuspended = New-Object System.Threading.EventWaitHandle($false, [System.Threa
 $evDetached = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::ManualReset, "Local\syki-perf-$cleanInst-detached")
 
 $guiProc = $null
+$processFailure = $null
+$cliErrors = @()
 try {
   # 1. Cold-profile app_ready
   [void]$evAppReady.Reset()
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $guiProc = Start-Process -FilePath $gui -PassThru
-  $coldReadyMs = Wait-PerfEvent $evAppReady 15000 $sw
+  $coldWait = Wait-PerfEvent $evAppReady $guiProc 15000 'cold' $sw
+  $coldReadyMs = $coldWait.ms
+  if ($coldWait.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $coldWait.phase
+      status = $coldWait.status
+      exitCode = $coldWait.exitCode
+      exitCodeHex = $coldWait.exitCodeHex
+    }
+  }
   Stop-GuiAndWait $guiProc
   $guiProc = $null
 
   # 2. Warm-profile app_ready (3 runs, keep the 3rd running)
   $warmRuns = @()
+  $warmStatus = 'ready'
   for ($i = 0; $i -lt 3; $i++) {
     [void]$evAppReady.Reset()
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $guiProc = Start-Process -FilePath $gui -PassThru
-    $ms = Wait-PerfEvent $evAppReady 15000 $sw
-    $warmRuns += $ms
+    $warmWait = Wait-PerfEvent $evAppReady $guiProc 15000 ("warm[$i]") $sw
+    $warmRuns += $warmWait.ms
+    if ($warmWait.status -ne 'ready' -and $warmStatus -eq 'ready') {
+      $warmStatus = $warmWait.status
+    }
+    if ($warmWait.status -eq 'exited' -and $null -eq $processFailure) {
+      $processFailure = [ordered]@{
+        phase = $warmWait.phase
+        status = $warmWait.status
+        exitCode = $warmWait.exitCode
+        exitCodeHex = $warmWait.exitCodeHex
+      }
+    }
     if ($i -lt 2) {
       Stop-GuiAndWait $guiProc
       $guiProc = $null
@@ -166,48 +236,130 @@ try {
 
   # Warmup hide/suspend -> capture suspendedMem -> warmup wake
   [void]$evSuspended.Reset()
-  [void](Invoke-CliUi 'hide')
-  [void](Wait-PerfEvent $evSuspended 10000)
+  $cliErr = Invoke-CliUi 'suspend_hide_warmup' 'hide'
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
+  $suspWait = Wait-PerfEvent $evSuspended $guiProc 10000 'suspend_warmup'
+  if ($suspWait.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $suspWait.phase
+      status = $suspWait.status
+      exitCode = $suspWait.exitCode
+      exitCodeHex = $suspWait.exitCodeHex
+    }
+  }
   $suspendedMem = Get-TreeMem $guiProc.Id
 
   [void]$evAppReady.Reset()
-  [void](Invoke-CliUi 'activate')
-  [void](Wait-PerfEvent $evAppReady 5000)
+  $cliErr = Invoke-CliUi 'suspend_activate_warmup' 'activate'
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
+  $suspWakeWarmup = Wait-PerfEvent $evAppReady $guiProc 5000 'suspendedWake_warmup'
+  if ($suspWakeWarmup.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $suspWakeWarmup.phase
+      status = $suspWakeWarmup.status
+      exitCode = $suspWakeWarmup.exitCode
+      exitCodeHex = $suspWakeWarmup.exitCodeHex
+    }
+  }
 
   $suspendedWakeRuns = @()
+  $suspendedWakeStatus = 'ready'
   for ($i = 0; $i -lt 3; $i++) {
     [void]$evSuspended.Reset()
-    [void](Invoke-CliUi 'hide')
-    [void](Wait-PerfEvent $evSuspended 10000)
+    $cliErr = Invoke-CliUi ("suspend_hide[$i]") 'hide'
+    if ($null -ne $cliErr) { $cliErrors += $cliErr }
+    $suspLoopWait = Wait-PerfEvent $evSuspended $guiProc 10000 ("suspend[$i]")
+    if ($suspLoopWait.status -eq 'exited' -and $null -eq $processFailure) {
+      $processFailure = [ordered]@{
+        phase = $suspLoopWait.phase
+        status = $suspLoopWait.status
+        exitCode = $suspLoopWait.exitCode
+        exitCodeHex = $suspLoopWait.exitCodeHex
+      }
+    }
 
     [void]$evAppReady.Reset()
-    [void](Invoke-CliUi 'activate')
+    $cliErr = Invoke-CliUi ("suspend_activate[$i]") 'activate'
+    if ($null -ne $cliErr) { $cliErrors += $cliErr }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $suspendedWakeRuns += (Wait-PerfEvent $evAppReady 5000 $sw)
+    $suspendedWakeWait = Wait-PerfEvent $evAppReady $guiProc 5000 ("suspendedWake[$i]") $sw
+    $suspendedWakeRuns += $suspendedWakeWait.ms
+    if ($suspendedWakeWait.status -ne 'ready' -and $suspendedWakeStatus -eq 'ready') {
+      $suspendedWakeStatus = $suspendedWakeWait.status
+    }
+    if ($suspendedWakeWait.status -eq 'exited' -and $null -eq $processFailure) {
+      $processFailure = [ordered]@{
+        phase = $suspendedWakeWait.phase
+        status = $suspendedWakeWait.status
+        exitCode = $suspendedWakeWait.exitCode
+        exitCodeHex = $suspendedWakeWait.exitCodeHex
+      }
+    }
   }
   $suspendedWakeMs = Get-Median $suspendedWakeRuns
 
   # 4. Detached (wait for detached event, then poll Get-TreeMem) -> 3 warmed reattachWakeMs samples
   [void]$evDetached.Reset()
-  [void](Invoke-CliUi 'hide')
-  [void](Wait-PerfEvent $evDetached 15000)
+  $cliErr = Invoke-CliUi 'detach_hide_warmup' 'hide'
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
+  $detWait = Wait-PerfEvent $evDetached $guiProc 15000 'detach_warmup'
+  if ($detWait.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $detWait.phase
+      status = $detWait.status
+      exitCode = $detWait.exitCode
+      exitCodeHex = $detWait.exitCodeHex
+    }
+  }
   $detachedMem = Wait-DetachedMem $guiProc.Id 5000
 
   # Warmup reattach wake
   [void]$evAppReady.Reset()
-  [void](Invoke-CliUi 'activate')
-  [void](Wait-PerfEvent $evAppReady 15000)
+  $cliErr = Invoke-CliUi 'reattach_activate_warmup' 'activate'
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
+  $reattachWarmup = Wait-PerfEvent $evAppReady $guiProc 15000 'reattachWake_warmup'
+  if ($reattachWarmup.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $reattachWarmup.phase
+      status = $reattachWarmup.status
+      exitCode = $reattachWarmup.exitCode
+      exitCodeHex = $reattachWarmup.exitCodeHex
+    }
+  }
 
   $reattachWakeRuns = @()
+  $reattachWakeStatus = 'ready'
   for ($i = 0; $i -lt 3; $i++) {
     [void]$evDetached.Reset()
-    [void](Invoke-CliUi 'hide')
-    [void](Wait-PerfEvent $evDetached 15000)
+    $cliErr = Invoke-CliUi ("detach_hide[$i]") 'hide'
+    if ($null -ne $cliErr) { $cliErrors += $cliErr }
+    $detLoopWait = Wait-PerfEvent $evDetached $guiProc 15000 ("detach[$i]")
+    if ($detLoopWait.status -eq 'exited' -and $null -eq $processFailure) {
+      $processFailure = [ordered]@{
+        phase = $detLoopWait.phase
+        status = $detLoopWait.status
+        exitCode = $detLoopWait.exitCode
+        exitCodeHex = $detLoopWait.exitCodeHex
+      }
+    }
 
     [void]$evAppReady.Reset()
-    [void](Invoke-CliUi 'activate')
+    $cliErr = Invoke-CliUi ("reattach_activate[$i]") 'activate'
+    if ($null -ne $cliErr) { $cliErrors += $cliErr }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $reattachWakeRuns += (Wait-PerfEvent $evAppReady 15000 $sw)
+    $reattachWakeWait = Wait-PerfEvent $evAppReady $guiProc 15000 ("reattachWake[$i]") $sw
+    $reattachWakeRuns += $reattachWakeWait.ms
+    if ($reattachWakeWait.status -ne 'ready' -and $reattachWakeStatus -eq 'ready') {
+      $reattachWakeStatus = $reattachWakeWait.status
+    }
+    if ($reattachWakeWait.status -eq 'exited' -and $null -eq $processFailure) {
+      $processFailure = [ordered]@{
+        phase = $reattachWakeWait.phase
+        status = $reattachWakeWait.status
+        exitCode = $reattachWakeWait.exitCode
+        exitCodeHex = $reattachWakeWait.exitCodeHex
+      }
+    }
   }
   $reattachWakeMs = Get-Median $reattachWakeRuns
   $reattachedMem = Get-TreeMem $guiProc.Id
@@ -229,6 +381,14 @@ try {
     reattachWakeRunsMs = $reattachWakeRuns
     reattachWakeMs = $reattachWakeMs
     reattached = $reattachedMem
+    processExit = $processFailure
+    phaseStatus = [ordered]@{
+      cold = $coldWait.status
+      warm = $warmStatus
+      suspendedWake = $suspendedWakeStatus
+      reattachWake = $reattachWakeStatus
+    }
+    cliErrors = $cliErrors
   }
   $jsonText = $result | ConvertTo-Json -Depth 4
   if ($OutJson) {

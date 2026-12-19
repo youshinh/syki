@@ -104,6 +104,13 @@ class MockElement extends MockNode {
     this.className = '';
     this._html = '';
     this.htmlSetCount = 0;
+    this._attrs = Object.create(null);
+  }
+  setAttribute(name, val) {
+    this._attrs[name] = String(val);
+  }
+  getAttribute(name) {
+    return Object.prototype.hasOwnProperty.call(this._attrs, name) ? this._attrs[name] : null;
   }
   get innerHTML() {
     if (this.childNodes.length > 0) {
@@ -723,4 +730,151 @@ class MockDocument {
   assert.strictEqual(pane.lastChild, notice, '.preview-large-notice must remain last after flush');
   assert.strictEqual(pane.childNodes.length, 51, '50 sections + 1 notice');
 })();
+
+// ---- 6. Section source-line ranges, attribute refresh, and scroll anchor interpolation ---
+
+(function testSectionRangesAndSourceLineAttributes() {
+  const mdInst = newMd();
+  const doc = new MockDocument();
+  const pane = doc.createElement('div');
+
+  const md = [
+    '',                 // 0 (leading blank)
+    '# Heading 1',      // 1
+    '',                 // 2
+    'Para line 1',      // 3
+    'Para line 2',      // 4
+    '## Heading 2',     // 5 (adjacent heading without blank line)
+    '',                 // 6
+    '```mermaid',       // 7
+    'graph TD',         // 8
+    '  A --> B',        // 9
+    '```',              // 10
+    '',                 // 11
+    '$$',               // 12
+    'x^2 + y^2',        // 13
+    '$$',               // 14
+    '',                 // 15
+    'Tail paragraph.',  // 16
+    '',                 // 17 (trailing blank)
+  ].join('\n');
+
+  const split = PI.splitMarkdownSections(md);
+  assert.strictEqual(split.sections.length, 6);
+  assert.strictEqual(split.sectionRanges.length, 6);
+  assert.deepStrictEqual(split.sectionRanges, [
+    { startLine: 1, endLine: 1 },
+    { startLine: 3, endLine: 4 },
+    { startLine: 5, endLine: 5 },
+    { startLine: 7, endLine: 10 },
+    { startLine: 12, endLine: 14 },
+    { startLine: 16, endLine: 16 },
+  ]);
+
+  const r1 = PI.renderPane(pane, md, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r1.totalSections, 6);
+  for (let i = 0; i < 6; i++) {
+    assert.strictEqual(pane.childNodes[i].getAttribute('data-source-line'), String(split.sectionRanges[i].startLine));
+    assert.strictEqual(pane.childNodes[i].getAttribute('data-source-line-end'), String(split.sectionRanges[i].endLine));
+  }
+
+  // Insert 3 lines inside section 1 (Para) -> suffix sections 2..5 shift by +3 lines without re-rendering
+  const suffixBefore = pane.childNodes.slice(2);
+  const mdInserted = [
+    '',                 // 0
+    '# Heading 1',      // 1
+    '',                 // 2
+    'Para line 1',      // 3
+    'Para line 2',      // 4
+    'Para line 3',      // 5
+    'Para line 4',      // 6
+    'Para line 5',      // 7
+    '## Heading 2',     // 8
+    '',                 // 9
+    '```mermaid',       // 10
+    'graph TD',         // 11
+    '  A --> B',        // 12
+    '```',              // 13
+    '',                 // 14
+    '$$',               // 15
+    'x^2 + y^2',        // 16
+    '$$',               // 17
+    '',                 // 18
+    'Tail paragraph.',  // 19
+    '',                 // 20
+  ].join('\n');
+
+  const r2 = PI.renderPane(pane, mdInserted, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r2.dirtyElements.length, 1, 'Only edited paragraph section should be dirty');
+  assert.strictEqual(r2.renderedSections, 1, 'Zero extra re-rendered sections for unchanged suffix');
+  assert.strictEqual(pane.childNodes[1].getAttribute('data-source-line'), '3');
+  assert.strictEqual(pane.childNodes[1].getAttribute('data-source-line-end'), '7');
+  const expectedShifted = [
+    ['8', '8'],
+    ['10', '13'],
+    ['15', '17'],
+    ['19', '19'],
+  ];
+  for (let k = 0; k < suffixBefore.length; k++) {
+    const el = pane.childNodes[2 + k];
+    assert.strictEqual(el, suffixBefore[k], 'Suffix element DOM node must be reused');
+    assert.strictEqual(el.htmlSetCount, 1, 'Suffix element innerHTML must not be re-rendered');
+    assert.strictEqual(el.getAttribute('data-source-line'), expectedShifted[k][0]);
+    assert.strictEqual(el.getAttribute('data-source-line-end'), expectedShifted[k][1]);
+  }
+
+  // Blank-line-only insertion between sections (prevMidLen === 0 && nextMidLen === 0 fast path) -> updates suffix line attrs with 0 renders
+  const mdExtraBlanksBetween = mdInserted.replace('# Heading 1\n\nPara line 1', '# Heading 1\n\n\n\nPara line 1');
+  const r3 = PI.renderPane(pane, mdExtraBlanksBetween, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r3.dirtyElements.length, 0);
+  assert.strictEqual(r3.renderedSections, 0);
+  assert.strictEqual(pane.childNodes[0].getAttribute('data-source-line'), '1');
+  assert.strictEqual(pane.childNodes[1].getAttribute('data-source-line'), '5');
+  assert.strictEqual(pane.childNodes[5].getAttribute('data-source-line'), '21');
+  assert.strictEqual(pane.childNodes[5].htmlSetCount, 1, 'No innerHTML writes on blank-line shift');
+
+  // Delete lines back to original -> suffix attributes shift back accurately without re-rendering
+  const r4 = PI.renderPane(pane, md, { mdInstance: mdInst, baseDir: '' });
+  assert.strictEqual(r4.dirtyElements.length, 1);
+  assert.strictEqual(r4.renderedSections, 0, 'Original paragraph should hit htmlCache');
+  assert.strictEqual(pane.childNodes[5].getAttribute('data-source-line'), '16');
+  assert.strictEqual(pane.childNodes[5].htmlSetCount, 1);
+})();
+
+(function testBuildScrollAnchorsAndInterpolation() {
+  // Note with a 500px tall Mermaid diagram spanning lines 2..6
+  const offsets = [
+    { startLine: 0, previewY: 0 },
+    { startLine: 2, previewY: 40 },
+    { startLine: 8, previewY: 560 },
+    { startLine: 20, previewY: 800 },
+    { startLine: 55, previewY: 1450 }, // beyond maxEditorScroll (900)
+  ];
+  const anchors = PI.buildScrollAnchors(offsets, 20, 900, 1200);
+  assert.ok(Array.isArray(anchors));
+  assert.deepStrictEqual(anchors, [
+    { editorY: 0, previewY: 0 },
+    { editorY: 40, previewY: 40 },
+    { editorY: 160, previewY: 560 },
+    { editorY: 400, previewY: 800 },
+    { editorY: 900, previewY: 1200 },
+  ]);
+
+  // Exact anchor hits in both directions
+  assert.strictEqual(PI.interpolateScroll(anchors, 160, 'editorY', 'previewY'), 560);
+  assert.strictEqual(PI.interpolateScroll(anchors, 560, 'previewY', 'editorY'), 160);
+
+  // Midpoint interpolation inside tall diagram section (editorY=100 -> halfway between 40 and 160 -> previewY=300)
+  assert.strictEqual(PI.interpolateScroll(anchors, 100, 'editorY', 'previewY'), 300);
+  assert.strictEqual(PI.interpolateScroll(anchors, 300, 'previewY', 'editorY'), 100);
+
+  // Boundary clamping
+  assert.strictEqual(PI.interpolateScroll(anchors, -10, 'editorY', 'previewY'), 0);
+  assert.strictEqual(PI.interpolateScroll(anchors, 9999, 'editorY', 'previewY'), 1200);
+  assert.strictEqual(PI.interpolateScroll(anchors, 9999, 'previewY', 'editorY'), 900);
+
+  // Empty offsets returns null (triggers linear fallback)
+  assert.strictEqual(PI.buildScrollAnchors([], 20, 900, 1200), null);
+})();
+
 console.log('preview_incremental tests passed');

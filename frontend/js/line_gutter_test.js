@@ -585,12 +585,13 @@ function withMockCanvasDom(opts, fn) {
     // Default rowsFor returns null above 120k.
     assert.strictEqual(LG.rowsFor(editor), null);
 
-    // exactRowsFor with 150k limit measures and returns exact rows without firing gutter onReconcile.
+    // exactRowsFor with 150k limit measures and returns exact rows and fires onReconcile up to requested 150k limit.
     const r1 = LG.exactRowsFor(editor, 150000);
     assert.ok(r1 && r1.length === 3902);
     assert.strictEqual(r1[1], 6, 'wide line reconciled synchronously in 135k note');
     assert.strictEqual(env.getBcrCalls(), 1);
-    assert.strictEqual(reconciled.length, 0, 'gutter onReconcile is not fired above MAX_CHARS');
+    assert.strictEqual(reconciled.length, 1, 'onReconcile fires for 135k note when 150k limit was requested');
+    assert.strictEqual(reconciled[0][1], 6);
 
     // Interleaved default rowsFor returns null without wiping the 150k incremental cache.
     assert.strictEqual(LG.rowsFor(editor), null);
@@ -1250,6 +1251,114 @@ function measureUniformMono(s) {
     const rFull = LG.exactRowsFor(editor);
     assert.strictEqual(rFull[290], 2, 'exactRowsFor() flushes all remaining off-screen lines');
     assert.strictEqual(env.pendingCount(), 0, 'all pending timers cancelled once fully flushed');
+  });
+})();
+
+// ---- Shared measureLineSegments, NO_BREAK_AFTER Latin word, half-width Kinsoku & 135k reconcile --
+
+(function testMeasureLineSegmentsAndOpeningBracketLatinWord() {
+  withCustomCanvasDom({
+    measureWidth: measureUniformMono
+  }, () => {
+    const line = '漢'.repeat(12) + '「' + 'a'.repeat(25) + '」';
+    const editor = {
+      value: line,
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const rows = LG.rowsFor(editor);
+    assert.strictEqual(rows[0], 3, '12 Kanji + 「 + 25 a + 」 in 200px wraps before 「 as one unit into 3 rows');
+
+    const segs = LG.wrapLine(editor, line, 200);
+    assert.strictEqual(segs.length, 3, 'wrapLine returns 3 segments matching rowsFor');
+    assert.deepStrictEqual(
+      segs.map((s) => line.slice(s.startCol, s.endCol)),
+      ['漢'.repeat(12), '「' + 'a'.repeat(25), '」'],
+      'row 0 ends before 「, row 1 holds 「 + 25 a, row 2 holds 」'
+    );
+    assert.strictEqual(segs[0].startCol, 0);
+    assert.strictEqual(segs[0].endCol, 12);
+    assert.strictEqual(segs[0].width, 168);
+    assert.strictEqual(segs[1].startCol, 12);
+    assert.strictEqual(segs[1].endCol, 38);
+    assert.strictEqual(segs[2].startCol, 38);
+    assert.strictEqual(segs[2].endCol, 39);
+
+    // Pure helper measureLineSegments works standalone and matches wrapLine.
+    const ctx = global.document.createElement('canvas').getContext('2d');
+    const style = { fontSizeNum: 14, tabSizeNum: 4 };
+    const pureRes = LG.measureLineSegments(line, ctx, null, style, 200);
+    assert.strictEqual(pureRes.rows, 3);
+    assert.deepStrictEqual(pureRes.segments, segs);
+  });
+})();
+
+(function testHalfwidthKinsokuPunctuation() {
+  withCustomCanvasDom({
+    measureWidth(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        const c = s.charCodeAt(i);
+        if (c >= 0xFF61 && c <= 0xFF9F) w += 7;
+        else if (c > 0x2E7F) w += 14;
+        else w += 7;
+      }
+      return w;
+    }
+  }, () => {
+    // Half-width opening bracket ｢ (U+FF62) attaches to following Latin word.
+    // 13 Kanji (182px) + ｢ (7px) + "hello" (35px) = 224px in 200px -> wraps before ｢ as one unit.
+    const lineOpen = '漢'.repeat(13) + '｢hello｣';
+    const editor = {
+      value: lineOpen,
+      style: { fontSize: '14px' },
+      clientWidth: 200
+    };
+    const segsOpen = LG.wrapLine(editor, lineOpen, 200);
+    assert.strictEqual(segsOpen.length, 2);
+    assert.strictEqual(lineOpen.slice(segsOpen[0].startCol, segsOpen[0].endCol), '漢'.repeat(13));
+    assert.strictEqual(lineOpen.slice(segsOpen[1].startCol, segsOpen[1].endCol), '｢hello｣');
+
+    // Half-width closing period ｡ (U+FF61) must not start a new wrapped row on its own.
+    // 14 Kanji = 196px; adding ｡ (7px) -> 203px > 200px -> last Kanji + ｡ move together to row 1.
+    const lineClose = '漢'.repeat(14) + '｡';
+    const segsClose = LG.wrapLine(editor, lineClose, 200);
+    assert.strictEqual(segsClose.length, 2);
+    assert.strictEqual(lineClose.slice(segsClose[0].startCol, segsClose[0].endCol), '漢'.repeat(13));
+    assert.strictEqual(lineClose.slice(segsClose[1].startCol, segsClose[1].endCol), '漢｡');
+  });
+})();
+
+(function testBackgroundChunkReconcileFiresFor135kNote() {
+  withCustomCanvasDom({
+    measureWidth: measureUniformMono
+  }, (env) => {
+    // ~135,000 chars (> 120,000 default MAX_CHARS, <= 150,000 VirtualEditor limit)
+    // Each line is 45 ASCII chars (7px each = 315px -> 2 rows in 200px; off-screen estimate = ceil(45/14) = 4 rows).
+    const lines = Array.from({ length: 2950 }, (_, i) => `r_${String(i).padStart(4, '0')}_` + 'a'.repeat(38));
+    const text135k = lines.join('\n');
+    assert.ok(text135k.length > 130000 && text135k.length < 150000, `Expected ~135k chars, got ${text135k.length}`);
+
+    const editor = {
+      value: text135k,
+      style: { fontSize: '14px' },
+      clientWidth: 200,
+      clientHeight: 200,
+      scrollTop: 0
+    };
+    const reconciled = [];
+    LG.onReconcile(editor, (_ed, rows) => reconciled.push(rows));
+
+    const rSync = LG.rowsFor(editor, 150000);
+    assert.ok(rSync && rSync.length === 2950);
+    assert.strictEqual(rSync[0], 2, 'visible line 0 measured synchronously');
+    assert.strictEqual(rSync[2949], 4, 'off-screen line starts with estimate');
+    assert.ok(env.pendingCount() > 0, 'background chunking scheduled for 135k note');
+
+    env.flushDeferred();
+    assert.ok(reconciled.length > 0, 'onReconcile fires for 135k note after background chunk reconciliation');
+    const lastRows = reconciled[reconciled.length - 1];
+    assert.strictEqual(lastRows[2949], 2, 'off-screen line updated to exact 2 rows in reconciled snapshot');
   });
 })();
 
