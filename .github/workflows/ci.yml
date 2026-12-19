@@ -466,6 +466,56 @@ jobs:
             docs/AUTOTUNE_HISTORY.md
           retention-days: 7
 
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
+    outputs:
+      release_mac_zip_artifact: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+
+      - name: macOS Unit Tests
+        run: cargo test --locked -p syki-mac
+
+      - name: Build & Package macOS App Bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/build_mac.sh
+          mkdir -p dist-release-mac
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          else
+            VER="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+          fi
+          ZIP_NAME="syki-v${VER}-macos-arm64.zip"
+          ditto -c -k --keepParent dist/syki.app "dist-release-mac/${ZIP_NAME}"
+          (cd dist-release-mac && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS-macos-arm64.txt)
+          cat dist-release-mac/SHA256SUMS-macos-arm64.txt
+
+      - name: Upload macOS Release Artifact
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            dist-release-mac/syki-v*-macos-arm64.zip
+            dist-release-mac/SHA256SUMS-macos-arm64.txt
+          retention-days: 14
+          if-no-files-found: error
+
+
   commit-perf-history:
     needs: [node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates]
     if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'workflow_dispatch'
@@ -572,55 +622,6 @@ jobs:
               echo "Auto-merge already enabled, disabled in repo settings, or pending checks (exit ${merge_exit}): ${merge_output}"
             fi
           fi
-
-  build-macos:
-    runs-on: macos-latest
-    timeout-minutes: 20
-    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')
-    outputs:
-      release_mac_zip_artifact: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
-
-      - name: Rust Cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          cache-on-failure: true
-
-      - name: macOS Unit Tests
-        run: cargo test --locked -p syki-mac
-
-      - name: Build & Package macOS App Bundle
-        shell: bash
-        run: |
-          set -euo pipefail
-          bash scripts/build_mac.sh
-          mkdir -p dist-release-mac
-          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
-            VER="${GITHUB_REF_NAME#v}"
-          else
-            VER="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
-          fi
-          ZIP_NAME="syki-v${VER}-macos-arm64.zip"
-          ditto -c -k --keepParent dist/syki.app "dist-release-mac/${ZIP_NAME}"
-          (cd dist-release-mac && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS-macos-arm64.txt)
-          cat dist-release-mac/SHA256SUMS-macos-arm64.txt
-
-      - name: Upload macOS Release Artifact
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
-          path: |
-            dist-release-mac/syki-v*-macos-arm64.zip
-            dist-release-mac/SHA256SUMS-macos-arm64.txt
-          retention-days: 14
-          if-no-files-found: error
 
   publish-release:
     needs: [node-checks, rust-lint-and-test, build-release, build-macos, smoke-tests, perf-and-cli-gates]
