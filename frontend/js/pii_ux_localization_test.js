@@ -49,7 +49,10 @@ const { extractFunctionSource } = require('../../tests/helpers/source_extract.js
     'piiSwitchedToAskNotice',
     'piiLogModeAuto',
     'piiLogModeAsk',
-    'piiLogMaskedSummary'
+    'piiLogMaskedSummary',
+    'piiDictSaveNote',
+    'piiConfirmRemember',
+    'piiConfirmRememberDisabledNote'
   ];
   for (const key of enKeys) {
     const val = I18N.en[key];
@@ -558,6 +561,233 @@ function createPiiSandbox(lang, opts = {}) {
     });
     assert.equal(masked.hitCount, 1);
     assert.equal(masked.maskedText, 'Status update for [[PRJ_A]].');
+  }
+
+  // 2h. #pii-confirm-remember is unchecked & disabled when any item is unchecked, re-enabled when all re-checked,
+  // and only persists confirmMode='auto' when all items remain checked.
+  {
+    const fnHash = extractFunctionSource(appSrc, 'function computePayloadFnv1a64(');
+    const fnConfirm = extractFunctionSource(appSrc, 'async function showPiiConfirmModalAsync(');
+
+    const storageMap = Object.create(null);
+    const localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(storageMap, k) ? storageMap[k] : null),
+      setItem: (k, v) => { storageMap[k] = String(v); }
+    };
+    PiiMasker.saveMaskSettings(localStorage, {
+      enabled: true,
+      confirmMode: 'ask',
+      groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+    });
+
+    const createdInputs = [];
+    function makeMockEl(tag, id = '') {
+      const attrs = {};
+      const listeners = {};
+      const classes = new Set();
+      const el = {
+        tagName: String(tag || 'div').toUpperCase(),
+        id,
+        type: '',
+        textContent: '',
+        innerHTML: '',
+        value: '',
+        checked: false,
+        disabled: false,
+        style: {},
+        dataset: {},
+        children: [],
+        classList: {
+          add: (...c) => c.forEach((x) => classes.add(x)),
+          remove: (...c) => c.forEach((x) => classes.delete(x)),
+          contains: (x) => classes.has(x),
+          toggle: (x, force) => {
+            const want = force === undefined ? !classes.has(x) : !!force;
+            if (want) classes.add(x); else classes.delete(x);
+            return want;
+          }
+        },
+        setAttribute: (k, v) => { attrs[k] = String(v); },
+        getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        removeAttribute: (k) => { delete attrs[k]; },
+        appendChild: (c) => { el.children.push(c); return c; },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        removeEventListener: (ev, fn) => {
+          if (!listeners[ev]) return;
+          listeners[ev] = listeners[ev].filter((f) => f !== fn);
+        },
+        dispatch: (ev) => { (listeners[ev] || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
+        click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
+        focus: () => {}
+      };
+      if (el.tagName === 'INPUT') createdInputs.push(el);
+      return el;
+    }
+
+    const els = {
+      'pii-confirm-modal': makeMockEl('div', 'pii-confirm-modal'),
+      'pii-confirm-destination': makeMockEl('div', 'pii-confirm-destination'),
+      'pii-confirm-summary': makeMockEl('div', 'pii-confirm-summary'),
+      'pii-confirm-list': makeMockEl('div', 'pii-confirm-list'),
+      'pii-confirm-preview': makeMockEl('pre', 'pii-confirm-preview'),
+      'pii-confirm-preview-controls': makeMockEl('div', 'pii-confirm-preview-controls'),
+      'pii-confirm-preview-meta': makeMockEl('span', 'pii-confirm-preview-meta'),
+      'btn-pii-confirm-preview-toggle': makeMockEl('button', 'btn-pii-confirm-preview-toggle'),
+      'btn-pii-confirm-send': makeMockEl('button', 'btn-pii-confirm-send'),
+      'btn-pii-confirm-cancel': makeMockEl('button', 'btn-pii-confirm-cancel'),
+      'btn-pii-confirm-close': makeMockEl('button', 'btn-pii-confirm-close'),
+      'pii-confirm-remember': makeMockEl('input', 'pii-confirm-remember'),
+      'pii-confirm-remember-label': makeMockEl('label', 'pii-confirm-remember-label'),
+      'pii-confirm-remember-note': makeMockEl('div', 'pii-confirm-remember-note')
+    };
+    const docListeners = {};
+    const ctx = {
+      document: {
+        getElementById: (id) => els[id] || null,
+        createElement: (tag) => makeMockEl(tag),
+        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+        removeEventListener: (ev, fn) => {
+          if (!docListeners[ev]) return;
+          docListeners[ev] = docListeners[ev].filter((f) => f !== fn);
+        }
+      },
+      window: { PiiMasker, localStorage },
+      t: makeT('en'),
+      ensureModalHydrated: async () => {},
+      ensureFeature: async () => {},
+      formatPiiDestinationLabel: () => 'Destination model: gpt-4o',
+      setPredictStatus: () => {},
+      syncPiiMaskSettingsUi: () => {},
+      Promise,
+      Array,
+      String,
+      BigInt
+    };
+    vm.createContext(ctx);
+    vm.runInContext(fnHash + '\n' + fnConfirm + '\nthis.showPiiConfirmModalAsync = showPiiConfirmModalAsync;', ctx);
+
+    const payload = {
+      maskedText: 'Contact [[MAIL_A]] and [[ORG_A]]',
+      hitCount: 2,
+      mappings: [
+        { token: '[[MAIL_A]]', original: 'alice@example.com', category: 'email', count: 1 },
+        { token: '[[ORG_A]]', original: 'Acme Corp', category: 'org', count: 1 }
+      ]
+    };
+
+    // Case 1: unchecking an item unchecks & disables #pii-confirm-remember, shows note, keeps confirmMode='ask'
+    createdInputs.length = 0;
+    const p1 = ctx.showPiiConfirmModalAsync(payload);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(els['pii-confirm-remember'].disabled, false);
+    assert.equal(els['pii-confirm-remember-note'].classList.contains('hidden'), true);
+    assert.equal(els['pii-confirm-remember'].getAttribute('aria-describedby'), null);
+
+    // User checks remember first, then unchecks a false positive
+    els['pii-confirm-remember'].checked = true;
+    createdInputs[1].checked = false;
+    createdInputs[1].dispatch('change');
+    assert.equal(els['pii-confirm-remember'].checked, false, 'unchecking an item unchecks #pii-confirm-remember');
+    assert.equal(els['pii-confirm-remember'].disabled, true, 'unchecking an item disables #pii-confirm-remember');
+    assert.equal(els['pii-confirm-remember'].getAttribute('aria-describedby'), 'pii-confirm-remember-note');
+    assert.equal(els['pii-confirm-remember-label'].classList.contains('is-disabled'), true);
+    assert.equal(els['pii-confirm-remember-note'].classList.contains('hidden'), false);
+
+    // Re-checking all items re-enables #pii-confirm-remember and hides the note
+    createdInputs[1].checked = true;
+    createdInputs[1].dispatch('change');
+    assert.equal(els['pii-confirm-remember'].disabled, false, 're-checking all items re-enables #pii-confirm-remember');
+    assert.equal(els['pii-confirm-remember'].getAttribute('aria-describedby'), null);
+    assert.equal(els['pii-confirm-remember-label'].classList.contains('is-disabled'), false);
+    assert.equal(els['pii-confirm-remember-note'].classList.contains('hidden'), true);
+
+    // Uncheck again and send -> confirmMode stays 'ask'
+    createdInputs[1].checked = false;
+    createdInputs[1].dispatch('change');
+    els['btn-pii-confirm-send'].click();
+    const res1 = await p1;
+    assert.equal(res1.accepted, true);
+    assert.equal(PiiMasker.loadMaskSettings(localStorage).confirmMode, 'ask', 'confirmMode stays ask when an item is unchecked');
+
+    // Case 2: sending with all items checked and #pii-confirm-remember checked saves confirmMode='auto'
+    createdInputs.length = 0;
+    const p2 = ctx.showPiiConfirmModalAsync(payload);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(els['pii-confirm-remember'].disabled, false);
+    els['pii-confirm-remember'].checked = true;
+    els['btn-pii-confirm-send'].click();
+    const res2 = await p2;
+    assert.equal(res2.accepted, true);
+    assert.equal(PiiMasker.loadMaskSettings(localStorage).confirmMode, 'auto', 'confirmMode saves auto when all items remain checked');
+  }
+
+  // 2i. Dictionary add/remove invokes settingsModalController.updateDirtyUi() and isPiiDictionaryDirty() tracks diffs
+  {
+    const fnIsDirty = extractFunctionSource(appSrc, 'function isPiiDictionaryDirty(');
+    const fnRenderDict = extractFunctionSource(appSrc, 'function renderPiiDictionaryList(');
+    const fnAddDict = extractFunctionSource(appSrc, 'function addPendingPiiDictionaryEntry(');
+
+    const store = Object.create(null);
+    const localStorage = {
+      getItem: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+      setItem: (k, v) => { store[k] = String(v); }
+    };
+    let dirtyUpdateCalls = 0;
+    function makeNode(tag, id = '') {
+      const listeners = {};
+      const node = {
+        tagName: tag.toUpperCase(),
+        id,
+        className: '',
+        textContent: '',
+        value: '',
+        children: [],
+        set innerHTML(v) { if (v === '') node.children = []; },
+        get innerHTML() { return ''; },
+        setAttribute: () => {},
+        appendChild: (c) => { node.children.push(c); return c; },
+        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
+        focus: () => {}
+      };
+      return node;
+    }
+    const els = {
+      'cfg-pii-dict-term': makeNode('input', 'cfg-pii-dict-term'),
+      'cfg-pii-dict-category': makeNode('select', 'cfg-pii-dict-category'),
+      'cfg-pii-dict-list': makeNode('div', 'cfg-pii-dict-list')
+    };
+    els['cfg-pii-dict-category'].value = 'project';
+    const ctx = {
+      document: {
+        getElementById: (id) => els[id] || null,
+        createElement: (tag) => makeNode(tag)
+      },
+      window: { PiiMasker, localStorage },
+      settingsModalController: { updateDirtyUi: () => { dirtyUpdateCalls += 1; } },
+      t: makeT('en'),
+      Array,
+      String,
+      JSON
+    };
+    vm.createContext(ctx);
+    vm.runInContext(
+      'let pendingPiiDictionary = [];\n' +
+      fnIsDirty + '\n' + fnRenderDict + '\n' + fnAddDict +
+      '\nthis.isPiiDictionaryDirty = isPiiDictionaryDirty; this.addPendingPiiDictionaryEntry = addPendingPiiDictionaryEntry;',
+      ctx
+    );
+
+    assert.equal(ctx.isPiiDictionaryDirty(), false);
+    els['cfg-pii-dict-term'].value = 'Project Apollo';
+    ctx.addPendingPiiDictionaryEntry();
+    assert.equal(dirtyUpdateCalls, 1, 'adding entry calls updateDirtyUi()');
+    assert.equal(ctx.isPiiDictionaryDirty(), true, 'added entry marks dictionary dirty');
+
+    const removeBtn = els['cfg-pii-dict-list'].children[0].children[2];
+    removeBtn.click();
+    assert.equal(dirtyUpdateCalls, 2, 'removing entry calls updateDirtyUi()');
+    assert.equal(ctx.isPiiDictionaryDirty(), false, 'removing unsaved entry returns to clean state');
   }
 
   console.log('All pii_ux_localization tests passed.');
