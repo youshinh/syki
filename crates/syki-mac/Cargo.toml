@@ -1,0 +1,16 @@
+[package]
+name = "syki-mac"
+version.workspace = true
+edition.workspace = true
+description = "Minimal macOS WKWebView shell for syki (Phase 1 editor port)."
+
+[dependencies]
+syki-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+tao = "0.33"
+wry = "0.51"
+libc = "0.2.191"

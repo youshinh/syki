@@ -10,13 +10,6 @@ full = [
     "dep:memmap2",
     "dep:notify",
     "dep:sha2",
-    "windows/Win32_Security",
-    "windows/Win32_Security_Authorization",
-    "windows/Win32_Security_Cryptography",
-    "windows/Win32_Storage_FileSystem",
-    "windows/Win32_System_IO",
-    "windows/Win32_System_Memory",
-    "windows/Win32_System_Threading",
 ]
 test-helpers = []
 
@@ -30,12 +23,19 @@ chrono.workspace = true
 memmap2 = { workspace = true, optional = true }
 notify = { workspace = true, optional = true }
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 workspace = true
 features = [
     "Win32_Foundation",
     "Win32_System_Pipes",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
 ]
 
 [dev-dependencies]

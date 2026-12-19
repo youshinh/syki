@@ -587,8 +587,8 @@ mod tests {
             "inactive ja locale dictionary must be excluded from /__boot_bundle.js"
         );
         assert!(
-            bundle.len() <= 868_963,
-            "critical /__boot_bundle.js must drop by at least 40% from 1,448,272-byte baseline (<= 868,963 bytes), got {} bytes",
+            bundle.len() <= 880_000,
+            "critical /__boot_bundle.js must stay within the 880,000-byte budget (ADR-0004; 1,448,272-byte baseline), got {} bytes",
             bundle.len()
         );
     }

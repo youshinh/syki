@@ -1501,13 +1501,13 @@
   function onDeferredBootScriptsLoaded() {
     if (deferredBootPostInitDone) return;
     deferredBootPostInitDone = true;
+    initImmersiveExit();
+    makeAskBarFade();
+    makeCliBarFade();
     if (typeof document !== 'undefined') {
       if (deferredMenusHydrated) {
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
         if (typeof bindDeferredFormatSubmenu === 'function') bindDeferredFormatSubmenu();
-      }
-      if (typeof ensureImmersiveExitInitialized === 'function') {
-        ensureImmersiveExitInitialized();
       }
       if (window.A11y) {
         if (typeof window.A11y.init === 'function') window.A11y.init(document);
@@ -12417,7 +12417,6 @@
     invalidateCharPixelMirrors();
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
     if (isZen) {
-      if (!immersiveExitInitialized) ensureDeferredBootScripts().catch(() => {});
       // Show whatever shortcut is actually configured/effective (formatted for
       // the current platform), not a hardcoded string. The defaults are Shift+F11
       // (Windows/Linux) and Ctrl+Cmd+Z (macOS); Ctrl+Shift+Z is Redo everywhere.
@@ -12615,7 +12614,6 @@
     const on = isFullscreenNow();
     if (document.body.classList.contains('is-fullscreen') === on) return;
     document.body.classList.toggle('is-fullscreen', on);
-    if (on && !immersiveExitInitialized) ensureDeferredBootScripts().catch(() => {});
     const btn = document.getElementById('btn-fullscreen');
     if (btn) {
       btn.classList.toggle('active', on);
@@ -12625,10 +12623,11 @@
   window.addEventListener('resize', syncFullscreenState);
 
   // The round button that lowers from the top edge, near the middle, in Zen mode and full screen, and leaves them (js/immersive_exit.js).
-  let immersiveExitInitialized = false;
-  function ensureImmersiveExitInitialized() {
-    if (immersiveExitInitialized || !window.ImmersiveExit) return;
-    immersiveExitInitialized = true;
+  // js/immersive_exit.js is deferred out of the boot bundle: set up here when present, else once the deferred scripts land.
+  let immersiveExitReady = false;
+  function initImmersiveExit() {
+    if (immersiveExitReady || !window.ImmersiveExit) return;
+    immersiveExitReady = true;
     const immersiveExit = window.ImmersiveExit.create({
       document: document,
       window: window,
@@ -12642,7 +12641,7 @@
     });
     immersiveExit.ensure(); // in the page from the start, so that Tab can reach it too
   }
-  ensureImmersiveExitInitialized();
+  initImmersiveExit();
   document.addEventListener('fullscreenchange', syncFullscreenState);
 
   // --- Ask Bar (Ctrl+L): ask the built-in LLM about the selection, the current line or the whole note ---
@@ -12756,6 +12755,18 @@
   let lastInlineBarVoiceAt = 0;
 
   let askBarFade = null;
+  // js/panel_fade.js is deferred out of the boot bundle: built when the bar is bound, or once the deferred scripts land.
+  function makeAskBarFade() {
+    if (askBarFade || !window.PanelFade || !inlinePromptBar) return askBarFade;
+    askBarFade = window.PanelFade.create(inlinePromptBar, {
+      isOpen: isAskBarOpen,
+      close: () => closeInlinePromptBar(),
+      getValue: () => (inlinePromptInput ? inlinePromptInput.value : ''),
+      isBusy: () => askErrorShown || askConsentShown || !!(barVoice && barVoice.busy('ask')),
+      refocus: () => { if (inlinePromptInput) inlinePromptInput.focus(); }
+    });
+    return askBarFade;
+  }
   let inlinePromptBarA11y = null;
   let inlinePromptBarBound = false;
   let btnAiChoiceLite = null;
@@ -12815,13 +12826,7 @@
     inlinePromptLiteStatus = document.getElementById('inline-prompt-lite-status');
     inlinePromptLiteBar = document.getElementById('inline-prompt-lite-bar');
 
-    askBarFade = window.PanelFade && inlinePromptBar ? window.PanelFade.create(inlinePromptBar, {
-      isOpen: isAskBarOpen,
-      close: () => closeInlinePromptBar(),
-      getValue: () => (inlinePromptInput ? inlinePromptInput.value : ''),
-      isBusy: () => askErrorShown || askConsentShown || !!(barVoice && barVoice.busy('ask')),
-      refocus: () => { if (inlinePromptInput) inlinePromptInput.focus(); }
-    }) : null;
+    makeAskBarFade();
 
     if (typeof bindInlinePromptListeners === 'function') bindInlinePromptListeners();
     if (typeof bindInlineDiagramListeners === 'function') bindInlineDiagramListeners();
@@ -14738,6 +14743,17 @@
 
   let cliFilterBarBound = false;
   let cliBarFade = null;
+  function makeCliBarFade() {
+    if (cliBarFade || !window.PanelFade || !cliFilterBar) return cliBarFade;
+    cliBarFade = window.PanelFade.create(cliFilterBar, {
+      isOpen: () => !cliFilterBar.classList.contains('hidden'),
+      close: () => closeCliFilterBar(),
+      getValue: () => (cliFilterInput ? cliFilterInput.value : ''),
+      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(barVoice && barVoice.busy('cmd')),
+      refocus: () => { if (cliFilterInput && !cliFilterInput.disabled) cliFilterInput.focus(); }
+    });
+    return cliBarFade;
+  }
   let cliFilterBarA11y = null;
 
   function bindCliFilterBarOnce() {
@@ -14756,13 +14772,7 @@
     if (cliFilterBadge) {
       cliFilterBadge.addEventListener('click', toggleCommandBarMode);
     }
-    cliBarFade = window.PanelFade && cliFilterBar ? window.PanelFade.create(cliFilterBar, {
-      isOpen: () => !cliFilterBar.classList.contains('hidden'),
-      close: () => closeCliFilterBar(),
-      getValue: () => (cliFilterInput ? cliFilterInput.value : ''),
-      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(barVoice && barVoice.busy('cmd')),
-      refocus: () => { if (cliFilterInput && !cliFilterInput.disabled) cliFilterInput.focus(); }
-    }) : null;
+    makeCliBarFade();
     if (typeof bindCliFilterInputListeners === 'function') bindCliFilterInputListeners();
     if (barVoice && cliFilterInput && cliFilterBar) {
       barVoice.attach('cmd', {
@@ -14929,15 +14939,7 @@
   }
 
   // Ctrl+E: same as the ask bar; a running or generating command keeps it open.
-  if (cliFilterBar && !cliBarFade && window.PanelFade) {
-    cliBarFade = window.PanelFade.create(cliFilterBar, {
-      isOpen: () => !cliFilterBar.classList.contains('hidden'),
-      close: () => closeCliFilterBar(),
-      getValue: () => (cliFilterInput ? cliFilterInput.value : ''),
-      isBusy: () => isCliFilterRunning || isAiCliGenerating || !!(barVoice && barVoice.busy('cmd')),
-      refocus: () => { if (cliFilterInput && !cliFilterInput.disabled) cliFilterInput.focus(); }
-    });
-  }
+  makeCliBarFade();
 
   let voiceModulesInitialized = false;
   let pendingEarlyVoiceAfterDefer = false;
