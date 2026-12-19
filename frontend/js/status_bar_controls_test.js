@@ -1,7 +1,7 @@
 // Unit tests for contextual status bar controls:
-// 1. StatusAI popover cloud PII masking switch (hidden for local, shown and toggleable for cloud)
+// 1. StatusAI popover cloud PII masking switch & #stat-ai data-pii state (omitted for local, shown and toggleable for cloud)
 // 2. Guarded #stat-encoding popover contract & setEncoding() no-op on same encoding
-// 3. Contextual #stat-high-contrast and #stat-pii visibility contracts
+// 3. Contextual #stat-high-contrast and consolidated #stat-ai PII contracts
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -105,9 +105,9 @@ function makeFakeDom() {
 }
 
 (async () => {
-  // 1. StatusAI popover: local AI shows 2 switches (no PII switch); cloud AI shows 3 switches including PII switch.
+  // 1. StatusAI popover: local AI shows 2 switches (no PII switch, no data-pii); cloud AI shows 3 switches and surfaces data-pii/aria-label/title on #stat-ai.
   {
-    const { doc, win } = makeFakeDom();
+    const { doc, win, trigger } = makeFakeDom();
     let cfg = {
       text: { baseUrl: 'http://localhost:11434', model: 'gemma4:latest', apiKey: '' },
       autocomplete: { enabled: true },
@@ -131,6 +131,8 @@ function makeFakeDom() {
     });
 
     ctrl.refresh();
+    assert.strictEqual(trigger.getAttribute('data-pii'), null, 'local AI must omit data-pii on #stat-ai');
+    assert.strictEqual(trigger.getAttribute('aria-label'), null, 'local AI must omit cloud PII aria-label on #stat-ai');
     ctrl.open();
     const pop = doc.getElementById('status-ai-pop');
     assert.ok(pop && !pop.classList.contains('hidden'), 'popover opens for local AI');
@@ -140,6 +142,9 @@ function makeFakeDom() {
     // Switch to cloud AI endpoint
     cfg.text = { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' };
     ctrl.refresh();
+    assert.strictEqual(trigger.getAttribute('data-pii'), 'on', 'cloud AI with masking ON sets data-pii="on"');
+    assert.strictEqual(trigger.title, 'statAiTitleCloudPiiOn', 'cloud AI with masking ON uses ON tooltip');
+    assert.strictEqual(trigger.getAttribute('aria-label'), 'statAiAriaCloudPiiOn', 'cloud AI with masking ON uses ON aria-label');
     const switches = pop.querySelectorAll('[role=switch]');
     assert.strictEqual(switches.length, 3, 'cloud AI must show 3 switches including PII masking');
     const piiBtn = doc.getElementById('stat-ai-pii');
@@ -150,11 +155,16 @@ function makeFakeDom() {
     await new Promise((r) => setImmediate(r));
     assert.strictEqual(piiToggleCalls, 1, 'clicking PII switch invokes actions.pii');
     assert.strictEqual(piiBtn.getAttribute('aria-checked'), 'false', 'PII switch updates to OFF after async toggle');
+    assert.strictEqual(trigger.getAttribute('data-pii'), 'off', '#stat-ai updates to data-pii="off" after async toggle');
+    assert.strictEqual(trigger.title, 'statAiTitleCloudPiiOff', '#stat-ai updates tooltip to OFF after async toggle');
+    assert.strictEqual(trigger.getAttribute('aria-label'), 'statAiAriaCloudPiiOff', '#stat-ai updates aria-label to OFF after async toggle');
 
-    // Switch back to local AI: PII switch detaches cleanly
+    // Switch back to local AI: PII switch detaches cleanly and #stat-ai clears data-pii
     cfg.text = { baseUrl: 'http://localhost:11434', model: 'gemma4:latest', apiKey: '' };
     ctrl.refresh();
     assert.strictEqual(pop.querySelectorAll('[role=switch]').length, 2, 'switching back to local removes PII switch');
+    assert.strictEqual(trigger.getAttribute('data-pii'), null, 'switching back to local clears data-pii on #stat-ai');
+    assert.strictEqual(trigger.getAttribute('aria-label'), null, 'switching back to local clears cloud aria-label on #stat-ai');
     ctrl.close({ focus: true });
     console.log('PASS: StatusAI popover shows PII masking switch only for cloud endpoints and handles async toggles');
   }
@@ -184,6 +194,7 @@ function makeFakeDom() {
     assert.strictEqual(trigger.textContent, 'statAiInstalling:{"pct":42}', 'StatusAI renders localized download percentage');
     assert.strictEqual(trigger.classList.contains('status-ai-downloading'), true, 'downloading class applied');
     assert.strictEqual(trigger.classList.contains('status-ai-unset'), false, 'unset class cleared during download');
+    assert.strictEqual(trigger.getAttribute('data-pii'), null, 'data-pii cleared during download');
     assert.strictEqual(trigger.getAttribute('aria-haspopup'), null, 'aria-haspopup removed during download');
 
     // Clicking trigger during active download reopens Ask Bar progress instead of Settings or popover
@@ -211,16 +222,16 @@ function makeFakeDom() {
     console.log('PASS: StatusAI tracks active download percentage and routes clicks to Ask Bar progress');
   }
 
-  // 2. HTML & app.js contracts for #stat-high-contrast, #stat-pii, and guarded #stat-encoding popover
+  // 2. HTML & app.js contracts for #stat-high-contrast, consolidated #stat-ai PII, and guarded #stat-encoding popover
   {
     const frontendDir = path.resolve(__dirname, '..');
     const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
     const encodingPopoverHtml = fs.readFileSync(path.join(frontendDir, 'partials', 'encoding-popover.html'), 'utf8');
     const appJs = fs.readFileSync(path.join(frontendDir, 'js', 'app.js'), 'utf8');
 
-    // #stat-high-contrast and #stat-pii start hidden in markup
+    // #stat-high-contrast starts hidden in markup; standalone #stat-pii is removed in favor of #stat-ai
     assert.match(indexHtml, /id="stat-high-contrast"[^>]*class="[^"]*\bhidden\b/, '#stat-high-contrast must start hidden in index.html');
-    assert.match(indexHtml, /id="stat-pii"[^>]*class="[^"]*\bhidden\b/, '#stat-pii must start hidden in index.html');
+    assert.ok(!/id="stat-pii"/.test(indexHtml), 'standalone #stat-pii must be removed from index.html');
 
     // #stat-encoding has dialog popover ARIA attributes and #encoding-popover exists with all five options
     assert.match(indexHtml, /id="stat-encoding"[^>]*aria-haspopup="dialog"[^>]*aria-expanded="false"[^>]*aria-controls="encoding-popover"/, '#stat-encoding must expose popover ARIA attributes');
@@ -244,9 +255,9 @@ function makeFakeDom() {
     const hcFn = appJs.match(/function renderHighContrastStatus\([\s\S]*?\n  \}/);
     assert.ok(hcFn && /statHighContrast\.classList\.toggle\('hidden',\s*!on\)/.test(hcFn[0]), 'renderHighContrastStatus must hide #stat-high-contrast when off');
 
-    // renderPiiStatus hides #stat-pii when !isCloudEndpoint(config && config.text)
-    const piiFn = appJs.match(/function renderPiiStatus\(\)\s*\{[\s\S]*?\n  \}/);
-    assert.ok(piiFn && /isCloudEndpoint\(config && config\.text\)/.test(piiFn[0]) && /statPii\.classList\.toggle\('hidden',\s*!cloud\)/.test(piiFn[0]), 'renderPiiStatus must hide #stat-pii for non-cloud endpoints');
+    // refreshStatusAI surfaces cloud PII state via data-pii on #stat-ai using isCloudEndpoint(textCfg)
+    const refreshAiFn = appJs.match(/function refreshStatusAI\(\)\s*\{[\s\S]*?\n  \}/);
+    assert.ok(refreshAiFn && /isCloudEndpoint\(textCfg\)/.test(refreshAiFn[0]) && /trigger\.setAttribute\('data-pii'/.test(refreshAiFn[0]), 'refreshStatusAI must surface cloud PII state on #stat-ai');
 
     // Extract and execute setEncoding() directly to verify guarded mutation semantics
     const setEncMatch = appJs.match(/function setEncoding\(nextEncoding\)\s*\{[\s\S]*?\n  \}/);

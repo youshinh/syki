@@ -1,8 +1,8 @@
-// Status bar PII masking shield toggle & settings modal synchronization.
+// Consolidated status bar AI PII masking toggle (#stat-ai + #status-ai-pop #stat-ai-pii) & settings modal synchronization.
 import { assert, click, waitHidden, waitShown } from './lib.mjs';
 
 export default {
-  title: 'status bar PII shield toggle & settings sync',
+  title: 'status bar AI PII toggle & settings sync',
   session: {
     notes: [{ title: 'pii.md', content: 'hello\n' }],
     config: {
@@ -15,19 +15,34 @@ export default {
   },
 
   async run(s, t) {
-    t.step('shield icon starts active (ON)');
-    const pressed0 = await s.ev("document.getElementById('stat-pii').getAttribute('aria-pressed')");
-    const cls0 = await s.ev("document.getElementById('stat-pii').className");
-    assert.equal(pressed0, 'true');
-    assert.ok(!cls0.includes('status-disabled'), `expected active shield, got: ${cls0}`);
+    t.step('#stat-pii is absent and #stat-ai starts with cloud PII masking ON');
+    const statPiiExists = await s.ev("Boolean(document.getElementById('stat-pii'))");
+    assert.equal(statPiiExists, false, 'standalone #stat-pii button must not exist');
+    const pii0 = await s.ev("document.getElementById('stat-ai').getAttribute('data-pii')");
+    const aria0 = await s.ev("document.getElementById('stat-ai').getAttribute('aria-label') || ''");
+    const title0 = await s.ev("document.getElementById('stat-ai').title || ''");
+    assert.equal(pii0, 'on');
+    assert.ok(aria0.includes('ON'), `expected ON in #stat-ai aria-label, got: ${aria0}`);
+    assert.ok(title0.includes('ON'), `expected ON in #stat-ai title, got: ${title0}`);
 
-    t.step('clicking shield toggles PII masking OFF');
-    await click(s, 'stat-pii');
-    await s.waitFor("document.getElementById('stat-pii').getAttribute('aria-pressed') === 'false'");
-    const cls1 = await s.ev("document.getElementById('stat-pii').className");
-    assert.ok(cls1.includes('status-disabled'), `expected disabled shield, got: ${cls1}`);
+    t.step('opening #status-ai-pop and toggling #stat-ai-pii turns PII masking OFF');
+    await click(s, 'stat-ai');
+    await waitShown(s, 'status-ai-pop');
+    const checked0 = await s.ev("document.getElementById('stat-ai-pii').getAttribute('aria-checked')");
+    assert.equal(checked0, 'true');
+
+    await click(s, 'stat-ai-pii');
+    await s.waitFor("document.getElementById('stat-ai-pii').getAttribute('aria-checked') === 'false'");
+    await s.waitFor("document.getElementById('stat-ai').getAttribute('data-pii') === 'off'");
+    const aria1 = await s.ev("document.getElementById('stat-ai').getAttribute('aria-label') || ''");
+    const title1 = await s.ev("document.getElementById('stat-ai').title || ''");
+    assert.ok(aria1.includes('OFF'), `expected OFF in #stat-ai aria-label, got: ${aria1}`);
+    assert.ok(title1.includes('OFF'), `expected OFF in #stat-ai title, got: ${title1}`);
     const storedOff = await s.ev("JSON.parse(localStorage.getItem('syki_pii_mask_settings_v1')).enabled");
     assert.equal(storedOff, false);
+
+    await s.key('Escape');
+    await waitHidden(s, 'status-ai-pop');
 
     t.step('settings modal reflects OFF state and saves ON state back');
     await click(s, 'btn-settings');
@@ -47,10 +62,15 @@ export default {
     await click(s, 'btn-save-settings');
     await waitHidden(s, 'settings-modal');
 
-    await s.waitFor("document.getElementById('stat-pii').getAttribute('aria-pressed') === 'true'");
-    const cls2 = await s.ev("document.getElementById('stat-pii').className");
-    assert.ok(!cls2.includes('status-disabled'), `expected active shield after save, got: ${cls2}`);
+    await s.waitFor("document.getElementById('stat-ai').getAttribute('data-pii') === 'on'");
+    const aria2 = await s.ev("document.getElementById('stat-ai').getAttribute('aria-label') || ''");
+    assert.ok(aria2.includes('ON'), `expected ON in #stat-ai aria-label after save, got: ${aria2}`);
     const storedOn = await s.ev("JSON.parse(localStorage.getItem('syki_pii_mask_settings_v1')).enabled");
     assert.equal(storedOn, true);
+
+    await click(s, 'stat-ai');
+    await waitShown(s, 'status-ai-pop');
+    const checked2 = await s.ev("document.getElementById('stat-ai-pii').getAttribute('aria-checked')");
+    assert.equal(checked2, 'true');
   },
 };
