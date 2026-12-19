@@ -228,3 +228,85 @@ test('recordCorrection updates history entry and subsequent routeIntent payload 
   const updated = IntentRouter.loadHistory(storage);
   assert.ok(updated.some((h) => h.id === 'missing_id' && h.correctedTo === 'ask_ai' && h.route === 'run_cli'));
 });
+
+test('routeIntent checks saved corrections before matchFastRule and bypasses queryDecision', async () => {
+  const storage = makeMemoryStorage();
+  let decisionCalls = 0;
+
+  // Initial submission matches fast rule (run_cli via "curl")
+  const first = await IntentRouter.routeIntent({
+    input: 'Explain how curl handles HTTP/2 redirects',
+    uiState: { source: 'bar_text', hasSelection: false, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage,
+    queryDecision: async () => {
+      decisionCalls++;
+      return { choiceId: 'run_cli', by: 'decision', ok: true };
+    }
+  });
+  assert.equal(first.route, 'run_cli');
+  assert.equal(first.by, 'rule');
+  assert.ok(first.historyId);
+  assert.equal(decisionCalls, 0);
+
+  // User clicks "Ask AI instead"
+  assert.equal(IntentRouter.recordCorrection(first.historyId, 'ask_ai', storage), true);
+
+  // Repeating the same prompt (even with extra whitespace / different casing) honors saved correction
+  const repeated = await IntentRouter.routeIntent({
+    input: '  explain how   CURL handles HTTP/2 redirects ',
+    uiState: { source: 'bar_text', hasSelection: false, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage,
+    queryDecision: async () => {
+      decisionCalls++;
+      throw new Error('queryDecision must not be called when a saved correction matches');
+    }
+  });
+  assert.equal(repeated.route, 'ask_ai');
+  assert.equal(repeated.by, 'correction');
+  assert.equal(repeated.historyId, first.historyId);
+  assert.equal(decisionCalls, 0);
+
+  // Most recent correction wins if the user overrides again
+  IntentRouter.recordIntent({
+    id: 'ih_newer',
+    text: 'Explain how curl handles HTTP/2 redirects',
+    route: 'ask_ai',
+    by: 'correction',
+    correctedTo: 'diagram'
+  }, storage);
+  const newest = await IntentRouter.routeIntent({
+    input: 'Explain how curl handles HTTP/2 redirects',
+    uiState: { source: 'bar_text', hasSelection: false, rightPane: 'closed', agentRunning: false },
+    enabled: true,
+    storage
+  });
+  assert.equal(newest.route, 'diagram');
+  assert.equal(newest.by, 'correction');
+  assert.equal(newest.historyId, 'ih_newer');
+
+  // Slash and @ commands must still bypass intent routing even if history exists
+  IntentRouter.recordIntent({
+    id: 'ih_slash',
+    text: '/summarize',
+    route: 'ask_ai',
+    by: 'correction',
+    correctedTo: 'diagram'
+  }, storage);
+  const slashRes = await IntentRouter.routeIntent({
+    input: '/summarize',
+    enabled: true,
+    storage
+  });
+  assert.equal(slashRes.route, 'ask_ai');
+  assert.equal(slashRes.by, 'bypass');
+
+  const atRes = await IntentRouter.routeIntent({
+    input: '@skill check curl',
+    enabled: true,
+    storage
+  });
+  assert.equal(atRes.route, 'ask_ai');
+  assert.equal(atRes.by, 'bypass');
+});

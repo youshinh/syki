@@ -1790,7 +1790,7 @@ function makeMockEnv() {
       ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
       ptySuggestDirs: async () => [{ path: '/repo/syki', label: 'syki', reason: 'note' }],
       ptyRecentSessions: async () => [
-        { id: 'cc-1', preset: 'cc', dir: '/repo/syki', label: 'fix', status: 'dormant' }
+        { id: 'shell-1', preset: 'shell', dir: '/repo/syki', label: 'fix', status: 'dormant' }
       ],
       ptyStartWithOptions: async (explicitId, preset, dir, label) => {
         startAttempts++;
@@ -3674,6 +3674,418 @@ function makeMockEnv() {
 
     passed++;
     console.log('PASS: directory mismatch with active shell terminal enforces AI preset selection, worktree isolation, and missing-agent guard');
+  }
+
+  {
+    const env = makeMockEnv();
+    const writes = [];
+    const shown = [];
+    const copied = [];
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      startupReadyDelayMs: 0,
+      submitDelayMs: 0,
+      showMessage: (msg, duration, opts) => { shown.push({ msg, duration, opts }); },
+      copyTextToClipboard: async (text) => { copied.push(text); return true; },
+      backend: {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'shell']),
+        ptyStartWithOptions: async (_e, preset, dir) => JSON.stringify({ id: 'sess-pending-1', preset, dir }),
+        ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      }
+    });
+
+    const prompt = 'Fix failing intent router tests in frontend/js';
+    await ctrl.openPane(env.root, { pendingPrompt: prompt });
+    assert.strictEqual(ctrl.getPendingPrompt(), prompt, 'openPane must stage pendingPrompt when no session is running');
+
+    // Launcher must render the pending prompt banner with Copy and Dismiss buttons
+    const launcher = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    assert.ok(launcher, 'launcher element must exist');
+    const findByClass = (node, cls) => {
+      if (!node) return null;
+      if (node.className && String(node.className).split(/\s+/).includes(cls)) return node;
+      for (const ch of (node.children || [])) {
+        const hit = findByClass(ch, cls);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const pendingTextEl = findByClass(launcher, 'agent-launcher-pending-text');
+    assert.ok(pendingTextEl, 'launcher must show pending prompt text');
+    assert.strictEqual(pendingTextEl.textContent, prompt);
+
+    const copyBtn = findByClass(launcher, 'agent-launcher-pending-copy');
+    assert.ok(copyBtn, 'launcher banner must include Copy button');
+    copyBtn.onclick();
+    assert.deepStrictEqual(copied, [prompt]);
+
+    // Starting a session must NOT auto-inject into PTY, must clear pendingPrompt, and must show confirmation toast
+    await ctrl.startSession('cc', '/repo');
+    assert.strictEqual(writes.length, 0, 'must never auto-inject pending prompt into PTY on session start');
+    assert.strictEqual(ctrl.getPendingPrompt(), '', 'pending prompt must be cleared once handed off to confirmation toast');
+    assert.strictEqual(shown.length, 1);
+    assert.strictEqual(shown[0].duration, 0);
+    const sendAction = shown[0].opts && Array.isArray(shown[0].opts.actions) ? shown[0].opts.actions[0] : null;
+    assert.ok(sendAction && typeof sendAction.onClick === 'function', 'confirmation toast must offer Send to Agent action');
+
+    sendAction.onClick();
+    assert.strictEqual(writes.length, 1);
+    assert.strictEqual(writes[0].id, 'sess-pending-1');
+    assert.strictEqual(writes[0].text, TP.bracketedPaste(prompt));
+
+    passed++;
+    console.log('PASS: openPane pendingPrompt stages in launcher and offers explicit Send to Agent confirmation after session start');
+  }
+
+  // Test: ensureAvailablePresets({ force: true }) bypasses cache, updates on success, and preserves cache on failure
+  {
+    const env = makeMockEnv();
+    let probeCount = 0;
+    let mode = 'initial';
+    const backend = {
+      ptyAvailablePresets: async () => {
+        probeCount++;
+        if (mode === 'initial') return JSON.stringify(['shell', 'cmd']);
+        if (mode === 'fail') throw new Error('probe failed');
+        return JSON.stringify(['cc', 'shell', 'cmd']);
+      }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+
+    const first = await ctrl.ensureAvailablePresets();
+    assert.deepStrictEqual(first, ['shell', 'cmd']);
+    assert.strictEqual(probeCount, 1);
+
+    // Non-forced call reuses cache
+    const cached = await ctrl.ensureAvailablePresets();
+    assert.deepStrictEqual(cached, ['shell', 'cmd']);
+    assert.strictEqual(probeCount, 1);
+
+    // Forced call that fails preserves previous cache
+    mode = 'fail';
+    const preserved = await ctrl.ensureAvailablePresets({ force: true });
+    assert.deepStrictEqual(preserved, ['shell', 'cmd']);
+    assert.strictEqual(probeCount, 2);
+
+    // Forced call that succeeds updates cache
+    mode = 'installed';
+    const refreshed = await ctrl.ensureAvailablePresets({ force: true });
+    assert.deepStrictEqual(refreshed, ['cc', 'shell', 'cmd']);
+    assert.strictEqual(probeCount, 3);
+
+    // Subsequent non-forced call returns updated cache
+    const afterRefresh = await ctrl.ensureAvailablePresets();
+    assert.deepStrictEqual(afterRefresh, ['cc', 'shell', 'cmd']);
+    assert.strictEqual(probeCount, 3);
+
+    passed++;
+    console.log('PASS: ensureAvailablePresets({ force: true }) refreshes cache on success and preserves previous cache on failure');
+  }
+
+  // Test: reopening showLauncher forces fresh availability check so newly installed CLI becomes launchable
+  {
+    const env = makeMockEnv();
+    let available = ['shell', 'cmd'];
+    let probeCount = 0;
+    const backend = {
+      ptyAvailablePresets: async () => {
+        probeCount++;
+        return JSON.stringify(available);
+      },
+      ptySuggestDirs: async () => [{ path: '/repo/app', label: 'app', reason: 'cwd' }],
+      ptyRecentSessions: async () => []
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.showLauncher(env.root);
+    assert.strictEqual(probeCount, 1);
+
+    let launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    let card = launcherEl.children[0];
+    let cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    let guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
+    let startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
+      .children.find((c) => c.className && c.className.includes('primary'));
+
+    // Select unavailable Claude Code -> guidance shown, Launch disabled
+    cliRow.children[0].onclick();
+    assert.strictEqual(cliRow.children[0]._attrs['data-available'], 'false');
+    assert.strictEqual(guideEl.classList.contains('hidden'), false);
+    assert.strictEqual(startBtn.disabled, true);
+
+    // User installs Claude Code and reopens launcher without restarting app
+    ctrl.hideLauncher();
+    available = ['cc', 'shell', 'cmd'];
+    await ctrl.showLauncher(env.root);
+    assert.strictEqual(probeCount, 2, 'reopening showLauncher must force a fresh ptyAvailablePresets probe');
+
+    card = launcherEl.children[0];
+    cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
+    startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
+      .children.find((c) => c.className && c.className.includes('primary'));
+
+    assert.strictEqual(cliRow.children[0]._attrs['data-available'], 'true');
+    assert.strictEqual(guideEl.classList.contains('hidden'), true, 'guidance must hide once selected preset is installed');
+    assert.strictEqual(startBtn.disabled, false, 'Launch must be enabled once preset is installed');
+
+    passed++;
+    console.log('PASS: reopening showLauncher refreshes availability and enables newly installed CLI');
+  }
+
+  // Test: Copy button copies runnable install commands with EN/JA feedback and hides for non-command prose (agy)
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const vm = require('vm');
+    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
+
+    for (const [lang, expectedCopy, expectedCopied] of [
+      ['en', 'Copy', 'Copied'],
+      ['ja', 'コピー', 'コピーしました']
+    ]) {
+      const env = makeMockEnv();
+      const copied = [];
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
+        ptySuggestDirs: async () => [],
+        ptyRecentSessions: async () => []
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        copyTextToClipboard: async (text) => { copied.push(text); return true; },
+        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+      });
+      await ctrl.showLauncher(env.root);
+
+      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+      const card = launcherEl.children[0];
+      const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+      const guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
+      const guideActions = guideEl.children.find((c) => c.className === 'agent-preset-guidance-actions');
+      const copyBtn = guideActions.children[0];
+
+      // Claude Code has runnable install command -> Copy visible and copies command
+      cliRow.children[0].onclick();
+      assert.strictEqual(copyBtn.classList.contains('hidden'), false, 'Copy button must be visible for cc');
+      assert.strictEqual(copyBtn.textContent, expectedCopy);
+      await copyBtn.onclick();
+      assert.deepStrictEqual(copied, ['npm install -g @anthropic-ai/claude-code']);
+      assert.strictEqual(copyBtn.textContent, expectedCopied, `Copy button must show ${lang} copied feedback`);
+
+      // Switching to Codex resets copied label and copies Codex command
+      cliRow.children[1].onclick();
+      assert.strictEqual(copyBtn.classList.contains('hidden'), false, 'Copy button must be visible for codex');
+      assert.strictEqual(copyBtn.textContent, expectedCopy, 'switching preset must reset copied feedback');
+      await copyBtn.onclick();
+      assert.strictEqual(copied[1], 'npm install -g @openai/codex');
+      assert.strictEqual(copyBtn.textContent, expectedCopied);
+
+      // Switching to Agy (prose instruction) hides Copy button
+      cliRow.children[2].onclick();
+      assert.strictEqual(copyBtn.classList.contains('hidden'), true, 'Copy button must be hidden for non-command prose (agy)');
+    }
+
+    passed++;
+    console.log('PASS: Copy button copies runnable install commands with EN/JA feedback and hides for agy prose');
+  }
+
+  // Test: Re-check updates presets, guide, Launch, and Resume rows in place, preserves dir/error, and guards stale responses
+  {
+    const env = makeMockEnv();
+    let probeCount = 0;
+    let releaseRecheck = null;
+    let nextPresets = ['shell', 'cmd'];
+    const backend = {
+      ptyAvailablePresets: () => {
+        probeCount++;
+        if (probeCount === 2) {
+          return new Promise((resolve) => {
+            releaseRecheck = () => resolve(JSON.stringify(nextPresets));
+          });
+        }
+        return Promise.resolve(JSON.stringify(nextPresets));
+      },
+      ptySuggestDirs: async () => [
+        { path: '/repo/first', label: 'first', reason: 'cwd' },
+        { path: '/repo/second', label: 'second', reason: 'note' }
+      ],
+      ptyRecentSessions: async () => [
+        { id: 'cc-1', preset: 'cc', dir: '/repo/second', label: 'work', status: 'dormant' }
+      ]
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.showLauncher(env.root, { error: new Error('previous notice'), presetId: 'cc' });
+
+    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+    const card = launcherEl.children[0];
+    const errorBanner = card.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    const guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
+    const recheckBtn = guideEl.children.find((c) => c.className === 'agent-preset-guidance-actions').children[1];
+    const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+    const histList = card.children.find((c) => c.className === 'agent-history-list');
+    const resumeStateBadge = histList.children[0].children[1];
+    const resumeBtn = histList.children[0].children[2];
+    const startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
+      .children.find((c) => c.className && c.className.includes('primary'));
+    let startFocused = false;
+    startBtn.focus = () => { startFocused = true; };
+
+    // Pick second folder and select unavailable Claude Code
+    dirList.children[1].onclick();
+    cliRow.children[0].onclick();
+    assert.strictEqual(guideEl.classList.contains('hidden'), false);
+    assert.strictEqual(startBtn.disabled, true);
+    assert.strictEqual(resumeBtn.disabled, true);
+    assert.strictEqual(resumeStateBadge.textContent, 'Not installed');
+    assert.strictEqual(errorBanner.classList.contains('hidden'), false);
+
+    // Click Re-check -> button disables with Checking...
+    nextPresets = ['cc', 'shell', 'cmd'];
+    const pRecheck = recheckBtn.onclick();
+    assert.strictEqual(recheckBtn.disabled, true, 'Re-check button must be disabled while checking');
+    assert.strictEqual(recheckBtn.textContent, 'Checking...');
+    assert.strictEqual(probeCount, 2);
+
+    // Complete Re-check -> updates presets, hides guide, enables Launch & Resume, preserves folder & error banner
+    releaseRecheck();
+    await pRecheck;
+    assert.strictEqual(recheckBtn.disabled, false);
+    assert.strictEqual(recheckBtn.textContent, 'Re-check');
+    assert.strictEqual(cliRow.children[0]._attrs['data-available'], 'true');
+    assert.strictEqual(cliRow.children[0].children.length, 1, 'Not installed badge must be removed from preset button');
+    assert.strictEqual(guideEl.classList.contains('hidden'), true, 'guide must hide after preset becomes available');
+    assert.strictEqual(startBtn.disabled, false, 'Launch must enable after Re-check');
+    assert.strictEqual(startFocused, true, 'focus should move to Launch when guide hides after Re-check');
+    assert.strictEqual(resumeBtn.disabled, false, 'Resume row must re-enable after Re-check');
+    assert.strictEqual(resumeStateBadge.textContent, 'dormant', 'Resume row badge must restore dormant status');
+    assert.strictEqual(dirList.children[1]._attrs['aria-pressed'], 'true', 'selected folder must be preserved across Re-check');
+    assert.strictEqual(errorBanner.classList.contains('hidden'), false, 'error banner state must be preserved across Re-check');
+
+    // Stale Re-check response after hideLauncher must be ignored
+    const envStale = makeMockEnv();
+    let releaseStale = null;
+    let staleCalls = 0;
+    const ctrlStale = TP.createController({
+      doc: envStale.doc,
+      win: envStale.win,
+      backend: {
+        ptyAvailablePresets: () => {
+          staleCalls++;
+          if (staleCalls === 1) return Promise.resolve(JSON.stringify(['shell', 'cmd']));
+          return new Promise((resolve) => {
+            releaseStale = () => resolve(JSON.stringify(['cc', 'shell', 'cmd']));
+          });
+        }
+      }
+    });
+    await ctrlStale.showLauncher(envStale.root);
+    const staleCard = envStale.root.children.find((c) => c.className && c.className.includes('agent-launcher')).children[0];
+    const staleCliRow = staleCard.children.find((c) => c.className === 'agent-preset-grid');
+    const staleGuide = staleCard.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
+    const staleRecheck = staleGuide.children.find((c) => c.className === 'agent-preset-guidance-actions').children[1];
+    staleCliRow.children[0].onclick();
+    const pStale = staleRecheck.onclick();
+    ctrlStale.hideLauncher();
+    releaseStale();
+    await pStale;
+    assert.strictEqual(staleCliRow.children[0]._attrs['data-available'], 'false', 'stale Re-check must not mutate closed launcher DOM');
+
+    passed++;
+    console.log('PASS: Re-check updates launcher in place, preserves folder/error, and ignores stale results after close');
+  }
+
+  // Test: unavailable recent session Resume stays disabled even after another launch attempt toggles setLauncherBusy(false)
+  {
+    const env = makeMockEnv();
+    let spawnCount = 0;
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
+      ptySuggestDirs: async () => [{ path: '/repo/demo', label: 'demo', reason: 'cwd' }],
+      ptyRecentSessions: async () => [
+        { id: 'cc-1', preset: 'cc', dir: '/repo/demo', label: 'missing-cli', status: 'dormant' },
+        { id: 'sh-1', preset: 'shell', dir: '/repo/demo', label: 'ok-cli', status: 'closed' }
+      ],
+      ptyStartWithOptions: async () => {
+        spawnCount++;
+        throw new Error('temporary launch failure');
+      }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.showLauncher(env.root);
+
+    const card = env.root.children.find((c) => c.className && c.className.includes('agent-launcher')).children[0];
+    const histList = card.children.find((c) => c.className === 'agent-history-list');
+    const missingBadge = histList.children[0].children[1];
+    const missingResumeBtn = histList.children[0].children[2];
+    const okBadge = histList.children[1].children[1];
+    const okResumeBtn = histList.children[1].children[2];
+    const startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
+      .children.find((c) => c.className && c.className.includes('primary'));
+
+    assert.strictEqual(missingBadge.textContent, 'Not installed');
+    assert.strictEqual(missingResumeBtn.disabled, true);
+    assert.strictEqual(okBadge.textContent, 'closed');
+    assert.strictEqual(okResumeBtn.disabled, false);
+
+    // Clicking disabled Resume must not spawn
+    await missingResumeBtn.onclick();
+    assert.strictEqual(spawnCount, 0);
+
+    // Failing Launch toggles setLauncherBusy(true) then setLauncherBusy(false): unavailable Resume must stay disabled
+    await startBtn.onclick();
+    assert.strictEqual(spawnCount, 1);
+    assert.strictEqual(missingResumeBtn.disabled, true, 'unavailable Resume must remain disabled after setLauncherBusy(false)');
+    assert.strictEqual(okResumeBtn.disabled, false, 'available Resume must re-enable after setLauncherBusy(false)');
+
+    passed++;
+    console.log('PASS: unavailable recent session Resume stays disabled across click and setLauncherBusy(false)');
+  }
+
+  // Test: rejected backend.ptyPickFolder displays error in errorBanner with Dismiss and Retry
+  {
+    const env = makeMockEnv();
+    let pickAttempts = 0;
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['shell', 'cmd']),
+      ptySuggestDirs: async () => [{ path: '/repo/init', label: 'init', reason: 'cwd' }],
+      ptyRecentSessions: async () => [],
+      ptyPickFolder: async () => {
+        pickAttempts++;
+        if (pickAttempts === 1) throw new Error('COM dialog unavailable');
+        return '/repo/picked-retry';
+      }
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.showLauncher(env.root);
+
+    const card = env.root.children.find((c) => c.className && c.className.includes('agent-launcher')).children[0];
+    const errorBanner = card.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const errorMsg = errorBanner.children[0];
+    const retryBtn = errorBanner.children[1].children[0];
+    const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
+    const browseBtn = actions.children[0];
+    const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+
+    await browseBtn.onclick();
+    assert.strictEqual(pickAttempts, 1);
+    assert.strictEqual(errorBanner.classList.contains('hidden'), false, 'errorBanner must appear when ptyPickFolder rejects');
+    assert.ok(errorMsg.textContent.includes('Could not open the folder picker.'), 'errorBanner must show folder picker error');
+    assert.ok(errorMsg.textContent.includes('COM dialog unavailable'), 'errorBanner should include error detail');
+
+    // Retry succeeds, clears error banner, and adds picked folder
+    await retryBtn.onclick();
+    assert.strictEqual(pickAttempts, 2);
+    assert.strictEqual(errorBanner.classList.contains('hidden'), true, 'errorBanner must clear after Retry succeeds');
+    assert.ok(collectText(dirList).includes('/repo/picked-retry'), 'picked folder must be added after Retry succeeds');
+
+    passed++;
+    console.log('PASS: rejected ptyPickFolder surfaces error in errorBanner with working Retry');
   }
 
   console.log('\n' + passed + ' passed, 0 failed');

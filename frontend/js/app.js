@@ -608,6 +608,12 @@
       window.LineGutter.invalidate(editorEl);
       if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
     }
+    if (editorEl && editorEl.__sykiVirtualEditor && typeof editorEl.__sykiVirtualEditor.invalidateMetrics === 'function') {
+      editorEl.__sykiVirtualEditor.invalidateMetrics();
+    }
+    if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.invalidateMetrics === 'function') {
+      editorSecondary.__sykiVirtualEditor.invalidateMetrics();
+    }
     scheduleUpdateLineNumbers();
     scheduleUpdateSecondaryLineNumbers();
   }
@@ -662,13 +668,13 @@
     editor.scrollTop = targetScroll;
     if (editor === editorSecondary) {
       cachedSecondaryScrollTop = targetScroll;
-      if (secondaryLineNumbers) {
+      if (secondaryLineNumbers && !(editorSecondary && editorSecondary.__sykiVirtualEditor)) {
         secondaryLineNumbers.scrollTop = targetScroll;
         lastSyncedSecondaryGutterScrollTop = targetScroll;
       }
     } else {
       cachedPrimaryScrollTop = targetScroll;
-      if (lineNumbersEl) {
+      if (lineNumbersEl && !(editorEl && editorEl.__sykiVirtualEditor)) {
         lineNumbersEl.scrollTop = targetScroll;
         lastSyncedPrimaryGutterScrollTop = targetScroll;
       }
@@ -946,8 +952,8 @@
     renderImeStatus();
     renderPiiStatus();
     updateActionStatus();
-    if (btnTogglePreview) btnTogglePreview.title = isPreviewMode ? t('edit') : t('togglePreviewTitle');
-    if (btnToggleSplit) btnToggleSplit.title = t('splitViewTitle');
+    if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
+    if (btnToggleSplit) btnToggleSplit.title = formatTitleWithShortcut(t('splitViewTitle'), 'toggleSplit');
     if (btnHeaderOverflow) {
       const moreLabel = t('headerMoreActionsTitle');
       btnHeaderOverflow.title = moreLabel;
@@ -2285,7 +2291,12 @@
   }
 
   function recordAutoHistory(editor, tab, selStart, selEnd) {
-    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) return;
+    if (!tabUndoHistory || !editor || !tab || isComposing || isApplyingUndoRedo || suppressAutoHistoryDepth > 0) {
+      if ((isApplyingUndoRedo || suppressAutoHistoryDepth > 0) && editor && editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.consumeLastEdit === 'function') {
+        editor.__sykiVirtualEditor.consumeLastEdit();
+      }
+      return;
+    }
     const bi = pendingBeforeInput.get(editor);
     const hasBi = !!(bi && bi.active);
     if (hasBi) bi.active = false;
@@ -2324,6 +2335,9 @@
 
   function recordAtomicTabEdit(editor, beforeText, selBefore) {
     if (!tabUndoHistory || !editor) return;
+    if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.consumeLastEdit === 'function') {
+      editor.__sykiVirtualEditor.consumeLastEdit();
+    }
     const tabId = getTabIdForEditor(editor);
     if (!tabId || editor.value === beforeText) return;
     tabUndoHistory.record(tabId, editor.value, {
@@ -4447,6 +4461,117 @@
   const GUTTER_BLOCK_LINES = 1000;
   const lineGutters = new WeakMap(); // gutter element -> { blocks: [<div>], lines: rendered line count }
 
+  // Virtualized line gutter: renders only visible + overscan line numbers from VirtualEditor's
+  // unified viewport window inside a single fixed-height viewport container translated with translate3d.
+  function renderVirtualLineGutter(el, vp) {
+    if (!el || !vp) return false;
+    let gutter = lineGutters.get(el);
+    if (!gutter || !gutter.virtual) {
+      const vpEl = document.createElement('div');
+      vpEl.className = 'syki-gutter-viewport';
+      const textNode = document.createTextNode('');
+      vpEl.appendChild(textNode);
+      const existingAccent = el.querySelector ? el.querySelector('.result-accent') : null;
+      el.textContent = '';
+      el.appendChild(vpEl);
+      if (existingAccent) el.appendChild(existingAccent);
+      if (el.scrollTop) el.scrollTop = 0;
+      gutter = {
+        virtual: true,
+        viewportEl: vpEl,
+        textNode: textNode,
+        blocks: [vpEl],
+        lines: 0,
+        wrapped: false,
+        texts: [],
+        digits: 0,
+        lastRows: null,
+        rowsRevision: -1,
+        firstLine: -1,
+        lastLine: -1,
+        lastY: NaN
+      };
+      lineGutters.set(el, gutter);
+    }
+
+    let changed = false;
+    const lines = Math.max(1, vp.lineCount || 1);
+    const digits = String(lines).length;
+    if (el.style && gutter.digits !== digits) {
+      gutter.digits = digits;
+      el.style.minWidth = digits > 4 ? `calc(13px + ${digits}ch)` : '';
+      if (el.id === 'line-numbers' && typeof noteHeaderGutterDigits === 'function') noteHeaderGutterDigits(digits);
+      changed = true;
+    }
+
+    const firstLine = vp.firstLine || 0;
+    const lastLine = Math.max(firstLine, Math.min(lines - 1, vp.lastLine || 0));
+    const rows = vp.rows || null;
+    const rowsRevision = vp.rowsRevision || 0;
+    if (
+      gutter.firstLine !== firstLine ||
+      gutter.lastLine !== lastLine ||
+      gutter.lines !== lines ||
+      gutter.lastRows !== rows ||
+      gutter.rowsRevision !== rowsRevision
+    ) {
+      let s = '';
+      if (rows && window.LineGutter && typeof window.LineGutter.gutterBlockText === 'function') {
+        s = window.LineGutter.gutterBlockText(firstLine, lastLine + 1, rows);
+      } else {
+        for (let n = firstLine + 1; n <= lastLine + 1; n++) s += n + '\n';
+      }
+      if (gutter.textNode.nodeValue !== s) {
+        gutter.textNode.nodeValue = s;
+        changed = true;
+      }
+      gutter.firstLine = firstLine;
+      gutter.lastLine = lastLine;
+      gutter.lines = lines;
+      gutter.wrapped = !!rows;
+      gutter.lastRows = rows;
+      gutter.rowsRevision = rowsRevision;
+    }
+
+    const gutterY = (vp.containerY || 0) - (vp.scrollTop || 0);
+    if (gutter.lastY !== gutterY) {
+      gutter.viewportEl.style.transform = 'translate3d(0,' + gutterY + 'px,0)';
+      gutter.lastY = gutterY;
+    }
+
+    const accentState = resultAccents.get(el);
+    if (accentState && accentState.overlay) {
+      const accentY = -(vp.scrollTop || 0);
+      if (accentState.lastScrollY !== accentY) {
+        accentState.overlay.style.transform = 'translate3d(0,' + accentY + 'px,0)';
+        accentState.lastScrollY = accentY;
+      }
+    }
+
+    return changed;
+  }
+
+  if (editorEl && editorEl.__sykiVirtualEditor && typeof editorEl.__sykiVirtualEditor.onViewportChange === 'function') {
+    editorEl.__sykiVirtualEditor.onViewportChange((vp) => {
+      cachedLineCount = vp.lineCount;
+      cachedPrimaryScrollTop = vp.scrollTop || 0;
+      lastSyncedPrimaryGutterScrollTop = cachedPrimaryScrollTop;
+      renderVirtualLineGutter(lineNumbersEl, vp);
+    });
+  }
+  function bindSecondaryVirtualGutter() {
+    if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.onViewportChange === 'function') {
+      editorSecondary.__sykiVirtualEditor.onViewportChange((vp) => {
+        if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers) return;
+        cachedSecondaryLineCount = vp.lineCount;
+        cachedSecondaryScrollTop = vp.scrollTop || 0;
+        lastSyncedSecondaryGutterScrollTop = cachedSecondaryScrollTop;
+        renderVirtualLineGutter(secondaryLineNumbers, vp);
+      });
+    }
+  }
+  bindSecondaryVirtualGutter();
+
   // `rows` (from LineGutter.rowsFor) is how many screen rows each logical line takes when some lines
   // wrap; the number then sits on the line's first row and the wrapped rows stay blank. Without it
   // the gutter is the plain 1..N.
@@ -4533,6 +4658,11 @@
   function syncPrimaryGutterScrollNow() {
     primaryGutterScrollRaf = 0;
     if (!lineNumbersEl || !editorEl) return;
+    if (editorEl.__sykiVirtualEditor) {
+      const vp = editorEl.__sykiVirtualEditor.getViewportState();
+      if (vp) renderVirtualLineGutter(lineNumbersEl, vp);
+      return;
+    }
     const target = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = target;
     if (lineNumbersEl.scrollTop !== target) {
@@ -4543,6 +4673,10 @@
 
   function schedulePrimaryGutterScrollSync() {
     if (!lineNumbersEl || !editorEl) return;
+    if (editorEl.__sykiVirtualEditor) {
+      editorEl.__sykiVirtualEditor.scheduleRender();
+      return;
+    }
     if (typeof requestAnimationFrame === 'function') {
       if (primaryGutterScrollRaf) return;
       primaryGutterScrollRaf = requestAnimationFrame(syncPrimaryGutterScrollNow);
@@ -4554,6 +4688,11 @@
   function syncSecondaryGutterScrollNow() {
     secondaryGutterScrollRaf = 0;
     if (!isSplitMode || secondaryViewMode !== 'editor' || !secondaryLineNumbers || !editorSecondary) return;
+    if (editorSecondary.__sykiVirtualEditor) {
+      const vp = editorSecondary.__sykiVirtualEditor.getViewportState();
+      if (vp) renderVirtualLineGutter(secondaryLineNumbers, vp);
+      return;
+    }
     const target = editorSecondary.scrollTop || 0;
     cachedSecondaryScrollTop = target;
     if (secondaryLineNumbers.scrollTop !== target) {
@@ -4564,6 +4703,10 @@
 
   function scheduleSecondaryGutterScrollSync() {
     if (!secondaryLineNumbers || !editorSecondary) return;
+    if (editorSecondary.__sykiVirtualEditor) {
+      editorSecondary.__sykiVirtualEditor.scheduleRender();
+      return;
+    }
     if (typeof requestAnimationFrame === 'function') {
       if (secondaryGutterScrollRaf) return;
       secondaryGutterScrollRaf = requestAnimationFrame(syncSecondaryGutterScrollNow);
@@ -4573,7 +4716,11 @@
   }
 
   function onPrimaryGutterReconcile(_editor, rows) {
-    if (editorEl && editorEl.__sykiVirtualEditor) editorEl.__sykiVirtualEditor.invalidateMetrics();
+    if (editorEl && editorEl.__sykiVirtualEditor) {
+      editorEl.__sykiVirtualEditor.invalidateMetrics();
+      updateResultAccent(lineNumbersEl, editorEl, rows);
+      return;
+    }
     const lines = rows ? rows.length : (countNewlines(editorEl.value) + 1);
     cachedLineCount = lines;
     const gutterChanged = renderLineGutter(lineNumbersEl, lines, rows);
@@ -4590,6 +4737,18 @@
     // the note has links; the work happens once typing pauses).
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
+    if (editorEl && editorEl.__sykiVirtualEditor) {
+      const ve = editorEl.__sykiVirtualEditor;
+      cachedLineCount = ve.buffer.getLineCount();
+      const vp = ve.getViewportState();
+      if (vp && vp.bufferVersion === ve.buffer.version && !ve._dirty && !ve._dirtyRows) {
+        renderVirtualLineGutter(lineNumbersEl, vp);
+      } else {
+        ve.scheduleRender();
+      }
+      updateResultAccent(lineNumbersEl, editorEl, (vp && vp.rows) || ve._rows || null);
+      return;
+    }
     const wasReset = cachedLineCount === 0;
     const ve = editorEl && editorEl.__sykiVirtualEditor;
     const cachedLayout = ve ? ve.getCachedRows() : null;
@@ -4640,6 +4799,12 @@
   // by about a pixel per hundred rows (the bars would sit two lines off at line 5,000). The height of the first block of
   // numbers divided by the rows in it does not drift: the numbers are laid out by the same engine as the text.
   function gutterRowPitch(el, rows) {
+    if (el === lineNumbersEl && editorEl && editorEl.__sykiVirtualEditor) {
+      return editorEl.__sykiVirtualEditor._lineHeight || NaN;
+    }
+    if (el === secondaryLineNumbers && editorSecondary && editorSecondary.__sykiVirtualEditor) {
+      return editorSecondary.__sykiVirtualEditor._lineHeight || NaN;
+    }
     const g = lineGutters.get(el);
     const block = g && g.blocks[0];
     if (!block || !(g.lines > 0)) return NaN;
@@ -5069,7 +5234,7 @@
       previewPane.classList.remove('hidden');
       if (btnTogglePreview) {
         btnTogglePreview.classList.add('active');
-        btnTogglePreview.title = t('edit');
+        btnTogglePreview.title = typeof formatTogglePreviewTitle === 'function' ? formatTogglePreviewTitle() : t('edit');
       }
       syncStripMode(); // the preview alone has no strip
       applyViewMode();
@@ -5104,7 +5269,7 @@
       editorPane.classList.remove('hidden');
       if (btnTogglePreview) {
         btnTogglePreview.classList.remove('active');
-        btnTogglePreview.title = t('togglePreviewTitle');
+        btnTogglePreview.title = typeof formatTogglePreviewTitle === 'function' ? formatTogglePreviewTitle() : t('togglePreviewTitle');
       }
       syncStripMode();
       applyViewMode();
@@ -5235,6 +5400,7 @@
 
     if (typeof bindSecondaryPreviewListeners === 'function') bindSecondaryPreviewListeners();
     if (typeof bindSecondaryEditorListeners === 'function') bindSecondaryEditorListeners();
+    if (typeof bindSecondaryVirtualGutter === 'function') bindSecondaryVirtualGutter();
     if (typeof bindSecondaryHeaderListeners === 'function') bindSecondaryHeaderListeners();
     if (typeof bindSecondaryOverflowAndResize === 'function') bindSecondaryOverflowAndResize();
     if (typeof applyFontSize === 'function' && typeof currentFontSize === 'number') {
@@ -5474,7 +5640,8 @@
     if (ctrl && secondaryAgentPane) {
       await ctrl.openPane(secondaryAgentPane, {
         preserveFocus: !!o.preserveFocus,
-        skipLauncher: !!o.skipLauncher
+        skipLauncher: !!o.skipLauncher,
+        pendingPrompt: typeof o.pendingPrompt === 'string' ? o.pendingPrompt : ''
       });
     }
   }
@@ -5795,7 +5962,11 @@
 
   function onSecondaryGutterReconcile(_editor, rows) {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
-    if (editorSecondary.__sykiVirtualEditor) editorSecondary.__sykiVirtualEditor.invalidateMetrics();
+    if (editorSecondary.__sykiVirtualEditor) {
+      editorSecondary.__sykiVirtualEditor.invalidateMetrics();
+      updateResultAccent(secondaryLineNumbers, editorSecondary, rows);
+      return;
+    }
     const lines = rows ? rows.length : (countNewlines(editorSecondary.value) + 1);
     cachedSecondaryLineCount = lines;
     const gutterChanged = renderLineGutter(secondaryLineNumbers, lines, rows);
@@ -5809,6 +5980,18 @@
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
     if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
+    if (editorSecondary.__sykiVirtualEditor) {
+      const ve = editorSecondary.__sykiVirtualEditor;
+      cachedSecondaryLineCount = ve.buffer.getLineCount();
+      const vp = ve.getViewportState();
+      if (vp && vp.bufferVersion === ve.buffer.version && !ve._dirty && !ve._dirtyRows) {
+        renderVirtualLineGutter(secondaryLineNumbers, vp);
+      } else {
+        ve.scheduleRender();
+      }
+      updateResultAccent(secondaryLineNumbers, editorSecondary, (vp && vp.rows) || ve._rows || null);
+      return;
+    }
     const wasReset = cachedSecondaryLineCount === 0;
     const ve = editorSecondary && editorSecondary.__sykiVirtualEditor;
     const cachedLayout = ve ? ve.getCachedRows() : null;
@@ -7793,11 +7976,23 @@
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
     const btnClose = document.getElementById('btn-pii-confirm-close');
     const rememberEl = document.getElementById('pii-confirm-remember');
+    const rememberLabelEl = document.getElementById('pii-confirm-remember-label');
+    const rememberNoteEl = document.getElementById('pii-confirm-remember-note');
     if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
       return Promise.resolve(null);
     }
     if (rememberEl) {
       rememberEl.checked = false;
+      rememberEl.disabled = false;
+      if (typeof rememberEl.removeAttribute === 'function') {
+        rememberEl.removeAttribute('aria-describedby');
+      }
+    }
+    if (rememberLabelEl && rememberLabelEl.classList) {
+      rememberLabelEl.classList.remove('is-disabled');
+    }
+    if (rememberNoteEl && rememberNoteEl.classList) {
+      rememberNoteEl.classList.add('hidden');
     }
     if (destEl) {
       destEl.textContent = formatPiiDestinationLabel(llmCfg);
@@ -7823,7 +8018,7 @@
       const nextText = (uncheckedMappings.length > 0 && window.PiiMasker)
         ? window.PiiMasker.unmaskText(res.maskedText, uncheckedMappings)
         : String(res.maskedText || '');
-      return { activeMappings, maskedHits, nextText };
+      return { activeMappings, maskedHits, nextText, uncheckedCount: uncheckedMappings.length };
     };
 
     const PREVIEW_TRUNCATE_LIMIT = 1000;
@@ -7855,6 +8050,28 @@
       if (previewToggleBtn) {
         previewToggleBtn.setAttribute('aria-expanded', previewExpanded ? 'true' : 'false');
         previewToggleBtn.textContent = t(previewExpanded ? 'piiConfirmShowExcerpt' : 'piiConfirmShowFull');
+      }
+      const hasUnchecked = sel.uncheckedCount > 0;
+      if (rememberEl) {
+        if (hasUnchecked) {
+          rememberEl.checked = false;
+        }
+        rememberEl.disabled = hasUnchecked;
+        if (rememberNoteEl) {
+          if (hasUnchecked) {
+            if (typeof rememberEl.setAttribute === 'function') {
+              rememberEl.setAttribute('aria-describedby', 'pii-confirm-remember-note');
+            }
+          } else if (typeof rememberEl.removeAttribute === 'function') {
+            rememberEl.removeAttribute('aria-describedby');
+          }
+        }
+      }
+      if (rememberLabelEl && rememberLabelEl.classList) {
+        rememberLabelEl.classList.toggle('is-disabled', hasUnchecked);
+      }
+      if (rememberNoteEl && rememberNoteEl.classList) {
+        rememberNoteEl.classList.toggle('hidden', !hasUnchecked);
       }
     };
     const onTogglePreview = () => {
@@ -7913,7 +8130,8 @@
           resolve({ accepted: false });
           return;
         }
-        if (rememberEl && rememberEl.checked && window.PiiMasker && typeof window.localStorage !== 'undefined') {
+        const sel = computeSelection();
+        if (rememberEl && rememberEl.checked && !rememberEl.disabled && sel.uncheckedCount === 0 && window.PiiMasker && typeof window.localStorage !== 'undefined') {
           const current = window.PiiMasker.loadMaskSettings(window.localStorage);
           window.PiiMasker.saveMaskSettings(window.localStorage, {
             enabled: current.enabled,
@@ -7923,7 +8141,6 @@
           setPredictStatus('ok');
           syncPiiMaskSettingsUi();
         }
-        const sel = computeSelection();
         const sendHash = computePayloadFnv1a64(sel.nextText);
         resolve({
           accepted: true,
@@ -10607,11 +10824,11 @@
     });
   }
 
-  function insertDateAtCursor() {
-    const editor = getActiveEditor();
+  function insertDateAtCursor(targetEditor) {
+    const editor = targetEditor || getActiveEditor();
     const dateStr = getFormattedDateTime('standard');
     insertTextWithUndo(dateStr, editor);
-    onEditorInput();
+    onEditorInput(editor);
   }
 
   // opts.quiet: a routine note (an automatic save). It shows as usual, but while the status bar is dimmed for writing (Zen) it
@@ -11190,8 +11407,10 @@
     scheduleResetLayoutContainerScrolls();
     const st = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = st;
-    lineNumbersEl.scrollTop = st;
-    lastSyncedPrimaryGutterScrollTop = st;
+    if (!editorEl.__sykiVirtualEditor) {
+      lineNumbersEl.scrollTop = st;
+      lastSyncedPrimaryGutterScrollTop = st;
+    }
     if (ghostSuggestion) syncGhostScroll();
     hideCursorAura(true);
     triggerCursorAuraDebounced();
@@ -11258,57 +11477,20 @@
       }
       triggerCursorAuraDebounced();
     });
-    editorSecondary.addEventListener('input', () => {
+    editorSecondary.addEventListener('input', (e) => {
       if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
+      updateImeGuardianFenceCacheOnInput(editorSecondary, e);
       const secTab = getTab(secondaryTabId);
-      if (secTab) {
-        secTab.content = editorSecondary.value;
-        recordAutoHistory(editorSecondary, secTab);
-        if (!secTab.isDirty) {
-          secTab.isDirty = true;
-          patchTabItem(secTab.id);
-        }
-
-        // Zero-Taxonomy: If tab is unfiled/untitled, update tab title dynamically from 1st line
-        if (secTab.isAutoTitle && !secTab.path) {
-          const headSlice = editorSecondary.value.slice(0, 1024);
-          if (secTab._lastTitleHead !== headSlice) {
-            secTab._lastTitleHead = headSlice;
-            const newTitle = deriveTitleFromContent(headSlice);
-            if (newTitle && secTab.title !== `${newTitle}.md`) {
-              secTab.title = `${newTitle}.md`;
-              syncSecondaryTitle(secTab);
-              patchTabItem(secTab.id);
-              updateHeaderTitle();
-            }
-          }
-        }
-      }
-      if (secondaryTabId === activeTabId) {
-        mirrorEditorText(editorEl, editorSecondary);
-        cachedLineCount = 0;
-        scheduleUpdateLineNumbers();
-        if (isSplitMode || isPreviewMode) {
-          debouncedLivePreview();
-        }
-      }
+      onEditorInput(editorSecondary, secTab, false);
       if (agentBridge) agentBridge.scheduleLiveLoopInstructionSync(secTab);
-      scheduleUpdateSecondaryLineNumbers();
-      scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
-
-      // Auto-save debouncing for the secondary editor (the tab's own timer; see armAutoSave)
-      armAutoSave(secTab);
-
-      saveSessionDebounced();
-      scheduleMemoryTrim();
     });
 
     editorSecondary.addEventListener('scroll', () => {
       scheduleResetLayoutContainerScrolls();
       const st = editorSecondary.scrollTop || 0;
       cachedSecondaryScrollTop = st;
-      if (secondaryLineNumbers) {
+      if (secondaryLineNumbers && !editorSecondary.__sykiVirtualEditor) {
         secondaryLineNumbers.scrollTop = st;
         lastSyncedSecondaryGutterScrollTop = st;
       }
@@ -11329,6 +11511,7 @@
 
     editorSecondary.addEventListener('click', () => {
       activePane = 'secondary';
+      syncCodeBlockIMEMode(editorSecondary);
       updatePaneFocusClasses();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
@@ -11339,11 +11522,17 @@
       if (window.FileAnchor && window.FileAnchor.handleEditorClick(editorSecondary, e)) { e.preventDefault(); }
     });
 
-    editorSecondary.addEventListener('keyup', () => {
+    editorSecondary.addEventListener('keyup', (e) => {
+      if (isComposing) return;
       resetLayoutContainerScrolls();
       activePane = 'secondary';
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
+      const k = e && e.key;
+      if (k === 'ArrowLeft' || k === 'ArrowRight' || k === 'ArrowUp' || k === 'ArrowDown' ||
+          k === 'Home' || k === 'End' || k === 'PageUp' || k === 'PageDown') {
+        syncCodeBlockIMEMode(editorSecondary);
+      }
     });
 
     editorSecondary.addEventListener('select', () => {
@@ -12518,10 +12707,16 @@
   // mode: 'rewrite' (Ctrl+K) replaces the target with the answer instead of inserting below it (see
   // executeInlinePromptQuery); it needs actual text to rewrite, so — unlike the default ask — it does not
   // fall back to the whole note or an empty line.
-  async function openInlinePromptBar(opts) {
+  function openInlinePromptBar(opts) {
     ensureFeature('ai').catch(() => {});
     clearGhostText();
-    await ensureInlinePromptBarHydrated();
+    if (!inlinePromptBarBound) {
+      return ensureInlinePromptBarHydrated().then(() => openInlinePromptBarSync(opts));
+    }
+    return openInlinePromptBarSync(opts);
+  }
+
+  function openInlinePromptBarSync(opts) {
     syncInlineDiagramToggleUi();
     if (!inlinePromptBar) return;
     const o = opts || {};
@@ -12726,10 +12921,14 @@
   // A ready-made prompt from the palette: put in the input and counted as typed, so the bar does not fade away at the first click in
   // the note (panel_fade.js only counts input events, and a value set by the page raises none).
   function openAskBarWithPreset(text) {
-    openInlinePromptBar();
-    if (!inlinePromptInput || !isAskBarOpen()) return;
-    inlinePromptInput.value = text;
-    if (askBarFade && askBarFade.markTyped) askBarFade.markTyped();
+    const apply = () => {
+      if (!inlinePromptInput || !isAskBarOpen()) return;
+      inlinePromptInput.value = text;
+      if (askBarFade && askBarFade.markTyped) askBarFade.markTyped();
+    };
+    const res = openInlinePromptBar();
+    if (res && typeof res.then === 'function') res.then(apply);
+    else apply();
   }
 
   // True when the command bar is open with text in it that a close would lose (not a running or generating one: it is left alone).
@@ -13120,16 +13319,20 @@
       ? { tabId: f.tabId, target: target, mode: f.mode === 'rewrite' ? 'rewrite' : undefined }
       : {};
     if (f.diagramMode && f.mode !== 'rewrite') reopenOpts.diagramMode = true;
-    openInlinePromptBar(reopenOpts);
-    if (!isAskBarOpen()) {
-      showMessage(askFailureToast(f, failure), 7000, { important: true });
-      return true;
-    }
-    inlinePromptInput.value = f.instruction || '';
-    setInlinePromptError(failure);
-    inlinePromptInput.focus();
-    const end = inlinePromptInput.value.length;
-    try { inlinePromptInput.setSelectionRange(end, end); } catch (e) { /* not a text field in some tests */ }
+    const applyFailure = () => {
+      if (!isAskBarOpen()) {
+        showMessage(askFailureToast(f, failure), 7000, { important: true });
+        return;
+      }
+      inlinePromptInput.value = f.instruction || '';
+      setInlinePromptError(failure);
+      inlinePromptInput.focus();
+      const end = inlinePromptInput.value.length;
+      try { inlinePromptInput.setSelectionRange(end, end); } catch (e) { /* not a text field in some tests */ }
+    };
+    const res = openInlinePromptBar(reopenOpts);
+    if (res && typeof res.then === 'function') res.then(applyFailure);
+    else applyFailure();
     return true;
   }
 
@@ -13284,11 +13487,14 @@
         if (routed.route === 'send_agent') {
           const wasAgentOpen = isSplitMode && secondaryViewMode === 'agent';
           closeInlinePromptBar();
-          await openAgentPane();
+          await openAgentPane({ pendingPrompt: rawInstruction });
           const ctrl = ensureAgentController();
           const activeSession = ctrl && typeof ctrl.getActiveSession === 'function' ? ctrl.getActiveSession() : null;
           const hasActiveSession = !!(activeSession && activeSession.running);
           const undoAgent = () => {
+            if (ctrl && typeof ctrl.clearPendingPrompt === 'function') {
+              ctrl.clearPendingPrompt();
+            }
             if (!wasAgentOpen && isSplitMode && secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') {
               closeSecondaryPane();
             }
@@ -13313,17 +13519,30 @@
             });
           } else {
             showMessage(t('intentRoutedSendAgentNoSession'), 0, {
-              action: {
-                label: t('intentOverrideAskAi'),
-                onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
-              }
+              actions: [
+                {
+                  label: t('intentCopyPrompt'),
+                  onClick: () => {
+                    if (typeof copyTextToClipboard === 'function') {
+                      copyTextToClipboard(rawInstruction);
+                    } else if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                      navigator.clipboard.writeText(rawInstruction).catch(() => {});
+                    }
+                  }
+                },
+                {
+                  label: t('intentOverrideAskAi'),
+                  secondary: true,
+                  onClick: () => runIntentOverride(routed.historyId, routed.route, undoAgent)
+                }
+              ]
             });
           }
           return;
         }
         if (routed.route === 'run_cli') {
           closeInlinePromptBar();
-          openCommandBar('ai');
+          await openCommandBar('ai');
           if (cliFilterInput) {
             cliFilterInput.value = rawInstruction;
             if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped();
@@ -13342,6 +13561,7 @@
         if (routed.route === 'infographic') {
           closeInlinePromptBar();
           const imgReqId = await generateImageFromMermaid();
+          if (!imgReqId) return;
           showMessage(t('intentRoutedInfographic'), 0, {
             action: {
               label: t('intentOverrideAskAi'),
@@ -15676,21 +15896,21 @@ OUTPUT FORMAT:
       {
         id: 'cmd_preview_side',
         title: t('cmdPalettePreviewSide'),
-        desc: t('cmdPalettePreviewSideDesc', { sc: getShortcutDisplay('previewToSide', isMac ? 'Cmd+Option+V' : 'Ctrl+Alt+V') }),
+        desc: paletteDescWithShortcut('cmdPalettePreviewSideDesc', 'previewToSide'),
         iconSvg: icon('<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>'),
         action: () => openPreviewToSide()
       },
       {
         id: 'cmd_goto_heading',
         title: t('cmdPaletteGotoHeading'),
-        desc: t('cmdPaletteGotoHeadingDesc', { sc: getShortcutDisplay('gotoHeading', isMac ? 'Cmd+Shift+G' : 'Ctrl+Shift+G') }),
+        desc: paletteDescWithShortcut('cmdPaletteGotoHeadingDesc', 'gotoHeading'),
         iconSvg: icon('<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>'),
         action: () => openQuickPick('headings')
       },
       {
         id: 'cmd_agent_side',
         title: t('agentPaneTitle'),
-        desc: isMac ? 'Cmd+Option+T' : 'Ctrl+Alt+T',
+        desc: formatShortcutForDisplay('Ctrl+Alt+T'),
         iconSvg: icon('<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>'),
         action: () => toggleAgentPane()
       },
@@ -15778,26 +15998,25 @@ OUTPUT FORMAT:
     clearGhostText();
 
     // Prepare default items: actions & commands
-    const newTabSc = getShortcutDisplay('newTab', isMac ? 'Cmd+N' : 'Ctrl+N');
     const baseCommands = [
       {
         id: 'cmd_new_tab',
         title: t('cmdPaletteNewTab'),
-        desc: t('cmdPaletteNewTabDesc', { sc: newTabSc }),
+        desc: paletteDescWithShortcut('cmdPaletteNewTabDesc', 'newTab'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>',
         action: () => createTab()
       },
       {
         id: 'cmd_open_file',
         title: t('cmdPaletteOpenFile'),
-        desc: t('cmdPaletteOpenFileDesc', { sc: getShortcutDisplay('openFile', isMac ? 'Cmd+O' : 'Ctrl+O') }),
+        desc: paletteDescWithShortcut('cmdPaletteOpenFileDesc', 'openFile'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m5.1 20 2.2-8.5A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>',
         action: () => openFile()
       },
       {
         id: 'cmd_open_folder',
         title: t('cmdPaletteOpenFolder'),
-        desc: t('cmdPaletteOpenFolderDesc', { sc: getShortcutDisplay('openFolder', isMac ? 'Cmd+Shift+O' : 'Ctrl+Shift+O') }),
+        desc: paletteDescWithShortcut('cmdPaletteOpenFolderDesc', 'openFolder'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
         action: () => openFolder()
       },
@@ -15904,7 +16123,7 @@ OUTPUT FORMAT:
       {
         id: 'cmd_ai_correct',
         title: t('cmdPaletteAiCorrect'),
-        desc: t('cmdPaletteAiCorrectDesc', { sc: getShortcutDisplay('aiCorrection', isMac ? 'Cmd+Shift+C' : 'Alt+C') }),
+        desc: paletteDescWithShortcut('cmdPaletteAiCorrectDesc', 'aiCorrection'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
         action: () => triggerAICorrection()
       },
@@ -15933,21 +16152,21 @@ OUTPUT FORMAT:
       {
         id: 'cmd_toggle_zen',
         title: t('cmdPaletteToggleZen'),
-        desc: t('cmdPaletteToggleZenDesc', { sc: getShortcutDisplay('zenMode', isMac ? 'Ctrl+Cmd+Z' : 'Shift+F11') }),
+        desc: paletteDescWithShortcut('cmdPaletteToggleZenDesc', 'zenMode'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>',
         action: () => toggleZenMode()
       },
       {
         id: 'cmd_toggle_fullscreen',
         title: t('cmdPaletteToggleFullscreen'),
-        desc: t('cmdPaletteToggleFullscreenDesc', { sc: getShortcutDisplay('toggleFullscreen', isMac ? 'Ctrl+Cmd+F' : 'F11') }),
+        desc: paletteDescWithShortcut('cmdPaletteToggleFullscreenDesc', 'toggleFullscreen'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>',
         action: () => toggleFullscreen()
       },
       {
         id: 'cmd_toggle_split',
         title: t('cmdPaletteToggleSplit'),
-        desc: t('cmdPaletteToggleSplitDesc', { sc: getShortcutDisplay('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\') }),
+        desc: paletteDescWithShortcut('cmdPaletteToggleSplitDesc', 'toggleSplit'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2.5"/><line x1="12" y1="3" x2="12" y2="21"/></svg>',
         action: () => toggleSplitMode()
       }
@@ -17741,6 +17960,7 @@ OUTPUT FORMAT:
       flashEditorLine: flashEditorLine,
       getWorkspaceRootPath: function () { return workspaceRootPath; },
       openAiModelsSettings: openAiModelsSettings,
+      formatScrapsSearchPlaceholder: formatScrapsSearchPlaceholder,
       rememberCloudConsent: rememberCloudConsent,
       dom: {
         scrapsSearchModal: getScrapsSearchModal(),
@@ -18502,6 +18722,12 @@ OUTPUT FORMAT:
   let formatSubmenuCloseTimer = null;
   let contextMenuTargetEditor = null;
 
+  function resolveContextMenuEditor() {
+    const ed = contextMenuTargetEditor || getActiveEditor();
+    contextMenuTargetEditor = null;
+    return ed;
+  }
+
   function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
     hideFormatSubmenu(true);
@@ -18603,7 +18829,7 @@ OUTPUT FORMAT:
         el.addEventListener('click', (e) => {
           e.stopPropagation();
           const act = el.getAttribute('data-format-action');
-          const targetEd = contextMenuTargetEditor || getActiveEditor();
+          const targetEd = resolveContextMenuEditor();
           hideAllContextMenus();
           executeMarkdownFormat(targetEd, act);
         });
@@ -18906,9 +19132,13 @@ OUTPUT FORMAT:
     contextMenuTargetDrawWrap = (!inDrawTextEditor && resolvedTarget && typeof resolvedTarget.closest === 'function')
       ? resolvedTarget.closest('.img-draw-wrap.is-editing')
       : null;
-    if (resolvedTarget === editorSecondary || (editorSecondary && resolvedOpener === editorSecondary)) {
+    if (resolvedTarget === editorSecondary) {
       contextMenuTargetEditor = editorSecondary;
-    } else if (resolvedTarget === editorEl || resolvedOpener === editorEl) {
+    } else if (resolvedTarget === editorEl) {
+      contextMenuTargetEditor = editorEl;
+    } else if (editorSecondary && resolvedOpener === editorSecondary) {
+      contextMenuTargetEditor = editorSecondary;
+    } else if (resolvedOpener === editorEl) {
       contextMenuTargetEditor = editorEl;
     } else {
       contextMenuTargetEditor = getActiveEditor();
@@ -19212,10 +19442,11 @@ OUTPUT FORMAT:
   if (ctxUndo) {
     ctxUndo.onclick = () => {
       contextMenu.classList.add('hidden');
-      const ed = getActiveEditor();
+      const ed = resolveContextMenuEditor();
       if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
         applyTabUndoRedo(ed, 'undo');
       } else {
+        if (ed && typeof ed.focus === 'function') ed.focus();
         document.execCommand('undo');
       }
     };
@@ -19224,10 +19455,11 @@ OUTPUT FORMAT:
   if (ctxRedo) {
     ctxRedo.onclick = () => {
       contextMenu.classList.add('hidden');
-      const ed = getActiveEditor();
+      const ed = resolveContextMenuEditor();
       if (tabUndoHistory && (ed === editorEl || ed === editorSecondary)) {
         applyTabUndoRedo(ed, 'redo');
       } else {
+        if (ed && typeof ed.focus === 'function') ed.focus();
         document.execCommand('redo');
       }
     };
@@ -19315,10 +19547,11 @@ OUTPUT FORMAT:
     const drawWrap = contextMenuTargetDrawWrap;
     contextMenuTargetDrawWrap = null;
     if (drawWrap && typeof drawWrap._imgDrawCut === 'function') {
+      contextMenuTargetEditor = null;
       drawWrap._imgDrawCut();
       return;
     }
-    const ed = getActiveEditor();
+    const ed = resolveContextMenuEditor();
     if (!ed || typeof ed.selectionStart !== 'number' || typeof ed.selectionEnd !== 'number') return;
     const start = ed.selectionStart;
     const end = ed.selectionEnd;
@@ -19334,10 +19567,11 @@ OUTPUT FORMAT:
     const drawWrap = contextMenuTargetDrawWrap;
     contextMenuTargetDrawWrap = null;
     if (drawWrap && typeof drawWrap._imgDrawCopy === 'function') {
+      contextMenuTargetEditor = null;
       drawWrap._imgDrawCopy();
       return;
     }
-    const ed = getActiveEditor();
+    const ed = resolveContextMenuEditor();
     const editorSelected = (ed && typeof ed.selectionStart === 'number' && typeof ed.selectionEnd === 'number' && ed.selectionEnd > ed.selectionStart)
       ? ed.value.slice(ed.selectionStart, ed.selectionEnd)
       : '';
@@ -19350,22 +19584,28 @@ OUTPUT FORMAT:
     const drawWrap = contextMenuTargetDrawWrap;
     contextMenuTargetDrawWrap = null;
     if (drawWrap && typeof drawWrap._imgDrawPaste === 'function') {
+      contextMenuTargetEditor = null;
       drawWrap._imgDrawPaste();
       return;
     }
+    const ed = resolveContextMenuEditor();
     if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') return;
     navigator.clipboard.readText().then(text => {
-      insertTextWithUndo(text);
-      onEditorInput();
+      insertTextWithUndo(text, ed);
+      onEditorInput(ed);
     }).catch(() => {});
   };
   document.getElementById('ctx-select-all').onclick = () => {
     contextMenu.classList.add('hidden');
-    editorEl.select();
+    const ed = resolveContextMenuEditor();
+    if (!ed) return;
+    if (typeof ed.focus === 'function') ed.focus();
+    if (typeof ed.select === 'function') ed.select();
   };
   document.getElementById('ctx-insert-date').onclick = () => {
     contextMenu.classList.add('hidden');
-    insertDateAtCursor();
+    const ed = resolveContextMenuEditor();
+    insertDateAtCursor(ed);
   };
   document.getElementById('ctx-toggle-preview').onclick = () => {
     contextMenu.classList.add('hidden');
@@ -19915,7 +20155,8 @@ OUTPUT FORMAT:
 
     headerOverflowMenu.appendChild(createHeaderOverflowDivider());
 
-    const quickPickSc = getShortcutDisplay('quickPick', isMac ? 'Cmd+Shift+P' : 'Ctrl+Shift+P');
+    const quickPickEff = getEffectiveShortcut('quickPick');
+    const quickPickSc = quickPickEff ? formatShortcutForDisplay(quickPickEff) : '';
     const cmdPaletteItem = createHeaderOverflowUtilityItem({
       actionId: 'command-palette',
       iconSvg: '<svg class="menu-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 3a3 3 0 0 0-3 3v12a3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3H6a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3V6a3 3 0 0 0-3-3 3 3 0 0 0-3 3 3 3 0 0 0 3 3h12a3 3 0 0 0 3-3 3 3 0 0 0-3-3z"></path></svg>',
@@ -20509,6 +20750,7 @@ OUTPUT FORMAT:
       refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
+      isPiiDictionaryDirty: () => isPiiDictionaryDirty(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -20715,7 +20957,12 @@ OUTPUT FORMAT:
 
     const setLabel = (id, sc) => {
       const el = document.getElementById(id);
-      if (el && sc) el.textContent = formatShortcutForDisplay(sc);
+      if (el) el.textContent = sc ? formatShortcutForDisplay(sc) : '';
+    };
+    const setChildShortcut = (parentId, sc) => {
+      const parent = document.getElementById(parentId);
+      const el = parent && typeof parent.querySelector === 'function' ? parent.querySelector('.shortcut') : null;
+      if (el) el.textContent = sc ? formatShortcutForDisplay(sc) : '';
     };
     setLabel('sc-ctx-undo', isMac ? 'Cmd+Z' : 'Ctrl+Z');
     setLabel('sc-ctx-redo', isMac ? 'Cmd+Shift+Z' : 'Ctrl+Y');
@@ -20723,36 +20970,33 @@ OUTPUT FORMAT:
     setLabel('sc-ctx-copy', isMac ? 'Cmd+C' : 'Ctrl+C');
     setLabel('sc-ctx-paste', isMac ? 'Cmd+V' : 'Ctrl+V');
     setLabel('sc-ctx-select-all', isMac ? 'Cmd+A' : 'Ctrl+A');
-    setLabel('sc-ctx-find', config.shortcuts.find);
-    setLabel('sc-ctx-replace', config.shortcuts.replace);
-    setLabel('sc-ctx-goto-line', config.shortcuts.gotoLine);
-    setLabel('sc-ctx-quick-pick', config.shortcuts.quickPick);
-    setLabel('sc-ctx-open-folder', config.shortcuts.openFolder);
-    setLabel('sc-ctx-ai-correct', config.shortcuts.aiCorrection);
-    setLabel('sc-ctx-convert-mermaid', config.shortcuts.convertMermaid);
-    setLabel('sc-ctx-mermaid-to-image', config.shortcuts.mermaidToImage);
-    setLabel('sc-ctx-save-txt', config.shortcuts.exportPlainText);
-    setLabel('sc-ctx-insert-date', config.shortcuts.insertDate);
-    setLabel('sc-ctx-toggle-preview', config.shortcuts.togglePreview);
-    const previewSideScEl = document.getElementById('sc-ctx-preview-side');
-    if (previewSideScEl) previewSideScEl.textContent = config.shortcuts.previewToSide ? formatShortcutForDisplay(config.shortcuts.previewToSide) : '';
-    // Unlike setLabel, an unassigned voice-input shortcut must blank its label, not keep a stale one.
-    const voiceScEl = document.getElementById('sc-ctx-voice-input');
-    if (voiceScEl) voiceScEl.textContent = config.shortcuts.voiceInput ? formatShortcutForDisplay(config.shortcuts.voiceInput) : '';
-    const zenScEl = document.getElementById('sc-ctx-zen');
-    if (zenScEl) zenScEl.textContent = config.shortcuts.zenMode ? formatShortcutForDisplay(config.shortcuts.zenMode) : '';
-    const fullscreenScEl = document.getElementById('sc-ctx-fullscreen');
-    if (fullscreenScEl) fullscreenScEl.textContent = config.shortcuts.toggleFullscreen ? formatShortcutForDisplay(config.shortcuts.toggleFullscreen) : '';
-    const askScEl = document.getElementById('sc-ctx-inline-prompt');
-    if (askScEl) askScEl.textContent = config.shortcuts.inlinePrompt ? formatShortcutForDisplay(config.shortcuts.inlinePrompt) : '';
-    const commandBarScEl = document.getElementById('sc-ctx-command-bar');
-    if (commandBarScEl) commandBarScEl.textContent = config.shortcuts.commandBar ? formatShortcutForDisplay(config.shortcuts.commandBar) : '';
-    const tabReopenScEl = document.getElementById('sc-tab-ctx-reopen-closed');
-    if (tabReopenScEl) tabReopenScEl.textContent = config.shortcuts.reopenClosedTab ? formatShortcutForDisplay(config.shortcuts.reopenClosedTab) : '';
+    setLabel('sc-ctx-find', getEffectiveShortcut('find'));
+    setLabel('sc-ctx-replace', getEffectiveShortcut('replace'));
+    setLabel('sc-ctx-goto-line', getEffectiveShortcut('gotoLine'));
+    setLabel('sc-ctx-quick-pick', getEffectiveShortcut('quickPick'));
+    setLabel('sc-ctx-open-folder', getEffectiveShortcut('openFolder'));
+    setLabel('sc-ctx-ai-correct', getEffectiveShortcut('aiCorrection'));
+    setLabel('sc-ctx-convert-mermaid', getEffectiveShortcut('convertMermaid'));
+    setLabel('sc-ctx-mermaid-to-image', getEffectiveShortcut('mermaidToImage'));
+    setLabel('sc-ctx-save-txt', getEffectiveShortcut('exportPlainText'));
+    setLabel('sc-ctx-insert-date', getEffectiveShortcut('insertDate'));
+    setLabel('sc-ctx-toggle-preview', getEffectiveShortcut('togglePreview'));
+    setLabel('sc-ctx-preview-side', getEffectiveShortcut('previewToSide'));
+    setLabel('sc-ctx-open-to-side', getEffectiveShortcut('toggleSplit'));
+    setLabel('sc-ctx-save-as', getEffectiveShortcut('saveFileAs'));
+    setLabel('sc-ctx-voice-input', getEffectiveShortcut('voiceInput'));
+    setLabel('sc-ctx-zen', getEffectiveShortcut('zenMode'));
+    setLabel('sc-ctx-fullscreen', getEffectiveShortcut('toggleFullscreen'));
+    setLabel('sc-ctx-inline-prompt', getEffectiveShortcut('inlinePrompt'));
+    setLabel('sc-ctx-command-bar', getEffectiveShortcut('commandBar'));
+    setLabel('sc-tab-ctx-reopen-closed', getEffectiveShortcut('reopenClosedTab'));
+    setChildShortcut('tab-ctx-new-file', getEffectiveShortcut('newTab'));
+    setChildShortcut('tab-ctx-open-file', getEffectiveShortcut('openFile'));
+    setChildShortcut('tab-ctx-close', getEffectiveShortcut('closeTab'));
+    setChildShortcut('tab-ctx-open-to-side', getEffectiveShortcut('toggleSplit'));
 
     const setFormatLabel = (id, key) => {
-      const el = document.getElementById(id);
-      if (el) el.textContent = config.shortcuts[key] ? formatShortcutForDisplay(config.shortcuts[key]) : '';
+      setLabel(id, getEffectiveShortcut(key));
     };
     setFormatLabel('sc-ctx-fmt-bold', 'formatBold');
     setFormatLabel('sc-ctx-fmt-italic', 'formatItalic');
@@ -20766,48 +21010,74 @@ OUTPUT FORMAT:
     setFormatLabel('sc-ctx-fmt-ordered-list', 'formatOrderedList');
     setFormatLabel('sc-ctx-fmt-task-list', 'formatTaskList');
 
-    const getSc = (key, fallback) => formatShortcutForDisplay((config.shortcuts && config.shortcuts[key]) || fallback);
-    // The i18n titles already end in a default "(Ctrl+O)": drop it before appending the configured one.
-    const baseTitle = (text) => (window.ChromeLayout ? window.ChromeLayout.stripShortcut(text) : text);
+    // A cleared shortcut leaves the tooltip without a combo; default/custom shortcuts use platform modifiers.
+    const titleWithKey = (label, key) => formatTitleWithShortcut(label, key);
+    const titleWithFixedShortcut = (label, combo) => `${stripShortcutFromLabel(label)} (${formatShortcutForDisplay(combo)})`;
 
-    if (btnNewTab) btnNewTab.title = `${baseTitle(t('newTabTitle'))} (${getSc('newTab', isMac ? 'Cmd+N' : 'Ctrl+N')})`;
+    if (btnNewTab) btnNewTab.title = titleWithKey(t('newTabTitle'), 'newTab');
     const pinEl = document.getElementById('btn-pin-tabs');
     if (pinEl) pinEl.title = t((typeof isTabsPinned !== 'undefined' && isTabsPinned) ? 'unpinTabsTitle' : 'pinTabsTitle');
-    if (btnOpenFile) btnOpenFile.title = `${baseTitle(t('openFileTitle'))} (${getSc('openFile', isMac ? 'Cmd+O' : 'Ctrl+O')})`;
-    if (btnOpenFolder) btnOpenFolder.title = `${baseTitle(t('openFolderTitle'))} (${getSc('openFolder', isMac ? 'Cmd+Shift+O' : 'Ctrl+Shift+O')})`;
-    if (btnSaveFile) btnSaveFile.title = `${baseTitle(t('saveFileTitle'))} (${getSc('saveFile', isMac ? 'Cmd+S' : 'Ctrl+S')})`;
-    if (btnFind) btnFind.title = `${baseTitle(t('findTitle'))} (${getSc('find', isMac ? 'Cmd+F' : 'Ctrl+F')})`;
-    if (btnSearchScraps) btnSearchScraps.title = `${baseTitle(t('searchScrapsTitle'))} (${getSc('searchScraps', isMac ? 'Cmd+Shift+F' : 'Ctrl+Shift+F')})`;
-    if (btnHeaderLLM) btnHeaderLLM.title = `${baseTitle(t('llmTitle'))} (${getSc('inlinePrompt', isMac ? 'Cmd+L' : 'Ctrl+L')})`;
-    if (btnToggleSplit) btnToggleSplit.title = `${baseTitle(t('splitViewTitle'))} (${getSc('toggleSplit', isMac ? 'Cmd+\\' : 'Ctrl+\\')})`;
-    if (btnTogglePreview) btnTogglePreview.title = `${isPreviewMode ? t('edit') : baseTitle(t('togglePreviewTitle'))} (${getSc('togglePreview', isMac ? 'Cmd+P' : 'Ctrl+P')})`;
+    if (btnOpenFile) btnOpenFile.title = titleWithKey(t('openFileTitle'), 'openFile');
+    if (btnOpenFolder) btnOpenFolder.title = titleWithKey(t('openFolderTitle'), 'openFolder');
+    if (btnSaveFile) btnSaveFile.title = titleWithKey(t('saveFileTitle'), 'saveFile');
+    if (btnFind) btnFind.title = titleWithKey(t('findTitle'), 'find');
+    if (btnSearchScraps) btnSearchScraps.title = titleWithKey(t('searchScrapsTitle'), 'searchScraps');
+    if (btnHeaderLLM) btnHeaderLLM.title = titleWithKey(t('llmTitle'), 'inlinePrompt');
+    if (btnToggleSplit) btnToggleSplit.title = titleWithKey(t('splitViewTitle'), 'toggleSplit');
+    if (btnTogglePreview) btnTogglePreview.title = formatTogglePreviewTitle();
     const quickCaptureBtnEl = document.getElementById('btn-quick-capture');
-    if (quickCaptureBtnEl) {
-      quickCaptureBtnEl.title = config.shortcuts.quickCapture
-        ? `${baseTitle(t('quickCaptureTitle'))} (${formatShortcutForDisplay(config.shortcuts.quickCapture)})`
-        : baseTitle(t('quickCaptureTitle'));
-    }
-    if (btnVoiceInput) {
-      // The shortcut may have been cleared: then the tooltip carries no combo at all.
-      btnVoiceInput.title = config.shortcuts.voiceInput
-        ? `${baseTitle(t('voiceInputTitle'))} (${formatShortcutForDisplay(config.shortcuts.voiceInput)})`
-        : baseTitle(t('voiceInputTitle'));
-    }
-    if (btnPreviewSide) {
-      // A cleared or changed shortcut shows in the tooltip like the others.
-      btnPreviewSide.title = config.shortcuts.previewToSide
-        ? `${baseTitle(t('previewToSideTitle'))} (${formatShortcutForDisplay(config.shortcuts.previewToSide)})`
-        : baseTitle(t('previewToSideTitle'));
-    }
-    // A cleared shortcut leaves the tooltip without a combo, like the voice button.
-    const titleWithKey = (label, key) => (config.shortcuts && config.shortcuts[key])
-      ? `${baseTitle(label)} (${formatShortcutForDisplay(config.shortcuts[key])})`
-      : baseTitle(label);
+    if (quickCaptureBtnEl) quickCaptureBtnEl.title = titleWithKey(t('quickCaptureTitle'), 'quickCapture');
+    if (btnVoiceInput) btnVoiceInput.title = titleWithKey(t('voiceInputTitle'), 'voiceInput');
+    if (btnPreviewSide) btnPreviewSide.title = titleWithKey(t('previewToSideTitle'), 'previewToSide');
+    if (btnAgentSide) btnAgentSide.title = titleWithFixedShortcut(t('agentPaneTitle'), 'Ctrl+Alt+T');
     if (btnZen) btnZen.title = titleWithKey(t('zenToggleTitle'), 'zenMode');
     if (btnFullscreen) btnFullscreen.title = titleWithKey(t('fullscreenTitle'), 'toggleFullscreen');
+
+    // Platform-specific modifier formatting for localized placeholders, Find bar tooltips, and Task list button.
+    const editorElForHint = document.getElementById('editor');
+    if (editorElForHint) {
+      const inlinePromptSc = formatShortcutForDisplay(getEffectiveShortcut('inlinePrompt') || 'Ctrl+L');
+      editorElForHint.placeholder = t('editorPlaceholder').replace('Ctrl+L', inlinePromptSc);
+    }
+    const scrapsSearchInputEl = document.getElementById('scraps-search-input');
+    if (scrapsSearchInputEl && scrapsSearchInputEl.placeholder !== t('scrapsSearchPlaceholderMeaning')) {
+      scrapsSearchInputEl.placeholder = formatScrapsSearchPlaceholder();
+    }
+    const toggleReplaceBtnEl = document.getElementById('btn-toggle-replace');
+    if (toggleReplaceBtnEl) toggleReplaceBtnEl.title = titleWithKey(t('tipToggleReplace'), 'replace');
+    const findCaseBtnEl = document.getElementById('btn-find-case');
+    if (findCaseBtnEl) findCaseBtnEl.title = titleWithFixedShortcut(t('tipMatchCase'), 'Alt+C');
+    const findWordBtnEl = document.getElementById('btn-find-word');
+    if (findWordBtnEl) findWordBtnEl.title = titleWithFixedShortcut(t('tipMatchWord'), 'Alt+W');
+    const findRegexBtnEl = document.getElementById('btn-find-regex');
+    if (findRegexBtnEl) findRegexBtnEl.title = titleWithFixedShortcut(t('tipRegex'), 'Alt+R');
+    const statTasksBtnEl = document.getElementById('stat-tasks');
+    if (statTasksBtnEl) statTasksBtnEl.title = titleWithFixedShortcut(t('taskListTitle'), 'Alt+T');
+
     if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
     }
+  }
+
+  function stripShortcutFromLabel(text) {
+    return (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+      ? window.ChromeLayout.stripShortcut(text)
+      : String(text || '').replace(/\s*[(（][^()（）]*[)）]\s*$/, '').trim();
+  }
+
+  function formatTitleWithShortcut(label, actionKey) {
+    const base = stripShortcutFromLabel(label);
+    const sc = getEffectiveShortcut(actionKey);
+    return sc ? `${base} (${formatShortcutForDisplay(sc)})` : base;
+  }
+
+  function formatTogglePreviewTitle() {
+    return formatTitleWithShortcut(isPreviewMode ? t('edit') : t('togglePreviewTitle'), 'togglePreview');
+  }
+
+  function formatScrapsSearchPlaceholder() {
+    const sc = formatShortcutForDisplay(getEffectiveShortcut('searchScraps') || 'Ctrl+Shift+F');
+    return t('scrapsSearchPlaceholder').replace('Ctrl+Shift+F', sc);
   }
 
   let activeRecordingAction = null;
@@ -22732,6 +23002,17 @@ OUTPUT FORMAT:
   let piiMaskUiBound = false;
   let pendingPiiDictionary = [];
 
+  function isPiiDictionaryDirty() {
+    if (!window.PiiMasker || typeof window.PiiMasker.loadDictionary !== 'function') return false;
+    if (!document.getElementById('cfg-pii-dict-list')) return false;
+    const storage = typeof window.localStorage !== 'undefined' ? window.localStorage : null;
+    const saved = window.PiiMasker.loadDictionary(storage);
+    const current = typeof window.PiiMasker.normalizeDictionary === 'function'
+      ? window.PiiMasker.normalizeDictionary(pendingPiiDictionary)
+      : (Array.isArray(pendingPiiDictionary) ? pendingPiiDictionary : []);
+    return JSON.stringify(current) !== JSON.stringify(saved);
+  }
+
   function renderPiiDictionaryList() {
     const listEl = document.getElementById('cfg-pii-dict-list');
     if (!listEl) return;
@@ -22763,6 +23044,9 @@ OUTPUT FORMAT:
       removeBtn.addEventListener('click', () => {
         pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
         renderPiiDictionaryList();
+        if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
+          settingsModalController.updateDirtyUi();
+        }
       });
       item.appendChild(termSpan);
       item.appendChild(catSpan);
@@ -22788,6 +23072,9 @@ OUTPUT FORMAT:
       : next;
     termEl.value = '';
     renderPiiDictionaryList();
+    if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
+      settingsModalController.updateDirtyUi();
+    }
   }
 
   function applyPiiMaskDetailsState(enabled) {
@@ -25518,7 +25805,7 @@ OUTPUT FORMAT:
         editorEl.scrollTop = editorEl.scrollHeight;
         const st = editorEl.scrollTop || 0;
         cachedPrimaryScrollTop = st;
-        if (lineNumbersEl) {
+        if (lineNumbersEl && !editorEl.__sykiVirtualEditor) {
           lineNumbersEl.scrollTop = st;
           lastSyncedPrimaryGutterScrollTop = st;
         }
@@ -26944,7 +27231,7 @@ OUTPUT FORMAT:
     const target = Math.max(0, top - Math.floor(viewHeight / 3));
     editor.scrollTop = target;
     const gutter = editor === editorSecondary ? secondaryLineNumbers : lineNumbersEl;
-    if (gutter) gutter.scrollTop = target;
+    if (gutter && !editor.__sykiVirtualEditor) gutter.scrollTop = target;
     if (editor === editorEl && ghostSuggestion) syncGhostScroll();
   }
 

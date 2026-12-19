@@ -52,6 +52,11 @@ class FakeElement {
     };
   }
   get parentElement() { return this.parentNode; }
+  get nextSibling() {
+    if (!this.parentNode || !Array.isArray(this.parentNode.children)) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+  }
   get textContent() { return this._textContent; }
   set textContent(v) {
     this._textContent = String(v == null ? '' : v);
@@ -63,10 +68,44 @@ class FakeElement {
   }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   removeAttribute(k) { this.attrs.delete(k); }
+  _detachFromParent(node) {
+    if (node.parentNode && Array.isArray(node.parentNode.children)) {
+      const prevIdx = node.parentNode.children.indexOf(node);
+      if (prevIdx >= 0) node.parentNode.children.splice(prevIdx, 1);
+    }
+    node.parentNode = null;
+  }
   appendChild(child) {
+    if (child && child._isFragment) {
+      const items = child.children.slice();
+      child.children.length = 0;
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    this._detachFromParent(child);
     child.parentNode = this;
     this.children.push(child);
     return child;
+  }
+  insertBefore(newChild, refNode) {
+    if (refNode == null) return this.appendChild(newChild);
+    const refIdx = this.children.indexOf(refNode);
+    if (refIdx === -1) {
+      const err = new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    if (newChild && newChild._isFragment) {
+      const items = newChild.children.slice();
+      newChild.children.length = 0;
+      for (const item of items) this.insertBefore(item, refNode);
+      return newChild;
+    }
+    this._detachFromParent(newChild);
+    const idx = this.children.indexOf(refNode);
+    newChild.parentNode = this;
+    this.children.splice(idx, 0, newChild);
+    return newChild;
   }
   replaceChild(newChild, oldChild) {
     const idx = this.children.indexOf(oldChild);
@@ -134,6 +173,7 @@ class FakeElement {
 function createFakeEnv() {
   const rafQueue = [];
   let rafSeq = 1;
+  const winListeners = new Map();
   const win = {
     Event: FakeEvent,
     InputEvent: FakeEvent,
@@ -161,13 +201,33 @@ function createFakeEnv() {
         fontFamily: 'monospace'
       };
     },
-    addEventListener() {},
-    removeEventListener() {}
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, []);
+      winListeners.get(type).push(fn);
+    },
+    removeEventListener(type, fn) {
+      const arr = winListeners.get(type);
+      if (!arr) return;
+      const i = arr.indexOf(fn);
+      if (i >= 0) arr.splice(i, 1);
+    },
+    dispatchEvent(ev) {
+      const arr = winListeners.get(ev.type);
+      if (arr) {
+        for (const fn of arr.slice()) fn(ev);
+      }
+      return !ev.defaultPrevented;
+    }
   };
   const doc = {
     defaultView: win,
     activeElement: null,
     createElement(tag) { return new FakeElement(tag, doc); },
+    createDocumentFragment() {
+      const frag = new FakeElement('#document-fragment', doc);
+      frag._isFragment = true;
+      return frag;
+    },
     createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
     querySelector() { return null; }
   };
@@ -342,6 +402,144 @@ function createFakeEnv() {
   assert.equal(ed.value, 'Hello 日本語');
   assert.equal(ed.selectionStart, 9);
   assert.equal(inputEl.value, '', 'Hidden input sink must stay empty after compositionend');
+
+  // 5a. WebView2/Blink: no trailing input after compositionend -> subsequent printable input must not be dropped
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  inputEl.value = 'b';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'b' }));
+  assert.equal(ed.value, 'Hello 日本語ab');
+  assert.equal(ed.selectionStart, 11);
+}
+
+// 5b. Canceled IME composition (empty data) followed by printable input
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'にほんご';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
+  inputEl.value = '';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  assert.equal(ed.__sykiVirtualEditor._compDedupActive, false, 'Empty compositionend must not arm dedup guard');
+  assert.equal(ed.value, 'Hello ');
+
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello a');
+  assert.equal(ed.selectionStart, 7);
+}
+
+// 5c. Firefox same-turn trailing insertFromComposition & duplicate payload suppression
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ed.value, 'Hello 日本語');
+
+  // Immediate same-turn trailing insertFromComposition must be suppressed
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: '日本語' }));
+  assert.equal(ed.value, 'Hello 日本語', 'Trailing insertFromComposition must not duplicate committed text');
+  assert.equal(inputEl.value, '');
+
+  // Follow-up printable input inserts normally
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello 日本語a');
+  assert.equal(ed.selectionStart, 10);
+
+  // Same-turn duplicate input without inputType matching lastCommitted is also suppressed
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '仮名';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '仮名' }));
+  inputEl.value = '仮名';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+  assert.equal(ed.value, 'Hello 日本語a仮名', 'Trailing untyped duplicate input must not duplicate committed text');
+  inputEl.value = 'z';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' }));
+  assert.equal(ed.value, 'Hello 日本語a仮名z');
+}
+
+// 5d. Intermediate Enter / Backspace keydown and blur clear dedup guard
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Enter between compositionend and printable input
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+  assert.equal(ve._compDedupActive, false, 'Non-composing Enter keydown must clear dedup guard');
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello 日本語\na');
+
+  // Backspace between compositionend and printable input
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'テスト';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'テスト' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace' }));
+  assert.equal(ve._compDedupActive, false, 'Non-composing Backspace keydown must clear dedup guard');
+  inputEl.value = 'x';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
+  assert.equal(ed.value, 'Hello 日本語\naテスx');
+
+  // Blur clears dedup guard immediately
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'あ';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+  assert.equal(ve._compDedupActive, false, 'blur must clear dedup guard');
+}
+
+// 5e. Microtask clears dedup guard automatically after current event turn
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ve._compDedupActive, true, 'Guard is armed synchronously on non-empty compositionend');
+
+  queueMicrotask(() => {
+    assert.equal(ve._compDedupActive, false, 'Guard must auto-clear in microtask after current turn');
+    assert.equal(ve._compDedupText, '');
+    inputEl.value = '!';
+    inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
+    assert.equal(ed.value, 'Hello 日本語!');
+  });
 }
 
 // 6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation
@@ -428,7 +626,80 @@ function createFakeEnv() {
   }
 }
 
-// 8. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
+// 8. Keyed line recycling preserves DOM identity & onViewportChange + inline links
+{
+  const env = createFakeEnv();
+  const prevFA = global.FileAnchor;
+  global.FileAnchor = {
+    scanLinks(text) {
+      const out = [];
+      const re = /(!)?\[([^\]]*)\]\(([^)]+)\)/g;
+      let m;
+      while ((m = re.exec(text))) {
+        out.push({ start: m.index, end: m.index + m[0].length, label: m[2], target: m[3], isImage: !!m[1], remote: /^https?:/i.test(m[3]) });
+      }
+      return out;
+    },
+    segmentText(text, links) {
+      const out = [];
+      let pos = 0;
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (l.start > pos) out.push({ text: text.slice(pos, l.start), link: -1 });
+        out.push({ text: text.slice(l.start, l.end), link: i });
+        pos = l.end;
+      }
+      if (pos < text.length) out.push({ text: text.slice(pos), link: -1 });
+      return out;
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const vpUpdates = [];
+    ve.onViewportChange((vp) => vpUpdates.push(vp));
+
+    const lines = Array.from({ length: 200 }, (_, i) => {
+      if (i === 10) return 'Check [spec](./spec.md) and ![pic](./img.png)';
+      return `Line ${i}: body`;
+    });
+    ed.value = lines.join('\n');
+    env.flushRaf();
+
+    assert.ok(vpUpdates.length >= 1, 'onViewportChange should fire on render');
+    const firstVp = vpUpdates[vpUpdates.length - 1];
+    assert.equal(firstVp.firstLine, 0);
+    assert.equal(firstVp.lineCount, 200);
+
+    // Inline link spans rendered inside line 10
+    const visibleSpans = ve.getVisibleLinkSpans();
+    assert.equal(visibleSpans.length, 2, 'Line 10 should render 2 inline link spans');
+    assert.equal(visibleSpans[0].el.className, 'lnk');
+    assert.equal(visibleSpans[1].el.className, 'lnk lnk-img');
+
+    // Capture DOM node identity for line 15 before scrolling by 3 lines
+    const line15Before = ve._activeLines.get(15);
+    assert.ok(line15Before, 'Line 15 should be active before scroll');
+    let textSetCount = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(line15Before), 'textContent');
+    Object.defineProperty(line15Before, 'textContent', {
+      get() { return origDesc.get.call(this); },
+      set(v) { textSetCount++; origDesc.set.call(this, v); }
+    });
+
+    ed.scrollTop = Math.round(3 * 22.4);
+    env.flushRaf();
+
+    const line15After = ve._activeLines.get(15);
+    assert.strictEqual(line15After, line15Before, 'Unchanged visible line 15 must retain identical DOM node after scroll');
+    assert.equal(textSetCount, 0, 'Unchanged visible line 15 must not rewrite textContent on scroll');
+  } finally {
+    if (prevFA === undefined) delete global.FileAnchor;
+    else global.FileAnchor = prevFA;
+  }
+}
+
+// 9. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -525,6 +796,336 @@ function createFakeEnv() {
   ve.applyTransaction(off100 + 1, off100 + 1, 'Y', { ensureCaretVisible: true, dispatchInput: false });
   env.flushRaf();
   assert.equal(nativeGetCount, 0, 'Typing inside viewport must not read native scrollTop');
+
+  // Regression: clamped native scrollTop (no scroll event) must not leave top lines blank
+  let clampedNativeTop = 0;
+  ve._nativeScrollTopDesc = {
+    get() { return clampedNativeTop; },
+    set(v) { clampedNativeTop = 0; } // browser clamps scrollTop to 0 for short note
+  };
+  ed.value = Array.from({ length: 17 }, (_, i) => `Log line ${i + 1}`).join('\n');
+  ed.scrollTop = 400; // stale/restored scrollTop exceeding maxScroll=0
+  env.flushRaf();
+  assert.equal(
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
+    'Log line 1',
+    'Clamped native scrollTop must not leave lines 1..8 unrendered'
+  );
+
+  // Regression: shrinking document via value setter invalidates cached scrollTop
+  ve._cachedScrollTop = 400;
+  ve._scrollTopSynced = true;
+  clampedNativeTop = 0;
+  ed.value = 'Line A\nLine B';
+  env.flushRaf();
+  assert.equal(
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
+    'Line A',
+    'value setter must invalidate cached scrollTop so shrunk docs render from line 1'
+  );
 }
 
-console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade)');
+// ---- 11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor ----
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+
+  // Render 10 lines
+  ed.value = Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n');
+  env.flushRaf();
+
+  // Shrink to 3 lines -> lines 3..9 move to _freeLines while staying in linesEl.children after line 2
+  ed.value = 'a\nb\nc';
+  env.flushRaf();
+
+  // Grow back to 10 lines -> acquiring _freeLines detaches tailEl.nextSibling into botFrag;
+  // renderNow must resolve the anchor after populating botFrag and keep ascending line order.
+  ed.value = Array.from({ length: 10 }, (_, i) => `new ${i}`).join('\n');
+  env.flushRaf();
+
+  const visibleOrder = ve.linesEl.children
+    .filter((n) => !n._hidden)
+    .map((n) => n._lineIdx);
+  assert.deepEqual(
+    visibleOrder,
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    'Visible line elements must remain in ascending logical line order after shrink-then-grow'
+  );
+}
+
+function parseTranslate3d(transformStr) {
+  const m = /translate3d\(([-\d.]+)px,([-\d.]+)px,0\)/.exec(String(transformStr || ''));
+  assert.ok(m, `Expected translate3d transform, got: ${transformStr}`);
+  return { left: Number(m[1]), top: Number(m[2]) };
+}
+
+// 12. Multi-row wrapped selection rectangles (row 0 only + spanning rows 0..2 bounded inside contentWidth)
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  // contentWidth = 116 - 8 - 8 = 100px; charWidth = 14 * 0.6 = 8.4px (~11 chars per row)
+  ed.clientWidth = 116;
+  ve.invalidateMetrics();
+  env.flushRaf();
+
+  // Ragged right margins:
+  // Row 0: "alpha " (6 * 8.4 = 50.4px; next word "bravoooooo" is 10 * 8.4 = 84px -> wraps)
+  // Row 1: "bravoooooo " (11 * 8.4 = 92.4px; next word "charlie" wraps)
+  // Row 2: "charlie" (7 * 8.4 = 58.8px)
+  const para = 'alpha bravoooooo charlie';
+  ed.value = para;
+  env.flushRaf();
+
+  const contentWidth = ve._getContentWidth();
+  assert.equal(contentWidth, 100);
+  const slices = ve._getLineWrapSlices(para, contentWidth);
+  assert.equal(slices.length, 3, `Expected 3 wrapped rows, got ${slices.length}`);
+  assert.equal(para.slice(slices[0].start, slices[0].end), 'alpha ');
+  assert.equal(para.slice(slices[1].start, slices[1].end), 'bravoooooo ');
+  assert.equal(para.slice(slices[2].start, slices[2].end), 'charlie');
+
+  // 12a. Selecting text on row 0 only paints a single rectangle of height _lineHeight on row 0
+  ed.setSelectionRange(0, 5); // "alpha"
+  env.flushRaf();
+  const visibleRow0Rects = ve._selPool.filter((el) => el.style.display !== 'none');
+  assert.equal(visibleRow0Rects.length, 1, 'Row-0 selection must emit exactly 1 rect');
+  const r0Pos = parseTranslate3d(visibleRow0Rects[0].style.transform);
+  assert.equal(r0Pos.top, Math.round(ve._padTop), 'Row-0 rect top must align with row 0');
+  assert.equal(r0Pos.left, ve._padLeft, 'Row-0 rect left must align with padLeft');
+  assert.equal(parseFloat(visibleRow0Rects[0].style.height), ve._lineHeight, 'Row-0 rect height must equal _lineHeight');
+  assert.ok(parseFloat(visibleRow0Rects[0].style.width) <= contentWidth, 'Row-0 rect width must stay inside contentWidth');
+
+  // 12b. Selecting across rows 0..2 emits 3 separate visual-row rectangles, each bounded inside contentWidth
+  ed.setSelectionRange(2, para.length - 2); // "pha bravoooooo charl"
+  env.flushRaf();
+  const visibleMultiRects = ve._selPool.filter((el) => el.style.display !== 'none');
+  assert.equal(visibleMultiRects.length, 3, 'Selection spanning 3 visual rows must emit 3 rects');
+  for (let r = 0; r < 3; r++) {
+    const pos = parseTranslate3d(visibleMultiRects[r].style.transform);
+    const w = parseFloat(visibleMultiRects[r].style.width);
+    const h = parseFloat(visibleMultiRects[r].style.height);
+    assert.equal(pos.top, Math.round(ve._padTop + r * ve._lineHeight), `Rect ${r} top must match visual row ${r}`);
+    assert.equal(h, ve._lineHeight, `Rect ${r} height must equal _lineHeight`);
+    assert.ok(pos.left >= ve._padLeft, `Rect ${r} left must be >= padLeft`);
+    assert.ok((pos.left - ve._padLeft) + w <= contentWidth + 1, `Rect ${r} must not overflow contentWidth`);
+  }
+  assert.equal(parseTranslate3d(visibleMultiRects[1].style.transform).left, ve._padLeft, 'Row 1 rect must start at padLeft');
+  assert.equal(parseTranslate3d(visibleMultiRects[2].style.transform).left, ve._padLeft, 'Row 2 rect must start at padLeft');
+
+  // 12c. Selecting on row 2 only paints 1 rect on row 2, not overflowing contentWidth
+  const charlieStart = para.indexOf('charlie');
+  ed.setSelectionRange(charlieStart + 1, charlieStart + 5); // "harl"
+  env.flushRaf();
+  const row2Rects = ve._selPool.filter((el) => el.style.display !== 'none');
+  assert.equal(row2Rects.length, 1, 'Row-2-only selection must emit 1 rect');
+  const r2Pos = parseTranslate3d(row2Rects[0].style.transform);
+  assert.equal(r2Pos.top, Math.round(ve._padTop + 2 * ve._lineHeight), 'Row-2 rect top must align with row 2');
+  assert.equal(r2Pos.left, Math.round(ve._padLeft + ve._charWidth), 'Row-2 rect left must be slice-relative');
+  assert.ok((r2Pos.left - ve._padLeft) + parseFloat(row2Rects[0].style.width) <= contentWidth + 1);
+}
+
+// 13. Row 2+ caret placement (caretEl + inputEl) and _hitTestClient accuracy with ragged margins
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  ed.clientWidth = 116; // contentWidth = 100px
+  ve.invalidateMetrics();
+  env.flushRaf();
+
+  const para = 'alpha bravoooooo charlie';
+  ed.value = para;
+  ed.focus();
+  env.flushRaf();
+
+  // Check caret & IME inputEl on row 1 ('v' in "bravoooooo", col 9 -> 3 chars into row 1)
+  const idxRow1 = para.indexOf('v');
+  const c1 = ve.getCharPixelCoords(idxRow1);
+  assert.equal(c1.top, Math.round(ve._padTop + 1 * ve._lineHeight), 'Row 1 caret top must match row 1');
+  assert.equal(c1.left, Math.round(ve._padLeft + 3 * ve._charWidth), 'Row 1 caret left must be slice-relative');
+  ed.setSelectionRange(idxRow1, idxRow1);
+  env.flushRaf();
+  assert.deepEqual(parseTranslate3d(ve.caretEl.style.transform), c1, 'caretEl must match getCharPixelCoords on row 1');
+  assert.deepEqual(parseTranslate3d(ve.inputEl.style.transform), c1, 'inputEl must match getCharPixelCoords on row 1');
+
+  // Check caret & IME inputEl on row 2 ('r' in "charlie", 3 chars into row 2)
+  const idxRow2 = para.indexOf('charlie') + 3;
+  const c2 = ve.getCharPixelCoords(idxRow2);
+  assert.equal(c2.top, Math.round(ve._padTop + 2 * ve._lineHeight), 'Row 2 caret top must match row 2');
+  assert.equal(c2.left, Math.round(ve._padLeft + 3 * ve._charWidth), 'Row 2 caret left must be slice-relative');
+  ed.setSelectionRange(idxRow2, idxRow2);
+  env.flushRaf();
+  assert.deepEqual(parseTranslate3d(ve.caretEl.style.transform), c2, 'caretEl must match getCharPixelCoords on row 2');
+  assert.deepEqual(parseTranslate3d(ve.inputEl.style.transform), c2, 'inputEl must match getCharPixelCoords on row 2');
+
+  // Round-trip _hitTestClient on rows 1 and 2 must resolve back to exact character offsets
+  const hit1 = ve._hitTestClient(c1.left, c1.top + 4);
+  assert.equal(hit1, idxRow1, 'Clicking row 1 target coords must resolve to exact char offset');
+  const hit2 = ve._hitTestClient(c2.left, c2.top + 4);
+  assert.equal(hit2, idxRow2, 'Clicking row 2 target coords must resolve to exact char offset');
+
+  // Clicking in the ragged right margin of row 0 keeps caret on row 0 instead of jumping to row 1
+  const hitRagged0 = ve._hitTestClient(ve._padLeft + 95, ve._padTop + 4);
+  assert.ok(hitRagged0 < para.indexOf('bravoooooo'), 'Ragged margin click on row 0 must stay on row 0');
+
+  // Verify cache invalidation when contentWidth changes
+  const prevKey = ve._wrapSliceKey;
+  ed.clientWidth = 400;
+  ve.invalidateMetrics();
+  env.flushRaf();
+  assert.notEqual(ve._wrapSliceKey, prevKey, 'Wrap slice cache key must change on width change');
+  assert.equal(ve._getLineWrapSlices(para, ve._getContentWidth()).length, 1, 'Wide viewport unwraps paragraph to 1 row');
+}
+
+// 14. Visual-row ArrowUp, ArrowDown, PageUp, PageDown navigation preserving horizontal pixel X
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  ed.clientWidth = 116; // contentWidth = 100px
+  ed.clientHeight = Math.round(ve._lineHeight * 5); // ~5 visual rows viewport -> pageRows = 4
+  ve.invalidateMetrics();
+  env.flushRaf();
+
+  // 3 wrapped rows on line 0, followed by 6 single-row lines
+  const para = 'alpha bravoooooo charlie';
+  const tail = Array.from({ length: 6 }, (_, i) => `row${i}`).join('\n');
+  ed.value = para + '\n' + tail;
+  env.flushRaf();
+
+  const inputEl = ve.inputEl;
+  // Place caret at col 3 of row 0 ("alp|ha ")
+  ed.setSelectionRange(3, 3);
+  env.flushRaf();
+
+  // ArrowDown -> row 1 of same logical line 0, ~col 3 ("bra|voooooo ")
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+  assert.equal(ed.selectionStart, para.indexOf('bravoooooo') + 3, 'ArrowDown must step to visual row 1 inside paragraph');
+
+  // ArrowDown -> row 2 of same logical line 0, ~col 3 ("cha|rlie")
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+  assert.equal(ed.selectionStart, para.indexOf('charlie') + 3, 'ArrowDown must step to visual row 2 inside paragraph');
+
+  // ArrowDown -> line 1 ("row|0"), preserving horizontal column 3
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowDown' }));
+  assert.deepEqual(ve.buffer.offsetToLineCol(ed.selectionStart), { line: 1, col: 3 }, 'ArrowDown from last wrap row moves to next logical line');
+
+  // ArrowUp -> back to visual row 2 of line 0 ("cha|rlie")
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp' }));
+  assert.equal(ed.selectionStart, para.indexOf('charlie') + 3, 'ArrowUp must step to last visual row of previous wrapped paragraph');
+
+  // ArrowUp -> back to visual row 1 ("bra|voooooo")
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowUp' }));
+  assert.equal(ed.selectionStart, para.indexOf('bravoooooo') + 3, 'ArrowUp must step to visual row 1 inside paragraph');
+
+  // PageDown from visual row 1 by 4 visual rows -> visual row 5 (line 3: "row2")
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'PageDown' }));
+  assert.deepEqual(ve.buffer.offsetToLineCol(ed.selectionStart), { line: 3, col: 3 }, 'PageDown must move by viewport visual rows');
+
+  // PageUp by 4 visual rows -> back to visual row 1 ("bra|voooooo")
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'PageUp' }));
+  assert.equal(ed.selectionStart, para.indexOf('bravoooooo') + 3, 'PageUp must move back by viewport visual rows');
+}
+
+// 15. Drag auto-scroll past viewport edges via rAF and cleanup on mouseup / blur / destroy
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  ed.value = Array.from({ length: 120 }, (_, i) => `Paragraph line ${i} with text`).join('\n');
+  env.flushRaf();
+
+  // Start drag near top of viewport
+  ed.dispatchEvent(new FakeEvent('mousedown', { button: 0, detail: 1, clientX: 20, clientY: 24, cancelable: true }));
+  assert.equal(ve._dragging, true);
+  const startAnchor = ve._dragAnchor;
+
+  // Move pointer below bottom edge of viewport (clientHeight = 448)
+  env.win.dispatchEvent(new FakeEvent('mousemove', { clientX: 40, clientY: 500 }));
+  assert.ok(ve._dragScrollRafId !== 0, 'Dragging below bottom edge must schedule auto-scroll rAF');
+
+  // Step 3 animation frames manually (since auto-scroll re-schedules itself each frame)
+  for (let frame = 0; frame < 3; frame++) {
+    const batch = env.rafQueue.splice(0, env.rafQueue.length);
+    for (const item of batch) item.cb(16);
+  }
+  assert.ok(ed.scrollTop > 0, `Auto-scroll must advance scrollTop (got ${ed.scrollTop})`);
+  const selAfterDown = ed.selectionEnd;
+  assert.ok(selAfterDown > startAnchor, 'Auto-scroll must extend selection while scrolling');
+
+  // mouseup stops dragging and cancels pending auto-scroll frame
+  env.win.dispatchEvent(new FakeEvent('mouseup', {}));
+  assert.equal(ve._dragging, false);
+  assert.equal(ve._dragScrollRafId, 0, 'mouseup must cancel drag auto-scroll timer');
+
+  // Dragging above top edge scrolls back up and stops cleanly on blur
+  const scrollBeforeUp = ed.scrollTop;
+  ed.dispatchEvent(new FakeEvent('mousedown', { button: 0, detail: 1, clientX: 20, clientY: 100, cancelable: true }));
+  env.win.dispatchEvent(new FakeEvent('mousemove', { clientX: 20, clientY: -40 }));
+  assert.ok(ve._dragScrollRafId !== 0, 'Dragging above top edge must schedule upward auto-scroll');
+  const upBatch = env.rafQueue.splice(0, env.rafQueue.length);
+  for (const item of upBatch) item.cb(16);
+  assert.ok(ed.scrollTop < scrollBeforeUp, 'Dragging above top edge must decrease scrollTop');
+
+  // blur cancels auto-scroll loop
+  env.win.dispatchEvent(new FakeEvent('blur', {}));
+  assert.equal(ve._dragging, false);
+  assert.equal(ve._dragScrollRafId, 0, 'blur must cancel drag auto-scroll timer');
+
+  // destroy cancels auto-scroll loop as well
+  ed.dispatchEvent(new FakeEvent('mousedown', { button: 0, detail: 1, clientX: 20, clientY: 100, cancelable: true }));
+  env.win.dispatchEvent(new FakeEvent('mousemove', { clientX: 20, clientY: 520 }));
+  assert.ok(ve._dragScrollRafId !== 0);
+  ve.destroy();
+  assert.equal(ve._dragging, false);
+  assert.equal(ve._dragScrollRafId, 0, 'destroy must cancel drag auto-scroll timer');
+}
+
+// 16. 150,000+ character wrapped note preserves full wrapped scroll height when LineGutter.rowsFor returns null
+{
+  const env = createFakeEnv();
+  const prevLineGutter = global.LineGutter;
+  let rowsForCalls = 0;
+  global.LineGutter = {
+    rowsFor(host, maxChars) {
+      rowsForCalls++;
+      if (host.value.length > (maxChars || 150000)) return null;
+      return new Uint32Array(host.value.split('\n').length).fill(1);
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    ed.clientWidth = 316; // contentWidth = 300px (~35 chars/row)
+    ve.invalidateMetrics();
+    env.flushRaf();
+
+    // 1,800 wrapped lines * ~94 chars = ~170,000 chars (> 150,000 limit)
+    const lineCount = 1800;
+    const longLines = Array.from(
+      { length: lineCount },
+      (_, i) => `Line ${String(i).padStart(4, '0')}: soft wrapped prose paragraph repeating words to exceed viewport width cleanly.`
+    );
+    ed.value = longLines.join('\n');
+    env.flushRaf();
+
+    assert.ok(ed.value.length > 150000, 'Test document must exceed 150,000 characters');
+    assert.ok(rowsForCalls >= 1, 'LineGutter.rowsFor should be queried');
+    assert.ok(ve._totalRows > lineCount, `Expected _totalRows (${ve._totalRows}) > lineCount (${lineCount})`);
+    const spacerPx = parseFloat(ve.spacerEl.style.height);
+    assert.ok(spacerPx > lineCount * ve._lineHeight, `spacerEl height (${spacerPx}) must exceed flat lineCount * _lineHeight`);
+
+    // Scrolling to the bottom must render the final line
+    ed.scrollTop = Math.max(0, ed.scrollHeight - ed.clientHeight);
+    env.flushRaf();
+    const visibleTexts = ve.linesEl.children.filter((n) => !n._hidden).map((n) => n.textContent);
+    assert.ok(visibleTexts.some((t) => t.startsWith('Line 1799:')), 'Final line 1799 must be reachable at bottom scroll');
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+  }
+}
+
+console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+)');

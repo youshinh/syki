@@ -531,10 +531,28 @@
     }
   }
 
+  function isVirtualEditor(editor) {
+    return !!(editor && editor.__sykiVirtualEditor);
+  }
+
   function handleEditorClick(editor, event) {
     if (!event || (!event.ctrlKey && !event.metaKey && !event.altKey)) return false; // hot path bail
-    if (!editor || typeof editor.value !== 'string' || typeof editor.selectionStart !== 'number') return false;
-    const link = findLinkAt(editor.value, editor.selectionStart);
+    if (!editor) return false;
+    let link = null;
+    if (isVirtualEditor(editor)) {
+      if (typeof event.clientX === 'number' && typeof event.clientY === 'number') {
+        const hit = hitTest(editor, event.clientX, event.clientY);
+        if (hit && hit.link) link = hit.link;
+      }
+      if (!link && typeof editor.selectionStart === 'number' && editor.__sykiVirtualEditor.buffer) {
+        const buf = editor.__sykiVirtualEditor.buffer;
+        const lc = buf.offsetToLineCol(editor.selectionStart);
+        link = findLinkAt(buf.getLine(lc.line), lc.col);
+      }
+    } else {
+      if (typeof editor.value !== 'string' || typeof editor.selectionStart !== 'number') return false;
+      link = findLinkAt(editor.value, editor.selectionStart);
+    }
     if (!link) return false;
     const bridge = global.SykiBridge;
     if (!bridge) return false;
@@ -591,16 +609,16 @@
       // of a link is visible. It copies the textarea's font/padding at update time (see copyMetrics).
       '.fanchor-layer{position:absolute;top:0;left:0;right:0;bottom:0;box-sizing:border-box;' +
       'pointer-events:none;overflow:hidden;user-select:none;-webkit-user-select:none;' +
-      'color:transparent;white-space:pre-wrap;word-wrap:break-word;z-index:1;}' +
+      'color:transparent;white-space:pre-wrap;word-wrap:break-word;z-index:1;contain:layout style;}' +
       // The theme's accent, lightened toward the text colour: the charcoal theme's accent is a dark
       // grey (2.6:1 on the editor background), which alone would be a barely visible line.
-      '.fanchor-layer .lnk{text-decoration:underline;' +
+      '.fanchor-layer .lnk,.syki-ve-line .lnk{text-decoration:underline;' +
       'text-decoration-color:var(--accent-hover);' +
       'text-decoration-color:color-mix(in srgb,var(--accent-hover) 65%,var(--text-main));' +
       'text-decoration-thickness:1px;text-underline-offset:3px;}' +
-      '.fanchor-layer .lnk-img{text-decoration-style:dotted;text-decoration-thickness:2px;}' +
-      '.fanchor-layer .lnk-hot{text-decoration-thickness:2px;}' +
-      '.fanchor-layer .lnk-img.lnk-hot{text-decoration-style:solid;}' +
+      '.fanchor-layer .lnk-img,.syki-ve-line .lnk-img{text-decoration-style:dotted;text-decoration-thickness:2px;}' +
+      '.fanchor-layer .lnk-hot,.syki-ve-line .lnk-hot{text-decoration-thickness:2px;}' +
+      '.fanchor-layer .lnk-img.lnk-hot,.syki-ve-line .lnk-img.lnk-hot{text-decoration-style:solid;}' +
       '.fanchor-drop-target{outline:2px solid var(--accent-color);outline-offset:-2px;' +
       'animation:fanchor-pulse 1.1s ease-in-out infinite;}' +
       '@keyframes fanchor-pulse{0%,100%{outline-color:var(--accent-color);}' +
@@ -776,6 +794,7 @@
   // overscan and is translated by translate(-scrollLeft, offsetY - scrollTop).
   const layers = new WeakMap();
   const scrollFrames = new WeakMap();
+  const hotItems = new WeakMap();
 
   function modKey() {
     if (global.SykiPlatform && typeof global.SykiPlatform.modLabel === 'string') {
@@ -935,7 +954,15 @@
   }
 
   function updateMarks(editor, force) {
-    if (!editor || typeof editor.value !== 'string' || !global.document) return;
+    if (!editor || !global.document) return;
+    if (isVirtualEditor(editor)) {
+      clearLayer(layers.get(editor));
+      if (force && typeof editor.__sykiVirtualEditor.refreshLinks === 'function') {
+        editor.__sykiVirtualEditor.refreshLinks();
+      }
+      return;
+    }
+    if (typeof editor.value !== 'string') return;
     const text = editor.value;
     let layer = layers.get(editor);
     if (
@@ -1091,6 +1118,12 @@
 
   function scheduleMarks(editor, force) {
     if (!editor) return;
+    if (isVirtualEditor(editor)) {
+      if (force && typeof editor.__sykiVirtualEditor.refreshLinks === 'function') {
+        editor.__sykiVirtualEditor.refreshLinks();
+      }
+      return;
+    }
     if (markComposing.has(editor)) return;
     const ve = editor.__sykiVirtualEditor;
     const ver = ve ? ve.getVersion() : -1;
@@ -1116,9 +1149,25 @@
     }, MARK_DEBOUNCE_MS);
   }
 
-  // The link under a viewport point, from the geometry of the layer's own spans (exact, wrapped
-  // links included). Only spans that intersect the visible part of the note are measured.
+  // The link under a viewport point, from the geometry of the layer's own spans (or VirtualEditor's
+  // inline link spans). Exact on both wrapped and unwrapped lines.
   function hitTest(editor, clientX, clientY) {
+    if (isVirtualEditor(editor)) {
+      const ve = editor.__sykiVirtualEditor;
+      if (!ve || typeof ve.getVisibleLinkSpans !== 'function') return null;
+      const spans = ve.getVisibleLinkSpans();
+      for (let i = 0; i < spans.length; i++) {
+        const item = spans[i];
+        const el = item && item.el;
+        if (!el || typeof el.getClientRects !== 'function') continue;
+        const rects = el.getClientRects();
+        for (let r = 0; r < rects.length; r++) {
+          const rc = rects[r];
+          if (clientX >= rc.left && clientX <= rc.right && clientY >= rc.top && clientY <= rc.bottom) return item;
+        }
+      }
+      return null;
+    }
     const layer = layers.get(editor);
     if (!layer || layer.spans.length === 0) return null;
     const top = editor.scrollTop || 0;
@@ -1140,12 +1189,14 @@
 
   function setHot(editor, item) {
     const layer = layers.get(editor);
-    const prev = layer ? layer.hot : null;
+    const prev = layer ? layer.hot : (hotItems.get(editor) || null);
     if (prev === item) return;
-    if (prev && prev.el.classList) prev.el.classList.remove('lnk-hot');
+    if (prev && prev.el && prev.el.classList) prev.el.classList.remove('lnk-hot');
     if (layer) layer.hot = item;
-    if (item && item.el.classList) item.el.classList.add('lnk-hot');
-    editor.style.cursor = item ? 'pointer' : '';
+    if (item) hotItems.set(editor, item);
+    else hotItems.delete(editor);
+    if (item && item.el && item.el.classList) item.el.classList.add('lnk-hot');
+    if (editor && editor.style) editor.style.cursor = item ? 'pointer' : '';
   }
 
   // While Ctrl/Cmd/Alt is held, a link under the pointer thickens and the pointer becomes a hand -
@@ -1186,9 +1237,11 @@
 
   // Resting the pointer on a link shows how to open it (and, for a local image, the image).
   async function checkHover(editor, clientX, clientY) {
-    const layer = layers.get(editor);
-    if (!layer || !layer.hasAnyLinks) return checkHoverLegacy(editor, clientX, clientY);
-    if (layer.spans.length === 0) { scheduleHideTooltip(); return; }
+    if (!isVirtualEditor(editor)) {
+      const layer = layers.get(editor);
+      if (!layer || !layer.hasAnyLinks) return checkHoverLegacy(editor, clientX, clientY);
+      if (layer.spans.length === 0) { scheduleHideTooltip(); return; }
+    }
     const item = hitTest(editor, clientX, clientY);
     if (!item) { scheduleHideTooltip(); return; }
     const bridge = global.SykiBridge;
@@ -1239,7 +1292,15 @@
   function bindMarkListeners() {
     for (let i = 0; i < MARKED_EDITOR_IDS.length; i++) {
       const editor = global.document.getElementById(MARKED_EDITOR_IDS[i]);
-      if (!editor || !editor.addEventListener) continue;
+      if (!editor) continue;
+      if (isVirtualEditor(editor)) {
+        ensureStyles();
+        if (typeof editor.__sykiVirtualEditor.refreshLinks === 'function') {
+          editor.__sykiVirtualEditor.refreshLinks();
+        }
+        continue;
+      }
+      if (!editor.addEventListener) continue;
       editor.addEventListener('compositionstart', () => {
         markComposing.add(editor);
         const st = markTimers.get(editor);
@@ -1474,6 +1535,8 @@
     archivePaths: archivePaths,
     stripHistoryLinks: stripHistoryLinks,
     isUnsafeLocalPath: isUnsafeLocalPath,
+    scanLinks: scanLinks,
+    segmentText: segmentText,
     // Refresh the link underlines of an editor (or of both, without an argument) once typing pauses;
     // app.js calls this wherever it sets a note's text itself, which fires no input event.
     scheduleMarks: function (editor) { if (editor) scheduleMarks(editor, false); else refreshMarks(); }
