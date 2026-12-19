@@ -120,6 +120,7 @@ const SYNC_BODY_BOOT_JS: &[&str] = &["js/boot_look.js"];
 // after app_ready (or immediately on demand when a user action targets a deferred feature).
 const DEFERRED_BOOT_JS: &[&str] = &[
     "js/task_manager.js",
+    "js/chrome_overlay.js",
     "js/nerve_router.js",
     "js/go_text.js",
     "js/menu_a11y.js",
