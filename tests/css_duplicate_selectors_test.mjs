@@ -147,4 +147,75 @@ const REPO_ROOT = path.resolve(HERE, '..');
   }
 }
 
+// 6. Duplicate selectors inside matching @media blocks (same or split @media blocks) are flagged.
+{
+  const mediaDupCss = [
+    '@media (max-width: 520px) {',
+    '  #status-bar { height: auto; }',
+    '  #status-bar { min-height: 24px; }',
+    '}',
+    '@media (max-width: 520px) {',
+    '  .pane-header { right: 12px; }',
+    '}',
+    '@media   (max-width: 520px) {',
+    '  .pane-header { top: 0; }',
+    '}',
+  ].join('\n');
+  const hits = findDuplicateCssSelectors(mediaDupCss);
+  assert.equal(hits.length, 2, `expected 2 @media duplicate groups, got: ${JSON.stringify(hits)}`);
+  assert.deepEqual(hits[0], { selector: '@media (max-width: 520px) > #status-bar', lines: [2, 3] });
+  assert.deepEqual(hits[1], { selector: '@media (max-width: 520px) > .pane-header', lines: [6, 9] });
+}
+
+// 7. Cross-file shadowed screen properties across style.css/panels.css/modals.css/chrome.css fail,
+//    while non-overlapping properties, print.css overrides, and tokens.css custom properties pass.
+{
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-css-cross-shadow-'));
+  try {
+    const cssDir = path.join(tmpRoot, 'frontend', 'css');
+    fs.mkdirSync(cssDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cssDir, 'tokens.css'),
+      ':root { --accent-color: #111; }\nbody.theme-blue { --accent-color: #222; }\n',
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'style.css'),
+      [
+        '.pane-header { position: absolute; z-index: 8; }',
+        '@media (max-width: 520px) { #status-bar { padding: 0 6px; } }',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'chrome.css'),
+      [
+        '.pane-header { right: 20px; }',
+        '@media (max-width: 520px) { #status-bar { height: auto; } }',
+      ].join('\n'),
+    );
+    fs.writeFileSync(
+      path.join(cssDir, 'print.css'),
+      '.pane-header { position: static; right: 0; }\n',
+    );
+
+    const passRes = checkCssDuplicateSelectors(tmpRoot);
+    assert.equal(passRes.ok, true, `non-overlapping screen rules & print.css must pass: ${passRes.detail}`);
+
+    // Introduce a top-level cross-file shadowed property (style.css -> chrome.css)
+    fs.writeFileSync(
+      path.join(cssDir, 'style.css'),
+      [
+        '.pane-header { position: absolute; right: 20px; }',
+        '@media (max-width: 520px) { #status-bar { padding: 0 6px; height: auto; } }',
+      ].join('\n'),
+    );
+    const failRes = checkCssDuplicateSelectors(tmpRoot);
+    assert.equal(failRes.ok, false, 'cross-file shadowed screen properties must fail');
+    assert.match(failRes.detail, /cross-file shadowed screen properties \(2\)/);
+    assert.match(failRes.detail, /\.pane-header \{ right \}/);
+    assert.match(failRes.detail, /@media \(max-width: 520px\) > #status-bar \{ height \}/);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+}
+
 console.log('css_duplicate_selectors_test.mjs: all assertions passed');

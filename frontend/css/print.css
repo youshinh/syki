@@ -324,7 +324,6 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
   max-height: 86vh;
 }
 
-:is(#preview-pane, #secondary-preview-pane) .mermaid-tone-btn,
 :is(#preview-pane, #secondary-preview-pane) .mermaid-card button,
 :is(#preview-pane, #secondary-preview-pane) .mermaid-card-actions,
 :is(#preview-pane, #secondary-preview-pane) .mermaid-card-header,

@@ -1476,7 +1476,6 @@ body[data-view="side"] #secondary-pane {
 .pane-header {
   position: absolute;
   top: var(--ov-inset-top, var(--ov-top));
-  right: 20px;
   z-index: 8;
   display: flex;
   align-items: center;
@@ -2867,8 +2866,6 @@ span.katex-error {
     row-gap: 2px;
     column-gap: 6px;
     padding: 0 6px;
-    height: auto;
-    min-height: var(--ov-bottom);
   }
   .status-left,
   .status-center,
@@ -3886,7 +3883,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   clip: auto;
   clip-path: none;
   white-space: nowrap;
-  z-index: var(--z-floating, 250);
   display: inline-flex;
   align-items: center;
   padding: 6px 14px;
@@ -4176,18 +4172,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: default;
 }
 
-.btn-subtle {
-  background: transparent;
-  color: var(--text-main);
-  border: 1px solid var(--border-button);
-}
-.btn-subtle:hover {
-  background: var(--veil-06);
-}
-.btn-subtle:active {
-  background: var(--veil-12);
-}
-
 .btn-sm,
 .btn-primary.btn-sm,
 .btn-secondary.btn-sm {
@@ -4321,9 +4305,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   flex-direction: column;
   gap: 12px;
   padding-top: 12px;
-}
-#settings-modal details.settings-section {
-  margin-top: 12px;
 }
 #settings-modal details.settings-section:first-child {
   margin-top: 0;

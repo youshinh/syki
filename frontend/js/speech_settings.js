@@ -12,7 +12,6 @@
   const MODEL_CUSTOM_URL = 'custom-url';
   // key: the name in config.voice and in VoiceProfiles; sfx: the end of the element ids.
   const PROFILES = [{ key: 'realtime', sfx: '-rt' }, { key: 'batch', sfx: '-bt' }];
-  const SHARED_ADVANCED = ['language', 'threads', 'prompt', 'cloudFallback', 'diarize', 'enhance', 'timestamps'];
   const ADDONS = [
     { key: 'diarize', id: 'nemotron-3-diarization', controlId: 'cfg-speech-diarize' },
     { key: 'enhance', id: 're-use', controlId: 'cfg-speech-enhance' },
@@ -970,7 +969,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES, SHARED_ADVANCED };
+  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
