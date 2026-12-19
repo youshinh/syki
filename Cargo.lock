@@ -1453,6 +1453,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "syki-core",
+ "syki-win",
  "thiserror",
  "webview2-com",
  "windows",

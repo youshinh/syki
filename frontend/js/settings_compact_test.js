@@ -182,6 +182,72 @@ function createDoc(root) {
   };
 }
 
+function createGeneralSettingsModal(headerText) {
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+  header.appendChild(createEl('h3', { text: headerText }));
+  paneGeneral.appendChild(header);
+  modalBody.appendChild(paneGeneral);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(modalBody);
+  return { root, searchEl, tabGeneral, modalBody, paneGeneral, header };
+}
+
+function createShortcutsSettingsModal(opts = {}) {
+  const root = createEl('div', { classes: ['modal-card'] });
+  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
+  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
+  const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
+  const modalBody = createEl('div', { classes: ['modal-body'] });
+  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
+  const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
+
+  if (opts.generalHeader) {
+    const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
+    genHeader.appendChild(createEl('h3', { text: opts.generalHeader }));
+    paneGeneral.appendChild(genHeader);
+  }
+  if (opts.generalFormText) {
+    paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: opts.generalFormText }));
+  }
+
+  const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
+  const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
+  paneShortcuts.appendChild(scFilter);
+  paneShortcuts.appendChild(scBody);
+
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneShortcuts);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabShortcuts);
+  root.appendChild(modalBody);
+
+  return { root, searchEl, tabGeneral, tabShortcuts, modalBody, paneGeneral, paneShortcuts, scFilter, scBody };
+}
+
+function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, panelFast, panelThink, paneGeneral, paneModel, aiHeader, tierCard, modalBody, root, searchEl, tabGeneral, tabModel }) {
+  if (tierCardTitle) tierCard.appendChild(tierCardTitle);
+  tierCard.appendChild(tierSelect);
+  tierCard.appendChild(tierTabs);
+  tierCard.appendChild(panelStd);
+  tierCard.appendChild(panelFast);
+  tierCard.appendChild(panelThink);
+  paneModel.appendChild(aiHeader);
+  paneModel.appendChild(tierCard);
+  modalBody.appendChild(paneGeneral);
+  modalBody.appendChild(paneModel);
+  root.appendChild(searchEl);
+  root.appendChild(tabGeneral);
+  root.appendChild(tabModel);
+  root.appendChild(modalBody);
+}
+
 // 1. planSections flags hidden headers and preserves section boundaries
 {
   const plan = SettingsCompact.planSections([
@@ -358,27 +424,10 @@ function createDoc(root) {
   panelThink.appendChild(thinkModelGrp);
   panelThink.appendChild(thinkOverride);
 
-  const mountTierModal = ({ tierCardTitle, tierSelect, tierTabs, panelStd, panelFast, panelThink, paneGeneral, paneModel, aiHeader, tierCard, modalBody, root, searchEl, tabGeneral, tabModel, resetHooks = true }) => {
-    if (tierCardTitle) tierCard.appendChild(tierCardTitle);
-    tierCard.appendChild(tierSelect);
-    tierCard.appendChild(tierTabs);
-    tierCard.appendChild(panelStd);
-    tierCard.appendChild(panelFast);
-    tierCard.appendChild(panelThink);
-    paneModel.appendChild(aiHeader);
-    paneModel.appendChild(tierCard);
-    modalBody.appendChild(paneGeneral);
-    modalBody.appendChild(paneModel);
-    root.appendChild(searchEl);
-    root.appendChild(tabGeneral);
-    root.appendChild(tabModel);
-    root.appendChild(modalBody);
-    const doc = createDoc(root);
-    if (resetHooks) SettingsCompact.setSearchHooks(null);
-    SettingsCompact.init(doc);
-    return doc;
-  };
-  const doc = mountTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, panelFast, panelThink, paneGeneral, paneModel, aiHeader, tierCard, modalBody, root, searchEl, tabGeneral, tabModel });
+  assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, panelFast, panelThink, paneGeneral, paneModel, aiHeader, tierCard, modalBody, root, searchEl, tabGeneral, tabModel });
+  const doc = createDoc(root);
+  SettingsCompact.setSearchHooks(null);
+  SettingsCompact.init(doc);
 
   // User manually opens Standard override drawer before searching
   stdOverride.open = true;
@@ -484,13 +533,7 @@ function createDoc(root) {
 
 // 6. Lazy prepareSearch populates Shortcuts and Layout on first non-empty query, syncs filter, and reports exact shortcut row count
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
+  const { root, searchEl, tabGeneral, tabShortcuts, paneGeneral, scFilter, scBody } = createShortcutsSettingsModal();
 
   const layoutHeader = createEl('div', { classes: ['settings-section-header'] });
   layoutHeader.appendChild(createEl('h3', { text: 'Toolbar & context menu' }));
@@ -499,18 +542,6 @@ function createDoc(root) {
   layoutBody.appendChild(layoutToolbar);
   paneGeneral.appendChild(layoutHeader);
   paneGeneral.appendChild(layoutBody);
-
-  const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
-  const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
-  paneShortcuts.appendChild(scFilter);
-  paneShortcuts.appendChild(scBody);
-
-  modalBody.appendChild(paneGeneral);
-  modalBody.appendChild(paneShortcuts);
-  root.appendChild(searchEl);
-  root.appendChild(tabGeneral);
-  root.appendChild(tabShortcuts);
-  root.appendChild(modalBody);
 
   let prepareCalls = 0;
   let lastSyncedQuery = null;
@@ -582,19 +613,8 @@ function createDoc(root) {
 
 // 7. Zero-match query shows localized empty state with Clear search button that resets and focuses search input
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  header.appendChild(createEl('h3', { text: 'General' }));
-  paneGeneral.appendChild(header);
+  const { root, searchEl, modalBody, paneGeneral } = createGeneralSettingsModal('General');
   paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font' }));
-  modalBody.appendChild(paneGeneral);
-  root.appendChild(searchEl);
-  root.appendChild(tabGeneral);
-  root.appendChild(modalBody);
 
   const doc = createDoc(root);
   SettingsCompact.init(doc);
@@ -721,20 +741,7 @@ function mountTierSearchModal(opts = {}) {
   const panelThink = createEl('div', { id: 'text-tier-panel-thinking', classes: ['hidden'] });
   panelThink.appendChild(createEl('div', { classes: ['form-group'], text: panelTexts[2] }));
 
-  tierCard.appendChild(tierSelect);
-  tierCard.appendChild(tierTabs);
-  tierCard.appendChild(panelStd);
-  tierCard.appendChild(panelFast);
-  tierCard.appendChild(panelThink);
-  paneModel.appendChild(aiHeader);
-  paneModel.appendChild(tierCard);
-
-  modalBody.appendChild(paneGeneral);
-  modalBody.appendChild(paneModel);
-  root.appendChild(searchEl);
-  root.appendChild(tabGeneral);
-  root.appendChild(tabModel);
-  root.appendChild(modalBody);
+  assembleTierModal({ tierSelect, tierTabs, panelStd, panelFast, panelThink, paneGeneral, paneModel, aiHeader, tierCard, modalBody, root, searchEl, tabGeneral, tabModel });
 
   return { root, searchEl, tabGeneral, tabModel, modalBody, paneGeneral, paneModel, tierSelect, tierTabs, panelStd, panelFast, panelThink };
 }
@@ -909,20 +916,9 @@ function mountTierSearchModal(opts = {}) {
   };
 
   try {
-    const root = createEl('div', { classes: ['modal-card'] });
-    const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-    const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-    const modalBody = createEl('div', { classes: ['modal-body'] });
-    const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-    const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-    header.appendChild(createEl('h3', { text: 'General' }));
+    const { root, searchEl, tabGeneral, paneGeneral } = createGeneralSettingsModal('General');
     const fontGrp = createEl('div', { classes: ['form-group'], text: 'Editor font family' });
-    paneGeneral.appendChild(header);
     paneGeneral.appendChild(fontGrp);
-    modalBody.appendChild(paneGeneral);
-    root.appendChild(searchEl);
-    root.appendChild(tabGeneral);
-    root.appendChild(modalBody);
 
     let hookCalls = 0;
     SettingsCompact.setSearchHooks({
@@ -991,22 +987,11 @@ function mountTierSearchModal(opts = {}) {
 
 // 11. WeakMap textOfGroup cache avoids repeated DOM scans and invalidates on value edits, reapplySearch, and refresh
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  header.appendChild(createEl('h3', { text: 'Models' }));
+  const { root, searchEl, paneGeneral } = createGeneralSettingsModal('Models');
   const modelGrp = createEl('div', { classes: ['form-group'], text: 'Primary Model' });
   const modelInput = createEl('input', { id: 'cfg-model', type: 'text', value: 'alpha-model' });
   modelGrp.appendChild(modelInput);
-  paneGeneral.appendChild(header);
   paneGeneral.appendChild(modelGrp);
-  modalBody.appendChild(paneGeneral);
-  root.appendChild(searchEl);
-  root.appendChild(tabGeneral);
-  root.appendChild(modalBody);
 
   // Instrument querySelectorAll on modelGrp to count textOfGroup DOM scans
   let groupQsaCalls = 0;
@@ -1119,30 +1104,10 @@ function mountTierSearchModal(opts = {}) {
 
 // 13. Deferred hidden shortcut builds: numeric count from syncShortcutsFilter skips DOM rebuild while hidden and lazy-renders on tab switch
 {
-  const root = createEl('div', { classes: ['modal-card'] });
-  const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-  const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-  const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
-  const modalBody = createEl('div', { classes: ['modal-body'] });
-  const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-  const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
-
-  const genHeader = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-  genHeader.appendChild(createEl('h3', { text: 'General' }));
-  paneGeneral.appendChild(genHeader);
-  paneGeneral.appendChild(createEl('div', { classes: ['form-group'], text: 'Editor font' }));
-
-  const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
-  const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
-  paneShortcuts.appendChild(scFilter);
-  paneShortcuts.appendChild(scBody);
-
-  modalBody.appendChild(paneGeneral);
-  modalBody.appendChild(paneShortcuts);
-  root.appendChild(searchEl);
-  root.appendChild(tabGeneral);
-  root.appendChild(tabShortcuts);
-  root.appendChild(modalBody);
+  const { root, searchEl, tabGeneral, tabShortcuts, paneGeneral, paneShortcuts, scFilter, scBody } = createShortcutsSettingsModal({
+    generalHeader: 'General',
+    generalFormText: 'Editor font',
+  });
 
   const shortcuts = [
     { label: 'Save Note', key: 'Ctrl+S' },
@@ -1231,17 +1196,9 @@ function mountTierSearchModal(opts = {}) {
   globalThis.cancelAnimationFrame = (id) => { scheduled.delete(id); };
 
   try {
-    const root = createEl('div', { classes: ['modal-card'] });
-    const searchEl = createEl('input', { id: 'cfg-settings-search', type: 'search' });
-    const tabGeneral = createEl('button', { id: 'tab-btn-general', classes: ['settings-tab-btn', 'active'] });
-    const tabShortcuts = createEl('button', { id: 'tab-btn-shortcuts', classes: ['settings-tab-btn'] });
-    const modalBody = createEl('div', { classes: ['modal-body'] });
-    const paneGeneral = createEl('div', { id: 'pane-general', classes: ['settings-pane'] });
-    const paneShortcuts = createEl('div', { id: 'pane-shortcuts', classes: ['settings-pane', 'hidden'] });
-
-    const header = createEl('div', { classes: ['settings-section-header'], attrs: { 'data-basic': '' } });
-    header.appendChild(createEl('h3', { text: 'Settings' }));
-    paneGeneral.appendChild(header);
+    const { root, searchEl, tabGeneral, paneGeneral, scFilter } = createShortcutsSettingsModal({
+      generalHeader: 'Settings',
+    });
 
     const GROUP_COUNT = 20;
     let totalGroupInputScans = 0;
@@ -1255,18 +1212,6 @@ function mountTierSearchModal(opts = {}) {
       };
       paneGeneral.appendChild(grp);
     }
-
-    const scFilter = createEl('input', { id: 'cfg-shortcuts-filter', type: 'text' });
-    const scBody = createEl('tbody', { id: 'shortcuts-list-body' });
-    paneShortcuts.appendChild(scFilter);
-    paneShortcuts.appendChild(scBody);
-
-    modalBody.appendChild(paneGeneral);
-    modalBody.appendChild(paneShortcuts);
-    root.appendChild(searchEl);
-    root.appendChild(tabGeneral);
-    root.appendChild(tabShortcuts);
-    root.appendChild(modalBody);
 
     let hiddenShortcutDomRebuilds = 0;
     SettingsCompact.setSearchHooks({

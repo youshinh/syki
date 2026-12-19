@@ -4,6 +4,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { extractSlice } = require('../../tests/helpers/source_extract.js');
 const DS = require('./disk_sync.js');
 
 // The same vectors as pkg/textsig/textsig_test.go: the page and the Go side must agree on one text, or every save would be refused.
@@ -159,14 +160,6 @@ check('summarizeDiff: computes line additions, deletions, char delta, and up to 
 });
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-function extractSlice(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  assert.notStrictEqual(start, -1, `start marker not found: ${startMarker}`);
-  const end = source.indexOf(endMarker, start);
-  assert.notStrictEqual(end, -1, `end marker not found: ${endMarker}`);
-  return source.slice(start, end);
-}
-
 const windowRestoredSrc = extractSlice(
   appSrc,
   '  let windowRestoreVerifyTimer = null;',

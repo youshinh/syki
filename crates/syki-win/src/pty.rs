@@ -2568,46 +2568,146 @@ mod tests {
             .any(|p| p["id"] == "cmd" && p["available"] == true));
     }
 
-    #[test]
-    fn elevated_bridge_streams_conpty_output_and_resize_over_named_pipes() {
+    fn create_test_named_pipe(
+        pipe_name: &str,
+        open_mode: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+        buf_size: u32,
+        pipe_sec: &CurrentUserPipeSecurity,
+    ) -> HANDLE {
+        let sa = pipe_sec.as_security_attributes();
+        let h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(pipe_name),
+                open_mode,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                buf_size,
+                buf_size,
+                0,
+                Some(&sa),
+            )
+        };
+        assert_ne!(h, INVALID_HANDLE_VALUE);
+        h
+    }
+
+    fn spawn_test_elevated_bridge(
+        prefix: &str,
+        overlapped: bool,
+    ) -> (String, HANDLE, HANDLE, std::thread::JoinHandle<i32>) {
         let pipe_nonce = generate_token();
         let auth_token = generate_token();
-        let pipe_base = format!(r"\\.\pipe\syki-test-elev-{pipe_nonce}");
+        let pipe_base = format!(r"\\.\pipe\{prefix}-{pipe_nonce}");
         let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let in_sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-in")),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&in_sa),
-            )
+        let extra = if overlapped {
+            FILE_FLAG_OVERLAPPED
+        } else {
+            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0)
         };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let out_sa = pipe_sec.as_security_attributes();
-        let out_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-out")),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&out_sa),
-            )
-        };
-        assert_ne!(out_h, INVALID_HANDLE_VALUE);
-
+        let in_h = create_test_named_pipe(
+            &format!("{pipe_base}-in"),
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | extra,
+            65536,
+            &pipe_sec,
+        );
+        let out_h = create_test_named_pipe(
+            &format!("{pipe_base}-out"),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | extra,
+            65536,
+            &pipe_sec,
+        );
         let base_clone = pipe_base.clone();
         let auth_clone = auth_token.clone();
         let helper = std::thread::spawn(move || {
             run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
         });
+        (auth_token, in_h, out_h, helper)
+    }
+
+    fn create_test_elevated_session(
+        id: &str,
+        ctrl_w: OverlappedPipeHandle,
+        guard: &crate::host_lifecycle::ActiveTaskGuard,
+    ) -> Arc<PtySession> {
+        Arc::new(PtySession {
+            id: id.to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
+            backend: PtyBackend::ElevatedBridge {
+                ctrl_writer: Mutex::new(ctrl_w),
+            },
+            history: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            task_guard: Mutex::new(Some(guard.acquire())),
+        })
+    }
+
+    fn assert_mock_elevated_output_loop_exit(
+        pipe_prefix: &str,
+        session_id: &str,
+        wire: Vec<u8>,
+        expected_code: u64,
+    ) {
+        let pipe_nonce = generate_token();
+        let pipe_name = format!(r"\\.\pipe\{pipe_prefix}-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let in_h = create_test_named_pipe(
+            &pipe_name,
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            4096,
+            &pipe_sec,
+        );
+        let pipe_name_client = pipe_name.clone();
+        let client = std::thread::spawn(move || {
+            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
+        });
+        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
+            .expect("connect mock ctrl pipe");
+        let _ = client.join();
+
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session =
+            create_test_elevated_session(session_id, OverlappedPipeHandle::from_raw(in_h), &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Arc::clone(&session));
+        assert_eq!(guard.active_count(), 1);
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        });
+
+        run_elevated_session_output_loop(
+            std::io::Cursor::new(wire),
+            session_id.to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&session),
+            Some(sender),
+        );
+
+        assert!(session.closed.load(Ordering::Acquire));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
+        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
+
+        let evs = events.lock().unwrap();
+        let exit_ev = evs
+            .iter()
+            .find(|ev| ev.topic == "pty:exit")
+            .expect("expected pty:exit event");
+        assert_eq!(exit_ev.payload["id"], session_id);
+        assert_eq!(exit_ev.payload["code"], expected_code);
+    }
+
+    #[test]
+    fn elevated_bridge_streams_conpty_output_and_resize_over_named_pipes() {
+        let (auth_token, in_h, out_h, helper) = spawn_test_elevated_bridge("syki-test-elev", false);
 
         unsafe {
             let _ = ConnectNamedPipe(in_h, None);
@@ -2653,44 +2753,8 @@ mod tests {
 
     #[test]
     fn elevated_bridge_natural_exit_reports_exit_code_and_releases_task_guard() {
-        let pipe_nonce = generate_token();
-        let auth_token = generate_token();
-        let pipe_base = format!(r"\\.\pipe\syki-test-elev-exit-{pipe_nonce}");
-        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let in_sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-in")),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&in_sa),
-            )
-        };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let out_sa = pipe_sec.as_security_attributes();
-        let out_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-out")),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&out_sa),
-            )
-        };
-        assert_ne!(out_h, INVALID_HANDLE_VALUE);
-
-        let base_clone = pipe_base.clone();
-        let auth_clone = auth_token.clone();
-        let helper = std::thread::spawn(move || {
-            run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
-        });
+        let (auth_token, in_h, out_h, helper) =
+            spawn_test_elevated_bridge("syki-test-elev-exit", true);
 
         let deadline = Instant::now() + Duration::from_secs(10);
         connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
@@ -2704,19 +2768,7 @@ mod tests {
 
         let mgr = PtyManager::new();
         let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = Arc::new(PtySession {
-            id: "elev-exit".to_string(),
-            preset: "cmd".to_string(),
-            dir: String::new(),
-            label: Mutex::new("Admin cmd".to_string()),
-            cli_session_id: String::new(),
-            backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(ctrl_w),
-            },
-            history: Arc::new(Mutex::new(VecDeque::new())),
-            closed: Arc::new(AtomicBool::new(false)),
-            task_guard: Mutex::new(Some(guard.acquire())),
-        });
+        let session = create_test_elevated_session("elev-exit", ctrl_w, &guard);
         assert!(guard.is_active());
         assert_eq!(guard.active_count(), 1);
 
@@ -2792,160 +2844,17 @@ mod tests {
 
     #[test]
     fn elevated_output_loop_reports_exit_code_and_releases_task_guard() {
-        let pipe_nonce = generate_token();
-        let pipe_name = format!(r"\\.\pipe\syki-test-loop-ctrl-{pipe_nonce}");
-        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(pipe_name.as_str()),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                4096,
-                4096,
-                0,
-                Some(&sa),
-            )
-        };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let pipe_name_client = pipe_name.clone();
-        let client = std::thread::spawn(move || {
-            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
-        });
-        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
-            .expect("connect mock ctrl pipe");
-        let _ = client.join();
-
-        let mgr = PtyManager::new();
-        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = Arc::new(PtySession {
-            id: "elev-unit".to_string(),
-            preset: "cmd".to_string(),
-            dir: String::new(),
-            label: Mutex::new("Admin cmd".to_string()),
-            cli_session_id: String::new(),
-            backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
-            },
-            history: Arc::new(Mutex::new(VecDeque::new())),
-            closed: Arc::new(AtomicBool::new(false)),
-            task_guard: Mutex::new(Some(guard.acquire())),
-        });
-        mgr.sessions
-            .lock()
-            .unwrap()
-            .insert("elev-unit".to_string(), Arc::clone(&session));
-        assert_eq!(guard.active_count(), 1);
-
         let mut wire = Vec::new();
         write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"hi").unwrap();
         write_ctrl_frame(&mut wire, OUT_TAG_EXIT, &7u32.to_le_bytes()).unwrap();
-
-        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let events_tx = Arc::clone(&events);
-        let sender: EventSender = Arc::new(move |ev| {
-            events_tx.lock().unwrap().push(ev);
-        });
-
-        run_elevated_session_output_loop(
-            std::io::Cursor::new(wire),
-            "elev-unit".to_string(),
-            Arc::clone(&mgr.sessions),
-            Arc::clone(&session),
-            Some(sender),
-        );
-
-        assert!(session.closed.load(Ordering::Acquire));
-        assert!(!guard.is_active());
-        assert_eq!(guard.active_count(), 0);
-        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
-
-        let evs = events.lock().unwrap();
-        let exit_ev = evs
-            .iter()
-            .find(|ev| ev.topic == "pty:exit")
-            .expect("expected pty:exit event");
-        assert_eq!(exit_ev.payload["id"], "elev-unit");
-        assert_eq!(exit_ev.payload["code"], 7);
+        assert_mock_elevated_output_loop_exit("syki-test-loop-ctrl", "elev-unit", wire, 7);
     }
 
     #[test]
     fn elevated_output_loop_unframed_eof_defaults_to_zero_and_releases_task_guard() {
-        let pipe_nonce = generate_token();
-        let pipe_name = format!(r"\\.\pipe\syki-test-loop-eof-{pipe_nonce}");
-        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(pipe_name.as_str()),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                4096,
-                4096,
-                0,
-                Some(&sa),
-            )
-        };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let pipe_name_client = pipe_name.clone();
-        let client = std::thread::spawn(move || {
-            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
-        });
-        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
-            .expect("connect mock ctrl pipe");
-        let _ = client.join();
-
-        let mgr = PtyManager::new();
-        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = Arc::new(PtySession {
-            id: "elev-eof".to_string(),
-            preset: "cmd".to_string(),
-            dir: String::new(),
-            label: Mutex::new("Admin cmd".to_string()),
-            cli_session_id: String::new(),
-            backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
-            },
-            history: Arc::new(Mutex::new(VecDeque::new())),
-            closed: Arc::new(AtomicBool::new(false)),
-            task_guard: Mutex::new(Some(guard.acquire())),
-        });
-        mgr.sessions
-            .lock()
-            .unwrap()
-            .insert("elev-eof".to_string(), Arc::clone(&session));
-
         let mut wire = Vec::new();
         write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"partial").unwrap();
-
-        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let events_tx = Arc::clone(&events);
-        let sender: EventSender = Arc::new(move |ev| {
-            events_tx.lock().unwrap().push(ev);
-        });
-
-        run_elevated_session_output_loop(
-            std::io::Cursor::new(wire),
-            "elev-eof".to_string(),
-            Arc::clone(&mgr.sessions),
-            Arc::clone(&session),
-            Some(sender),
-        );
-
-        assert!(session.closed.load(Ordering::Acquire));
-        assert!(!guard.is_active());
-        assert_eq!(guard.active_count(), 0);
-        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
-
-        let evs = events.lock().unwrap();
-        let exit_ev = evs
-            .iter()
-            .find(|ev| ev.topic == "pty:exit")
-            .expect("expected pty:exit event");
-        assert_eq!(exit_ev.payload["id"], "elev-eof");
-        assert_eq!(exit_ev.payload["code"], 0);
+        assert_mock_elevated_output_loop_exit("syki-test-loop-eof", "elev-eof", wire, 0);
     }
 
     #[test]

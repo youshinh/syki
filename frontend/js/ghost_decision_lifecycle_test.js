@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { extractSlice } = require('../../tests/helpers/source_extract.js');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const MODAL_HTML = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
@@ -25,14 +26,6 @@ function makeT(lang) {
     }
     return s;
   };
-}
-
-function extractSlice(src, startMarker, endMarker) {
-  const start = src.indexOf(startMarker);
-  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
-  const end = src.indexOf(endMarker, start);
-  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
-  return src.slice(start, end);
 }
 
 const GHOST_AND_DECISION_SRC = extractSlice(
