@@ -155,6 +155,7 @@ pub fn write_atomic_bytes_nosync(path: &std::path::Path, data: &[u8]) -> Result<
 
 /// Writes `data` to `path` atomically, creating missing parent directories on
 /// demand, and optionally calling `sync_all()` before the rename.
+#[cfg(feature = "full")]
 pub(crate) fn write_atomic_bytes_with_sync(
     path: &std::path::Path,
     data: &[u8],
