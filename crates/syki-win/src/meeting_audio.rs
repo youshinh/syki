@@ -1165,18 +1165,12 @@ impl MeetingRecorder {
         Self::default()
     }
 
+    #[cfg(test)]
     pub fn is_recording(&self) -> bool {
         matches!(
             *self.active.lock().expect("recorder mutex"),
             RecorderState::Active(_)
         )
-    }
-
-    pub fn start_with_guard(
-        &self,
-        task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
-    ) -> Result<MeetingStartInfo, String> {
-        self.start_with_guard_and_sender(None, task_guard)
     }
 
     pub fn start_with_guard_and_sender(

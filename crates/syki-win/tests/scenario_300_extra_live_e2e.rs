@@ -1125,7 +1125,7 @@ fn run_scenario_300_extra_rust_live() {
         let port_dir = root.join("s307_portable");
         let user_dir = root.join("s307_userdata");
         let roots = ExtRoots::new(Some(port_dir), user_dir, true);
-        if roots.has_user_css() || !roots.list_plugins().is_empty() {
+        if roots.resolve_user_css().is_some() || !roots.list_plugins().is_empty() {
             return Err("safe mode did not skip extensions".into());
         }
         Ok("safe mode skipped all".into())

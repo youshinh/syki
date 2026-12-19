@@ -16,8 +16,10 @@ use serde_json::{json, Value};
 use crate::llama_sidecar::{
     LlamaSidecar, SidecarConfig, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
 };
+#[cfg(test)]
+use crate::model_installer::LLAMA_RUNTIME_FILE;
 use crate::model_installer::{
-    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE, LLAMA_RUNTIME_SIZE,
+    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_SIZE,
 };
 use crate::rpc_dispatch::EventSender;
 
@@ -30,6 +32,7 @@ pub const GHOST_MODEL_SHA256: &str =
     "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
 pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
 
+#[cfg(test)]
 pub const GHOST_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
 pub const GHOST_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
 

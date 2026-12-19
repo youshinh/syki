@@ -941,6 +941,7 @@ impl PtyManager {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn start_session_with_size_and_guard(
         &self,
