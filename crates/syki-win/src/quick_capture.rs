@@ -31,6 +31,9 @@ use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
     TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
+use windows::Win32::UI::Input::Ime::{
+    ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
@@ -42,9 +45,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO, IDYES, LWA_ALPHA, MB_DEFBUTTON3,
     MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
     WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW,
-    WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
-    WS_TABSTOP, WS_VISIBLE,
+    WM_ERASEBKGND, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -844,6 +847,7 @@ static CLASS_REGISTERED: AtomicBool = AtomicBool::new(false);
 static POPUP_HWND: AtomicIsize = AtomicIsize::new(0);
 static QC_WAV_SEQ: AtomicU64 = AtomicU64::new(1);
 static DISMISS_PROMPT_OPEN: AtomicBool = AtomicBool::new(false);
+static EDIT_IME_COMPOSING: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DismissPromptChoice {
@@ -993,6 +997,7 @@ unsafe fn hide_quick_capture_popup_with_mode(hwnd: HWND, clear_draft: bool) {
         );
     }
     sync_quick_capture_controls(hwnd);
+    EDIT_IME_COMPOSING.store(false, Ordering::Release);
     POPUP_OPEN.store(false, Ordering::Release);
     let _ = ShowWindow(hwnd, SW_HIDE);
 }
@@ -2035,28 +2040,86 @@ unsafe fn spawn_save_job(hwnd: HWND, job: SaveJob) {
     });
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EditKeyAction {
+    DismissPopup,
+    TriggerSave,
+    ForwardToEdit,
+}
+
+fn update_edit_ime_composing_state(flag: &AtomicBool, msg: u32) {
+    match msg {
+        WM_IME_STARTCOMPOSITION => flag.store(true, Ordering::Release),
+        WM_IME_ENDCOMPOSITION => flag.store(false, Ordering::Release),
+        _ => {}
+    }
+}
+
+fn decide_edit_keydown_action(
+    vk: u16,
+    ctrl_down: bool,
+    ime_composing_flag: bool,
+    has_comp_str: bool,
+) -> EditKeyAction {
+    if ime_composing_flag || has_comp_str {
+        return EditKeyAction::ForwardToEdit;
+    }
+    if vk == VK_ESCAPE.0 {
+        EditKeyAction::DismissPopup
+    } else if vk == VK_RETURN.0 && ctrl_down {
+        EditKeyAction::TriggerSave
+    } else {
+        EditKeyAction::ForwardToEdit
+    }
+}
+
+unsafe fn edit_has_ime_composition_string(hwnd: HWND) -> bool {
+    let himc = ImmGetContext(hwnd);
+    if himc.is_invalid() {
+        return false;
+    }
+    let comp_bytes = ImmGetCompositionStringW(himc, GCS_COMPSTR, None, 0);
+    let _ = ImmReleaseContext(hwnd, himc);
+    comp_bytes > 0
+}
+
 unsafe extern "system" fn edit_subclass_proc(
     hwnd: HWND,
     msg: u32,
     w_param: WPARAM,
     l_param: LPARAM,
 ) -> LRESULT {
+    update_edit_ime_composing_state(&EDIT_IME_COMPOSING, msg);
     if msg == WM_KEYDOWN {
         let vk = w_param.0 as u16;
-        if vk == VK_ESCAPE.0 {
-            if let Ok(parent) = GetParent(hwnd) {
-                request_dismiss_quick_capture_popup(parent);
-                return LRESULT(0);
-            }
-        } else if vk == VK_RETURN.0 && (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 {
-            if let Ok(parent) = GetParent(hwnd) {
-                let _ = SendMessageW(
-                    parent,
-                    WM_COMMAND,
-                    Some(WPARAM(ID_BTN_SAVE)),
-                    Some(LPARAM(0)),
-                );
-                return LRESULT(0);
+        let ctrl_down = (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
+        let is_intercept_key = vk == VK_ESCAPE.0 || (vk == VK_RETURN.0 && ctrl_down);
+        if is_intercept_key {
+            let ime_flag = EDIT_IME_COMPOSING.load(Ordering::Acquire);
+            let has_comp_str = if ime_flag {
+                true
+            } else {
+                edit_has_ime_composition_string(hwnd)
+            };
+            match decide_edit_keydown_action(vk, ctrl_down, ime_flag, has_comp_str) {
+                EditKeyAction::DismissPopup => {
+                    if let Ok(parent) = GetParent(hwnd) {
+                        request_dismiss_quick_capture_popup(parent);
+                        return LRESULT(0);
+                    }
+                }
+                EditKeyAction::TriggerSave => {
+                    if let Ok(parent) = GetParent(hwnd) {
+                        let _ = SendMessageW(
+                            parent,
+                            WM_COMMAND,
+                            Some(WPARAM(ID_BTN_SAVE)),
+                            Some(LPARAM(0)),
+                        );
+                        return LRESULT(0);
+                    }
+                }
+                EditKeyAction::ForwardToEdit => {}
             }
         }
     }
@@ -2988,6 +3051,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             if !claim_popup_destroy_ownership(&POPUP_HWND, hwnd.0 as isize) {
                 return LRESULT(0);
             }
+            EDIT_IME_COMPOSING.store(false, Ordering::Release);
             if let Ok(mut guard) = ACTIVE_CTX.lock() {
                 if let Some(mut ctx) = guard.take() {
                     ctx.reset_active_operations();
@@ -3194,6 +3258,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             (None, HWND::default())
         };
         unsafe {
+            EDIT_IME_COMPOSING.store(false, Ordering::Release);
             let title_h = HSTRING::from(quick_capture_window_title(locale));
             let _ = SetWindowTextW(hwnd, &title_h);
             sync_button_labels_and_tooltips(hwnd, tooltip_hwnd, locale);
@@ -5498,6 +5563,59 @@ mod tests {
                 1,
             ),
             None
+        );
+    }
+
+    #[test]
+    fn edit_ime_composition_guards_escape_and_ctrl_enter() {
+        let flag = AtomicBool::new(false);
+
+        // No active composition: Escape dismisses, Ctrl+Enter saves, plain Enter forwards.
+        assert_eq!(
+            decide_edit_keydown_action(VK_ESCAPE.0, false, false, false),
+            EditKeyAction::DismissPopup
+        );
+        assert_eq!(
+            decide_edit_keydown_action(VK_RETURN.0, true, false, false),
+            EditKeyAction::TriggerSave
+        );
+        assert_eq!(
+            decide_edit_keydown_action(VK_RETURN.0, false, false, false),
+            EditKeyAction::ForwardToEdit
+        );
+
+        // Non-empty GCS_COMPSTR alone forwards Escape and Ctrl+Enter to the Edit control.
+        assert_eq!(
+            decide_edit_keydown_action(VK_ESCAPE.0, false, false, true),
+            EditKeyAction::ForwardToEdit
+        );
+        assert_eq!(
+            decide_edit_keydown_action(VK_RETURN.0, true, false, true),
+            EditKeyAction::ForwardToEdit
+        );
+
+        // WM_IME_STARTCOMPOSITION sets flag so Escape and Ctrl+Enter forward.
+        update_edit_ime_composing_state(&flag, WM_IME_STARTCOMPOSITION);
+        assert!(flag.load(Ordering::Acquire));
+        assert_eq!(
+            decide_edit_keydown_action(VK_ESCAPE.0, false, flag.load(Ordering::Acquire), false),
+            EditKeyAction::ForwardToEdit
+        );
+        assert_eq!(
+            decide_edit_keydown_action(VK_RETURN.0, true, flag.load(Ordering::Acquire), false),
+            EditKeyAction::ForwardToEdit
+        );
+
+        // WM_IME_ENDCOMPOSITION clears flag so Escape and Ctrl+Enter resume normal behavior.
+        update_edit_ime_composing_state(&flag, WM_IME_ENDCOMPOSITION);
+        assert!(!flag.load(Ordering::Acquire));
+        assert_eq!(
+            decide_edit_keydown_action(VK_ESCAPE.0, false, flag.load(Ordering::Acquire), false),
+            EditKeyAction::DismissPopup
+        );
+        assert_eq!(
+            decide_edit_keydown_action(VK_RETURN.0, true, flag.load(Ordering::Acquire), false),
+            EditKeyAction::TriggerSave
         );
     }
 }

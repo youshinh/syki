@@ -493,6 +493,32 @@ pub(super) fn scale_dpi_px(px: i32, dpi: u32) -> i32 {
     ((px * dpi as i32) + 48) / 96
 }
 
+pub(super) fn draw_utf16_text_if_non_empty<F>(text: &str, draw: F) -> bool
+where
+    F: FnOnce(&mut [u16]),
+{
+    if text.is_empty() {
+        return false;
+    }
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    if wide.is_empty() {
+        return false;
+    }
+    draw(&mut wide);
+    true
+}
+
+pub(super) unsafe fn draw_boot_membrane_text(
+    hdc: HDC,
+    text: &str,
+    rc: &mut RECT,
+    format: DRAW_TEXT_FORMAT,
+) -> bool {
+    draw_utf16_text_if_non_empty(text, |wide| {
+        let _ = DrawTextW(hdc, wide, rc, format);
+    })
+}
+
 pub(super) unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowState) {
     let mut rc = RECT::default();
     let _ = GetClientRect(hwnd, &mut rc);
@@ -718,10 +744,9 @@ pub(super) unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowSta
         right: (cw - scale_dpi_px(16, dpi)).max(text_left + 1),
         bottom: header_h,
     };
-    let mut title_w: Vec<u16> = view.title.encode_utf16().collect();
-    let _ = DrawTextW(
+    let _ = draw_boot_membrane_text(
         mem_dc,
-        &mut title_w,
+        &view.title,
         &mut title_rc,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );
@@ -744,10 +769,9 @@ pub(super) unsafe fn paint_boot_membrane(hwnd: HWND, hdc: HDC, state: &WindowSta
         right: (cw - scale_dpi_px(14, dpi)).max(scale_dpi_px(15, dpi)),
         bottom: ch,
     };
-    let mut stat_w: Vec<u16> = status_text.encode_utf16().collect();
-    let _ = DrawTextW(
+    let _ = draw_boot_membrane_text(
         mem_dc,
-        &mut stat_w,
+        &status_text,
         &mut stat_rc,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
     );

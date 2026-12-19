@@ -578,4 +578,101 @@ const TabUndoHistory = require('./tab_undo_history.js');
   cur = mgr.redo('deltaTab', cur).text; assert.equal(cur, 'hello sy world');
 }
 
+// 14. App integration regression: recordAtomicTabEdit & suppressed recordAutoHistory consume stale VirtualEditor._lastEdit
+{
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { extractFunctionSource, readAppSources } = require('../../tests/helpers/source_extract.js');
+
+  const appSrc = readAppSources(__dirname);
+  const recordAutoSrc = extractFunctionSource(appSrc, /function\s+recordAutoHistory\s*\(/);
+  const recordAtomicSrc = extractFunctionSource(appSrc, /function\s+recordAtomicTabEdit\s*\(/);
+
+  let clock = 5000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  const tab = { id: 't_atomic' };
+  mgr.syncBaseline(tab.id, 'hello\nworld');
+
+  let pendingDelta = null;
+  let consumeCalls = 0;
+  const editor = {
+    value: 'hello\nworld',
+    selectionStart: 0,
+    selectionEnd: 11,
+    __sykiVirtualEditor: {
+      consumeLastEdit() {
+        consumeCalls++;
+        const d = pendingDelta;
+        pendingDelta = null;
+        return d;
+      },
+    },
+  };
+
+  const sandbox = {
+    tabUndoHistory: mgr,
+    isComposing: false,
+    isApplyingUndoRedo: false,
+    suppressAutoHistoryDepth: 0,
+    pendingBeforeInput: new WeakMap(),
+    getCachedScrollTop: () => 0,
+    getTabIdForEditor: () => tab.id,
+  };
+
+  vm.runInNewContext(
+    `${recordAutoSrc}\n${recordAtomicSrc}\nthis.recordAutoHistory = recordAutoHistory;\nthis.recordAtomicTabEdit = recordAtomicTabEdit;`,
+    sandbox
+  );
+
+  // 14a. Atomic edit (e.g. applyTabIndent / writeTabText) leaves a VirtualEditor._lastEdit, then triggers onEditorInput -> recordAutoHistory
+  const beforeText = editor.value;
+  editor.value = '  hello\n  world';
+  editor.selectionStart = 0;
+  editor.selectionEnd = editor.value.length;
+  pendingDelta = {
+    pos: 0,
+    removed: beforeText,
+    inserted: editor.value,
+    selBefore: { start: 0, end: beforeText.length },
+  };
+
+  sandbox.recordAtomicTabEdit(editor, beforeText, { start: 0, end: beforeText.length });
+  assert.equal(pendingDelta, null, 'recordAtomicTabEdit must consume VirtualEditor._lastEdit');
+  assert.equal(consumeCalls, 1);
+
+  // Subsequent onEditorInput -> recordAutoHistory must NOT double-record the delta or corrupt undo stack
+  clock += 10;
+  sandbox.recordAutoHistory(editor, tab);
+  assert.equal(mgr.getStats(tab.id).undoCount, 1, 'trailing recordAutoHistory must not duplicate atomic edit');
+
+  // Undo must restore original text without hitting drift guard clearStacks(st)
+  const undone = mgr.undo(tab.id, editor.value);
+  assert.ok(undone, 'undo after atomic edit + onEditorInput must succeed');
+  assert.equal(undone.text, 'hello\nworld');
+
+  // 14b. Suppressed recordAutoHistory (suppressAutoHistoryDepth > 0) consumes stale delta
+  editor.value = undone.text;
+  pendingDelta = { pos: 0, removed: '', inserted: 'stale' };
+  sandbox.suppressAutoHistoryDepth = 1;
+  sandbox.recordAutoHistory(editor, tab);
+  assert.equal(pendingDelta, null, 'suppressed recordAutoHistory must consume stale edit delta');
+  sandbox.suppressAutoHistoryDepth = 0;
+
+  // 14c. isApplyingUndoRedo consumes stale delta
+  pendingDelta = { pos: 0, removed: '', inserted: 'undo-delta' };
+  sandbox.isApplyingUndoRedo = true;
+  sandbox.recordAutoHistory(editor, tab);
+  assert.equal(pendingDelta, null, 'isApplyingUndoRedo must consume stale edit delta');
+  sandbox.isApplyingUndoRedo = false;
+
+  // 14d. IME composition (isComposing === true) must NOT consume user-typed delta
+  const imeDelta = { pos: 0, removed: '', inserted: 'あ' };
+  pendingDelta = imeDelta;
+  sandbox.isComposing = true;
+  sandbox.recordAutoHistory(editor, tab);
+  assert.strictEqual(pendingDelta, imeDelta, 'isComposing early return must preserve pending edit delta');
+  sandbox.isComposing = false;
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');

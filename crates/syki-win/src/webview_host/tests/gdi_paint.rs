@@ -94,6 +94,54 @@ fn boot_membrane_clear_text_buffers_shrinks_and_preserves_palette() {
 }
 
 #[test]
+fn boot_membrane_draw_text_skips_empty_utf16_slices() {
+    let palette = BootMembranePalette::from_config_value(None);
+    let mut snap = BootMembraneSnapshot {
+        title: "2026-12-18.md".to_string(),
+        content: "detached body".to_string(),
+        palette,
+        font_px: 15,
+    };
+    snap.clear_text_buffers();
+    let view = compose_boot_membrane_view(&snap, &EarlyStartupInput::default(), 20);
+    assert!(view.title.is_empty());
+
+    let mut draw_calls = 0usize;
+    let title_drawn = draw_utf16_text_if_non_empty(&view.title, |_| {
+        draw_calls += 1;
+    });
+    assert!(!title_drawn);
+    assert_eq!(draw_calls, 0);
+
+    let empty_stat_drawn = draw_utf16_text_if_non_empty("", |_| {
+        draw_calls += 1;
+    });
+    assert!(!empty_stat_drawn);
+    assert_eq!(draw_calls, 0);
+
+    // SAFETY: Empty text returns before calling Win32 DrawTextW, so HDC::default() is never dereferenced.
+    let mut rc = RECT::default();
+    let gdi_empty_drawn = unsafe {
+        draw_boot_membrane_text(
+            HDC::default(),
+            &view.title,
+            &mut rc,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+        )
+    };
+    assert!(!gdi_empty_drawn);
+
+    let mut captured_wide: Vec<u16> = Vec::new();
+    let non_empty_drawn = draw_utf16_text_if_non_empty("メモ.md", |wide| {
+        draw_calls += 1;
+        captured_wide.extend_from_slice(wide);
+    });
+    assert!(non_empty_drawn);
+    assert_eq!(draw_calls, 1);
+    assert_eq!(captured_wide, "メモ.md".encode_utf16().collect::<Vec<_>>());
+}
+
+#[test]
 fn reattach_cache_updates_on_save_and_async_refreshes_on_external_disk_edits() {
     let dir = std::env::temp_dir().join(format!("syki_reattach_refresh_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);

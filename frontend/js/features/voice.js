@@ -410,7 +410,7 @@
   function openInlinePromptBar(opts) {
     ensureFeature('ai').catch(() => {});
     clearGhostText();
-    if (!inlinePromptBarBound) {
+    if (!inlinePromptBarBound || !inlinePromptBar) {
       return ensureInlinePromptBarHydrated().then(() => openInlinePromptBarSync(opts));
     }
     return openInlinePromptBarSync(opts);
@@ -603,9 +603,13 @@
     if (!isAskBarOpen() || !held || held.onSubmit) return;
     const tab = getActiveTab();
     if (!tab || tab.id === held.tabId) return;
-    openInlinePromptBar({ mode: held.mode === 'rewrite' ? 'rewrite' : undefined, quiet: true });
-    // nothing to ask about in this note (a rewrite needs text): the old bar must not stay on
-    if (currentInlinePromptContext === held) closeInlinePromptBar();
+    const finish = () => {
+      // nothing to ask about in this note (a rewrite needs text): the old bar must not stay on
+      if (currentInlinePromptContext === held) closeInlinePromptBar();
+    };
+    const res = openInlinePromptBar({ mode: held.mode === 'rewrite' ? 'rewrite' : undefined, quiet: true });
+    if (res && typeof res.then === 'function') res.then(finish);
+    else finish();
   }
 
   // The bar's text stays when it is left for Settings: it was typed for a note, and the way back is usually the same shortcut.
@@ -2166,9 +2170,15 @@
   }
 
   // mode: 'cli' (manual command), 'ai' (AI writes the command) or nothing = the mode the user last picked.
-  async function openCommandBar(mode) {
+  function openCommandBar(mode) {
     clearGhostText();
-    await ensureCliFilterBarHydrated();
+    if (!cliFilterBarBound || !cliFilterBar) {
+      return ensureCliFilterBarHydrated().then(() => openCommandBarSync(mode));
+    }
+    return openCommandBarSync(mode);
+  }
+
+  function openCommandBarSync(mode) {
     if (!cliFilterBar) return;
 
     const editor = getActiveEditor();
@@ -3610,6 +3620,7 @@ OUTPUT FORMAT:
         toggleCliFilterPreview: { get() { return toggleCliFilterPreview; }, enumerable: true, configurable: true },
         positionCliBar: { get() { return positionCliBar; }, enumerable: true, configurable: true },
         openCommandBar: { get() { return openCommandBar; }, enumerable: true, configurable: true },
+        openCommandBarSync: { get() { return openCommandBarSync; }, enumerable: true, configurable: true },
         resetCliFilterUI: { get() { return resetCliFilterUI; }, enumerable: true, configurable: true },
         cancelActiveCliFilter: { get() { return cancelActiveCliFilter; }, enumerable: true, configurable: true },
         ensureVoiceModules: { get() { return ensureVoiceModules; }, enumerable: true, configurable: true },

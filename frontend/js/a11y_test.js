@@ -3090,7 +3090,7 @@ console.log('a11y_test: all assertions passed');
         const cliSyncEnd = appSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
         assert.ok(cliSyncStart !== -1 && cliSyncEnd !== -1, 'should locate syncCliFilterPreviewExpanded and toggleCliFilterPreview in app.js');
 
-        const openCmdStart = appSrc.indexOf('  async function openCommandBar(mode) {');
+        const openCmdStart = appSrc.indexOf('  function openCommandBar(mode) {');
         const openCmdEnd = appSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
         assert.ok(openCmdStart !== -1 && openCmdEnd !== -1, 'should locate openCommandBar in app.js');
 
@@ -3126,6 +3126,7 @@ console.log('a11y_test: all assertions passed');
           window: fakeWin,
           config: { text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest', apiKey: '' }, cli: {} },
           cliFilterBar,
+          cliFilterBarBound: true,
           cliFilterPreview,
           btnCliFilterExpand,
           cliFilterInput,
