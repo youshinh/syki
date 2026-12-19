@@ -7,8 +7,8 @@
   window.__earlyPendingNewTab = false;
   function isEditorFocused(e) {
     var active = typeof document !== 'undefined' && document ? document.activeElement : null;
-    if (active && active.id === 'editor') return true;
-    return !!(e && e.target && e.target.id === 'editor');
+    if (active && (active.id === 'editor' || (typeof active.closest === 'function' && active.closest('#editor, #editor-secondary')))) return true;
+    return !!(e && e.target && (e.target.id === 'editor' || (typeof e.target.closest === 'function' && e.target.closest('#editor, #editor-secondary'))));
   }
   function onEarlyKey(e) {
     // Ignore IME composition keydowns (e.g. key === 'Process', keyCode === 229)

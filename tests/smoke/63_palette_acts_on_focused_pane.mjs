@@ -36,7 +36,7 @@ export default {
     await s.waitFor("document.getElementById('editor-secondary').value.indexOf('<!--') !== -1");
     assert.equal(await text(s, 'editor'), LEFT, 'the left note is untouched');
     assert.equal(await text(s, 'editor-secondary'), '<!-- beta line one -->\nbeta line two\n', 'the right note got the comment');
-    assert.equal(await s.ev('document.activeElement && document.activeElement.id'), 'editor-secondary', 'and the right pane is still the working pane');
+    assert.equal(await s.ev('(function () { var a = document.activeElement; var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null; return (r && r.id) || (a && a.id) || ""; })()'), 'editor-secondary', 'and the right pane is still the working pane');
 
     t.step('the same when the palette is closed with Escape: the right pane stays the working pane');
     await openPalette(s);

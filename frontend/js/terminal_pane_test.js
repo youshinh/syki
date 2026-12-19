@@ -4061,6 +4061,365 @@ function makeMockEnv() {
     console.log('PASS: rejected ptyPickFolder surfaces error in errorBanner with working Retry');
   }
 
+  // Test: agent-ctx-link-note, agent-ctx-done-next, and agent-ctx-relay execute directly without hidden header buttons and guard missing sessions
+  {
+    const env = makeMockEnv();
+    const byId = {};
+    const makeEl = (id) => {
+      const el = env.doc.createElement('button');
+      el.id = id;
+      byId[id] = el;
+      return el;
+    };
+    ['agent-ctx-link-note', 'agent-ctx-done-next', 'agent-ctx-relay'].forEach(makeEl);
+    env.doc.getElementById = (id) => byId[id] || null;
+
+    const inserted = [];
+    const toasts = [];
+    const writes = [];
+    const termLines = ['Build succeeded: 42 tests passed'];
+    env.win.Terminal = function MockCtxTerm() {
+      this.cols = 80;
+      this.rows = 24;
+      this.loadAddon = () => {};
+      this.open = () => {};
+      this.onData = () => {};
+      this.focus = () => {};
+      this.write = () => {};
+      this.dispose = () => env.disposed.push(this);
+      this.hasSelection = () => false;
+      this.getSelection = () => '';
+      this.buffer = {
+        active: {
+          get length() { return termLines.length; },
+          getLine: (i) => ({ translateToString: () => termLines[i] || '' })
+        }
+      };
+    };
+    let sessionSeq = 0;
+    const backend = {
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        sessionSeq++;
+        return JSON.stringify({ id: explicitId || ('pty-' + sessionSeq), preset, dir, label });
+      },
+      ptyWrite: async (id, b64) => {
+        writes.push({ id, data: Buffer.from(b64, 'base64').toString('utf8') });
+      },
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+
+    const editorEl = {
+      value: '# Notes\n',
+      selectionStart: 8,
+      selectionEnd: 8,
+      focus: () => {},
+      setSelectionRange: () => {},
+      dispatchEvent: () => {}
+    };
+
+    TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      editorEl,
+      secondaryAgentPane: env.root,
+      agentTabContextMenu: env.doc.createElement('div'),
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      mutateEditorRange: (_ed, _start, _end, text) => { inserted.push(text); return true; },
+      showMessage: (msg) => toasts.push(msg),
+      showToast: (msg) => toasts.push(msg),
+      hideAllContextMenus: () => {}
+    });
+
+    // Confirm no hidden header buttons exist in the DOM
+    assert.strictEqual(env.doc.getElementById('btn-pty-link-to-left'), null);
+    assert.strictEqual(env.doc.getElementById('btn-pty-done-next'), null);
+    assert.strictEqual(env.doc.getElementById('btn-pty-sleep'), null);
+    assert.strictEqual(env.doc.getElementById('btn-pty-relay'), null);
+
+    // Case 1: no active/target session -> all 3 context menu actions guard cleanly without crashing
+    byId['agent-ctx-link-note'].onclick();
+    byId['agent-ctx-done-next'].onclick();
+    byId['agent-ctx-relay'].onclick();
+    assert.strictEqual(inserted.length, 0, 'must not insert into note when no session exists');
+    assert.strictEqual(toasts.length, 0, 'must not notify relay error when no target session exists');
+    assert.strictEqual(writes.length, 0, 'must not write to PTY when no session exists');
+
+    // Case 2: 1 running session -> link-note and done-next insert into left note; relay notifies no target
+    const s1 = await ctrl.startSession('cc', '/repo/app');
+    env.win.__onPtyData(s1.id, TP.encodeUtf8Base64('Build succeeded: 42 tests passed\n'));
+
+    byId['agent-ctx-link-note'].onclick();
+    assert.strictEqual(inserted.length, 1, 'agent-ctx-link-note must insert session anchor directly');
+    assert.ok(inserted[0].includes(s1.id), 'inserted link must reference active session id');
+
+    byId['agent-ctx-done-next'].onclick();
+    assert.strictEqual(inserted.length, 2, 'agent-ctx-done-next must insert done/next block directly');
+    assert.ok(inserted[1].includes('Build succeeded: 42 tests passed'), 'done/next block must include recent terminal output');
+
+    byId['agent-ctx-relay'].onclick();
+    assert.strictEqual(toasts.length, 1, 'agent-ctx-relay must notify when fewer than 2 running sessions exist');
+    assert.ok(toasts[0].includes('Open another agent session'), 'relay notification must use agentRelayNoTarget message');
+    assert.strictEqual(writes.length, 0, 'agent-ctx-relay must not relay when no other running session exists');
+
+    // Case 3: 2 running sessions -> relay sends active session output to the other session
+    const s2 = await ctrl.startSession('codex', '/repo/app');
+    ctrl.selectSession(s1.id);
+    byId['agent-ctx-relay'].onclick();
+    assert.strictEqual(writes.length, 1, 'agent-ctx-relay must relay output to the other running session');
+    assert.strictEqual(writes[0].id, s2.id, 'relayed output must target the other running session');
+    assert.ok(writes[0].data.includes('Build succeeded: 42 tests passed'), 'relayed payload must include active session output');
+
+    passed++;
+    console.log('PASS: agent-ctx-link-note, agent-ctx-done-next, and agent-ctx-relay execute directly without hidden header buttons');
+  }
+
+  // Test: stopLoop(id, true/false) while startSession is pending prevents sendToSession and leaves loop stopped
+  {
+    for (const immediate of [true, false]) {
+      const env = makeMockEnv();
+      const writes = [];
+      let resolveStart = null;
+      const startStarted = new Promise((r) => {
+        env._onStartCalled = r;
+      });
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir, label) => {
+          env._onStartCalled();
+          return new Promise((resolve) => {
+            resolveStart = () => resolve(JSON.stringify({ id: `${preset}-pending-${immediate}`, preset, dir, label }));
+          });
+        },
+        ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      };
+      let seenLoopId = '';
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        startupReadyTimeoutMs: 5000,
+        submitDelayMs: 0,
+        onLoopStateChanged: (meta) => { if (!seenLoopId && meta && meta.id) seenLoopId = meta.id; }
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+
+      const loopPromise = ctrl.startLoop(
+        { title: `StopDuringStart-${immediate}`, criteria: ['ok'] },
+        { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+      );
+      await startStarted;
+      assert.ok(seenLoopId, 'loop ID must be registered before startSession resolves');
+
+      const stopped = ctrl.stopLoop(seenLoopId, immediate);
+      assert.strictEqual(stopped, true);
+
+      resolveStart();
+      const result = await loopPromise;
+      assert.strictEqual(result.phase, 'stopped', `phase must be stopped after stopLoop(..., ${immediate}) during startSession`);
+      assert.strictEqual(writes.length, 0, `no prompt may be sent after stopLoop(..., ${immediate}) during startSession`);
+      assert.strictEqual(ctrl.getSessionsMeta().length, 1, 'terminal tab must remain open after stopLoop');
+    }
+
+    passed++;
+    console.log('PASS: stopLoop(true/false) during startSession cancels prompt dispatch and keeps loop stopped');
+  }
+
+  // Test: stopLoop(id, true) while waitForSessionReady is pending wakes immediately without waiting for timeout and sends no prompt
+  {
+    const env = makeMockEnv();
+    const writes = [];
+    let startedSessionId = '';
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => {
+        startedSessionId = `${preset}-ready-stop`;
+        return JSON.stringify({ id: startedSessionId, preset, dir, label });
+      },
+      ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+      ptyResize: async () => {}
+    };
+    let seenLoopId = '';
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyTimeoutMs: 5000,
+      submitDelayMs: 10,
+      onLoopStateChanged: (meta) => { if (!seenLoopId && meta && meta.id) seenLoopId = meta.id; }
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const t0 = Date.now();
+    const loopPromise = ctrl.startLoop(
+      { title: 'StopDuringReady', criteria: ['ok'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+    );
+    // Wait a tick for startSession to finish and enter waitForSessionReady
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(startedSessionId, 'session should be started and awaiting readiness');
+    assert.ok(seenLoopId, 'loop ID should be available');
+
+    ctrl.stopLoop(seenLoopId, true);
+    const result = await loopPromise;
+    const elapsed = Date.now() - t0;
+
+    assert.ok(elapsed < 1000, `stopLoop during waitForSessionReady must wake immediately (took ${elapsed}ms)`);
+    assert.strictEqual(result.phase, 'stopped', 'loop must remain in stopped phase');
+    const promptWrites = writes.filter((w) => w.text !== '\x1b\x03');
+    assert.strictEqual(promptWrites.length, 0, 'no prompt may be sent when stopped during waitForSessionReady');
+
+    passed++;
+    console.log('PASS: stopLoop(true) during waitForSessionReady wakes immediately without sending a prompt');
+  }
+
+  // Test: early PTY exit during waitForSessionReady marks loop failed with exit code and allows retrying same heading
+  {
+    for (const lang of ['ja', 'en']) {
+      const env = makeMockEnv();
+      const writes = [];
+      let spawnSeq = 0;
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir, label) => {
+          spawnSeq += 1;
+          return JSON.stringify({ id: `${preset}-crash-${lang}-${spawnSeq}`, preset, dir, label });
+        },
+        ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        getLanguage: () => lang,
+        startupReadyTimeoutMs: 5000,
+        startupReadyDelayMs: 0,
+        submitDelayMs: 10
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+
+      const t0 = Date.now();
+      const firstPromise = ctrl.startLoop(
+        { title: 'CrashDuringReady', heading: '## [ ] CrashDuringReady', criteria: ['ok'] },
+        { notePath: '/note.md', workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      const crashedSessId = `cc-crash-${lang}-1`;
+      env.win.__onPtyExit(crashedSessId, 1, 'crash');
+      const firstLoop = await firstPromise;
+      const elapsed = Date.now() - t0;
+
+      assert.ok(elapsed < 1000, `early PTY exit must wake waitForSessionReady immediately (took ${elapsed}ms)`);
+      assert.strictEqual(firstLoop.phase, 'failed', 'early PTY exit must mark loop as failed');
+      assert.ok(firstLoop.statusText.includes('1'), `statusText must include exit code 1 (got: ${firstLoop.statusText})`);
+      assert.strictEqual(writes.length, 0, 'no prompt may be sent to crashed session');
+      assert.strictEqual(await ctrl.waitForSessionReady(crashedSessId), false, 'waitForSessionReady must resolve false for exited session');
+      assert.strictEqual(await ctrl.waitForSessionReady('nonexistent-session'), false, 'waitForSessionReady must resolve false for missing session');
+
+      // Starting a fresh loop for the same note and heading must succeed instead of returning the crashed loop
+      const retryPromise = ctrl.startLoop(
+        { title: 'CrashDuringReady', heading: '## [ ] CrashDuringReady', criteria: ['ok'] },
+        { notePath: '/note.md', workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      const retrySessId = `cc-crash-${lang}-2`;
+      env.win.__onPtyData(retrySessId, TP.encodeUtf8Base64('ready> '));
+      const retryLoop = await retryPromise;
+
+      assert.notStrictEqual(retryLoop.id, firstLoop.id, 'retry must create a fresh loop rather than returning the failed one');
+      assert.strictEqual(retryLoop.phase, 'maker', 'fresh loop must enter maker phase');
+      assert.ok(writes.some((w) => w.id === retrySessId), 'fresh loop must dispatch prompt to new session');
+    }
+
+    passed++;
+    console.log('PASS: early PTY exit during waitForSessionReady fails immediately with exit code and allows retry');
+  }
+
+  // Test: closing terminal session during waitForSessionReady invalidates transition token and exits cleanly
+  {
+    const env = makeMockEnv();
+    const writes = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({ id: `${preset}-close-ready`, preset, dir, label }),
+      ptyClose: async () => {},
+      ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyTimeoutMs: 5000,
+      submitDelayMs: 10
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const t0 = Date.now();
+    const loopPromise = ctrl.startLoop(
+      { title: 'CloseDuringReady', criteria: ['ok'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await ctrl.closeSession('cc-close-ready');
+    const result = await loopPromise;
+    const elapsed = Date.now() - t0;
+
+    assert.ok(elapsed < 1000, `closeSession during waitForSessionReady must wake immediately (took ${elapsed}ms)`);
+    assert.strictEqual(result.phase, 'stopped', 'closing session during readiness must leave loop stopped');
+    assert.strictEqual(writes.length, 0, 'no prompt may be sent to closed session');
+
+    passed++;
+    console.log('PASS: closeSession during waitForSessionReady wakes readiness and cancels prompt dispatch');
+  }
+
+  // Test: sendToSession returning false marks loop failed and notifies loop state listeners
+  {
+    const env = makeMockEnv();
+    const events = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({ id: `${preset}-send-fail`, preset, dir, label }),
+      // Omit ptyWrite so sendToSession returns false
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyTimeoutMs: 0,
+      submitDelayMs: 0,
+      onLoopStateChanged: (meta) => events.push({ phase: meta.phase, statusText: meta.statusText })
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const loop = await ctrl.startLoop(
+      { title: 'SendFailure', criteria: ['ok'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+    );
+
+    assert.strictEqual(loop.phase, 'failed', 'loop must transition to failed when sendToSession returns false');
+    const last = events[events.length - 1];
+    assert.ok(last && last.phase === 'failed', 'onLoopStateChanged must be notified with failed phase');
+
+    passed++;
+    console.log('PASS: sendToSession failure transitions loop to failed and notifies listeners');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);

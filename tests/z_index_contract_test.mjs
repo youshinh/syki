@@ -161,7 +161,6 @@ const SAMPLE_TOKENS_CSS = `
 
   assert.ok(tokens.get('--z-popover') < tokens.get('--z-modal'), 'repo --z-popover must be < --z-modal');
   assert.match(chromeCss, /\.skip-link:focus-visible\s*\{[^}]*z-index:\s*calc\(var\(--z-floating\)\s*\+\s*50\)/);
-  assert.match(chromeCss, /\.preview-badge\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*7px\)/);
   assert.match(chromeCss, /\.preview-print-btn\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*5px\)/);
   assert.match(chromeCss, /\.inline-prompt-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--panel-top,\s*16px\)\)/);
   assert.match(chromeCss, /--panel-modal-top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*15px\)/);

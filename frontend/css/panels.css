@@ -388,7 +388,7 @@
 .voice-rescue-pill {
   position: fixed;
   right: 16px;
-  bottom: calc(var(--ov-bottom, 28px) + 60px);
+  bottom: calc(var(--ov-live-bottom, var(--ov-bottom, 28px)) + 60px);
   z-index: var(--z-floating);
   display: flex;
   align-items: center;
