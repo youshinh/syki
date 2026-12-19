@@ -3871,7 +3871,11 @@ impl CoreState {
                     &voice_cfg,
                     true,
                 ) {
-                    Ok(t) => RpcResponse::ok(&req.id, json!(t)),
+                    Ok(o) if o.is_success() => RpcResponse::ok(&req.id, json!(o.text)),
+                    Ok(o) => {
+                        let detail = speech::error_detail(&o.error, None);
+                        RpcResponse::err_with_detail(&req.id, o.error, detail)
+                    }
                     Err(e) => {
                         let detail = speech::error_detail(&e, None);
                         RpcResponse::err_with_detail(&req.id, e, detail)
@@ -3899,25 +3903,36 @@ impl CoreState {
                 let task_guard = self.acquire_task_guard();
                 std::thread::spawn(move || {
                     let _task_guard = task_guard;
-                    let (text, error) = match speech::transcribe_cached_file_with_config(
+                    let cache_file = PathBuf::from(cache_path.trim());
+                    let outcome = match speech::transcribe_cached_file_with_config(
                         &data_dir,
-                        Path::new(cache_path.trim()),
+                        &cache_file,
                         &voice_cfg,
                         true,
                     ) {
-                        Ok(t) => (t, String::new()),
-                        Err(e) => (String::new(), e),
+                        Ok(mut o) => {
+                            if o.is_success() {
+                                o.cache_path.clear();
+                            } else if cache_file.is_file() {
+                                o.cache_path = cache_path;
+                            } else {
+                                o.cache_path.clear();
+                            }
+                            o
+                        }
+                        Err(e) => {
+                            let cp = if cache_file.is_file() {
+                                cache_path
+                            } else {
+                                String::new()
+                            };
+                            speech::TranscriptionOutcome::err(e).with_cache_path(cp)
+                        }
                     };
                     if let Some(tx) = sender {
                         tx(RpcEvent {
                             topic: "voice:result".to_string(),
-                            payload: json!({
-                                "reqId": req_id,
-                                "text": text,
-                                "error": error,
-                                "cachePath": cache_path,
-                                "refineErr": ""
-                            }),
+                            payload: outcome.to_voice_result_payload(&req_id),
                         });
                     }
                 });
@@ -3929,12 +3944,21 @@ impl CoreState {
             }
             "keepVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
+                let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
                 let p = Path::new(cache_path.trim());
                 if let Err(e) = dialogs::validate_local_path(p) {
                     return RpcResponse::err(&req.id, e);
                 }
-                match speech::keep_voice_cache(&self.env.data_dir, p) {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                let allowed_roots = self.allowed_asset_roots();
+                match speech::keep_voice_cache_to_note_dir(
+                    &self.env.data_dir,
+                    p,
+                    &note_dir,
+                    &allowed_roots,
+                ) {
+                    Ok(res) => {
+                        RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
+                    }
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }

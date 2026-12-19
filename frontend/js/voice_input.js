@@ -40,6 +40,9 @@
       voiceMicBusy: 'マイクを開けません。他のアプリが使用中かもしれません',
       voiceNeedsEditor: '音声入力はエディタ表示で使えます',
       voiceTranscribeFailed: '文字起こしに失敗しました: {error}',
+      voiceNoSpeech: '話し声が検出されませんでした',
+      voiceMeetingFaultDegraded: '音声デバイスが切断されました ({error})。残りのストリームで録音を継続します。',
+      voiceMeetingFaultStopped: '音声デバイスが切断されました ({error})。停止または分割で録音済み音声を復元できます。',
       voiceTranscribeUnavailable: '文字起こし機能を利用できません',
       voiceTranscribeTimeout: '文字起こしの応答がありません。ノートの [再試行] で送り直せます',
       voiceStaleRestored: '結果が届かなかった文字起こしを、再試行できる状態に戻しました',
@@ -75,6 +78,9 @@
       voiceMicBusy: 'The microphone cannot be opened. Another app may be using it.',
       voiceNeedsEditor: 'Voice input works in the editor view',
       voiceTranscribeFailed: 'Transcription failed: {error}',
+      voiceNoSpeech: 'No speech was detected.',
+      voiceMeetingFaultDegraded: 'Audio device disconnected ({error}). Continuing recording on the remaining stream.',
+      voiceMeetingFaultStopped: 'Audio device disconnected ({error}). Use Stop or Split to recover buffered audio.',
       voiceTranscribeUnavailable: 'Voice transcription is unavailable',
       voiceTranscribeTimeout: 'No answer to the transcription. Use [Retry] in the note to send it again.',
       voiceStaleRestored: 'A transcription whose result never arrived was put back into a state you can retry',
@@ -405,6 +411,7 @@
   // What went wrong with a recording or its text. In Zen mode an ordinary message is not shown, but these are failures: the status bar is
   // called back for them (showMessage's { important: true }; chrome_overlay.js). Guidance such as "put the cursor in a note first" is not.
   const FAILURE_KEYS = ['voiceBarBusy', 'voiceMicBlocked', 'voiceMicNotFound', 'voiceMicBusy', 'voiceMicDenied', 'voiceMeetingFailed', 'voiceMeetingNoMic',
+    'voiceMeetingFaultDegraded', 'voiceMeetingFaultStopped', 'voiceNoSpeech',
     'voiceTranscribeUnavailable', 'voiceTranscribeTimeout', 'voiceTranscribeFailed', 'voiceEditFailed', 'voiceRefineFailed', 'voiceCacheMissing', 'voiceKeepFailed', 'voiceDiscardFailed'];
 
   function toast(bridge, key, params, durationMs, extraOpts) {
@@ -534,6 +541,7 @@
   let recording = false;
   let meetingMode = false; // the recording is made by the backend (mic + PC sound), not by a MediaRecorder here
   let meetingNoMic = false; // true when meeting recording started with loopback only (no microphone)
+  let meetingFaulted = false; // true when all WASAPI capture streams failed and buffered audio awaits stop/split recovery
   let stopping = false;
   let aborting = false;
   let rescuePillEl = null;
@@ -1044,6 +1052,7 @@
     recording = true;
     meetingMode = true;
     meetingNoMic = !!(info && info.microphone === false);
+    meetingFaulted = false;
     stopping = false;
     aborting = false;
     currentId = id;
@@ -1080,6 +1089,7 @@
     recording = false;
     meetingMode = false;
     meetingNoMic = false;
+    meetingFaulted = false;
     stopping = false;
     hideIndicator();
     if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
@@ -1264,18 +1274,30 @@
     if (meetingMode) {
       const backend = global.backend;
       if (!backend || typeof backend.splitMeetingRecordingAsync !== 'function') return;
+      const wasFaulted = meetingFaulted;
       if (tabId != null && typeof bridge.replaceAnchor === 'function') {
-        bridge.replaceAnchor(tabId, oldAnchor, transcribing + '\n' + newAnchor);
+        bridge.replaceAnchor(tabId, oldAnchor, wasFaulted ? transcribing : (transcribing + '\n' + newAnchor));
       }
       pending.set(oldId, tabId);
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
       rememberInflight(oldId, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
       armWatchdog(oldId, cfg);
-      currentId = newId;
-      currentAnchor = newAnchor;
-      rememberJob(newId, { refine: false, line: '', selection: '', meeting: true });
-      indicatorStartMs = Date.now();
-      updateIndicator();
+      if (wasFaulted) {
+        recording = false;
+        meetingMode = false;
+        meetingNoMic = false;
+        meetingFaulted = false;
+        stopping = false;
+        hideIndicator();
+        if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
+        notifyState();
+      } else {
+        currentId = newId;
+        currentAnchor = newAnchor;
+        rememberJob(newId, { refine: false, line: '', selection: '', meeting: true });
+        indicatorStartMs = Date.now();
+        updateIndicator();
+      }
       announceVoice(bridge, 'voiceAnnounceSplit');
       try {
         const res = backend.splitMeetingRecordingAsync('voice_' + oldId, requestConfigJSON(cfg, null));
@@ -1397,6 +1419,7 @@
       recording = false;
       meetingMode = false;
       meetingNoMic = false;
+      meetingFaulted = false;
       stopping = false;
       hideIndicator();
       if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
@@ -1495,11 +1518,46 @@
     if (recording) stop(); else start(opts);
   }
 
+  // ---- __onMeetingFault callback (WASAPI capture stream disconnect / invalidation) ------------
+
+  global.__onMeetingFault = function (payload) {
+    if (!recording || !meetingMode) return;
+    const p = payload && typeof payload === 'object' ? payload : {};
+    const bridge = global.SykiBridge;
+    const errDetail = String(p.error || p.stream || p.hresult || 'device fault');
+    if (p.stopped) {
+      meetingFaulted = true;
+      if (indicatorTimer) { global.clearInterval(indicatorTimer); indicatorTimer = null; }
+      const msg = tr(bridge, 'voiceMeetingFaultStopped', { error: errDetail });
+      if (indicatorHost) {
+        const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
+        if (warnEl) warnEl.textContent = msg;
+        if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
+          indicatorHost.classList.add('is-warning');
+        }
+      }
+      toast(bridge, 'voiceMeetingFaultStopped', { error: errDetail }, ERROR_TOAST_MS * 2);
+      return;
+    }
+    if (p.degraded) {
+      if (p.microphoneLive === false) meetingNoMic = true;
+      const msg = tr(bridge, 'voiceMeetingFaultDegraded', { error: errDetail });
+      if (indicatorHost) {
+        const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
+        if (warnEl) warnEl.textContent = msg;
+        if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
+          indicatorHost.classList.add('is-warning');
+        }
+      }
+      toast(bridge, 'voiceMeetingFaultDegraded', { error: errDetail }, ERROR_TOAST_MS);
+    }
+  };
+
   // ---- __onVoiceResult callback + rescue click handling ----------------------------------------
 
   // refineErr: the reason the second stage failed ("" = it worked or was not asked for). text is then the
   // transcript as spoken.
-  global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr) {
+  global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr, meta) {
     // The answer to a bar's voice button goes into that bar's box, not into the note (js/bar_voice.js).
     if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err)) return;
     const id = idFromReqId(reqId);
@@ -1512,8 +1570,12 @@
     const rescueAnchor = buildRescueAnchor(id);
     const waitingAnchor = (entry && entry.timedOut) ? rescueAnchor : buildTranscribingAnchor(id);
     const failedJob = jobs.get(id);
-    if (err) {
-      const partial = String(text || '').trim();
+    const partial = String(text || '').trim();
+    const original = markerReplacement(id);
+    const editFailed = !!(refineErr && original);
+    const isNoSpeech = !!(meta && meta.noSpeech) || (!err && !partial && !editFailed);
+    if (err || isNoSpeech) {
+      const effectiveErr = err || tr(bridge, 'voiceNoSpeech');
       const hasRecovery = !!(cachePath || (entry && entry.base64));
       if (failedJob && failedJob.meeting && !hasRecovery) {
         if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
@@ -1522,7 +1584,7 @@
         jobs.delete(id);
         dropInflight(id);
         hideRescuePill(id);
-        toast(bridge, 'voiceTranscribeFailed', { error: err }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
+        toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
         return;
       }
       const nextAnchor = partial ? (partial + '\n\n' + rescueAnchor) : rescueAnchor;
@@ -1536,17 +1598,15 @@
         clearInflightTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
         entry.timedOut = true;
       }
-      const failMsg = tr(bridge, 'voiceTranscribeFailed', { error: err });
+      const failMsg = err ? tr(bridge, 'voiceTranscribeFailed', { error: err }) : effectiveErr;
       const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
       if (!shown) {
-        toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+        toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
       }
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
       // useful to insert then (the transcript is an instruction), so the selection is put back.
-      const original = markerReplacement(id);
-      const editFailed = !!(refineErr && original);
-      const finalText = editFailed ? original : String(text || '').trim();
+      const finalText = editFailed ? original : partial;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
         bridge.replaceAnchor(tabId, waitingAnchor, finalText);
       }
@@ -1627,8 +1687,14 @@
         const backend = global.backend;
         if (!backend || typeof backend.keepVoiceCache !== 'function') { toast(bridge, 'voiceKeepFailed'); return; }
         const res = await backend.keepVoiceCache(cachePath, noteDir);
-        const target = (res && (res.relPath || res.fileUrl)) || '';
-        if (tabId != null && target) bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`);
+        const target = (res && typeof res === 'object' && (res.relPath || res.fileUrl)) || '';
+        if (!target) {
+          toast(bridge, 'voiceKeepFailed');
+          return;
+        }
+        if (tabId != null && typeof bridge.replaceAnchor === 'function') {
+          bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`);
+        }
         clearCacheEntry(id);
         jobs.delete(id);
       } catch (e) {

@@ -520,7 +520,7 @@
       if (err) { finish(a.id, t('barVoiceFailed', { error: formatFailure(err, a.cfg) }), 'error', { recovery: true }); return true; }
       const bar = bars[a.id];
       const said = String(text || '').trim();
-      if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error'); return true; }
+      if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
       if (a.timer) { clearT(a.timer); a.timer = null; }
       if (bar) bar.lastPayload = null;
       if (bar && bar.input) insertText(bar.input, said);
@@ -533,7 +533,9 @@
       return true;
     }
 
-    // At the caret, or after what is there with a space between; the caret ends after it. An input event, so that the bar sees typing.
+    const CJK_CHAR_RE = /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+    // At the caret, or after what is there with a space between non-CJK words; the caret ends after it. An input event, so that the bar sees typing.
     function insertText(input, said) {
       const v = String(input.value || '');
       let start = typeof input.selectionStart === 'number' ? input.selectionStart : v.length;
@@ -542,8 +544,12 @@
       if (!hasFocus || (start === 0 && end === 0 && v.length > 0)) { start = v.length; end = v.length; } // not being typed in: after the text
       const before = v.slice(0, start);
       const after = v.slice(end);
-      const lead = before && !/\s$/.test(before) ? ' ' : '';
-      const tail = after && !/^\s/.test(after) ? ' ' : '';
+      const prevChar = before ? before.slice(-1) : '';
+      const firstChar = said ? said.slice(0, 1) : '';
+      const lastChar = said ? said.slice(-1) : '';
+      const nextChar = after ? after.slice(0, 1) : '';
+      const lead = (before && !/\s$/.test(before) && !CJK_CHAR_RE.test(prevChar) && !CJK_CHAR_RE.test(firstChar)) ? ' ' : '';
+      const tail = (after && !/^\s/.test(after) && !CJK_CHAR_RE.test(lastChar) && !CJK_CHAR_RE.test(nextChar)) ? ' ' : '';
       input.value = before + lead + said + tail + after;
       const caret = (before + lead + said).length;
       try { input.setSelectionRange(caret, caret); } catch (e) { /* ignore */ }

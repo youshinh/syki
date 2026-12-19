@@ -2178,6 +2178,320 @@ function rescueAnchor(id) {
     }
   }
 
+  // 18. Typed STT outcome recovery: empty STT rescue, partial chunks, meeting:fault, keepVoiceCache guard, BarVoice empty recovery & CJK spacing.
+  {
+    const BarVoice = require('./bar_voice.js');
+    const tick = () => new Promise((r) => setTimeout(r, 10));
+
+    // 18a. Empty text + empty error in __onVoiceResult keeps rescue anchor and cachePath instead of erasing anchor.
+    {
+      global.localStorage._reset();
+      const editor = {
+        value: '',
+        selectionStart: 0,
+        selectionEnd: 0,
+        setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+      };
+      const messages = [];
+      let sentReqId = '';
+      global.SykiBridge = {
+        getActiveEditor: () => editor,
+        getViewMode: () => 'editor',
+        getTabIdForEditor: () => 1,
+        getConfig: () => ({ voice: { engine: 'gemini', apiKey: 'test-key' } }),
+        getNoteDir: () => Promise.resolve('C:/notes'),
+        insertTextWithUndo: (t) => { editor.value += t; },
+        replaceAnchor: (tabId, from, to) => {
+          if (tabId !== 1 || editor.value.indexOf(from) === -1) return false;
+          editor.value = editor.value.replace(from, to);
+          return true;
+        },
+        showMessage: (m) => messages.push(String(m)),
+        t: (k) => 'T:' + k
+      };
+      global.backend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true })),
+        transcribeAudioAsync: (reqId) => { sentReqId = reqId; return Promise.resolve(); }
+      };
+      setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+      global.MediaRecorder = class {
+        constructor() { this.state = 'inactive'; }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+          if (this.onstop) this.onstop();
+        }
+      };
+      global.MediaRecorder.isTypeSupported = () => true;
+      global.Blob = class { constructor(parts, opts) { this.parts = parts; this.type = opts && opts.type; } };
+      global.FileReader = class {
+        readAsDataURL() {
+          this.result = 'data:audio/webm;base64,QUJD';
+          if (this.onload) this.onload();
+          if (this.onloadend) this.onloadend();
+        }
+      };
+
+      global.VoiceInput.toggle();
+      await tick();
+      global.VoiceInput.toggle();
+      await tick();
+      assert.ok(sentReqId.startsWith('voice_'), 'dictation request sent');
+      const id = sentReqId.slice('voice_'.length);
+
+      // Empty text with empty error + valid cachePath must NOT erase the anchor!
+      global.__onVoiceResult(sentReqId, '', '', 'C:/cache/empty.wav', '', { noSpeech: true });
+      const expectedRescue = VI.buildRescueAnchor(id);
+      assert.ok(editor.value.includes(expectedRescue), 'empty STT preserves rescue anchor instead of erasing it');
+      const cacheMap = JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}');
+      assert.strictEqual(cacheMap[id], 'C:/cache/empty.wav', 'cachePath stored in localStorage for empty STT');
+
+      // 18b. keepVoiceCache returning boolean true does NOT clear cache tracking or replace anchor.
+      global.backend.keepVoiceCache = () => Promise.resolve(true);
+      const keepPos = editor.value.indexOf('[音声保存]') + 2;
+      editor.selectionStart = keepPos;
+      editor.selectionEnd = keepPos;
+      assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+      await tick();
+      assert.ok(editor.value.includes(expectedRescue), 'rescue anchor stays when keepVoiceCache returns boolean true');
+      const cacheAfterBadKeep = JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}');
+      assert.strictEqual(cacheAfterBadKeep[id], 'C:/cache/empty.wav', 'cache tracking not cleared on invalid keepVoiceCache result');
+
+      // 18c. keepVoiceCache returning { relPath, fileUrl } replaces anchor with [audio](...) and clears cache tracking.
+      global.backend.keepVoiceCache = () => Promise.resolve({ relPath: './assets/empty.wav', fileUrl: 'file:///C:/notes/assets/empty.wav' });
+      assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+      await tick();
+      assert.strictEqual(editor.value, '[audio](./assets/empty.wav)', 'rescue anchor replaced with audio markdown link');
+      const cacheAfterGoodKeep = JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}');
+      assert.strictEqual(cacheAfterGoodKeep[id], undefined, 'cache tracking cleared after valid keepVoiceCache');
+    }
+
+    // 18d. Partial cloud chunks insert completed text above rescue anchor.
+    {
+      global.localStorage._reset();
+      const editor = {
+        value: '',
+        selectionStart: 0,
+        selectionEnd: 0,
+        setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+      };
+      let sentReqId = '';
+      global.SykiBridge = {
+        getActiveEditor: () => editor,
+        getViewMode: () => 'editor',
+        getTabIdForEditor: () => 2,
+        getConfig: () => ({ voice: { engine: 'gemini', apiKey: 'test-key' } }),
+        insertTextWithUndo: (t) => { editor.value += t; },
+        replaceAnchor: (tabId, from, to) => {
+          if (tabId !== 2 || editor.value.indexOf(from) === -1) return false;
+          editor.value = editor.value.replace(from, to);
+          return true;
+        },
+        showMessage: () => {},
+        t: (k) => 'T:' + k
+      };
+      global.backend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true })),
+        transcribeAudioAsync: (reqId) => { sentReqId = reqId; return Promise.resolve(); }
+      };
+
+      global.VoiceInput.toggle();
+      await tick();
+      global.VoiceInput.toggle();
+      await tick();
+      const id = sentReqId.slice('voice_'.length);
+      global.__onVoiceResult(
+        sentReqId,
+        'chunk 0\nchunk 2',
+        'Gemini APIエラー (500)',
+        'C:/cache/partial.wav',
+        '',
+        { failedChunks: [1] }
+      );
+      const expectedRescue = VI.buildRescueAnchor(id);
+      assert.strictEqual(editor.value, 'chunk 0\nchunk 2\n\n' + expectedRescue, 'partial text inserted above rescue anchor');
+    }
+
+    // 18e. __onMeetingFault handles degraded (warns, continues) and stopped (halts timer, allows split recovery).
+    {
+      const editor = {
+        value: '',
+        selectionStart: 0,
+        selectionEnd: 0,
+        setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+      };
+      const messages = [];
+      let splitCalls = [];
+      let intervalsCleared = 0;
+      const origSetInterval = global.setInterval;
+      const origClearInterval = global.clearInterval;
+      let nextTimerId = 100;
+      global.setInterval = () => ++nextTimerId;
+      global.clearInterval = () => { intervalsCleared++; };
+      try {
+        global.SykiBridge = {
+          getActiveEditor: () => editor,
+          getViewMode: () => 'editor',
+          getTabIdForEditor: () => 3,
+          getConfig: () => ({ voice: { includeSystemAudio: true, engine: 'gemini', apiKey: 'test-key', batch: { engine: 'gemini', apiKey: 'test-key' } } }),
+          insertTextWithUndo: (t) => { editor.value += t; },
+          replaceAnchor: (tabId, from, to) => {
+            if (tabId !== 3 || editor.value.indexOf(from) === -1) return false;
+            editor.value = editor.value.replace(from, to);
+            return true;
+          },
+          showMessage: (m) => messages.push(String(m)),
+          t: (k) => 'T:' + k
+        };
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true })),
+          meetingRecordingSupported: () => Promise.resolve(true),
+          startMeetingRecording: () => Promise.resolve(JSON.stringify({ loopback: true, microphone: true })),
+          splitMeetingRecordingAsync: (reqId, cfg) => { splitCalls.push([reqId, cfg]); return Promise.resolve(); }
+        };
+
+        global.VoiceInput.toggle();
+        await tick();
+        assert.strictEqual(global.VoiceInput.isRecording(), true, 'meeting recording active');
+
+        // Degraded fault: warns and continues recording
+        global.__onMeetingFault({ stream: 'microphone', error: 'device unplugged', loopbackLive: true, microphoneLive: false, degraded: true, stopped: false, hasBufferedAudio: true });
+        assert.ok(messages.some((m) => m.includes('T:voiceMeetingFaultDegraded')), 'degraded fault shows warning toast');
+        assert.strictEqual(global.VoiceInput.isRecording(), true, 'recording continues when degraded');
+
+        // Stopped fault: halts timer while keeping recording recoverable via split
+        const clearedBefore = intervalsCleared;
+        global.__onMeetingFault({ stream: 'loopback', error: 'AUDCLNT_E_DEVICE_INVALIDATED', loopbackLive: false, microphoneLive: false, degraded: false, stopped: true, hasBufferedAudio: true });
+        assert.ok(intervalsCleared > clearedBefore, 'stopped fault halts indicator timer');
+        assert.ok(messages.some((m) => m.includes('T:voiceMeetingFaultStopped')), 'stopped fault shows recovery toast');
+        assert.strictEqual(global.VoiceInput.isRecording(), true, 'recording stays recoverable until user stops or splits');
+
+        // Split drains faulted snapshot and transitions UI out of recording
+        global.VoiceInput.splitAndContinue();
+        assert.strictEqual(splitCalls.length, 1, 'split invokes splitMeetingRecordingAsync to recover buffered audio');
+        assert.strictEqual(global.VoiceInput.isRecording(), false, 'split on faulted meeting transitions UI out of recording');
+        assert.ok(!editor.value.includes('音声入力中'), 'split on faulted meeting does not leave a dead recording anchor');
+        global.__onVoiceResult(splitCalls[0][0], 'recovered segment', '', '', '');
+        assert.strictEqual(editor.value, 'recovered segment', 'recovered segment replaces transcribing anchor and clears watchdog');
+      } finally {
+        global.setInterval = origSetInterval;
+        global.clearInterval = origClearInterval;
+      }
+    }
+
+    // 18f. BarVoice empty text retains { recovery: true } and insertText avoids ASCII spaces around CJK / full-width.
+    {
+      function makeEl(tag) {
+        const el = {
+          tagName: tag.toUpperCase(),
+          className: '',
+          textContent: '',
+          value: '',
+          disabled: false,
+          hidden: false,
+          children: [],
+          parentNode: null,
+          listeners: {},
+          classList: {
+            set: new Set(),
+            add(c) { this.set.add(c); },
+            remove(c) { this.set.delete(c); },
+            toggle(c, on) { if (on) this.set.add(c); else this.set.delete(c); },
+            contains(c) { return this.set.has(c); }
+          },
+          setAttribute() {},
+          addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+          appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+          insertBefore(child) { child.parentNode = this; this.children.unshift(child); return child; },
+          dispatchEvent() {},
+          setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
+          focus() {}
+        };
+        return el;
+      }
+      const doc = { activeElement: null, createElement: makeEl };
+      const barInput = makeEl('input');
+      const barRow = makeEl('div');
+      const barWrap = makeEl('div');
+      barRow.parentNode = barWrap;
+      let lastReq = '';
+      const bv = BarVoice.create({
+        document: doc,
+        window: Object.assign(Object.create(global), { setTimeout: () => 1, clearTimeout: () => {}, setInterval: () => 1, clearInterval: () => {} }),
+        navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } },
+        VoiceInput: {
+          isRecording: () => false,
+          resolveVoiceConfig: () => ({ engine: 'gemini', apiKey: 'k' }),
+          checkSpeechPreflight: () => Promise.resolve({ ready: true }),
+          pickMimeType: () => 'audio/webm',
+          requestConfigJSON: (c) => JSON.stringify(c)
+        },
+        MediaRecorder: class {
+          constructor() { this.state = 'inactive'; }
+          start() { this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+            if (this.onstop) this.onstop();
+          }
+        },
+        Blob: class { constructor(p, o) { this.p = p; this.type = o && o.type; } },
+        FileReader: class {
+          readAsDataURL() {
+            this.result = 'data:audio/webm;base64,QUJD';
+            if (this.onload) this.onload();
+            if (this.onloadend) this.onloadend();
+          }
+        },
+        getConfig: () => ({ voice: { engine: 'gemini', apiKey: 'k' } }),
+        getBackend: () => ({ transcribeAudioAsync: (reqId) => { lastReq = reqId; return Promise.resolve(); } }),
+        openVoiceSettings: () => {},
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        t: (k) => 'T:' + k
+      });
+      bv.attach('ask', { input: barInput, row: barRow, send: makeEl('button') });
+      bv.toggle('ask');
+      await tick();
+      bv.toggle('ask');
+      await tick();
+      assert.ok(lastReq.startsWith('bar_'), 'BarVoice request sent');
+      bv.handleResult(lastReq, '', '');
+      const statusEl = barWrap.children[0];
+      assert.strictEqual(statusEl.children[0].textContent, 'T:barVoiceNoSpeech');
+      assert.ok(statusEl.children[1] && statusEl.children[1].children.length >= 2, 'BarVoice keeps Retry and Voice Settings recovery controls on empty text');
+
+      // CJK & full-width spacing checks
+      barInput.value = '今日は';
+      doc.activeElement = barInput;
+      barInput.selectionStart = 3;
+      barInput.selectionEnd = 3;
+      bv.insertText(barInput, '晴れです');
+      assert.strictEqual(barInput.value, '今日は晴れです', 'no ASCII space between Japanese words');
+
+      barInput.value = 'テストです';
+      barInput.selectionStart = 3;
+      barInput.selectionEnd = 3;
+      bv.insertText(barInput, '結果');
+      assert.strictEqual(barInput.value, 'テスト結果です', 'no ASCII spaces around inserted CJK');
+
+      barInput.value = '１２３';
+      barInput.selectionStart = 3;
+      barInput.selectionEnd = 3;
+      bv.insertText(barInput, 'abc');
+      assert.strictEqual(barInput.value, '１２３abc', 'no ASCII space after full-width characters');
+
+      barInput.value = 'hello';
+      barInput.selectionStart = 5;
+      barInput.selectionEnd = 5;
+      bv.insertText(barInput, 'world');
+      assert.strictEqual(barInput.value, 'hello world', 'ASCII words still get separated by a space');
+    }
+
+    console.log('PASS: Typed STT outcome recovery, meeting:fault handling, keepVoiceCache guard, and CJK spacing.');
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');
