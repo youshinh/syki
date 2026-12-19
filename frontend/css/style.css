@@ -3258,7 +3258,7 @@ span.katex-error {
 .status-ai-foot {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   padding: 8px 12px;
   border-top: 1px solid var(--panel-line);
@@ -3278,21 +3278,6 @@ span.katex-error {
 }
 .status-ai-settings:hover {
   background: var(--bg-btn);
-}
-.status-ai-esc {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-.status-ai-esc kbd {
-  padding: 0 5px;
-  border: 1px solid var(--border-color);
-  border-radius: 4px;
-  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
-  font-size: 11px;
-  line-height: 16px;
 }
 @media (prefers-reduced-motion: reduce) {
   .status-ai-pop { animation: none; }

@@ -112,7 +112,6 @@ function makeDoc() {
   const card = add(modal, 'div', '', 'modal-card about-card');
   const head = add(card, 'div', '', 'modal-header');
   add(head, 'h2', 'about-title');
-  add(head, 'button', 'about-close');
   add(card, 'div', 'about-body', 'modal-body');
   const foot = add(card, 'div', '', 'modal-footer');
   add(foot, 'button', 'about-copy', 'btn-secondary').textContent = 'Copy details';
@@ -249,14 +248,13 @@ test('open: builds the version, updates, folders, license, links and the signing
   AD.close();
 });
 
-test('close: Close, the x button, the Esc key (which the rest of the app must not see) and the dim area all close it and empty the body', async () => {
+test('close: Close, the Esc key (which the rest of the app must not see) and the dim area all close it and empty the body', async () => {
   const { host } = makeHost();
-  for (const how of ['done', 'x', 'esc', 'backdrop']) {
+  for (const how of ['done', 'esc', 'backdrop']) {
     await AD.open(host);
     assert.ok(AD.isOpen(), how);
     assert.strictEqual(doc.keyListeners.length, 1, 'one Esc listener while open');
     if (how === 'done') doc.getElementById('about-done').click();
-    if (how === 'x') doc.getElementById('about-close').click();
     if (how === 'esc') {
       const ev = doc.press('Escape');
       assert.ok(ev.defaultPrevented && ev.stopped, 'Esc is swallowed');

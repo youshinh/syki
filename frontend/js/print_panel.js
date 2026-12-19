@@ -174,7 +174,7 @@
       header: byId('print-header-footer'), orient: byId('print-orientation'), margin: byId('print-margin'), summary: byId('print-summary'),
       error: byId('print-error'), errorHeading: byId('print-error-heading'), errorHint: byId('print-error-hint'),
       errorDetails: byId('print-error-details'), errorDetail: byId('print-error-detail'), retry: byId('print-retry'),
-      save: byId('print-save'), system: byId('print-system'), cancel: byId('print-cancel'), close: byId('print-close')
+      save: byId('print-save'), system: byId('print-system'), cancel: byId('print-cancel')
     };
 
     const note = () => (typeof host.note === 'function' ? host.note() : {}) || {};
@@ -355,7 +355,8 @@
       global.document.removeEventListener('keydown', onKey, true);
       [els.orient, els.margin].forEach(function (g) { g.onclick = null; });
       els.paper.onchange = els.scale.onchange = els.header.onchange = els.pages.oninput = null;
-      els.cancel.onclick = els.close.onclick = els.save.onclick = els.system.onclick = null;
+      if (els.cancel) els.cancel.onclick = null;
+      els.save.onclick = els.system.onclick = null;
       if (els.retry) els.retry.onclick = null;
       current = null;
       if (typeof host.onClose === 'function') host.onClose();
@@ -399,8 +400,7 @@
     onSeg(els.margin, 'margin');
     els.paper.onchange = els.scale.onchange = els.header.onchange = changed;
     els.pages.oninput = changed;
-    els.cancel.onclick = close;
-    els.close.onclick = close;
+    if (els.cancel) els.cancel.onclick = close;
     els.save.onclick = save;
     if (els.retry) els.retry.onclick = function () { refresh(); };
     els.system.onclick = function () {
@@ -418,7 +418,7 @@
     els.save.disabled = true;
     els.system.disabled = true;
     modal.classList.remove('hidden');
-    const initialTarget = (els.paper && !els.paper.disabled) ? els.paper : els.close;
+    const initialTarget = (els.paper && !els.paper.disabled) ? els.paper : els.cancel;
     if (initialTarget && typeof initialTarget.focus === 'function') initialTarget.focus();
     try {
       state.restore = await host.prepare(); // the images are loaded and the diagrams are light, for as long as the panel is open
