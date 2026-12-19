@@ -421,6 +421,62 @@ fn should_run_post_wake(
     window_visible && has_webview && canvas_state == CanvasState::Attached
 }
 
+fn should_resume_webview_on_activate(prev_canvas: CanvasState) -> bool {
+    prev_canvas == CanvasState::Suspended
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EnsureAttachedAction {
+    Reattach,
+    ResumeFromSuspended,
+    AlreadyAttached,
+}
+
+fn run_ensure_attached_step(
+    has_webview: bool,
+    canvas: &mut CanvasHostState,
+    memory_low: &Cell<bool>,
+    on_reattach: impl FnOnce(),
+    on_resume: impl FnOnce(),
+) -> EnsureAttachedAction {
+    if !has_webview {
+        canvas.wake();
+        memory_low.set(false);
+        on_reattach();
+        EnsureAttachedAction::Reattach
+    } else {
+        let prev = canvas.wake();
+        if prev == CanvasState::Suspended {
+            memory_low.set(false);
+            on_resume();
+            EnsureAttachedAction::ResumeFromSuspended
+        } else {
+            EnsureAttachedAction::AlreadyAttached
+        }
+    }
+}
+
+fn run_post_wake_step(
+    window_visible: bool,
+    has_webview: bool,
+    canvas_state: CanvasState,
+    memory_low: &Cell<bool>,
+    frontend_ready: bool,
+    on_restore_normal_memory: impl FnOnce(),
+    on_post_window_restored: impl FnOnce(),
+) -> bool {
+    if !should_run_post_wake(window_visible, has_webview, canvas_state) {
+        return false;
+    }
+    if memory_low.replace(false) {
+        on_restore_normal_memory();
+    }
+    if frontend_ready {
+        on_post_window_restored();
+    }
+    true
+}
+
 /// Thread-safe handle to push `RpcEvent`s or control the Win32 host window.
 #[derive(Clone)]
 pub struct HostHandle {
@@ -1293,6 +1349,7 @@ impl<'a> AttachRollbackGuard<'a> {
         *self.state.webview.borrow_mut() = Some(webview);
         *self.state.webview_3.borrow_mut() = webview_3;
         *self.state.webview_19.borrow_mut() = webview_19;
+        self.state.webview_memory_low.set(false);
         *self.state.com_tokens.borrow_mut() = Some(com_tokens);
         self.committed = true;
     }
@@ -1317,6 +1374,7 @@ impl Drop for AttachRollbackGuard<'_> {
         *self.state.webview.borrow_mut() = None;
         *self.state.webview_3.borrow_mut() = None;
         *self.state.webview_19.borrow_mut() = None;
+        self.state.webview_memory_low.set(false);
         *self.state.controller.borrow_mut() = None;
         self.webview = None;
         if let Some(controller) = self.controller.take() {
@@ -1488,6 +1546,7 @@ struct WindowState {
     event_queue: Arc<Mutex<VecDeque<String>>>,
     event_pump_scheduled: Arc<AtomicBool>,
     canvas: RefCell<CanvasHostState>,
+    webview_memory_low: Cell<bool>,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
     tray_resident: Arc<AtomicBool>,
@@ -2856,8 +2915,10 @@ fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
         if state.webview.borrow().is_some() {
             let wv3 = state.webview_3.borrow().clone();
             let wv19 = state.webview_19.borrow().clone();
+            state.webview_memory_low.set(true);
             suspend_webview_low_memory(wv3.as_ref(), wv19.as_ref());
         } else {
+            state.webview_memory_low.set(false);
             trim_working_set_async();
         }
         if state.idle_detach_ms > 0 {
@@ -3938,9 +3999,10 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
-                state.canvas.borrow_mut().wake();
+                let prev_canvas = state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
+                    state.webview_memory_low.set(false);
                     bring_window_to_foreground(hwnd);
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
@@ -3955,8 +4017,10 @@ extern "system" fn host_wnd_proc(
                             state.preload.upgrade_visible();
                         },
                         || {
-                            if let Some(wv3) = state.webview_3.borrow().clone() {
-                                let _ = unsafe { wv3.Resume() };
+                            if should_resume_webview_on_activate(prev_canvas) {
+                                if let Some(wv3) = state.webview_3.borrow().clone() {
+                                    let _ = unsafe { wv3.Resume() };
+                                }
                             }
                         },
                         || {
@@ -3998,17 +4062,24 @@ extern "system" fn host_wnd_proc(
                 let window_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
                 let wv_opt = state.webview.borrow().clone();
                 let canvas_state = state.canvas.borrow().state();
-                if should_run_post_wake(window_visible, wv_opt.is_some(), canvas_state) {
-                    let wv19 = state.webview_19.borrow().clone();
-                    set_webview_memory_low(wv19.as_ref(), false);
-                    if state.frontend_ready.is_ready() {
+                run_post_wake_step(
+                    window_visible,
+                    wv_opt.is_some(),
+                    canvas_state,
+                    &state.webview_memory_low,
+                    state.frontend_ready.is_ready(),
+                    || {
+                        let wv19 = state.webview_19.borrow().clone();
+                        set_webview_memory_low(wv19.as_ref(), false);
+                    },
+                    || {
                         if let Some(wv) = wv_opt.as_ref() {
                             let msg_w =
                                 CoTaskMemPWSTR::from(r#"{"topic":"window:restored","payload":{}}"#);
                             let _ = unsafe { wv.PostWebMessageAsJson(*msg_w.as_ref().as_pcwstr()) };
                         }
-                    }
-                }
+                    },
+                );
             }
             LRESULT(0)
         }
@@ -4018,13 +4089,26 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
-                if state.webview.borrow().is_none() {
-                    state.canvas.borrow_mut().wake();
-                    reattach_detached_webview(hwnd, state);
-                } else {
-                    let wv3 = state.webview_3.borrow().clone();
-                    let wv19 = state.webview_19.borrow().clone();
-                    resume_webview(wv3.as_ref(), wv19.as_ref());
+                let has_webview = state.webview.borrow().is_some();
+                let mut canvas = state.canvas.borrow_mut();
+                let action = run_ensure_attached_step(
+                    has_webview,
+                    &mut canvas,
+                    &state.webview_memory_low,
+                    || {},
+                    || {},
+                );
+                drop(canvas);
+                match action {
+                    EnsureAttachedAction::Reattach => {
+                        reattach_detached_webview(hwnd, state);
+                    }
+                    EnsureAttachedAction::ResumeFromSuspended => {
+                        let wv3 = state.webview_3.borrow().clone();
+                        let wv19 = state.webview_19.borrow().clone();
+                        resume_webview(wv3.as_ref(), wv19.as_ref());
+                    }
+                    EnsureAttachedAction::AlreadyAttached => {}
                 }
                 let window_visible = unsafe { IsWindowVisible(hwnd).as_bool() };
                 if should_rearm_idle_detach_on_ensure_attached(window_visible, state.idle_detach_ms)
@@ -4059,6 +4143,7 @@ extern "system" fn host_wnd_proc(
                         wv_opt.is_some(),
                         state.idle_detach_ms,
                         || {
+                            state.webview_memory_low.set(false);
                             resume_webview(wv3_opt.as_ref(), wv19_opt.as_ref());
                         },
                         || {
@@ -4100,6 +4185,8 @@ extern "system" fn host_wnd_proc(
                         wv_opt.is_some(),
                         state.idle_detach_ms,
                         || {
+                            state.canvas.borrow_mut().suspend();
+                            state.webview_memory_low.set(true);
                             suspend_webview_low_memory(wv3_opt.as_ref(), wv19_opt.as_ref());
                         },
                         || unsafe {
@@ -4134,6 +4221,7 @@ extern "system" fn host_wnd_proc(
                             *state.webview.borrow_mut() = None;
                             *state.webview_3.borrow_mut() = None;
                             *state.webview_19.borrow_mut() = None;
+                            state.webview_memory_low.set(false);
                             let ctrl_opt = state.controller.borrow_mut().take();
                             if let Some(ctrl) = ctrl_opt {
                                 let _ = unsafe { ctrl.Close() };
@@ -4539,6 +4627,7 @@ pub fn run_webview_host_with_handle(
         event_queue: Arc::clone(&event_queue),
         event_pump_scheduled: Arc::clone(&event_pump_scheduled),
         canvas: RefCell::new(CanvasHostState::new()),
+        webview_memory_low: Cell::new(false),
         hotkey_main: Arc::clone(&hotkey_main),
         hotkey_qc: Arc::clone(&hotkey_qc),
         tray_resident: Arc::clone(&tray_resident),
@@ -7800,6 +7889,186 @@ mod tests {
                 "detach_input",
             ]
         );
+    }
+
+    #[test]
+    fn ensure_attached_skips_resume_when_attached_and_resumes_once_when_suspended() {
+        // 1. Already Attached -> zero resume calls; pending low-memory flag stays intact
+        //    so a queued WM_APP_POST_WAKE can still restore NORMAL memory level once.
+        let mut attached_canvas = CanvasHostState::new();
+        let attached_mem_low = Cell::new(true);
+        let attached_resumes = Cell::new(0usize);
+        let attached_reattaches = Cell::new(0usize);
+        let action = run_ensure_attached_step(
+            true,
+            &mut attached_canvas,
+            &attached_mem_low,
+            || attached_reattaches.set(attached_reattaches.get() + 1),
+            || attached_resumes.set(attached_resumes.get() + 1),
+        );
+        assert_eq!(action, EnsureAttachedAction::AlreadyAttached);
+        assert_eq!(attached_canvas.state(), CanvasState::Attached);
+        assert_eq!(attached_resumes.get(), 0);
+        assert_eq!(attached_reattaches.get(), 0);
+        assert!(attached_mem_low.get());
+
+        // 2. Suspended -> transitions to Attached, clears low-memory flag, and resumes once.
+        let mut suspended_canvas = CanvasHostState::new();
+        assert!(suspended_canvas.suspend());
+        let suspended_mem_low = Cell::new(true);
+        let suspended_resumes = Cell::new(0usize);
+        let suspended_reattaches = Cell::new(0usize);
+        let first_action = run_ensure_attached_step(
+            true,
+            &mut suspended_canvas,
+            &suspended_mem_low,
+            || suspended_reattaches.set(suspended_reattaches.get() + 1),
+            || suspended_resumes.set(suspended_resumes.get() + 1),
+        );
+        assert_eq!(first_action, EnsureAttachedAction::ResumeFromSuspended);
+        assert_eq!(suspended_canvas.state(), CanvasState::Attached);
+        assert_eq!(suspended_resumes.get(), 1);
+        assert_eq!(suspended_reattaches.get(), 0);
+        assert!(!suspended_mem_low.get());
+
+        // A second ensure_attached call while already Attached performs zero resume calls.
+        let second_action = run_ensure_attached_step(
+            true,
+            &mut suspended_canvas,
+            &suspended_mem_low,
+            || suspended_reattaches.set(suspended_reattaches.get() + 1),
+            || suspended_resumes.set(suspended_resumes.get() + 1),
+        );
+        assert_eq!(second_action, EnsureAttachedAction::AlreadyAttached);
+        assert_eq!(suspended_resumes.get(), 1);
+        assert_eq!(suspended_reattaches.get(), 0);
+
+        // 3. Detached (has_webview == false) -> preserves reattach flow without resume_webview.
+        let mut detached_canvas = CanvasHostState::new();
+        assert!(detached_canvas.detach());
+        let detached_mem_low = Cell::new(true);
+        let detached_resumes = Cell::new(0usize);
+        let detached_reattaches = Cell::new(0usize);
+        let detach_action = run_ensure_attached_step(
+            false,
+            &mut detached_canvas,
+            &detached_mem_low,
+            || detached_reattaches.set(detached_reattaches.get() + 1),
+            || detached_resumes.set(detached_resumes.get() + 1),
+        );
+        assert_eq!(detach_action, EnsureAttachedAction::Reattach);
+        assert_eq!(detached_canvas.state(), CanvasState::Attached);
+        assert_eq!(detached_reattaches.get(), 1);
+        assert_eq!(detached_resumes.get(), 0);
+        assert!(!detached_mem_low.get());
+    }
+
+    #[test]
+    fn post_wake_skips_normal_memory_restore_when_already_normal() {
+        // 1. Low-memory flag set -> restores NORMAL once and clears flag.
+        let mem_low = Cell::new(true);
+        let normal_calls = Cell::new(0usize);
+        let restored_events = Cell::new(0usize);
+        let ran = run_post_wake_step(
+            true,
+            true,
+            CanvasState::Attached,
+            &mem_low,
+            true,
+            || normal_calls.set(normal_calls.get() + 1),
+            || restored_events.set(restored_events.get() + 1),
+        );
+        assert!(ran);
+        assert_eq!(normal_calls.get(), 1);
+        assert_eq!(restored_events.get(), 1);
+        assert!(!mem_low.get());
+
+        // 2. Subsequent WM_APP_POST_WAKE when memory is already normal -> skips COM call.
+        let ran_again = run_post_wake_step(
+            true,
+            true,
+            CanvasState::Attached,
+            &mem_low,
+            true,
+            || normal_calls.set(normal_calls.get() + 1),
+            || restored_events.set(restored_events.get() + 1),
+        );
+        assert!(ran_again);
+        assert_eq!(normal_calls.get(), 1);
+        assert_eq!(restored_events.get(), 2);
+
+        // 3. Cancelled when hidden/suspended -> preserves low-memory flag without COM calls.
+        let hidden_mem_low = Cell::new(true);
+        let cancelled = run_post_wake_step(
+            false,
+            true,
+            CanvasState::Suspended,
+            &hidden_mem_low,
+            true,
+            || normal_calls.set(normal_calls.get() + 1),
+            || restored_events.set(restored_events.get() + 1),
+        );
+        assert!(!cancelled);
+        assert!(hidden_mem_low.get());
+        assert_eq!(normal_calls.get(), 1);
+        assert_eq!(restored_events.get(), 2);
+    }
+
+    #[test]
+    fn suspended_wake_followed_by_ui_state_invokes_resume_and_normal_memory_once() {
+        let mut canvas = CanvasHostState::new();
+        assert!(canvas.suspend());
+        let mem_low = Cell::new(true);
+        let resume_calls = Cell::new(0usize);
+        let normal_mem_calls = Cell::new(0usize);
+
+        // Step 1: WM_APP_ACTIVATE wakes Suspended -> Attached and calls wv3.Resume() once.
+        let prev = canvas.wake();
+        assert!(should_resume_webview_on_activate(prev));
+        resume_calls.set(resume_calls.get() + 1);
+
+        // Step 2: Immediate syki-cli ui state triggers WM_APP_ENSURE_ATTACHED -> no-op.
+        let ensure_action = run_ensure_attached_step(
+            true,
+            &mut canvas,
+            &mem_low,
+            || panic!("must not reattach"),
+            || {
+                normal_mem_calls.set(normal_mem_calls.get() + 1);
+                resume_calls.set(resume_calls.get() + 1);
+            },
+        );
+        assert_eq!(ensure_action, EnsureAttachedAction::AlreadyAttached);
+
+        // Step 3: WM_APP_POST_WAKE restores NORMAL memory level once and clears flag.
+        let ran_post_wake = run_post_wake_step(
+            true,
+            true,
+            canvas.state(),
+            &mem_low,
+            true,
+            || normal_mem_calls.set(normal_mem_calls.get() + 1),
+            || {},
+        );
+        assert!(ran_post_wake);
+        assert_eq!(resume_calls.get(), 1);
+        assert_eq!(normal_mem_calls.get(), 1);
+        assert!(!mem_low.get());
+
+        // Step 4: Follow-up WM_APP_ACTIVATE while already Attached skips Resume and NORMAL memory.
+        let prev_again = canvas.wake();
+        assert!(!should_resume_webview_on_activate(prev_again));
+        let _ = run_post_wake_step(
+            true,
+            true,
+            canvas.state(),
+            &mem_low,
+            true,
+            || normal_mem_calls.set(normal_mem_calls.get() + 1),
+            || {},
+        );
+        assert_eq!(resume_calls.get(), 1);
+        assert_eq!(normal_mem_calls.get(), 1);
     }
 
     #[test]

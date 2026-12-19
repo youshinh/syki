@@ -765,9 +765,7 @@
       return lo;
     }
 
-    getCharPixelCoords(charIndex) {
-      this._readMetrics();
-      this._syncRowLayout();
+    _computeCharPixelCoordsSynced(charIndex) {
       const lc = this.buffer.offsetToLineCol(charIndex);
       const lineText = this.buffer.getLine(lc.line);
       const contentWidth = Math.max(1, this._clientWidth - this._padLeft - this._padRight);
@@ -782,6 +780,12 @@
       const top = this._padTop + this._lineTopPx(lc.line) + wrapRow * this._lineHeight;
       const left = this._padLeft + xInRow;
       return { top: Math.round(top), left: Math.round(left) };
+    }
+
+    getCharPixelCoords(charIndex) {
+      this._readMetrics();
+      this._syncRowLayout();
+      return this._computeCharPixelCoordsSynced(charIndex);
     }
 
     _scrollHeightPx() {
@@ -836,9 +840,12 @@
         this._setNativeScrollTop(target);
       }
 
+      let cachedCaretCoords = null;
       if (this._pendingEnsureCaret) {
         this._pendingEnsureCaret = false;
-        this.ensureCaretVisible();
+        const caretOffset = this._selDir === 'backward' ? this._selStart : this._selEnd;
+        cachedCaretCoords = this._computeCharPixelCoordsSynced(caretOffset);
+        this.ensureCaretVisible(cachedCaretCoords);
       }
 
       const lineCount = this.buffer.getLineCount();
@@ -1017,7 +1024,7 @@
         this.placeholderEl.style.right = padR;
       }
 
-      this._renderCaretAndSelection(firstLine, lastLine);
+      this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
 
       // Expose unified viewport state to gutter and external subscribers
       const vp = {
@@ -1046,9 +1053,9 @@
       }
     }
 
-    _renderCaretAndSelection(firstLine, lastLine) {
+    _renderCaretAndSelection(firstLine, lastLine, precomputedCoords) {
       const caretOffset = this._selDir === 'backward' ? this._selStart : this._selEnd;
-      const caretCoords = this.getCharPixelCoords(caretOffset);
+      const caretCoords = precomputedCoords || this.getCharPixelCoords(caretOffset);
       const lh = this._lineHeight;
 
       // Anchor hidden textarea at caret for native OS IME candidate positioning
@@ -1144,21 +1151,25 @@
 
     _setNativeScrollTop(val) {
       const clamped = Math.max(0, Number(val) || 0);
-      this._cachedScrollTop = clamped;
-      this._scrollTopSynced = true;
       if (this._nativeScrollTopDesc && typeof this._nativeScrollTopDesc.set === 'function') {
         this._nativeScrollTopDesc.set.call(this.host, clamped);
+        this._scrollTopSynced = false;
       } else {
         this.host._veScrollTop = clamped;
+        this._cachedScrollTop = clamped;
+        this._scrollTopSynced = true;
       }
     }
 
-    ensureCaretVisible() {
-      this._readMetrics();
-      this._syncRowLayout();
-      this._flushSpacerHeight();
-      const caretOffset = this._selDir === 'backward' ? this._selStart : this._selEnd;
-      const coords = this.getCharPixelCoords(caretOffset);
+    ensureCaretVisible(precomputedCoords) {
+      let coords = precomputedCoords;
+      if (!coords) {
+        this._readMetrics();
+        this._syncRowLayout();
+        this._flushSpacerHeight();
+        const caretOffset = this._selDir === 'backward' ? this._selStart : this._selEnd;
+        coords = this._computeCharPixelCoordsSynced(caretOffset);
+      }
       const scrollTop = this._getCachedScrollTop();
       const vh = this._clientHeight || 0;
       if (vh <= 0) return;
@@ -1757,6 +1768,7 @@
             self._selDir = 'none';
             self._desiredCol = -1;
             self._dirtyRows = true;
+            self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;
             self._syntaxVersion++;

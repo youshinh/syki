@@ -642,6 +642,33 @@ function createFakeEnv() {
   ve.applyTransaction(off100 + 1, off100 + 1, 'Y', { ensureCaretVisible: true, dispatchInput: false });
   env.flushRaf();
   assert.equal(nativeGetCount, 0, 'Typing inside viewport must not read native scrollTop');
+
+  // Regression: clamped native scrollTop (no scroll event) must not leave top lines blank
+  let clampedNativeTop = 0;
+  ve._nativeScrollTopDesc = {
+    get() { return clampedNativeTop; },
+    set(v) { clampedNativeTop = 0; } // browser clamps scrollTop to 0 for short note
+  };
+  ed.value = Array.from({ length: 17 }, (_, i) => `Log line ${i + 1}`).join('\n');
+  ed.scrollTop = 400; // stale/restored scrollTop exceeding maxScroll=0
+  env.flushRaf();
+  assert.equal(
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
+    'Log line 1',
+    'Clamped native scrollTop must not leave lines 1..8 unrendered'
+  );
+
+  // Regression: shrinking document via value setter invalidates cached scrollTop
+  ve._cachedScrollTop = 400;
+  ve._scrollTopSynced = true;
+  clampedNativeTop = 0;
+  ed.value = 'Line A\nLine B';
+  env.flushRaf();
+  assert.equal(
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
+    'Line A',
+    'value setter must invalidate cached scrollTop so shrunk docs render from line 1'
+  );
 }
 
 // ---- 11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor ----
