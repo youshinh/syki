@@ -87,6 +87,21 @@ check('ratioAfterKey: any other key is not for the divider (null), so the page k
   for (const key of ['a', 'Tab', 'ArrowUp', 'ArrowDown', 'Escape', ' ', 'PageUp', 'Delete', '', undefined]) assert.strictEqual(VL.ratioAfterKey(0.5, key, false), null, String(key));
 });
 
+check('ratioAfterKey: when stacked, ArrowUp and ArrowDown move the divider alongside existing keys', () => {
+  near(VL.ratioAfterKey(0.5, 'ArrowDown', false, true), 0.52);
+  near(VL.ratioAfterKey(0.5, 'ArrowUp', false, true), 0.48);
+  near(VL.ratioAfterKey(0.5, 'ArrowDown', true, true), 0.6);
+  near(VL.ratioAfterKey(0.5, 'ArrowUp', true, true), 0.4);
+  assert.strictEqual(VL.ratioAfterKey(0.16, 'ArrowUp', false, true), 0.15);
+  assert.strictEqual(VL.ratioAfterKey(0.84, 'ArrowDown', false, true), 0.85);
+  near(VL.ratioAfterKey(0.5, 'ArrowRight', false, true), 0.52);
+  near(VL.ratioAfterKey(0.5, 'ArrowLeft', false, true), 0.48);
+  assert.strictEqual(VL.ratioAfterKey(0.7, 'Home', false, true), 0.15);
+  assert.strictEqual(VL.ratioAfterKey(0.3, 'End', false, true), 0.85);
+  assert.strictEqual(VL.ratioAfterKey(0.3, 'Enter', false, true), 0.5);
+  assert.strictEqual(VL.ratioAfterKey(0.5, 'Tab', false, true), null);
+});
+
 check('ratioAfterKey: a ratio that is nonsense starts from half', () => {
   near(VL.ratioAfterKey(NaN, 'ArrowRight', false), 0.52);
   near(VL.ratioAfterKey(undefined, 'ArrowLeft', false), 0.48);

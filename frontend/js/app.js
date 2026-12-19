@@ -788,6 +788,14 @@
       if (!bootInitializing) notifyTabOverflow();
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
+    if (!bootInitializing) {
+      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+        window.ChromeLayout.syncDividers('toolbar', document);
+      }
+      if (typeof scheduleHeaderOverflowRecompute === 'function') {
+        scheduleHeaderOverflowRecompute();
+      }
+    }
   }
 
   function applyTabDock() {
@@ -5334,12 +5342,29 @@
   // divider's width is a custom property of the stylesheet (--split-w: the gutter, the grip, the thin line, a narrow window's smaller one), so
   // the pages stay equal whatever the divider looks like, and a window that is resized needs no script. The divider says the same to a
   // screen reader as aria-valuenow (a percent).
+  function isSplitStacked() {
+    if (!isSplitMode || !workspaceEl) return false;
+    if (window.getComputedStyle) {
+      const dir = window.getComputedStyle(workspaceEl).flexDirection;
+      if (dir === 'column' || dir === 'column-reverse') return true;
+      if (dir === 'row' || dir === 'row-reverse') return false;
+    }
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    return vw > 0 && vw <= 480;
+  }
+
+  function syncSplitOrientation() {
+    if (!paneResizer || typeof paneResizer.setAttribute !== 'function') return;
+    paneResizer.setAttribute('aria-orientation', isSplitStacked() ? 'horizontal' : 'vertical');
+  }
+
   function applySplitRatio() {
     if (!isSplitMode) return;
     const VL = window.ViewLayout;
     editorPane.style.flex = VL ? `0 0 ${VL.basisOf(splitRatio, '--split-w')}` : `0 0 ${(splitRatio * 100).toFixed(2)}%`;
     if (secondaryPane) secondaryPane.style.flex = `1 1 0`;
     if (VL && paneResizer && typeof paneResizer.setAttribute === 'function') paneResizer.setAttribute('aria-valuenow', String(VL.percentOf(splitRatio)));
+    syncSplitOrientation();
     invalidateCharPixelMirrors();
     if (typeof syncSecondaryPaneCompact === 'function') syncSecondaryPaneCompact();
   }
@@ -5352,32 +5377,38 @@
     const VL = window.ViewLayout;
 
     let isResizing = false;
-    let startX = 0;
-    let startLeftWidth = 0;
+    let startPos = 0;
+    let startPaneSize = 0;
 
     paneResizer.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      const stacked = isSplitStacked();
       isResizing = true;
-      startX = e.clientX;
-      startLeftWidth = editorPane.getBoundingClientRect().width;
+      startPos = stacked ? e.clientY : e.clientX;
+      startPaneSize = stacked ? editorPane.getBoundingClientRect().height : editorPane.getBoundingClientRect().width;
 
       paneResizer.classList.add('resizing');
-      document.body.style.cursor = 'col-resize';
+      document.body.style.cursor = stacked ? 'row-resize' : 'col-resize';
       document.body.style.userSelect = 'none';
       try { paneResizer.setPointerCapture(e.pointerId); } catch (_) {}
 
       const onPointerMove = (moveEv) => {
         if (!isResizing) return;
         const wsStyle = window.getComputedStyle ? window.getComputedStyle(workspaceEl) : null;
-        const padRight = wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0;
-        const totalWidth = workspaceEl.getBoundingClientRect().width - padRight;
-        if (totalWidth <= 0) return;
+        const wsRect = workspaceEl.getBoundingClientRect();
+        const pad = stacked
+          ? (wsStyle ? ((parseFloat(wsStyle.paddingTop) || 0) + (parseFloat(wsStyle.paddingBottom) || 0)) : 0)
+          : (wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0);
+        const totalSize = (stacked ? wsRect.height : wsRect.width) - pad;
+        if (totalSize <= 0) return;
 
         // the room to share is the window minus the divider (24px in a pair of pages), clamped to 15..85%
-        const dividerWidth = paneResizer.getBoundingClientRect().width;
+        const resizerRect = paneResizer.getBoundingClientRect();
+        const dividerSize = stacked ? resizerRect.height : resizerRect.width;
+        const delta = (stacked ? moveEv.clientY : moveEv.clientX) - startPos;
         const ratio = VL
-          ? VL.ratioAfterDrag(startLeftWidth, moveEv.clientX - startX, totalWidth, dividerWidth)
-          : Math.max(0.15, Math.min(0.85, (startLeftWidth + (moveEv.clientX - startX)) / totalWidth));
+          ? VL.ratioAfterDrag(startPaneSize, delta, totalSize, dividerSize)
+          : Math.max(0.15, Math.min(0.85, (startPaneSize + delta) / totalSize));
         if (ratio === null) return;
         splitRatio = ratio;
         applySplitRatio();
@@ -5407,7 +5438,7 @@
 
     paneResizer.addEventListener('keydown', (e) => {
       if (!VL || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-      const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey);
+      const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey, isSplitStacked());
       if (next === null) return;
       e.preventDefault();
       e.stopPropagation();
@@ -11159,6 +11190,9 @@
       floatingToast.setAttribute('aria-hidden', 'true');
       floatingToast.style.bottom = '';
     }
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+    }
     if (statMessage && prevText && statMessage.textContent === prevText) {
       statMessage.textContent = '';
       statMessage.title = '';
@@ -11190,19 +11224,10 @@
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
-    if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
-      const r = statusOverflowMenu.getBoundingClientRect();
-      if (r && r.height > 0) {
-        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-        return;
-      }
-    }
-    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden')) {
-      const r = cliFilterBar.getBoundingClientRect();
-      if (r && r.height > 0 && (window.innerHeight - r.top) < 220) {
-        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-        return;
-      }
+    const layout = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (layout && typeof layout.recalculate === 'function') {
+      layout.recalculate();
+      return;
     }
     floatingToast.style.bottom = '';
   }
@@ -11323,6 +11348,10 @@
           floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
           floatingToast.setAttribute('aria-hidden', 'true');
+          floatingToast.style.bottom = '';
+          if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+            window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+          }
         }
       }
     }, duration || 2500);
@@ -12344,6 +12373,34 @@
     focusNote: () => { const ed = getActiveEditor(); if (ed) ed.focus(); }
   }) : null;
 
+  if (window.ChromeOverlay && window.ChromeOverlay.bottomLayout) {
+    const bl = window.ChromeOverlay.bottomLayout;
+    if (typeof bl.start === 'function') bl.start();
+    if (typeof bl.register === 'function') {
+      bl.register('floating-toast', {
+        priority: 40,
+        getEl: () => floatingToast,
+        isOpen: () => !!(floatingToast && !floatingToast.classList.contains('hidden'))
+      });
+      bl.register('inline-prompt-bar', {
+        priority: 10,
+        getEl: () => inlinePromptBar || document.getElementById('inline-prompt-bar'),
+        isOpen: () => {
+          const el = inlinePromptBar || document.getElementById('inline-prompt-bar');
+          return !!(el && !el.classList.contains('hidden') && el.classList.contains('panel-dock-bottom'));
+        }
+      });
+      bl.register('cli-filter-bar', {
+        priority: 10,
+        getEl: () => cliFilterBar || document.getElementById('cli-filter-bar'),
+        isOpen: () => {
+          const el = cliFilterBar || document.getElementById('cli-filter-bar');
+          return !!(el && !el.classList.contains('hidden'));
+        }
+      });
+    }
+  }
+
   // --- Zen Mode (Distraction-Free Focus): the permanent switch (Shift+F11). The text keeps its (wider) margins; the header and the
   // status bar stay away until the pointer waits at the top / bottom edge, focus goes into them (F6), a failure is reported or a
   // recording runs (js/chrome_overlay.js, css/chrome.css). An ordinary status message is not shown (it stays in the live region). ---
@@ -12672,6 +12729,12 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.recalculate === 'function') {
+      bl.recalculate();
+    } else if (typeof syncFloatingToastOffset === 'function') {
+      syncFloatingToastOffset();
+    }
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -13618,6 +13681,9 @@
     if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
     if (inlinePromptDiagramScope) inlinePromptDiagramScope.classList.add('hidden');
     if (inlinePromptBar) inlinePromptBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+    }
     currentInlinePromptContext = null;
     syncInlineDiagramToggleUi();
     if (inlinePromptBarA11y) {
@@ -14955,6 +15021,9 @@
     }
     if (barVoice) barVoice.cancel('cmd');
     if (cliFilterBar) cliFilterBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+    }
     if (cliFilterPreview) {
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
@@ -15388,6 +15457,9 @@ ${res.output || '(no output)'}
 
       resetCliFilterUI();
       if (cliFilterBar) cliFilterBar.classList.add('hidden');
+      if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+        window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+      }
     } catch (e) {
       const openErrorInNewTab = !config.cli || config.cli.openErrorInNewTab !== false;
 
@@ -20485,9 +20557,11 @@ OUTPUT FORMAT:
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
+    const isTabsTop = !!(document.body && document.body.classList.contains('tabs-top'));
     const overflowed = [];
     overflowedRaw.forEach((srcBtn) => {
-      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      const forcedVisible = isTabsTop && srcBtn && (srcBtn.id === 'btn-new-file' || srcBtn.id === 'btn-open-file');
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || (srcBtn.classList.contains('layout-hidden') && !forcedVisible)) return;
       if (seenIds.has(srcBtn.id)) return;
       seenIds.add(srcBtn.id);
       overflowed.push(srcBtn);
@@ -20565,7 +20639,7 @@ OUTPUT FORMAT:
       : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length && !layoutHidden.length) {
+      if (!overflowed.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();
@@ -20801,7 +20875,47 @@ OUTPUT FORMAT:
     }
   }
   bindSecondaryOverflowAndResize();
-  window.addEventListener('resize', () => syncSecondaryPaneCompact(), { passive: true });
+
+  let lastStatusBarInsetPx = null;
+  function syncStatusBarInset(explicitHeight) {
+    const root = document.documentElement;
+    const sb = document.getElementById('status-bar');
+    if (!root || !root.style || !sb) return;
+    const vw = window.innerWidth || root.clientWidth || 0;
+    let nextPx = null;
+    if (vw > 0 && vw <= 520) {
+      const h = (typeof explicitHeight === 'number' && Number.isFinite(explicitHeight))
+        ? Math.ceil(explicitHeight)
+        : Math.ceil(typeof sb.getBoundingClientRect === 'function' ? sb.getBoundingClientRect().height : (sb.offsetHeight || 0));
+      if (h > 32) nextPx = h;
+    }
+    if (nextPx === lastStatusBarInsetPx) return;
+    lastStatusBarInsetPx = nextPx;
+    if (nextPx !== null) {
+      root.style.setProperty('--ov-inset-bottom', `${nextPx}px`);
+    } else {
+      root.style.removeProperty('--ov-inset-bottom');
+    }
+  }
+  const statusBarForInset = document.getElementById('status-bar');
+  if (statusBarForInset && typeof ResizeObserver === 'function') {
+    const statusBarResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries && entries[0];
+      const box = entry && entry.borderBoxSize && entry.borderBoxSize[0];
+      const h = box && typeof box.blockSize === 'number'
+        ? box.blockSize
+        : (entry && entry.contentRect ? entry.contentRect.height : undefined);
+      syncStatusBarInset(h);
+    });
+    statusBarResizeObserver.observe(statusBarForInset);
+  }
+  syncStatusBarInset();
+
+  window.addEventListener('resize', () => {
+    syncSecondaryPaneCompact();
+    if (isSplitMode) syncSplitOrientation();
+    syncStatusBarInset();
+  }, { passive: true });
 
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
@@ -21034,22 +21148,53 @@ OUTPUT FORMAT:
 
   let statusOverflowController = null;
   if (statOverflowBtn && statusOverflowMenu) {
+    const closeStatusOverflow = () => {
+      if (statusOverflowController) {
+        statusOverflowController.close({ focus: false });
+      } else if (!statusOverflowMenu.classList.contains('hidden')) {
+        statusOverflowMenu.classList.add('hidden');
+        statOverflowBtn.setAttribute('aria-expanded', 'false');
+        syncFloatingToastOffset();
+      }
+    };
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.register === 'function') {
+      bl.register('status-overflow-menu', {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => statusOverflowMenu,
+        isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
+        close: closeStatusOverflow,
+        baseBottom: (liveBottom) => {
+          const r = statOverflowBtn.getBoundingClientRect();
+          const minBottom = (liveBottom || 0) + 6;
+          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+        }
+      });
+    }
     const positionStatusOverflow = () => {
       if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
         statusOverflowController.close({ focus: false });
         return;
       }
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statOverflowBtn.getBoundingClientRect();
       statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      statusOverflowMenu.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+      statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
       syncFloatingToastOffset();
     };
     if (window.A11y && typeof window.A11y.bindPopover === 'function') {
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
-        onOpen: () => renderStatusOverflowMenu(),
-        onClose: () => syncFloatingToastOffset(),
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
+          renderStatusOverflowMenu();
+        },
+        onClose: () => {
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
+        },
         position: positionStatusOverflow
       });
     } else {
@@ -21057,6 +21202,7 @@ OUTPUT FORMAT:
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
         if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
           renderStatusOverflowMenu();
           positionStatusOverflow();
           statusOverflowMenu.classList.remove('hidden');
@@ -21065,7 +21211,8 @@ OUTPUT FORMAT:
         } else {
           statusOverflowMenu.classList.add('hidden');
           statOverflowBtn.setAttribute('aria-expanded', 'false');
-          syncFloatingToastOffset();
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
         }
       };
     }

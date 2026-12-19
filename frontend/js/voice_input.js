@@ -526,6 +526,7 @@
   let recording = false;
   let meetingMode = false; // the recording is made by the backend (mic + PC sound), not by a MediaRecorder here
   let meetingNoMic = false; // true when meeting recording started with loopback only (no microphone)
+  let meetingFaulted = false; // true when all WASAPI capture streams failed and buffered audio awaits stop/split recovery
   let stopping = false;
   let aborting = false;
   let rescuePillEl = null;
@@ -696,12 +697,17 @@
   const STOP_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
   const SPLIT_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg>';
 
+  function getBottomLayout() {
+    const ov = global.ChromeOverlay || (global.window && global.window.ChromeOverlay);
+    return ov && ov.bottomLayout ? ov.bottomLayout : null;
+  }
+
   function ensureStyles() {
     if (global.document.getElementById('voice-input-styles')) return;
     const style = global.document.createElement('style');
     style.id = 'voice-input-styles';
     style.textContent =
-      '.voice-indicator{position:fixed;left:16px;bottom:16px;z-index:var(--z-toast);display:flex;align-items:center;' +
+      '.voice-indicator{position:fixed;left:16px;bottom:calc(var(--ov-live-bottom, var(--ov-bottom, 24px)) + 12px);z-index:var(--z-toast);display:flex;align-items:center;' +
       'gap:8px;background:var(--bg-modal);color:var(--text-main);' +
       'border:1px solid var(--border-color);border-radius:999px;padding:6px 12px;' +
       'font-size:12px;box-shadow:var(--shadow-indicator);}' +
@@ -834,6 +840,17 @@
     indicatorStartMs = Date.now();
     updateIndicator();
     indicatorTimer = global.setInterval(updateIndicator, 1000);
+    const layout = getBottomLayout();
+    if (layout) {
+      if (typeof layout.register === 'function') {
+        layout.register('voice-indicator', {
+          priority: 35,
+          getEl: () => indicatorEl,
+          isOpen: () => !!(indicatorEl && indicatorEl.parentNode)
+        });
+      }
+      if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-indicator');
+    }
   }
 
   function hideIndicator() {
@@ -847,8 +864,13 @@
       indicatorHost.classList.add('hidden');
       indicatorHost = null;
     }
+    const hadFallback = !!indicatorEl;
     if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
     indicatorEl = null;
+    if (hadFallback) {
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-indicator');
+    }
   }
 
   function hideRescuePill(id) {
@@ -860,6 +882,10 @@
     rescuePillId = null;
     if (pill && pill.parentNode) {
       pill.parentNode.removeChild(pill);
+    }
+    if (pill) {
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-rescue-pill');
     }
     if (ctrl) {
       ctrl.restoreFocus();
@@ -941,6 +967,17 @@
         onClose: () => hideRescuePill(id)
       });
       rescuePillA11y.rememberOpener();
+    }
+    const layout = getBottomLayout();
+    if (layout) {
+      if (typeof layout.register === 'function') {
+        layout.register('voice-rescue-pill', {
+          priority: 30,
+          getEl: () => rescuePillEl,
+          isOpen: () => !!(rescuePillEl && rescuePillEl.parentNode)
+        });
+      }
+      if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-rescue-pill');
     }
     return true;
   }
@@ -1060,6 +1097,7 @@
       recording = true;
       meetingMode = true;
       meetingNoMic = !!(info && info.microphone === false);
+      meetingFaulted = false;
       stopping = false;
       aborting = false;
       currentId = id;
@@ -1099,6 +1137,7 @@
     recording = false;
     meetingMode = false;
     meetingNoMic = false;
+    meetingFaulted = false;
     stopping = false;
     hideIndicator();
     if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
@@ -1286,18 +1325,30 @@
     if (meetingMode) {
       const backend = global.backend;
       if (!backend || typeof backend.splitMeetingRecordingAsync !== 'function') return;
+      const drainingFault = meetingFaulted;
       if (tabId != null && typeof bridge.replaceAnchor === 'function') {
-        bridge.replaceAnchor(tabId, oldAnchor, transcribing + '\n' + newAnchor);
+        bridge.replaceAnchor(tabId, oldAnchor, drainingFault ? transcribing : (transcribing + '\n' + newAnchor));
       }
       pending.set(oldId, tabId);
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
       rememberWatchdog(oldId, tabId);
       armWatchdog(oldId, cfg);
-      currentId = newId;
-      currentAnchor = newAnchor;
-      rememberJob(newId, { refine: false, line: '', selection: '', meeting: true });
-      indicatorStartMs = Date.now();
-      updateIndicator();
+      if (drainingFault) {
+        recording = false;
+        meetingMode = false;
+        meetingNoMic = false;
+        meetingFaulted = false;
+        stopping = false;
+        hideIndicator();
+        if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
+        notifyState();
+      } else {
+        currentId = newId;
+        currentAnchor = newAnchor;
+        rememberJob(newId, { refine: false, line: '', selection: '', meeting: true });
+        indicatorStartMs = Date.now();
+        updateIndicator();
+      }
       announceVoice(bridge, 'voiceAnnounceSplit');
       try {
         const res = backend.splitMeetingRecordingAsync('voice_' + oldId, requestConfigJSON(cfg, null));
@@ -1420,6 +1471,7 @@
       recording = false;
       meetingMode = false;
       meetingNoMic = false;
+      meetingFaulted = false;
       stopping = false;
       hideIndicator();
       if (bridge && typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('meeting-no-mic');
@@ -1519,6 +1571,45 @@
     if (recording) stop(); else start(opts);
   }
 
+  global.__onMeetingFault = function (payload) {
+    if (!payload || !recording || !meetingMode) return;
+    const bridge = global.SykiBridge;
+    const detail = String(payload.error || payload.stream || payload.hresult || '');
+    const stopped = !!payload.stopped;
+    const degraded = !!payload.degraded;
+    if (payload.microphoneLive === false) meetingNoMic = true;
+
+    if (stopped) {
+      meetingFaulted = true;
+      if (indicatorTimer) { global.clearInterval(indicatorTimer); indicatorTimer = null; }
+      const warnMsg = tr(bridge, 'voiceMeetingFaultStopped', { error: detail });
+      if (indicatorHost) {
+        const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
+        if (warnEl) warnEl.textContent = warnMsg;
+        if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
+          indicatorHost.classList.add('is-warning');
+        }
+        indicatorHost.title = warnMsg;
+      }
+      toast(bridge, 'voiceMeetingFaultStopped', { error: detail }, ERROR_TOAST_MS * 2);
+      notifyState();
+      return;
+    }
+
+    if (degraded) {
+      const warnMsg = tr(bridge, 'voiceMeetingFaultDegraded', { error: detail });
+      if (indicatorHost) {
+        const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
+        if (warnEl) warnEl.textContent = warnMsg;
+        if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
+          indicatorHost.classList.add('is-warning');
+        }
+        indicatorHost.title = warnMsg;
+      }
+      toast(bridge, 'voiceMeetingFaultDegraded', { error: detail }, ERROR_TOAST_MS * 2);
+    }
+  };
+
   // ---- __onVoiceResult callback + rescue click handling ----------------------------------------
 
   // refineErr: the reason the second stage failed ("" = it worked or was not asked for). text is then the
@@ -1537,8 +1628,13 @@
     const rescueAnchor = buildRescueAnchor(id);
     const waitingAnchor = (entry && entry.timedOut) ? rescueAnchor : buildTranscribingAnchor(id);
     const failedJob = jobs.get(id);
-    if (err) {
-      const partial = String(text || '').trim();
+    const original = markerReplacement(id);
+    const editFailed = !!(refineErr && original);
+    const trimmedText = String(text || '').trim();
+    const isNoSpeech = !err && !editFailed && !trimmedText;
+    const effectiveErr = err || (isNoSpeech ? tr(bridge, 'voiceNoSpeech') : '');
+    if (effectiveErr) {
+      const partial = trimmedText;
       const hasRecovery = !!(cachePath || (audio && audio.base64));
       if (failedJob && failedJob.meeting && !hasRecovery) {
         if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
@@ -1547,7 +1643,7 @@
         jobs.delete(id);
         dropInflight(id);
         hideRescuePill(id);
-        toast(bridge, 'voiceTranscribeFailed', { error: err }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
+        toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
         return;
       }
       const nextAnchor = partial ? (partial + '\n\n' + rescueAnchor) : rescueAnchor;
@@ -1561,17 +1657,15 @@
         clearWatchdogTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
         entry.timedOut = true;
       }
-      const failMsg = tr(bridge, 'voiceTranscribeFailed', { error: err });
+      const failMsg = isNoSpeech ? effectiveErr : tr(bridge, 'voiceTranscribeFailed', { error: effectiveErr });
       const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
       if (!shown) {
-        toast(bridge, 'voiceTranscribeFailed', { error: err }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+        toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
       }
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
       // useful to insert then (the transcript is an instruction), so the selection is put back.
-      const original = markerReplacement(id);
-      const editFailed = !!(refineErr && original);
-      const finalText = editFailed ? original : String(text || '').trim();
+      const finalText = editFailed ? original : trimmedText;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
         bridge.replaceAnchor(tabId, waitingAnchor, finalText);
       }
@@ -1653,8 +1747,12 @@
         const backend = global.backend;
         if (!backend || typeof backend.keepVoiceCache !== 'function') { toast(bridge, 'voiceKeepFailed'); return; }
         const res = await backend.keepVoiceCache(cachePath, noteDir);
-        const target = (res && (res.relPath || res.fileUrl)) || '';
-        if (tabId != null && target) bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`);
+        const target = (res && typeof res === 'object' && (res.relPath || res.fileUrl)) || '';
+        if (!target) {
+          toast(bridge, 'voiceKeepFailed');
+          return;
+        }
+        if (tabId != null) bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`);
         clearCacheEntry(id);
         dropInflight(id);
         jobs.delete(id);
