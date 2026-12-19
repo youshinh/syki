@@ -18,6 +18,9 @@
   const DEFAULT_FONT_SIZE = 14;
   const DEFAULT_TAB_SIZE = 4;
   const MAX_WRAP_SLICE_CACHE = 128;
+  const MIRROR_FULL_MAX_CHARS = 32768;
+  const MIRROR_WINDOW_RADIUS_LINES = 20;
+  const MIRROR_MAX_WINDOW_CHARS = 65536;
 
   const WIDE_CHARS = /[\u{2E3A}\u{2E3B}\u{FB50}-\u{FDFF}\u{FE70}-\u{FEFF}]/u;
 
@@ -381,9 +384,19 @@
       this._compStart = 0;
       this._compEnd = 0;
       this._compText = '';
+      this._compPrefixLen = 0;
+      this._compSuffixLen = 0;
       this._compDedupActive = false;
       this._compDedupText = '';
       this._compDedupToken = 0;
+
+      // Bounded text-window mirror state synced into light-DOM inputEl
+      this._mirrorStart = 0;
+      this._mirrorEnd = 0;
+      this._mirrorText = '';
+      this._mirrorSelStart = 0;
+      this._mirrorSelEnd = 0;
+      this._mirrorSelDir = 'none';
 
       // Cached layout metrics (refreshed on ResizeObserver / invalidateMetrics, never during render)
       this._metricsValid = false;
@@ -439,6 +452,9 @@
       this._dragScrollRafId = 0;
 
       this._buildDom();
+      this.inputEl.disabled = this._disabled;
+      this.inputEl.readOnly = this._readOnly;
+      this._syncInputMirror(true);
       this._bindEvents();
       this._installFacade();
       this.scheduleRender();
@@ -478,24 +494,144 @@
       this.host.appendChild(this.caretEl);
       this.host.appendChild(this.placeholderEl);
       this._shadowRoot = null;
-      if (typeof this.host.attachShadow === 'function') {
-        try {
-          const shadow = this.host.attachShadow({ mode: 'open', delegatesFocus: true });
-          const styleEl = doc.createElement('style');
-          styleEl.textContent =
-            '.syki-ve-input{position:absolute;top:0;left:0;width:1px;height:1.6em;margin:0;padding:0;border:0;outline:none;resize:none;opacity:0;background:transparent;color:transparent;pointer-events:none;overflow:hidden;font:inherit;contain:layout style size;}';
-          const slotEl = doc.createElement('slot');
-          shadow.appendChild(styleEl);
-          shadow.appendChild(slotEl);
-          shadow.appendChild(this.inputEl);
-          this._shadowRoot = shadow;
-        } catch (_) {
-          this._shadowRoot = null;
+      this.host.appendChild(this.inputEl);
+    }
+
+    _syncInputMirror(force) {
+      if (!this.inputEl || this._isComposing) return;
+      const totalLen = this.buffer.totalLength;
+      let winStart = 0;
+      let winEnd = totalLen;
+      let text = '';
+
+      if (totalLen <= MIRROR_FULL_MAX_CHARS) {
+        text = totalLen > 0 ? this.buffer.slice(0, totalLen) : '';
+      } else {
+        const caretOffset = this._selDir === 'backward' ? this._selStart : this._selEnd;
+        const caretLC = this.buffer.offsetToLineCol(caretOffset);
+        const lineCount = this.buffer.getLineCount();
+        const firstL = Math.max(0, caretLC.line - MIRROR_WINDOW_RADIUS_LINES);
+        const lastL = Math.min(lineCount - 1, caretLC.line + MIRROR_WINDOW_RADIUS_LINES);
+        winStart = this.buffer.getLineStart(firstL);
+        winEnd = this.buffer.getLineStart(lastL) + this.buffer.getLine(lastL).length;
+        if (winEnd - winStart > MIRROR_MAX_WINDOW_CHARS) {
+          const half = MIRROR_FULL_MAX_CHARS >> 1;
+          winStart = Math.max(0, caretOffset - half);
+          winEnd = Math.min(totalLen, caretOffset + half);
+          if (winStart > 0) {
+            const c = this.buffer.charCodeAt(winStart);
+            if (c >= 0xDC00 && c <= 0xDFFF) winStart--;
+          }
+          if (winEnd < totalLen && winEnd > 0) {
+            const c = this.buffer.charCodeAt(winEnd - 1);
+            if (c >= 0xD800 && c <= 0xDBFF) winEnd++;
+          }
+        }
+        text = this.buffer.slice(winStart, winEnd);
+      }
+
+      const localStart = clamp(this._selStart - winStart, 0, text.length);
+      const localEnd = clamp(this._selEnd - winStart, localStart, text.length);
+      const localDir = (this._selDir === 'forward' || this._selDir === 'backward') ? this._selDir : 'none';
+
+      let valueChanged = false;
+      if (force || this.inputEl.value !== text) {
+        this.inputEl.value = text;
+        valueChanged = true;
+      }
+
+      const needSelSync =
+        valueChanged ||
+        force ||
+        this.inputEl.selectionStart !== localStart ||
+        this.inputEl.selectionEnd !== localEnd ||
+        (this.inputEl.selectionDirection || 'none') !== localDir;
+
+      if (needSelSync) {
+        if (typeof this.inputEl.setSelectionRange === 'function') {
+          try {
+            this.inputEl.setSelectionRange(localStart, localEnd, localDir);
+          } catch (_) {
+            try {
+              this.inputEl.selectionStart = localStart;
+              this.inputEl.selectionEnd = localEnd;
+            } catch (__) {}
+          }
+        } else {
+          this.inputEl.selectionStart = localStart;
+          this.inputEl.selectionEnd = localEnd;
+          this.inputEl.selectionDirection = localDir;
         }
       }
-      if (!this._shadowRoot) {
-        this.host.appendChild(this.inputEl);
+
+      this._mirrorStart = winStart;
+      this._mirrorEnd = winEnd;
+      this._mirrorText = text;
+      this._mirrorSelStart = localStart;
+      this._mirrorSelEnd = localEnd;
+      this._mirrorSelDir = localDir;
+    }
+
+    _extractCompTextFromInput() {
+      const raw = normalizeEol(this.inputEl ? (this.inputEl.value || '') : '');
+      const prefixLen = clamp(this._compPrefixLen, 0, raw.length);
+      const suffixLen = clamp(this._compSuffixLen, 0, raw.length - prefixLen);
+      return raw.slice(prefixLen, raw.length - suffixLen);
+    }
+
+    _diffMirrorInput(nextRaw) {
+      const prev = this._mirrorText;
+      const next = normalizeEol(nextRaw);
+      if (next === prev) return null;
+
+      const selS = clamp(this._mirrorSelStart, 0, prev.length);
+      const selE = clamp(this._mirrorSelEnd, selS, prev.length);
+      const suffixLen = prev.length - selE;
+      if (
+        next.length >= selS + suffixLen &&
+        next.slice(0, selS) === prev.slice(0, selS) &&
+        (suffixLen === 0 || next.slice(next.length - suffixLen) === prev.slice(selE))
+      ) {
+        return {
+          start: this._mirrorStart + selS,
+          end: this._mirrorStart + selE,
+          inserted: next.slice(selS, next.length - suffixLen)
+        };
       }
+
+      const minLen = Math.min(prev.length, next.length);
+      let prefix = 0;
+      while (prefix < minLen && prev.charCodeAt(prefix) === next.charCodeAt(prefix)) {
+        prefix++;
+      }
+      let suffix = 0;
+      const maxSuffix = minLen - prefix;
+      while (
+        suffix < maxSuffix &&
+        prev.charCodeAt(prev.length - 1 - suffix) === next.charCodeAt(next.length - 1 - suffix)
+      ) {
+        suffix++;
+      }
+
+      const localCaret = (this.inputEl && typeof this.inputEl.selectionEnd === 'number')
+        ? this.inputEl.selectionEnd
+        : -1;
+      if (localCaret >= 0 && localCaret < prefix) {
+        const shift = prefix - localCaret;
+        if (
+          next.length - suffix - shift >= 0 &&
+          prev.slice(localCaret, prefix) === next.slice(next.length - suffix - shift, next.length - suffix)
+        ) {
+          prefix -= shift;
+          suffix += shift;
+        }
+      }
+
+      return {
+        start: this._mirrorStart + prefix,
+        end: this._mirrorStart + (prev.length - suffix),
+        inserted: next.slice(prefix, next.length - suffix)
+      };
     }
 
     _readMetrics() {
@@ -1843,6 +1979,7 @@
       if (o.ensureCaretVisible) {
         this._pendingEnsureCaret = true;
       }
+      this._syncInputMirror();
       this.scheduleRender();
 
       if (o.dispatchInput !== false) {
@@ -1880,12 +2017,11 @@
       inputEl.addEventListener('focus', () => {
         this._focused = true;
         host.classList.add('syki-ve-focused');
+        this._syncInputMirror();
         this.scheduleRender();
-        if (!this._shadowRoot) {
-          const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-          if (typeof FocusEv === 'function') {
-            host.dispatchEvent(new FocusEv('focus', { bubbles: false }));
-          }
+        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
+        if (typeof FocusEv === 'function') {
+          host.dispatchEvent(new FocusEv('focus', { bubbles: false }));
         }
       });
 
@@ -1896,11 +2032,9 @@
         this._resetCompositionState();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
-        if (!this._shadowRoot) {
-          const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
-          if (typeof FocusEv === 'function') {
-            host.dispatchEvent(new FocusEv('blur', { bubbles: false }));
-          }
+        const FocusEv = typeof this.win.FocusEvent === 'function' ? this.win.FocusEvent : this.win.Event;
+        if (typeof FocusEv === 'function') {
+          host.dispatchEvent(new FocusEv('blur', { bubbles: false }));
         }
       });
 
@@ -1913,10 +2047,13 @@
 
       // IME composition lifecycle on inputEl (events bubble naturally to host!)
       inputEl.addEventListener('compositionstart', () => {
+        this._syncInputMirror();
         this._isComposing = true;
         this._compStart = this._selStart;
         this._compEnd = this._selEnd;
         this._compText = '';
+        this._compPrefixLen = this._mirrorSelStart;
+        this._compSuffixLen = Math.max(0, this._mirrorText.length - this._mirrorSelEnd);
         this._clearCompDedupGuard();
         this._pendingEnsureCaret = true;
         this.scheduleRender();
@@ -1924,18 +2061,19 @@
 
       inputEl.addEventListener('compositionupdate', (e) => {
         if (!this._isComposing) return;
-        this._compText = (e && typeof e.data === 'string') ? e.data : (inputEl.value || '');
+        this._compText = (e && typeof e.data === 'string') ? e.data : this._extractCompTextFromInput();
         this._pendingEnsureCaret = true;
         this.scheduleRender();
       });
 
       inputEl.addEventListener('compositionend', (e) => {
-        const committed = (e && typeof e.data === 'string') ? e.data : (inputEl.value || '');
+        const committed = (e && typeof e.data === 'string') ? e.data : this._extractCompTextFromInput();
         const cStart = this._compStart;
         const cEnd = this._compEnd;
         this._isComposing = false;
         this._compText = '';
-        inputEl.value = '';
+        this._compPrefixLen = 0;
+        this._compSuffixLen = 0;
         if (!this._disabled && !this._readOnly) {
           this._armCompDedupGuard(committed);
           this.applyTransaction(cStart, cEnd, committed, {
@@ -1944,34 +2082,42 @@
           });
         } else {
           this._clearCompDedupGuard();
+          this._syncInputMirror(true);
           this.scheduleRender();
         }
       });
 
-      // Raw input from inputEl (printable characters & CDP Input.dispatchKeyEvent)
+      // Raw input from inputEl (printable characters, IME fallbacks, OS dictation, & CDP Input.dispatchKeyEvent)
       inputEl.addEventListener('input', (e) => {
         if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
         if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
         if (this._isComposing || (e && e.isComposing)) return;
-        const text = inputEl.value;
         const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
         if (inputType === 'insertFromComposition') {
           this._clearCompDedupGuard();
-          inputEl.value = '';
+          this._syncInputMirror(true);
+          return;
+        }
+        if (this._disabled || this._readOnly) {
+          this._syncInputMirror(true);
+          return;
+        }
+        const diff = this._diffMirrorInput(inputEl.value);
+        if (!diff) {
+          if (this._compDedupActive) this._clearCompDedupGuard();
+          this._syncInputMirror();
           return;
         }
         if (this._compDedupActive) {
           const lastCommitted = this._compDedupText;
           this._clearCompDedupGuard();
-          if (text === lastCommitted && inputType !== 'insertText') {
-            inputEl.value = '';
+          if (diff.inserted === lastCommitted && inputType !== 'insertText') {
+            this._syncInputMirror(true);
             return;
           }
         }
-        inputEl.value = '';
-        if (this._disabled || this._readOnly || !text) return;
-        this.applyTransaction(this._selStart, this._selEnd, text, {
-          inputType: inputType || 'insertText',
+        this.applyTransaction(diff.start, diff.end, diff.inserted, {
+          inputType: inputType || (diff.inserted.length > 0 ? 'insertText' : 'deleteContentBackward'),
           dispatchInput: true,
           ensureCaretVisible: true
         });
@@ -2218,6 +2364,7 @@
       this._selDir = dir || 'none';
       this._desiredCol = -1;
       this._desiredX = -1;
+      this._syncInputMirror();
       this.scheduleRender();
       if (changed && s !== e) {
         this._dispatchSimpleEvent('select', true);
@@ -2508,6 +2655,7 @@
             if (self._selEnd < n) self._selEnd = n;
             self._desiredCol = -1;
             self._desiredX = -1;
+            self._syncInputMirror();
             self.scheduleRender();
           }
         },
@@ -2523,6 +2671,7 @@
             if (self._selStart > n) self._selStart = n;
             self._desiredCol = -1;
             self._desiredX = -1;
+            self._syncInputMirror();
             self.scheduleRender();
           }
         },
@@ -2534,6 +2683,7 @@
           },
           set(v) {
             self._selDir = (v === 'forward' || v === 'backward') ? v : 'none';
+            self._syncInputMirror();
           }
         },
         disabled: {
@@ -2545,8 +2695,6 @@
           set(v) {
             self._disabled = !!v;
             self.inputEl.disabled = self._disabled;
-            if (self._disabled) host.setAttribute('aria-disabled', 'true');
-            else host.removeAttribute('aria-disabled');
             self.scheduleRender();
           }
         },
@@ -2559,8 +2707,6 @@
           set(v) {
             self._readOnly = !!v;
             self.inputEl.readOnly = self._readOnly;
-            if (self._readOnly) host.setAttribute('aria-readonly', 'true');
-            else host.removeAttribute('aria-readonly');
             self.scheduleRender();
           }
         },
@@ -2615,6 +2761,7 @@
         self._selDir = (direction === 'forward' || direction === 'backward') ? direction : 'none';
         self._desiredCol = -1;
         self._desiredX = -1;
+        self._syncInputMirror();
         self.scheduleRender();
       };
 
@@ -2654,8 +2801,10 @@
       this._compStart = 0;
       this._compEnd = 0;
       this._compText = '';
+      this._compPrefixLen = 0;
+      this._compSuffixLen = 0;
       this._clearCompDedupGuard();
-      if (this.inputEl) this.inputEl.value = '';
+      this._syncInputMirror(true);
     }
 
     _clearCompDedupGuard() {
@@ -2732,21 +2881,16 @@
     const host = doc.createElement('div');
     if (textareaEl.id) host.id = textareaEl.id;
     host.className = (textareaEl.className ? textareaEl.className + ' ' : '') + 'syki-ve';
-    host.setAttribute('role', 'textbox');
-    host.setAttribute('aria-multiline', 'true');
-    if (typeof host.attachShadow !== 'function') {
-      host.setAttribute('tabindex', '-1');
-    }
 
-    // Copy relevant attributes from original <textarea>
-    const copyAttrs = ['aria-describedby', 'aria-label', 'aria-labelledby', 'data-i18n-placeholder', 'placeholder', 'spellcheck'];
-    for (let i = 0; i < copyAttrs.length; i++) {
-      const attr = copyAttrs[i];
+    // Copy non-ARIA host attributes from original <textarea>
+    const hostCopyAttrs = ['data-i18n-placeholder', 'placeholder', 'spellcheck'];
+    for (let i = 0; i < hostCopyAttrs.length; i++) {
+      const attr = hostCopyAttrs[i];
       const val = textareaEl.getAttribute(attr);
       if (val !== null) host.setAttribute(attr, val);
     }
 
-    // Create lightweight hidden input sink <textarea>
+    // Create lightweight light-DOM native <textarea> proxy (sole textbox role)
     const inputEl = doc.createElement('textarea');
     inputEl.className = 'syki-ve-input';
     inputEl.setAttribute('tabindex', '0');
@@ -2755,18 +2899,29 @@
     inputEl.setAttribute('autocorrect', 'off');
     inputEl.setAttribute('autocapitalize', 'off');
     inputEl.setAttribute('aria-multiline', 'true');
-    const describedBy = textareaEl.getAttribute('aria-describedby');
-    if (describedBy) inputEl.setAttribute('aria-describedby', describedBy);
 
-    // Resolve accessible label from <label for="id">
+    // Copy ARIA relationships directly to the native light-DOM <textarea>
+    const ariaCopyAttrs = ['aria-describedby', 'aria-label', 'aria-labelledby'];
+    for (let i = 0; i < ariaCopyAttrs.length; i++) {
+      const attr = ariaCopyAttrs[i];
+      const val = textareaEl.getAttribute(attr);
+      if (val !== null && val !== '') inputEl.setAttribute(attr, val);
+    }
+
+    // Link existing <label for="id"> via aria-labelledby so i18n updates propagate automatically
     if (textareaEl.id && typeof doc.querySelector === 'function') {
       const label = doc.querySelector('label[for="' + textareaEl.id + '"]');
-      if (label && label.textContent) {
-        const labelText = label.textContent.trim();
-        if (labelText) {
-          host.setAttribute('aria-label', labelText);
-          inputEl.setAttribute('aria-label', labelText);
+      if (label) {
+        let labelId = label.id || (typeof label.getAttribute === 'function' ? label.getAttribute('id') : '') || '';
+        if (!labelId) {
+          labelId = textareaEl.id + '-label';
+          if (typeof label.setAttribute === 'function') label.setAttribute('id', labelId);
+          else label.id = labelId;
         }
+        const existing = String(inputEl.getAttribute('aria-labelledby') || '').trim();
+        const tokens = existing ? existing.split(/\s+/).filter(Boolean) : [];
+        if (tokens.indexOf(labelId) === -1) tokens.push(labelId);
+        inputEl.setAttribute('aria-labelledby', tokens.join(' '));
       }
     }
 
@@ -2784,20 +2939,30 @@
       readOnly: readOnly
     });
 
-    // Keep placeholder attribute mutations (e.g. i18n language switches) synced
+    // Keep placeholder and ARIA attribute mutations synced to the light-DOM inputEl
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
+      if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
+        inputEl.setAttribute(name, val);
+        return;
+      }
       origSetAttribute(name, val);
       if (name === 'placeholder') {
         instance._placeholder = String(val == null ? '' : val);
         instance.placeholderEl.textContent = instance._placeholder;
         instance.scheduleRender();
-      } else if (name === 'aria-describedby') {
-        inputEl.setAttribute('aria-describedby', val);
-      } else if (name === 'aria-label') {
-        inputEl.setAttribute('aria-label', val);
       }
     };
+    if (typeof host.removeAttribute === 'function') {
+      const origRemoveAttribute = host.removeAttribute.bind(host);
+      host.removeAttribute = function (name) {
+        if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
+          inputEl.removeAttribute(name);
+          return;
+        }
+        origRemoveAttribute(name);
+      };
+    }
 
     return host;
   }
@@ -2873,6 +3038,8 @@
 
   const api = {
     OVERSCAN_LINES: OVERSCAN_LINES,
+    MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
+    MIRROR_WINDOW_RADIUS_LINES: MIRROR_WINDOW_RADIUS_LINES,
     LineBuffer: LineBuffer,
     VirtualEditorInstance: VirtualEditorInstance,
     mount: mount,

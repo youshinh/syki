@@ -358,7 +358,11 @@
   function ensureEditorDescribedBy(doc) {
     const hintId = 'stat-editor-exit-hint';
     ['editor', 'editor-secondary'].forEach(function (id) {
-      ensureDescribedByToken(doc.getElementById(id), hintId);
+      const el = doc.getElementById(id);
+      const target = (el && el.__sykiVirtualEditor && el.__sykiVirtualEditor.inputEl)
+        ? el.__sykiVirtualEditor.inputEl
+        : el;
+      ensureDescribedByToken(target, hintId);
     });
   }
 
