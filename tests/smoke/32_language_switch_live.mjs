@@ -3,7 +3,7 @@
 // button names that a11y.js sets for screen readers (a two-letter Japanese "置換" is given an aria-label, English "Replace" is
 // not, and the old label stayed), and the "Protocol: Ollama" line of the AI Models pane. The flow switches to the other
 // language and back, so both directions are checked whatever language the run started in.
-import { assert, click, waitShown } from './lib.mjs';
+import { assert, click, waitHidden, waitShown } from './lib.mjs';
 
 const other = (lang) => (lang === 'ja' ? 'en' : 'ja');
 
@@ -61,6 +61,16 @@ export default {
   session: { notes: [{ title: 'a.md', content: 'text\n' }] },
 
   async run(s, t) {
+    t.step('hydrate lazy Find and Ask bars in the initial language');
+    await s.key('f', { ctrl: true });
+    await waitShown(s, 'find-replace-bar');
+    await s.key('Escape');
+    await waitHidden(s, 'find-replace-bar');
+    await s.key('l', { ctrl: true });
+    await waitShown(s, 'inline-prompt-bar');
+    await s.key('Escape');
+    await waitHidden(s, 'inline-prompt-bar');
+
     t.step('open Settings on the AI Models pane, wait for the protocol line');
     await s.key(',', { ctrl: true });
     await waitShown(s, 'settings-modal');
