@@ -39,3 +39,6 @@ codegen-units = 1
 strip = true
 opt-level = "z"
 panic = "abort"
+
+[profile.release.package.lzma-rust2]
+opt-level = 3
