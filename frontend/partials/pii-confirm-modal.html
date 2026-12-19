@@ -18,10 +18,13 @@
           <pre id="pii-confirm-preview" class="pii-confirm-preview" tabindex="0" role="region" aria-labelledby="pii-confirm-preview-label"></pre>
         </div>
         <div class="modal-footer pii-confirm-footer">
-          <label class="pii-confirm-remember">
-            <input type="checkbox" id="pii-confirm-remember" class="pii-confirm-remember-checkbox">
-            <span data-i18n="piiConfirmRemember">Remember and auto-mask future requests</span>
-          </label>
+          <div class="pii-confirm-remember-wrap">
+            <label id="pii-confirm-remember-label" class="pii-confirm-remember">
+              <input type="checkbox" id="pii-confirm-remember" class="pii-confirm-remember-checkbox">
+              <span data-i18n="piiConfirmRemember">Auto-mask all future detected matches without asking</span>
+            </label>
+            <div id="pii-confirm-remember-note" class="pii-confirm-remember-note hidden" role="note" data-i18n="piiConfirmRememberDisabledNote">Auto-masking masks all future matches and is unavailable while items are unchecked.</div>
+          </div>
           <div class="pii-confirm-actions">
             <button id="btn-pii-confirm-cancel" class="btn-secondary" type="button" data-i18n="btnCancel">キャンセル</button>
             <button id="btn-pii-confirm-send" class="btn-primary" type="button" data-i18n="piiConfirmSend">送信</button>
