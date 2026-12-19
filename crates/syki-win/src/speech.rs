@@ -5211,7 +5211,8 @@ mod tests {
 
         // 1. Empty noteDir writes .kept sidecar and returns fileUrl.
         let kept_only =
-            keep_voice_cache_to_note_dir(&data_dir, &cached, "", &[note_dir.clone()]).unwrap();
+            keep_voice_cache_to_note_dir(&data_dir, &cached, "", std::slice::from_ref(&note_dir))
+                .unwrap();
         assert_eq!(kept_only.rel_path, "");
         assert!(kept_only.file_url.starts_with("file:///"));
         assert!(cached.with_extension("kept").is_file());
@@ -5221,7 +5222,7 @@ mod tests {
             &data_dir,
             &cached,
             &note_dir.to_string_lossy(),
-            &[note_dir.clone()],
+            std::slice::from_ref(&note_dir),
         )
         .unwrap();
         assert!(copied.rel_path.starts_with("./assets/"));
