@@ -2655,8 +2655,16 @@ unsafe fn flush_early_startup_and_reveal(hwnd: HWND) {
     );
 }
 
-const DEFAULT_BROWSER_ARGS: &str =
-    "--disable-background-networking --disable-component-update --no-pings";
+const DEFAULT_BROWSER_ARGS: &str = concat!(
+    "--disable-background-networking ",
+    "--disable-component-update ",
+    "--no-pings ",
+    "--no-first-run ",
+    "--disable-sync ",
+    "--disable-extensions ",
+    "--disable-default-apps ",
+    "--disable-features=Translate,msSmartScreenProtection,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication",
+);
 
 fn load_perf_params_value() -> Option<serde_json::Value> {
     let candidates: Vec<PathBuf> = [

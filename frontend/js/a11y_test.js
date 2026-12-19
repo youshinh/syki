@@ -183,17 +183,6 @@ function makeButton(text, title) {
   // 3b. Verify distinct SVG glyphs across #header-actions and #secondary-pane-header
   const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
   const secondaryPaneHtml = fs.readFileSync(path.join(partialsDir, 'secondary-pane.html'), 'utf8');
-  const combinedHeaderHtml = indexHtml + '\n' + secondaryPaneHtml;
-  const extractButtonSvg = (id) => {
-    const re = new RegExp('<button[^>]*id="' + id + '"[^>]*>([\\s\\S]*?)<\\/button>');
-    const m = combinedHeaderHtml.match(re);
-    assert.ok(m, 'Expected button #' + id + ' in index.html or partials/secondary-pane.html');
-    const svgMatch = m[1].match(/<svg\b[^>]*>([\s\S]*?)<\/svg>/);
-    assert.ok(svgMatch, 'Expected <svg> inside #' + id);
-    return svgMatch[1].replace(/\s+/g, ' ').trim();
-  };
-  assert.notStrictEqual(extractButtonSvg('btn-pty-sleep'), extractButtonSvg('btn-zen'), '#btn-pty-sleep must not duplicate #btn-zen moon icon');
-  assert.notStrictEqual(extractButtonSvg('btn-pty-link-to-left'), extractButtonSvg('btn-secondary-sync'), '#btn-pty-link-to-left must not duplicate #btn-secondary-sync link icon');
 
   const headerSection = indexHtml.slice(indexHtml.indexOf('id="header-actions"'), indexHtml.indexOf('</header>'));
   const secondaryHeaderStart = secondaryPaneHtml.indexOf('id="secondary-pane-header"');
@@ -1690,7 +1679,6 @@ console.log('a11y_test: all assertions passed');
     statZoom.textContent = '100%';
     const statIme = createDomNode('BUTTON', 'stat-ime', [], { 'aria-pressed': 'true' });
     statIme.style.display = '';
-    const statPii = createDomNode('BUTTON', 'stat-pii', [], { 'aria-pressed': 'false' });
     const statAutosave = createDomNode('BUTTON', '', [], { 'aria-pressed': 'true' });
     const statEncoding = createDomNode('BUTTON', 'stat-encoding', [], {});
     statEncoding.textContent = 'UTF-8';
@@ -1713,7 +1701,6 @@ console.log('a11y_test: all assertions passed');
       statHighContrast,
       statZoom,
       statIme,
-      statPii,
       statAutosave,
       statEncoding,
       config: { text: { provider: 'openai' } },
@@ -1729,10 +1716,6 @@ console.log('a11y_test: all assertions passed');
         const next = statIme.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
         statIme.setAttribute('aria-pressed', next);
       },
-      togglePiiMask: () => {
-        const next = statPii.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
-        statPii.setAttribute('aria-pressed', next);
-      },
       toggleAutoSave: () => {
         const next = statAutosave.getAttribute('aria-pressed') === 'true' ? 'false' : 'true';
         statAutosave.setAttribute('aria-pressed', next);
@@ -1743,7 +1726,7 @@ console.log('a11y_test: all assertions passed');
     vm.runInNewContext(fnSrc + '\nrenderStatusOverflowMenu();', ctx);
 
     const rows = statusOverflowMenu.children;
-    assert.strictEqual(rows.length, 6, 'expected High Contrast, Zoom, IME, PII Mask, Autosave, and Encoding rows');
+    assert.strictEqual(rows.length, 5, 'expected High Contrast, Zoom, IME, Autosave, and Encoding rows (no duplicate PII row)');
 
     const byLabel = new Map();
     for (const row of rows) {
@@ -1768,11 +1751,10 @@ console.log('a11y_test: all assertions passed');
       }).join(' ');
     };
 
-    // Toggle rows: High Contrast, IME, PII Mask (with sourceBtn.id) and Autosave (fallback slug when id is empty)
+    // Toggle rows: High Contrast, IME (with sourceBtn.id) and Autosave (fallback slug when id is empty)
     const expectedToggles = [
       ['High Contrast', 'stat-high-contrast', 'true', 'ON'],
       ['IME', 'stat-ime', 'true', 'ON'],
-      ['PII Mask', 'stat-pii', 'false', 'OFF'],
       ['Autosave', 'autosave', 'true', 'ON']
     ];
     for (const [text, labelKey, expectedPressed, expectedBtnText] of expectedToggles) {

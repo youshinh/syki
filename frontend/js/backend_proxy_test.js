@@ -100,6 +100,7 @@ async function run() {
       __semanticProgress(fd, ft, cd, ct) { calls.push(['sem', fd, ft, cd, ct]); },
       __onPtyData(id, b64) { calls.push(['pty', id, b64]); },
       __onVoiceResult(reqId, text, err, cachePath, refineErr) { calls.push(['voice', reqId, text, err, cachePath, refineErr]); },
+      __onMeetingFault(payload) { calls.push(['meetingFault', payload]); },
       __onPiiInstall(reqId, stage, state, done, total, message) { calls.push(['pii', reqId, stage, state, done, total, message]); }
     };
     const backend = createPostMessageBackendProxy({ webview: wv, targetWindow });
@@ -112,6 +113,7 @@ async function run() {
     wv.emit({ topic: 'semantic:progress', payload: { filesDone: 2, filesTotal: 5, chunksDone: 8, chunksTotal: 20 } });
     wv.emit({ topic: 'pty:data', payload: { id: 'p1', b64: 'YWJj' } });
     wv.emit({ topic: 'voice:result', payload: { reqId: 'v1', text: 'hi', error: '', cachePath: 'c.wav', refineErr: '' } });
+    wv.emit({ topic: 'meeting:fault', payload: { stream: 'microphone', degraded: true, stopped: false, hasBufferedAudio: true } });
     wv.emit({ topic: 'pii:install', payload: { reqId: 'pii1', stage: 'model', state: 'progress', done: 50, total: 100, message: 'model.onnx' } });
 
     unsub();
@@ -124,6 +126,7 @@ async function run() {
       ['sem', 2, 5, 8, 20],
       ['pty', 'p1', 'YWJj'],
       ['voice', 'v1', 'hi', '', 'c.wav', ''],
+      ['meetingFault', { stream: 'microphone', degraded: true, stopped: false, hasBufferedAudio: true }],
       ['pii', 'pii1', 'model', 'progress', 50, 100, 'model.onnx'],
       ['disk', 'b.md', { path: 'b.md', sig: 's3' }]
     ]);

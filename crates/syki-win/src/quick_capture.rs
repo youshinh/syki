@@ -31,6 +31,7 @@ use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
     TTF_SUBCLASS, TTM_ADDTOOLW, TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
 };
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::Ime::{
     ImmGetCompositionStringW, ImmGetContext, ImmReleaseContext, GCS_COMPSTR,
 };
@@ -41,13 +42,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
     GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow,
     LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowTextW, ShowWindow, CW_USEDEFAULT,
-    GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO, IDYES, LWA_ALPHA, MB_DEFBUTTON3,
-    MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DRAWITEM,
-    WM_ERASEBKGND, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    CW_USEDEFAULT, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO, IDYES, LWA_ALPHA,
+    MB_DEFBUTTON3, MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND,
+    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST,
+    WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -73,7 +75,168 @@ const BS_OWNERDRAW: u32 = 0x000B;
 const BN_CLICKED: u32 = 0;
 const ODS_SELECTED: u32 = 0x0001;
 const ODS_DISABLED: u32 = 0x0004;
+const ODS_FOCUS: u32 = 0x0010;
 const HTCAPTION: isize = 2;
+
+const BASE_DPI: u32 = 96;
+
+fn normalize_dpi(dpi: u32) -> u32 {
+    if dpi == 0 {
+        BASE_DPI
+    } else {
+        dpi
+    }
+}
+
+fn scale_dip(dip: i32, dpi: u32) -> i32 {
+    let dpi = normalize_dpi(dpi) as i64;
+    let scaled = i64::from(dip) * dpi;
+    if scaled >= 0 {
+        ((scaled + 48) / 96) as i32
+    } else {
+        ((scaled - 48) / 96) as i32
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QuickCaptureLayout {
+    dpi: u32,
+    window_width: i32,
+    window_height: i32,
+    margin_x: i32,
+    edit_x: i32,
+    edit_y: i32,
+    edit_w: i32,
+    edit_h: i32,
+    btn_size: i32,
+    btn_gap: i32,
+    btn_y: i32,
+    btn_retry_audio_x: i32,
+    btn_discard_audio_x: i32,
+    btn_capture_x: i32,
+    btn_mic_x: i32,
+    btn_cancel_x: i32,
+    btn_save_x: i32,
+    hint_gap: i32,
+    font_height: i32,
+    hint_font_height: i32,
+    icon_font_height: i32,
+    window_corner_radius: i32,
+    btn_corner_radius: i32,
+    focus_ring_width: i32,
+    badge_glyph_inset: i32,
+    badge_width: i32,
+}
+
+impl QuickCaptureLayout {
+    fn for_dpi(dpi: u32) -> Self {
+        let dpi = normalize_dpi(dpi);
+        let window_width = scale_dip(640, dpi);
+        let window_height = scale_dip(240, dpi);
+        let margin_x = scale_dip(24, dpi);
+        let edit_x = margin_x;
+        let edit_y = scale_dip(22, dpi);
+        let edit_w = (window_width - margin_x * 2).max(1);
+        let edit_h = (window_height - scale_dip(88, dpi)).max(1);
+        let btn_size = scale_dip(38, dpi);
+        let btn_gap = scale_dip(8, dpi);
+        let btn_step = btn_size + btn_gap;
+        let btn_y = window_height - scale_dip(52, dpi);
+        let right_edge = window_width - margin_x;
+        let btn_save_x = right_edge - btn_size;
+        let btn_cancel_x = btn_save_x - btn_step;
+        let btn_mic_x = btn_cancel_x - btn_step;
+        let btn_capture_x = btn_mic_x - btn_step;
+        let btn_discard_audio_x = btn_capture_x - btn_step;
+        let btn_retry_audio_x = btn_discard_audio_x - btn_step;
+        let hint_gap = scale_dip(12, dpi);
+
+        Self {
+            dpi,
+            window_width,
+            window_height,
+            margin_x,
+            edit_x,
+            edit_y,
+            edit_w,
+            edit_h,
+            btn_size,
+            btn_gap,
+            btn_y,
+            btn_retry_audio_x,
+            btn_discard_audio_x,
+            btn_capture_x,
+            btn_mic_x,
+            btn_cancel_x,
+            btn_save_x,
+            hint_gap,
+            font_height: -scale_dip(16, dpi),
+            hint_font_height: -scale_dip(13, dpi),
+            icon_font_height: -scale_dip(16, dpi),
+            window_corner_radius: scale_dip(16, dpi),
+            btn_corner_radius: scale_dip(12, dpi),
+            focus_ring_width: scale_dip(2, dpi).max(1),
+            badge_glyph_inset: scale_dip(12, dpi),
+            badge_width: scale_dip(18, dpi),
+        }
+    }
+
+    fn button_specs(&self) -> [(usize, i32, bool); 6] {
+        [
+            (ID_BTN_RETRY_AUDIO, self.btn_retry_audio_x, false),
+            (ID_BTN_DISCARD_AUDIO, self.btn_discard_audio_x, false),
+            (ID_BTN_CAPTURE, self.btn_capture_x, true),
+            (ID_BTN_MIC, self.btn_mic_x, true),
+            (ID_BTN_CANCEL, self.btn_cancel_x, true),
+            (ID_BTN_SAVE, self.btn_save_x, true),
+        ]
+    }
+
+    fn hint_rect(&self, has_pending_audio: bool) -> RECT {
+        let rightmost_anchor = if has_pending_audio {
+            self.btn_retry_audio_x
+        } else {
+            self.btn_capture_x
+        };
+        RECT {
+            left: self.margin_x,
+            top: self.btn_y,
+            right: (rightmost_anchor - self.hint_gap).max(self.margin_x),
+            bottom: self.btn_y + self.btn_size,
+        }
+    }
+}
+
+fn color_luma(bgr: u32) -> u32 {
+    let r = bgr & 0xFF;
+    let g = (bgr >> 8) & 0xFF;
+    let b = (bgr >> 16) & 0xFF;
+    (299 * r + 587 * g + 114 * b) / 1000
+}
+
+fn focus_ring_colors(theme: &QcTheme, fill_col: u32, is_accent_fill: bool) -> (u32, Option<u32>) {
+    let outer = if theme.is_dark {
+        0x00FF_FFFF
+    } else {
+        0x0016_1815
+    };
+    let inner = if is_accent_fill {
+        let fill_luma = color_luma(fill_col);
+        let outer_luma = color_luma(outer);
+        if fill_luma.abs_diff(outer_luma) < 110 {
+            Some(if fill_luma > 155 {
+                0x0016_1815
+            } else {
+                0x00FF_FFFF
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    (outer, inner)
+}
 
 const QC_PENDING_DRAFT_FILE: &str = "qc-pending-draft.json";
 const QC_PENDING_DRAFT_ASSETS_DIR: &str = "qc-pending-draft-assets";
@@ -1125,6 +1288,7 @@ struct QuickCaptureContext {
     font: isize,
     hint_font: isize,
     icon_font: isize,
+    dpi: u32,
     theme: QcTheme,
     snapshots: Vec<Vec<u8>>,
     mic: Option<MicCaptureState>,
@@ -2435,8 +2599,9 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     let id = dis.ctl_id as usize;
     let pressed = (dis.item_state & ODS_SELECTED) != 0;
     let disabled = (dis.item_state & ODS_DISABLED) != 0;
+    let focused = (dis.item_state & ODS_FOCUS) != 0;
 
-    let (theme, icon_font, hint_font, snap_cnt, is_rec, is_saving) =
+    let (theme, icon_font, hint_font, snap_cnt, is_rec, is_saving, dpi) =
         if let Ok(guard) = ACTIVE_CTX.lock() {
             if let Some(ctx) = guard.as_ref() {
                 (
@@ -2446,6 +2611,7 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
                     ctx.snapshots.len(),
                     ctx.mic.is_some(),
                     ctx.saving || ctx.pending_save_after_transcribe,
+                    ctx.dpi,
                 )
             } else {
                 return;
@@ -2454,6 +2620,7 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
             return;
         };
 
+    let layout = QuickCaptureLayout::for_dpi(dpi);
     let is_disabled = disabled || (is_saving && id != ID_BTN_CANCEL);
 
     let (glyph, badge, is_save, active_rec) = match id {
@@ -2528,13 +2695,58 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
         dis.rc_item.top,
         dis.rc_item.right,
         dis.rc_item.bottom,
-        12,
-        12,
+        layout.btn_corner_radius,
+        layout.btn_corner_radius,
     );
     SelectObject(dis.hdc, old_b);
     SelectObject(dis.hdc, old_p);
     let _ = DeleteObject(HGDIOBJ(brush.0));
     let _ = DeleteObject(HGDIOBJ(pen.0));
+
+    if focused && !is_disabled {
+        let (outer_col, inner_col) = focus_ring_colors(&theme, fill_col, is_save || active_rec);
+        let ring_w = layout.focus_ring_width;
+        let inset = (ring_w + 1) / 2;
+        let outer_radius = (layout.btn_corner_radius - ring_w).max(2);
+        let focus_pen = CreatePen(PS_SOLID, ring_w, COLORREF(outer_col));
+        let old_fb = SelectObject(dis.hdc, GetStockObject(NULL_BRUSH));
+        let old_fp = SelectObject(dis.hdc, HGDIOBJ(focus_pen.0));
+        let _ = RoundRect(
+            dis.hdc,
+            dis.rc_item.left + inset,
+            dis.rc_item.top + inset,
+            dis.rc_item.right - inset,
+            dis.rc_item.bottom - inset,
+            outer_radius,
+            outer_radius,
+        );
+        SelectObject(dis.hdc, old_fp);
+        let _ = DeleteObject(HGDIOBJ(focus_pen.0));
+
+        if let Some(inner_ring_col) = inner_col {
+            let inner_w = scale_dip(1, layout.dpi).max(1);
+            let inner_inset = inset + ring_w;
+            let inner_radius = (outer_radius - inner_w * 2).max(2);
+            if dis.rc_item.right - dis.rc_item.left > inner_inset * 2 + 2
+                && dis.rc_item.bottom - dis.rc_item.top > inner_inset * 2 + 2
+            {
+                let inner_pen = CreatePen(PS_SOLID, inner_w, COLORREF(inner_ring_col));
+                let old_ip = SelectObject(dis.hdc, HGDIOBJ(inner_pen.0));
+                let _ = RoundRect(
+                    dis.hdc,
+                    dis.rc_item.left + inner_inset,
+                    dis.rc_item.top + inner_inset,
+                    dis.rc_item.right - inner_inset,
+                    dis.rc_item.bottom - inner_inset,
+                    inner_radius,
+                    inner_radius,
+                );
+                SelectObject(dis.hdc, old_ip);
+                let _ = DeleteObject(HGDIOBJ(inner_pen.0));
+            }
+        }
+        SelectObject(dis.hdc, old_fb);
+    }
 
     SetBkMode(dis.hdc, TRANSPARENT);
     SetTextColor(dis.hdc, COLORREF(txt_col));
@@ -2543,13 +2755,13 @@ unsafe fn draw_round_button(dis: &DrawItemStruct) {
     }
     let mut rc = dis.rc_item;
     if !badge.is_empty() {
-        rc.right -= 12;
+        rc.right -= layout.badge_glyph_inset;
         draw_centered_text(dis.hdc, glyph, &mut rc);
         if hint_font != 0 {
             SelectObject(dis.hdc, HGDIOBJ(hint_font as *mut _));
         }
         let mut brc = dis.rc_item;
-        brc.left = brc.right - 18;
+        brc.left = brc.right - layout.badge_width;
         draw_centered_text(dis.hdc, &badge, &mut brc);
     } else {
         draw_centered_text(dis.hdc, glyph, &mut rc);
@@ -2590,7 +2802,7 @@ impl<F: FnOnce()> Drop for PaintGuard<F> {
 
 fn snapshot_paint_state(
     active_ctx: &Mutex<Option<Box<QuickCaptureContext>>>,
-) -> Option<(QcTheme, String, bool, isize, bool)> {
+) -> Option<(QcTheme, String, bool, isize, bool, u32)> {
     let guard = active_ctx.lock().ok()?;
     let ctx = guard.as_ref()?;
     let has_pending_audio = ctx.pending_wav_path.as_ref().is_some_and(|p| p.is_file());
@@ -2600,6 +2812,7 @@ fn snapshot_paint_state(
         ctx.status_hint_is_error,
         ctx.hint_font,
         has_pending_audio,
+        ctx.dpi,
     ))
 }
 
@@ -2658,6 +2871,17 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 hit
             }
         }
+        WM_DPICHANGED => {
+            let new_dpi = normalize_dpi((w_param.0 & 0xFFFF) as u32);
+            let origin = if l_param.0 != 0 {
+                let suggested = &*(l_param.0 as *const RECT);
+                Some((suggested.left, suggested.top))
+            } else {
+                None
+            };
+            apply_quick_capture_dpi_layout(hwnd, new_dpi, origin);
+            LRESULT(0)
+        }
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -2667,11 +2891,12 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
 
-            let Some((theme, hint, hint_is_error, hint_font, has_pending_audio)) =
+            let Some((theme, hint, hint_is_error, hint_font, has_pending_audio, dpi)) =
                 snapshot_paint_state(&ACTIVE_CTX)
             else {
                 return LRESULT(0);
             };
+            let layout = QuickCaptureLayout::for_dpi(dpi);
 
             let bg = CreateSolidBrush(COLORREF(theme.bg));
             FillRect(hdc, &rc, bg);
@@ -2680,7 +2905,15 @@ unsafe extern "system" fn quick_capture_wnd_proc(
             let border_pen = CreatePen(PS_SOLID, 1, COLORREF(theme.border));
             let old_p = SelectObject(hdc, HGDIOBJ(border_pen.0));
             let old_b = SelectObject(hdc, GetStockObject(NULL_BRUSH));
-            let _ = RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, 16, 16);
+            let _ = RoundRect(
+                hdc,
+                rc.left,
+                rc.top,
+                rc.right,
+                rc.bottom,
+                layout.window_corner_radius,
+                layout.window_corner_radius,
+            );
             SelectObject(hdc, old_b);
             SelectObject(hdc, old_p);
             let _ = DeleteObject(HGDIOBJ(border_pen.0));
@@ -2700,12 +2933,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                 if hint_font != 0 {
                     SelectObject(hdc, HGDIOBJ(hint_font as *mut _));
                 }
-                let mut hint_rc = RECT {
-                    left: 20,
-                    top: rc.bottom - 48,
-                    right: rc.right - if has_pending_audio { 300 } else { 208 },
-                    bottom: rc.bottom - 14,
-                };
+                let mut hint_rc = layout.hint_rect(has_pending_audio);
                 let mut hint_w: Vec<u16> = hint.encode_utf16().collect();
                 let _ = DrawTextW(
                     hdc,
@@ -3409,6 +3637,153 @@ unsafe fn create_ui_font(height: i32, face: PCWSTR) -> HFONT {
     )
 }
 
+unsafe fn apply_quick_capture_dpi_layout(hwnd: HWND, new_dpi: u32, origin: Option<(i32, i32)>) {
+    let dpi = normalize_dpi(new_dpi);
+    let layout = QuickCaptureLayout::for_dpi(dpi);
+
+    let edit_hwnd = if let Ok(guard) = ACTIVE_CTX.lock() {
+        guard.as_ref().map(|ctx| HWND(ctx.edit_hwnd as *mut _))
+    } else {
+        None
+    };
+    let Some(edit_hwnd) = edit_hwnd else {
+        return;
+    };
+
+    if let Some((x, y)) = origin {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            y,
+            layout.window_width,
+            layout.window_height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    } else {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            layout.window_width,
+            layout.window_height,
+            SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+
+    if !edit_hwnd.is_invalid() {
+        let _ = SetWindowPos(
+            edit_hwnd,
+            None,
+            layout.edit_x,
+            layout.edit_y,
+            layout.edit_w,
+            layout.edit_h,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+
+    for (id, btn_x, _) in layout.button_specs() {
+        if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
+            let _ = SetWindowPos(
+                btn,
+                None,
+                btn_x,
+                layout.btn_y,
+                layout.btn_size,
+                layout.btn_size,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    let new_font = create_ui_font(layout.font_height, w!("Segoe UI"));
+    let new_hint_font = create_ui_font(layout.hint_font_height, w!("Segoe UI"));
+    let new_icon_font = create_ui_font(layout.icon_font_height, w!("Segoe Fluent Icons"));
+    let font_handle: HGDIOBJ = if new_font.is_invalid() {
+        GetStockObject(DEFAULT_GUI_FONT)
+    } else {
+        HGDIOBJ(new_font.0)
+    };
+
+    let new_font_raw = if new_font.is_invalid() {
+        0
+    } else {
+        new_font.0 as isize
+    };
+    let new_hint_font_raw = if new_hint_font.is_invalid() {
+        0
+    } else {
+        new_hint_font.0 as isize
+    };
+    let new_icon_font_raw = if new_icon_font.is_invalid() {
+        0
+    } else {
+        new_icon_font.0 as isize
+    };
+
+    let old_fonts = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+        if let Some(ctx) = guard.as_mut() {
+            ctx.dpi = dpi;
+            let old = (ctx.font, ctx.hint_font, ctx.icon_font);
+            ctx.font = new_font_raw;
+            ctx.hint_font = new_hint_font_raw;
+            ctx.icon_font = new_icon_font_raw;
+            Some(old)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let Some((old_font, old_hint_font, old_icon_font)) = old_fonts else {
+        if new_font_raw != 0 {
+            let _ = DeleteObject(HGDIOBJ(new_font_raw as *mut _));
+        }
+        if new_hint_font_raw != 0 {
+            let _ = DeleteObject(HGDIOBJ(new_hint_font_raw as *mut _));
+        }
+        if new_icon_font_raw != 0 {
+            let _ = DeleteObject(HGDIOBJ(new_icon_font_raw as *mut _));
+        }
+        return;
+    };
+
+    if !edit_hwnd.is_invalid() {
+        let _ = SendMessageW(
+            edit_hwnd,
+            WM_SETFONT,
+            Some(WPARAM(font_handle.0 as usize)),
+            Some(LPARAM(1)),
+        );
+    }
+    for (id, _, _) in layout.button_specs() {
+        if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
+            let _ = SendMessageW(
+                btn,
+                WM_SETFONT,
+                Some(WPARAM(font_handle.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let _ = InvalidateRect(Some(btn), None, true);
+        }
+    }
+
+    if old_font != 0 && old_font != new_font_raw {
+        let _ = DeleteObject(HGDIOBJ(old_font as *mut _));
+    }
+    if old_hint_font != 0 && old_hint_font != new_hint_font_raw {
+        let _ = DeleteObject(HGDIOBJ(old_hint_font as *mut _));
+    }
+    if old_icon_font != 0 && old_icon_font != new_icon_font_raw {
+        let _ = DeleteObject(HGDIOBJ(old_icon_font as *mut _));
+    }
+
+    let _ = InvalidateRect(Some(hwnd), None, true);
+}
+
 unsafe fn register_button_tooltip(
     parent: HWND,
     tooltip: HWND,
@@ -3505,14 +3880,17 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
     let existing = POPUP_HWND.load(Ordering::Acquire);
     if existing != 0 && unsafe { IsWindow(Some(HWND(existing as *mut _))).as_bool() } {
         let hwnd = HWND(existing as *mut _);
+        let current_dpi = unsafe { normalize_dpi(GetDpiForWindow(hwnd)) };
         let locale = load_qc_locale(&data_dir);
         let restored = if has_staged_draft(&data_dir) {
             load_staged_draft(&data_dir).ok().flatten()
         } else {
             None
         };
-        let (edit_hwnd, tooltip_hwnd) = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+        let (edit_hwnd, tooltip_hwnd, needs_dpi_rescale) = if let Ok(mut guard) = ACTIVE_CTX.lock()
+        {
             if let Some(ctx) = guard.as_mut() {
+                let dpi_mismatch = ctx.dpi != current_dpi;
                 ctx.data_dir = data_dir;
                 ctx.event_sender = event_sender;
                 ctx.reset_active_operations();
@@ -3538,14 +3916,17 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
                         let _ = SetWindowTextW(eh, w!(""));
                     }
                 }
-                (Some(eh), tt)
+                (Some(eh), tt, dpi_mismatch)
             } else {
-                (None, HWND::default())
+                (None, HWND::default(), false)
             }
         } else {
-            (None, HWND::default())
+            (None, HWND::default(), false)
         };
         unsafe {
+            if needs_dpi_rescale {
+                apply_quick_capture_dpi_layout(hwnd, current_dpi, None);
+            }
             EDIT_IME_COMPOSING.store(false, Ordering::Release);
             let title_h = HSTRING::from(quick_capture_window_title(locale));
             let _ = SetWindowTextW(hwnd, &title_h);
@@ -3581,10 +3962,9 @@ fn create_quick_capture_window(
 
         let sw = GetSystemMetrics(SM_CXSCREEN);
         let sh = GetSystemMetrics(SM_CYSCREEN);
-        let width = 640;
-        let height = 240;
-        let x = ((sw - width) / 2).max(0);
-        let y = ((sh - height) / 4).max(0);
+        let init_layout = QuickCaptureLayout::for_dpi(BASE_DPI);
+        let init_x = ((sw - init_layout.window_width) / 2).max(0);
+        let init_y = ((sh - init_layout.window_height) / 4).max(0);
 
         let locale = load_qc_locale(&data_dir);
         let title = HSTRING::from(quick_capture_window_title(locale));
@@ -3593,10 +3973,10 @@ fn create_quick_capture_window(
             w!("SykiQuickCaptureClass"),
             &title,
             WINDOW_STYLE(WS_POPUP.0 | WS_CLIPCHILDREN.0),
-            x,
-            y,
-            width,
-            height,
+            init_x,
+            init_y,
+            init_layout.window_width,
+            init_layout.window_height,
             None,
             None,
             None,
@@ -3606,6 +3986,24 @@ fn create_quick_capture_window(
             POPUP_OPEN.store(false, Ordering::Release);
             return;
         };
+
+        let dpi = normalize_dpi(GetDpiForWindow(hwnd));
+        let layout = QuickCaptureLayout::for_dpi(dpi);
+        if layout.window_width != init_layout.window_width
+            || layout.window_height != init_layout.window_height
+        {
+            let x = ((sw - layout.window_width) / 2).max(0);
+            let y = ((sh - layout.window_height) / 4).max(0);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                x,
+                y,
+                layout.window_width,
+                layout.window_height,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
 
         let theme = load_qc_theme(&data_dir);
 
@@ -3644,10 +4042,10 @@ fn create_quick_capture_window(
                     | ES_AUTOVSCROLL
                     | ES_WANTRETURN,
             ),
-            24,
-            22,
-            width - 48,
-            height - 88,
+            layout.edit_x,
+            layout.edit_y,
+            layout.edit_w,
+            layout.edit_h,
             Some(hwnd),
             Some(HMENU(ID_EDIT as *mut _)),
             None,
@@ -3676,17 +4074,7 @@ fn create_quick_capture_window(
         )
         .unwrap_or_default();
         let mut ctrls = [edit_hwnd; 7];
-        for (idx, (id, x_off, initially_visible)) in [
-            (ID_BTN_RETRY_AUDIO, 284, false),
-            (ID_BTN_DISCARD_AUDIO, 238, false),
-            (ID_BTN_CAPTURE, 192, true),
-            (ID_BTN_MIC, 146, true),
-            (ID_BTN_CANCEL, 100, true),
-            (ID_BTN_SAVE, 54, true),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (idx, (id, btn_x, initially_visible)) in layout.button_specs().into_iter().enumerate() {
             let mut style = WS_CHILD.0 | WS_TABSTOP.0 | BS_OWNERDRAW;
             if initially_visible {
                 style |= WS_VISIBLE.0;
@@ -3696,10 +4084,10 @@ fn create_quick_capture_window(
                 w!("BUTTON"),
                 quick_capture_button_label_w(id, locale),
                 WINDOW_STYLE(style),
-                width - x_off,
-                height - 52,
-                38,
-                38,
+                btn_x,
+                layout.btn_y,
+                layout.btn_size,
+                layout.btn_size,
                 Some(hwnd),
                 Some(HMENU(id as *mut _)),
                 None,
@@ -3716,8 +4104,8 @@ fn create_quick_capture_window(
             );
         }
 
-        let hfont = create_ui_font(-16, w!("Segoe UI"));
-        let hint_font = create_ui_font(-13, w!("Segoe UI"));
+        let hfont = create_ui_font(layout.font_height, w!("Segoe UI"));
+        let hint_font = create_ui_font(layout.hint_font_height, w!("Segoe UI"));
         let font_handle: HGDIOBJ = if hfont.is_invalid() {
             GetStockObject(DEFAULT_GUI_FONT)
         } else {
@@ -3739,7 +4127,7 @@ fn create_quick_capture_window(
         );
         SetWindowLongPtrW(edit_hwnd, GWLP_USERDATA, orig_edit_proc);
 
-        let icon_font = create_ui_font(-16, w!("Segoe Fluent Icons"));
+        let icon_font = create_ui_font(layout.icon_font_height, w!("Segoe Fluent Icons"));
         let bg_brush = CreateSolidBrush(COLORREF(theme.bg));
         let field_brush = CreateSolidBrush(COLORREF(theme.field));
 
@@ -3787,6 +4175,7 @@ fn create_quick_capture_window(
                 } else {
                     icon_font.0 as isize
                 },
+                dpi,
                 theme,
                 snapshots: init_snapshots,
                 mic: None,
@@ -5046,6 +5435,7 @@ mod tests {
             font: 0,
             hint_font: 0,
             icon_font: 0,
+            dpi: BASE_DPI,
             theme: load_qc_theme(Path::new("")),
             snapshots: Vec::new(),
             mic: None,
@@ -6523,5 +6913,125 @@ mod tests {
         assert_eq!(restored.wav_path, None);
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn quick_capture_layout_scales_margins_hint_buttons_and_fonts_across_dpis() {
+        assert_eq!(
+            QuickCaptureLayout::for_dpi(0),
+            QuickCaptureLayout::for_dpi(96),
+            "0 DPI must fall back to 96 DPI"
+        );
+
+        let cases = [
+            (
+                0_u32, 96_u32, 640, 240, 24, 38, 8, 12, -16, -13, -16, 16, 12, 2,
+            ),
+            (96, 96, 640, 240, 24, 38, 8, 12, -16, -13, -16, 16, 12, 2),
+            (144, 144, 960, 360, 36, 57, 12, 18, -24, -20, -24, 24, 18, 3),
+            (
+                192, 192, 1280, 480, 48, 76, 16, 24, -32, -26, -32, 32, 24, 4,
+            ),
+        ];
+
+        for (
+            input_dpi,
+            expected_dpi,
+            win_w,
+            win_h,
+            margin_x,
+            btn_size,
+            btn_gap,
+            hint_gap,
+            font_h,
+            hint_font_h,
+            icon_font_h,
+            win_radius,
+            btn_radius,
+            focus_w,
+        ) in cases
+        {
+            let layout = QuickCaptureLayout::for_dpi(input_dpi);
+            assert_eq!(layout.dpi, expected_dpi);
+            assert_eq!(layout.window_width, win_w);
+            assert_eq!(layout.window_height, win_h);
+            assert_eq!(layout.margin_x, margin_x);
+            assert_eq!(layout.btn_size, btn_size);
+            assert_eq!(layout.btn_gap, btn_gap);
+            assert_eq!(layout.hint_gap, hint_gap);
+            assert_eq!(layout.font_height, font_h);
+            assert_eq!(layout.hint_font_height, hint_font_h);
+            assert_eq!(layout.icon_font_height, icon_font_h);
+            assert_eq!(layout.window_corner_radius, win_radius);
+            assert_eq!(layout.btn_corner_radius, btn_radius);
+            assert_eq!(layout.focus_ring_width, focus_w);
+
+            // Unified 24 DIP left/right margins across edit box, hint, and right button edge.
+            assert_eq!(layout.edit_x, margin_x);
+            assert_eq!(layout.edit_x + layout.edit_w, win_w - margin_x);
+            assert_eq!(layout.btn_save_x + layout.btn_size, win_w - margin_x);
+
+            // Buttons are non-overlapping and separated by btn_gap.
+            let xs = [
+                layout.btn_retry_audio_x,
+                layout.btn_discard_audio_x,
+                layout.btn_capture_x,
+                layout.btn_mic_x,
+                layout.btn_cancel_x,
+                layout.btn_save_x,
+            ];
+            for pair in xs.windows(2) {
+                assert_eq!(pair[1] - (pair[0] + layout.btn_size), btn_gap);
+            }
+
+            // Hint aligns vertically with the button row and stops 12 DIP before leftmost visible button.
+            let hint_default = layout.hint_rect(false);
+            assert_eq!(hint_default.left, margin_x);
+            assert_eq!(hint_default.top, layout.btn_y);
+            assert_eq!(hint_default.bottom, layout.btn_y + layout.btn_size);
+            assert_eq!(layout.btn_capture_x - hint_default.right, hint_gap);
+            assert!(hint_default.right > hint_default.left);
+
+            let hint_audio = layout.hint_rect(true);
+            assert_eq!(hint_audio.left, margin_x);
+            assert_eq!(hint_audio.top, layout.btn_y);
+            assert_eq!(hint_audio.bottom, layout.btn_y + layout.btn_size);
+            assert_eq!(layout.btn_retry_audio_x - hint_audio.right, hint_gap);
+            assert!(hint_audio.right > hint_audio.left);
+        }
+    }
+
+    #[test]
+    fn focus_ring_colors_remain_high_contrast_in_dark_and_light_themes() {
+        let dark = load_qc_theme(Path::new(""));
+        assert!(dark.is_dark);
+
+        let (outer_btn, inner_btn) = focus_ring_colors(&dark, dark.btn, false);
+        assert_eq!(outer_btn, 0x00FF_FFFF);
+        assert_eq!(inner_btn, None);
+
+        let (outer_save, _) = focus_ring_colors(&dark, dark.btn_save, true);
+        assert_eq!(outer_save, 0x00FF_FFFF);
+
+        let (outer_rec, _) = focus_ring_colors(&dark, dark.btn_rec, true);
+        assert_eq!(outer_rec, 0x00FF_FFFF);
+
+        let mut light = dark;
+        light.is_dark = false;
+        light.bg = 0x00EF_F5F7;
+        light.btn = 0x00E0_E9EC;
+
+        let (light_outer_btn, light_inner_btn) = focus_ring_colors(&light, light.btn, false);
+        assert_eq!(light_outer_btn, 0x0016_1815);
+        assert_eq!(light_inner_btn, None);
+
+        // Dark accent fills on light theme get a contrasting white inner ring.
+        let (light_outer_save, light_inner_save) = focus_ring_colors(&light, light.btn_save, true);
+        assert_eq!(light_outer_save, 0x0016_1815);
+        assert_eq!(light_inner_save, Some(0x00FF_FFFF));
+
+        let (light_outer_rec, light_inner_rec) = focus_ring_colors(&light, light.btn_rec, true);
+        assert_eq!(light_outer_rec, 0x0016_1815);
+        assert_eq!(light_inner_rec, Some(0x00FF_FFFF));
     }
 }

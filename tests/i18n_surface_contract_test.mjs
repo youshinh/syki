@@ -92,7 +92,6 @@ function extractFunction(src, headerRe) {
     statZoom.textContent = '100%';
     const statIme = makeNode('button', 'stat-ime', { 'aria-pressed': 'true' });
     statIme.style.display = '';
-    const statPii = makeNode('button', 'stat-pii', { 'aria-pressed': 'false' });
     const statAutosave = makeNode('button', 'stat-autosave', { 'aria-pressed': 'true' });
     const statEncoding = makeNode('button', 'stat-encoding');
     statEncoding.textContent = 'UTF-8';
@@ -112,7 +111,6 @@ function extractFunction(src, headerRe) {
       statHighContrast,
       statZoom,
       statIme,
-      statPii,
       statAutosave,
       statEncoding,
       statusOverflowController: {
@@ -124,7 +122,6 @@ function extractFunction(src, headerRe) {
       zoomReset: () => {},
       zoomIn: () => {},
       toggleIME: () => {},
-      togglePiiMask: () => {},
       toggleAutoSave: () => { toggleAutoSaveCalls++; },
       handleAutosaveStatusClick: async () => { handleAutosaveClicks++; },
       setEncoding: () => {},
@@ -137,19 +134,18 @@ function extractFunction(src, headerRe) {
     assert.equal(statOverflowBtn.title, t('statAutosaveFailedTooltip'));
     assert.equal(statusOverflowMenu.getAttribute('aria-label'), t('statOverflowTitle'));
 
-    // Every row label matches localized dictionary
+    // Every row label matches localized dictionary (no duplicate PII row)
     const labels = statusOverflowMenu.children.map((r) => r.children[0].textContent);
     assert.deepEqual(labels, [
       t('statOverflowHighContrast'),
       t('zoomPopoverLabel'),
       t('statOverflowIme'),
-      t('statOverflowPii'),
       t('statOverflowAutosave'),
       t('encodingPopoverTitle'),
     ]);
 
     // Autosave row displays statAutosaveFailed, danger class, and routes click to handleAutosaveStatusClick()
-    const autosaveRow = statusOverflowMenu.children[4];
+    const autosaveRow = statusOverflowMenu.children[3];
     const autosaveBtn = autosaveRow.children[1];
     assert.equal(autosaveBtn.textContent, t('statAutosaveFailed'));
     assert.ok(autosaveBtn.classList.contains('status-autosave-failed'), `${lang}: overflow autosave btn marked failed`);
@@ -165,7 +161,7 @@ function extractFunction(src, headerRe) {
     vm.runInNewContext(`${renderAutosaveSrc}\n${renderOverflowSrc}\nrenderAutosaveStatus();`, ctx);
     assert.ok(!statOverflowBtn.classList.contains('status-autosave-failed'), `${lang}: overflow btn clears failed state`);
     assert.equal(statOverflowBtn.title, t('statOverflowTitle'));
-    const recoveredBtn = statusOverflowMenu.children[4].children[1];
+    const recoveredBtn = statusOverflowMenu.children[3].children[1];
     assert.equal(recoveredBtn.textContent, t('badgeOn'));
     assert.ok(!recoveredBtn.classList.contains('status-autosave-failed'));
   }

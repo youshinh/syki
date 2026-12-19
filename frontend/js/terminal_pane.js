@@ -1530,6 +1530,9 @@
         const s = sessions.find((item) => item.id === id);
         if (!s) return;
         s.running = false;
+        s.exitCode = code;
+        s.exitError = errMsg || '';
+        flushSessionReady(s, false);
         if (s.term) {
           const msg = errMsg ? ` (${errMsg})` : '';
           s.term.write(`\r\n\x1b[2m[process exited with code ${code}${msg}]\x1b[0m\r\n`);
@@ -2336,28 +2339,30 @@
       return true;
     }
 
-    function flushSessionReady(s) {
+    function flushSessionReady(s, ok) {
       if (!s) return;
       if (s.readySettleTimer) {
         clearTimeout(s.readySettleTimer);
         s.readySettleTimer = null;
       }
-      s.readySettled = true;
+      const ready = ok === undefined ? !!s.running : (!!ok && !!s.running);
+      if (ready) s.readySettled = true;
       const list = Array.isArray(s.readyResolvers) ? s.readyResolvers.splice(0) : [];
-      for (let i = 0; i < list.length; i++) list[i](true);
+      for (let i = 0; i < list.length; i++) list[i](ready);
     }
 
     function waitForSessionReady(sessionId, maxWaitMs) {
       const s = sessions.find((item) => item.id === sessionId);
-      if (!s || !s.running || s.readySettled) return Promise.resolve(true);
+      if (!s || !s.running) return Promise.resolve(false);
+      if (s.readySettled) return Promise.resolve(true);
       const limit = typeof maxWaitMs === 'number'
         ? maxWaitMs
         : (typeof d.startupReadyTimeoutMs === 'number'
             ? d.startupReadyTimeoutMs
             : (d.submitDelayMs === 0 ? 0 : 3500));
       if (limit <= 0) {
-        flushSessionReady(s);
-        return Promise.resolve(true);
+        flushSessionReady(s, true);
+        return Promise.resolve(!!s.running);
       }
       return new Promise((resolve) => {
         let done = false;
@@ -2365,11 +2370,12 @@
           if (done) return;
           done = true;
           clearTimeout(timer);
-          resolve(ok);
+          resolve(Boolean(ok));
         };
         const timer = setTimeout(() => {
-          flushSessionReady(s);
-          finish(true);
+          const alive = !!s.running && sessions.includes(s);
+          flushSessionReady(s, alive);
+          finish(alive);
         }, limit);
         s.readyResolvers = s.readyResolvers || [];
         s.readyResolvers.push(finish);
@@ -2382,7 +2388,7 @@
         clearTimeout(s.readySettleTimer);
         s.readySettleTimer = null;
       }
-      flushSessionReady(s);
+      flushSessionReady(s, false);
       resetSessionStepState(s);
       try { if (s.term && typeof s.term.dispose === 'function') s.term.dispose(); } catch (_) {}
       if (s.wrapEl && s.wrapEl.parentElement) s.wrapEl.parentElement.removeChild(s.wrapEl);
@@ -2584,6 +2590,8 @@
         dir: info.dir || dir || '',
         cliSessionId: info.cliSessionId || o.cliSessionId || '',
         running: true,
+        exitCode: null,
+        exitError: '',
         hasOutput: false,
         readySettled: preset === 'shell' || !preset,
         readyResolvers: [],
@@ -2706,6 +2714,7 @@
             (loop.makerSessionId === id || loop.checkerSessionId === id)) {
           const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
           loop.stopRequested = true;
+          loop.transitionGen = (loop.transitionGen || 0) + 1;
           loop.phase = 'stopped';
           loop.statusText = isEn
             ? `Stopped: session closed (${loop.round}/${loop.maxRounds})`
@@ -2715,6 +2724,7 @@
           notifyLoopChange(loop);
         }
       }
+      flushSessionReady(s, false);
       const backend = d.backend || (win && win.backend);
       if (backend && typeof backend[method] === 'function') {
         try { await backend[method](s.id); } catch (_) {}
@@ -3051,21 +3061,70 @@
       return blocks.length > 0 ? blocks[blocks.length - 1] : '';
     }
 
-    async function transitionLoopPhase(loop, config) {
-      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
-      if (loop.stopRequested) {
+    function isTerminalLoopPhase(phase) {
+      return phase === 'done' || phase === 'stopped' || phase === 'failed';
+    }
+
+    function formatTransitionFailureStatus(config, targetSess, isEn, isSendFailure) {
+      const hasExitCode = targetSess && targetSess.exitCode !== null && targetSess.exitCode !== undefined;
+      if (hasExitCode) {
+        if (config.phase === 'checker') {
+          return isEn
+            ? `Checker exited before verdict (exit ${targetSess.exitCode})`
+            : `Checker判定前に終了 (exit ${targetSess.exitCode})`;
+        }
+        return isEn
+          ? `Maker exited unexpectedly (exit ${targetSess.exitCode})`
+          : `Maker異常終了 (exit ${targetSess.exitCode})`;
+      }
+      if (isSendFailure) {
+        return isEn
+          ? `${config.roleLabel} prompt send failed`
+          : `${config.roleLabel}プロンプト送信失敗`;
+      }
+      if (config.phase === 'checker') {
+        return isEn ? 'Checker exited before verdict' : 'Checker判定前に終了';
+      }
+      return isEn ? 'Maker exited unexpectedly' : 'Maker異常終了';
+    }
+
+    function finalizeCancelledTransition(loop, isEn) {
+      loop.transitioning = false;
+      clearLoopTimers(loop);
+      if (!isTerminalLoopPhase(loop.phase)) {
         loop.phase = 'stopped';
         loop.statusText = isEn
           ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
           : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
-        clearLoopTimers(loop);
         releaseLoopBuffers(loop);
         notifyLoopChange(loop);
         notifyChange();
+      } else {
+        releaseLoopBuffers(loop);
+      }
+    }
+
+    function wakeLoopReady(loop) {
+      if (!loop) return;
+      const targetId = loop.pendingReadySessionId
+        || (loop.phase === 'checker' ? loop.checkerSessionId : loop.makerSessionId);
+      if (!targetId) return;
+      const s = sessions.find((item) => item.id === targetId);
+      if (s && Array.isArray(s.readyResolvers) && s.readyResolvers.length > 0) {
+        flushSessionReady(s, false);
+      }
+    }
+
+    async function transitionLoopPhase(loop, config) {
+      const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
+      if (loop.stopRequested) {
+        finalizeCancelledTransition(loop, isEn);
         return;
       }
+      const gen = (loop.transitionGen = (loop.transitionGen || 0) + 1);
       loop.transitioning = true;
       let targetSess = sessions.find(config.findSession);
+      let ready = true;
       try {
         loop.phase = config.phase;
         loop.statusText = config.statusText;
@@ -3078,22 +3137,62 @@
             label: config.sessionLabel,
             preserveFocus: true
           });
+          if (loop.transitionGen !== gen || loop.stopRequested || loop.phase !== config.phase) {
+            finalizeCancelledTransition(loop, isEn);
+            return;
+          }
           if (!targetSess) throw new Error(`Failed to start ${config.roleLabel} session`);
           loop[config.sessionIdKey] = targetSess.id;
           newlyStarted = true;
           notifyLoopChange(loop);
           notifyChange();
+          if (!targetSess.running || !sessions.includes(targetSess)) {
+            loop.transitioning = false;
+            loop.phase = 'failed';
+            loop.statusText = formatTransitionFailureStatus(config, targetSess, isEn, false);
+            clearLoopTimers(loop);
+            releaseLoopBuffers(loop);
+            notifyLoopChange(loop);
+            notifyChange();
+            return;
+          }
         }
         if (newlyStarted) {
-          await waitForSessionReady(targetSess.id);
+          loop.pendingReadySessionId = targetSess.id;
+          try {
+            ready = await waitForSessionReady(targetSess.id);
+          } finally {
+            if (loop.pendingReadySessionId === targetSess.id) {
+              loop.pendingReadySessionId = '';
+            }
+          }
         }
       } catch (err) {
+        if (loop.transitionGen !== gen || loop.stopRequested || isTerminalLoopPhase(loop.phase)) {
+          finalizeCancelledTransition(loop, isEn);
+          return;
+        }
         loop.phase = 'failed';
         loop.statusText = isEn
           ? `${config.roleLabel} start failed: ${err && err.message ? err.message : 'unknown'}`
           : `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`;
         clearLoopTimers(loop);
         loop.transitioning = false;
+        releaseLoopBuffers(loop);
+        notifyLoopChange(loop);
+        notifyChange();
+        return;
+      }
+      if (loop.transitionGen !== gen || loop.stopRequested || loop.phase !== config.phase) {
+        finalizeCancelledTransition(loop, isEn);
+        return;
+      }
+      if (!ready || !targetSess || !targetSess.running || !sessions.includes(targetSess)) {
+        loop.transitioning = false;
+        loop.phase = 'failed';
+        loop.statusText = formatTransitionFailureStatus(config, targetSess, isEn, false);
+        clearLoopTimers(loop);
+        releaseLoopBuffers(loop);
         notifyLoopChange(loop);
         notifyChange();
         return;
@@ -3109,12 +3208,20 @@
         config.onBeforeSend(loop, targetSess);
       }
       const prompt = config.buildPrompt();
-      sendToSession(targetSess.id, prompt, {
+      const sent = sendToSession(targetSess.id, prompt, {
         submit: true,
         preserveFocus: true,
         submitDelayMs: loop.submitDelayMs,
         loopRef: loop
       });
+      if (!sent) {
+        loop.phase = 'failed';
+        loop.statusText = formatTransitionFailureStatus(config, targetSess, isEn, true);
+        clearLoopTimers(loop);
+        releaseLoopBuffers(loop);
+        notifyLoopChange(loop);
+        notifyChange();
+      }
     }
 
     async function dispatchMakerRound(loop) {
@@ -3359,6 +3466,8 @@
         stopRequested: false,
         pendingInstructionUpdate: false,
         transitioning: false,
+        transitionGen: 0,
+        pendingReadySessionId: '',
         verdictTimer: null,
         submitTimer: null,
         submitDelayMs: typeof o.submitDelayMs === 'number' ? o.submitDelayMs : undefined,
@@ -3375,10 +3484,14 @@
       if (loop.phase === 'done' || loop.phase === 'stopped' || loop.phase === 'failed') return true;
       const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       loop.stopRequested = true;
+      loop.transitionGen = (loop.transitionGen || 0) + 1;
       if (!immediateInterrupt) {
         loop.statusText = isEn
           ? `Stopping after round ${loop.round}/${loop.maxRounds}`
           : `停止予約中 (${loop.round}/${loop.maxRounds} 完了後停止)`;
+        if (loop.transitioning) {
+          wakeLoopReady(loop);
+        }
         notifyLoopChange(loop);
         notifyChange();
         return true;
@@ -3396,6 +3509,7 @@
       loop.statusText = isEn
         ? `Stopped immediately (${loop.round}/${loop.maxRounds})`
         : `即時中断 (${loop.round}/${loop.maxRounds})`;
+      wakeLoopReady(loop);
       releaseLoopBuffers(loop);
       notifyLoopChange(loop);
       notifyChange();
@@ -4277,16 +4391,6 @@
     }
 
     function updateHeaderUI(isAgentMode) {
-      const hiddenInHeader = [
-        'btn-pty-link-to-left',
-        'btn-pty-done-next',
-        'btn-pty-sleep',
-        'btn-pty-relay'
-      ];
-      for (let i = 0; i < hiddenInHeader.length; i++) {
-        const b = getById(hiddenInHeader[i]);
-        if (b) b.classList.add('hidden');
-      }
       const essentialIds = [
         'btn-pty-copy-to-left',
         'btn-pty-summarize-to-left'
@@ -4481,8 +4585,7 @@
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
           if (ctrl.selectSession) ctrl.selectSession(target.id);
-          const btn = getById('btn-pty-link-to-left');
-          if (btn) btn.click();
+          linkActiveSessionToLeftNote(ctrl);
         });
         bindAgentCtx('agent-ctx-done-next', () => {
           hideMenus();
@@ -4490,8 +4593,7 @@
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
           if (ctrl.selectSession) ctrl.selectSession(target.id);
-          const btn = getById('btn-pty-done-next');
-          if (btn) btn.click();
+          recordDoneNextToLeftNote(ctrl);
         });
         bindAgentCtx('agent-ctx-relay', () => {
           hideMenus();
@@ -4499,8 +4601,7 @@
           agentContextMenuTargetId = null;
           if (!ctrl || !target) return;
           if (ctrl.selectSession) ctrl.selectSession(target.id);
-          const btn = getById('btn-pty-relay');
-          if (btn) btn.click();
+          relayActiveSessionOutput(ctrl);
         });
         bindAgentCtx('agent-ctx-loop-start', async () => {
           hideMenus();
@@ -4854,39 +4955,6 @@
           ctrl.stopLoop(loop.id, !!loop.stopRequested);
         }
       });
-      wireHeaderBtn('btn-pty-link-to-left', true, () => {
-        const ctrl = ensureCtrl();
-        const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        if (act) insertTextIntoLeftNote(formatNoteAnchor(act));
-      });
-      wireHeaderBtn('btn-pty-done-next', true, () => {
-        const ctrl = ensureCtrl();
-        const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        if (act) {
-          const out = ctrl.readActiveOutput(40);
-          const loopMeta = ctrl.getLoopForSession ? ctrl.getLoopForSession(act.id) : null;
-          insertTextIntoLeftNote(formatDoneNextBlock(act, out, loopMeta, getBridgeLang()));
-        }
-      });
-      wireHeaderBtn('btn-pty-sleep', false, () => {
-        const ctrl = ensureCtrl();
-        const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        if (act && ctrl.sleepSession) ctrl.sleepSession(act.id);
-      });
-      wireHeaderBtn('btn-pty-relay', true, () => {
-        const ctrl = ensureCtrl();
-        if (!ctrl) return;
-        const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
-        const others = (ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : []).filter((s) => s.running && (!act || s.id !== act.id));
-        if (others.length === 0) {
-          notifyMessage(t('agentRelayNoTarget', 'Open another agent session to relay output'), 3000);
-          return;
-        }
-        const out = ctrl.readActiveOutput(60);
-        if (!out) return;
-        const target = others[0];
-        if (target) ctrl.relayToSession(target.id, out);
-      });
       wireHeaderBtn('btn-pty-mermaid-preview', false, () => {
         if (typeof cfg.renderMermaidOverlay === 'function') cfg.renderMermaidOverlay();
       });
@@ -4913,6 +4981,36 @@
           insertTextIntoLeftNote('```\n' + out + '\n```');
         }
       });
+    }
+
+    function linkActiveSessionToLeftNote(ctrlOverride) {
+      const ctrl = ctrlOverride || ensureCtrl();
+      const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+      if (act) insertTextIntoLeftNote(formatNoteAnchor(act));
+    }
+
+    function recordDoneNextToLeftNote(ctrlOverride) {
+      const ctrl = ctrlOverride || ensureCtrl();
+      const act = ctrl && ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+      if (!act) return;
+      const out = ctrl.readActiveOutput(40);
+      const loopMeta = ctrl.getLoopForSession ? ctrl.getLoopForSession(act.id) : null;
+      insertTextIntoLeftNote(formatDoneNextBlock(act, out, loopMeta, getBridgeLang()));
+    }
+
+    function relayActiveSessionOutput(ctrlOverride) {
+      const ctrl = ctrlOverride || ensureCtrl();
+      if (!ctrl) return;
+      const act = ctrl.getActiveSession ? ctrl.getActiveSession() : null;
+      const others = (ctrl.getSessionsMeta ? ctrl.getSessionsMeta() : []).filter((s) => s.running && (!act || s.id !== act.id));
+      if (others.length === 0) {
+        notifyMessage(t('agentRelayNoTarget', 'Open another agent session to relay output'), 3000);
+        return;
+      }
+      const out = ctrl.readActiveOutput(60);
+      if (!out) return;
+      const target = others[0];
+      if (target) ctrl.relayToSession(target.id, out);
     }
 
     function listLoops() {

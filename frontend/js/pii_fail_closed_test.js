@@ -39,7 +39,7 @@ assert.ok(appSrc.includes('window.__onLLMResult = function (reqId, resultText, e
 // and dispatchProtectedQueryLLM from app.js and execute them in an isolated sandbox.
 
 const fnFormatDestination = extractFunctionSource(appSrc, 'function formatPiiDestinationLabel(');
-const fnRenderPiiStatus = extractFunctionSource(appSrc, 'function renderPiiStatus(');
+const fnRefreshStatusAI = extractFunctionSource(appSrc, 'function refreshStatusAI(');
 const fnBuildCategorySummary = extractFunctionSource(appSrc, 'function buildPiiCategorySummary(');
 const fnFormatCategoryCount = extractFunctionSource(appSrc, 'function formatPiiCategoryCountLabel(');
 const fnFormatCategoryBreakdown = extractFunctionSource(appSrc, 'function formatPiiCategoryBreakdown(');
@@ -386,24 +386,35 @@ async function runRoutedScenario(opts) {
     console.log('PASS: empty baseUrl fails closed to cloud PII masking and resolves default cloud hosts');
   }
 
-  // 4. renderPiiStatus handles unconfigured config.text cleanly without showing #stat-pii
+  // 4. refreshStatusAI handles unconfigured, cloud-default, and local configs cleanly on #stat-ai
   {
-    const classes = new Set(['hidden']);
+    const classes = new Set();
     const attrs = {};
-    const statPii = {
+    const statAi = {
       title: '',
+      textContent: '',
+      style: { setProperty() {}, removeProperty() {} },
       classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
         toggle: (name, force) => {
           if (force) classes.add(name);
           else classes.delete(name);
         }
       },
-      setAttribute: (k, v) => { attrs[k] = String(v); }
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; }
     };
+    let configured = false;
+    let piiActive = true;
     const statusSandbox = {
+      window: {},
+      document: { getElementById: (id) => (id === 'stat-ai' ? statAi : null) },
       config: { text: { provider: '', baseUrl: '', model: '' } },
-      statPii,
-      isPiiMaskActive: () => true,
+      getActiveModelDownload: () => null,
+      isLlmConfigured: () => configured,
+      isPiiMaskActive: () => piiActive,
       t: (k) => k,
       URL,
       String,
@@ -411,27 +422,39 @@ async function runRoutedScenario(opts) {
     };
     vm.createContext(statusSandbox);
     vm.runInContext(
-      [fnIsCloudEndpoint, fnRenderPiiStatus].join('\n\n') +
-      '\nthis.renderPiiStatus = renderPiiStatus;\nthis.isCloudEndpoint = isCloudEndpoint;',
+      [fnIsCloudEndpoint, fnRefreshStatusAI].join('\n\n') +
+      '\nthis.refreshStatusAI = refreshStatusAI;\nthis.isCloudEndpoint = isCloudEndpoint;',
       statusSandbox
     );
 
-    // Unconfigured: isCloudEndpoint fails closed (true), but #stat-pii stays hidden
+    // Unconfigured: isCloudEndpoint fails closed (true), but #stat-ai omits data-pii
     assert.strictEqual(statusSandbox.isCloudEndpoint(statusSandbox.config.text), true);
-    statusSandbox.renderPiiStatus();
-    assert.strictEqual(classes.has('hidden'), true, 'renderPiiStatus must hide #stat-pii when config.text is completely unconfigured');
+    configured = false;
+    statusSandbox.refreshStatusAI();
+    assert.strictEqual(statAi.getAttribute('data-pii'), null, 'refreshStatusAI must omit data-pii when config.text is unconfigured');
 
-    // Configured cloud provider with empty baseUrl: #stat-pii becomes visible
+    // Configured cloud provider with empty baseUrl: #stat-ai exposes data-pii="on" / "off"
+    configured = true;
     statusSandbox.config.text = { provider: 'openai', baseUrl: '', model: 'gpt-4o-mini' };
-    statusSandbox.renderPiiStatus();
-    assert.strictEqual(classes.has('hidden'), false, 'renderPiiStatus must show #stat-pii for configured empty-baseUrl cloud provider');
+    statusSandbox.refreshStatusAI();
+    assert.strictEqual(statAi.getAttribute('data-pii'), 'on', 'refreshStatusAI must set data-pii="on" for configured empty-baseUrl cloud provider');
+    assert.strictEqual(statAi.title, 'statAiTitleCloudPiiOn');
+    assert.strictEqual(statAi.getAttribute('aria-label'), 'statAiAriaCloudPiiOn');
 
-    // Configured local ollama with empty baseUrl: #stat-pii stays hidden
+    piiActive = false;
+    statusSandbox.refreshStatusAI();
+    assert.strictEqual(statAi.getAttribute('data-pii'), 'off', 'refreshStatusAI must set data-pii="off" when cloud masking is disabled');
+    assert.strictEqual(statAi.title, 'statAiTitleCloudPiiOff');
+    assert.strictEqual(statAi.getAttribute('aria-label'), 'statAiAriaCloudPiiOff');
+
+    // Configured local ollama with empty baseUrl: #stat-ai omits data-pii
+    piiActive = true;
     statusSandbox.config.text = { provider: 'ollama', baseUrl: '', model: 'qwen2.5:7b' };
-    statusSandbox.renderPiiStatus();
-    assert.strictEqual(classes.has('hidden'), true, 'renderPiiStatus must hide #stat-pii for local ollama provider');
+    statusSandbox.refreshStatusAI();
+    assert.strictEqual(statAi.getAttribute('data-pii'), null, 'refreshStatusAI must omit data-pii for local ollama provider');
+    assert.strictEqual(statAi.getAttribute('aria-label'), null, 'refreshStatusAI must clear cloud aria-label for local ollama provider');
 
-    console.log('PASS: renderPiiStatus handles unconfigured, cloud-default, and local configs cleanly');
+    console.log('PASS: refreshStatusAI handles unconfigured, cloud-default, and local configs cleanly');
   }
 
   // --- Cloud autocomplete PII masking, fail-closed, local bypass, and unmasking ---
