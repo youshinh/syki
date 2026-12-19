@@ -69,17 +69,24 @@ function Get-TreeMem([int]$rootPid) {
   }
 }
 
-function Wait-AppReady([int]$timeoutMs = 15000) {
+function Format-ExitCodeHex([int]$code) {
+  $u32 = [BitConverter]::ToUInt32([BitConverter]::GetBytes($code), 0)
+  return ('0x{0:X8}' -f $u32)
+}
+
+function Invoke-CliStep([string]$phase, [string[]]$cliArgs) {
   $prevErr = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try {
-    $sw = [Diagnostics.Stopwatch]::StartNew()
-    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
-      $out = (& $cli ui state 2>&1 | Out-String)
-      if ($LASTEXITCODE -eq 0 -and $out -match 'preview') {
-        return [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+    $output = (& $cli @cliArgs 2>&1 | Out-String).Trim()
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+      return [ordered]@{
+        phase = $phase
+        args = ($cliArgs -join ' ')
+        exitCode = $code
+        output = $output
       }
-      Start-Sleep -Milliseconds 15
     }
     return $null
   } finally {
@@ -87,21 +94,104 @@ function Wait-AppReady([int]$timeoutMs = 15000) {
   }
 }
 
+function Wait-AppReady(
+  [System.Diagnostics.Process]$proc,
+  [int]$timeoutMs = 15000,
+  [string]$phase = 'ready'
+) {
+  $prevErr = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+      if ($null -ne $proc) {
+        $proc.Refresh()
+        if ($proc.HasExited) {
+          $exitCode = [int]$proc.ExitCode
+          return [ordered]@{
+            ms = $null
+            status = 'exited'
+            phase = $phase
+            exitCode = $exitCode
+            exitCodeHex = (Format-ExitCodeHex $exitCode)
+          }
+        }
+      }
+      $out = (& $cli ui state 2>&1 | Out-String)
+      if ($LASTEXITCODE -eq 0 -and $out -match 'preview') {
+        return [ordered]@{
+          ms = [Math]::Round($sw.Elapsed.TotalMilliseconds, 1)
+          status = 'ready'
+          phase = $phase
+          exitCode = $null
+          exitCodeHex = $null
+        }
+      }
+      if ($null -ne $proc) {
+        $proc.Refresh()
+        if ($proc.HasExited) {
+          $exitCode = [int]$proc.ExitCode
+          return [ordered]@{
+            ms = $null
+            status = 'exited'
+            phase = $phase
+            exitCode = $exitCode
+            exitCodeHex = (Format-ExitCodeHex $exitCode)
+          }
+        }
+      }
+      Start-Sleep -Milliseconds 15
+    }
+    return [ordered]@{
+      ms = $null
+      status = 'timeout'
+      phase = $phase
+      exitCode = $null
+      exitCodeHex = $null
+    }
+  } finally {
+    $ErrorActionPreference = $prevErr
+  }
+}
+
 $guiProc = $null
+$processFailure = $null
+$cliErrors = @()
 try {
   # 1. Cold-profile app_ready
   $guiProc = Start-Process -FilePath $gui -PassThru
-  $coldReadyMs = Wait-AppReady 15000
+  $coldWait = Wait-AppReady $guiProc 15000 'cold'
+  $coldReadyMs = $coldWait.ms
+  if ($coldWait.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $coldWait.phase
+      status = $coldWait.status
+      exitCode = $coldWait.exitCode
+      exitCodeHex = $coldWait.exitCodeHex
+    }
+  }
   Stop-Process -Id $guiProc.Id -Force -ErrorAction SilentlyContinue
   $guiProc = $null
   Start-Sleep -Milliseconds 400
 
   # 2. Warm-profile app_ready (3 runs, keep the 3rd running)
   $warmRuns = @()
+  $warmStatus = 'ready'
   for ($i = 0; $i -lt 3; $i++) {
     $guiProc = Start-Process -FilePath $gui -PassThru
-    $ms = Wait-AppReady 15000
-    $warmRuns += $ms
+    $warmWait = Wait-AppReady $guiProc 15000 ("warm[$i]")
+    $warmRuns += $warmWait.ms
+    if ($warmWait.status -ne 'ready' -and $warmStatus -eq 'ready') {
+      $warmStatus = $warmWait.status
+    }
+    if ($warmWait.status -eq 'exited' -and $null -eq $processFailure) {
+      $processFailure = [ordered]@{
+        phase = $warmWait.phase
+        status = $warmWait.status
+        exitCode = $warmWait.exitCode
+        exitCodeHex = $warmWait.exitCodeHex
+      }
+    }
     if ($i -lt 2) {
       Stop-Process -Id $guiProc.Id -Force -ErrorAction SilentlyContinue
       $guiProc = $null
@@ -114,22 +204,44 @@ try {
   Start-Sleep -Milliseconds 1500
   $attachedMem = Get-TreeMem $guiProc.Id
 
-  & $cli ui hide *> $null
+  $cliErr = Invoke-CliStep 'suspend_hide' @('ui', 'hide')
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
   Start-Sleep -Milliseconds 1200
   $suspendedMem = Get-TreeMem $guiProc.Id
 
   # Measure SuspendedLowMem wake (WebView2 still attached)
-  & $cli ui activate *> $null
-  $suspendedWakeMs = Wait-AppReady 5000
+  $cliErr = Invoke-CliStep 'suspend_activate' @('ui', 'activate')
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
+  $suspendedWakeWait = Wait-AppReady $guiProc 5000 'suspendedWake'
+  $suspendedWakeMs = $suspendedWakeWait.ms
+  if ($suspendedWakeWait.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $suspendedWakeWait.phase
+      status = $suspendedWakeWait.status
+      exitCode = $suspendedWakeWait.exitCode
+      exitCodeHex = $suspendedWakeWait.exitCodeHex
+    }
+  }
 
   # Re-hide and wait past SYKI_IDLE_DETACH_MS (2500ms) for full WebView2 detach
-  & $cli ui hide *> $null
+  $cliErr = Invoke-CliStep 'detach_hide' @('ui', 'hide')
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
   Start-Sleep -Milliseconds 4200
   $detachedMem = Get-TreeMem $guiProc.Id
 
   # Measure Detached reattach wake (WebView2 recreated from scratch)
-  & $cli ui activate *> $null
-  $reattachWakeMs = Wait-AppReady 15000
+  $cliErr = Invoke-CliStep 'reattach_activate' @('ui', 'activate')
+  if ($null -ne $cliErr) { $cliErrors += $cliErr }
+  $reattachWakeWait = Wait-AppReady $guiProc 15000 'reattachWake'
+  $reattachWakeMs = $reattachWakeWait.ms
+  if ($reattachWakeWait.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $reattachWakeWait.phase
+      status = $reattachWakeWait.status
+      exitCode = $reattachWakeWait.exitCode
+      exitCodeHex = $reattachWakeWait.exitCodeHex
+    }
+  }
   $reattachedMem = Get-TreeMem $guiProc.Id
 
   $sykiExeMb = [Math]::Round((Get-Item $gui).Length / 1MB, 2)
@@ -147,6 +259,14 @@ try {
     detached = $detachedMem
     reattachWakeMs = $reattachWakeMs
     reattached = $reattachedMem
+    processExit = $processFailure
+    phaseStatus = [ordered]@{
+      cold = $coldWait.status
+      warm = $warmStatus
+      suspendedWake = $suspendedWakeWait.status
+      reattachWake = $reattachWakeWait.status
+    }
+    cliErrors = $cliErrors
   }
   $jsonText = $result | ConvertTo-Json -Depth 4
   if ($OutJson) {
