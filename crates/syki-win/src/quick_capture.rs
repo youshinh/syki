@@ -1666,62 +1666,102 @@ struct DrawItemStruct {
     item_data: usize,
 }
 
-/// Saves text + optional PNG snapshots to today's daily scrap and emits `host:openFile`.
-fn load_vision_ocr_config(data_dir: &Path) -> Option<(crate::llm::LlmConfig, String)> {
-    let raw = std::fs::read_to_string(data_dir.join("config.json")).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let vision = val.get("vision")?;
-    let base_url = vision
-        .get("baseUrl")
+fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {
+    obj.and_then(|m| m.get(key))
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("")
-        .trim()
-        .to_string();
-    let model = vision
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let mut api_key = vision
-        .get("apiKey")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if api_key.is_empty() {
-        api_key = val
-            .pointer("/text/apiKey")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-    }
-    let is_local = base_url.contains("localhost") || base_url.contains("127.0.0.1");
-    if api_key.is_empty() && !is_local {
+        .to_string()
+}
+
+fn is_loopback_api_host(normalized_host: &str) -> bool {
+    let bare_host = if let Some(rest) = normalized_host.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            "[::1]"
+        } else if let Some(port) = rest.strip_prefix(':') {
+            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+                "[::1]"
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    } else {
+        match normalized_host.split_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                h
+            }
+            None => normalized_host,
+        }
+    };
+    matches!(bare_host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn resolve_vision_ocr_config(val: &serde_json::Value) -> Option<(crate::llm::LlmConfig, String)> {
+    let vision_obj = val.get("vision").and_then(|v| v.as_object())?;
+    let provider = json_str_field(Some(vision_obj), "provider");
+    let base_url = json_str_field(Some(vision_obj), "baseUrl");
+    let model = json_str_field(Some(vision_obj), "model");
+    let api_key = json_str_field(Some(vision_obj), "apiKey");
+    if provider.is_empty() && base_url.is_empty() && model.is_empty() && api_key.is_empty() {
         return None;
     }
-    let prompt = vision
+
+    let mut cfg = crate::llm::LlmConfig {
+        provider,
+        base_url,
+        model,
+        api_key,
+        ..Default::default()
+    };
+
+    let vision_host = crate::llm::normalize_api_host(&cfg.resolved_base_url());
+
+    if cfg.api_key.is_empty() {
+        let text_obj = val.get("text").and_then(|v| v.as_object());
+        let text_api_key = json_str_field(text_obj, "apiKey");
+        if !text_api_key.is_empty() {
+            let text_cfg = crate::llm::LlmConfig {
+                provider: json_str_field(text_obj, "provider"),
+                base_url: json_str_field(text_obj, "baseUrl"),
+                ..Default::default()
+            };
+            let text_host = crate::llm::normalize_api_host(&text_cfg.resolved_base_url());
+            if vision_host.is_some() && vision_host == text_host {
+                cfg.api_key = text_api_key;
+            }
+        }
+    }
+
+    let is_local = vision_host.as_deref().is_some_and(is_loopback_api_host);
+    if cfg.api_key.is_empty() && !is_local {
+        return None;
+    }
+
+    let prompt = vision_obj
         .get("prompt")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Transcribe the content of this image into structured Markdown.")
         .to_string();
-    let cfg = crate::llm::LlmConfig {
-        provider: if base_url.contains("googleapis.com") || model.starts_with("gemini") {
-            "gemini".to_string()
-        } else if is_local && base_url.contains("11434") {
-            "ollama".to_string()
-        } else {
-            String::new()
-        },
-        base_url,
-        model,
-        api_key,
-        ..Default::default()
-    };
+
     Some((cfg, prompt))
+}
+
+fn load_vision_ocr_config(data_dir: &Path) -> Option<(crate::llm::LlmConfig, String)> {
+    let config_path = data_dir.join("config.json");
+    let raw = JsonConfigStore::new(&config_path)
+        .load_resolved_json()
+        .ok()
+        .or_else(|| std::fs::read_to_string(&config_path).ok())?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    resolve_vision_ocr_config(&val)
 }
 
 fn emit_open_scrap(
@@ -5875,6 +5915,232 @@ mod tests {
             decide_edit_keydown_action(VK_RETURN.0, true, flag.load(Ordering::Acquire), false),
             EditKeyAction::TriggerSave
         );
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_skips_empty_vision_even_with_text_api_key() {
+        let missing_vision = serde_json::json!({
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&missing_vision).is_none());
+
+        let empty_vision = serde_json::json!({
+            "vision": {
+                "provider": "  ",
+                "baseUrl": "",
+                "model": "",
+                "apiKey": "",
+                "prompt": "Custom prompt only"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&empty_vision).is_none());
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_blocks_default_gemini_and_cross_host_key_borrowing() {
+        // Default frontend config seeds Gemini baseUrl with blank apiKey while text has OpenAI key.
+        let default_gemini = serde_json::json!({
+            "vision": {
+                "baseUrl": "https://generativelanguage.googleapis.com",
+                "model": "gemini-flash-lite-latest",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&default_gemini).is_none());
+
+        // Different providers with blank baseUrls resolve to different hosts -> no borrow.
+        let diff_providers = serde_json::json!({
+            "vision": { "provider": "anthropic", "baseUrl": "", "apiKey": "" },
+            "text": { "provider": "openai", "baseUrl": "", "apiKey": "sk-openai-secret" }
+        });
+        assert!(resolve_vision_ocr_config(&diff_providers).is_none());
+
+        // Spoofed userinfo host must not borrow text.apiKey.
+        let spoofed = serde_json::json!({
+            "vision": {
+                "baseUrl": "https://api.openai.com@evil.example/v1",
+                "model": "gpt-4o",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&spoofed).is_none());
+
+        // Malformed URLs on both slots must fail closed.
+        let malformed = serde_json::json!({
+            "vision": { "baseUrl": "://bad", "apiKey": "" },
+            "text": { "baseUrl": "://bad", "apiKey": "sk-secret" }
+        });
+        assert!(resolve_vision_ocr_config(&malformed).is_none());
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_allows_same_host_borrowing_and_preserves_provider() {
+        // Normalized host parity (case + default port) borrows text.apiKey.
+        let same_host = serde_json::json!({
+            "vision": {
+                "baseUrl": "https://API.OPENAI.COM:443/v1/",
+                "model": "gpt-4o",
+                "apiKey": "",
+                "prompt": "Read receipt"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (cfg, prompt) = resolve_vision_ocr_config(&same_host).expect("same-host vision config");
+        assert_eq!(cfg.api_key, "sk-openai-secret");
+        assert_eq!(cfg.model, "gpt-4o");
+        assert_eq!(cfg.resolved_provider(), "openai");
+        assert_eq!(prompt, "Read receipt");
+
+        // Explicit vision.provider is preserved verbatim and not overwritten by heuristics.
+        let anthropic = serde_json::json!({
+            "vision": {
+                "provider": "anthropic",
+                "baseUrl": "https://api.anthropic.com/v1",
+                "model": "claude-3-5-sonnet-latest",
+                "apiKey": "sk-ant-secret"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (cfg, _) =
+            resolve_vision_ocr_config(&anthropic).expect("explicit anthropic vision config");
+        assert_eq!(cfg.provider, "anthropic");
+        assert_eq!(cfg.resolved_provider(), "anthropic");
+        assert_eq!(cfg.api_key, "sk-ant-secret");
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_validates_loopback_hosts_strictly() {
+        // Exact loopback hosts (localhost, 127.0.0.1, [::1]) allow keyless OCR without borrowing remote text keys.
+        for base_url in [
+            "http://localhost:11434",
+            "http://127.0.0.1:11434",
+            "http://[::1]:11434",
+            "http://[::1]",
+        ] {
+            let local_val = serde_json::json!({
+                "vision": {
+                    "baseUrl": base_url,
+                    "model": "llava",
+                    "apiKey": ""
+                },
+                "text": {
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-openai-secret"
+                }
+            });
+            let (cfg, _) = resolve_vision_ocr_config(&local_val)
+                .unwrap_or_else(|| panic!("expected loopback URL {base_url} to be allowed"));
+            assert!(
+                cfg.api_key.is_empty(),
+                "loopback URL {base_url} must not borrow remote text.apiKey"
+            );
+        }
+
+        // Provider "ollama" with blank baseUrl resolves to http://127.0.0.1:11434 and is allowed keyless.
+        let ollama_provider = serde_json::json!({
+            "vision": {
+                "provider": "ollama",
+                "baseUrl": "",
+                "model": "llava",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (cfg, _) =
+            resolve_vision_ocr_config(&ollama_provider).expect("ollama provider keyless config");
+        assert_eq!(cfg.provider, "ollama");
+        assert_eq!(cfg.resolved_provider(), "ollama");
+        assert_eq!(cfg.resolved_base_url(), "http://127.0.0.1:11434");
+        assert!(cfg.api_key.is_empty());
+
+        // Spoofed or malformed loopback-looking URLs must be rejected when keyless.
+        for spoofed_url in [
+            "https://localhost.evil.com/v1",
+            "https://evil.com/localhost",
+            "https://127.0.0.1@evil.com/v1",
+            "https://127.0.0.1.evil.com/v1",
+            "http://[::1].evil.com/v1",
+            "://localhost",
+        ] {
+            let val = serde_json::json!({
+                "vision": {
+                    "baseUrl": spoofed_url,
+                    "model": "llava",
+                    "apiKey": ""
+                },
+                "text": {
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-openai-secret"
+                }
+            });
+            assert!(
+                resolve_vision_ocr_config(&val).is_none(),
+                "spoofed loopback URL {spoofed_url} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn load_vision_ocr_config_reads_config_json_from_data_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-vision-cfg-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing config.json -> None.
+        assert!(load_vision_ocr_config(&dir).is_none());
+
+        // Same-host config on disk -> Some with borrowed key.
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::json!({
+                "vision": {
+                    "provider": "gemini",
+                    "baseUrl": "https://generativelanguage.googleapis.com",
+                    "model": "gemini-2.5-flash",
+                    "apiKey": ""
+                },
+                "text": {
+                    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "apiKey": "AIza-shared-key"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (cfg, _) = load_vision_ocr_config(&dir).expect("disk vision config");
+        assert_eq!(cfg.provider, "gemini");
+        assert_eq!(cfg.api_key, "AIza-shared-key");
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
