@@ -120,13 +120,15 @@
 
   // Where the popover goes: its right edge on the trigger's right edge, just above the status bar, and never off the window.
   // Returns CSS px for `right` and `bottom` of a position:fixed box, and the width it will have.
-  function place(triggerRect, viewport, popWidth) {
+  function place(triggerRect, viewport, popWidth, opts) {
     const vw = viewport.width;
     const width = Math.min(popWidth, Math.max(0, vw - 2 * MARGIN));
     let right = vw - triggerRect.right;
     if (right < MARGIN) right = MARGIN;
     if (vw - right - width < MARGIN) right = Math.max(MARGIN, vw - width - MARGIN);
-    return { right: right, bottom: viewport.height - triggerRect.top + GAP, width: width };
+    const minBottom = opts && typeof opts.minBottom === 'number' && Number.isFinite(opts.minBottom) ? opts.minBottom : 0;
+    const bottom = Math.max(viewport.height - triggerRect.top + GAP, minBottom);
+    return { right: right, bottom: bottom, width: width };
   }
 
   // A message on one line, at most `max` characters (a provider's error can be several lines of JSON).
@@ -436,17 +438,45 @@
       close({ focus: doc.activeElement === doc.body || (pop && pop.contains(doc.activeElement)) });
     }
 
+    function getBottomLayout() {
+      const ov = (win && win.ChromeOverlay) || global.ChromeOverlay;
+      return ov && ov.bottomLayout ? ov.bottomLayout : null;
+    }
+
+    function registerWithLayout() {
+      const layout = getBottomLayout();
+      if (!layout || typeof layout.register !== 'function') return;
+      layout.register(POP_ID, {
+        priority: 20,
+        group: 'right-popover',
+        getEl: function () { return pop; },
+        isOpen: function () { return open; },
+        close: function () { close({ focus: false }); },
+        baseBottom: function (liveBottom) {
+          if (!win || !trigger || typeof trigger.getBoundingClientRect !== 'function') {
+            return (liveBottom || 0) + GAP;
+          }
+          const rect = trigger.getBoundingClientRect();
+          const box = place(rect, { width: win.innerWidth, height: win.innerHeight }, POP_WIDTH, { minBottom: (liveBottom || 0) + GAP });
+          return box.bottom;
+        }
+      });
+    }
+
     function onResize() {
       if (open) position();
     }
 
     function position() {
       if (!pop || !win) return;
+      const layout = getBottomLayout();
+      const liveBottom = layout && typeof layout.getBottomInset === 'function' ? layout.getBottomInset() : 0;
       const rect = trigger.getBoundingClientRect();
-      const box = place(rect, { width: win.innerWidth, height: win.innerHeight }, POP_WIDTH);
+      const box = place(rect, { width: win.innerWidth, height: win.innerHeight }, POP_WIDTH, { minBottom: liveBottom + GAP });
       pop.style.right = box.right + 'px';
       pop.style.bottom = box.bottom + 'px';
       pop.style.width = box.width + 'px';
+      if (layout && typeof layout.recalculate === 'function') layout.recalculate();
     }
 
     function openPop() {
@@ -461,10 +491,13 @@
         return;
       }
       if (!pop) build();
+      registerWithLayout();
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen(POP_ID);
       drawPop();
       pop.classList.remove('hidden');
-      position();
       open = true;
+      position();
       lastKey = '';
       drawItem();
       doc.addEventListener('pointerdown', onDocPress, true);
@@ -483,6 +516,8 @@
       if (win && win.removeEventListener) win.removeEventListener('resize', onResize);
       lastKey = '';
       drawItem();
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose(POP_ID);
       if (opts && opts.focus && trigger.focus) trigger.focus();
     }
 
