@@ -6850,8 +6850,10 @@
   }
 
   // Intercept all in-preview link clicks to prevent in-webview navigation
-  [previewPane, secondaryPreviewPane].forEach(pane => {
-    if (!pane) return;
+  const boundPreviewLinkPanes = new WeakSet();
+  function bindPreviewLinkInterceptor(pane) {
+    if (!pane || boundPreviewLinkPanes.has(pane)) return;
+    boundPreviewLinkPanes.add(pane);
     pane.addEventListener('click', async (e) => {
       const link = e.target.closest('a');
       if (link && (link.href || link.getAttribute('href'))) {
@@ -6861,7 +6863,7 @@
         if (trimmedHref.startsWith('#')) {
           const targetId = trimmedHref.slice(1);
           if (targetId) {
-            scrollPreviewToAnchor(pane, targetId, { smooth: true });
+            scrollPreviewToAnchor(pane, targetId, { smooth: true, focusTarget: true });
           }
           return;
         }
@@ -6928,7 +6930,9 @@
         }
       }
     });
-  });
+  }
+  bindPreviewLinkInterceptor(previewPane);
+  bindPreviewLinkInterceptor(secondaryPreviewPane);
 
   // The printer button of the preview. On Windows it opens the print panel (print_panel.js: the pages as they will be printed beside
   // their settings, then "Save as PDF" or "Print..."; WebView2 makes the PDF). On a Mac it opens the system's own print dialog
@@ -7195,6 +7199,7 @@
   let previewScrollRaf = 0;
   function bindSecondaryPreviewListeners() {
     if (!secondaryPreviewPane) return;
+    if (typeof bindPreviewLinkInterceptor === 'function') bindPreviewLinkInterceptor(secondaryPreviewPane);
     ['wheel', 'touchstart', 'touchmove', 'keydown'].forEach((type) => secondaryPreviewPane.addEventListener(type, () => markPreviewUser(false), { passive: true }));
     secondaryPreviewPane.addEventListener('pointerdown', () => markPreviewUser(true), { passive: true });
     secondaryPreviewPane.addEventListener('scroll', () => {
@@ -18343,6 +18348,35 @@ OUTPUT FORMAT:
     } else {
       pane.scrollTop = nextTop;
     }
+    const focusTarget = !opts || opts.focusTarget !== false;
+    if (focusTarget && typeof target.focus === 'function') {
+      const hasTabIndex = (typeof target.hasAttribute === 'function' && target.hasAttribute('tabindex'))
+        || (typeof target.getAttribute === 'function' && target.getAttribute('tabindex') !== null);
+      const tag = String(target.tagName || '').toUpperCase();
+      const isDisabled = !!(target.disabled || (typeof target.hasAttribute === 'function' && target.hasAttribute('disabled')));
+      const hasHref = typeof target.hasAttribute === 'function'
+        ? target.hasAttribute('href')
+        : !!(typeof target.getAttribute === 'function' && target.getAttribute('href') !== null);
+      const inputType = tag === 'INPUT'
+        ? String((typeof target.getAttribute === 'function' ? target.getAttribute('type') : target.type) || '').toLowerCase()
+        : '';
+      const contentEditable = typeof target.getAttribute === 'function' ? target.getAttribute('contenteditable') : null;
+      const isNativelyFocusable =
+        ((tag === 'A' || tag === 'AREA') && hasHref) ||
+        ((tag === 'BUTTON' || tag === 'SELECT' || tag === 'TEXTAREA') && !isDisabled) ||
+        (tag === 'INPUT' && inputType !== 'hidden' && !isDisabled) ||
+        tag === 'SUMMARY' ||
+        tag === 'IFRAME' ||
+        (contentEditable !== null && String(contentEditable).toLowerCase() !== 'false');
+      if (!hasTabIndex && !isNativelyFocusable && typeof target.setAttribute === 'function') {
+        target.setAttribute('tabindex', '-1');
+      }
+      try {
+        target.focus({ preventScroll: true });
+      } catch (e) {
+        try { target.focus(); } catch (e2) { /* ignore focus errors in legacy/detached WebViews */ }
+      }
+    }
     return true;
   }
 
@@ -18359,9 +18393,9 @@ OUTPUT FORMAT:
       gotoLineNumber(heading.line);
     }
     if (view === 'side' && secondaryPreviewPane) {
-      scrollPreviewToAnchor(secondaryPreviewPane, heading.slug, { smooth: true });
+      scrollPreviewToAnchor(secondaryPreviewPane, heading.slug, { smooth: true, focusTarget: false });
     } else if (view === 'preview' && previewPane) {
-      scrollPreviewToAnchor(previewPane, heading.slug, { smooth: true });
+      scrollPreviewToAnchor(previewPane, heading.slug, { smooth: true, focusTarget: true });
     }
 
   }
