@@ -736,7 +736,7 @@ fn transcribe_and_emit_snapshot(
         timestamp_fmt,
         write_atomic_bytes,
         |dir, wav_path, cfg_json| {
-            speech::transcribe_cached_file_with_config(dir, wav_path, cfg_json, true)
+            speech::transcribe_cached_file_outcome_with_config(dir, wav_path, cfg_json, true)
         },
     );
 }
@@ -755,7 +755,7 @@ fn transcribe_and_emit_snapshot_with_ops<FWrite, EWrite, FTranscribe>(
 ) where
     FWrite: FnOnce(&Path, &[u8]) -> Result<(), EWrite>,
     EWrite: std::fmt::Display,
-    FTranscribe: FnOnce(&Path, &Path, &str) -> Result<String, String>,
+    FTranscribe: FnOnce(&Path, &Path, &str) -> speech::TranscriptionOutcome,
 {
     let wav = mix_streams_to_wav_16k(
         &snapshot.loopback,
@@ -801,11 +801,22 @@ fn transcribe_and_emit_snapshot_with_ops<FWrite, EWrite, FTranscribe>(
     } else {
         trimmed_cfg.to_string()
     };
-    let (text, error, cache_out) = match transcribe(data_dir, &wav_path, &effective_cfg_json) {
-        Ok(t) => (t, String::new(), String::new()),
-        Err(e) => (String::new(), e, wav_path.to_string_lossy().into_owned()),
-    };
-    emit_voice_result(sender, req_id, &text, &error, &cache_out);
+    let mut outcome = transcribe(data_dir, &wav_path, &effective_cfg_json);
+    if outcome.is_success() {
+        outcome.cache_path.clear();
+    } else if wav_path.is_file() {
+        if outcome.cache_path.is_empty() || !Path::new(&outcome.cache_path).is_file() {
+            outcome.cache_path = wav_path.to_string_lossy().into_owned();
+        }
+    } else {
+        outcome.cache_path.clear();
+    }
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "voice:result".to_string(),
+            payload: outcome.to_voice_result_payload(req_id, ""),
+        });
+    }
 }
 
 const MAX_PENDING_REAPS: usize = 16;
@@ -1508,7 +1519,7 @@ impl MeetingRecorder {
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) {
         let snapshot = {
-            let guard = self.active.lock().expect("recorder mutex");
+            let mut guard = self.active.lock().expect("recorder mutex");
             match &*guard {
                 RecorderState::Active(r) => Some(AudioSnapshot {
                     loopback: std::mem::take(&mut *r.lb_samples.lock().expect("lb mutex")),
@@ -1518,9 +1529,13 @@ impl MeetingRecorder {
                     mic_rate: *r.mic_rate.lock().expect("mic rate"),
                     mic_channels: *r.mic_channels.lock().expect("mic ch"),
                 }),
-                RecorderState::Idle
-                | RecorderState::Starting { .. }
-                | RecorderState::Faulted(_) => None,
+                RecorderState::Faulted(_) => {
+                    match std::mem::replace(&mut *guard, RecorderState::Idle) {
+                        RecorderState::Faulted(s) => Some(s),
+                        _ => None,
+                    }
+                }
+                RecorderState::Idle | RecorderState::Starting { .. } => None,
             }
         };
         std::thread::spawn(move || {
@@ -2642,7 +2657,7 @@ mod tests {
             write_atomic_bytes,
             move |_dir, _wav, _cfg| {
                 transcribe_called_bg.store(true, Ordering::Release);
-                Ok("should not run".to_string())
+                speech::TranscriptionOutcome::success("should not run")
             },
         );
 
@@ -2700,7 +2715,7 @@ mod tests {
             |_path, _bytes| Err(std::io::Error::other("disk full")),
             move |_dir, _wav, _cfg| {
                 transcribe_called_bg.store(true, Ordering::Release);
-                Ok("should not run".to_string())
+                speech::TranscriptionOutcome::success("should not run")
             },
         );
 
@@ -2719,6 +2734,113 @@ mod tests {
         assert!(
             !transcribe_called.load(Ordering::Acquire),
             "transcription must be skipped when write_atomic_bytes fails"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn transcribe_and_emit_snapshot_never_emits_dangling_cache_path() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-dangling-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let snapshot = AudioSnapshot {
+            loopback: vec![0.25f32; 96],
+            loopback_rate: 48_000,
+            loopback_channels: 2,
+            mic: vec![0.125f32; 48],
+            mic_rate: 48_000,
+            mic_channels: 1,
+        };
+
+        transcribe_and_emit_snapshot_with_ops(
+            snapshot,
+            &temp_dir,
+            "req-dangling",
+            "{}",
+            Some(sender),
+            "meeting",
+            "%Y%m%d-%H%M%S",
+            write_atomic_bytes,
+            |_dir, wav_path, _cfg| {
+                // Simulate cache deletion before returning an error outcome.
+                let _ = std::fs::remove_file(wav_path);
+                speech::TranscriptionOutcome::no_speech(speech::NO_SPEECH_ERROR_MSG)
+                    .with_cache_path(wav_path.to_string_lossy().into_owned())
+            },
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-dangling");
+        assert_eq!(
+            ev.payload["cachePath"], "",
+            "dangling cachePath must never be emitted when file is missing"
+        );
+        assert_eq!(ev.payload["noSpeech"], json!(true));
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn split_async_with_guard_drains_faulted_state_and_transitions_to_idle() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-fault-split-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let recorder = MeetingAudioRecorder::new();
+        {
+            let mut guard = recorder.active.lock().expect("recorder mutex");
+            *guard = RecorderState::Faulted(AudioSnapshot {
+                loopback: vec![0.2f32; 96],
+                loopback_rate: 48_000,
+                loopback_channels: 2,
+                mic: vec![0.1f32; 48],
+                mic_rate: 48_000,
+                mic_channels: 1,
+            });
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let cfg = json!({
+            "engine": "whisper-local",
+            "whisper": { "model": "haas-ja-v1.0-q8_0", "cloudFallback": false }
+        });
+
+        recorder.split_async_with_guard(
+            temp_dir.clone(),
+            "req-fault-split".to_string(),
+            cfg.to_string(),
+            Some(sender),
+            None,
+        );
+
+        assert!(
+            matches!(*recorder.active.lock().expect("mutex"), RecorderState::Idle),
+            "split_async_with_guard must transition Faulted -> Idle"
+        );
+        let ev = rx.recv_timeout(Duration::from_secs(10)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-fault-split");
+        let err = ev.payload["error"].as_str().unwrap_or("");
+        assert_ne!(
+            err, "no active meeting recording",
+            "faulted split must drain buffered audio instead of rejecting"
+        );
+        let cache_path = ev.payload["cachePath"].as_str().unwrap_or("");
+        assert!(
+            !cache_path.is_empty() && Path::new(cache_path).is_file(),
+            "buffered snapshot must be written and preserved in cache"
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);

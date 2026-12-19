@@ -294,6 +294,9 @@
       case 'meeting:check':
         if (typeof win.__onMeetingAudioCheck === 'function') win.__onMeetingAudioCheck(p.reqId, p.json);
         break;
+      case 'meeting:fault':
+        if (typeof win.__onMeetingFault === 'function') win.__onMeetingFault(p);
+        break;
       case 'media:dropped':
         if (typeof win.__onDroppedMedia === 'function') win.__onDroppedMedia(p.reqId, p.text, p.error);
         break;

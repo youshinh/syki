@@ -3902,25 +3902,16 @@ impl CoreState {
                 let task_guard = self.acquire_task_guard();
                 std::thread::spawn(move || {
                     let _task_guard = task_guard;
-                    let (text, error) = match speech::transcribe_cached_file_with_config(
+                    let outcome = speech::transcribe_cached_file_outcome_with_config(
                         &data_dir,
                         Path::new(cache_path.trim()),
                         &voice_cfg,
                         true,
-                    ) {
-                        Ok(t) => (t, String::new()),
-                        Err(e) => (String::new(), e),
-                    };
+                    );
                     if let Some(tx) = sender {
                         tx(RpcEvent {
                             topic: "voice:result".to_string(),
-                            payload: json!({
-                                "reqId": req_id,
-                                "text": text,
-                                "error": error,
-                                "cachePath": cache_path,
-                                "refineErr": ""
-                            }),
+                            payload: outcome.to_voice_result_payload(&req_id, ""),
                         });
                     }
                 });
@@ -3932,12 +3923,24 @@ impl CoreState {
             }
             "keepVoiceCache" => {
                 let cache_path = param_str(&req.params, 0, "cachePath").unwrap_or_default();
+                let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
                 let p = Path::new(cache_path.trim());
                 if let Err(e) = dialogs::validate_local_path(p) {
                     return RpcResponse::err(&req.id, e);
                 }
-                match speech::keep_voice_cache(&self.env.data_dir, p) {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
+                let note_dir_trimmed = note_dir.trim();
+                let note_dir_opt =
+                    (!note_dir_trimmed.is_empty()).then(|| Path::new(note_dir_trimmed));
+                let allowed_roots = self.authorized_drawing_roots();
+                match speech::keep_voice_cache_to_note_dir(
+                    &self.env.data_dir,
+                    p,
+                    note_dir_opt,
+                    &allowed_roots,
+                ) {
+                    Ok(res) => {
+                        RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
+                    }
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
@@ -7499,6 +7502,64 @@ mod tests {
         }
         assert!(outside.exists());
         assert!(!outside.with_extension("kept").exists());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn keep_voice_cache_returns_rel_path_and_file_url_for_note_dir_and_cache_fallback() {
+        use base64::Engine as _;
+        let (root, state) = temp_env("keep-voice-cache-contract");
+        let note_dir = root.join("notes");
+        std::fs::create_dir_all(&note_dir).expect("create note dir");
+        let note_file = note_dir.join("meeting.md");
+        std::fs::write(&note_file, "hello").expect("write note");
+        let open_resp = state.dispatch(&req("openFile", json!([note_file.to_string_lossy()])));
+        assert!(open_resp.ok, "openFile failed: {:?}", open_resp.error);
+
+        let wav = speech::encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
+        let cached =
+            speech::save_audio_to_cache(&state.env.data_dir, &b64, "audio/wav").expect("save");
+        let cached_str = cached.to_string_lossy().into_owned();
+
+        // 1. Without noteDir: marks .kept and returns { relPath: "", fileUrl: "file://..." }.
+        let kept_resp = state.dispatch(&req("keepVoiceCache", json!([&cached_str, ""])));
+        assert!(
+            kept_resp.ok,
+            "keepVoiceCache without noteDir failed: {:?}",
+            kept_resp.error
+        );
+        let kept_val = kept_resp.result.expect("result");
+        assert_eq!(kept_val["relPath"], json!(""));
+        assert!(
+            kept_val["fileUrl"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("file://"),
+            "expected fileUrl, got {kept_val:?}"
+        );
+        assert!(cached.with_extension("kept").is_file());
+
+        // 2. With authorized noteDir: copies into noteDir/assets and returns { relPath, fileUrl }.
+        let note_dir_str = note_dir.to_string_lossy().into_owned();
+        let copy_resp = state.dispatch(&req("keepVoiceCache", json!([&cached_str, &note_dir_str])));
+        assert!(
+            copy_resp.ok,
+            "keepVoiceCache with noteDir failed: {:?}",
+            copy_resp.error
+        );
+        let copy_val = copy_resp.result.expect("result");
+        let rel_path = copy_val["relPath"].as_str().unwrap_or("");
+        assert!(rel_path.starts_with("./assets/"), "relPath={rel_path}");
+        assert!(
+            copy_val["fileUrl"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("file://"),
+            "copy_val={copy_val:?}"
+        );
+        assert!(note_dir.join(rel_path.trim_start_matches("./")).is_file());
 
         let _ = std::fs::remove_dir_all(root);
     }

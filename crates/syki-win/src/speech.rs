@@ -50,6 +50,108 @@ pub struct VoiceCacheEntry {
     pub kept: bool,
 }
 
+pub const NO_SPEECH_ERROR_MSG: &str = "話し声が検出されませんでした";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TranscriptionOutcome {
+    pub text: String,
+    pub error: String,
+    pub no_speech: bool,
+    pub cache_path: String,
+    pub failed_chunks: Option<Vec<usize>>,
+}
+
+impl TranscriptionOutcome {
+    pub fn success(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            error: String::new(),
+            no_speech: false,
+            cache_path: String::new(),
+            failed_chunks: None,
+        }
+    }
+
+    pub fn no_speech(message: impl Into<String>) -> Self {
+        Self {
+            text: String::new(),
+            error: message.into(),
+            no_speech: true,
+            cache_path: String::new(),
+            failed_chunks: None,
+        }
+    }
+
+    pub fn failure(error: impl Into<String>) -> Self {
+        Self {
+            text: String::new(),
+            error: error.into(),
+            no_speech: false,
+            cache_path: String::new(),
+            failed_chunks: None,
+        }
+    }
+
+    pub fn partial(
+        text: impl Into<String>,
+        error: impl Into<String>,
+        failed_chunks: Vec<usize>,
+    ) -> Self {
+        Self {
+            text: text.into(),
+            error: error.into(),
+            no_speech: false,
+            cache_path: String::new(),
+            failed_chunks: Some(failed_chunks),
+        }
+    }
+
+    pub fn is_success(&self) -> bool {
+        !self.no_speech && self.error.is_empty() && !self.text.trim().is_empty()
+    }
+
+    pub fn with_cache_path(mut self, cache_path: impl Into<String>) -> Self {
+        self.cache_path = cache_path.into();
+        self
+    }
+
+    pub fn into_result(self) -> Result<String, String> {
+        if self.is_success() {
+            Ok(self.text)
+        } else if !self.error.is_empty() {
+            Err(self.error)
+        } else {
+            Err(NO_SPEECH_ERROR_MSG.to_string())
+        }
+    }
+
+    pub fn to_voice_result_payload(&self, req_id: &str, refine_err: &str) -> Value {
+        let mut payload = json!({
+            "reqId": req_id,
+            "text": self.text,
+            "error": self.error,
+            "cachePath": self.cache_path,
+            "refineErr": refine_err
+        });
+        if self.no_speech {
+            payload["noSpeech"] = json!(true);
+        }
+        if let Some(ref failed) = self.failed_chunks {
+            if !failed.is_empty() {
+                payload["failedChunks"] = json!(failed);
+            }
+        }
+        payload
+    }
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct KeepVoiceCacheResult {
+    pub rel_path: String,
+    pub file_url: String,
+}
+
 /// Encodes mono 16kHz `i16` PCM samples into a 44-byte-header RIFF/WAVE file in pure Rust.
 pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
     let data_bytes = (samples.len() * 2) as u32;
@@ -1604,6 +1706,110 @@ pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String
     write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())
 }
 
+fn unique_saved_audio_path(dir: &Path, file_name: &str) -> (PathBuf, String) {
+    let safe_name = crate::assets_store::sanitize_asset_filename(file_name);
+    let (stem, ext) = match safe_name.rfind('.') {
+        Some(idx) if idx > 0 => (&safe_name[..idx], Some(&safe_name[idx + 1..])),
+        _ => (safe_name.as_str(), None),
+    };
+    let name_for = |s: &str| match ext {
+        Some(e) if !e.is_empty() => format!("{s}.{e}"),
+        _ => s.to_string(),
+    };
+    let is_free = |p: &Path| !p.exists() && std::fs::symlink_metadata(p).is_err();
+    let first = name_for(stem);
+    let first_path = dir.join(&first);
+    if is_free(&first_path) {
+        return (first_path, first);
+    }
+    for i in 2..10_000 {
+        let candidate = name_for(&format!("{stem}-{i}"));
+        let p = dir.join(&candidate);
+        if is_free(&p) {
+            return (p, candidate);
+        }
+    }
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let fallback = name_for(&format!("{stem}-{stamp}"));
+    (dir.join(&fallback), fallback)
+}
+
+pub fn keep_voice_cache_to_note_dir(
+    data_dir: &Path,
+    cache_path: &Path,
+    note_dir: Option<&Path>,
+    allowed_roots: &[PathBuf],
+) -> Result<KeepVoiceCacheResult, String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+    if !confined.is_file() {
+        return Err("cache file not found".to_string());
+    }
+    let Some(raw_note_dir) = note_dir.filter(|p| !p.as_os_str().is_empty()) else {
+        write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())?;
+        return Ok(KeepVoiceCacheResult {
+            rel_path: String::new(),
+            file_url: crate::assets_store::file_url_from_path(&confined),
+        });
+    };
+
+    crate::dialogs::validate_local_path(raw_note_dir)?;
+    if raw_note_dir
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err("parent directory traversal is not allowed in noteDir".to_string());
+    }
+    let canon_note_dir =
+        std::fs::canonicalize(raw_note_dir).map_err(|_| "noteDir not found".to_string())?;
+    if !canon_note_dir.is_dir() {
+        return Err("noteDir is not a directory".to_string());
+    }
+    let mut canon_roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .filter_map(|r| std::fs::canonicalize(r).ok())
+        .collect();
+    if let Ok(canon_data) = std::fs::canonicalize(data_dir) {
+        if !canon_roots.iter().any(|r| r == &canon_data) {
+            canon_roots.push(canon_data);
+        }
+    }
+    if !canon_roots
+        .iter()
+        .any(|root| canon_note_dir.starts_with(root))
+    {
+        return Err("noteDir outside allowed roots".to_string());
+    }
+
+    let assets_dir = canon_note_dir.join("assets");
+    if let Ok(meta) = std::fs::symlink_metadata(&assets_dir) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "assets directory must not be a symlink: {}",
+                assets_dir.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(&assets_dir)
+        .map_err(|e| format!("failed to create assets dir: {e}"))?;
+    let canon_assets = std::fs::canonicalize(&assets_dir)
+        .map_err(|e| format!("failed to resolve assets dir: {e}"))?;
+    if !canon_assets.starts_with(&canon_note_dir) {
+        return Err("assets directory resolves outside noteDir".to_string());
+    }
+
+    let orig_name = confined
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("voice.wav");
+    let (dest_path, dest_name) = unique_saved_audio_path(&canon_assets, orig_name);
+    let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+    write_atomic_bytes(&dest_path, &bytes).map_err(|e| e.to_string())?;
+    Ok(KeepVoiceCacheResult {
+        rel_path: format!("./assets/{dest_name}"),
+        file_url: crate::assets_store::file_url_from_path(&dest_path),
+    })
+}
+
 pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
     let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
     if confined.is_dir() {
@@ -1676,12 +1882,12 @@ pub fn save_audio_to_cache(
     Ok(path)
 }
 
-fn parse_speech_json_output(raw: &str) -> String {
+fn parse_speech_json_output(raw: &str) -> TranscriptionOutcome {
     if let Ok(val) = serde_json::from_str::<Value>(raw.trim()) {
         if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
             let trimmed = t.trim();
             if !trimmed.is_empty() {
-                return trimmed.to_string();
+                return TranscriptionOutcome::success(trimmed);
             }
         }
         if let Some(regions) = val.get("regions").and_then(|v| v.as_array()) {
@@ -1692,16 +1898,21 @@ fn parse_speech_json_output(raw: &str) -> String {
                 .filter(|s| !s.is_empty())
                 .collect();
             if !joined.is_empty() {
-                return joined.join("\n");
+                return TranscriptionOutcome::success(joined.join("\n"));
             }
         }
         // Valid JSON with empty `text` and no `regions` means no speech was recognized;
         // never leak raw JSON like `{"file":...,"text":"","stop":"complete"}` into the note.
         if val.is_object() {
-            return String::new();
+            return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
         }
     }
-    raw.trim().to_string()
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
+    } else {
+        TranscriptionOutcome::success(trimmed)
+    }
 }
 
 fn sherpa_language_code(lang: &str) -> &str {
@@ -1713,7 +1924,7 @@ fn sherpa_language_code(lang: &str) -> &str {
     }
 }
 
-fn parse_sherpa_json_output(stdout: &str, stderr: &str) -> String {
+fn parse_sherpa_json_output(stdout: &str, stderr: &str) -> TranscriptionOutcome {
     for stream in [stderr, stdout] {
         for line in stream.lines().rev() {
             let trimmed = line.trim();
@@ -1722,12 +1933,16 @@ fn parse_sherpa_json_output(stdout: &str, stderr: &str) -> String {
             }
             if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
                 if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
-                    return t.trim().to_string();
+                    let text = t.trim();
+                    if !text.is_empty() {
+                        return TranscriptionOutcome::success(text);
+                    }
+                    return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
                 }
             }
         }
     }
-    String::new()
+    TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
 }
 
 fn resolve_subprocess_timeout(cfg: &Value, default_cap_secs: u64) -> Duration {
@@ -1883,7 +2098,7 @@ pub fn transcribe_local_with_config(
     data_dir: &Path,
     audio_path: &Path,
     cfg: &Value,
-) -> Result<String, String> {
+) -> Result<TranscriptionOutcome, String> {
     let dir = speech_dir(data_dir);
     let mid = selected_whisper_model_id(cfg);
     let use_sherpa = uses_sherpa_onnx(&mid);
@@ -2022,7 +2237,12 @@ pub fn transcribe_local_with_config(
     } else if use_speech {
         Ok(parse_speech_json_output(&stdout))
     } else {
-        Ok(stdout.trim().to_string())
+        let trimmed = stdout.trim();
+        if trimmed.is_empty() {
+            Ok(TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG))
+        } else {
+            Ok(TranscriptionOutcome::success(trimmed))
+        }
     }
 }
 
@@ -2449,18 +2669,23 @@ fn transcribe_cloud(
     audio_b64: &str,
     mime_type: &str,
     cfg: &Value,
-) -> Result<String, String> {
+) -> TranscriptionOutcome {
     let clean_b64 = audio_b64
         .split(";base64,")
         .last()
         .unwrap_or(audio_b64)
         .trim();
     if clean_b64.is_empty() {
-        return Err("empty audio data".to_string());
+        return TranscriptionOutcome::failure("empty audio data");
     }
-    let bytes = STANDARD
-        .decode(clean_b64.as_bytes())
-        .map_err(|e| format!("音声データのデコードに失敗しました: {e}"))?;
+    let bytes = match STANDARD.decode(clean_b64.as_bytes()) {
+        Ok(b) => b,
+        Err(e) => {
+            return TranscriptionOutcome::failure(format!(
+                "音声データのデコードに失敗しました: {e}"
+            ));
+        }
+    };
     transcribe_cloud_bytes(data_dir, &bytes, mime_type, cfg)
 }
 
@@ -2469,58 +2694,54 @@ const CLOUD_CHUNK_MAX_CONCURRENCY: usize = 4;
 fn transcribe_cloud_chunks_parallel<F>(
     chunks: Vec<Vec<u8>>,
     transcribe_fn: F,
-) -> Result<String, String>
+) -> TranscriptionOutcome
 where
     F: Fn(&[u8]) -> Result<String, String> + Sync,
 {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     if chunks.is_empty() {
-        return Err("話し声が検出されませんでした".to_string());
+        return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
     }
     if chunks.len() == 1 {
         return match transcribe_fn(&chunks[0]) {
             Ok(t) => {
                 let trimmed = t.trim();
                 if trimmed.is_empty() {
-                    Err("話し声が検出されませんでした".to_string())
+                    TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
                 } else {
-                    Ok(trimmed.to_string())
+                    TranscriptionOutcome::success(trimmed)
                 }
             }
-            Err(e) if is_no_speech_error(&e) => Err("話し声が検出されませんでした".to_string()),
-            Err(e) => Err(e),
+            Err(e) if is_no_speech_error(&e) => {
+                TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
+            }
+            Err(e) => TranscriptionOutcome::partial("", e, vec![0]),
         };
     }
 
     let workers = CLOUD_CHUNK_MAX_CONCURRENCY.min(chunks.len());
     let next_idx = AtomicUsize::new(0);
-    let abort = AtomicBool::new(false);
     let slots: Vec<Mutex<Option<Result<String, String>>>> =
         (0..chunks.len()).map(|_| Mutex::new(None)).collect();
 
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| {
-                while !abort.load(Ordering::Acquire) {
-                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
-                    if idx >= chunks.len() {
-                        break;
-                    }
-                    let res = transcribe_fn(&chunks[idx]);
-                    if let Err(ref e) = res {
-                        if !is_no_speech_error(e) {
-                            abort.store(true, Ordering::Release);
-                        }
-                    }
-                    *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
+            scope.spawn(|| loop {
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= chunks.len() {
+                    break;
                 }
+                let res = transcribe_fn(&chunks[idx]);
+                *slots[idx].lock().unwrap_or_else(|e| e.into_inner()) = Some(res);
             });
         }
     });
 
     let mut parts = Vec::with_capacity(chunks.len());
-    for slot in slots {
+    let mut failed_chunks = Vec::new();
+    let mut first_err: Option<String> = None;
+    for (idx, slot) in slots.into_iter().enumerate() {
         let Some(res) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) else {
             continue;
         };
@@ -2532,13 +2753,36 @@ where
                 }
             }
             Err(e) if is_no_speech_error(&e) => continue,
-            Err(e) => return Err(e),
+            Err(e) => {
+                failed_chunks.push(idx);
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
         }
     }
-    if parts.is_empty() {
-        return Err("話し声が検出されませんでした".to_string());
+    if let Some(err) = first_err {
+        return TranscriptionOutcome::partial(parts.join("\n"), err, failed_chunks);
     }
-    Ok(parts.join("\n"))
+    if parts.is_empty() {
+        return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
+    }
+    TranscriptionOutcome::success(parts.join("\n"))
+}
+
+fn outcome_from_single_cloud_result(res: Result<String, String>) -> TranscriptionOutcome {
+    match res {
+        Ok(t) => {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
+            } else {
+                TranscriptionOutcome::success(trimmed)
+            }
+        }
+        Err(e) if is_no_speech_error(&e) => TranscriptionOutcome::no_speech(e),
+        Err(e) => TranscriptionOutcome::failure(e),
+    }
 }
 
 fn transcribe_cloud_bytes_with<FTranscode, FSingle>(
@@ -2546,13 +2790,13 @@ fn transcribe_cloud_bytes_with<FTranscode, FSingle>(
     mime_type: &str,
     transcode_fn: FTranscode,
     single_fn: FSingle,
-) -> Result<String, String>
+) -> TranscriptionOutcome
 where
     FTranscode: FnOnce(&[u8], &str) -> Option<Vec<u8>>,
     FSingle: Fn(&[u8], &str) -> Result<String, String> + Sync,
 {
     if audio_bytes.is_empty() {
-        return Err("empty audio data".to_string());
+        return TranscriptionOutcome::failure("empty audio data");
     }
     if audio_bytes.len() > CLOUD_WAV_CHUNK_MAX_BYTES {
         if let Some(chunks) = split_wav_pcm_chunks(audio_bytes, CLOUD_WAV_CHUNK_MAX_BYTES) {
@@ -2570,7 +2814,7 @@ where
             }
         }
     }
-    single_fn(audio_bytes, mime_type)
+    outcome_from_single_cloud_result(single_fn(audio_bytes, mime_type))
 }
 
 fn transcribe_cloud_bytes(
@@ -2578,7 +2822,7 @@ fn transcribe_cloud_bytes(
     audio_bytes: &[u8],
     mime_type: &str,
     cfg: &Value,
-) -> Result<String, String> {
+) -> TranscriptionOutcome {
     let ffmpeg_timeout = resolve_subprocess_timeout(cfg, DEFAULT_FFMPEG_TIMEOUT_SECS);
     transcribe_cloud_bytes_with(
         audio_bytes,
@@ -2819,26 +3063,30 @@ fn transcribe_local_with_fallback<F>(
     audio_path: &Path,
     cfg: &Value,
     cloud_fallback: F,
-) -> Result<String, String>
+) -> TranscriptionOutcome
 where
-    F: FnOnce() -> Result<String, String>,
+    F: FnOnce() -> TranscriptionOutcome,
 {
     match transcribe_local_with_config(data_dir, audio_path, cfg) {
-        Ok(text) => Ok(text),
+        Ok(outcome) => outcome,
         Err(err) if should_cloud_fallback(cfg, &err) => cloud_fallback(),
-        Err(err) => Err(err),
+        Err(err) if is_no_speech_error(&err) => TranscriptionOutcome::no_speech(err),
+        Err(err) => TranscriptionOutcome::failure(err),
     }
 }
 
-pub fn transcribe_cached_file_with_config(
+pub fn transcribe_cached_file_outcome_with_config(
     data_dir: &Path,
     cache_path: &Path,
     voice_config_json: &str,
     delete_on_success: bool,
-) -> Result<String, String> {
-    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
+) -> TranscriptionOutcome {
+    let confined = match resolve_confined_voice_cache_path(data_dir, cache_path) {
+        Ok(p) => p,
+        Err(e) => return TranscriptionOutcome::failure(e),
+    };
     if !confined.is_file() {
-        return Err("キャッシュファイルが見つかりません".to_string());
+        return TranscriptionOutcome::failure("キャッシュファイルが見つかりません");
     }
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
     let engine = cfg
@@ -2847,28 +3095,51 @@ pub fn transcribe_cached_file_with_config(
         .unwrap_or("")
         .trim();
 
-    let res = if engine == "whisper-local" {
+    let mut outcome = if engine == "whisper-local" {
         transcribe_local_with_fallback(data_dir, &confined, &cfg, || {
-            let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+            let bytes = match std::fs::read(&confined) {
+                Ok(b) => b,
+                Err(e) => return TranscriptionOutcome::failure(e.to_string()),
+            };
             let mime = sniff_audio_mime(&bytes, Some(&confined));
             transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
         })
     } else {
-        let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
+        let bytes = match std::fs::read(&confined) {
+            Ok(b) => b,
+            Err(e) => return TranscriptionOutcome::failure(e.to_string()),
+        };
         let mime = sniff_audio_mime(&bytes, Some(&confined));
         transcribe_cloud_bytes(data_dir, &bytes, mime, &cfg)
     };
 
-    let should_delete = delete_on_success
-        && (res.is_ok() || res.as_ref().err().is_some_and(|e| is_no_speech_error(e)));
+    let should_delete = delete_on_success && outcome.is_success();
     if should_delete {
         let _ = std::fs::remove_file(&confined);
         let kept = confined.with_extension("kept");
         if kept.exists() {
             let _ = std::fs::remove_file(kept);
         }
+        outcome.cache_path.clear();
+    } else if !outcome.is_success() && confined.is_file() {
+        outcome.cache_path = confined.to_string_lossy().into_owned();
     }
-    res
+    outcome
+}
+
+pub fn transcribe_cached_file_with_config(
+    data_dir: &Path,
+    cache_path: &Path,
+    voice_config_json: &str,
+    delete_on_success: bool,
+) -> Result<String, String> {
+    transcribe_cached_file_outcome_with_config(
+        data_dir,
+        cache_path,
+        voice_config_json,
+        delete_on_success,
+    )
+    .into_result()
 }
 
 fn transcribe_temp_local_with_fallback(
@@ -2876,8 +3147,11 @@ fn transcribe_temp_local_with_fallback(
     audio_b64: &str,
     mime_type: &str,
     cfg: &Value,
-) -> Result<String, String> {
-    let guard = save_audio_to_temp(audio_b64, mime_type)?;
+) -> TranscriptionOutcome {
+    let guard = match save_audio_to_temp(audio_b64, mime_type) {
+        Ok(g) => g,
+        Err(e) => return TranscriptionOutcome::failure(e),
+    };
     transcribe_local_with_fallback(data_dir, guard.path(), cfg, || {
         transcribe_cloud(data_dir, audio_b64, mime_type, cfg)
     })
@@ -2921,58 +3195,45 @@ pub fn transcribe_audio_async_with_guard(
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
 
-        let res = if engine == "whisper-local" {
+        let mut outcome = if engine == "whisper-local" {
             if no_cache {
                 transcribe_temp_local_with_fallback(&data_dir, &audio_b64, &mime_type, cfg)
-                    .map_err(|e| (e, String::new()))
             } else {
                 match save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
                     Ok(p) => {
                         let mut guard = TempFileGuard::new(p.clone());
-                        let r = transcribe_local_with_fallback(&data_dir, &p, cfg, || {
+                        let mut out = transcribe_local_with_fallback(&data_dir, &p, cfg, || {
                             transcribe_cloud(&data_dir, &audio_b64, &mime_type, cfg)
                         });
-                        match r {
-                            Ok(text) => Ok(text),
-                            Err(e) => {
-                                if is_no_speech_error(&e) {
-                                    Err((e, String::new()))
-                                } else {
-                                    guard.disarm();
-                                    Err((e, p.to_string_lossy().into_owned()))
-                                }
+                        if !out.is_success() {
+                            guard.disarm();
+                            if p.is_file() {
+                                out.cache_path = p.to_string_lossy().into_owned();
                             }
                         }
+                        out
                     }
-                    Err(e) => Err((e, String::new())),
+                    Err(e) => TranscriptionOutcome::failure(e),
                 }
             }
         } else {
-            transcribe_cloud(&data_dir, &audio_b64, &mime_type, cfg).map_err(|e| {
-                let cp = if no_cache || is_no_speech_error(&e) {
-                    String::new()
-                } else {
-                    save_audio_to_cache(&data_dir, &audio_b64, &mime_type)
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                };
-                (e, cp)
-            })
+            let mut out = transcribe_cloud(&data_dir, &audio_b64, &mime_type, cfg);
+            if !out.is_success() && !no_cache {
+                if let Ok(p) = save_audio_to_cache(&data_dir, &audio_b64, &mime_type) {
+                    if p.is_file() {
+                        out.cache_path = p.to_string_lossy().into_owned();
+                    }
+                }
+            }
+            out
         };
 
-        let (text, error, cache_path) = match res {
-            Ok(t) => (t, String::new(), String::new()),
-            Err((e, cp)) => (String::new(), e, cp),
-        };
+        if no_cache || outcome.is_success() {
+            outcome.cache_path.clear();
+        }
         RpcEvent {
             topic: "voice:result".to_string(),
-            payload: json!({
-                "reqId": req_id,
-                "text": text,
-                "error": error,
-                "cachePath": cache_path,
-                "refineErr": ""
-            }),
+            payload: outcome.to_voice_result_payload(&req_id, ""),
         }
     });
 }
@@ -3036,22 +3297,18 @@ pub fn transcribe_dropped_audio_async(
             || !read_fallback_gemini_key(&data_dir, &target_base).is_empty();
         let use_local = engine == "whisper-local" || (engine.is_empty() && !has_cloud_key);
 
-        let res = if use_local {
+        let outcome = if use_local {
             transcribe_temp_local_with_fallback(&data_dir, &audio_b64, &effective_mime, cfg)
         } else {
             transcribe_cloud(&data_dir, &audio_b64, &effective_mime, cfg)
         };
 
-        let (text, error) = match res {
-            Ok(t) => (t, String::new()),
-            Err(e) => (String::new(), e),
-        };
         RpcEvent {
             topic: "media:dropped".to_string(),
             payload: json!({
                 "reqId": req_id,
-                "text": text,
-                "error": error
+                "text": outcome.text,
+                "error": outcome.error
             }),
         }
     });
@@ -3111,15 +3368,22 @@ mod tests {
     }
 
     #[test]
-    fn parse_speech_json_output_returns_empty_instead_of_raw_json_when_text_empty() {
+    fn parse_speech_json_output_returns_no_speech_outcome_when_text_empty() {
         let raw = r#"{"file":"C:\\tmp\\meeting-20261123.wav","text":"","stop":"complete"}"#;
-        assert_eq!(parse_speech_json_output(raw), "");
+        let empty = parse_speech_json_output(raw);
+        assert!(empty.no_speech);
+        assert_eq!(empty.text, "");
+        assert!(!empty.is_success());
 
         let with_text = r#"{"file":"C:\\tmp\\meeting.wav","text":"こんにちは","stop":"complete"}"#;
-        assert_eq!(parse_speech_json_output(with_text), "こんにちは");
+        let ok = parse_speech_json_output(with_text);
+        assert!(ok.is_success());
+        assert_eq!(ok.text, "こんにちは");
 
         let with_regions = r#"{"text":"","regions":[{"text":"一行目"},{"text":"二行目"}]}"#;
-        assert_eq!(parse_speech_json_output(with_regions), "一行目\n二行目");
+        let regions = parse_speech_json_output(with_regions);
+        assert!(regions.is_success());
+        assert_eq!(regions.text, "一行目\n二行目");
     }
 
     #[test]
@@ -3140,8 +3404,13 @@ mod tests {
         assert_eq!(sherpa_language_code("en"), "en-US");
 
         let stderr = "Start to create recognizer\nRecognizer created in 1.4 s\n{ \"text\": \"うん、なるほど。 \", \"tokens\": [] }\n";
-        assert_eq!(parse_sherpa_json_output("", stderr), "うん、なるほど。");
-        assert_eq!(parse_sherpa_json_output("", "{ \"text\": \"\" }"), "");
+        let parsed = parse_sherpa_json_output("", stderr);
+        assert!(parsed.is_success());
+        assert_eq!(parsed.text, "うん、なるほど。");
+        let empty = parse_sherpa_json_output("", "{ \"text\": \"\" }");
+        assert!(empty.no_speech);
+        assert_eq!(empty.text, "");
+        assert!(!empty.is_success());
     }
 
     #[test]
@@ -3310,32 +3579,36 @@ mod tests {
             } else {
                 Ok(format!("part-{idx}"))
             }
-        })
-        .expect("should succeed");
+        });
 
+        assert!(out.is_success(), "should succeed: {out:?}");
         assert!(
             max_active.load(Ordering::SeqCst) >= 2,
             "expected parallel execution"
         );
-        assert_eq!(out, "part-0\npart-1\npart-3\npart-4");
+        assert_eq!(out.text, "part-0\npart-1\npart-3\npart-4");
+        assert!(out.failed_chunks.is_none());
     }
 
     #[test]
-    fn transcribe_cloud_chunks_parallel_propagates_non_silence_error() {
+    fn transcribe_cloud_chunks_parallel_preserves_partial_text_and_failed_chunks() {
         let chunks: Vec<Vec<u8>> = (0..4).map(|i| vec![i as u8]).collect();
-        let err = transcribe_cloud_chunks_parallel(chunks, |chunk| {
+        let out = transcribe_cloud_chunks_parallel(chunks, |chunk| {
             if chunk[0] == 1 {
                 Err("Gemini APIエラー (500): internal".to_string())
             } else {
                 std::thread::sleep(std::time::Duration::from_millis(20));
                 Ok(format!("part-{}", chunk[0]))
             }
-        })
-        .unwrap_err();
+        });
+        assert!(!out.is_success());
         assert!(
-            err.contains("Gemini APIエラー (500)"),
-            "unexpected err: {err}"
+            out.error.contains("Gemini APIエラー (500)"),
+            "unexpected err: {}",
+            out.error
         );
+        assert_eq!(out.text, "part-0\npart-2\npart-3");
+        assert_eq!(out.failed_chunks, Some(vec![1]));
     }
 
     #[test]
@@ -4015,6 +4288,7 @@ mod tests {
             let b64 = STANDARD.encode(chunk);
             transcribe_cloud_single(&tmp_dir, &b64, "audio/wav", &cfg)
         })
+        .into_result()
         .expect("parallel cloud chunks should succeed");
 
         done.store(true, Ordering::Release);
@@ -4997,6 +5271,7 @@ mod tests {
                 Ok(format!("seg-{idx}"))
             },
         )
+        .into_result()
         .expect("transcoded oversized webm must chunk and succeed");
         assert_eq!(
             chunk_calls.load(std::sync::atomic::Ordering::SeqCst),
@@ -5018,6 +5293,7 @@ mod tests {
                 Ok("single-shot".to_string())
             },
         )
+        .into_result()
         .expect("fallback without transcoder must still send single shot");
         assert_eq!(fallback_out, "single-shot");
         assert_eq!(fallback_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -5426,5 +5702,128 @@ mod tests {
         *active_req.lock().unwrap() = None;
 
         let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn transcribe_cached_file_and_async_preserve_cache_on_no_speech_when_cache_enabled() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_nospeech_cache_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let (base_url, handle) =
+            spawn_one_shot_json_server(r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#);
+        let audio_bytes = encode_wav_pcm16(&[0, 0, 0, 0], 16_000, 1);
+        let audio_b64 = STANDARD.encode(&audio_bytes);
+        let cached = save_audio_to_cache(&data_dir, &audio_b64, "audio/wav").unwrap();
+        let cfg = json!({
+            "engine": "gemini",
+            "noCache": false,
+            "baseUrl": base_url,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+
+        let outcome =
+            transcribe_cached_file_outcome_with_config(&data_dir, &cached, &cfg.to_string(), true);
+        handle.join().unwrap();
+
+        assert!(outcome.no_speech);
+        assert!(!outcome.is_success());
+        assert!(
+            cached.is_file(),
+            "cached audio must stay on disk for no-speech outcome"
+        );
+        assert_eq!(
+            Path::new(&outcome.cache_path).canonicalize().unwrap(),
+            cached.canonicalize().unwrap()
+        );
+
+        let (base_url2, handle2) =
+            spawn_one_shot_json_server(r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#);
+        let cfg2 = json!({
+            "engine": "gemini",
+            "noCache": false,
+            "baseUrl": base_url2,
+            "model": "gemini-2.5-flash",
+            "apiKey": "test-key",
+            "timeout": 5
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        transcribe_audio_async_with_guard(
+            data_dir.clone(),
+            "req-cloud-nospeech".to_string(),
+            audio_b64,
+            "audio/wav".to_string(),
+            cfg2.to_string(),
+            Some(sender),
+            None,
+        );
+        let evt = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("receive voice:result");
+        handle2.join().unwrap();
+        assert_eq!(evt.topic, "voice:result");
+        assert_eq!(evt.payload["noSpeech"], json!(true));
+        let cp = evt.payload["cachePath"].as_str().unwrap_or("");
+        assert!(!cp.is_empty(), "expected cachePath on no-speech");
+        assert!(Path::new(cp).is_file(), "expected cached file on disk");
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn keep_voice_cache_to_note_dir_copies_file_and_enforces_roots() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki_keep_cache_note_{nanos}"));
+        let data_dir = root.join("data");
+        let note_dir = root.join("notes");
+        let untrusted_dir = root.join("untrusted");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&note_dir).unwrap();
+        std::fs::create_dir_all(&untrusted_dir).unwrap();
+
+        let wav = encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1);
+        let cached = save_audio_to_cache(&data_dir, &STANDARD.encode(&wav), "audio/wav").unwrap();
+
+        // Without noteDir: writes .kept marker and returns fileUrl.
+        let kept_only = keep_voice_cache_to_note_dir(&data_dir, &cached, None, &[]).unwrap();
+        assert_eq!(kept_only.rel_path, "");
+        assert!(kept_only.file_url.starts_with("file://"));
+        assert!(cached.with_extension("kept").is_file());
+
+        // With authorized noteDir: copies into noteDir/assets and returns relPath + fileUrl.
+        let copied = keep_voice_cache_to_note_dir(
+            &data_dir,
+            &cached,
+            Some(&note_dir),
+            std::slice::from_ref(&note_dir),
+        )
+        .unwrap();
+        assert!(copied.rel_path.starts_with("./assets/"));
+        assert!(copied.file_url.starts_with("file://"));
+        let copied_file = note_dir.join(copied.rel_path.trim_start_matches("./"));
+        assert!(copied_file.is_file());
+
+        // With untrusted noteDir: rejected.
+        let err = keep_voice_cache_to_note_dir(
+            &data_dir,
+            &cached,
+            Some(&untrusted_dir),
+            std::slice::from_ref(&note_dir),
+        )
+        .unwrap_err();
+        assert!(err.contains("outside allowed roots"), "err={err}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
