@@ -22,6 +22,20 @@
   const BATCH = 'batch';
   const LOCAL_ENGINE = 'whisper-local';
 
+  const PREFLIGHT_REASON_CODE_KEYS = Object.freeze({
+    model_missing: 'speechReasonModelMissing',
+    runtime_missing: 'speechReasonRuntimeMissing',
+    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
+    custom_url_empty: 'speechReasonCustomUrlEmpty',
+    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
+    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
+    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
+    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
+    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
+    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
+    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
+  });
+
   function str(v) { return typeof v === 'string' ? v : ''; }
   function firstNonEmpty() {
     for (let i = 0; i < arguments.length; i++) {
@@ -71,7 +85,15 @@
     return out;
   }
 
-  const api = { REALTIME: REALTIME, BATCH: BATCH, LOCAL_ENGINE: LOCAL_ENGINE, resolve: resolve, writeProfiles: writeProfiles, normalizeEngine: normalizeEngine };
+  const api = {
+    REALTIME: REALTIME,
+    BATCH: BATCH,
+    LOCAL_ENGINE: LOCAL_ENGINE,
+    PREFLIGHT_REASON_CODE_KEYS: PREFLIGHT_REASON_CODE_KEYS,
+    resolve: resolve,
+    writeProfiles: writeProfiles,
+    normalizeEngine: normalizeEngine
+  };
   global.VoiceProfiles = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

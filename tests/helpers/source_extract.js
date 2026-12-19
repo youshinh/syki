@@ -54,7 +54,16 @@ function extractFunctionSources(src, signatures) {
   return signatures.map((sig) => extractFunctionSource(src, sig)).join('\n\n');
 }
 
+function extractSlice(src, startMarker, endMarker) {
+  const start = src.indexOf(startMarker);
+  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
+  const end = src.indexOf(endMarker, start);
+  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
+  return src.slice(start, end);
+}
+
 module.exports = {
   extractFunctionSource,
   extractFunctionSources,
+  extractSlice,
 };

@@ -82,6 +82,8 @@ const PRUNED_CSS_EXACT_CLASSES = [
   'settings-details',
   'btn-close',
   'field-muted',
+  'btn-subtle',
+  'mermaid-tone-btn',
 ];
 
 const PRUNED_CSS_KEYFRAMES = [
@@ -109,15 +111,42 @@ function checkDeletedJsFiles(repoRoot) {
   };
 }
 
-function checkHtmlPrunedIds(repoRoot) {
+function collectFrontendHtmlFiles(repoRoot) {
+  const htmlFiles = [];
+  const indexHtml = path.join(repoRoot, 'frontend', 'index.html');
+  if (fs.existsSync(indexHtml)) htmlFiles.push(indexHtml);
+  const partialsDir = path.join(repoRoot, 'frontend', 'partials');
+  if (fs.existsSync(partialsDir)) {
+    const partialFiles = fs.readdirSync(partialsDir)
+      .filter((f) => f.endsWith('.html'))
+      .sort()
+      .map((f) => path.join(partialsDir, f));
+    htmlFiles.push(...partialFiles);
+  }
+  return htmlFiles;
+}
+
+export function checkHtmlPrunedIds(repoRoot) {
   const htmlPath = path.join(repoRoot, 'frontend', 'index.html');
   if (!fs.existsSync(htmlPath)) return { ok: false, status: 'fail', detail: 'frontend/index.html missing' };
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  const present = PRUNED_HTML_IDS.filter((id) => new RegExp(`\\bid\\s*=\\s*["']${id}["']`).test(html));
+  const htmlFiles = collectFrontendHtmlFiles(repoRoot);
+  const offending = [];
+  let totalHits = 0;
+  for (const p of htmlFiles) {
+    const html = fs.readFileSync(p, 'utf8');
+    const present = PRUNED_HTML_IDS.filter((id) => new RegExp(`\\bid\\s*=\\s*["']${id}["']`).test(html));
+    if (present.length > 0) {
+      totalHits += present.length;
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${present.join(', ')}`);
+    }
+  }
   return {
-    ok: present.length === 0,
-    status: present.length === 0 ? 'pass' : 'fail',
-    detail: present.length === 0 ? '0 pruned IDs in index.html' : `still present (${present.length}): ${present.join(', ')}`,
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 pruned IDs across ${htmlFiles.length} HTML file(s)`
+      : `still present (${totalHits}): ${offending.join('; ')}`,
   };
 }
 
@@ -202,10 +231,11 @@ export function checkCssPrunedSelectors(repoRoot) {
   };
 }
 
-export function findDuplicateCssSelectors(cssText) {
-  const stripped = stripCssCommentsPreserveLines(cssText);
+const SCREEN_CSS_LOAD_ORDER = ['style.css', 'panels.css', 'modals.css', 'chrome.css'];
+
+function extractCssRules(stripped, mediaContext = '', baseLineOffset = 0) {
   const len = stripped.length;
-  const occurrences = new Map();
+  const rules = [];
   let i = 0;
 
   while (i < len) {
@@ -251,7 +281,7 @@ export function findDuplicateCssSelectors(cssText) {
     if (braceIdx < 0) break;
 
     const prelude = stripped.slice(start, braceIdx).trim();
-    const line = stripped.slice(0, start).split('\n').length;
+    const line = baseLineOffset + stripped.slice(0, start).split('\n').length;
 
     let depth = 1;
     let j = braceIdx + 1;
@@ -277,15 +307,84 @@ export function findDuplicateCssSelectors(cssText) {
       j++;
     }
 
-    if (prelude && !prelude.startsWith('@')) {
+    const body = stripped.slice(braceIdx + 1, j - 1);
+    const bodyLineOffset = baseLineOffset + stripped.slice(0, braceIdx + 1).split('\n').length - 1;
+
+    if (/^@media\b/i.test(prelude)) {
+      const normalizedMedia = prelude.replace(/\s+/g, ' ').trim();
+      const nestedMedia = mediaContext ? `${mediaContext} && ${normalizedMedia}` : normalizedMedia;
+      rules.push(...extractCssRules(body, nestedMedia, bodyLineOffset));
+    } else if (prelude && !prelude.startsWith('@')) {
       const normalized = prelude.replace(/\s+/g, ' ').replace(/\s*,\s*/g, ', ').trim();
       if (normalized) {
-        if (!occurrences.has(normalized)) occurrences.set(normalized, []);
-        occurrences.get(normalized).push(line);
+        rules.push({ media: mediaContext, selector: normalized, line, body });
       }
     }
 
     i = j;
+  }
+
+  return rules;
+}
+
+function extractCssPropertyNames(body) {
+  const props = [];
+  let start = 0;
+  let quote = null;
+  let parenDepth = 0;
+
+  const pushDecl = (raw) => {
+    const colon = raw.indexOf(':');
+    if (colon < 0) return;
+    const prop = raw.slice(0, colon).trim().toLowerCase();
+    if (!prop || prop.startsWith('--')) return;
+    if (/^[a-z-][a-z0-9-]*$/.test(prop)) {
+      props.push(prop);
+    }
+  };
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < body.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth--;
+      continue;
+    }
+    if (ch === ';' && parenDepth === 0) {
+      pushDecl(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  if (start < body.length) {
+    pushDecl(body.slice(start));
+  }
+  return props;
+}
+
+export function findDuplicateCssSelectors(cssText) {
+  const stripped = stripCssCommentsPreserveLines(cssText);
+  const rules = extractCssRules(stripped);
+  const occurrences = new Map();
+
+  for (const rule of rules) {
+    const key = rule.media ? `${rule.media} > ${rule.selector}` : rule.selector;
+    if (!occurrences.has(key)) occurrences.set(key, []);
+    occurrences.get(key).push(rule.line);
   }
 
   const duplicates = [];
@@ -295,6 +394,38 @@ export function findDuplicateCssSelectors(cssText) {
     }
   }
   return duplicates;
+}
+
+export function findCrossFileShadowedCssProperties(screenStyleEntries) {
+  const seen = new Map();
+  const shadows = [];
+
+  for (const { file, cssText } of screenStyleEntries) {
+    const stripped = stripCssCommentsPreserveLines(cssText);
+    const rules = extractCssRules(stripped);
+    for (const rule of rules) {
+      const key = `${rule.media}\0${rule.selector}`;
+      if (!seen.has(key)) seen.set(key, new Map());
+      const propMap = seen.get(key);
+      for (const property of extractCssPropertyNames(rule.body)) {
+        const prev = propMap.get(property);
+        if (prev && prev.file !== file) {
+          shadows.push({
+            media: rule.media,
+            selector: rule.selector,
+            property,
+            earlierFile: prev.file,
+            earlierLine: prev.line,
+            laterFile: file,
+            laterLine: rule.line,
+          });
+        }
+        propMap.set(property, { file, line: rule.line });
+      }
+    }
+  }
+
+  return shadows;
 }
 
 export function checkCssDuplicateSelectors(repoRoot) {
@@ -314,12 +445,39 @@ export function checkCssDuplicateSelectors(repoRoot) {
       allDuplicates.push({ file: rel, selector: d.selector, lines: d.lines });
     }
   }
+
+  const screenEntries = [];
+  for (const name of SCREEN_CSS_LOAD_ORDER) {
+    const p = path.join(cssDir, name);
+    if (!fs.existsSync(p)) continue;
+    screenEntries.push({
+      file: path.relative(repoRoot, p).replace(/\\/g, '/'),
+      cssText: fs.readFileSync(p, 'utf8'),
+    });
+  }
+  const crossFileShadows = findCrossFileShadowedCssProperties(screenEntries);
+
+  const issues = [];
+  if (allDuplicates.length > 0) {
+    issues.push(
+      `duplicate selectors (${allDuplicates.length}): ${allDuplicates.slice(0, 8).map((d) => `${d.file}: ${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
+    );
+  }
+  if (crossFileShadows.length > 0) {
+    issues.push(
+      `cross-file shadowed screen properties (${crossFileShadows.length}): ${crossFileShadows.slice(0, 8).map((s) => {
+        const target = s.media ? `${s.media} > ${s.selector}` : s.selector;
+        return `${target} { ${s.property} } (${s.earlierFile}:L${s.earlierLine} shadowed by ${s.laterFile}:L${s.laterLine})`;
+      }).join('; ')}`,
+    );
+  }
+
   return {
-    ok: allDuplicates.length === 0,
-    status: allDuplicates.length === 0 ? 'pass' : 'fail',
-    detail: allDuplicates.length === 0
-      ? `0 duplicate top-level selectors across ${cssFiles.length} CSS file(s) in frontend/css`
-      : `duplicate top-level selectors (${allDuplicates.length}): ${allDuplicates.slice(0, 8).map((d) => `${d.file}: ${d.selector} (${d.lines.map((l) => `L${l}`).join(', ')})`).join('; ')}`,
+    ok: issues.length === 0,
+    status: issues.length === 0 ? 'pass' : 'fail',
+    detail: issues.length === 0
+      ? `0 duplicate or cross-file shadowed selectors across ${cssFiles.length} CSS file(s) in frontend/css`
+      : issues.join('; '),
   };
 }
 
@@ -915,31 +1073,41 @@ function checkHtmlAssetsResolve(repoRoot) {
   };
 }
 
-function checkHtmlDivBalance(repoRoot) {
+export function checkHtmlDivBalance(repoRoot) {
   const htmlPath = path.join(repoRoot, 'frontend', 'index.html');
   if (!fs.existsSync(htmlPath)) return { ok: false, status: 'fail', detail: 'frontend/index.html missing' };
-  const html = fs.readFileSync(htmlPath, 'utf8');
-  const stripped = html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
-    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
-  let depth = 0;
-  let minDepth = 0;
-  const divRe = /<\/?div\b[^>]*>/gi;
-  let m;
-  while ((m = divRe.exec(stripped))) {
-    if (m[0].startsWith('</')) {
-      depth--;
-      if (depth < minDepth) minDepth = depth;
-    } else if (!m[0].endsWith('/>')) {
-      depth++;
+  const htmlFiles = collectFrontendHtmlFiles(repoRoot);
+  const unbalanced = [];
+  for (const p of htmlFiles) {
+    const html = fs.readFileSync(p, 'utf8');
+    const stripped = html
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+    let depth = 0;
+    let minDepth = 0;
+    const divRe = /<\/?div\b[^>]*>/gi;
+    let m;
+    while ((m = divRe.exec(stripped))) {
+      if (m[0].startsWith('</')) {
+        depth--;
+        if (depth < minDepth) minDepth = depth;
+      } else if (!m[0].endsWith('/>')) {
+        depth++;
+      }
+    }
+    if (depth !== 0 || minDepth < 0) {
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      unbalanced.push(`${rel} (finalDepth=${depth}, minDepth=${minDepth})`);
     }
   }
-  const ok = depth === 0 && minDepth >= 0;
+  const ok = unbalanced.length === 0;
   return {
     ok,
     status: ok ? 'pass' : 'fail',
-    detail: ok ? 'balanced <div> tags' : `unbalanced <div> tags (finalDepth=${depth}, minDepth=${minDepth})`,
+    detail: ok
+      ? `balanced <div> tags across ${htmlFiles.length} HTML file(s)`
+      : `unbalanced <div> tags in ${unbalanced.length} file(s): ${unbalanced.join('; ')}`,
   };
 }
 
@@ -1475,14 +1643,7 @@ export function checkI18nContract(repoRoot) {
   }
 
   // 1. Validate all data-i18n* attributes in index.html and partials/*.html
-  const htmlFiles = [];
-  const indexHtml = path.join(repoRoot, 'frontend', 'index.html');
-  if (fs.existsSync(indexHtml)) htmlFiles.push(indexHtml);
-  const partialsDir = path.join(repoRoot, 'frontend', 'partials');
-  const partialFiles = fs.existsSync(partialsDir)
-    ? fs.readdirSync(partialsDir).filter((f) => f.endsWith('.html')).sort().map((f) => path.join(partialsDir, f))
-    : [];
-  htmlFiles.push(...partialFiles);
+  const htmlFiles = collectFrontendHtmlFiles(repoRoot);
 
   const missingHtmlRefs = [];
   const i18nAttrRe = /\bdata-i18n(?:-(?:title|placeholder|aria-label))?\s*=\s*["']([^"']+)["']/g;
@@ -1664,6 +1825,8 @@ export function checkI18nContract(repoRoot) {
   // 4. Reject unreferenced I18N keys across production sources (exclude *_test.js, tests/, evals/)
   const excludePaths = new Set([
     path.resolve(i18nPath),
+    path.resolve(i18nEnPath),
+    path.resolve(i18nJaPath),
     path.resolve(repoRoot, 'frontend', 'asset_manifest.json'),
     path.resolve(repoRoot, 'evals', 'checks', 'static_contract.mjs'),
   ]);
@@ -1707,6 +1870,11 @@ const DISALLOWED_TEST_HELPER_PATTERNS = [
     id: 'inline extractFunction',
     re: /\b(?:function\s+extractFunction\b|(?:const|let|var)\s+extractFunction\s*=)/,
     hint: 'use tests/helpers/source_extract.js (extractFunctionSource)',
+  },
+  {
+    id: 'inline extractSlice',
+    re: /\b(?:function\s+extractSlice\b|(?:const|let|var)\s+extractSlice\s*=)/,
+    hint: 'use tests/helpers/source_extract.js (extractSlice)',
   },
   {
     id: 'inline createGuardTracker',

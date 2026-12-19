@@ -877,6 +877,11 @@ const LEGACY_WHISPER = {
     console.log('speech single-flight install & reqId cancel test passed');
   }
 
+  // Verify VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS is frozen and exposes all 11 reason codes
+  assert.ok(global.VoiceProfiles && global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS, 'VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS exported');
+  assert.strictEqual(Object.isFrozen(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS), true, 'PREFLIGHT_REASON_CODE_KEYS is frozen');
+  assert.strictEqual(Object.keys(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS).length, 11, 'PREFLIGHT_REASON_CODE_KEYS has 11 entries');
+
   console.log('speech_settings tests passed');
 })().catch((err) => {
   console.error(err);

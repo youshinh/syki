@@ -2,7 +2,7 @@
 
 use syki_win::decision::stop_decision_server;
 use syki_win::lite_sidecar::stop_lite_server;
-use syki_win::llm::{DecisionChoice, DecisionConfig, LlmConfig};
+use syki_win::llm::{DecisionConfig, LlmConfig};
 
 #[allow(dead_code)]
 pub const MODEL_PATH: &str = r"G:\マイドライブ\model\syki-decision-v2-16l-Q4_K_M.gguf";
@@ -74,41 +74,5 @@ pub fn decision_configs(
 }
 
 /// Returns the standard 8 `syki` intent choices matching training data.
-#[allow(dead_code)]
-pub fn standard_syki_choices() -> Vec<DecisionChoice> {
-    vec![
-        DecisionChoice {
-            id: "ask_ai".to_string(),
-            description: "質問回答・説明・相談・一般的な調査（迷う場合の安全な既定）".to_string(),
-        },
-        DecisionChoice {
-            id: "edit_note".to_string(),
-            description: "選択範囲やノート本文の書き換え・要約・翻訳・校正・整形".to_string(),
-        },
-        DecisionChoice {
-            id: "diagram".to_string(),
-            description: "Mermaid図・フローチャート・シーケンス図・構成図の作成".to_string(),
-        },
-        DecisionChoice {
-            id: "search_semantic".to_string(),
-            description: "過去メモ・ノートの意味検索（曖昧な記憶や話題から探す）".to_string(),
-        },
-        DecisionChoice {
-            id: "search_grep".to_string(),
-            description: "文字列・ファイル名・変数名・エラーコード等の完全一致検索".to_string(),
-        },
-        DecisionChoice {
-            id: "send_agent".to_string(),
-            description: "外部コーディングエージェントへ実装・調査・修正タスクを送信（副作用あり）"
-                .to_string(),
-        },
-        DecisionChoice {
-            id: "run_cli".to_string(),
-            description: "シェル・CLIコマンドやスクリプトの実行（副作用あり）".to_string(),
-        },
-        DecisionChoice {
-            id: "infographic".to_string(),
-            description: "インフォグラフィック・視覚的な1枚サマリーや図解カードの作成".to_string(),
-        },
-    ]
-}
+#[allow(unused_imports)]
+pub use syki_win::decision::standard_syki_choices;

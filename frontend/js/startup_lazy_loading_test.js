@@ -198,11 +198,13 @@ assert.ok(!/const\s+editorSecondary\s*=\s*VirtualEditor\.mount/.test(appJs), 'ap
 assert.ok(/let\s+editorSecondary\s*=\s*null;/.test(appJs), 'app.js must initialize editorSecondary as null until secondary-pane hydrates');
 assert.ok(!/setTimeout\(\(\)\s*=>\s*\{\s*ensureDeferredMenusHydrated\(\);/.test(appJs), 'app.js must not eagerly hydrate deferred menus on a boot timer');
 
-// 7. VirtualEditor and LineGutter share a single lazily created 1x1 2D measurement canvas
+// 7. VirtualEditor and LineGutter share a single lazily created 1x1 2D measurement canvas via SykiPlatform
+const platformJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'platform.js'), 'utf8');
 const veJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'virtual_editor.js'), 'utf8');
 const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'line_gutter.js'), 'utf8');
-assert.ok(veJs.includes('__sykiMeasureCanvas'), 'virtual_editor.js must use shared __sykiMeasureCanvas');
-assert.ok(lgJs.includes('__sykiMeasureCanvas'), 'line_gutter.js must use shared __sykiMeasureCanvas');
+assert.ok(platformJs.includes('__sykiMeasureCanvas'), 'platform.js must manage shared __sykiMeasureCanvas');
+assert.ok(veJs.includes('getMeasureCanvasCtx'), 'virtual_editor.js must delegate to SykiPlatform.getMeasureCanvasCtx');
+assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to SykiPlatform.getMeasureCanvasCtx');
 {
   const vm = require('node:vm');
   let createdCanvases = [];
@@ -275,6 +277,7 @@ assert.ok(lgJs.includes('__sykiMeasureCanvas'), 'line_gutter.js must use shared 
   sandbox.window = sandbox;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
+  vm.runInContext(platformJs, sandbox);
   vm.runInContext(veJs, sandbox);
   vm.runInContext(lgJs, sandbox);
   assert.equal(createdCanvases.length, 0, 'Canvas must be created lazily, not at module load');

@@ -288,24 +288,28 @@
 
     md.renderer.rules.footnote_section = function (tokens, idx) {
       const footnotes = tokens[idx].meta.footnotes || [];
-      if (footnotes.length === 0) return '';
-      const i18n = global.SykiI18n || (typeof require === 'function' ? (function () { try { return require('./i18n.js'); } catch (_) { return null; } })() : null);
-      const items = footnotes.map(function (fn, i) {
-        const n = i + 1;
-        const bodyHtml = typeof md.renderInline === 'function'
-          ? md.renderInline(fn.body, {})
-          : escapeHtml(fn.body);
-        const backrefLabel = (i18n && typeof i18n.translate === 'function')
-          ? i18n.translate('footnoteBackrefLabel', {
-            defaultLang: 'en',
-            params: { n: n },
-            fallback: 'Back to footnote reference {n}'
-          })
-          : ('Back to footnote reference ' + n);
-        return '<li id="fn-' + n + '">' + bodyHtml + ' <a href="#fnref-' + n + '" class="footnote-backref" aria-label="' + escapeHtml(backrefLabel) + '">\u21A9</a></li>';
-      }).join('');
-      return '<section class="footnotes"><hr class="footnotes-sep"><ol class="footnotes-list">' + items + '</ol></section>\n';
+      return renderFootnoteSectionHtml(footnotes, md);
     };
+  }
+
+  function renderFootnoteSectionHtml(footnotes, mdInstance) {
+    if (!Array.isArray(footnotes) || footnotes.length === 0) return '';
+    const i18n = global.SykiI18n || (typeof require === 'function' ? (function () { try { return require('./i18n.js'); } catch (_) { return null; } })() : null);
+    const items = footnotes.map(function (fn, i) {
+      const n = i + 1;
+      const bodyHtml = (mdInstance && typeof mdInstance.renderInline === 'function')
+        ? mdInstance.renderInline(fn.body, {})
+        : escapeHtml(fn.body);
+      const backrefLabel = (i18n && typeof i18n.translate === 'function')
+        ? i18n.translate('footnoteBackrefLabel', {
+          defaultLang: 'en',
+          params: { n: n },
+          fallback: 'Back to footnote reference {n}'
+        })
+        : ('Back to footnote reference ' + n);
+      return '<li id="fn-' + n + '">' + bodyHtml + ' <a href="#fnref-' + n + '" class="footnote-backref" aria-label="' + escapeHtml(backrefLabel) + '">\u21A9</a></li>';
+    }).join('');
+    return '<section class="footnotes"><hr class="footnotes-sep"><ol class="footnotes-list">' + items + '</ol></section>\n';
   }
 
   // ---- DOM Text-Node VS Code Path Linkification --------------------------------------------
@@ -634,6 +638,7 @@
   const api = {
     installMathRules: installMathRules,
     installFootnoteRules: installFootnoteRules,
+    renderFootnoteSectionHtml: renderFootnoteSectionHtml,
     installHeadingAnchorRules: installHeadingAnchorRules,
     installCjkEmphasisRules: installCjkEmphasisRules,
     deduplicateHeadingIds: deduplicateHeadingIds,

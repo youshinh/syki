@@ -279,6 +279,7 @@ function createSplitHarness(opts = {}) {
     countChars(text) {
       return Array.from(text).length;
     },
+    secondaryPaneSeq: 0,
     workspaceEl: { classList: { add() {}, remove() {} } },
     secondaryPane: { classList: { add() {}, remove() {} } },
     paneResizer: { classList: { add() {}, remove() {} } },

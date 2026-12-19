@@ -9,10 +9,11 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+#[cfg(test)]
+use crate::fs_walk::resolved_path_key;
 use crate::fs_walk::{
     dir_mtime_ns, is_dir_cache_fresh, is_path_under_root, matches_allowed_extension,
-    meta_mtime_len, resolved_path_key, walk_files_recursive, MetadataErrorPolicy, WalkOptions,
-    WalkedFile,
+    meta_mtime_len, walk_files_recursive, MetadataErrorPolicy, WalkOptions, WalkedFile,
 };
 pub use crate::fs_walk::{normalize_path_key, normalize_path_key_str};
 use crate::storage::{NoteFileStore, ScrapStore};
@@ -246,6 +247,7 @@ pub fn invalidate_search_cache(scrap_dir: &Path) {
 
 /// Invalidates every cached directory snapshot whose root equals or contains `path`.
 /// Used when saving a file inside an opened workspace folder so subsequent searches see edits immediately.
+#[cfg(test)]
 pub fn invalidate_search_cache_for_path(path: &Path) {
     let Some(path_key) = resolved_path_key(path) else {
         return;
@@ -1069,6 +1071,7 @@ pub fn evict_search_worker_pool() {
 }
 
 /// Returns whether the global search worker pool is currently instantiated.
+#[cfg(any(test, feature = "test-helpers"))]
 #[doc(hidden)]
 pub fn has_active_search_worker_pool() -> bool {
     SEARCH_WORKER_POOL

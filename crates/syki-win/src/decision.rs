@@ -7,23 +7,25 @@
 //! - Temperature-scaled probability calibration + side-effect guard (`send_agent`, `run_cli`)
 //! - SHA-256 verification and `-t 8` default threading for `llama-server.exe`
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::Digest;
 
-use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
+use crate::llama_sidecar::{
+    build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar, SidecarConfig,
+    CREATE_NO_WINDOW,
+};
 use crate::llm::{is_cancelled, DecisionChoice, DecisionConfig, DecisionResult, LlmConfig};
 use crate::model_installer::{
     self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE, LLAMA_RUNTIME_SIZE,
 };
 use crate::rpc_dispatch::EventSender;
+use crate::verified_download::{FileVerifyError, VerifiedFileCache};
 
 pub const DECISION_MODEL_ID: &str = "syki-decision-v2";
 pub const DECISION_MODEL_VERSION: &str = "v2";
@@ -78,9 +80,9 @@ static SIDECAR: LlamaSidecar = LlamaSidecar::new(SidecarConfig {
     creation_flags: CREATE_NO_WINDOW,
 });
 
-fn verified_sha256_cache() -> &'static Mutex<Option<(PathBuf, u64, String)>> {
-    static CACHE: OnceLock<Mutex<Option<(PathBuf, u64, String)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
+fn verified_sha256_cache() -> &'static VerifiedFileCache {
+    static CACHE: OnceLock<VerifiedFileCache> = OnceLock::new();
+    CACHE.get_or_init(VerifiedFileCache::new)
 }
 
 /// Returns `true` when the config targets `syki-decision-v1` (either managed sidecar or explicit URL).
@@ -98,8 +100,8 @@ pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> b
 }
 
 /// Returns the standard 8 `syki` intent choices matching training data.
-#[cfg(test)]
-fn standard_syki_choices() -> Vec<DecisionChoice> {
+#[cfg(any(test, feature = "test-helpers"))]
+pub fn standard_syki_choices() -> Vec<DecisionChoice> {
     vec![
         DecisionChoice {
             id: "ask_ai".to_string(),
@@ -692,52 +694,19 @@ pub fn extract_choice_logprobs(resp: &Value, num_choices: usize) -> Vec<Option<f
 
 /// Computes SHA-256 hex digest of a file and verifies against `expected_sha256`.
 pub fn verify_file_sha256(path: &Path, expected_sha256: &str) -> Result<String, String> {
-    let meta =
-        std::fs::metadata(path).map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
-    let size = meta.len();
-
-    if let Ok(cache) = verified_sha256_cache().lock() {
-        if let Some((ref cached_path, cached_size, ref cached_hash)) = *cache {
-            if cached_path == path
-                && cached_size == size
-                && cached_hash.eq_ignore_ascii_case(expected_sha256)
-            {
-                return Ok(cached_hash.clone());
-            }
-        }
-    }
-
-    let mut file =
-        std::fs::File::open(path).map_err(|e| format!("failed to open {}: {e}", path.display()))?;
-    let mut hasher = sha2::Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file
-            .read(&mut buf)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let actual: String = hasher
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-
-    if !actual.eq_ignore_ascii_case(expected_sha256.trim()) {
-        return Err(format!(
-            "SHA-256 mismatch for {}: expected {}, got {}",
-            path.display(),
-            expected_sha256.trim(),
-            actual
-        ));
-    }
-
-    if let Ok(mut cache) = verified_sha256_cache().lock() {
-        *cache = Some((path.to_path_buf(), size, actual.clone()));
-    }
+    let (actual, _) = verified_sha256_cache()
+        .verify_file_sha256(path, expected_sha256, false, || {})
+        .map_err(|err| match err {
+            FileVerifyError::Stat(e) => format!("failed to stat {}: {e}", path.display()),
+            FileVerifyError::Open(e) => format!("failed to open {}: {e}", path.display()),
+            FileVerifyError::Read(e) => format!("failed to read {}: {e}", path.display()),
+            FileVerifyError::Mismatch { expected, actual } => format!(
+                "SHA-256 mismatch for {}: expected {}, got {}",
+                path.display(),
+                expected,
+                actual
+            ),
+        })?;
     Ok(actual)
 }
 
@@ -851,9 +820,14 @@ pub fn stop_decision_server_async() {
     SIDECAR.stop_async();
 }
 
-/// Reaps the managed `syki-decision` sidecar asynchronously on detach when no lease is active.
+/// Reaps the managed `syki-decision` sidecar asynchronously on tray hide and detach when no lease is active.
 pub fn reap_decision_server_if_idle_async() {
     let _ = SIDECAR.reap_if_idle_async();
+}
+
+#[cfg(test)]
+pub(crate) fn sidecar_for_test() -> &'static LlamaSidecar {
+    &SIDECAR
 }
 
 pub fn decision_dir(data_dir: &Path) -> PathBuf {
@@ -918,17 +892,7 @@ pub fn cancel_decision_install() {
 
 pub fn remove_decision(data_dir: &Path) -> Result<(), String> {
     stop_decision_server();
-    let dir = data_dir.join("decision");
-    if dir.exists() {
-        let model_file = dir.join(DECISION_MODEL_FILE);
-        if model_file.is_file() {
-            std::fs::remove_file(&model_file).map_err(|e| e.to_string())?;
-        }
-        model_installer::preserve_legacy_runtime_if_needed(data_dir, &dir)?;
-        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    model_installer::cleanup_runtime_if_unused(data_dir)?;
-    Ok(())
+    model_installer::remove_managed_model_dir(data_dir, "decision", DECISION_MODEL_FILE)
 }
 
 /// Downloads and verifies `syki-decision-v1-IQ3_XXS.gguf` (and `llama-server.exe` if absent).
@@ -1077,23 +1041,18 @@ pub fn ensure_running_completion_url(
                     ));
                 }
 
-                let mut cmd = Command::new(&runtime);
-                cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
-                    .arg("-m")
-                    .arg(model)
-                    .arg("--host")
-                    .arg("127.0.0.1")
-                    .arg("--port")
-                    .arg(port.to_string())
-                    .arg("-ngl")
-                    .arg("0")
-                    .arg("-t")
-                    .arg(threads.to_string())
-                    .arg("-np")
-                    .arg("1")
-                    .arg("-c")
-                    .arg("2048");
-                Ok(cmd)
+                Ok(build_llama_server_command(
+                    &runtime,
+                    model,
+                    port,
+                    &LlamaServerCommandOptions {
+                        threads,
+                        ctx_size: 2048,
+                        parallel: Some(1),
+                        skip_chat_parsing: false,
+                        alias: None,
+                    },
+                ))
             })
         }
     }
@@ -1480,6 +1439,62 @@ mod tests {
 
         remove_decision(&tmp_dir).unwrap();
         assert!(!ddir.exists());
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn verify_file_sha256_caches_invalidates_on_mtime_and_evicts_on_mismatch() {
+        use sha2::Digest;
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "syki-decision-sha-cache-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let file_path = tmp_dir.join("model.gguf");
+        let original = b"decision-model-bytes-0123456789";
+        let expected = format!("{:x}", sha2::Sha256::digest(original));
+        std::fs::write(&file_path, original).unwrap();
+
+        // 1. Initial verify populates cache
+        assert_eq!(verify_file_sha256(&file_path, &expected).unwrap(), expected);
+        assert!(verified_sha256_cache()
+            .lock()
+            .unwrap()
+            .contains_key(&file_path));
+
+        // 2. Warm verify succeeds from cache
+        assert_eq!(verify_file_sha256(&file_path, &expected).unwrap(), expected);
+
+        // 3. Same-size tamper with updated mtime invalidates cache, returns mismatch format, and evicts entry
+        let mut tampered = original.to_vec();
+        tampered[0] ^= 0xFF;
+        std::fs::write(&file_path, &tampered).unwrap();
+        let cur_mtime = std::fs::metadata(&file_path).unwrap().modified().unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file_path)
+            .unwrap()
+            .set_modified(cur_mtime + Duration::from_secs(10))
+            .unwrap();
+
+        let err = verify_file_sha256(&file_path, &expected).unwrap_err();
+        assert!(err.starts_with("SHA-256 mismatch for "), "got: {err}");
+        assert!(
+            err.contains(&format!("expected {expected}, got ")),
+            "got: {err}"
+        );
+        assert!(
+            !verified_sha256_cache()
+                .lock()
+                .unwrap()
+                .contains_key(&file_path),
+            "mismatch must evict cached entry"
+        );
+
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 

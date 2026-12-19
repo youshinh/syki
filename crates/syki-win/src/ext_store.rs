@@ -79,6 +79,7 @@ impl ExtRoots {
         guard.clone()
     }
 
+    #[cfg(test)]
     pub fn has_user_css(&self) -> bool {
         self.resolve_user_css().is_some()
     }

@@ -3173,12 +3173,16 @@ fn run_detach_trim_step(is_detached: bool, on_trim_async: impl FnOnce()) -> bool
     }
 }
 
+fn reap_local_ai_sidecars_on_hide() {
+    crate::ghost::reap_ghost_server_if_idle_async();
+    crate::decision::reap_decision_server_if_idle_async();
+    crate::lite_sidecar::reap_lite_server_if_idle_async();
+}
+
 fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
     let t0 = std::time::Instant::now();
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
-    crate::ghost::stop_ghost_server_async();
-    crate::decision::stop_decision_server_async();
-    crate::lite_sidecar::stop_lite_server_async();
+    reap_local_ai_sidecars_on_hide();
     if let Some(state) = state {
         state.preload.set_visible(false);
         state.early_input.borrow_mut().clear();
@@ -8701,5 +8705,113 @@ mod tests {
             Some(v) => std::env::set_var("SYKI_INSTANCE_ID", v),
             None => std::env::remove_var("SYKI_INSTANCE_ID"),
         }
+    }
+
+    #[test]
+    fn reap_local_ai_sidecars_on_hide_preserves_leased_and_reaps_unleased_sidecars() {
+        struct StopAllSidecarsOnDrop;
+        impl Drop for StopAllSidecarsOnDrop {
+            fn drop(&mut self) {
+                crate::ghost::stop_ghost_server();
+                crate::decision::stop_decision_server();
+                crate::lite_sidecar::stop_lite_server();
+            }
+        }
+
+        let _serial = crate::test_support::sidecar_test_serial_lock();
+        crate::ghost::stop_ghost_server();
+        crate::decision::stop_decision_server();
+        crate::lite_sidecar::stop_lite_server();
+        let _cleanup = StopAllSidecarsOnDrop;
+
+        let ghost = crate::ghost::sidecar_for_test();
+        let decision = crate::decision::sidecar_for_test();
+        let lite = crate::lite_sidecar::lite_sidecar_for_test();
+        let diagram = crate::lite_sidecar::diagram_sidecar_for_test();
+
+        let ghost_lease = ghost
+            .ensure_running_with(
+                std::path::PathBuf::from("test-hide-reap-ghost.gguf"),
+                |_, _| crate::test_support::spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("ghost startup should succeed");
+        let decision_lease = decision
+            .ensure_running_with(
+                std::path::PathBuf::from("test-hide-reap-decision.gguf"),
+                |_, _| crate::test_support::spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("decision startup should succeed");
+        let lite_lease = lite
+            .ensure_running_with(
+                std::path::PathBuf::from("test-hide-reap-lite.gguf"),
+                |_, _| crate::test_support::spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("lite startup should succeed");
+        let diagram_lease = diagram
+            .ensure_running_with(
+                std::path::PathBuf::from("test-hide-reap-diagram.gguf"),
+                |_, _| crate::test_support::spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("diagram startup should succeed");
+
+        assert!(ghost.status().0);
+        assert!(decision.status().0);
+        assert!(lite.status().0);
+        assert!(diagram.status().0);
+
+        // Drop ghost and lite leases; keep decision and diagram leased.
+        drop(ghost_lease);
+        drop(lite_lease);
+        reap_local_ai_sidecars_on_hide();
+        assert_eq!(ghost.status(), (false, 0));
+        assert_eq!(lite.status(), (false, 0));
+        assert!(
+            decision.status().0,
+            "leased decision sidecar must remain running across tray hide"
+        );
+        assert!(
+            diagram.status().0,
+            "leased diagram sidecar must remain running across tray hide"
+        );
+
+        // Restart ghost and lite with active leases, then drop decision and diagram leases.
+        let ghost_lease = ghost
+            .ensure_running_with(
+                std::path::PathBuf::from("test-hide-reap-ghost-2.gguf"),
+                |_, _| crate::test_support::spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("ghost restart should succeed");
+        let lite_lease = lite
+            .ensure_running_with(
+                std::path::PathBuf::from("test-hide-reap-lite-2.gguf"),
+                |_, _| crate::test_support::spawn_dummy_child(),
+                |_, _, _| Ok(()),
+            )
+            .expect("lite restart should succeed");
+        drop(decision_lease);
+        drop(diagram_lease);
+        reap_local_ai_sidecars_on_hide();
+        assert_eq!(decision.status(), (false, 0));
+        assert_eq!(diagram.status(), (false, 0));
+        assert!(
+            ghost.status().0,
+            "leased ghost sidecar must remain running across tray hide"
+        );
+        assert!(
+            lite.status().0,
+            "leased lite sidecar must remain running across tray hide"
+        );
+
+        // Drop remaining leases and reap again.
+        drop(ghost_lease);
+        drop(lite_lease);
+        reap_local_ai_sidecars_on_hide();
+        assert_eq!(ghost.status(), (false, 0));
+        assert_eq!(lite.status(), (false, 0));
     }
 }

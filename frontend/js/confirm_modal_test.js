@@ -5,16 +5,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const { extractSlice } = require('../../tests/helpers/source_extract.js');
 const APP_JS_PATH = path.join(__dirname, 'app.js');
 const APP_SRC = fs.readFileSync(APP_JS_PATH, 'utf8');
-
-function extractSlice(src, startMarker, endMarker) {
-  const start = src.indexOf(startMarker);
-  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
-  const end = src.indexOf(endMarker, start);
-  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
-  return src.slice(start, end);
-}
 
 const CONFIRM_CORE_SRC = extractSlice(
   APP_SRC,
