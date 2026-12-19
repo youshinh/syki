@@ -1074,7 +1074,6 @@
   let btnSecondaryOverflow = null;
   const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
   let btnSecondaryClose = null;
-  let secondaryPreviewBadge = null;
   let secondaryEditorPane = null;
   let secondaryLineNumbers = null;
   let editorSecondary = null;
@@ -5485,7 +5484,6 @@
     btnSecondaryPrint = document.getElementById('btn-secondary-print');
     btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
     btnSecondaryClose = document.getElementById('btn-secondary-close');
-    secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
     secondaryEditorPane = document.getElementById('secondary-editor-pane');
     secondaryLineNumbers = document.getElementById('secondary-line-numbers');
     const rawSec = document.getElementById('editor-secondary');
@@ -6025,7 +6023,6 @@
       if (secondaryEditorPane) secondaryEditorPane.classList.add('hidden');
       if (secondaryPreviewPane) secondaryPreviewPane.classList.add('hidden');
       if (secondaryAgentPane) secondaryAgentPane.classList.remove('hidden');
-      if (secondaryPreviewBadge) secondaryPreviewBadge.hidden = true;
       if (btnSecondaryPrint) btnSecondaryPrint.hidden = true;
       if (btnSecondarySync) btnSecondarySync.style.display = 'none';
       if (btnSecondaryMode) btnSecondaryMode.classList.remove('active');
@@ -6053,7 +6050,6 @@
     if (secondaryViewMode === 'preview') {
       secondaryEditorPane.classList.add('hidden');
       secondaryPreviewPane.classList.remove('hidden');
-      if (secondaryPreviewBadge) secondaryPreviewBadge.hidden = false;
       if (btnSecondaryMode) {
         btnSecondaryMode.classList.add('active');
         btnSecondaryMode.title = t('edit');
@@ -6066,7 +6062,6 @@
     } else {
       secondaryPreviewPane.classList.add('hidden');
       secondaryEditorPane.classList.remove('hidden');
-      if (secondaryPreviewBadge) secondaryPreviewBadge.hidden = true;
       if (btnSecondaryMode) {
         btnSecondaryMode.classList.remove('active');
         btnSecondaryMode.title = t('preview');
@@ -20729,10 +20724,6 @@ OUTPUT FORMAT:
     'btn-secondary-print',
     'btn-secondary-agent',
     'btn-pty-loop-stop',
-    'btn-pty-link-to-left',
-    'btn-pty-done-next',
-    'btn-pty-sleep',
-    'btn-pty-relay',
     'btn-pty-mermaid-preview',
     'btn-pty-copy-to-left',
     'btn-pty-summarize-to-left'

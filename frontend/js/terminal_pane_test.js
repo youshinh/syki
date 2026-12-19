@@ -4061,6 +4061,121 @@ function makeMockEnv() {
     console.log('PASS: rejected ptyPickFolder surfaces error in errorBanner with working Retry');
   }
 
+  // Test: agent-ctx-link-note, agent-ctx-done-next, and agent-ctx-relay execute directly without hidden header buttons and guard missing sessions
+  {
+    const env = makeMockEnv();
+    const byId = {};
+    const makeEl = (id) => {
+      const el = env.doc.createElement('button');
+      el.id = id;
+      byId[id] = el;
+      return el;
+    };
+    ['agent-ctx-link-note', 'agent-ctx-done-next', 'agent-ctx-relay'].forEach(makeEl);
+    env.doc.getElementById = (id) => byId[id] || null;
+
+    const inserted = [];
+    const toasts = [];
+    const writes = [];
+    const termLines = ['Build succeeded: 42 tests passed'];
+    env.win.Terminal = function MockCtxTerm() {
+      this.cols = 80;
+      this.rows = 24;
+      this.loadAddon = () => {};
+      this.open = () => {};
+      this.onData = () => {};
+      this.focus = () => {};
+      this.write = () => {};
+      this.dispose = () => env.disposed.push(this);
+      this.hasSelection = () => false;
+      this.getSelection = () => '';
+      this.buffer = {
+        active: {
+          get length() { return termLines.length; },
+          getLine: (i) => ({ translateToString: () => termLines[i] || '' })
+        }
+      };
+    };
+    let sessionSeq = 0;
+    const backend = {
+      ptyStartWithOptions: async (explicitId, preset, dir, label) => {
+        sessionSeq++;
+        return JSON.stringify({ id: explicitId || ('pty-' + sessionSeq), preset, dir, label });
+      },
+      ptyWrite: async (id, b64) => {
+        writes.push({ id, data: Buffer.from(b64, 'base64').toString('utf8') });
+      },
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
+    await ctrl.openPane(env.root);
+
+    const editorEl = {
+      value: '# Notes\n',
+      selectionStart: 8,
+      selectionEnd: 8,
+      focus: () => {},
+      setSelectionRange: () => {},
+      dispatchEvent: () => {}
+    };
+
+    TP.createWorkspaceBridge({
+      doc: env.doc,
+      win: env.win,
+      editorEl,
+      secondaryAgentPane: env.root,
+      agentTabContextMenu: env.doc.createElement('div'),
+      getController: () => ctrl,
+      ensureController: () => ctrl,
+      mutateEditorRange: (_ed, _start, _end, text) => { inserted.push(text); return true; },
+      showMessage: (msg) => toasts.push(msg),
+      showToast: (msg) => toasts.push(msg),
+      hideAllContextMenus: () => {}
+    });
+
+    // Confirm no hidden header buttons exist in the DOM
+    assert.strictEqual(env.doc.getElementById('btn-pty-link-to-left'), null);
+    assert.strictEqual(env.doc.getElementById('btn-pty-done-next'), null);
+    assert.strictEqual(env.doc.getElementById('btn-pty-sleep'), null);
+    assert.strictEqual(env.doc.getElementById('btn-pty-relay'), null);
+
+    // Case 1: no active/target session -> all 3 context menu actions guard cleanly without crashing
+    byId['agent-ctx-link-note'].onclick();
+    byId['agent-ctx-done-next'].onclick();
+    byId['agent-ctx-relay'].onclick();
+    assert.strictEqual(inserted.length, 0, 'must not insert into note when no session exists');
+    assert.strictEqual(toasts.length, 0, 'must not notify relay error when no target session exists');
+    assert.strictEqual(writes.length, 0, 'must not write to PTY when no session exists');
+
+    // Case 2: 1 running session -> link-note and done-next insert into left note; relay notifies no target
+    const s1 = await ctrl.startSession('cc', '/repo/app');
+    env.win.__onPtyData(s1.id, TP.encodeUtf8Base64('Build succeeded: 42 tests passed\n'));
+
+    byId['agent-ctx-link-note'].onclick();
+    assert.strictEqual(inserted.length, 1, 'agent-ctx-link-note must insert session anchor directly');
+    assert.ok(inserted[0].includes(s1.id), 'inserted link must reference active session id');
+
+    byId['agent-ctx-done-next'].onclick();
+    assert.strictEqual(inserted.length, 2, 'agent-ctx-done-next must insert done/next block directly');
+    assert.ok(inserted[1].includes('Build succeeded: 42 tests passed'), 'done/next block must include recent terminal output');
+
+    byId['agent-ctx-relay'].onclick();
+    assert.strictEqual(toasts.length, 1, 'agent-ctx-relay must notify when fewer than 2 running sessions exist');
+    assert.ok(toasts[0].includes('Open another agent session'), 'relay notification must use agentRelayNoTarget message');
+    assert.strictEqual(writes.length, 0, 'agent-ctx-relay must not relay when no other running session exists');
+
+    // Case 3: 2 running sessions -> relay sends active session output to the other session
+    const s2 = await ctrl.startSession('codex', '/repo/app');
+    ctrl.selectSession(s1.id);
+    byId['agent-ctx-relay'].onclick();
+    assert.strictEqual(writes.length, 1, 'agent-ctx-relay must relay output to the other running session');
+    assert.strictEqual(writes[0].id, s2.id, 'relayed output must target the other running session');
+    assert.ok(writes[0].data.includes('Build succeeded: 42 tests passed'), 'relayed payload must include active session output');
+
+    passed++;
+    console.log('PASS: agent-ctx-link-note, agent-ctx-done-next, and agent-ctx-relay execute directly without hidden header buttons');
+  }
+
   // Test: stopLoop(id, true/false) while startSession is pending prevents sendToSession and leaves loop stopped
   {
     for (const immediate of [true, false]) {
