@@ -1833,7 +1833,7 @@
         !hasWide &&
         (editedLine.length === 0 ||
           (isPureAscii && editedLine.length * this._fontSize < contentWidth) ||
-          (!isPureAscii && this._measurePrefixWidth(editedLine, editedLine.length) + this._fontSize < contentWidth));
+          (this._measurePrefixWidth(editedLine, editedLine.length) + this._fontSize < contentWidth));
       if (staysSingleRow) {
         this._rowsVersion = this.buffer.version;
       } else {
@@ -2484,7 +2484,6 @@
             self._desiredCol = -1;
             self._desiredX = -1;
             self._dirtyRows = true;
-            self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;
