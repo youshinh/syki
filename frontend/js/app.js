@@ -6576,6 +6576,7 @@
           const batchDirty = batchInfo && batchInfo.dirtyElements ? batchInfo.dirtyElements : [];
           const batchHeadings = !!(batchInfo && batchInfo.headingsChanged);
           enhanceRenderedBatch(batchDirty, batchHeadings, !!(batchInfo && batchInfo.done));
+          if (targetPane === secondaryPreviewPane) invalidateSecondaryScrollAnchors();
         }
       });
       dirtyRoots = result.dirtyElements;
@@ -6603,6 +6604,7 @@
     batchState.paneMermaidGen = targetPane._mermaidRenderGen || 0;
 
     enhanceRenderedBatch(dirtyRoots, shouldDeduplicateHeadings, !hasPendingChunks);
+    if (targetPane === secondaryPreviewPane) invalidateSecondaryScrollAnchors();
 
     // Manage large-note truncation notice without disturbing cached section elements
     let existingNotice = null;
@@ -6918,9 +6920,110 @@
     if (btnSecondaryPrint) btnSecondaryPrint.addEventListener('click', startSecondaryPrint);
   }
 
-  // Smart Proportional Scroll Synchronization (Active when same note is open in editor and side preview)
+  // Smart Section-Anchor Scroll Synchronization (Active when same note is open in editor and side preview)
   let isSyncingEditorScroll = false;
   let isSyncingPreviewScroll = false;
+  let secondaryPreviewAnchorGen = 0;
+  let secondaryScrollAnchorCache = null;
+
+  function invalidateSecondaryScrollAnchors() {
+    secondaryPreviewAnchorGen++;
+    secondaryScrollAnchorCache = null;
+  }
+
+  function countTextLines(str) {
+    if (!str) return 1;
+    let count = 1;
+    for (let i = 0; i < str.length; i++) {
+      if (str.charCodeAt(i) === 10) count++;
+    }
+    return count;
+  }
+
+  function getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll) {
+    if (!secondaryPreviewPane || !editorEl) return null;
+    if (!window.PreviewIncremental || typeof window.PreviewIncremental.buildScrollAnchors !== 'function') return null;
+    if (secondaryPreviewPane.classList.contains('html-mode') || secondaryPreviewPane.classList.contains('table-mode')) return null;
+
+    const eScrollH = editorEl.scrollHeight;
+    const eClientH = editorEl.clientHeight;
+    const eClientW = editorEl.clientWidth;
+    const pScrollH = secondaryPreviewPane.scrollHeight;
+    const pClientH = secondaryPreviewPane.clientHeight;
+    const pClientW = secondaryPreviewPane.clientWidth;
+    const pChildren = secondaryPreviewPane.children;
+    const pChildCount = pChildren ? pChildren.length : 0;
+    const eLen = editorEl.value ? editorEl.value.length : 0;
+
+    const cached = secondaryScrollAnchorCache;
+    if (
+      cached &&
+      cached.gen === secondaryPreviewAnchorGen &&
+      cached.eScrollH === eScrollH &&
+      cached.eClientH === eClientH &&
+      cached.eClientW === eClientW &&
+      cached.pScrollH === pScrollH &&
+      cached.pClientH === pClientH &&
+      cached.pClientW === pClientW &&
+      cached.pChildCount === pChildCount &&
+      cached.eLen === eLen
+    ) {
+      return cached.anchors;
+    }
+
+    const sectionOffsets = [];
+    let paneTop = 0;
+    let paneScrollTop = 0;
+    let previewPadTop = 0;
+    let measuredPane = false;
+    for (let i = 0; i < pChildCount; i++) {
+      const child = pChildren[i];
+      if (!child || !child.classList || !child.classList.contains('md-section')) continue;
+      const lineAttr = child.getAttribute('data-source-line');
+      if (lineAttr === null || lineAttr === '') continue;
+      const startLine = parseInt(lineAttr, 10);
+      if (!Number.isFinite(startLine) || startLine < 0) continue;
+      if (!measuredPane) {
+        paneTop = secondaryPreviewPane.getBoundingClientRect().top;
+        paneScrollTop = secondaryPreviewPane.scrollTop;
+        const pStyle = getComputedStyle(secondaryPreviewPane);
+        previewPadTop = parseFloat(pStyle.paddingTop) || 0;
+        measuredPane = true;
+      }
+      const topInPane = child.getBoundingClientRect().top - paneTop + paneScrollTop - previewPadTop;
+      sectionOffsets.push({ startLine: startLine, previewY: topInPane < 0 ? 0 : topInPane });
+    }
+
+    let anchors = null;
+    if (sectionOffsets.length > 0) {
+      const eStyle = getComputedStyle(editorEl);
+      const ePadY = (parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0);
+      const rawLineHeight = parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6);
+      const totalLines = countTextLines(editorEl.value);
+      const contentHeight = Math.max(1, eScrollH - ePadY);
+      const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+      anchors = window.PreviewIncremental.buildScrollAnchors(
+        sectionOffsets,
+        avgLineHeight > 0 ? avgLineHeight : rawLineHeight,
+        maxEditorScroll,
+        maxPreviewScroll
+      );
+    }
+
+    secondaryScrollAnchorCache = {
+      gen: secondaryPreviewAnchorGen,
+      eScrollH: eScrollH,
+      eClientH: eClientH,
+      eClientW: eClientW,
+      pScrollH: pScrollH,
+      pClientH: pClientH,
+      pClientW: pClientW,
+      pChildCount: pChildCount,
+      eLen: eLen,
+      anchors: anchors
+    };
+    return anchors;
+  }
 
   function shouldSyncScroll() {
     return isSplitMode && 
@@ -6945,7 +7048,14 @@
           frame.contentWindow.postMessage({ type: 'scrollRatio', ratio: ratio }, '*');
         } else {
           const maxPreviewScroll = targetPane.scrollHeight - targetPane.clientHeight;
-          targetPane.scrollTop = ratio * maxPreviewScroll;
+          if (maxPreviewScroll > 0) {
+            const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
+            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+              targetPane.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, editorEl.scrollTop, 'editorY', 'previewY');
+            } else {
+              targetPane.scrollTop = ratio * maxPreviewScroll;
+            }
+          }
         }
       }
       setTimeout(() => { isSyncingPreviewScroll = false; }, 40);
@@ -6975,9 +7085,16 @@
         isSyncingEditorScroll = true;
         const maxPreviewScroll = secondaryPreviewPane.scrollHeight - secondaryPreviewPane.clientHeight;
         if (maxPreviewScroll > 0) {
-          const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
           const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
-          editorEl.scrollTop = ratio * maxEditorScroll;
+          if (maxEditorScroll > 0) {
+            const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
+            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+              editorEl.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, secondaryPreviewPane.scrollTop, 'previewY', 'editorY');
+            } else {
+              const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
+              editorEl.scrollTop = ratio * maxEditorScroll;
+            }
+          }
         }
         setTimeout(() => { isSyncingEditorScroll = false; }, 40);
       });
@@ -6992,11 +7109,16 @@
       // The page scrolls inside its iframe, where no scroll event reaches this document: that is the person reading it (not the
       // echo of the editor's own scroll), so the bars go away.
       if (!isSyncingPreviewScroll && chromeOverlay) chromeOverlay.scrolled();
-      if (!isSplitMode || isSyncingPreviewScroll) return;
+      if (!shouldSyncScroll() || isSyncingPreviewScroll) return;
+      const activeSecondaryFrame = secondaryPreviewPane ? secondaryPreviewPane.querySelector('.html-preview-frame') : null;
+      if (!activeSecondaryFrame || !activeSecondaryFrame.contentWindow || e.source !== activeSecondaryFrame.contentWindow) return;
+      const ratio = Number(e.data.ratio);
+      if (!Number.isFinite(ratio)) return;
+      const clampedRatio = Math.max(0, Math.min(1, ratio));
       isSyncingEditorScroll = true;
       const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
       if (maxEditorScroll > 0) {
-        editorEl.scrollTop = e.data.ratio * maxEditorScroll;
+        editorEl.scrollTop = clampedRatio * maxEditorScroll;
       }
       setTimeout(() => { isSyncingEditorScroll = false; }, 40);
     } else if (e.data && e.data.type === 'openExternal' && e.data.url) {
