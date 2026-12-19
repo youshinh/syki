@@ -2835,6 +2835,14 @@ span.katex-error {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#stat-message[data-toast-active] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 
 /* The items on the right of the bar are real <button>s (Tab, Enter / Space, aria-pressed for the on/off ones). Each is the whole
    24px height of the bar, so it is a 24px target, and draws its pill inside (::before), so the look is as it was. */

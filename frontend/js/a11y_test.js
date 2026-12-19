@@ -2546,6 +2546,132 @@ console.log('a11y_test: all assertions passed');
         h.sandbox.showMessage('Default duration notice');
         assert.strictEqual(h.timers.length, 2);
         assert.strictEqual(h.timers[1].ms, 2500);
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false, 'plain desktop message must not set data-toast-active');
+      }
+
+      // 21e. Single-surface routing (data-toast-active), unfocused interactive toast protection, CLI offset sync, and plugin toast throttling
+      {
+        assert.match(styleCss, /#stat-message\[data-toast-active\]\s*\{[^}]*clip:\s*rect\(0 0 0 0\)/s, 'style.css must visually clip #stat-message[data-toast-active]');
+
+        // Important desktop toast sets data-toast-active before textContent and clears it on expiry
+        const h = createToastHarness('en');
+        let hadToastActiveWhenTextSet = null;
+        h.statMessage._onTextSet = (val) => {
+          if (val) hadToastActiveWhenTextSet = h.statMessage.hasAttribute('data-toast-active');
+        };
+        h.sandbox.showMessage('Error', 5000, { important: true });
+        assert.strictEqual(hadToastActiveWhenTextSet, true, 'data-toast-active must be set before textContent');
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+        assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+        h.timers[0].fn();
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false, 'expiry must clear data-toast-active');
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+
+        // Unfocused interactive toast stays open when non-quiet, non-important messages arrive while editor keeps focus
+        h.doc.activeElement = h.editorEl;
+        let undoRan = false;
+        h.sandbox.showMessage('Tab closed', 9000, {
+          action: { label: 'Undo', onClick: () => { undoRan = true; } }
+        });
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+        assert.strictEqual(h.doc.activeElement, h.editorEl);
+        h.sandbox.showMessage('Copied to clipboard', 2500);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'non-quiet plain message must not drop unfocused interactive toast');
+        assert.strictEqual(h.sandbox.isInteractiveToastOpen(), true);
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+        assert.ok(h.floatingToast.querySelector('.floating-toast-action'), 'action button must stay intact');
+        h.timers[h.timers.length - 1].fn();
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'plain timer expiry must not clear active interactive toast');
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+        h.floatingToast.querySelector('.floating-toast-action').click();
+        assert.strictEqual(undoRan, true);
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false, 'dismissing interactive toast must clear data-toast-active');
+
+        // Important alert can preempt an unfocused interactive toast
+        h.sandbox.showMessage('Tab closed', 9000, {
+          action: { label: 'Undo', onClick: () => {} }
+        });
+        h.sandbox.showMessage('Save failed', 5000, { important: true });
+        assert.strictEqual(h.sandbox.isInteractiveToastOpen(), false, 'important alert replaces interactive toast');
+        assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+        assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+
+        // reopenCliFilterAfterError re-runs syncFloatingToastOffset after unhiding and positioning cliFilterBar
+        const reopenStart = appSrc.indexOf('  function reopenCliFilterAfterError(');
+        const reopenEnd = appSrc.indexOf('\n  function scrollEditorAndSyncGutter(', reopenStart);
+        assert.ok(reopenStart > 0 && reopenEnd > reopenStart, 'should locate reopenCliFilterAfterError in app.js');
+        const cliBarEl = {
+          classList: {
+            _hidden: true,
+            remove(c) { if (c === 'hidden') this._hidden = false; },
+            contains(c) { return c === 'hidden' ? this._hidden : false; },
+          },
+          getBoundingClientRect: () => ({ top: 640, height: 50 }),
+        };
+        const cliSandbox = {
+          document: h.doc,
+          window: { innerWidth: 1280, innerHeight: 720, A11y: { announce() {} } },
+          floatingToast: h.floatingToast,
+          statMessage: h.statMessage,
+          statusOverflowMenu: null,
+          cliFilterBar: cliBarEl,
+          cliFilterInput: { disabled: true, value: '', focus() {}, select() {} },
+          cliBadgeVerdict: '',
+          resetCliFilterUI() {},
+          getActiveEditor: () => h.editorEl,
+          positionCliBar() {},
+          t: (k) => k,
+          setTimeout: () => 1,
+        };
+        vm.runInNewContext(
+          toastBlockSrc + '\n' + appSrc.slice(reopenStart, reopenEnd) + '\nthis.showMessage = showMessage;\nthis.reopenCliFilterAfterError = reopenCliFilterAfterError;',
+          cliSandbox
+        );
+        cliSandbox.showMessage('CLI error', 6000, { important: true });
+        assert.strictEqual(h.floatingToast.style.bottom, '', 'before CLI bar opens, no extra bottom offset');
+        cliSandbox.reopenCliFilterAfterError('error', 'sort -u');
+        assert.strictEqual(h.floatingToast.style.bottom, '90px', 'reopenCliFilterAfterError must offset floating toast at least 10px above reopened cliFilterBar (720 - 640 + 10 = 90px)');
+
+        // Plugin toast bridge: deduplication, sliding-window rate limit, per-plugin isolation, and error -> important
+        const bridgeStart = appSrc.indexOf('      function createPluginToastBridge(');
+        const bridgeEnd = appSrc.indexOf('\n      const pluginToastBridge =', bridgeStart);
+        assert.ok(bridgeStart > 0 && bridgeEnd > bridgeStart, 'should locate createPluginToastBridge in app.js');
+        const bridgeBox = {};
+        vm.runInNewContext(appSrc.slice(bridgeStart, bridgeEnd) + '\nthis.createPluginToastBridge = createPluginToastBridge;', bridgeBox);
+        let fakeNow = 10000;
+        const emitted = [];
+        const pToast = bridgeBox.createPluginToastBridge((msg, dur, opts) => emitted.push({ msg, dur, opts }), () => fakeNow);
+
+        // Single-argument backwards compatibility & duplicate coalescing
+        pToast('[alpha] hello');
+        pToast('[alpha] hello');
+        fakeNow += 500;
+        pToast('[alpha] hello');
+        assert.strictEqual(emitted.length, 1, 'rapid identical plugin toasts must coalesce');
+        assert.strictEqual(emitted[0].msg, '[alpha] hello');
+        assert.strictEqual(emitted[0].opts, undefined);
+
+        // Sliding-window cap (max 3 per 5000ms per plugin)
+        fakeNow += 100;
+        pToast('[alpha] two');
+        fakeNow += 100;
+        pToast('[alpha] three');
+        fakeNow += 100;
+        pToast('[alpha] four');
+        assert.strictEqual(emitted.length, 3, 'burst beyond sliding window cap must be throttled');
+
+        // Different plugin is isolated; error level maps to { important: true } even after info burst
+        pToast('[beta] hi');
+        assert.strictEqual(emitted.length, 4, 'other plugin bucket must not be throttled by alpha');
+        pToast('[alpha] crash', 'error');
+        assert.strictEqual(emitted.length, 5, 'plugin error must surface even after info burst');
+        assert.deepStrictEqual(Object.assign({}, emitted[4].opts), { important: true });
+
+        // Window expiry allows new messages again
+        fakeNow += 5100;
+        pToast('[alpha] recovered');
+        assert.strictEqual(emitted.length, 6, 'toasts resume after sliding window elapses');
       }
 
       console.log('PASS: Interactive toasts persist with accessible close/Escape dismissal, focus restoration, and live announcements.');
