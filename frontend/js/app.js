@@ -5377,6 +5377,7 @@
   }
 
   let secondaryPaneBound = false;
+  let secondaryPaneSeq = 0;
   let startSecondaryPrint = null;
   let gutterResizeObserver = null;
 
@@ -5430,10 +5431,12 @@
   }
 
   // Open / Switch Split Editor (Right Pane)
-  async function openSplitEditor(tabId) {
+  async function openSplitEditor(tabId, opts) {
+    const seq = ++secondaryPaneSeq;
+    const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (!secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     let targetTabId = tabId;
     if (!targetTabId) {
       if (tabs.length > 1) {
@@ -5469,19 +5472,28 @@
     }
     applyViewMode();
 
-    activePane = 'secondary';
+    const targetActivePane = (o.activePane === 'primary' || o.activePane === 'secondary')
+      ? o.activePane
+      : 'secondary';
+    activePane = targetActivePane;
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
-    editorSecondary.focus();
+    if (targetActivePane === 'secondary') {
+      if (editorSecondary && typeof editorSecondary.focus === 'function') editorSecondary.focus();
+    } else if (editorEl && typeof editorEl.focus === 'function') {
+      editorEl.focus();
+    }
     saveSessionDebounced();
   }
 
   // Open Preview to the Side (Right Pane) with Smart Sync Scroll
-  async function openPreviewToSide(tabId) {
+  async function openPreviewToSide(tabId, opts) {
+    const seq = ++secondaryPaneSeq;
+    const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (!secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5507,15 +5519,29 @@
     exitPrimaryPreviewForSplit();
 
     await ensureRendererLibraries();
-    activePane = 'primary';
+    if (seq !== secondaryPaneSeq) return;
+    const targetActivePane = (o.activePane === 'primary' || o.activePane === 'secondary')
+      ? o.activePane
+      : 'primary';
+    activePane = targetActivePane;
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
-    editorEl.focus();
+    if (targetActivePane === 'primary') {
+      if (editorEl && typeof editorEl.focus === 'function') editorEl.focus();
+    } else {
+      if (typeof document !== 'undefined' && document.activeElement === editorEl && editorEl && typeof editorEl.blur === 'function') {
+        editorEl.blur();
+      }
+      if (secondaryPreviewPane && typeof secondaryPreviewPane.focus === 'function') {
+        secondaryPreviewPane.focus();
+      }
+    }
     saveSessionDebounced();
   }
 
   function closeSecondaryPane() {
+    secondaryPaneSeq++;
     if (secondaryTabId) {
       const secTab = getTab(secondaryTabId);
       if (secTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5604,10 +5630,11 @@
   }
 
   async function openAgentPane(opts) {
+    const seq = ++secondaryPaneSeq;
     const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (!secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5641,6 +5668,7 @@
     updateStatusBar();
 
     await ensureFeature('terminal');
+    if (seq !== secondaryPaneSeq) return;
     ensureAgentBridge();
     const ctrl = ensureAgentController();
     if (ctrl && secondaryAgentPane) {
@@ -5649,6 +5677,7 @@
         skipLauncher: !!o.skipLauncher,
         pendingPrompt: typeof o.pendingPrompt === 'string' ? o.pendingPrompt : ''
       });
+      if (seq !== secondaryPaneSeq) return;
     }
   }
 
@@ -25503,15 +25532,21 @@ OUTPUT FORMAT:
         const secTabId = (sessionData.secondaryTabId != null && tabs.some(t => t.id === asId(sessionData.secondaryTabId)))
           ? asId(sessionData.secondaryTabId)
           : (tabs.find(t => t.id !== targetTabId)?.id || targetTabId);
-
-        if (sessionData.secondaryViewMode === 'preview') {
-          openPreviewToSide(secTabId);
-        } else {
-          openSplitEditor(secTabId);
-        }
-        if (sessionData.activePane === 'secondary') {
-          activePane = 'secondary';
+        const restoreActivePane = sessionData.activePane === 'secondary' ? 'secondary' : 'primary';
+        const openerPromise = sessionData.secondaryViewMode === 'preview'
+          ? openPreviewToSide(secTabId, { activePane: restoreActivePane })
+          : openSplitEditor(secTabId, { activePane: restoreActivePane });
+        const restoreSeq = typeof secondaryPaneSeq === 'number' ? secondaryPaneSeq : null;
+        const applyRestoredPaneFocus = () => {
+          if (restoreSeq !== null && secondaryPaneSeq !== restoreSeq) return;
+          if (!isSplitMode) return;
+          activePane = restoreActivePane;
           updatePaneFocusClasses();
+        };
+        if (openerPromise && typeof openerPromise.then === 'function') {
+          openerPromise.then(applyRestoredPaneFocus).catch(() => {});
+        } else {
+          applyRestoredPaneFocus();
         }
       } else {
         if (isSplitMode) {
@@ -26086,6 +26121,7 @@ OUTPUT FORMAT:
     } catch (_) {}
     const focusEditorAtEnd = (onlyIfIdle) => {
       if (!editorEl || isPreviewMode) return;
+      if (onlyIfIdle && isSplitMode && activePane === 'secondary') return;
       if (onlyIfIdle && document.activeElement && document.activeElement !== document.body && document.activeElement !== editorEl) {
         return;
       }
@@ -26255,7 +26291,9 @@ OUTPUT FORMAT:
                 restoreSessionFromData(sessionData);
                 seedAcknowledgedBuffersFromBackend(sessionData);
                 lastRestoredSessionRaw = backendSessionStr;
-                focusEditorAtEnd(true);
+                if (!(sessionData.isSplitMode && sessionData.activePane === 'secondary')) {
+                  focusEditorAtEnd(true);
+                }
               }
             }
           }
@@ -26348,6 +26386,8 @@ OUTPUT FORMAT:
 
   // Non-modal Inline Voice Setup / Warning Banner
   let voiceBannerKind = '';
+  let voiceBannerPendingKind = '';
+  let voiceBannerSeq = 0;
   let voiceBannerWired = false;
   let voiceBannerA11y = null;
   let voiceRecoveryBarA11y = null;
@@ -26390,14 +26430,8 @@ OUTPUT FORMAT:
     };
   }
 
-  function showVoiceBanner(opts) {
+  function renderVoiceBanner(opts) {
     const banner = document.getElementById('voice-inline-banner');
-    if (!banner) {
-      ensureModalHydrated('voice-inline-banner', 'partials/voice-inline-banner.html', null, { container: 'workspace' })
-        .then(() => { if (document.getElementById('voice-inline-banner')) showVoiceBanner(opts); })
-        .catch(() => {});
-      return;
-    }
     const textEl = document.getElementById('voice-inline-banner-text');
     const metaEl = document.getElementById('voice-inline-banner-meta');
     const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
@@ -26408,6 +26442,7 @@ OUTPUT FORMAT:
     ensureVoiceBannerWired();
     const o = opts || {};
     voiceBannerKind = o.kind || 'setup';
+    voiceBannerPendingKind = '';
     const isErr = voiceBannerKind === 'meeting-error';
     const wasHidden = banner.classList.contains('hidden');
     if (wasHidden && voiceBannerA11y) voiceBannerA11y.rememberOpener();
@@ -26430,12 +26465,39 @@ OUTPUT FORMAT:
     }
   }
 
+  function showVoiceBanner(opts) {
+    const o = opts || {};
+    const nextKind = o.kind || 'setup';
+    const seq = ++voiceBannerSeq;
+    const banner = document.getElementById('voice-inline-banner');
+    if (!banner) {
+      voiceBannerPendingKind = nextKind;
+      ensureModalHydrated('voice-inline-banner', 'partials/voice-inline-banner.html', null, { container: 'workspace' })
+        .then(() => {
+          if (seq !== voiceBannerSeq) return;
+          if (!document.getElementById('voice-inline-banner')) {
+            voiceBannerPendingKind = '';
+            return;
+          }
+          renderVoiceBanner(o);
+        })
+        .catch(() => {
+          if (seq === voiceBannerSeq) voiceBannerPendingKind = '';
+        });
+      return;
+    }
+    renderVoiceBanner(o);
+  }
+
   function hideVoiceBanner(expectedKind) {
-    if (expectedKind && voiceBannerKind && voiceBannerKind !== expectedKind) return;
+    const activeKind = voiceBannerKind || voiceBannerPendingKind;
+    if (expectedKind && (!activeKind || activeKind !== expectedKind)) return;
+    voiceBannerSeq++;
     const banner = document.getElementById('voice-inline-banner');
     const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
     voiceBannerKind = '';
+    voiceBannerPendingKind = '';
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
   }
 
