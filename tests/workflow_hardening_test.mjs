@@ -154,11 +154,22 @@ steps:
 {
   const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /^permissions:\r?\n  contents: read/m, 'ci.yml must set top-level contents: read');
+  assert.match(
+    ci,
+    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
+    'ci.yml must declare workflow-level concurrency cancelling superseded PR runs only'
+  );
 
   const preWriteJobsMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-perf-history:)/m.exec(ci);
   assert.ok(preWriteJobsMatch, 'ci.yml must define verification jobs before commit-perf-history');
   const preWriteBlock = preWriteJobsMatch[1];
-  for (const jobName of ['node-checks', 'build-and-test', 'smoke-tests', 'perf-and-cli-gates']) {
+  for (const jobName of [
+    'node-checks',
+    'rust-lint-and-test',
+    'build-release',
+    'smoke-tests',
+    'perf-and-cli-gates',
+  ]) {
     assert.match(
       preWriteBlock,
       new RegExp(`^  ${jobName}:`, 'm'),
@@ -168,11 +179,11 @@ steps:
   assert.doesNotMatch(
     preWriteBlock,
     /(?:contents|id-token|attestations):\s*write/,
-    'all four verification jobs must remain read-only'
+    'all five verification jobs must remain read-only'
   );
   const expectedRootSkipFilter =
     "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
-  for (const rootJob of ['node-checks', 'build-and-test', 'smoke-tests']) {
+  for (const rootJob of ['node-checks', 'rust-lint-and-test', 'build-release', 'smoke-tests']) {
     const jobIfMatch = new RegExp(
       `^  ${rootJob}:\\r?\\n(?:    .*\\r?\\n)*?    if:\\s*(.+)$`,
       'm'
@@ -204,39 +215,58 @@ steps:
   assert.doesNotMatch(
     smokeJobBlock,
     /^    needs:/m,
-    'smoke-tests must not declare needs: so it runs in parallel with build-and-test'
+    'smoke-tests must not declare needs: so it runs in parallel with rust-lint-and-test and build-release'
   );
   assert.doesNotMatch(
     smokeJobBlock,
     /release-bins/,
     'smoke-tests must not download release-bins artifacts'
   );
-  assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-and-test/);
+  assert.match(ci, /  perf-and-cli-gates:\r?\n    needs: build-release/);
   assert.match(
     ci,
-    /  commit-perf-history:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
+    /  commit-perf-history:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates\]/
   );
   assert.match(
     ci,
-    /  publish-release:\r?\n    needs: \[node-checks, build-and-test, smoke-tests, perf-and-cli-gates\]/
+    /  publish-release:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates\]/
   );
 
-  // build-and-test packages and verifies SHA256SUMS.txt on every CI run, while keeping release ZIP upload tag-only.
-  const buildAndTestMatch = /^  build-and-test:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+  // rust-lint-and-test runs lint, unit tests, and PII contract with cache-on-failure: true.
+  const rustLintAndTestMatch = /^  rust-lint-and-test:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
     preWriteBlock
   );
-  assert.ok(buildAndTestMatch, 'ci.yml must define build-and-test job');
-  const buildAndTestBlock = buildAndTestMatch[1];
+  assert.ok(rustLintAndTestMatch, 'ci.yml must define rust-lint-and-test job');
+  const rustLintAndTestBlock = rustLintAndTestMatch[1];
+  assert.match(rustLintAndTestBlock, /^    timeout-minutes:\s*\d+/m, 'rust-lint-and-test must set timeout-minutes');
+  assert.match(rustLintAndTestBlock, /cache-on-failure:\s*true/, 'rust-lint-and-test must set cache-on-failure: true');
+  assert.match(rustLintAndTestBlock, /cargo fmt --all -- --check/, 'rust-lint-and-test must run cargo fmt');
+  assert.match(
+    rustLintAndTestBlock,
+    /cargo clippy --locked --workspace --all-targets -- -D warnings/,
+    'rust-lint-and-test must run cargo clippy'
+  );
+  assert.match(rustLintAndTestBlock, /cargo test --locked --workspace/, 'rust-lint-and-test must run cargo test');
+
+  // build-release compiles release binaries, packages and verifies SHA256SUMS.txt on every CI run,
+  // while keeping release ZIP upload tag-only.
+  const buildReleaseMatch = /^  build-release:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(buildReleaseMatch, 'ci.yml must define build-release job');
+  const buildReleaseBlock = buildReleaseMatch[1];
+  assert.match(buildReleaseBlock, /^    timeout-minutes:\s*\d+/m, 'build-release must set timeout-minutes');
+  assert.match(buildReleaseBlock, /cache-on-failure:\s*true/, 'build-release must set cache-on-failure: true');
 
   const packageStepMatch = /^      - name: Package Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
-    buildAndTestBlock
+    buildReleaseBlock
   );
-  assert.ok(packageStepMatch, 'build-and-test must define Package Release Artifact step');
+  assert.ok(packageStepMatch, 'build-release must define Package Release Artifact step');
   const packageStepBlock = packageStepMatch[1];
   assert.doesNotMatch(
     packageStepBlock,
     /^        if:/m,
-    'Package Release Artifact must run unconditionally in build-and-test (no tag-only if: gate)'
+    'Package Release Artifact must run unconditionally in build-release (no tag-only if: gate)'
   );
   assert.match(
     packageStepBlock,
@@ -270,9 +300,9 @@ steps:
   );
 
   const uploadReleaseStepMatch = /^      - name: Upload Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
-    buildAndTestBlock
+    buildReleaseBlock
   );
-  assert.ok(uploadReleaseStepMatch, 'build-and-test must define Upload Release Artifact step');
+  assert.ok(uploadReleaseStepMatch, 'build-release must define Upload Release Artifact step');
   const uploadReleaseStepBlock = uploadReleaseStepMatch[1];
   assert.match(
     uploadReleaseStepBlock,
@@ -282,7 +312,7 @@ steps:
   assert.match(
     uploadReleaseStepBlock,
     /dist-release\/syki-v\*\.zip\r?\n\s+dist-release\/SHA256SUMS\.txt/,
-    'build-and-test must upload both release zip and SHA256SUMS.txt'
+    'build-release must upload both release zip and SHA256SUMS.txt'
   );
 
   // Artifact uploads are attempt-scoped and downstream downloads resolve via producer job outputs.
@@ -300,7 +330,7 @@ steps:
   );
   assert.match(
     ci,
-    /name:\s*\$\{\{\s*needs\.build-and-test\.outputs\.release_bins_artifact\s*\}\}/
+    /name:\s*\$\{\{\s*needs\.build-release\.outputs\.release_bins_artifact\s*\}\}/
   );
   assert.match(
     ci,
@@ -308,15 +338,25 @@ steps:
   );
   assert.match(
     ci,
-    /name:\s*\$\{\{\s*needs\.build-and-test\.outputs\.release_zip_artifact\s*\}\}/
+    /name:\s*\$\{\{\s*needs\.build-release\.outputs\.release_zip_artifact\s*\}\}/
   );
 
-  // commit-perf-history must not request attestation or OIDC write permissions,
+  // commit-perf-history runs on ubuntu-latest with job-level concurrency, must not request attestation or OIDC write permissions,
   // must mint a SHA-pinned GitHub App token for checkout and gh CLI, must omit [skip ci],
-  // must guard against recursive perf-history push loops, and must clear $LASTEXITCODE after auto-merge.
+  // must guard against recursive perf-history push loops, and must capture auto-merge exit status without failing.
   const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
   assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
   const commitPerfBlock = commitPerfMatch[1];
+  assert.match(
+    commitPerfBlock,
+    /^    runs-on:\s*ubuntu-latest$/m,
+    'commit-perf-history must run on ubuntu-latest'
+  );
+  assert.match(
+    commitPerfBlock,
+    /^    concurrency:\r?\n      group: perf-history-branch\r?\n      cancel-in-progress: false/m,
+    'commit-perf-history must serialize via perf-history-branch concurrency group'
+  );
   assert.doesNotMatch(
     commitPerfBlock,
     /(?:id-token|attestations):\s*write/,
@@ -360,7 +400,7 @@ steps:
   }
   assert.match(
     commitPerfBlock,
-    /\$env:GITHUB_EVENT_NAME -eq 'push'/,
+    /GITHUB_EVENT_NAME[^\n]*=\s*'push'/,
     'commit-perf-history loop guard must scope skipping to push events'
   );
   assert.match(
@@ -370,15 +410,21 @@ steps:
   );
   assert.match(
     commitPerfBlock,
-    /\$global:LASTEXITCODE\s*=\s*0/,
-    'commit-perf-history must reset $global:LASTEXITCODE after optional auto-merge'
+    /merge_output="\$\(gh pr merge chore\/perf-history --auto --squash 2>&1\)" \|\| merge_exit=\$\?/,
+    'commit-perf-history must capture optional auto-merge exit status without failing the step'
   );
 
-  // publish-release grants least-privilege attestation permissions, verifies SHA256SUMS.txt,
-  // attests build provenance with a 40-char SHA, and uploads both ZIP and SHA256SUMS.txt.
+  // publish-release runs on ubuntu-latest, grants least-privilege attestation permissions,
+  // verifies SHA256SUMS.txt via sha256sum, attests build provenance with a 40-char SHA,
+  // and uploads both ZIP and SHA256SUMS.txt.
   const publishReleaseMatch = /^  publish-release:\r?\n([\s\S]*)$/m.exec(ci);
   assert.ok(publishReleaseMatch, 'ci.yml must define publish-release');
   const publishBlock = publishReleaseMatch[1];
+  assert.match(
+    publishBlock,
+    /^    runs-on:\s*ubuntu-latest$/m,
+    'publish-release must run on ubuntu-latest'
+  );
   assert.match(
     publishBlock,
     /^    if:\s*github\.event_name == 'push' && startsWith\(github\.ref, 'refs\/tags\/v'\)$/m,
@@ -394,18 +440,18 @@ steps:
   );
   assert.match(
     publishBlock,
-    /Get-FileHash\s+-Path\s+\$zip\s+-Algorithm\s+SHA256/,
-    'publish-release must verify the release zip SHA-256 against SHA256SUMS.txt'
+    /sha256sum\s+-c\s+-/,
+    'publish-release must verify the release zip SHA-256 against SHA256SUMS.txt via sha256sum'
   );
   assert.match(
     publishBlock,
-    /gh release upload \$tag \$zip \$sums\b/,
-    'publish-release must upload both $zip and $sums on existing releases'
+    /gh release upload "\$tag" "\$zip" "\$sums"(?:\s|$)/,
+    'publish-release must upload both "$zip" and "$sums" on existing releases'
   );
   assert.match(
     publishBlock,
-    /gh release create \$tag \$zip \$sums\b/,
-    'publish-release must attach both $zip and $sums on new releases'
+    /gh release create "\$tag" "\$zip" "\$sums"(?:\s|$)/,
+    'publish-release must attach both "$zip" and "$sums" on new releases'
   );
 
   // package_release.ps1 always enforces Cargo.toml [workspace.package] version and writes SHA256SUMS.txt.
@@ -448,6 +494,11 @@ steps:
     'autotune job must remain read-only'
   );
   assert.match(
+    autotunePreWriteBlock,
+    /cache-on-failure:\s*true/,
+    'autotune job must set cache-on-failure: true on Swatinem/rust-cache'
+  );
+  assert.match(
     autotune,
     /  commit-autotune:\r?\n    needs: autotune/,
     'commit-autotune must depend on autotune'
@@ -468,6 +519,11 @@ steps:
   const commitAutotuneMatch = /^  commit-autotune:\r?\n([\s\S]*)$/m.exec(autotune);
   assert.ok(commitAutotuneMatch, 'weekly-autotune.yml must define commit-autotune');
   const commitAutotuneBlock = commitAutotuneMatch[1];
+  assert.match(
+    commitAutotuneBlock,
+    /^    runs-on:\s*ubuntu-latest$/m,
+    'commit-autotune must run on ubuntu-latest'
+  );
   assert.match(
     commitAutotuneBlock,
     /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+contents:\s*write/,
@@ -525,8 +581,8 @@ steps:
   );
   assert.match(
     commitAutotuneBlock,
-    /\$global:LASTEXITCODE\s*=\s*0/,
-    'commit-autotune must reset $global:LASTEXITCODE after optional auto-merge'
+    /merge_output="\$\(gh pr merge chore\/weekly-autotune --auto --squash 2>&1\)" \|\| merge_exit=\$\?/,
+    'commit-autotune must capture optional auto-merge exit status without failing the step'
   );
   assert.doesNotMatch(
     commitAutotuneBlock,
@@ -543,6 +599,24 @@ steps:
     /\[skip ci\]/,
     'commit-autotune must not include [skip ci] in its commit message'
   );
+
+  // Every actions/upload-artifact step in ci.yml and weekly-autotune.yml must declare explicit retention-days.
+  for (const [wfName, wfText] of [
+    ['ci.yml', ci],
+    ['weekly-autotune.yml', autotune],
+  ]) {
+    const uploadSteps = wfText.match(
+      /^      - name:.*\r?\n(?:        .*\r?\n)*?        uses:\s*actions\/upload-artifact@[\s\S]*?(?=\r?\n      - name:|\r?\n  [a-z0-9-]+:|(?![\s\S]))/gm
+    );
+    assert.ok(uploadSteps && uploadSteps.length > 0, `${wfName} must contain upload-artifact steps`);
+    for (const step of uploadSteps) {
+      assert.match(
+        step,
+        /^\s+retention-days:\s*[1-9]\d*$/m,
+        `${wfName} upload-artifact step must set explicit retention-days:\n${step}`
+      );
+    }
+  }
 }
 
 // 6. pwsh native command error handling lint catches piped & chained violations and allows safe/intentional patterns.
