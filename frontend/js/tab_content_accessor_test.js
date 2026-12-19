@@ -32,6 +32,7 @@ const CORE_FN_SOURCES = extractFunctionSources(APP_SRC, [
   'function normalizeSessionTabs(',
   'function afterRpcTabEdit(',
   'function writeTabText(',
+  'function applyHydratedDiskContent(',
   'function reconcileWithDisk(',
 ]);
 
