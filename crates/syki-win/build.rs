@@ -336,6 +336,7 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let mut bundled_js = String::with_capacity(1024 * 1024);
     let mut deferred_js = String::with_capacity(128 * 1024);
     let mut inlined_feature_bodies = String::with_capacity(1280 * 1024);
+    let mut inlined_i18n_en_entries = String::with_capacity(128 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
     let mut js_slot_inserted = false;
@@ -408,6 +409,33 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
                     deferred_js.push_str(&minify_js(&js));
                     deferred_js.push_str(";\n");
                     continue;
+                }
+                if rel.starts_with("js/i18n/") && rel.ends_with(".en.js") {
+                    const PART_START: &str = "const part = {";
+                    const PART_END: &str = "\n  };";
+                    if let (Some(s), Some(e)) = (js.find(PART_START), js.find(PART_END)) {
+                        let body = js[s + PART_START.len()..e].trim();
+                        if !body.is_empty() {
+                            inlined_i18n_en_entries.push_str(body);
+                            if !body.ends_with(',') {
+                                inlined_i18n_en_entries.push(',');
+                            }
+                            inlined_i18n_en_entries.push('\n');
+                        }
+                        continue;
+                    }
+                }
+                if !inlined_i18n_en_entries.is_empty() {
+                    let merged = format!(
+                        "(function(){{'use strict';window.SykiI18n.registerLocale('en',{{{inlined_i18n_en_entries}}});}})();"
+                    );
+                    bundled_js.push_str(&minify_js(&merged));
+                    bundled_js.push_str(";\n");
+                    inlined_i18n_en_entries.clear();
+                    if !js_slot_inserted {
+                        out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
+                        js_slot_inserted = true;
+                    }
                 }
                 if rel.starts_with("js/features/") && rel.ends_with(".js") {
                     const BODY_START: &str = "// @syki-feature-body-start";

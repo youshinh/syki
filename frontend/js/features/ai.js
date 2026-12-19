@@ -2654,6 +2654,12 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.recalculate === 'function') {
+      bl.recalculate();
+    } else if (typeof syncFloatingToastOffset === 'function') {
+      syncFloatingToastOffset();
+    }
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -3600,6 +3606,9 @@
     if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
     if (inlinePromptDiagramScope) inlinePromptDiagramScope.classList.add('hidden');
     if (inlinePromptBar) inlinePromptBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+    }
     currentInlinePromptContext = null;
     syncInlineDiagramToggleUi();
     if (inlinePromptBarA11y) {

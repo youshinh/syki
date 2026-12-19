@@ -409,6 +409,9 @@
     }
     if (barVoice) barVoice.cancel('cmd');
     if (cliFilterBar) cliFilterBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+    }
     if (cliFilterPreview) {
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
@@ -838,6 +841,9 @@ ${res.output || '(no output)'}
 
       resetCliFilterUI();
       if (cliFilterBar) cliFilterBar.classList.add('hidden');
+      if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+        window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+      }
     } catch (e) {
       const openErrorInNewTab = !config.cli || config.cli.openErrorInNewTab !== false;
 

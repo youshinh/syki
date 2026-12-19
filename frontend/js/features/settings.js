@@ -157,9 +157,11 @@
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
+    const isTabsTop = !!(document.body && document.body.classList.contains('tabs-top'));
     const overflowed = [];
     overflowedRaw.forEach((srcBtn) => {
-      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      const forcedVisible = isTabsTop && srcBtn && (srcBtn.id === 'btn-new-file' || srcBtn.id === 'btn-open-file');
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || (srcBtn.classList.contains('layout-hidden') && !forcedVisible)) return;
       if (seenIds.has(srcBtn.id)) return;
       seenIds.add(srcBtn.id);
       overflowed.push(srcBtn);
@@ -237,7 +239,7 @@
       : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length && !layoutHidden.length) {
+      if (!overflowed.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();
@@ -706,22 +708,53 @@
 
   let statusOverflowController = null;
   if (statOverflowBtn && statusOverflowMenu) {
+    const closeStatusOverflow = () => {
+      if (statusOverflowController) {
+        statusOverflowController.close({ focus: false });
+      } else if (!statusOverflowMenu.classList.contains('hidden')) {
+        statusOverflowMenu.classList.add('hidden');
+        statOverflowBtn.setAttribute('aria-expanded', 'false');
+        syncFloatingToastOffset();
+      }
+    };
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.register === 'function') {
+      bl.register('status-overflow-menu', {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => statusOverflowMenu,
+        isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
+        close: closeStatusOverflow,
+        baseBottom: (liveBottom) => {
+          const r = statOverflowBtn.getBoundingClientRect();
+          const minBottom = (liveBottom || 0) + 6;
+          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+        }
+      });
+    }
     const positionStatusOverflow = () => {
       if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
         statusOverflowController.close({ focus: false });
         return;
       }
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statOverflowBtn.getBoundingClientRect();
       statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      statusOverflowMenu.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+      statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
       syncFloatingToastOffset();
     };
     if (window.A11y && typeof window.A11y.bindPopover === 'function') {
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
-        onOpen: () => renderStatusOverflowMenu(),
-        onClose: () => syncFloatingToastOffset(),
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
+          renderStatusOverflowMenu();
+        },
+        onClose: () => {
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
+        },
         position: positionStatusOverflow
       });
     } else {
@@ -729,6 +762,7 @@
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
         if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
           renderStatusOverflowMenu();
           positionStatusOverflow();
           statusOverflowMenu.classList.remove('hidden');
@@ -737,7 +771,8 @@
         } else {
           statusOverflowMenu.classList.add('hidden');
           statOverflowBtn.setAttribute('aria-expanded', 'false');
-          syncFloatingToastOffset();
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
         }
       };
     }

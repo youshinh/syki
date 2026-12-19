@@ -191,6 +191,18 @@ jobs:
             $md -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
           }
 
+      - name: Rust Clippy Lint (syki-core lean)
+        run: cargo clippy --locked -p syki-core --no-default-features --all-targets -- -D warnings
+
+      - name: Rust Tests (syki-core lean)
+        run: cargo test --locked -p syki-core --no-default-features
+
+      - name: Rust Clippy Lint (syki-cli standalone)
+        run: cargo clippy --locked -p syki-cli --all-targets -- -D warnings
+
+      - name: Rust Tests (syki-cli standalone)
+        run: cargo test --locked -p syki-cli
+
       - name: PII Golden Tokenizer Contract
         shell: pwsh
         run: |
@@ -199,7 +211,12 @@ jobs:
           cargo test --locked -p syki-win pii
 
       - name: Build Release Binaries
-        run: cargo build --locked --release --workspace
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release -p syki-gui
+          cargo build --locked --release -p syki-cli
 
       - name: Upload Release Binaries
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

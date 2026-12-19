@@ -788,6 +788,14 @@
       if (!bootInitializing) notifyTabOverflow();
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
+    if (!bootInitializing) {
+      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+        window.ChromeLayout.syncDividers('toolbar', document);
+      }
+      if (typeof scheduleHeaderOverflowRecompute === 'function') {
+        scheduleHeaderOverflowRecompute();
+      }
+    }
   }
 
   function applyTabDock() {
@@ -2817,6 +2825,7 @@
   var savePersistentConfig = function () { return SykiApp.savePersistentConfig.apply(this, arguments); };
   var saveSessionDebounced = function () { return SykiApp.saveSessionDebounced.apply(this, arguments); };
   var scheduleDeferredBootScripts = function () { return SykiApp.scheduleDeferredBootScripts.apply(this, arguments); };
+  var scheduleHeaderOverflowRecompute = function () { return SykiApp.scheduleHeaderOverflowRecompute.apply(this, arguments); };
   var scheduleUpdateLineNumbers = function () { return SykiApp.scheduleUpdateLineNumbers.apply(this, arguments); };
   var scheduleUpdateSecondaryLineNumbers = function () { return SykiApp.scheduleUpdateSecondaryLineNumbers.apply(this, arguments); };
   var scheduleUpdateStatusBar = function () { return SykiApp.scheduleUpdateStatusBar.apply(this, arguments); };

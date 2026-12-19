@@ -379,4 +379,8 @@ body.tabs-top #btn-pin-tabs,
 body.tabs-top #tab-index-resizer {
   display: none !important;
 }
+body.tabs-top #header-actions #btn-new-file.layout-hidden:not(.header-overflow-hidden):not(.hidden),
+body.tabs-top #header-actions #btn-open-file.layout-hidden:not(.header-overflow-hidden):not(.hidden) {
+  display: flex !important;
+}
 

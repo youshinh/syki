@@ -696,12 +696,17 @@
   const STOP_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
   const SPLIT_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg>';
 
+  function getBottomLayout() {
+    const ov = global.ChromeOverlay || (global.window && global.window.ChromeOverlay);
+    return ov && ov.bottomLayout ? ov.bottomLayout : null;
+  }
+
   function ensureStyles() {
     if (global.document.getElementById('voice-input-styles')) return;
     const style = global.document.createElement('style');
     style.id = 'voice-input-styles';
     style.textContent =
-      '.voice-indicator{position:fixed;left:16px;bottom:16px;z-index:var(--z-toast);display:flex;align-items:center;' +
+      '.voice-indicator{position:fixed;left:16px;bottom:calc(var(--ov-live-bottom, var(--ov-bottom, 24px)) + 12px);z-index:var(--z-toast);display:flex;align-items:center;' +
       'gap:8px;background:var(--bg-modal);color:var(--text-main);' +
       'border:1px solid var(--border-color);border-radius:999px;padding:6px 12px;' +
       'font-size:12px;box-shadow:var(--shadow-indicator);}' +
@@ -834,6 +839,17 @@
     indicatorStartMs = Date.now();
     updateIndicator();
     indicatorTimer = global.setInterval(updateIndicator, 1000);
+    const layout = getBottomLayout();
+    if (layout) {
+      if (typeof layout.register === 'function') {
+        layout.register('voice-indicator', {
+          priority: 35,
+          getEl: () => indicatorEl,
+          isOpen: () => !!(indicatorEl && indicatorEl.parentNode)
+        });
+      }
+      if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-indicator');
+    }
   }
 
   function hideIndicator() {
@@ -847,8 +863,13 @@
       indicatorHost.classList.add('hidden');
       indicatorHost = null;
     }
+    const hadFallback = !!indicatorEl;
     if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
     indicatorEl = null;
+    if (hadFallback) {
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-indicator');
+    }
   }
 
   function hideRescuePill(id) {
@@ -860,6 +881,10 @@
     rescuePillId = null;
     if (pill && pill.parentNode) {
       pill.parentNode.removeChild(pill);
+    }
+    if (pill) {
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-rescue-pill');
     }
     if (ctrl) {
       ctrl.restoreFocus();
@@ -941,6 +966,17 @@
         onClose: () => hideRescuePill(id)
       });
       rescuePillA11y.rememberOpener();
+    }
+    const layout = getBottomLayout();
+    if (layout) {
+      if (typeof layout.register === 'function') {
+        layout.register('voice-rescue-pill', {
+          priority: 30,
+          getEl: () => rescuePillEl,
+          isOpen: () => !!(rescuePillEl && rescuePillEl.parentNode)
+        });
+      }
+      if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-rescue-pill');
     }
     return true;
   }

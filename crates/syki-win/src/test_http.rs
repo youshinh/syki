@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 pub(crate) struct MockHttpResponse {
     pub(crate) status_line: String,
     pub(crate) content_type: Option<String>,
+    pub(crate) headers: Vec<(String, String)>,
     pub(crate) body: Vec<u8>,
     pub(crate) delay: Duration,
 }
@@ -19,6 +20,7 @@ impl MockHttpResponse {
         Self {
             status_line: status_line.into(),
             content_type: Some("application/json".to_string()),
+            headers: Vec::new(),
             body: body.into(),
             delay: Duration::ZERO,
         }
@@ -28,6 +30,7 @@ impl MockHttpResponse {
         Self {
             status_line: status_line.into(),
             content_type: Some("text/plain".to_string()),
+            headers: Vec::new(),
             body: body.into(),
             delay: Duration::ZERO,
         }
@@ -37,6 +40,7 @@ impl MockHttpResponse {
         Self {
             status_line: "200 OK".to_string(),
             content_type: None,
+            headers: Vec::new(),
             body: body.into(),
             delay: Duration::ZERO,
         }
@@ -46,6 +50,7 @@ impl MockHttpResponse {
         Self {
             status_line: "200 OK".to_string(),
             content_type: Some("text/event-stream".to_string()),
+            headers: Vec::new(),
             body: body.into(),
             delay: Duration::ZERO,
         }
@@ -55,9 +60,19 @@ impl MockHttpResponse {
         Self {
             status_line: status_line.into(),
             content_type: None,
+            headers: Vec::new(),
             body: body.into(),
             delay: Duration::ZERO,
         }
+    }
+
+    pub(crate) fn redirect(status_line: impl Into<String>, location: impl Into<String>) -> Self {
+        Self::with_status(status_line, Vec::new()).with_header("Location", location)
+    }
+
+    pub(crate) fn with_header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.push((name.into(), value.into()));
+        self
     }
 
     pub(crate) fn with_content_type(mut self, content_type: impl Into<String>) -> Self {
@@ -184,6 +199,9 @@ fn write_http_response(stream: &mut TcpStream, resp: &MockHttpResponse, stop: Op
     let mut header = format!("HTTP/1.1 {}\r\n", resp.status_line);
     if let Some(ct) = &resp.content_type {
         header.push_str(&format!("Content-Type: {ct}\r\n"));
+    }
+    for (name, value) in &resp.headers {
+        header.push_str(&format!("{name}: {value}\r\n"));
     }
     header.push_str(&format!(
         "Content-Length: {}\r\nConnection: close\r\n\r\n",
