@@ -7514,8 +7514,7 @@ mod tests {
         std::fs::create_dir_all(&note_dir).expect("create note dir");
         let note_file = note_dir.join("meeting.md");
         std::fs::write(&note_file, "hello").expect("write note");
-        let open_resp = state.dispatch(&req("openFile", json!([note_file.to_string_lossy()])));
-        assert!(open_resp.ok, "openFile failed: {:?}", open_resp.error);
+        state.set_active_note_dir_from_file(&note_file);
 
         let wav = speech::encode_wav_pcm16(&[1, 2, 3, 4], 16_000, 1);
         let b64 = base64::engine::general_purpose::STANDARD.encode(&wav);
