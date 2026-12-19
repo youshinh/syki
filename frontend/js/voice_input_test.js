@@ -2572,6 +2572,44 @@ function rescueAnchor(id) {
     }
   }
 
+  // 19. startMeetingRecording failure uses single surface: showVoiceBanner when available (no voiceMeetingFailed toast), else important toast fallback.
+  {
+    const banners = [];
+    const { log } = makeBridge({
+      getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+      showVoiceBanner: (o) => banners.push(o)
+    });
+    global.backend = {
+      getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+      startMeetingRecording: () => Promise.reject(new Error('WASAPI unavailable')),
+      abortMeetingRecording: () => {}
+    };
+    await VI.start();
+    assert.strictEqual(global.VoiceInput.isRecording(), false);
+    assert.strictEqual(banners.length, 1, 'inline meeting-error banner is rendered when showVoiceBanner exists');
+    assert.strictEqual(banners[0].kind, 'meeting-error');
+    assert.strictEqual(banners[0].showCheckAudio, true);
+    assert.strictEqual(banners[0].showSettings, true);
+    assert.strictEqual(
+      log.messages.filter((m) => /T:voiceMeetingFailed/.test(String(m[0]))).length,
+      0,
+      'showMessage is called zero times for voiceMeetingFailed when showVoiceBanner is defined'
+    );
+
+    // Without showVoiceBanner -> falls back to toast with important: true
+    const fallbackMsgs = [];
+    makeBridge({
+      getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+      showMessage: (text, ms, opts) => fallbackMsgs.push({ text, ms, opts })
+    });
+    await VI.start();
+    assert.strictEqual(global.VoiceInput.isRecording(), false);
+    const failMsgs = fallbackMsgs.filter((m) => /T:voiceMeetingFailed/.test(String(m.text)));
+    assert.strictEqual(failMsgs.length, 1, 'falls back to voiceMeetingFailed toast when showVoiceBanner is absent');
+    assert.strictEqual(failMsgs[0].opts && failMsgs[0].opts.important, true, 'fallback voiceMeetingFailed toast sets important: true');
+    console.log('PASS: startMeetingRecording failure routes to single surface (banner or important toast fallback).');
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');

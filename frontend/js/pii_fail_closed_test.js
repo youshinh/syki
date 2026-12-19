@@ -1367,6 +1367,316 @@ async function runRoutedScenario(opts) {
     console.log('PASS: queryDecisionModel fails closed when PiiMasker is unloaded and masks decision prompt');
   }
 
+  // 14. Notification ownership: piiHashMismatch sets alreadyNotified=true and suppresses duplicate toasts across LLM, Image, and AI CLI callers,
+  //     and AI CLI fail-closed preserves the interactive AI Models recovery toast.
+  {
+    const fnGenerateAiCli = extractFunctionSource(appSrc, 'async function generateAiCliCommand(');
+    const fnGenerateImage = extractFunctionSource(appSrc, 'async function generateImageFromMermaid(');
+    const fnQuickCaptureOf = extractFunctionSource(appSrc, 'function quickCaptureShortcutOf(');
+    const fnSyncGlobalShortcuts = extractFunctionSource(appSrc, 'function syncGlobalShortcutsOnSave(');
+
+    const cloudCfg = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' };
+
+    // 14a. Auto-mode & modal piiHashMismatch set alreadyNotified=true; dispatchProtectedQueryLLM suppresses piiSendCancelled
+    for (const confirmMode of ['auto', 'ask']) {
+      const shownMessages = [];
+      const llmResults = [];
+      let hashCallCount = 0;
+      const t = createTranslator(I18N, 'en');
+      const sandbox = {
+        config: { general: { language: 'en' }, text: cloudCfg },
+        pendingLLMRequests: new Map([['req-hm', { kind: 'ask' }]]),
+        t,
+        goErr: (e) => String(e || ''),
+        showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+        openSettings: () => {},
+        computePayloadFnv1a64: () => {
+          hashCallCount++;
+          return confirmMode === 'auto' ? (hashCallCount === 1 ? 'hash-a' : 'hash-b') : 'hash-verified';
+        },
+        showPiiConfirmModalAsync: async () => ({
+          accepted: true,
+          maskedText: 'Contact [[EMAIL_1]]',
+          mappings: [{ token: '[[EMAIL_1]]', original: 'alice@example.com', count: 1 }],
+          previewHash: 'hash-preview',
+          sendHash: 'hash-tampered'
+        }),
+        formatStructuredBackendError: (err) => ({ code: 'PII', message: String(err), detail: '' }),
+        window: {
+          PiiMasker,
+          localStorage: createMemoryStorage({
+            syki_pii_mask_settings_v1: JSON.stringify({
+              enabled: true,
+              confirmMode,
+              groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+            })
+          }),
+          backend: { queryLLMAsync: () => { throw new Error('must not dispatch on hash mismatch'); } }
+        },
+        console: { warn: () => {}, log: () => {}, error: () => {} }
+      };
+      sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
+      vm.createContext(sandbox);
+      vm.runInContext([
+        fnIsCloudEndpoint,
+        fnGetActivePii,
+        fnExtractL2,
+        fnShowNotice,
+        fnPrepare,
+        fnDispatch
+      ].join('\n'), sandbox);
+
+      const directRes = await sandbox.preparePromptWithPiiMaskAsync('Email alice@example.com', cloudCfg);
+      assert.strictEqual(directRes.cancelled, true, `${confirmMode}: hash mismatch cancels`);
+      assert.strictEqual(directRes.alreadyNotified, true, `${confirmMode}: hash mismatch sets alreadyNotified=true`);
+      assert.strictEqual(shownMessages.length, 1);
+      assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+
+      // Now test through dispatchProtectedQueryLLM
+      shownMessages.length = 0;
+      llmResults.length = 0;
+      hashCallCount = 0;
+      sandbox.dispatchProtectedQueryLLM('req-hm', 'Email alice@example.com', cloudCfg);
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(llmResults.length, 1, `${confirmMode}: __onLLMResult invoked once`);
+      assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, `${confirmMode}: dispatchProtectedQueryLLM passes suppressToast=true on hash mismatch`);
+      assert.strictEqual(shownMessages.length, 1, `${confirmMode}: only piiHashMismatch toast is emitted`);
+      assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+    }
+
+    // 14b. generateImageFromMermaid passes suppressToast=true on piiHashMismatch and never emits piiSendCancelled
+    {
+      const shownMessages = [];
+      const llmResults = [];
+      let hashCallCount = 0;
+      const t = createTranslator(I18N, 'en');
+      const sandbox = {
+        config: {
+          general: { language: 'en', diagramStyle: 'material' },
+          text: cloudCfg,
+          vision: {},
+          image: { baseUrl: 'https://generativelanguage.googleapis.com', apiKey: 'AIza-key', model: 'gemini-3.1-flash-lite-image' }
+        },
+        t,
+        clearGhostText: () => {},
+        getActivePaneTarget: () => ({
+          editor: { value: 'Email alice@example.com', selectionStart: 0, selectionEnd: 23 },
+          tab: { id: 't1', content: 'Email alice@example.com', path: '' },
+          previewPane: null
+        }),
+        extractMermaidAtCursor: () => null,
+        borrowedApiKey: () => '',
+        genReqId: () => 'img_1',
+        insertCancellableLLMAnchor: () => {},
+        showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+        openSettings: () => {},
+        computePayloadFnv1a64: () => (++hashCallCount === 1 ? 'hash-1' : 'hash-2'),
+        showPiiConfirmModalAsync: async () => ({ accepted: true }),
+        formatStructuredBackendError: (err) => ({ code: 'PII', message: String(err), detail: '' }),
+        window: {
+          PiiMasker,
+          InfographicPrompt: { buildImagePrompt: (src) => ({ prompt: src }) },
+          localStorage: createMemoryStorage({
+            syki_pii_mask_settings_v1: JSON.stringify({
+              enabled: true,
+              confirmMode: 'auto',
+              groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+            })
+          }),
+          backend: { generateImageAsync: () => { throw new Error('must not generate image on hash mismatch'); } }
+        },
+        console: { warn: () => {}, log: () => {}, error: () => {} }
+      };
+      sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
+      vm.createContext(sandbox);
+      vm.runInContext([
+        fnIsCloudEndpoint,
+        fnGetActivePii,
+        fnExtractL2,
+        fnShowNotice,
+        fnPrepare,
+        fnGenerateImage
+      ].join('\n'), sandbox);
+
+      await sandbox.generateImageFromMermaid();
+      await new Promise((r) => setTimeout(r, 20));
+      assert.strictEqual(llmResults.length, 1, 'generateImageFromMermaid notifies __onLLMResult on hash mismatch');
+      assert.strictEqual(llmResults[0].meta && llmResults[0].meta.suppressToast, true, 'generateImageFromMermaid passes suppressToast=true on hash mismatch');
+      assert.strictEqual(shownMessages.length, 1, 'generateImageFromMermaid emits only piiHashMismatch toast');
+      assert.strictEqual(shownMessages[0].msg, I18N.en.piiHashMismatch);
+    }
+
+    // 14c. generateAiCliCommand preserves showPiiFailClosedNotice (with AI Models button) and piiHashMismatch without clobbering with cliError
+    {
+      const runAiCliCase = async ({ mode }) => {
+        const shownMessages = [];
+        let resetCalls = 0;
+        let focused = 0;
+        let openSettingsTarget = null;
+        let hashCallCount = 0;
+        const t = createTranslator(I18N, 'en');
+        const sandbox = {
+          isAiCliGenerating: false,
+          activeAiCliGenReqId: null,
+          cliFilterInput: { value: 'find emails for alice@example.com', disabled: false, focus: () => { focused++; } },
+          config: { general: { language: 'en' }, text: cloudCfg, cli: {} },
+          t,
+          goErr: (e) => String(e || ''),
+          genReqId: () => 'aicli_1',
+          getActiveTab: () => ({ path: '' }),
+          borrowedApiKey: () => 'sk-test',
+          updateCliFilterBarModeUI: () => {},
+          resetCliFilterUI: () => {
+            resetCalls++;
+            sandbox.isAiCliGenerating = false;
+            sandbox.cliFilterInput.disabled = false;
+          },
+          showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+          openSettings: (tab, opts) => { openSettingsTarget = { tab, opts }; },
+          computePayloadFnv1a64: () => (mode === 'hashMismatch' ? (++hashCallCount === 1 ? 'h1' : 'h2') : 'h-same'),
+          showPiiConfirmModalAsync: async () => ({ accepted: false }),
+          window: {
+            PiiMasker,
+            __aiCliGenCallbacks: new Map(),
+            localStorage: createMemoryStorage({
+              syki_pii_mask_settings_v1: JSON.stringify({
+                enabled: true,
+                confirmMode: mode === 'userCancel' ? 'ask' : 'auto',
+                groups: { key: true, contact: true, entities: mode === 'failClosed', id: true, fin: true, tech: true }
+              })
+            }),
+            backend: {
+              extractPiiSpans: async () => {
+                if (mode === 'failClosed') {
+                  const err = new Error('Layer 2 PII model missing');
+                  err.code = 'PII_MODEL_MISSING';
+                  throw err;
+                }
+                return [];
+              },
+              generateCliCommandAsync: () => { throw new Error('must not dispatch CLI command when cancelled'); }
+            }
+          },
+          console: { warn: () => {}, log: () => {}, error: () => {} }
+        };
+        vm.createContext(sandbox);
+        vm.runInContext([
+          fnFormatStructured,
+          fnIsCloudEndpoint,
+          fnGetActivePii,
+          fnExtractL2,
+          fnShowNotice,
+          fnPrepare,
+          fnGenerateAiCli
+        ].join('\n'), sandbox);
+
+        await sandbox.generateAiCliCommand();
+        return { shownMessages, resetCalls, focused, openSettingsTarget, isAiCliGenerating: sandbox.isAiCliGenerating };
+      };
+
+      const failClosedRes = await runAiCliCase({ mode: 'failClosed' });
+      assert.strictEqual(failClosedRes.resetCalls, 1, 'AI CLI fail-closed resets CLI UI');
+      assert.strictEqual(failClosedRes.isAiCliGenerating, false);
+      const nonGeneratingFailClosed = failClosedRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
+      assert.strictEqual(nonGeneratingFailClosed.length, 1, 'AI CLI fail-closed emits only the fail-closed notice (no cliError overwrite)');
+      assert.ok(nonGeneratingFailClosed[0].opts && nonGeneratingFailClosed[0].opts.action, 'AI CLI fail-closed preserves AI Models action button');
+      assert.strictEqual(nonGeneratingFailClosed[0].opts.action.label, I18N.en.piiOpenAiModelsBtn);
+
+      const hashMismatchRes = await runAiCliCase({ mode: 'hashMismatch' });
+      assert.strictEqual(hashMismatchRes.resetCalls, 1, 'AI CLI hash mismatch resets CLI UI');
+      const nonGeneratingHash = hashMismatchRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
+      assert.strictEqual(nonGeneratingHash.length, 1, 'AI CLI hash mismatch emits only piiHashMismatch (no cliError)');
+      assert.strictEqual(nonGeneratingHash[0].msg, I18N.en.piiHashMismatch);
+
+      const userCancelRes = await runAiCliCase({ mode: 'userCancel' });
+      assert.strictEqual(userCancelRes.resetCalls, 1, 'AI CLI user cancel resets CLI UI');
+      const nonGeneratingCancel = userCancelRes.shownMessages.filter((m) => m.msg !== I18N.en.aiCliGenerating);
+      assert.strictEqual(nonGeneratingCancel.length, 1, 'AI CLI user cancel without prior toast still reports cliError');
+    }
+
+    // 14d. syncGlobalShortcutsOnSave coalesces rollback savePersistentConfig and toast for 1 or 2 failed OS registrations
+    {
+      const runShortcutRollback = async ({ summonOk, quickOk, saveResult, afterSavePromise }) => {
+        const shownMessages = [];
+        let saveCalls = 0;
+        let cacheClears = 0;
+        let tableRenders = 0;
+        let labelUpdates = 0;
+        const t = createTranslator(I18N, 'en');
+        const sandbox = {
+          DEFAULT_SHORTCUTS: { globalSummon: 'Ctrl+Alt+S', quickCapture: 'Ctrl+Alt+Q' },
+          config: { shortcuts: { globalSummon: 'Ctrl+Shift+S', quickCapture: 'Ctrl+Shift+Q' } },
+          t,
+          localStorage: createMemoryStorage(),
+          clearShortcutParseCache: () => { cacheClears++; },
+          renderShortcutsTable: () => { tableRenders++; },
+          updateShortcutLabels: () => { labelUpdates++; },
+          showMessage: (msg, duration, opts) => { shownMessages.push({ msg, duration, opts }); },
+          savePersistentConfig: async () => {
+            saveCalls++;
+            if (saveResult === false) {
+              sandbox.showMessage(t('configSaveFailed', { err: 'Access denied' }), 9000, { important: true });
+              return false;
+            }
+            return true;
+          },
+          window: {
+            backend: {
+              updateGlobalShortcut: async () => summonOk,
+              updateQuickCaptureShortcut: async () => quickOk
+            }
+          },
+          console: { warn: () => {}, log: () => {}, error: () => {} }
+        };
+        vm.createContext(sandbox);
+        vm.runInContext([fnQuickCaptureOf, fnSyncGlobalShortcuts].join('\n'), sandbox);
+
+        const res = await sandbox.syncGlobalShortcutsOnSave('Ctrl+Alt+S', 'Ctrl+Alt+Q', afterSavePromise);
+        return { res, shortcuts: sandbox.config.shortcuts, shownMessages, saveCalls, cacheClears, tableRenders, labelUpdates };
+      };
+
+      // Both shortcuts fail -> both reverted, 1 savePersistentConfig, 1 globalShortcutRegisterFailed toast
+      const bothFailed = await runShortcutRollback({ summonOk: false, quickOk: false, saveResult: true });
+      assert.strictEqual(bothFailed.shortcuts.globalSummon, 'Ctrl+Alt+S');
+      assert.strictEqual(bothFailed.shortcuts.quickCapture, 'Ctrl+Alt+Q');
+      assert.strictEqual(bothFailed.saveCalls, 1, 'both failed shortcuts share one savePersistentConfig call');
+      assert.strictEqual(bothFailed.cacheClears, 1);
+      assert.strictEqual(bothFailed.tableRenders, 1);
+      assert.strictEqual(bothFailed.labelUpdates, 1);
+      assert.strictEqual(bothFailed.shownMessages.length, 1, 'both failed shortcuts emit one error toast');
+      assert.strictEqual(bothFailed.shownMessages[0].msg, I18N.en.globalShortcutRegisterFailed);
+      assert.strictEqual(bothFailed.shownMessages[0].opts && bothFailed.shownMessages[0].opts.important, true);
+
+      // One shortcut fails -> only failed one reverted, 1 savePersistentConfig, 1 toast
+      const oneFailed = await runShortcutRollback({ summonOk: true, quickOk: false, saveResult: true });
+      assert.strictEqual(oneFailed.shortcuts.globalSummon, 'Ctrl+Shift+S');
+      assert.strictEqual(oneFailed.shortcuts.quickCapture, 'Ctrl+Alt+Q');
+      assert.strictEqual(oneFailed.saveCalls, 1);
+      assert.strictEqual(oneFailed.shownMessages.length, 1);
+      assert.strictEqual(oneFailed.shownMessages[0].msg, I18N.en.globalShortcutRegisterFailed);
+
+      // Rollback savePersistentConfig fails -> does not emit a second globalShortcutRegisterFailed toast
+      const saveFailed = await runShortcutRollback({ summonOk: false, quickOk: false, saveResult: false });
+      assert.strictEqual(saveFailed.saveCalls, 1);
+      assert.strictEqual(saveFailed.shownMessages.length, 1, 'does not emit separate globalShortcutRegisterFailed toast when savePersistentConfig already showed configSaveFailed');
+      assert.ok(!saveFailed.shownMessages.some((m) => m.msg === I18N.en.globalShortcutRegisterFailed));
+
+      // Initial settings save already failed -> reverts shortcuts without redundant savePersistentConfig or duplicate toast
+      const initialSaveFailed = await runShortcutRollback({
+        summonOk: false,
+        quickOk: false,
+        saveResult: false,
+        afterSavePromise: Promise.resolve(false)
+      });
+      assert.strictEqual(initialSaveFailed.shortcuts.globalSummon, 'Ctrl+Alt+S');
+      assert.strictEqual(initialSaveFailed.shortcuts.quickCapture, 'Ctrl+Alt+Q');
+      assert.strictEqual(initialSaveFailed.saveCalls, 0, 'skips redundant savePersistentConfig when initial save already failed');
+      assert.strictEqual(initialSaveFailed.shownMessages.length, 0, 'no duplicate toast when initial save already failed');
+    }
+
+    console.log('PASS: explicit notification ownership across PII hash mismatch, AI CLI fail-closed, and global shortcut rollback');
+  }
+
   console.log('All pii_fail_closed tests passed.');
 })().catch((err) => {
   console.error(err);

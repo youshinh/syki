@@ -8600,10 +8600,12 @@
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
       if (!previewHash || verifiedAutoHash !== previewHash) {
+        let alreadyNotified = false;
         if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
           showMessage(t('piiHashMismatch'), 5000);
+          alreadyNotified = true;
         }
-        return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
+        return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
       }
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
@@ -8655,7 +8657,12 @@
         return { prompt: raw, mappings: null, cancelled: true };
       }
       if (computePayloadFnv1a64(res.maskedText) !== previewHash) {
-        return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
+        let alreadyNotified = false;
+        if (typeof showMessage === 'function') {
+          showMessage(t('piiHashMismatch'), 5000);
+          alreadyNotified = true;
+        }
+        return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
       }
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'ask');
       return { prompt: res.maskedText, mappings, cancelled: false, piiSummary };
@@ -8665,10 +8672,12 @@
     }
     const verifiedSendHash = computePayloadFnv1a64(modalResult.maskedText);
     if (!modalResult.previewHash || modalResult.previewHash !== modalResult.sendHash || modalResult.previewHash !== verifiedSendHash) {
+      let alreadyNotified = false;
       if (typeof showMessage === 'function') {
         showMessage(t('piiHashMismatch'), 5000);
+        alreadyNotified = true;
       }
-      return { prompt: raw, mappings: null, cancelled: true, error: 'PII payload hash mismatch' };
+      return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
     }
     const irreversibleCount = Math.max(0, res.hitCount - (Array.isArray(res.mappings) ? res.mappings.reduce((acc, m) => acc + (m.count || 0), 0) : 0));
     const activeMappedCount = Array.isArray(modalResult.mappings) ? modalResult.mappings.reduce((acc, m) => acc + (m.count || 1), 0) : 0;
@@ -8798,7 +8807,9 @@
             suppressToast: Boolean(piiRes.alreadyNotified)
           });
         } else {
-          window.__onLLMResult(reqId, '', t('piiSendCancelled'));
+          window.__onLLMResult(reqId, '', t('piiSendCancelled'), {
+            suppressToast: Boolean(piiRes.alreadyNotified)
+          });
         }
         return;
       }
@@ -15034,7 +15045,9 @@
         preparePromptWithPiiMaskAsync(promptText, effectiveCliConfig).then((piiCli) => {
           if (piiCli && piiCli.cancelled) {
             window.__aiCliGenCallbacks.delete(reqID);
-            reject(new Error('送信がキャンセルされました（PII保護）'));
+            const cancelErr = new Error(piiCli.error || t('piiSendCancelled'));
+            cancelErr.alreadyNotified = Boolean(piiCli.alreadyNotified);
+            reject(cancelErr);
             return;
           }
           const origCb = window.__aiCliGenCallbacks.get(reqID);
@@ -15109,7 +15122,9 @@
       }
     } catch (e) {
       resetCliFilterUI();
-      showMessage(t('cliError', { err: e.message || String(e) }), 5000, { important: true });
+      if (!(e && e.alreadyNotified)) {
+        showMessage(t('cliError', { err: (e && e.message) || String(e) }), 5000, { important: true });
+      }
       if (cliFilterInput) {
         cliFilterInput.focus();
       }
@@ -15762,7 +15777,9 @@ OUTPUT FORMAT:
               suppressToast: Boolean(piiImg.alreadyNotified)
             });
           } else {
-            window.__onLLMResult(reqId, '', t('piiSendCancelled'));
+            window.__onLLMResult(reqId, '', t('piiSendCancelled'), {
+              suppressToast: Boolean(piiImg.alreadyNotified)
+            });
           }
           return;
         }
@@ -24843,33 +24860,20 @@ OUTPUT FORMAT:
     // config.json cannot be written, savePersistentConfig has already said so and this toast must not.
     closeSettings();
     saveSessionDebounced();
-    savePersistentConfig().then((saved) => {
+    const initialSavePromise = savePersistentConfig().then((saved) => {
       if (saved !== false) showMessage(t('settingsSaved'), 2000);
+      return saved;
     }).catch(e => {
       console.warn('Failed to save config persistently:', e);
+      return false;
     });
 
-    // Update global OS shortcut only when changed. Deferred to here (after the
+    // Update global OS shortcuts only when changed. Deferred to here (after the
     // optimistic close/save above) so this async correction never delays
     // closing the dialog. The backend reports whether the OS actually accepted
-    // the registration (on macOS in particular, this can genuinely fail); if it
-    // didn't, revert to the previous value instead of leaving the user thinking
-    // a broken shortcut is live.
-    if (curShortcut !== prevShortcut && window.backend && window.backend.updateGlobalShortcut) {
-      Promise.resolve(window.backend.updateGlobalShortcut(curShortcut)).then((ok) => {
-        if (ok === false) {
-          if (config.shortcuts) config.shortcuts.globalSummon = prevShortcut;
-          clearShortcutParseCache();
-          renderShortcutsTable();
-          updateShortcutLabels();
-          savePersistentConfig().catch(() => {});
-          showMessage(t('globalShortcutRegisterFailed'), 5000, { important: true });
-        }
-      }).catch((err) => {
-        console.warn('updateGlobalShortcut failed:', err);
-      });
-    }
-    syncQuickCaptureShortcut(prevQuickCapture);
+    // the registration (on macOS/Windows, this can genuinely fail); if one or
+    // both didn't, revert them together in a single rollback save and toast.
+    syncGlobalShortcutsOnSave(prevShortcut, prevQuickCapture, initialSavePromise);
   };
 
   // The quick-capture hotkey is registered with the OS (Windows), so a changed binding is handed to the
@@ -24880,21 +24884,56 @@ OUTPUT FORMAT:
     return typeof v === 'string' ? v : (DEFAULT_SHORTCUTS.quickCapture || '');
   }
 
-  function syncQuickCaptureShortcut(prev) {
-    if (!(window.backend && window.backend.updateQuickCaptureShortcut)) return;
-    const cur = quickCaptureShortcutOf(config.shortcuts);
-    if (cur === prev) return;
-    Promise.resolve(window.backend.updateQuickCaptureShortcut(cur)).then((ok) => {
-      if (ok === false) {
-        if (config.shortcuts) config.shortcuts.quickCapture = prev;
-        clearShortcutParseCache();
-        renderShortcutsTable();
-        updateShortcutLabels();
-        savePersistentConfig().catch(() => {});
-        showMessage(t('globalShortcutRegisterFailed'), 5000, { important: true });
+  function syncGlobalShortcutsOnSave(prevShortcut, prevQuickCapture, afterSavePromise) {
+    const curShortcut = (config.shortcuts && config.shortcuts.globalSummon) || DEFAULT_SHORTCUTS.globalSummon;
+    const curQuickCapture = quickCaptureShortcutOf(config.shortcuts);
+    const tasks = [];
+    if (curShortcut !== prevShortcut && window.backend && window.backend.updateGlobalShortcut) {
+      tasks.push(
+        Promise.resolve(window.backend.updateGlobalShortcut(curShortcut))
+          .then((ok) => ({ key: 'globalSummon', prev: prevShortcut, failed: ok === false }))
+          .catch((err) => {
+            console.warn('updateGlobalShortcut failed:', err);
+            return { key: 'globalSummon', prev: prevShortcut, failed: false };
+          })
+      );
+    }
+    if (curQuickCapture !== prevQuickCapture && window.backend && window.backend.updateQuickCaptureShortcut) {
+      tasks.push(
+        Promise.resolve(window.backend.updateQuickCaptureShortcut(curQuickCapture))
+          .then((ok) => ({ key: 'quickCapture', prev: prevQuickCapture, failed: ok === false }))
+          .catch((err) => {
+            console.warn('updateQuickCaptureShortcut failed:', err);
+            return { key: 'quickCapture', prev: prevQuickCapture, failed: false };
+          })
+      );
+    }
+    if (tasks.length === 0) return Promise.resolve({ reverted: [], saved: true });
+    return Promise.all(tasks).then((results) => {
+      const reverted = results.filter((r) => r && r.failed);
+      if (reverted.length === 0) return { reverted: [], saved: true };
+      if (config.shortcuts) {
+        reverted.forEach((r) => {
+          config.shortcuts[r.key] = r.prev;
+        });
       }
-    }).catch((err) => {
-      console.warn('updateQuickCaptureShortcut failed:', err);
+      clearShortcutParseCache();
+      renderShortcutsTable();
+      updateShortcutLabels();
+      return Promise.resolve(afterSavePromise).catch(() => false).then((initialSaved) => {
+        if (initialSaved === false) {
+          try {
+            if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
+          } catch (e) {}
+          return { reverted: reverted.map((r) => r.key), saved: false };
+        }
+        return savePersistentConfig().then((saved) => {
+          if (saved !== false) {
+            showMessage(t('globalShortcutRegisterFailed'), 5000, { important: true });
+          }
+          return { reverted: reverted.map((r) => r.key), saved };
+        }).catch(() => ({ reverted: reverted.map((r) => r.key), saved: false }));
+      });
     });
   }
 
