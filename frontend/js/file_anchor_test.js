@@ -760,6 +760,96 @@ function makeAnchorNode(tag, upperCase = false) {
       assert.deepStrictEqual(insertedChunks, ['[report.pdf](./assets/report.pdf)\n']);
       assert.strictEqual(notifyCalls.length, 1);
 
+      // ---- handleDrop multi-file failure coalescing (one { important: true } summary toast) ----
+      const batchToasts = [];
+      const batchInserted = [];
+      global.SykiBridge = {
+        getNoteDir: async () => 'C:\\Users\\alice\\notes',
+        showMessage: (msg, duration, opts) => { batchToasts.push({ msg, duration, opts }); },
+        insertTextWithUndo: (text) => { batchInserted.push(text); },
+        notifyEdited: () => {}
+      };
+
+      // Multiple rejected files -> 1 summary toast with { important: true }
+      await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [
+            { name: 'a.exe', size: 10, content: 'MZ' },
+            { name: 'b.ps1', size: 10, content: 'echo' },
+            { name: 'ok.pdf', size: 20, content: '%PDF' }
+          ]
+        }
+      }, editor);
+      assert.strictEqual(batchToasts.length, 1, 'multiple failed imports must emit a single summary toast');
+      assert.strictEqual(batchToasts[0].opts && batchToasts[0].opts.important, true, 'summary toast must be important');
+      assert.ok(batchToasts[0].msg.includes('2'), 'summary toast must include failed count: ' + batchToasts[0].msg);
+      assert.deepStrictEqual(batchInserted, ['[ok.pdf](./assets/ok.pdf)\n']);
+
+      // Multiple oversized files -> 1 oversized summary toast with { important: true }
+      batchToasts.length = 0;
+      const over25MB = 26 * 1024 * 1024;
+      await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [
+            { name: 'big1.png', size: over25MB, content: 'x' },
+            { name: 'big2.png', size: over25MB, content: 'x' }
+          ]
+        }
+      }, editor);
+      assert.strictEqual(batchToasts.length, 1, 'multiple oversized files must emit one summary toast');
+      assert.strictEqual(batchToasts[0].opts && batchToasts[0].opts.important, true);
+      assert.ok(batchToasts[0].msg.includes('2') && batchToasts[0].msg.includes('25MB'), 'got: ' + batchToasts[0].msg);
+
+      // Single oversized file -> keeps detailed single-file message
+      batchToasts.length = 0;
+      await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [{ name: 'huge.zip', size: over25MB, content: 'x' }]
+        }
+      }, editor);
+      assert.strictEqual(batchToasts.length, 1);
+      assert.ok(batchToasts[0].msg.includes('huge.zip'), 'single oversized file keeps filename: ' + batchToasts[0].msg);
+
+      // Multiple files when importAssetFile is unavailable -> 1 unavailable toast
+      batchToasts.length = 0;
+      const savedBackend = global.backend;
+      global.backend = {};
+      await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [
+            { name: 'one.pdf', size: 10, content: 'a' },
+            { name: 'two.pdf', size: 10, content: 'b' }
+          ]
+        }
+      }, editor);
+      global.backend = savedBackend;
+      assert.strictEqual(batchToasts.length, 1, 'unavailable import for multiple files must emit one toast');
+      assert.strictEqual(batchToasts[0].opts && batchToasts[0].opts.important, true);
+
+      // Mixed oversized + backend failure -> 1 combined failure summary toast
+      batchToasts.length = 0;
+      await global.FileAnchor.handleDrop({
+        preventDefault() {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [
+            { name: 'big.png', size: over25MB, content: 'x' },
+            { name: 'bad.exe', size: 10, content: 'MZ' }
+          ]
+        }
+      }, editor);
+      assert.strictEqual(batchToasts.length, 1, 'mixed failure reasons must emit one summary toast');
+      assert.strictEqual(batchToasts[0].opts && batchToasts[0].opts.important, true);
+      assert.ok(batchToasts[0].msg.includes('2'), 'mixed summary must include total failed count: ' + batchToasts[0].msg);
+
       // ---- handleDrop per-editor folder targeting & fallback ------------------------------------
       const importDirs = [];
       const insertedEditors = [];

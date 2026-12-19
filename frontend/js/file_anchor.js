@@ -36,8 +36,10 @@
       fanchorOpenFailed: 'ファイルを開けませんでした: {error}',
       fanchorRevealFailed: 'ファイルの場所を開けませんでした: {error}',
       fanchorImportFailed: '{name} の取り込みに失敗しました: {error}',
+      fanchorImportFailedMany: '{count} 件のファイルの取り込みに失敗しました',
       fanchorImportUnavailable: 'ファイルの取り込み機能を利用できません',
       fanchorFileTooLarge: '{name} は大きすぎます（25MB超）',
+      fanchorFileTooLargeMany: '{count} 件のファイルは大きすぎます（25MB超）',
       fanchorDropLabel: 'リンクとして挿入',
       fanchorHintLocal: '{mod}+クリックで開く / Alt+クリックで場所を表示',
       fanchorHintRemote: '{mod}+クリックでブラウザで開く',
@@ -47,8 +49,10 @@
       fanchorOpenFailed: 'Could not open the file: {error}',
       fanchorRevealFailed: 'Could not reveal the file: {error}',
       fanchorImportFailed: 'Failed to import {name}: {error}',
+      fanchorImportFailedMany: 'Failed to import {count} files',
       fanchorImportUnavailable: 'File import is unavailable',
       fanchorFileTooLarge: '{name} is too large (over 25MB)',
+      fanchorFileTooLargeMany: '{count} files are too large (over 25MB)',
       fanchorDropLabel: 'Insert as link',
       fanchorHintLocal: '{mod}+click to open / Alt+click to show its location',
       fanchorHintRemote: '{mod}+click to open in the browser',
@@ -1396,21 +1400,19 @@
     clearDropFeedback();
   }
 
-  async function insertOneFile(file, noteDir, bridge) {
+  async function insertOneFile(file, noteDir) {
     const label = escapeLabel(file.name || 'file');
     const image = isImageName(file.name, file.type);
     if (file.path) {
       const url = pathToFileUrl(file.path);
-      return (image ? '!' : '') + `[${label}](${url})`;
+      return { ok: true, line: (image ? '!' : '') + `[${label}](${url})` };
     }
     if (typeof file.size === 'number' && file.size > MAX_IMPORT_BYTES) {
-      toast(bridge, 'fanchorFileTooLarge', { name: file.name });
-      return null;
+      return { ok: false, reason: 'tooLarge', name: file.name };
     }
     const backend = global.backend;
     if (!backend || typeof backend.importAssetFile !== 'function') {
-      toast(bridge, 'fanchorImportUnavailable');
-      return null;
+      return { ok: false, reason: 'unavailable', name: file.name };
     }
     try {
       const sykiBlob = global.SykiBlob || (typeof require === 'function' ? require('./blob_base64.js') : null);
@@ -1424,14 +1426,36 @@
       }
       const target = (res && (res.relPath || res.fileUrl)) || '';
       if (!target) {
-        toast(bridge, 'fanchorImportFailed', { name: file.name, error: 'empty asset path' });
-        return null;
+        return { ok: false, reason: 'failed', name: file.name, error: 'empty asset path' };
       }
-      return (image ? '!' : '') + `[${label}](${encodeLinkTarget(target)})`;
+      return { ok: true, line: (image ? '!' : '') + `[${label}](${encodeLinkTarget(target)})` };
     } catch (e) {
-      toast(bridge, 'fanchorImportFailed', { name: file.name, error: String((e && e.message) || e) });
-      return null;
+      return { ok: false, reason: 'failed', name: file.name, error: String((e && e.message) || e) };
     }
+  }
+
+  function emitDropFailureSummary(bridge, failures) {
+    if (!failures || failures.length === 0) return;
+    if (failures.length === 1) {
+      const f = failures[0];
+      if (f.reason === 'tooLarge') {
+        toast(bridge, 'fanchorFileTooLarge', { name: f.name });
+      } else if (f.reason === 'unavailable') {
+        toast(bridge, 'fanchorImportUnavailable');
+      } else {
+        toast(bridge, 'fanchorImportFailed', { name: f.name, error: f.error || '' });
+      }
+      return;
+    }
+    if (failures.every((f) => f.reason === 'unavailable')) {
+      toast(bridge, 'fanchorImportUnavailable');
+      return;
+    }
+    if (failures.every((f) => f.reason === 'tooLarge')) {
+      toast(bridge, 'fanchorFileTooLargeMany', { count: failures.length });
+      return;
+    }
+    toast(bridge, 'fanchorImportFailedMany', { count: failures.length });
   }
 
   async function handleDrop(event, editor) {
@@ -1447,14 +1471,22 @@
 
     const noteDir = await noteDirOf(bridge, editor);
     const lines = [];
+    const failures = [];
     for (const file of files) {
-      const line = await insertOneFile(file, noteDir, bridge);
-      if (line) lines.push(line);
+      const result = await insertOneFile(file, noteDir);
+      if (result && result.ok && result.line) {
+        lines.push(result.line);
+      } else if (result && !result.ok) {
+        failures.push(result);
+      }
     }
-    if (lines.length === 0) return true;
-
-    bridge.insertTextWithUndo(lines.join('\n') + '\n', editor);
-    if (typeof bridge.notifyEdited === 'function') bridge.notifyEdited(editor);
+    if (lines.length > 0) {
+      bridge.insertTextWithUndo(lines.join('\n') + '\n', editor);
+      if (typeof bridge.notifyEdited === 'function') bridge.notifyEdited(editor);
+    }
+    if (failures.length > 0) {
+      emitDropFailureSummary(bridge, failures);
+    }
     return true;
   }
 
