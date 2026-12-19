@@ -213,6 +213,7 @@ function createHarness(opts = {}) {
     isImeComposingKey: (e) => Boolean(e && (e.isComposing || e.keyCode === 229)),
     escapeHtml: (s) => String(s || ''),
     t: (key) => key,
+    formatShortcutForDisplay: (sc) => sc,
     getShortcutDisplay: (_k, fallback) => fallback,
     paletteDescWithShortcut: (k) => k,
     resultBlockPaletteCommands: () => [],

@@ -2873,6 +2873,9 @@ mod tests {
 
     #[test]
     fn test_load_engine_rejects_tampered_artifacts_without_manifest() {
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = make_temp_test_dir("tampered-no-manifest");
         let pii_dir = root.join("pii");
         fs::create_dir_all(&pii_dir).unwrap();
@@ -2904,6 +2907,9 @@ mod tests {
 
     #[test]
     fn test_verify_installed_artifacts_enforces_pinning_and_manifest() {
+        let _global_lock = GLOBAL_STATE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let root = make_temp_test_dir("verify-artifacts");
         let pii_dir = root.join("pii");
         fs::create_dir_all(&pii_dir).unwrap();

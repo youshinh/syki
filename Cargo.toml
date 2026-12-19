@@ -37,5 +37,8 @@ winresource = "0.1"
 lto = "fat"
 codegen-units = 1
 strip = true
-opt-level = "s"
+opt-level = "z"
 panic = "abort"
+
+[profile.release.package.syki-win]
+opt-level = "s"
