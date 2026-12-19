@@ -788,6 +788,14 @@
       if (!bootInitializing) notifyTabOverflow();
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
+    if (!bootInitializing) {
+      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+        window.ChromeLayout.syncDividers('toolbar', document);
+      }
+      if (typeof scheduleHeaderOverflowRecompute === 'function') {
+        scheduleHeaderOverflowRecompute();
+      }
+    }
   }
 
   function applyTabDock() {
@@ -20468,9 +20476,11 @@ OUTPUT FORMAT:
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
+    const isTabsTop = !!(document.body && document.body.classList.contains('tabs-top'));
     const overflowed = [];
     overflowedRaw.forEach((srcBtn) => {
-      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      const forcedVisible = isTabsTop && srcBtn && (srcBtn.id === 'btn-new-file' || srcBtn.id === 'btn-open-file');
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || (srcBtn.classList.contains('layout-hidden') && !forcedVisible)) return;
       if (seenIds.has(srcBtn.id)) return;
       seenIds.add(srcBtn.id);
       overflowed.push(srcBtn);
@@ -20548,7 +20558,7 @@ OUTPUT FORMAT:
       : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length && !layoutHidden.length) {
+      if (!overflowed.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();

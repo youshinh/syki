@@ -49,12 +49,15 @@
   };
 
   // The header a profile with nothing saved starts with (docs/design/ux-review-2026-09.md, A5): New (the "+" beside the tabs),
-  // Open, Save, Find & Replace, Ask AI, Preview and Settings. Everything else is hidden through the ordinary layout, so it is one
-  // step away: each has a command in the palette (or the right-click menu), and the Settings list ticks it back in. Only a
-  // profile with no saved config gets this; a saved layout, even an empty one, is never touched.
+  // Open, Save, Find & Replace, Ask AI, Preview and Settings (7 icons total: 5 in #header-actions + 2 in #tab-index-left).
+  // Everything else is hidden through the ordinary layout, so it is one step away: each has a command in the palette
+  // (or the right-click menu), and the Settings list ticks it back in. Only a profile with no saved config gets this;
+  // a saved layout, even an empty one, is never touched.
   const CALM_TOOLBAR_HIDDEN = [
+    'btn-new-file', 'btn-open-file', 'btn-open-folder', 'btn-search-scraps',
     'btn-voice-input', 'btn-quick-capture',
-    'btn-toggle-split', 'btn-preview-side', 'btn-agent-side', 'btn-zen', 'btn-fullscreen'
+    'btn-toggle-split', 'btn-preview-side', 'btn-agent-side', 'btn-zen', 'btn-fullscreen',
+    'btn-help'
   ];
 
   function calmToolbarLayout() {
@@ -159,7 +162,7 @@
     });
 
     // A divider is shown only between two visible runs, and never twice in a row.
-    syncDividersInContainer(surface, container);
+    syncDividersInContainer(surface, container, doc || global.document);
 
     st.applied = signature;
     st.dirty = !isDefault;
@@ -175,11 +178,21 @@
     return true;
   }
 
-  function isItemVisible(el) {
-    return !hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden');
+  function isTabsTopForcedVisible(el, doc) {
+    if (!el || (el.id !== 'btn-new-file' && el.id !== 'btn-open-file')) return false;
+    const d = doc || global.document;
+    return !!(d && d.body && hasClass(d.body, 'tabs-top'));
   }
 
-  function syncDividersInContainer(surface, container) {
+  function isLayoutHiddenItem(el, doc) {
+    return hasClass(el, HIDDEN_CLASS) && !isTabsTopForcedVisible(el, doc);
+  }
+
+  function isItemVisible(el, doc) {
+    return !isLayoutHiddenItem(el, doc) && !hasClass(el, 'hidden');
+  }
+
+  function syncDividersInContainer(surface, container, doc) {
     let pendingDivider = null;
     let seenVisible = false;
     let visibleCount = 0;
@@ -189,7 +202,7 @@
       if (hasClass(el, surface.dividerClass)) {
         el.classList.add(HIDDEN_CLASS);
         if (seenVisible) pendingDivider = el;
-      } else if (surface.isItem(el) && isItemVisible(el)) {
+      } else if (surface.isItem(el) && isItemVisible(el, doc)) {
         if (pendingDivider) {
           pendingDivider.classList.remove(HIDDEN_CLASS);
           pendingDivider = null;
@@ -204,9 +217,10 @@
   function syncDividers(name, doc) {
     const surface = SURFACES[name];
     if (!surface) return 0;
-    const container = (doc || global.document).getElementById(surface.containerId);
+    const d = doc || global.document;
+    const container = d.getElementById(surface.containerId);
     if (!container) return 0;
-    return syncDividersInContainer(surface, container);
+    return syncDividersInContainer(surface, container, d);
   }
 
   function cssNum(cs, prop, fallback) {
@@ -244,17 +258,19 @@
   }
 
   function getOverflowedToolbarButtons(doc) {
-    return collectToolbarButtons(doc, (el) => !hasClass(el, HIDDEN_CLASS) && hasClass(el, OVERFLOW_CLASS));
+    const d = doc || global.document;
+    return collectToolbarButtons(d, (el) => !isLayoutHiddenItem(el, d) && hasClass(el, OVERFLOW_CLASS));
   }
 
   function getLayoutHiddenToolbarButtons(doc) {
-    return collectToolbarButtons(doc, (el) => hasClass(el, HIDDEN_CLASS));
+    const d = doc || global.document;
+    return collectToolbarButtons(d, (el) => isLayoutHiddenItem(el, d));
   }
 
   // Measures available #header width and hides right-side #header-actions buttons that exceed it
-  // using OVERFLOW_CLASS (never colliding with layout-hidden). Keeps #btn-header-overflow active
-  // whenever either viewport-overflowed buttons or layout-hidden buttons exist, and hides it when
-  // all enabled buttons fit and none are layout-hidden. Returns viewport-overflowed buttons in DOM order.
+  // using OVERFLOW_CLASS (never colliding with layout-hidden). Activates #btn-header-overflow
+  // only when viewport-overflowed buttons exist, and hides it when all enabled buttons fit.
+  // Returns viewport-overflowed buttons in DOM order.
   function recomputeToolbarOverflow(doc, opts) {
     const d = doc || global.document;
     if (!d || typeof d.getElementById !== 'function') return [];
@@ -302,7 +318,6 @@
     const allButtons = [];
     const allDividers = [];
     let measuredBtnW = 0;
-    let hasLayoutHidden = false;
 
     for (let i = 0; i < kids.length; i++) {
       const el = kids[i];
@@ -313,15 +328,12 @@
         }
       } else if (surface.isItem(el)) {
         allButtons.push(el);
-        if (!hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden')) {
+        if (!isLayoutHiddenItem(el, d) && !hasClass(el, 'hidden')) {
           if (!measuredBtnW && !hasClass(el, OVERFLOW_CLASS) && el.offsetWidth > 0) {
             measuredBtnW = el.offsetWidth;
           }
           entries.push({ kind: 'button', el });
         } else {
-          if (!hasClass(el, 'hidden') && hasClass(el, HIDDEN_CLASS)) {
-            hasLayoutHidden = true;
-          }
           // Ensure layout-hidden / hidden items don't carry stale overflow class
           el.classList.remove(OVERFLOW_CLASS);
         }
@@ -340,8 +352,8 @@
     if (activeButtons.length === 0) {
       allDividers.forEach((div) => div.classList.remove(OVERFLOW_CLASS));
       if (trigger) {
-        trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, hasLayoutHidden);
-        if (!hasLayoutHidden) trigger.setAttribute('aria-expanded', 'false');
+        trigger.classList.remove(OVERFLOW_ACTIVE_CLASS);
+        trigger.setAttribute('aria-expanded', 'false');
       }
       return [];
     }
@@ -366,18 +378,17 @@
       return divs;
     }
 
-    // Pass 1: check if all enabled buttons + their between-dividers fit (reserving trigger width when layout-hidden items exist).
+    // Pass 1: check if all enabled buttons + their between-dividers fit without needing the overflow trigger.
     const allBetweenDivs = countBetweenDividers(activeButtons.length);
     const totalCount = activeButtons.length + allBetweenDivs;
     const totalAllWidth = activeButtons.length * itemW + allBetweenDivs * dividerW + Math.max(0, totalCount - 1) * gap;
-    const triggerReserve = hasLayoutHidden ? (triggerW + (totalCount > 0 ? gap : 0)) : 0;
 
-    if (totalAllWidth + triggerReserve <= available) {
+    if (totalAllWidth <= available) {
       for (let i = 0; i < activeButtons.length; i++) activeButtons[i].classList.remove(OVERFLOW_CLASS);
       for (let i = 0; i < allDividers.length; i++) allDividers[i].classList.remove(OVERFLOW_CLASS);
       if (trigger) {
-        trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, hasLayoutHidden);
-        if (!hasLayoutHidden) trigger.setAttribute('aria-expanded', 'false');
+        trigger.classList.remove(OVERFLOW_ACTIVE_CLASS);
+        trigger.setAttribute('aria-expanded', 'false');
       }
       return [];
     }
@@ -413,7 +424,7 @@
           el.classList.add(OVERFLOW_CLASS);
           if (seenVisible) pendingDiv = el;
         }
-      } else if (surface.isItem(el) && !hasClass(el, HIDDEN_CLASS) && !hasClass(el, 'hidden') && !hasClass(el, OVERFLOW_CLASS)) {
+      } else if (surface.isItem(el) && !isLayoutHiddenItem(el, d) && !hasClass(el, 'hidden') && !hasClass(el, OVERFLOW_CLASS)) {
         if (pendingDiv) {
           pendingDiv.classList.remove(OVERFLOW_CLASS);
           pendingDiv = null;
@@ -422,7 +433,7 @@
       }
     }
 
-    const triggerActive = overflowed.length > 0 || hasLayoutHidden;
+    const triggerActive = overflowed.length > 0;
     if (trigger) {
       trigger.classList.toggle(OVERFLOW_ACTIVE_CLASS, triggerActive);
       if (!triggerActive) trigger.setAttribute('aria-expanded', 'false');
