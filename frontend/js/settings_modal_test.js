@@ -903,5 +903,87 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.strictEqual(paneMedia.classList.contains('hidden'), false, 'switchTab("diagrams") reveals #pane-media');
   }
 
-  console.log('settings_modal_test: 18 passed');
+  // Test 19: PII dictionary edits trigger dirty state & discard bar; draft inputs are ignored; save vs immediate cues are scoped
+  {
+    let dictDirty = false;
+    const termInput = makeEl();
+    termInput.id = 'cfg-pii-dict-term';
+    termInput.value = '';
+    const catSelect = makeEl();
+    catSelect.id = 'cfg-pii-dict-category';
+    catSelect.value = 'custom';
+    const enabledCb = makeEl();
+    enabledCb.id = 'cfg-pii-enabled';
+    enabledCb.type = 'checkbox';
+    enabledCb.checked = true;
+
+    const settingsModalEl = makeEl(['hidden']);
+    settingsModalEl.querySelectorAll = (sel) => (sel === 'input, select, textarea' ? [termInput, catSelect, enabledCb] : []);
+    settingsModalEl.contains = () => false;
+    const dirtyIndicator = makeEl(['hidden']);
+    const discardBar = makeEl(['hidden']);
+    const defaultFooter = makeEl();
+    const keepBtn = makeEl();
+    const byId = {
+      'settings-modal': settingsModalEl,
+      'settings-dirty-indicator': dirtyIndicator,
+      'settings-discard-bar': discardBar,
+      'settings-footer-default': defaultFooter,
+      'btn-keep-editing-settings': keepBtn,
+      'cfg-pii-dict-term': termInput,
+      'cfg-pii-dict-category': catSelect,
+      'cfg-pii-enabled': enabledCb,
+    };
+    const modal = SykiSettingsModal.create({
+      document: {
+        getElementById: (id) => byId[id] || null,
+        activeElement: null,
+      },
+      window: {},
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getSnapshot: () => ({ general: {}, text: {}, vision: {} }),
+      getElements: () => ({ settingsModal: settingsModalEl }),
+      isPiiDictionaryDirty: () => dictDirty,
+    });
+
+    modal.open();
+    assert.strictEqual(modal.isDirty(), false, 'clean on open');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true);
+
+    // Typing into draft input or changing category without clicking Add does NOT mark dirty
+    termInput.value = 'Project Apollo';
+    catSelect.value = 'project';
+    assert.strictEqual(modal.isDirty(), false, 'draft term & category must not trigger dirty state');
+    assert.strictEqual(modal.updateDirtyUi(), false);
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true);
+
+    // Adding/removing a dictionary entry marks dirty and requestCancel shows #settings-discard-bar
+    dictDirty = true;
+    assert.strictEqual(modal.isDirty(), true, 'dictionary diff must trigger dirty state');
+    assert.strictEqual(modal.updateDirtyUi(), true);
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, '#settings-dirty-indicator becomes visible');
+    assert.strictEqual(modal.requestCancel(), false, 'requestCancel must pause for discard confirmation');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, '#settings-discard-bar becomes visible');
+    assert.strictEqual(settingsModalEl.classList.contains('hidden'), false, 'modal stays open while discard bar is shown');
+
+    // Reverting dictionary to saved baseline clears dirty state and hides discard bar
+    dictDirty = false;
+    assert.strictEqual(modal.updateDirtyUi(), false);
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true);
+    assert.strictEqual(discardBar.classList.contains('hidden'), true);
+
+    // Markup check: #cfg-pii-dict-section shows piiDictSaveNote and #pii-filter-local-box scopes settingsAppliesImmediately
+    const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
+    const dictStart = settingsHtml.indexOf('id="cfg-pii-dict-section"');
+    const filterBoxStart = settingsHtml.indexOf('id="pii-filter-local-box"');
+    const filterBoxEnd = settingsHtml.indexOf('id="pii-filter-feedback"', filterBoxStart);
+    assert.ok(dictStart !== -1 && filterBoxStart > dictStart && filterBoxEnd > filterBoxStart);
+    const dictSlice = settingsHtml.slice(dictStart, filterBoxStart);
+    const filterSlice = settingsHtml.slice(filterBoxStart, filterBoxEnd);
+    assert.ok(dictSlice.includes('data-i18n="piiDictSaveNote"'), '#cfg-pii-dict-section must display save-required cue');
+    assert.strictEqual(dictSlice.includes('data-i18n="settingsAppliesImmediately"'), false, '#cfg-pii-dict-section must not include settingsAppliesImmediately');
+    assert.ok(filterSlice.includes('data-i18n="settingsAppliesImmediately"'), '#pii-filter-local-box must scope settingsAppliesImmediately');
+  }
+
+  console.log('settings_modal_test: 19 passed');
 })();
