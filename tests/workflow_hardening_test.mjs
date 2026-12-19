@@ -229,7 +229,7 @@ steps:
   );
   assert.match(
     ci,
-    /  publish-release:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates\]/
+    /  publish-release:\r?\n    needs: \[node-checks, rust-lint-and-test, build-release, build-macos, smoke-tests, perf-and-cli-gates\]/
   );
 
   // rust-lint-and-test runs lint/tests in parallel with build-release and caches on failure.
