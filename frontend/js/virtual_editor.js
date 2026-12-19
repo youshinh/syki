@@ -17,21 +17,52 @@
   const DEFAULT_LINE_HEIGHT = 22.4;
   const DEFAULT_FONT_SIZE = 14;
   const DEFAULT_TAB_SIZE = 4;
-  const MAX_WRAP_SLICE_CACHE = 512;
+  const MAX_WRAP_SLICE_CACHE = 128;
 
-  const NO_BREAK_BEFORE = new Set(
-    '.,!?;:)]}%、。，．・：；？！゛゜´｀¨＾￣＿ヽヾゝゞ〃仝々〆〇ー―‐／＼〜‖｜…‥’”）〕］｝〉》」』】°′″℃％‰' +
-    'ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ'
-  );
-  const NO_BREAK_AFTER = new Set('([{$¥£‘“（〔［｛〈《「『【〒');
+  const WIDE_CHARS = /[\u{2E3A}\u{2E3B}\u{FB50}-\u{FDFF}\u{FE70}-\u{FEFF}]/u;
+
+  const NO_BREAK_BEFORE = new Set(Array.from(
+    '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ' +
+    '｡｣､･ｧｨｩｪｫｬｭｮｯｰﾞﾟ' +
+    '.,;:!?)]}'
+  ));
+  const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【｢([{'));
 
   function isCjkCode(code) {
     return (
-      (code >= 0x3000 && code <= 0x9FFF) ||
+      (code >= 0x3040 && code <= 0x30FF) ||
+      (code >= 0x3400 && code <= 0x4DBF) ||
+      (code >= 0x4E00 && code <= 0x9FFF) ||
       (code >= 0xF900 && code <= 0xFAFF) ||
       (code >= 0xFF00 && code <= 0xFFEF) ||
+      (code >= 0x3000 && code <= 0x303F) ||
       (code >= 0xAC00 && code <= 0xD7AF)
     );
+  }
+
+  function isSurrogatePairAt(str, idx, end) {
+    return (
+      idx + 1 < end &&
+      (str.charCodeAt(idx) & 0xFC00) === 0xD800 &&
+      (str.charCodeAt(idx + 1) & 0xFC00) === 0xDC00
+    );
+  }
+
+  function isPureAsciiNoTab(str) {
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      if (c >= 128 || c === 9) return false;
+    }
+    return true;
+  }
+
+  function fallbackGlyphWidth(code, step, fontSize, charWidth) {
+    if (step === 2) return fontSize;
+    if (code >= 0xFF61 && code <= 0xFF9F) return charWidth;
+    if (code >= 0xFF00 && code <= 0xFFEF && !(code >= 0xFF01 && code <= 0xFF60) && !(code >= 0xFFE0 && code <= 0xFFE6)) {
+      return charWidth;
+    }
+    return code >= 0x1100 ? fontSize : charWidth;
   }
 
   const __perfKb = (typeof global !== 'undefined' && global.__sykiPreload && global.__sykiPreload.perf && global.__sykiPreload.perf.keyboard) || {};
@@ -395,6 +426,8 @@
       this._lastSpacerHeight = -1;
       this._wrapSliceCache = new Map();
       this._wrapSliceKey = '';
+      this._reconcileBound = false;
+      this._destroyed = false;
 
       // Recycled DOM pools (keyed by logical line identity)
       this._linePool = [];
@@ -515,7 +548,7 @@
       const ctx = getMeasureCtx();
       if (ctx) {
         ctx.font = this._fontSpec;
-        const w = ctx.measureText('M').width;
+        const w = ctx.measureText(' ').width;
         this._charWidth = w > 0 ? w : fs * 0.6;
       } else {
         this._charWidth = fs * 0.6;
@@ -550,7 +583,7 @@
       const lineCount = lines.length;
       if (!(contentWidth > 0) || lineCount === 0) return null;
       const avgCharW = this._charWidth > 0 ? this._charWidth : (this._fontSize * 0.6);
-      const maxCharW = Math.max(this._fontSize, avgCharW);
+      const maxCharW = Math.max(this._fontSize * 1.15, avgCharW);
       const maxSafeChars = Math.max(1, Math.floor(contentWidth / maxCharW));
       const useFastEstimate = this.buffer.totalLength > 150000;
       const tabPx = this._tabSize * avgCharW;
@@ -562,15 +595,18 @@
         const line = lines[i];
         const len = line.length;
         let r = 1;
-        if (len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1)) {
+        if (len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1 || WIDE_CHARS.test(line))) {
           if (useFastEstimate) {
             let estW = 0;
-            for (let j = 0; j < len; j++) {
+            for (let j = 0; j < len; ) {
               const c = line.charCodeAt(j);
               if (c === 9) {
                 estW = (Math.floor((estW + 1e-6) / tabPx) + 1) * tabPx;
+                j++;
               } else {
-                estW += c >= 0x1100 ? this._fontSize : avgCharW;
+                const step = isSurrogatePairAt(line, j, len) ? 2 : 1;
+                estW += fallbackGlyphWidth(c, step, this._fontSize, avgCharW);
+                j += step;
               }
             }
             if (estW > contentWidth) {
@@ -740,6 +776,15 @@
 
       let rows = null;
       if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
+        if (!this._reconcileBound && typeof global.LineGutter.onReconcile === 'function') {
+          this._reconcileBound = true;
+          global.LineGutter.onReconcile(this.host, () => {
+            if (this._destroyed) return;
+            this._dirtyRows = true;
+            this._wrapSliceCache.clear();
+            this.scheduleRender();
+          });
+        }
         try {
           const computed = global.LineGutter.rowsFor(this.host, 150000);
           if (computed && computed.length === lineCount) {
@@ -813,13 +858,16 @@
       const ctx = getMeasureCtx();
       if (!ctx) {
         let w = 0;
-        for (let i = 0; i < sub.length; i++) {
+        const tabPx = this._tabSize * this._charWidth;
+        for (let i = 0; i < sub.length; ) {
           const c = sub.charCodeAt(i);
           if (c === 9) {
-            const tabPx = this._tabSize * this._charWidth;
             w = (Math.floor((w + 1e-6) / tabPx) + 1) * tabPx;
+            i++;
           } else {
-            w += c >= 0x1100 ? this._fontSize : this._charWidth;
+            const step = isSurrogatePairAt(sub, i, sub.length) ? 2 : 1;
+            w += fallbackGlyphWidth(c, step, this._fontSize, this._charWidth);
+            i += step;
           }
         }
         return w;
@@ -846,17 +894,29 @@
 
     _xToCol(lineText, targetX) {
       if (!lineText || targetX <= 0) return 0;
+      const len = lineText.length;
       let lo = 0;
-      let hi = lineText.length;
+      let hi = len;
       while (lo < hi) {
         const mid = (lo + hi + 1) >>> 1;
         if (this._measurePrefixWidth(lineText, mid) <= targetX) lo = mid;
         else hi = mid - 1;
       }
-      if (lo < lineText.length) {
+      if (
+        lo > 0 &&
+        lo < len &&
+        (lineText.charCodeAt(lo) & 0xFC00) === 0xDC00 &&
+        (lineText.charCodeAt(lo - 1) & 0xFC00) === 0xD800
+      ) {
+        const wStart = this._measurePrefixWidth(lineText, lo - 1);
+        const wEnd = this._measurePrefixWidth(lineText, lo + 1);
+        return (targetX - wStart > (wEnd - wStart) * 0.5) ? (lo + 1) : (lo - 1);
+      }
+      if (lo < len) {
+        const step = isSurrogatePairAt(lineText, lo, len) ? 2 : 1;
         const w0 = this._measurePrefixWidth(lineText, lo);
-        const w1 = this._measurePrefixWidth(lineText, lo + 1);
-        if (targetX - w0 > (w1 - w0) * 0.5) lo++;
+        const w1 = this._measurePrefixWidth(lineText, lo + step);
+        if (targetX - w0 > (w1 - w0) * 0.5) lo += step;
       }
       return lo;
     }
@@ -866,11 +926,21 @@
       return this._measurePrefixWidth(str, str.length);
     }
 
+    _cacheWrapSlices(lineText, slices) {
+      if (this._wrapSliceCache.size >= MAX_WRAP_SLICE_CACHE) {
+        const oldestKey = this._wrapSliceCache.keys().next().value;
+        this._wrapSliceCache.delete(oldestKey);
+      }
+      this._wrapSliceCache.set(lineText, slices);
+      return slices;
+    }
+
     _getLineWrapSlices(lineText, contentWidth) {
-      if (!lineText) return [{ start: 0, end: 0, width: 0 }];
+      if (!lineText) return [{ start: 0, end: 0, startCol: 0, endCol: 0, width: 0 }];
       const cw = typeof contentWidth === 'number' ? contentWidth : this._getContentWidth();
       if (!(cw > 0)) {
-        return [{ start: 0, end: lineText.length, width: this._measureSubstrWidth(lineText) }];
+        const w = this._measureSubstrWidth(lineText);
+        return [{ start: 0, end: lineText.length, startCol: 0, endCol: lineText.length, width: w }];
       }
 
       const key = this._fontSpec + '|' + this._charWidth + '|' + this._tabSize + '|' + cw;
@@ -879,24 +949,51 @@
         this._wrapSliceKey = key;
       }
       const cached = this._wrapSliceCache.get(lineText);
-      if (cached) return cached;
+      if (cached) {
+        this._wrapSliceCache.delete(lineText);
+        this._wrapSliceCache.set(lineText, cached);
+        return cached;
+      }
+
+      // Prefer LineGutter's shared wrap-layout helper so VirtualEditor and LineGutter stay 100% synced.
+      if (global.LineGutter && typeof global.LineGutter.wrapLine === 'function') {
+        try {
+          const sharedSegs = global.LineGutter.wrapLine(this.host, lineText, cw);
+          if (sharedSegs && sharedSegs.length > 0) {
+            const slices = new Array(sharedSegs.length);
+            for (let k = 0; k < sharedSegs.length; k++) {
+              const s = sharedSegs[k];
+              slices[k] = {
+                start: s.startCol,
+                end: s.endCol,
+                startCol: s.startCol,
+                endCol: s.endCol,
+                width: s.width
+              };
+            }
+            return this._cacheWrapSlices(lineText, slices);
+          }
+        } catch (_) {
+          // Fall through to local fallback layout.
+        }
+      }
 
       const fullW = this._measureSubstrWidth(lineText);
-      if (fullW <= cw + 0.01) {
-        const single = [{ start: 0, end: lineText.length, width: fullW }];
-        if (this._wrapSliceCache.size >= MAX_WRAP_SLICE_CACHE) {
-          const firstKey = this._wrapSliceCache.keys().next().value;
-          this._wrapSliceCache.delete(firstKey);
-        }
-        this._wrapSliceCache.set(lineText, single);
-        return single;
+      if (fullW <= cw + 1e-4) {
+        return this._cacheWrapSlices(lineText, [{
+          start: 0,
+          end: lineText.length,
+          startCol: 0,
+          endCol: lineText.length,
+          width: fullW
+        }]);
       }
 
       const slices = [];
       const len = lineText.length;
-      const limit = cw + 0.01;
-      const tabPx = this._tabSize * this._charWidth;
-      const spaceW = this._measureSubstrWidth(' ');
+      const limit = cw + 1e-4;
+      const spaceW = this._charWidth > 0 ? this._charWidth : (this._fontSize * 0.6);
+      const tabPx = this._tabSize * spaceW;
       let rowStart = 0;
       let x = 0;
       let i = 0;
@@ -915,17 +1012,35 @@
           continue;
         }
 
-        // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster).
-        let segEnd = i + 1;
-        if ((code & 0xFC00) === 0xD800 && segEnd < len && (lineText.charCodeAt(segEnd) & 0xFC00) === 0xDC00) {
-          segEnd++;
-        }
+        // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster with Kinsoku).
+        let segEnd = i + (isSurrogatePairAt(lineText, i, len) ? 2 : 1);
         const firstCjk = isCjkCode(code);
         if (firstCjk) {
+          let attachedNonCjk = false;
           while (segEnd < len && NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
             const nc = lineText.charCodeAt(segEnd);
             if (nc === 32 || nc === 9) break;
-            segEnd++;
+            const step = isSurrogatePairAt(lineText, segEnd, len) ? 2 : 1;
+            segEnd += step;
+            if (!isCjkCode(nc)) {
+              attachedNonCjk = true;
+              break;
+            }
+          }
+          if (attachedNonCjk) {
+            while (segEnd < len) {
+              const nc = lineText.charCodeAt(segEnd);
+              if (nc === 32 || nc === 9) break;
+              const nch = lineText.charAt(segEnd);
+              if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
+                break;
+              }
+              const step = isSurrogatePairAt(lineText, segEnd, len) ? 2 : 1;
+              segEnd += step;
+              if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
+                break;
+              }
+            }
           }
           while (segEnd < len && NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
             segEnd++;
@@ -938,11 +1053,8 @@
             if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
               break;
             }
-            if ((nc & 0xFC00) === 0xD800 && segEnd + 1 < len && (lineText.charCodeAt(segEnd + 1) & 0xFC00) === 0xDC00) {
-              segEnd += 2;
-              continue;
-            }
-            segEnd++;
+            const step = isSurrogatePairAt(lineText, segEnd, len) ? 2 : 1;
+            segEnd += step;
             if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
               break;
             }
@@ -953,7 +1065,8 @@
         const segW = this._measureSubstrWidth(segStr);
 
         if (x > 0 && x + segW > limit) {
-          slices.push({ start: rowStart, end: i, width: Math.min(cw, x) });
+          const w = Math.min(cw, x);
+          slices.push({ start: rowStart, end: i, startCol: rowStart, endCol: i, width: w });
           rowStart = i;
           x = 0;
         }
@@ -964,11 +1077,11 @@
           // Segment exceeds contentWidth -> break character-by-character (overflow-wrap: break-word).
           let j = i;
           while (j < segEnd) {
-            const jc = lineText.charCodeAt(j);
-            const step = ((jc & 0xFC00) === 0xD800 && j + 1 < segEnd && (lineText.charCodeAt(j + 1) & 0xFC00) === 0xDC00) ? 2 : 1;
+            const step = isSurrogatePairAt(lineText, j, segEnd) ? 2 : 1;
             const chW = this._measureSubstrWidth(lineText.slice(j, j + step));
             if (x > 0 && x + chW > limit) {
-              slices.push({ start: rowStart, end: j, width: Math.min(cw, x) });
+              const w = Math.min(cw, x);
+              slices.push({ start: rowStart, end: j, startCol: rowStart, endCol: j, width: w });
               rowStart = j;
               x = chW;
             } else {
@@ -982,15 +1095,11 @@
       }
 
       if (rowStart < len || slices.length === 0) {
-        slices.push({ start: rowStart, end: len, width: Math.min(cw, x) });
+        const w = Math.min(cw, x);
+        slices.push({ start: rowStart, end: len, startCol: rowStart, endCol: len, width: w });
       }
 
-      if (this._wrapSliceCache.size >= MAX_WRAP_SLICE_CACHE) {
-        const firstKey = this._wrapSliceCache.keys().next().value;
-        this._wrapSliceCache.delete(firstKey);
-      }
-      this._wrapSliceCache.set(lineText, slices);
-      return slices;
+      return this._cacheWrapSlices(lineText, slices);
     }
 
     _colToWrapRow(slices, col) {
@@ -1725,17 +1834,24 @@
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
       }
+      this._wrapSliceCache.clear();
       const contentWidth = Math.max(0, this._clientWidth - this._padLeft - this._padRight);
       const editedLine = this.buffer.getLine(res.startLine);
       const prevRows = this._lineRowCount(res.startLine);
+      const hasTab = editedLine.indexOf('\t') !== -1;
+      const isPureAscii = !hasTab && isPureAsciiNoTab(editedLine);
+      const hasWide = !isPureAscii && WIDE_CHARS.test(editedLine);
       const staysSingleRow =
         !this._dirtyRows &&
         res.removedLineCount === 1 &&
         res.insertedLineCount === 1 &&
         prevRows === 1 &&
         contentWidth > 0 &&
-        (editedLine.length * this._fontSize < contentWidth ||
-          this._measurePrefixWidth(editedLine, editedLine.length) + this._fontSize < contentWidth);
+        !hasTab &&
+        !hasWide &&
+        (editedLine.length === 0 ||
+          (isPureAscii && editedLine.length * this._fontSize < contentWidth) ||
+          (!isPureAscii && this._measurePrefixWidth(editedLine, editedLine.length) + this._fontSize < contentWidth));
       if (staysSingleRow) {
         this._rowsVersion = this.buffer.version;
       } else {
@@ -1795,7 +1911,7 @@
         this._focused = false;
         this._dragging = false;
         this._stopDragAutoScroll();
-        this._clearCompDedupGuard();
+        this._resetCompositionState();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
         if (!this._shadowRoot) {
@@ -1820,12 +1936,14 @@
         this._compEnd = this._selEnd;
         this._compText = '';
         this._clearCompDedupGuard();
+        this._pendingEnsureCaret = true;
         this.scheduleRender();
       });
 
       inputEl.addEventListener('compositionupdate', (e) => {
         if (!this._isComposing) return;
         this._compText = (e && typeof e.data === 'string') ? e.data : (inputEl.value || '');
+        this._pendingEnsureCaret = true;
         this.scheduleRender();
       });
 
@@ -1850,14 +1968,20 @@
 
       // Raw input from inputEl (printable characters & CDP Input.dispatchKeyEvent)
       inputEl.addEventListener('input', (e) => {
-        if (this._isComposing) return;
-        e.stopImmediatePropagation();
+        if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+        if (this._isComposing || (e && e.isComposing)) return;
         const text = inputEl.value;
+        const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
+        if (inputType === 'insertFromComposition') {
+          this._clearCompDedupGuard();
+          inputEl.value = '';
+          return;
+        }
         if (this._compDedupActive) {
           const lastCommitted = this._compDedupText;
-          const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
           this._clearCompDedupGuard();
-          if (inputType === 'insertFromComposition' || (text === lastCommitted && inputType !== 'insertText')) {
+          if (text === lastCommitted && inputType !== 'insertText') {
             inputEl.value = '';
             return;
           }
@@ -1865,7 +1989,7 @@
         inputEl.value = '';
         if (this._disabled || this._readOnly || !text) return;
         this.applyTransaction(this._selStart, this._selEnd, text, {
-          inputType: (e && e.inputType) || 'insertText',
+          inputType: inputType || 'insertText',
           dispatchInput: true,
           ensureCaretVisible: true
         });
@@ -1900,10 +2024,9 @@
       const parent = host.parentElement || this.doc;
       if (parent && typeof parent.addEventListener === 'function') {
         this._onDefaultKeyDown = (e) => {
-          if (this._isComposing) return;
+          if (e.defaultPrevented || this._isComposing || e.isComposing || e.keyCode === 229) return;
           if (e.target !== inputEl && e.target !== host) return;
           this._clearCompDedupGuard();
-          if (e.defaultPrevented) return;
           this._handleDefaultKeyDown(e);
         };
         this._onDefaultPaste = (e) => {
@@ -1978,6 +2101,10 @@
       this._onWindowBlur = () => {
         this._dragging = false;
         this._stopDragAutoScroll();
+        if (this._isComposing || this._compText || this._compDedupActive) {
+          this._resetCompositionState();
+          this.scheduleRender();
+        }
       };
 
       if (this.win && typeof this.win.addEventListener === 'function') {
@@ -2087,6 +2214,13 @@
       let colInSlice = this._xToCol(sliceText, Math.max(0, localX));
       if (sliceIdx < slices.length - 1 && colInSlice >= sliceText.length && sliceText.length > 0) {
         colInSlice = sliceText.length - 1;
+        if (
+          colInSlice > 0 &&
+          (sliceText.charCodeAt(colInSlice) & 0xFC00) === 0xDC00 &&
+          (sliceText.charCodeAt(colInSlice - 1) & 0xFC00) === 0xD800
+        ) {
+          colInSlice--;
+        }
       }
       const col = slice.start + colInSlice;
       return this.buffer.lineColToOffset(lineIdx, col);
@@ -2213,8 +2347,13 @@
             focus = this._selStart;
           } else if (mod) {
             focus = findWordBoundaryLeft(this.buffer.getValue(), focus);
-          } else {
-            focus = Math.max(0, focus - 1);
+          } else if (focus > 0) {
+            focus = focus - 1;
+            const c = this.buffer.charCodeAt(focus);
+            if (focus > 0 && c >= 0xDC00 && c <= 0xDFFF) {
+              const prev = this.buffer.charCodeAt(focus - 1);
+              if (prev >= 0xD800 && prev <= 0xDBFF) focus--;
+            }
           }
           this._desiredCol = -1;
           this._desiredX = -1;
@@ -2223,8 +2362,13 @@
             focus = this._selEnd;
           } else if (mod) {
             focus = findWordBoundaryRight(this.buffer.getValue(), focus);
-          } else {
-            focus = Math.min(len, focus + 1);
+          } else if (focus < len) {
+            const c = this.buffer.charCodeAt(focus);
+            focus = focus + 1;
+            if (focus < len && c >= 0xD800 && c <= 0xDBFF) {
+              const next = this.buffer.charCodeAt(focus);
+              if (next >= 0xDC00 && next <= 0xDFFF) focus++;
+            }
           }
           this._desiredCol = -1;
           this._desiredX = -1;
@@ -2297,6 +2441,13 @@
           let colInSlice = this._xToCol(sliceText, targetX);
           if (targetRowInLine < targetSlices.length - 1 && colInSlice >= sliceText.length && sliceText.length > 0) {
             colInSlice = sliceText.length - 1;
+            if (
+              colInSlice > 0 &&
+              (sliceText.charCodeAt(colInSlice) & 0xFC00) === 0xDC00 &&
+              (sliceText.charCodeAt(colInSlice - 1) & 0xFC00) === 0xD800
+            ) {
+              colInSlice--;
+            }
           }
           focus = this.buffer.lineColToOffset(targetLine, targetSlice.start + colInSlice);
           this._desiredX = targetX;
@@ -2351,6 +2502,7 @@
             self._desiredCol = -1;
             self._desiredX = -1;
             self._dirtyRows = true;
+            self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;
@@ -2359,6 +2511,7 @@
               self._findActiveIndex = -1;
             }
             self._syntaxVersion++;
+            self._resetCompositionState();
             self.scheduleRender();
           }
         },
@@ -2515,6 +2668,15 @@
       };
     }
 
+    _resetCompositionState() {
+      this._isComposing = false;
+      this._compStart = 0;
+      this._compEnd = 0;
+      this._compText = '';
+      this._clearCompDedupGuard();
+      if (this.inputEl) this.inputEl.value = '';
+    }
+
     _clearCompDedupGuard() {
       this._compDedupActive = false;
       this._compDedupText = '';
@@ -2546,9 +2708,10 @@
     }
 
     destroy() {
+      this._destroyed = true;
       this._dragging = false;
       this._stopDragAutoScroll();
-      this._clearCompDedupGuard();
+      this._resetCompositionState();
       if (this._rafId && typeof this.win.cancelAnimationFrame === 'function') {
         this.win.cancelAnimationFrame(this._rafId);
         this._rafId = 0;
