@@ -1506,6 +1506,9 @@
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
         if (typeof bindDeferredFormatSubmenu === 'function') bindDeferredFormatSubmenu();
       }
+      if (typeof ensureImmersiveExitInitialized === 'function') {
+        ensureImmersiveExitInitialized();
+      }
       if (window.A11y) {
         if (typeof window.A11y.init === 'function') window.A11y.init(document);
         if (typeof window.A11y.refresh === 'function') window.A11y.refresh();
@@ -12414,6 +12417,7 @@
     invalidateCharPixelMirrors();
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
     if (isZen) {
+      if (!immersiveExitInitialized) ensureDeferredBootScripts().catch(() => {});
       // Show whatever shortcut is actually configured/effective (formatted for
       // the current platform), not a hardcoded string. The defaults are Shift+F11
       // (Windows/Linux) and Ctrl+Cmd+Z (macOS); Ctrl+Shift+Z is Redo everywhere.
@@ -12611,6 +12615,7 @@
     const on = isFullscreenNow();
     if (document.body.classList.contains('is-fullscreen') === on) return;
     document.body.classList.toggle('is-fullscreen', on);
+    if (on && !immersiveExitInitialized) ensureDeferredBootScripts().catch(() => {});
     const btn = document.getElementById('btn-fullscreen');
     if (btn) {
       btn.classList.toggle('active', on);
@@ -12620,7 +12625,10 @@
   window.addEventListener('resize', syncFullscreenState);
 
   // The round button that lowers from the top edge, near the middle, in Zen mode and full screen, and leaves them (js/immersive_exit.js).
-  if (window.ImmersiveExit) {
+  let immersiveExitInitialized = false;
+  function ensureImmersiveExitInitialized() {
+    if (immersiveExitInitialized || !window.ImmersiveExit) return;
+    immersiveExitInitialized = true;
     const immersiveExit = window.ImmersiveExit.create({
       document: document,
       window: window,
@@ -12634,6 +12642,7 @@
     });
     immersiveExit.ensure(); // in the page from the start, so that Tab can reach it too
   }
+  ensureImmersiveExitInitialized();
   document.addEventListener('fullscreenchange', syncFullscreenState);
 
   // --- Ask Bar (Ctrl+L): ask the built-in LLM about the selection, the current line or the whole note ---
