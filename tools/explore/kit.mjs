@@ -90,11 +90,34 @@ const isAsciiPrintable = (ch) => ch.length === 1 && ch >= ' ' && ch <= '~';
 const live = new Set();
 let exitHooked = false;
 
+export function closeServer(server) {
+  if (!server) return Promise.resolve();
+  server.closeAllConnections?.();
+  return new Promise((resolve) => {
+    try {
+      server.close(() => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function browserPids(handle) {
+  if (!handle) return [];
+  return [...new Set([handle.pid, handle.launcherPid].filter((p) => Number.isInteger(p) && p > 0))];
+}
+
 function killTree(pid) {
-  try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
+  if (!pid) return;
+  if (process.platform === 'win32') {
+    try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' }); } catch { /* already gone */ }
+  } else {
+    try { process.kill(pid, 'SIGKILL'); } catch { /* already gone */ }
+  }
 }
 
 function sweepByProfile(profileDir) {
+  if (!profileDir || process.platform !== 'win32') return;
   const marker = path.basename(profileDir);
   const ps = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -like '*${marker}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
   try { spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { stdio: 'ignore' }); } catch { /* nothing left */ }
@@ -104,10 +127,13 @@ function hookExit() {
   if (exitHooked) return;
   exitHooked = true;
   const sweep = () => {
-    for (const s of live) {
-      const b = s._browser;
-      if (b.pid) killTree(b.pid);
-      else sweepByProfile(b.profileDir);
+    for (const b of live) {
+      const pids = browserPids(b);
+      if (pids.length) {
+        for (const pid of pids) killTree(pid);
+      } else {
+        sweepByProfile(b.profileDir);
+      }
       try { fs.rmSync(b.profileDir, { recursive: true, force: true }); } catch { /* locked */ }
     }
   };
@@ -145,6 +171,8 @@ async function launchHeadless({ width, height }) {
   let spawnError = null;
   child.on('error', (e) => { spawnError = e; });
   const handle = { edge, args, launcherPid: child.pid, pid: null, profileDir, debugPort: null, browserCdp: null };
+  live.add(handle);
+  hookExit();
   const portFile = path.join(profileDir, 'DevToolsActivePort');
   let browserPath = '';
   for (let i = 0; i < 200 && !spawnError; i++) {
@@ -176,20 +204,112 @@ const pidAlive = (pid) => {
   try { process.kill(pid, 0); return true; } catch { return false; }
 };
 
-async function stopBrowser(handle) {
+export async function stopBrowser(handle) {
+  if (!handle) return { processGone: true, profileGone: true };
+  live.delete(handle);
+  const pids = browserPids(handle);
   if (handle.browserCdp) {
-    try { await Promise.race([handle.browserCdp.send('Browser.close'), sleep(1500)]); } catch { /* already closing */ }
+    try { await Promise.race([handle.browserCdp.send('Browser.close', {}, { timeoutMs: 1500 }), sleep(1500)]); } catch { /* already closing */ }
     handle.browserCdp.close();
+    for (let i = 0; i < 20 && pids.some(pidAlive); i++) await sleep(100);
   }
-  for (let i = 0; i < 20 && pidAlive(handle.pid); i++) await sleep(100);
-  if (pidAlive(handle.pid)) killTree(handle.pid);
-  for (let i = 0; i < 30; i++) {
-    try { fs.rmSync(handle.profileDir, { recursive: true, force: true }); } catch { /* still locked */ }
-    if (!fs.existsSync(handle.profileDir)) break;
-    await sleep(150);
+  for (const pid of pids) {
+    if (pidAlive(pid)) killTree(pid);
   }
-  if (fs.existsSync(handle.profileDir)) await shutdownEdge(handle);
-  return { processGone: !pidAlive(handle.pid), profileGone: !fs.existsSync(handle.profileDir) };
+  for (let i = 0; i < 10 && pids.some(pidAlive); i++) await sleep(100);
+  if (handle.profileDir) {
+    for (let i = 0; i < 30; i++) {
+      try { fs.rmSync(handle.profileDir, { recursive: true, force: true }); } catch { /* still locked */ }
+      if (!fs.existsSync(handle.profileDir)) break;
+      await sleep(150);
+    }
+    if (fs.existsSync(handle.profileDir) && process.platform === 'win32') {
+      await shutdownEdge({ ...handle, pid: handle.pid || handle.launcherPid });
+    }
+  }
+  return {
+    processGone: !pids.some(pidAlive),
+    profileGone: !handle.profileDir || !fs.existsSync(handle.profileDir),
+  };
+}
+
+export function isTransientInfraError(err) {
+  if (!err) return false;
+  if (err.code === 'ERR_ASSERTION' || err.name === 'AssertionError') return false;
+  const msg = String(err.message || err);
+  if (/the page logged errors:/i.test(msg)) return false;
+  if (/page eval failed:/i.test(msg)) return false;
+  if (/timed out waiting for:/i.test(msg)) return false;
+  if (/msedge\.exe not found/i.test(msg)) return false;
+  return (
+    /headless Edge did not open its DevTools port|Edge did not open its DevTools port|page target not found|spawn (?:EBUSY|EACCES|EPERM)/i.test(msg) ||
+    /net::ERR_|WSAENOBUFS|ENOBUFS|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EADDRINUSE|EADDRNOTAVAIL|socket hang up|fetch failed/i.test(msg) ||
+    /CDP websocket|CDP connection closed|CDP session closed|CDP target detached|CDP is closed|CDP command "[^"]+" timed out|CDP event "Page\.loadEventFired" timed out|Target closed|Session closed|Inspected target navigated or closed|Browser has been closed|WebSocket is not open|Target\.(?:createBrowserContext|createTarget|attachToTarget|disposeBrowserContext)/i.test(msg)
+  );
+}
+
+export function shouldRecycleBrowserError(err) {
+  if (!err) return false;
+  const msg = String(err.message || err);
+  return (
+    /headless Edge did not open its DevTools port|Edge did not open its DevTools port|page target not found/i.test(msg) ||
+    /CDP websocket|CDP connection closed|CDP session closed|CDP target detached|CDP is closed|CDP command "[^"]+" timed out|Target closed|Session closed|Inspected target navigated or closed|Browser has been closed|WebSocket is not open|Target\.(?:createBrowserContext|createTarget|attachToTarget|disposeBrowserContext)/i.test(msg)
+  );
+}
+
+export function createBrowserWorker({ viewport = { w: 1120, h: 720 } } = {}) {
+  let browser = null;
+  let launchCount = 0;
+  const leftovers = [];
+
+  const isHealthy = () => Boolean(
+    browser &&
+    browser.browserCdp &&
+    !browser.browserCdp.closed &&
+    browserPids(browser).some(pidAlive)
+  );
+
+  async function recycle() {
+    if (!browser) return { processGone: true, profileGone: true };
+    const b = browser;
+    browser = null;
+    live.delete(b);
+    const res = await stopBrowser(b);
+    if (!res.processGone || !res.profileGone) {
+      leftovers.push(`browser left behind: ${JSON.stringify(res)}`);
+    }
+    return res;
+  }
+
+  async function ensureBrowser(size = viewport) {
+    if (isHealthy()) return browser;
+    if (browser) await recycle();
+    const w = (size && size.w) || viewport.w || 1120;
+    const h = (size && size.h) || viewport.h || 720;
+    browser = await launchHeadless({ width: w, height: h });
+    launchCount += 1;
+    live.add(browser);
+    hookExit();
+    return browser;
+  }
+
+  async function close() {
+    const res = await recycle();
+    return {
+      processGone: res.processGone && leftovers.length === 0,
+      profileGone: res.profileGone && leftovers.length === 0,
+      leftovers: leftovers.slice(),
+    };
+  }
+
+  return {
+    ensureBrowser,
+    recycle,
+    close,
+    isHealthy,
+    get launchCount() { return launchCount; },
+    get leftovers() { return leftovers.slice(); },
+  };
 }
 
 function formatConsoleArgs(args) {
@@ -202,19 +322,57 @@ function formatConsoleArgs(args) {
 export async function startExplore(opts = {}) {
   const lang = opts.lang === 'ja' ? 'ja' : 'en';
   const viewport = { w: 1120, h: 720, ...(opts.viewport || {}) };
-  const title = 'EXPLORE-' + Math.random().toString(16).slice(2, 8);
-  const { server, port } = await startServer({ title });
-  const base = `http://127.0.0.1:${port}`;
+  const title = opts.title || ('EXPLORE-' + Math.random().toString(16).slice(2, 8));
+  const worker = opts.worker || null;
+  const ownsBrowser = !worker;
+  const ownsServer = !opts.base && !opts.server;
+
+  let server = null;
+  let base = opts.base || '';
+  if (ownsServer) {
+    const started = await startServer({ title });
+    server = started.server;
+    base = `http://127.0.0.1:${started.port}`;
+  } else if (!base && opts.server) {
+    base = `http://127.0.0.1:${opts.server.port}`;
+  }
+
   let browser = null;
+  let browserContextId = null;
   let page = null;
   try {
-    browser = await launchHeadless({ width: viewport.w, height: viewport.h });
-    page = await Page.attach(browser.debugPort, 'about:blank');
+    if (worker) {
+      browser = await worker.ensureBrowser(viewport);
+      const ctx = await browser.browserCdp.send('Target.createBrowserContext', {});
+      browserContextId = ctx.browserContextId;
+      const tgt = await browser.browserCdp.send('Target.createTarget', {
+        url: 'about:blank',
+        browserContextId,
+        width: viewport.w,
+        height: viewport.h,
+      });
+      page = await Page.attachTarget(browser.browserCdp, tgt.targetId);
+    } else {
+      browser = await launchHeadless({ width: viewport.w, height: viewport.h });
+      live.add(browser);
+      hookExit();
+      page = await Page.attach(browser.debugPort, 'about:blank');
+    }
   } catch (err) {
-    if (page) page.close();
-    if (browser) await stopBrowser(browser);
-    server.closeAllConnections?.();
-    server.close();
+    if (page) { try { page.close(); } catch { /* closed */ } }
+    if (worker) {
+      let disposeFailed = false;
+      if (browser && browserContextId && browser.browserCdp && !browser.browserCdp.closed) {
+        try { await browser.browserCdp.send('Target.disposeBrowserContext', { browserContextId }, { timeoutMs: 5000 }); } catch { disposeFailed = true; }
+      }
+      if (disposeFailed || shouldRecycleBrowserError(err) || !worker.isHealthy()) {
+        try { await worker.recycle(); } catch { /* best effort */ }
+      }
+    } else if (browser) {
+      live.delete(browser);
+      await stopBrowser(browser);
+    }
+    if (ownsServer) await closeServer(server);
     throw err;
   }
 
@@ -238,30 +396,49 @@ export async function startExplore(opts = {}) {
     if (e.level === 'error' && !isNoise(text)) consoleErrors.push(text);
   });
 
-  const s = { lang, viewport, title, base, page, _browser: browser };
+  const s = { lang, viewport, title, base, page, _browser: browser, _browserContextId: browserContextId };
   let closed = null;
 
   s.close = async function close() {
     if (closed) return closed;
     closed = (async () => {
-      live.delete(s);
       try { page.close(); } catch { /* closed */ }
-      const res = await stopBrowser(browser);
-      server.closeAllConnections?.();
-      server.close();
+      let res;
+      if (ownsBrowser) {
+        live.delete(browser);
+        res = await stopBrowser(browser);
+      } else {
+        let contextDisposed = false;
+        if (browser && browserContextId && browser.browserCdp && !browser.browserCdp.closed) {
+          try {
+            await browser.browserCdp.send('Target.disposeBrowserContext', { browserContextId }, { timeoutMs: 5000 });
+            contextDisposed = true;
+          } catch {
+            contextDisposed = false;
+          }
+        }
+        if (!contextDisposed || !worker.isHealthy()) {
+          const rec = await worker.recycle();
+          res = { processGone: rec.processGone, profileGone: rec.profileGone, contextDisposed, recycled: true };
+        } else {
+          res = { processGone: true, profileGone: true, contextDisposed: true, recycled: false };
+        }
+      }
+      if (ownsServer) await closeServer(server);
       return res;
     })();
     return closed;
   };
 
   try {
-    live.add(s);
-    hookExit();
     await cdp.send('Log.enable');
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: viewport.w, height: viewport.h, deviceScaleFactor: 1, mobile: false });
     const init = { notes: opts.notes !== undefined ? opts.notes : (opts.fresh ? [] : undefined), config: opts.config, llm: opts.llm };
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `window.__EXPLORE_INIT = ${JSON.stringify(init)};\n${HOOKS_SOURCE}` });
-    await page.navigate(`${base}/?lang=${lang}${opts.fresh ? '&fresh=1' : ''}`);
+    const navParams = new URLSearchParams({ lang });
+    if (!ownsServer) navParams.set('title', title);
+    if (opts.fresh) navParams.set('fresh', '1');
+    await page.navigate(`${base}/?${navParams.toString()}`);
     await page.waitFor('window.__docshot && window.__docshot.isReady()', { timeout: 30000, label: 'the app to be ready' });
     if (!(await page.eval('!!(window.backend && window.backend.__exploreWrapped && window.__explore)'))) {
       throw new Error('the exploration hooks are not active: did tools/eval_server/mock_backend.js change how it installs window.backend or __DOCSHOT_BOOT?');
@@ -269,6 +446,10 @@ export async function startExplore(opts = {}) {
     if (opts.backend) await page.eval(`window.__explore.setBackend(${JSON.stringify(opts.backend)})`);
     await page.eval('window.__explore.reset()');
   } catch (err) {
+    if (worker && shouldRecycleBrowserError(err)) {
+      try { page.close(); } catch { /* closed */ }
+      try { await worker.recycle(); } catch { /* best effort */ }
+    }
     await s.close();
     throw err;
   }

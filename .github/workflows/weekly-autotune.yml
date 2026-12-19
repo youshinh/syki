@@ -128,10 +128,20 @@ jobs:
       pull-requests: write
 
     steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.BOT_APP_ID || secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Download Adopted Params Artifact
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -142,7 +152,7 @@ jobs:
       - name: Open or Update Autotune PR
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
@@ -162,5 +172,17 @@ jobs:
             if (-not $existingPr) {
               gh pr create --base main --head chore/weekly-autotune --title "perf(autotune): weekly zero-token parameter optimization" --body "Automated weekly zero-token performance parameter optimization from workflow run ${{ github.run_id }}."
             }
-            try { gh pr merge chore/weekly-autotune --auto --squash } catch { Write-Host "Auto-merge not enabled or pending checks: $_" }
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+              $mergeOutput = gh pr merge chore/weekly-autotune --auto --squash 2>&1
+              $mergeExit = $LASTEXITCODE
+              if ($mergeExit -ne 0) {
+                Write-Host "Auto-merge already enabled, disabled in repo settings, or pending checks (exit $mergeExit): $mergeOutput"
+              } elseif ($mergeOutput) {
+                Write-Host $mergeOutput
+              }
+            } finally {
+              $PSNativeCommandUseErrorActionPreference = $true
+            }
+            $global:LASTEXITCODE = 0
           }

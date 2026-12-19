@@ -277,8 +277,9 @@ jobs:
             $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest | Out-String
             if ($LASTEXITCODE -ne 0) { throw "rust_and_perf_eval.ps1 exited with $LASTEXITCODE" }
             $evalObj = $evalJson | ConvertFrom-Json
-            Write-Host "CLI cold start (informational): $($evalObj.checks.'cli.cold_start_ms'.detail)"
+            Write-Host "CLI internal startup: $($evalObj.checks.'cli.cold_start_ms'.detail) | OS spawn: $($evalObj.checks.'cli.os_spawn_ms'.detail)"
             foreach ($gate in @(
+              'cli.cold_start_ms',
               'cli.kept_subcommands',
               'cli.pruned_subcommands_rejected',
               'perf.hotkey_wake_ms',
@@ -293,9 +294,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "native_load_bench.ps1 exited with $LASTEXITCODE" }
             $p = Get-Content perf-latest.json -Raw | ConvertFrom-Json
             Write-Host "Perf: warm=$($p.warmAppReadyMedianMs)ms, cold=$($p.coldAppReadyMs)ms, suspWake=$($p.suspendedWakeMs)ms, reattach=$($p.reattachWakeMs)ms, appPws=$($p.attached.appPwsMb)/$($p.detached.appPwsMb)MB, totalPws=$($p.attached.totalPwsMb)/$($p.detached.totalPwsMb)MB (detProcs=$($p.detached.procs)), sykiExe=$($p.sykiExeMb)MB"
+            if ($null -ne $p.processExit) {
+              $cliErrs = @($p.cliErrors | Where-Object { $null -ne $_ })
+              $cliDetail = if ($cliErrs.Count -gt 0) {
+                "; cliErrors=" + (($cliErrs | ForEach-Object { "$($_.phase)($($_.exitCode)): $($_.output)" }) -join ' | ')
+              } else { '' }
+              throw "syki.exe exited unexpectedly during $($p.processExit.phase): exitCode=$($p.processExit.exitCode) ($($p.processExit.exitCodeHex))$cliDetail"
+            }
+            if ($null -eq $p.warmAppReadyMedianMs) { throw "Warm startup timed out before app_ready (status=$($p.phaseStatus.warm))" }
             if ([double]$p.warmAppReadyMedianMs -gt 600.0) { throw "Warm startup regression: $($p.warmAppReadyMedianMs)ms > 600ms" }
-            if ($null -eq $p.suspendedWakeMs -or [double]$p.suspendedWakeMs -gt 100.0) { throw "Suspended wake regression: $($p.suspendedWakeMs)ms > 100ms" }
-            if ($null -eq $p.reattachWakeMs -or [double]$p.reattachWakeMs -gt 600.0) { throw "Detached reattach regression: $($p.reattachWakeMs)ms > 600ms" }
+            if ($null -eq $p.suspendedWakeMs) { throw "Suspended wake timed out before app_ready (status=$($p.phaseStatus.suspendedWake))" }
+            if ([double]$p.suspendedWakeMs -gt 100.0) { throw "Suspended wake regression: $($p.suspendedWakeMs)ms > 100ms" }
+            if ($null -eq $p.reattachWakeMs) { throw "Detached reattach timed out before app_ready (status=$($p.phaseStatus.reattachWake))" }
+            if ([double]$p.reattachWakeMs -gt 600.0) { throw "Detached reattach regression: $($p.reattachWakeMs)ms > 600ms" }
             if ([double]$p.sykiExeMb -gt 8.3) { throw "Binary size regression: $($p.sykiExeMb)MB > 8.3MB" }
             if ([double]$p.attached.appPwsMb -gt 15.0) { throw "Attached app PWS regression: $($p.attached.appPwsMb)MB > 15MB" }
             if ([double]$p.detached.appPwsMb -gt 5.0) { throw "Detached app PWS regression: $($p.detached.appPwsMb)MB > 5MB" }
@@ -374,10 +385,20 @@ jobs:
       pull-requests: write
 
     steps:
+      - name: Generate GitHub App Token
+        id: app-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ vars.BOT_APP_ID || secrets.BOT_APP_ID }}
+          private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          token: ${{ steps.app-token.outputs.token }}
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -393,10 +414,40 @@ jobs:
       - name: Record Perf History via PR
         shell: pwsh
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:GITHUB_EVENT_NAME -eq 'push') {
+            $allowedPerfFiles = @(
+              'docs/perf-history.jsonl',
+              'docs/PERF_HISTORY.md',
+              'docs/autotune-history.jsonl',
+              'docs/AUTOTUNE_HISTORY.md'
+            )
+            $beforeSha = $env:PUSH_BEFORE_SHA
+            $hasBefore = $false
+            if ($beforeSha -and $beforeSha -notmatch '^0+$') {
+              $PSNativeCommandUseErrorActionPreference = $false
+              try {
+                git cat-file -e "$beforeSha^{commit}" 2>$null
+                $hasBefore = ($LASTEXITCODE -eq 0)
+              } finally {
+                $PSNativeCommandUseErrorActionPreference = $true
+              }
+            }
+            if ($hasBefore) {
+              $changedFiles = @(git diff --name-only "$beforeSha" "$env:GITHUB_SHA" | Where-Object { $_.Trim() -ne '' })
+            } else {
+              $changedFiles = @(git diff-tree --no-commit-id --name-only -r --root HEAD | Where-Object { $_.Trim() -ne '' })
+            }
+            $nonPerfChanges = @($changedFiles | Where-Object { $allowedPerfFiles -notcontains $_ })
+            if ($changedFiles.Count -gt 0 -and $nonPerfChanges.Count -eq 0) {
+              Write-Host "Skipping perf history PR: push only modified perf/autotune history files ($($changedFiles -join ', '))."
+              exit 0
+            }
+          }
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin main
@@ -408,13 +459,25 @@ jobs:
           git add docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md
           $staged = git diff --cached --name-only
           if ($staged) {
-            git commit -m "chore(perf): record CI startup & memory metrics [skip ci]"
+            git commit -m "chore(perf): record CI startup & memory metrics"
             git push --force origin chore/perf-history
             $existingPr = gh pr list --head chore/perf-history --base main --state open --json number --jq '.[0].number'
             if (-not $existingPr) {
               gh pr create --base main --head chore/perf-history --title "chore(perf): record CI performance & autotune history" --body "Automated performance and autotune history update from CI run ${{ github.run_id }}."
             }
-            try { gh pr merge chore/perf-history --auto --squash } catch { Write-Host "Auto-merge not enabled or pending checks: $_" }
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+              $mergeOutput = gh pr merge chore/perf-history --auto --squash 2>&1
+              $mergeExit = $LASTEXITCODE
+              if ($mergeExit -ne 0) {
+                Write-Host "Auto-merge already enabled, disabled in repo settings, or pending checks (exit $mergeExit): $mergeOutput"
+              } elseif ($mergeOutput) {
+                Write-Host $mergeOutput
+              }
+            } finally {
+              $PSNativeCommandUseErrorActionPreference = $true
+            }
+            $global:LASTEXITCODE = 0
           }
 
   publish-release:

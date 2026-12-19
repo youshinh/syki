@@ -3274,6 +3274,12 @@
       drawTabs();
       if (!bootInitializing) notifyTabOverflow();
     }
+    if (typeof syncFindScopeIndicator === 'function') {
+      syncFindScopeIndicator();
+    }
+    if ((!isSplitMode || secondaryViewMode !== 'editor') && typeof clearEditorFindHighlights === 'function' && editorSecondary) {
+      clearEditorFindHighlights(editorSecondary);
+    }
   }
 
   function selectTab(tabId) {
@@ -6576,6 +6582,7 @@
           const batchDirty = batchInfo && batchInfo.dirtyElements ? batchInfo.dirtyElements : [];
           const batchHeadings = !!(batchInfo && batchInfo.headingsChanged);
           enhanceRenderedBatch(batchDirty, batchHeadings, !!(batchInfo && batchInfo.done));
+          if (targetPane === secondaryPreviewPane) invalidateSecondaryScrollAnchors();
         }
       });
       dirtyRoots = result.dirtyElements;
@@ -6603,6 +6610,7 @@
     batchState.paneMermaidGen = targetPane._mermaidRenderGen || 0;
 
     enhanceRenderedBatch(dirtyRoots, shouldDeduplicateHeadings, !hasPendingChunks);
+    if (targetPane === secondaryPreviewPane) invalidateSecondaryScrollAnchors();
 
     // Manage large-note truncation notice without disturbing cached section elements
     let existingNotice = null;
@@ -6918,9 +6926,110 @@
     if (btnSecondaryPrint) btnSecondaryPrint.addEventListener('click', startSecondaryPrint);
   }
 
-  // Smart Proportional Scroll Synchronization (Active when same note is open in editor and side preview)
+  // Smart Section-Anchor Scroll Synchronization (Active when same note is open in editor and side preview)
   let isSyncingEditorScroll = false;
   let isSyncingPreviewScroll = false;
+  let secondaryPreviewAnchorGen = 0;
+  let secondaryScrollAnchorCache = null;
+
+  function invalidateSecondaryScrollAnchors() {
+    secondaryPreviewAnchorGen++;
+    secondaryScrollAnchorCache = null;
+  }
+
+  function countTextLines(str) {
+    if (!str) return 1;
+    let count = 1;
+    for (let i = 0; i < str.length; i++) {
+      if (str.charCodeAt(i) === 10) count++;
+    }
+    return count;
+  }
+
+  function getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll) {
+    if (!secondaryPreviewPane || !editorEl) return null;
+    if (!window.PreviewIncremental || typeof window.PreviewIncremental.buildScrollAnchors !== 'function') return null;
+    if (secondaryPreviewPane.classList.contains('html-mode') || secondaryPreviewPane.classList.contains('table-mode')) return null;
+
+    const eScrollH = editorEl.scrollHeight;
+    const eClientH = editorEl.clientHeight;
+    const eClientW = editorEl.clientWidth;
+    const pScrollH = secondaryPreviewPane.scrollHeight;
+    const pClientH = secondaryPreviewPane.clientHeight;
+    const pClientW = secondaryPreviewPane.clientWidth;
+    const pChildren = secondaryPreviewPane.children;
+    const pChildCount = pChildren ? pChildren.length : 0;
+    const eLen = editorEl.value ? editorEl.value.length : 0;
+
+    const cached = secondaryScrollAnchorCache;
+    if (
+      cached &&
+      cached.gen === secondaryPreviewAnchorGen &&
+      cached.eScrollH === eScrollH &&
+      cached.eClientH === eClientH &&
+      cached.eClientW === eClientW &&
+      cached.pScrollH === pScrollH &&
+      cached.pClientH === pClientH &&
+      cached.pClientW === pClientW &&
+      cached.pChildCount === pChildCount &&
+      cached.eLen === eLen
+    ) {
+      return cached.anchors;
+    }
+
+    const sectionOffsets = [];
+    let paneTop = 0;
+    let paneScrollTop = 0;
+    let previewPadTop = 0;
+    let measuredPane = false;
+    for (let i = 0; i < pChildCount; i++) {
+      const child = pChildren[i];
+      if (!child || !child.classList || !child.classList.contains('md-section')) continue;
+      const lineAttr = child.getAttribute('data-source-line');
+      if (lineAttr === null || lineAttr === '') continue;
+      const startLine = parseInt(lineAttr, 10);
+      if (!Number.isFinite(startLine) || startLine < 0) continue;
+      if (!measuredPane) {
+        paneTop = secondaryPreviewPane.getBoundingClientRect().top;
+        paneScrollTop = secondaryPreviewPane.scrollTop;
+        const pStyle = getComputedStyle(secondaryPreviewPane);
+        previewPadTop = parseFloat(pStyle.paddingTop) || 0;
+        measuredPane = true;
+      }
+      const topInPane = child.getBoundingClientRect().top - paneTop + paneScrollTop - previewPadTop;
+      sectionOffsets.push({ startLine: startLine, previewY: topInPane < 0 ? 0 : topInPane });
+    }
+
+    let anchors = null;
+    if (sectionOffsets.length > 0) {
+      const eStyle = getComputedStyle(editorEl);
+      const ePadY = (parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0);
+      const rawLineHeight = parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6);
+      const totalLines = countTextLines(editorEl.value);
+      const contentHeight = Math.max(1, eScrollH - ePadY);
+      const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+      anchors = window.PreviewIncremental.buildScrollAnchors(
+        sectionOffsets,
+        avgLineHeight > 0 ? avgLineHeight : rawLineHeight,
+        maxEditorScroll,
+        maxPreviewScroll
+      );
+    }
+
+    secondaryScrollAnchorCache = {
+      gen: secondaryPreviewAnchorGen,
+      eScrollH: eScrollH,
+      eClientH: eClientH,
+      eClientW: eClientW,
+      pScrollH: pScrollH,
+      pClientH: pClientH,
+      pClientW: pClientW,
+      pChildCount: pChildCount,
+      eLen: eLen,
+      anchors: anchors
+    };
+    return anchors;
+  }
 
   function shouldSyncScroll() {
     return isSplitMode && 
@@ -6945,7 +7054,14 @@
           frame.contentWindow.postMessage({ type: 'scrollRatio', ratio: ratio }, '*');
         } else {
           const maxPreviewScroll = targetPane.scrollHeight - targetPane.clientHeight;
-          targetPane.scrollTop = ratio * maxPreviewScroll;
+          if (maxPreviewScroll > 0) {
+            const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
+            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+              targetPane.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, editorEl.scrollTop, 'editorY', 'previewY');
+            } else {
+              targetPane.scrollTop = ratio * maxPreviewScroll;
+            }
+          }
         }
       }
       setTimeout(() => { isSyncingPreviewScroll = false; }, 40);
@@ -6975,9 +7091,16 @@
         isSyncingEditorScroll = true;
         const maxPreviewScroll = secondaryPreviewPane.scrollHeight - secondaryPreviewPane.clientHeight;
         if (maxPreviewScroll > 0) {
-          const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
           const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
-          editorEl.scrollTop = ratio * maxEditorScroll;
+          if (maxEditorScroll > 0) {
+            const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
+            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+              editorEl.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, secondaryPreviewPane.scrollTop, 'previewY', 'editorY');
+            } else {
+              const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
+              editorEl.scrollTop = ratio * maxEditorScroll;
+            }
+          }
         }
         setTimeout(() => { isSyncingEditorScroll = false; }, 40);
       });
@@ -6992,11 +7115,16 @@
       // The page scrolls inside its iframe, where no scroll event reaches this document: that is the person reading it (not the
       // echo of the editor's own scroll), so the bars go away.
       if (!isSyncingPreviewScroll && chromeOverlay) chromeOverlay.scrolled();
-      if (!isSplitMode || isSyncingPreviewScroll) return;
+      if (!shouldSyncScroll() || isSyncingPreviewScroll) return;
+      const activeSecondaryFrame = secondaryPreviewPane ? secondaryPreviewPane.querySelector('.html-preview-frame') : null;
+      if (!activeSecondaryFrame || !activeSecondaryFrame.contentWindow || e.source !== activeSecondaryFrame.contentWindow) return;
+      const ratio = Number(e.data.ratio);
+      if (!Number.isFinite(ratio)) return;
+      const clampedRatio = Math.max(0, Math.min(1, ratio));
       isSyncingEditorScroll = true;
       const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
       if (maxEditorScroll > 0) {
-        editorEl.scrollTop = e.data.ratio * maxEditorScroll;
+        editorEl.scrollTop = clampedRatio * maxEditorScroll;
       }
       setTimeout(() => { isSyncingEditorScroll = false; }, 40);
     } else if (e.data && e.data.type === 'openExternal' && e.data.url) {
@@ -7254,14 +7382,21 @@
     if (platformCapabilities.nativeImeSwitch === false) return;
     const ed = editor || getActiveEditor();
     if (!ed) return;
-    // Fast path: 0ns bailout if no backticks exist in text
-    if (ed.value.indexOf('`') === -1) {
-      if (lastInCodeBlock) lastInCodeBlock = false;
-      return;
-    }
     const guardian = getImeGuardian();
     if (!guardian || !guardian.isInsideCodeBlock) return;
-    const inCode = guardian.isInsideCodeBlock(ed.value, ed.selectionStart);
+    const ve = ed.__sykiVirtualEditor || null;
+    let inCode;
+    if (ve && ve.buffer) {
+      inCode = guardian.isInsideCodeBlock(ve.buffer, ed.selectionStart);
+    } else {
+      // Fast path: 0ns bailout if no backticks exist in text
+      const val = ed.value;
+      if (val.indexOf('`') === -1) {
+        if (lastInCodeBlock) lastInCodeBlock = false;
+        return;
+      }
+      inCode = guardian.isInsideCodeBlock(val, ed.selectionStart);
+    }
     if (inCode && !lastInCodeBlock) {
       lastInCodeBlock = true;
       try {
@@ -7300,7 +7435,7 @@
     if (guardian && guardian.isInsideCode && guardian.isInsideCode(val, pos)) {
       const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
       const linePrefix = val.substring(lineStart, pos);
-      if (/^[ \t]*(・{3}|'{3}|"{3}|@{3}|…+|｀{3})[ \t]*$/.test(linePrefix)) {
+      if (/^[ \t]*('{3}|"{3}|@{3}|｀{3})[ \t]*$/.test(linePrefix)) {
         const indent = linePrefix.match(/^[ \t]*/)[0];
         replaceRangeWithUndo(ed, lineStart, pos, indent + '```');
         ed.setSelectionRange(lineStart + indent.length + 3, lineStart + indent.length + 3);
@@ -7308,9 +7443,21 @@
         return true;
       }
       if (typeof normalizeZenkakuCode === 'function') {
+        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(val, pos));
+        const lexicalOpts = { allowBacktickQuote: inCodeBlock };
+        const lexicalPrefixFor = (beforeStr) => {
+          if (inCodeBlock) return beforeStr;
+          const bt = beforeStr.lastIndexOf('`');
+          return bt >= 0 ? beforeStr.slice(bt + 1) : beforeStr;
+        };
         const committed = committedData || '';
         const len = committed.length;
         if (len > 0 && pos >= len && val.substring(pos - len, pos) === committed) {
+          const beforeCommit = lexicalPrefixFor(val.substring(lineStart, pos - len));
+          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
+              shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
+            return false;
+          }
           const norm = normalizeZenkakuCode(committed);
           if (norm !== committed) {
             replaceRangeWithUndo(ed, pos - len, pos, norm);
@@ -7320,6 +7467,11 @@
           }
         } else if (pos >= 1) {
           const char = val.charAt(pos - 1);
+          const beforeChar = lexicalPrefixFor(val.substring(lineStart, pos - 1));
+          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
+              shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
+            return false;
+          }
           const norm = normalizeZenkakuCode(char);
           if (norm !== char) {
             replaceRangeWithUndo(ed, pos - 1, pos, norm);
@@ -11251,9 +11403,23 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editorEl);
     pendingCompositionSnap.delete(editorEl);
+    const committedText = editorEl.value;
+    const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
+    const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
+    if (tabUndoHistory && activeTabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+      tabUndoHistory.record(activeTabId, committedText, {
+        prevText: typeof prevText === 'string' ? prevText : '',
+        selBefore: compSnap ? compSnap.sel : undefined,
+        selAfter: committedSel,
+        scrollTop: compScrollTop,
+        atomic: true,
+      });
+    }
+    let guardHandled = false;
     suppressAutoHistoryDepth++;
     try {
-      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
+      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
       offerEnglishRetype(e && e.data);
       if (!guardHandled) {
         onEditorInput(editorEl, getTab(activeTabId), false);
@@ -11261,13 +11427,12 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (tabUndoHistory && activeTabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+    if (guardHandled && tabUndoHistory && activeTabId && editorEl.value !== committedText) {
       tabUndoHistory.record(activeTabId, editorEl.value, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
+        prevText: committedText,
+        selBefore: committedSel,
         selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-        scrollTop: compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop,
+        scrollTop: cachedPrimaryScrollTop,
         atomic: true,
       });
     }
@@ -11280,9 +11445,15 @@
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
     if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
-    if (imeGuardianInstance._fenceText === null) return;
+    if (imeGuardianInstance._fenceText === null && !imeGuardianInstance._fenceBuffer) return;
     if (editor && editor.__sykiVirtualEditor) {
-      imeGuardianInstance.invalidateFenceCache();
+      const ve = editor.__sykiVirtualEditor;
+      const lastEdit = typeof ve.getLastEdit === 'function' ? ve.getLastEdit() : null;
+      if (lastEdit && ve.buffer && imeGuardianInstance._fenceBuffer === ve.buffer) {
+        imeGuardianInstance.applySimpleEdit(ve.buffer, lastEdit.pos, lastEdit.removed, lastEdit.inserted, lastEdit.version);
+      } else {
+        imeGuardianInstance.invalidateFenceCache();
+      }
       return;
     }
     const newText = editor.value;
@@ -11426,9 +11597,14 @@
     warmEditorToolsLazily();
   });
   editorEl.addEventListener('blur', () => {
+    isComposing = false;
+    pendingCompositionSnap.delete(editorEl);
     hideCursorAura(true);
   });
   window.addEventListener('blur', () => {
+    isComposing = false;
+    pendingCompositionSnap.delete(editorEl);
+    if (editorSecondary) pendingCompositionSnap.delete(editorSecondary);
     hideCursorAura(true);
   });
 
@@ -11452,22 +11628,35 @@
       isComposing = false;
       const compSnap = pendingCompositionSnap.get(editorSecondary);
       pendingCompositionSnap.delete(editorSecondary);
+      const committedText = editorSecondary.value;
+      const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
+      const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
+      if (tabUndoHistory && secondaryTabId) {
+        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+        tabUndoHistory.record(secondaryTabId, committedText, {
+          prevText: typeof prevText === 'string' ? prevText : '',
+          selBefore: compSnap ? compSnap.sel : undefined,
+          selAfter: committedSel,
+          scrollTop: compScrollTop,
+          atomic: true,
+        });
+      }
+      let guardHandled = false;
       suppressAutoHistoryDepth++;
       try {
-        const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
+        guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
         if (!guardHandled) {
           onEditorInput(editorSecondary, getTab(secondaryTabId), false);
         }
       } finally {
         suppressAutoHistoryDepth--;
       }
-      if (tabUndoHistory && secondaryTabId) {
-        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+      if (guardHandled && tabUndoHistory && secondaryTabId && editorSecondary.value !== committedText) {
         tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
-          prevText: typeof prevText === 'string' ? prevText : '',
-          selBefore: compSnap ? compSnap.sel : undefined,
+          prevText: committedText,
+          selBefore: committedSel,
           selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-          scrollTop: compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop,
+          scrollTop: cachedSecondaryScrollTop,
           atomic: true,
         });
       }
@@ -11542,6 +11731,8 @@
     });
 
     editorSecondary.addEventListener('blur', () => {
+      isComposing = false;
+      pendingCompositionSnap.delete(editorSecondary);
       hideCursorAura(true);
     });
 
@@ -12710,7 +12901,7 @@
   function openInlinePromptBar(opts) {
     ensureFeature('ai').catch(() => {});
     clearGhostText();
-    if (!inlinePromptBarBound) {
+    if (!inlinePromptBarBound || !inlinePromptBar) {
       return ensureInlinePromptBarHydrated().then(() => openInlinePromptBarSync(opts));
     }
     return openInlinePromptBarSync(opts);
@@ -12903,9 +13094,13 @@
     if (!isAskBarOpen() || !held || held.onSubmit) return;
     const tab = getActiveTab();
     if (!tab || tab.id === held.tabId) return;
-    openInlinePromptBar({ mode: held.mode === 'rewrite' ? 'rewrite' : undefined, quiet: true });
-    // nothing to ask about in this note (a rewrite needs text): the old bar must not stay on
-    if (currentInlinePromptContext === held) closeInlinePromptBar();
+    const finish = () => {
+      // nothing to ask about in this note (a rewrite needs text): the old bar must not stay on
+      if (currentInlinePromptContext === held) closeInlinePromptBar();
+    };
+    const res = openInlinePromptBar({ mode: held.mode === 'rewrite' ? 'rewrite' : undefined, quiet: true });
+    if (res && typeof res.then === 'function') res.then(finish);
+    else finish();
   }
 
   // The bar's text stays when it is left for Settings: it was typed for a note, and the way back is usually the same shortcut.
@@ -14466,9 +14661,15 @@
   }
 
   // mode: 'cli' (manual command), 'ai' (AI writes the command) or nothing = the mode the user last picked.
-  async function openCommandBar(mode) {
+  function openCommandBar(mode) {
     clearGhostText();
-    await ensureCliFilterBarHydrated();
+    if (!cliFilterBarBound || !cliFilterBar) {
+      return ensureCliFilterBarHydrated().then(() => openCommandBarSync(mode));
+    }
+    return openCommandBarSync(mode);
+  }
+
+  function openCommandBarSync(mode) {
     if (!cliFilterBar) return;
 
     const editor = getActiveEditor();
@@ -16894,10 +17095,82 @@ OUTPUT FORMAT:
     }
   }
 
+  function clearEditorFindHighlights(targetEditor) {
+    const editors = targetEditor ? [targetEditor] : [editorEl, editorSecondary];
+    for (let i = 0; i < editors.length; i++) {
+      const ed = editors[i];
+      if (!ed) continue;
+      if (typeof ed.setSearchMatches === 'function') {
+        ed.setSearchMatches([], -1);
+      } else if (ed.__sykiVirtualEditor && typeof ed.__sykiVirtualEditor.setSearchMatches === 'function') {
+        ed.__sykiVirtualEditor.setSearchMatches([], -1);
+      }
+    }
+  }
+
+  function syncEditorFindHighlights(editor, matches, activeIdx) {
+    if (!editor) return;
+    if (editorEl && editorEl !== editor) clearEditorFindHighlights(editorEl);
+    if (editorSecondary && editorSecondary !== editor) clearEditorFindHighlights(editorSecondary);
+    if (typeof editor.setSearchMatches === 'function') {
+      editor.setSearchMatches(matches, activeIdx);
+    } else if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.setSearchMatches === 'function') {
+      editor.__sykiVirtualEditor.setSearchMatches(matches, activeIdx);
+    }
+  }
+
+  function scrollEditorMatchIntoView(editor, match, startCoords) {
+    if (!editor || !match) return null;
+    const ve = editor.__sykiVirtualEditor;
+    const coords = startCoords || (ve && typeof ve.getCharPixelCoords === 'function'
+      ? ve.getCharPixelCoords(match.start)
+      : getCharPixelCoords(match.start, editor));
+    const charTop = coords.top;
+    const viewHeight = editor.clientHeight || 0;
+    if (viewHeight <= 0) return coords;
+    // Find bar height + top margin is ~75px. We reserve ~80px top buffer so match is not hidden underneath it. The header bar is an
+    // overlay over the top of the first pane (the find bar sits under it), the status bar over the bottom of both.
+    const ov = overlayInsets(editor);
+    const topReserved = ov.top + 85;
+    const currentScroll = editor.scrollTop || 0;
+    const charBottom = charTop + 24;
+
+    // Check if match is already comfortably in view outside the find bar area
+    const isVisible = (charTop >= currentScroll + topReserved) && (charBottom <= currentScroll + viewHeight - ov.bottom - 20);
+    if (!isVisible) {
+      // Center the match in the visible area below the find bar
+      const availableHeight = Math.max(100, viewHeight - topReserved);
+      const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
+      scrollEditorAndSyncGutter(editor, targetScroll);
+    }
+    return coords;
+  }
+
   function syncFindScopeIndicator() {
     const previewScope = isPreviewFindActive();
-    if (findScopeBadge) findScopeBadge.classList.toggle('hidden', !previewScope);
-    if (findReplaceBar) findReplaceBar.classList.toggle('is-preview-scope', previewScope);
+    const splitEditorScope = !previewScope && !!(isSplitMode && secondaryViewMode === 'editor');
+    const showBadge = previewScope || splitEditorScope;
+    if (findScopeBadge) {
+      findScopeBadge.classList.toggle('hidden', !showBadge);
+      if (previewScope) {
+        findScopeBadge.setAttribute('data-i18n', 'findScopePreview');
+        findScopeBadge.setAttribute('data-i18n-title', 'findScopePreviewTitle');
+        findScopeBadge.textContent = t('findScopePreview');
+        findScopeBadge.title = t('findScopePreviewTitle');
+      } else if (splitEditorScope) {
+        const isSecondary = activePane === 'secondary' && !!editorSecondary;
+        const labelKey = isSecondary ? 'findScopeRightPane' : 'findScopeLeftPane';
+        const titleKey = isSecondary ? 'findScopeRightPaneTitle' : 'findScopeLeftPaneTitle';
+        findScopeBadge.setAttribute('data-i18n', labelKey);
+        findScopeBadge.setAttribute('data-i18n-title', titleKey);
+        findScopeBadge.textContent = t(labelKey);
+        findScopeBadge.title = t(titleKey);
+      }
+    }
+    if (findReplaceBar) {
+      findReplaceBar.classList.toggle('is-preview-scope', previewScope);
+      findReplaceBar.classList.toggle('has-scope-badge', showBadge);
+    }
   }
 
   function scrollPreviewMatchIntoView(matchEl) {
@@ -17030,6 +17303,12 @@ OUTPUT FORMAT:
     findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
+    if (typeof clearEditorFindHighlights === 'function') {
+      clearEditorFindHighlights();
+    } else {
+      if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
+      if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+    }
     clearPreviewFindHighlights();
     clearFindCountError();
     if (findReplaceBar) findReplaceBar.classList.add('hidden');
@@ -17132,6 +17411,12 @@ OUTPUT FORMAT:
       findSearchedText = null;
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
+      if (typeof clearEditorFindHighlights === 'function') {
+        clearEditorFindHighlights();
+      } else {
+        if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
+        if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+      }
       return;
     }
 
@@ -17148,6 +17433,7 @@ OUTPUT FORMAT:
     if (isPreviewFindActive()) {
       findMatches = [];
       findSearchedText = null;
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
       if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
         window.PreviewIncremental.flushPendingMount(previewPane);
       }
@@ -17185,6 +17471,7 @@ OUTPUT FORMAT:
         findMatches.push({ start: match.index, end: match.index + match[0].length });
       });
     } catch (e) {
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
       setFindCountRegexError(e);
       return;
     }
@@ -17192,12 +17479,25 @@ OUTPUT FORMAT:
     if (findMatches.length === 0) {
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
+      if (typeof clearEditorFindHighlights === 'function') {
+        clearEditorFindHighlights();
+      } else if (editor && typeof editor.setSearchMatches === 'function') {
+        editor.setSearchMatches([], -1);
+      }
     } else {
       const cursorPos = editor ? editor.selectionStart : 0;
       let closestIdx = findMatches.findIndex(m => m.start >= cursorPos);
       if (closestIdx === -1) closestIdx = 0;
       currentMatchIndex = closestIdx;
       findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
+      if (typeof syncEditorFindHighlights === 'function') {
+        syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
+      } else if (editor && typeof editor.setSearchMatches === 'function') {
+        editor.setSearchMatches(findMatches, currentMatchIndex);
+      }
+      if (typeof scrollEditorMatchIntoView === 'function') {
+        scrollEditorMatchIntoView(editor, findMatches[currentMatchIndex]);
+      }
     }
   }
 
@@ -17229,28 +17529,16 @@ OUTPUT FORMAT:
     if (!keepFocus) editor.focus();
     editor.setSelectionRange(match.start, match.end);
 
-    const startCoords = getCharPixelCoords(match.start, editor);
-    const charTop = startCoords.top;
-    const viewHeight = editor.clientHeight;
-    // Find bar height + top margin is ~75px. We reserve ~80px top buffer so match is not hidden underneath it. The header bar is an
-    // overlay over the top of the first pane (the find bar sits under it), the status bar over the bottom of both.
-    const ov = overlayInsets(editor);
-    const topReserved = ov.top + 85;
-    const currentScroll = editor.scrollTop;
-    const charBottom = charTop + 24;
-
-    // Check if match is already comfortably in view outside the find bar area
-    const isVisible = (charTop >= currentScroll + topReserved) && (charBottom <= currentScroll + viewHeight - ov.bottom - 20);
-    if (!isVisible) {
-      // Center the match in the visible area below the find bar
-      const availableHeight = Math.max(100, viewHeight - topReserved);
-      const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
-      scrollEditorAndSyncGutter(editor, targetScroll);
-    }
-    revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
-    if (keepFocus) {
-      if (prevFocus && document.activeElement !== prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
-      showFindMark(editor, match.start, match.end, startCoords);
+    const startCoords = scrollEditorMatchIntoView(editor, match);
+    const hasVirtualEditor = !!(editor.__sykiVirtualEditor || typeof editor.setSearchMatches === 'function');
+    if (hasVirtualEditor) {
+      syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
+    } else {
+      revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
+      if (keepFocus) {
+        if (prevFocus && document.activeElement !== prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+        showFindMark(editor, match.start, match.end, startCoords);
+      }
     }
 
     findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
@@ -17464,6 +17752,7 @@ OUTPUT FORMAT:
     const repVal = replaceInput.value || '';
     const text = editor.value;
     const engine = window.FindReplaceEngine;
+    const replacedCount = findMatches.length;
 
     try {
       const regex = engine.buildFindRegex(query, isRegex, isCaseSensitive);
@@ -17481,7 +17770,8 @@ OUTPUT FORMAT:
         });
         replaced = parts.join('') + text.substring(from);
       }
-      if (replaced !== text) {
+      const didReplace = replaced !== text;
+      if (didReplace) {
         // One undo step, and only the stretch from the first change to the last goes through the editor (a whole-note
         // replacement of a big note would be slow and would fill the undo history with a copy of the note).
         const span = changedSpan(text, replaced);
@@ -17496,6 +17786,9 @@ OUTPUT FORMAT:
       saveSessionDebounced();
       if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) debouncedLivePreview();
       searchMatches();
+      if (didReplace && replacedCount > 0 && typeof showMessage === 'function') {
+        showMessage(replacedCount === 1 ? t('replaceAllDoneOne') : t('replaceAllDone', { count: replacedCount }));
+      }
     } catch (e) {
       console.warn('Replace all regex error:', e);
     }

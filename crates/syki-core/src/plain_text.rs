@@ -798,10 +798,23 @@ fn strip_inline(input: &str) -> String {
             // Bold/italic with `*` or `_`
             b'*' | b'_' => {
                 let delim_ch = bytes[i];
-                // Do not start `_` emphasis in the middle of an ASCII word (e.g. `foo_bar_baz`).
-                let prev_is_word = delim_ch == b'_' && i > 0 && is_ascii_word_byte(bytes[i - 1]);
+                // Do not start `_` emphasis in the middle of an ASCII word (e.g. `foo_bar_baz`)
+                // or between non-ASCII alphanumeric text and an ASCII word (e.g. `日本語_foo_bar_日本語`).
+                let forbid_open = if delim_ch == b'_' {
+                    let prev_char = input[..i].chars().next_back();
+                    let mut run_end = i;
+                    while run_end < n && bytes[run_end] == b'_' && run_end - i < 3 {
+                        run_end += 1;
+                    }
+                    let next_char = input[run_end..].chars().next();
+                    prev_char.is_some_and(is_ascii_word_char)
+                        || (prev_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())
+                            && next_char.is_some_and(|c| c.is_ascii_alphanumeric()))
+                } else {
+                    false
+                };
 
-                if !prev_is_word {
+                if !forbid_open {
                     if let Some((inner, end)) = parse_emphasis(input, i, delim_ch) {
                         out.push_str(&strip_inline(inner));
                         i = end;
@@ -823,8 +836,8 @@ fn strip_inline(input: &str) -> String {
     out
 }
 
-fn is_ascii_word_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
+fn is_ascii_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
 }
 
 fn parse_code_span_inner(s: &str, start: usize) -> Option<(&str, usize)> {
@@ -981,7 +994,12 @@ fn parse_delimited_with_boundary<'a>(
     let dlen = delim.len();
     let content_start = start + dlen;
     let bytes = s.as_bytes();
-    if content_start >= bytes.len() || bytes[content_start].is_ascii_whitespace() {
+    if content_start >= bytes.len()
+        || s[content_start..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+    {
         return None;
     }
 
@@ -997,15 +1015,17 @@ fn parse_delimited_with_boundary<'a>(
                 continue;
             }
         }
-        if &bytes[i..i + dlen] == delim.as_bytes()
-            && i > content_start
-            && !bytes[i - 1].is_ascii_whitespace()
-            // For `_`, do not close in the middle of an ASCII word.
-            && (!forbid_mid_word_close
-                || i + dlen == bytes.len()
-                || !is_ascii_word_byte(bytes[i + dlen]))
-        {
-            return Some((&s[content_start..i], i + dlen));
+        if &bytes[i..i + dlen] == delim.as_bytes() && i > content_start {
+            let prev_char = s[content_start..i].chars().next_back();
+            let next_char = s[i + dlen..].chars().next();
+            let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
+            let close_forbidden = forbid_mid_word_close
+                && (next_char.is_some_and(is_ascii_word_char)
+                    || (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
+                        && next_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())));
+            if !prev_is_ws && !close_forbidden {
+                return Some((&s[content_start..i], i + dlen));
+            }
         }
         i += 1;
     }
@@ -1021,6 +1041,13 @@ fn parse_emphasis(s: &str, start: usize, ch: u8) -> Option<(&str, usize)> {
     let mut run = 0;
     while start + run < bytes.len() && bytes[start + run] == ch && run < 3 {
         run += 1;
+    }
+    if s[start + run..]
+        .chars()
+        .next()
+        .is_none_or(char::is_whitespace)
+    {
+        return None;
     }
     // Try longest matching delimiter first (3, 2, 1).
     for len in (1..=run).rev() {
@@ -1182,5 +1209,33 @@ mod tests {
             strip_markdown("~~before `x~~y` after~~"),
             "before x~~y after"
         );
+    }
+
+    #[test]
+    fn cjk_delimiters_and_unicode_whitespace_match_preview() {
+        // Full-width ideographic space (U+3000) prevents delimiter stripping, matching markdown-it.
+        assert_eq!(
+            strip_markdown("**\u{3000}スペース\u{3000}**"),
+            "**\u{3000}スペース\u{3000}**"
+        );
+        assert_eq!(
+            strip_markdown("日本語**\u{3000}スペース\u{3000}**日本語"),
+            "日本語**\u{3000}スペース\u{3000}**日本語"
+        );
+        // CJK strikethrough and underscore emphasis around CJK punctuation strip cleanly.
+        assert_eq!(
+            strip_markdown("日本語~~「取消」~~日本語"),
+            "日本語「取消」日本語"
+        );
+        assert_eq!(
+            strip_markdown("日本語__「太字」__日本語"),
+            "日本語「太字」日本語"
+        );
+        // ASCII snake_case adjacent to CJK preserves literal underscores, while standalone `_foo_bar_` strips.
+        assert_eq!(
+            strip_markdown("日本語_foo_bar_日本語"),
+            "日本語_foo_bar_日本語"
+        );
+        assert_eq!(strip_markdown("_foo_bar_"), "foo_bar");
     }
 }
