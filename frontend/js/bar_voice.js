@@ -300,33 +300,45 @@
       const bar = bars[id];
       if (!bar) return;
       if (active) return; // the one microphone is taken (a recording of another bar, or this one writing)
-      if (deps.VoiceInput && deps.VoiceInput.isRecording && deps.VoiceInput.isRecording()) {
+      const editorBusy = deps.VoiceInput && (
+        (typeof deps.VoiceInput.isBusy === 'function' && deps.VoiceInput.isBusy()) ||
+        (typeof deps.VoiceInput.isRecording === 'function' && deps.VoiceInput.isRecording())
+      );
+      if (editorBusy) {
         setStatus(bar, t('barVoiceEditorBusy'), 'error');
         return;
       }
       if (!enabled() || !canRecord() || (bar.available && !bar.available())) return;
       const h = helpers();
       const cfg = h.resolveVoiceConfig(config());
+      const a = { id: id, phase: 'starting', cfg: cfg, chunks: [], discard: false, reqId: '' };
+      active = a;
+      setStatus(bar, t('barVoiceStarting'));
+      paint(id);
+
       let preflight = null;
       if (typeof h.checkSpeechPreflight === 'function') {
-        preflight = await h.checkSpeechPreflight(cfg, backend());
+        try {
+          preflight = await h.checkSpeechPreflight(cfg, backend());
+        } catch (e) {
+          if (active === a) finish(id, t('barVoiceSetupNeeded'), 'error');
+          return;
+        }
+        if (active !== a || a.discard) return;
         if (!preflight.ready) {
           const setupMsg = typeof h.formatPreflightSetupMessage === 'function'
             ? h.formatPreflightSetupMessage(preflight, t)
             : t('barVoiceSetupNeeded');
-          setStatus(bar, setupMsg, 'error');
+          finish(id, setupMsg, 'error');
           if (typeof deps.onSetupNeeded === 'function') {
             try { deps.onSetupNeeded(preflight); } catch (e) { /* ignore */ }
           }
           return;
         }
       }
+      if (active !== a || a.discard) return;
       bar.lastPayload = null;
       const preferLocalMime = cfg.engine === 'whisper-local' && (!preflight || preflight.localReady !== false);
-      const a = { id: id, phase: 'starting', cfg: cfg, chunks: [], discard: false, reqId: '' };
-      active = a;
-      setStatus(bar, t('barVoiceStarting'));
-      paint(id);
 
       let stream;
       try {
@@ -553,7 +565,7 @@
 
     function refresh() { Object.keys(bars).forEach(paint); }
 
-    return { attach: attach, toggle: toggle, cancel: cancel, busy: busy, phase: phase, handleResult: handleResult, refresh: refresh, insertText: insertText };
+    return { attach: attach, start: start, toggle: toggle, cancel: cancel, busy: busy, phase: phase, handleResult: handleResult, refresh: refresh, insertText: insertText };
   }
 
   const api = { create: create, createListenState: createListenState, listenUpdate: listenUpdate, SILENCE_SEC: SILENCE_SEC, NO_SPEECH_SEC: NO_SPEECH_SEC, MAX_SEC: MAX_SEC };

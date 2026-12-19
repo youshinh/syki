@@ -335,5 +335,42 @@ function extractFunction(src, headerRe) {
     }
   }
 
-  console.log('PASS: checkI18nContract rejects unlocalized strings and test-only i18n keys');
+  // Split i18n_en.js / i18n_ja.js dictionaries are excluded from self-references,
+  // while referenced keys and DYNAMIC_I18N_KEY_ALLOWLIST keys pass.
+  {
+    const dir = makeTempRepo();
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n.js'),
+        `const I18N = { en: {}, ja: {} };`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_en.js'),
+        `Object.assign(I18N.en, { hello: "Hello", voiceMeetingMicOk: "Mic OK" });`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_ja.js'),
+        `Object.assign(I18N.ja, { hello: "こんにちは", voiceMeetingMicOk: "マイクOK" });`
+      );
+      const passRes = checkI18nContract(dir);
+      assert.equal(passRes.ok, true, `referenced & allowlisted split i18n keys must pass: ${passRes.detail}`);
+
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_en.js'),
+        `Object.assign(I18N.en, { hello: "Hello", voiceMeetingMicOk: "Mic OK", orphanSplitKey: "Dead" });`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_ja.js'),
+        `Object.assign(I18N.ja, { hello: "こんにちは", voiceMeetingMicOk: "マイクOK", orphanSplitKey: "未使用" });`
+      );
+      const failRes = checkI18nContract(dir);
+      assert.equal(failRes.ok, false, 'unreferenced key in split i18n_en.js/i18n_ja.js must fail checkI18nContract');
+      assert.match(failRes.detail, /unreferenced I18N keys \(1\)/);
+      assert.match(failRes.detail, /orphanSplitKey/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: checkI18nContract rejects unlocalized strings and test-only/split-dict unreferenced i18n keys');
 }

@@ -9,15 +9,17 @@
 //!   or when `syki` hides to tray).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 
 use crate::llama_sidecar::{
-    LlamaSidecar, SidecarConfig, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+    build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar, SidecarConfig,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
 };
+#[cfg(test)]
+use crate::model_installer::LLAMA_RUNTIME_FILE;
 use crate::model_installer::{
-    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_FILE, LLAMA_RUNTIME_SIZE,
+    self, InstallState, LlamaRuntimeStep, VerifiedFileStep, LLAMA_RUNTIME_SIZE,
 };
 use crate::rpc_dispatch::EventSender;
 
@@ -30,6 +32,7 @@ pub const GHOST_MODEL_SHA256: &str =
     "1cb9670390d97d14639b2c184c4061b06d6252c10a86ea99178dcd407ffec4dd";
 pub const GHOST_MODEL_SIZE: u64 = 186_622_784;
 
+#[cfg(test)]
 pub const GHOST_RUNTIME_FILE: &str = LLAMA_RUNTIME_FILE;
 pub const GHOST_RUNTIME_SIZE: u64 = LLAMA_RUNTIME_SIZE;
 
@@ -212,24 +215,19 @@ pub fn stop_ghost_server_async() {
     SIDECAR.stop_async();
 }
 
-/// Non-blocking, lease-safe idle reclamation for detach teardown paths.
+/// Non-blocking, lease-safe idle reclamation for tray-hide and detach teardown paths.
 pub fn reap_ghost_server_if_idle_async() {
     let _ = SIDECAR.reap_if_idle_async();
 }
 
+#[cfg(test)]
+pub(crate) fn sidecar_for_test() -> &'static LlamaSidecar {
+    &SIDECAR
+}
+
 pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     stop_ghost_server();
-    let dir = data_dir.join("ghost");
-    if dir.exists() {
-        let model_file = dir.join(GHOST_MODEL_FILE);
-        if model_file.is_file() {
-            std::fs::remove_file(&model_file).map_err(|e| e.to_string())?;
-        }
-        model_installer::preserve_legacy_runtime_if_needed(data_dir, &dir)?;
-        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    model_installer::cleanup_runtime_if_unused(data_dir)?;
-    Ok(())
+    model_installer::remove_managed_model_dir(data_dir, "ghost", GHOST_MODEL_FILE)
 }
 
 fn optimal_cpu_threads() -> usize {
@@ -254,21 +252,18 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<crate::llama_sidecar::Sidec
     let threads = optimal_cpu_threads();
 
     SIDECAR.ensure_running(model, |model, port| {
-        let mut cmd = Command::new(&runtime);
-        cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
-            .arg("-m")
-            .arg(model)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("-ngl")
-            .arg("0")
-            .arg("-t")
-            .arg(threads.to_string())
-            .arg("-c")
-            .arg("2048");
-        Ok(cmd)
+        Ok(build_llama_server_command(
+            &runtime,
+            model,
+            port,
+            &LlamaServerCommandOptions {
+                threads,
+                ctx_size: 2048,
+                parallel: None,
+                skip_chat_parsing: false,
+                alias: None,
+            },
+        ))
     })
 }
 

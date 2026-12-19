@@ -21,9 +21,76 @@ const DEFAULT_LEASE_DRAIN_TIMEOUT: Duration = Duration::from_secs(65);
 const MAX_STARTUP_ATTEMPTS: usize = 3;
 
 /// Win32 process creation flag: suppress console window creation.
-pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub use crate::win_job::CREATE_NO_WINDOW;
 /// Win32 process creation flag: run sidecar at below-normal CPU priority.
 pub const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+
+/// Feature-specific options for assembling a `llama-server.exe` command.
+#[derive(Debug, Clone, Copy)]
+pub struct LlamaServerCommandOptions<'a> {
+    pub threads: usize,
+    pub ctx_size: usize,
+    pub parallel: Option<usize>,
+    pub skip_chat_parsing: bool,
+    pub alias: Option<&'a str>,
+}
+
+fn append_llama_server_flags(
+    args: &mut Vec<String>,
+    port: u16,
+    opts: &LlamaServerCommandOptions<'_>,
+) {
+    args.push("--host".to_string());
+    args.push("127.0.0.1".to_string());
+    args.push("--port".to_string());
+    args.push(port.to_string());
+    args.push("-ngl".to_string());
+    args.push("0".to_string());
+    args.push("-t".to_string());
+    args.push(opts.threads.to_string());
+    if let Some(np) = opts.parallel {
+        args.push("-np".to_string());
+        args.push(np.to_string());
+    }
+    args.push("-c".to_string());
+    args.push(opts.ctx_size.to_string());
+    if opts.skip_chat_parsing {
+        args.push("--skip-chat-parsing".to_string());
+    }
+    if let Some(alias) = opts.alias {
+        args.push("--alias".to_string());
+        args.push(alias.to_string());
+    }
+}
+
+/// Assembles the base and feature-specific CLI arguments for `llama-server.exe`.
+pub fn build_llama_server_args(
+    model_path: &Path,
+    port: u16,
+    opts: &LlamaServerCommandOptions<'_>,
+) -> Vec<String> {
+    let mut args = vec!["-m".to_string(), model_path.to_string_lossy().to_string()];
+    append_llama_server_flags(&mut args, port, opts);
+    args
+}
+
+/// Builds a `Command` for `llama-server.exe` with working directory set to the runtime's
+/// parent directory and standard + feature-specific flags applied.
+pub fn build_llama_server_command(
+    runtime_path: &Path,
+    model_path: &Path,
+    port: u16,
+    opts: &LlamaServerCommandOptions<'_>,
+) -> Command {
+    let mut cmd = Command::new(runtime_path);
+    cmd.current_dir(runtime_path.parent().unwrap_or_else(|| Path::new(".")))
+        .arg("-m")
+        .arg(model_path);
+    let mut flags = Vec::with_capacity(14);
+    append_llama_server_flags(&mut flags, port, opts);
+    cmd.args(flags);
+    cmd
+}
 
 /// Per-feature configuration for a [`LlamaSidecar`] instance.
 #[derive(Debug, Clone, Copy)]
@@ -100,58 +167,8 @@ impl Drop for SidecarLease {
     }
 }
 
-#[cfg(windows)]
-fn sidecar_job_handle() -> Result<windows::Win32::Foundation::HANDLE, String> {
-    static JOB: OnceLock<Result<isize, String>> = OnceLock::new();
-    let raw = JOB
-        .get_or_init(|| {
-            use windows::Win32::Foundation::CloseHandle;
-            use windows::Win32::System::JobObjects::{
-                CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-                JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            };
-
-            unsafe {
-                let job = CreateJobObjectW(None, None)
-                    .map_err(|e| format!("CreateJobObjectW failed: {e}"))?;
-                let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-                if let Err(e) = SetInformationJobObject(
-                    job,
-                    JobObjectExtendedLimitInformation,
-                    (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                ) {
-                    let _ = CloseHandle(job);
-                    return Err(format!("SetInformationJobObject failed: {e}"));
-                }
-                Ok(job.0 as isize)
-            }
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    Ok(windows::Win32::Foundation::HANDLE(
-        *raw as *mut std::ffi::c_void,
-    ))
-}
-
-#[cfg(windows)]
 fn assign_child_to_job(child: &Child) -> Result<(), String> {
-    use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::System::JobObjects::AssignProcessToJobObject;
-
-    let job = sidecar_job_handle()?;
-    let proc_handle = HANDLE(child.as_raw_handle());
-    unsafe {
-        AssignProcessToJobObject(job, proc_handle)
-            .map_err(|e| format!("AssignProcessToJobObject failed: {e}"))
-    }
-}
-
-#[cfg(not(windows))]
-fn assign_child_to_job(_child: &Child) -> Result<(), String> {
-    Ok(())
+    crate::win_job::assign_child_to_shared_job(child)
 }
 
 /// Managed `llama-server.exe` sidecar lifecycle controller, instantiated per feature.
@@ -656,7 +673,7 @@ impl LlamaSidecar {
         }
     }
 
-    /// Lease-safe, non-blocking idle reclamation for detach teardown paths.
+    /// Lease-safe, non-blocking idle reclamation for tray-hide and detach teardown paths.
     ///
     /// If a sidecar child is currently running and unleased (`in_flight == 0`),
     /// increments `lease_epoch`, clears `child`, `port`, and `model_path` immediately,
@@ -1367,5 +1384,56 @@ mod tests {
             "reap_if_idle_async must reap sidecar once active lease drops"
         );
         assert_eq!(sidecar.status(), (false, 0));
+    }
+
+    #[test]
+    fn build_llama_server_args_and_command_apply_base_and_optional_flags() {
+        let model = Path::new("C:/models/test.gguf");
+        let runtime = Path::new("C:/runtime/llama-server.exe");
+
+        let minimal = build_llama_server_args(
+            model,
+            18080,
+            &LlamaServerCommandOptions {
+                threads: 4,
+                ctx_size: 2048,
+                parallel: None,
+                skip_chat_parsing: false,
+                alias: None,
+            },
+        );
+        assert_eq!(
+            minimal,
+            vec![
+                "-m",
+                "C:/models/test.gguf",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "18080",
+                "-ngl",
+                "0",
+                "-t",
+                "4",
+                "-c",
+                "2048",
+            ]
+        );
+
+        let full_opts = LlamaServerCommandOptions {
+            threads: 8,
+            ctx_size: 4096,
+            parallel: Some(1),
+            skip_chat_parsing: true,
+            alias: Some("syki-diagram"),
+        };
+        let cmd = build_llama_server_command(runtime, model, 19999, &full_opts);
+        assert_eq!(cmd.get_program(), runtime);
+        assert_eq!(cmd.get_current_dir(), Some(Path::new("C:/runtime")));
+        let cmd_args: Vec<String> = cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        assert_eq!(cmd_args, build_llama_server_args(model, 19999, &full_opts));
     }
 }

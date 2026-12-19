@@ -4,9 +4,8 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
@@ -15,61 +14,13 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::json;
 use syki_core::rpc::RpcEvent;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
-use windows::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-    SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-    JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-};
 
 use crate::rpc_dispatch::EventSender;
+use crate::win_job::{ProcessJobGuard, CREATE_NO_WINDOW};
 
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_CLI_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// RAII wrapper around a per-command Windows Job Object configured with
-/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so the direct child and all descendant
-/// processes are terminated on cancel, timeout, or guard drop.
-struct ProcessJobGuard {
-    handle: HANDLE,
-}
-
-impl ProcessJobGuard {
-    fn new() -> windows::core::Result<Self> {
-        unsafe {
-            let handle = CreateJobObjectW(None, None)?;
-            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            if let Err(err) = SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                (&info as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            ) {
-                let _ = CloseHandle(handle);
-                return Err(err);
-            }
-            Ok(Self { handle })
-        }
-    }
-
-    fn assign(&self, child: &Child) -> windows::core::Result<()> {
-        let proc_handle = HANDLE(child.as_raw_handle());
-        unsafe { AssignProcessToJobObject(self.handle, proc_handle) }
-    }
-
-    fn terminate(&self, exit_code: u32) {
-        let _ = unsafe { TerminateJobObject(self.handle, exit_code) };
-    }
-}
-
-impl Drop for ProcessJobGuard {
-    fn drop(&mut self) {
-        let _ = unsafe { CloseHandle(self.handle) };
-    }
-}
 
 /// Built-in commands handled internally by `cmd.exe` (no standalone executable).
 const CMD_BUILTINS: &[&str] = &[

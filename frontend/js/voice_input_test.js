@@ -2178,6 +2178,400 @@ function rescueAnchor(id) {
     }
   }
 
+  // 18. Synchronous start locks (VoiceInput, startMeeting, BarVoice, cross-surface) and split watchdogs vs bounded audio backups.
+  {
+    const BarVoice = require('./bar_voice.js');
+    const prevVoiceProfiles = global.VoiceProfiles;
+    const prevBarVoiceBusy = global.__barVoiceBusy;
+    const prevSykiBlob = global.SykiBlob;
+    global.VoiceProfiles = require('./voice_profiles.js');
+
+    const makeDomEl = (tag) => {
+      const classes = new Set();
+      return {
+        tag: tag || 'div',
+        className: '',
+        textContent: '',
+        innerHTML: '',
+        title: '',
+        disabled: false,
+        value: '',
+        attrs: {},
+        classes,
+        children: [],
+        listeners: {},
+        parentNode: null,
+        get firstChild() { return this.children[0] || null; },
+        setAttribute(k, v) { this.attrs[k] = v; },
+        getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
+        addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
+        appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+        removeChild(child) { child.parentNode = null; this.children = this.children.filter((c) => c !== child); return child; },
+        insertBefore(child) { child.parentNode = this; this.children.push(child); return child; },
+        click() {
+          const ev = { preventDefault() {}, stopPropagation() {} };
+          (this.listeners.click || []).slice().forEach((fn) => fn(ev));
+        },
+        dispatchEvent() {},
+        setSelectionRange() {},
+        focus() {},
+        classList: {
+          add(c) { classes.add(c); },
+          remove(c) { classes.delete(c); },
+          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c) { return classes.has(c); }
+        }
+      };
+    };
+
+    class LockTestRecorder {
+      constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
+      start() { this.state = 'recording'; }
+      stop() {
+        this.state = 'inactive';
+        if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+        if (this.onstop) this.onstop();
+      }
+      static isTypeSupported() { return true; }
+    }
+
+    try {
+      // 18a. Rapid double VoiceInput.start() before checkSpeechPreflight resolves (dictation) opens one mic and inserts one anchor; preflight failure clears starting.
+      {
+        const timers = useFakeTimers();
+        const { log } = makeBridge({
+          getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'k-test', realtime: { engine: 'whisper-local', whisper: { cloudFallback: true } } } })
+        });
+        let resolvePreflight = null;
+        let micCalls = 0;
+        let tracksStopped = 0;
+        global.backend = {
+          getSpeechStatus: () => new Promise((resolve) => { resolvePreflight = resolve; })
+        };
+        setNavigator({
+          mediaDevices: {
+            getUserMedia: () => {
+              micCalls++;
+              return Promise.resolve({ getTracks: () => [{ stop() { tracksStopped++; } }] });
+            }
+          }
+        });
+        global.MediaRecorder = LockTestRecorder;
+
+        const p1 = VI.start();
+        assert.strictEqual(global.VoiceInput.isBusy(), true, 'VoiceInput.isBusy() is synchronously true during preflight');
+        assert.strictEqual(global.VoiceInput.isRecording(), false, 'VoiceInput.isRecording() remains false during preflight');
+        const p2 = VI.start();
+        resolvePreflight(JSON.stringify({ available: true, local: { ready: true } }));
+        await Promise.all([p1, p2]);
+
+        assert.strictEqual(micCalls, 1, 'rapid double VoiceInput.start() invokes getUserMedia once');
+        assert.strictEqual(log.inserted.length, 1, 'rapid double VoiceInput.start() inserts one recording anchor');
+        assert.strictEqual(global.VoiceInput.isRecording(), true);
+        global.VoiceInput.abort();
+        assert.strictEqual(tracksStopped, 1, 'abort releases the single microphone track');
+        assert.strictEqual(global.VoiceInput.isBusy(), false);
+        assert.ok(timers.every((t) => t.cleared || t.ms !== 5000), 'permission wait timer cleared');
+
+        // Preflight failure must clear starting so a subsequent start can proceed
+        const failCfg = { voice: { includeSystemAudio: false, apiKey: '', realtime: { engine: 'whisper-local', whisper: { cloudFallback: false } } } };
+        makeBridge({ getConfig: () => failCfg });
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: false, local: { ready: false, reasonCode: 'runtime_missing' } }))
+        };
+        await VI.start();
+        assert.strictEqual(global.VoiceInput.isBusy(), false, 'preflight failure clears starting lock');
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } }))
+        };
+        await VI.start();
+        assert.strictEqual(micCalls, 2, 'subsequent start succeeds after preflight failure cleared starting');
+        global.VoiceInput.abort();
+        restore();
+      }
+
+      // 18b. Rapid double VoiceInput.start() in meeting mode before checkSpeechPreflight resolves invokes startMeetingRecording once.
+      {
+        const { log } = makeBridge({
+          getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'k-test', batch: { engine: 'whisper-local', whisper: { cloudFallback: true } } } })
+        });
+        let resolvePreflight = null;
+        let meetingStarts = 0;
+        let meetingAborts = 0;
+        global.backend = {
+          getSpeechStatus: () => new Promise((resolve) => { resolvePreflight = resolve; }),
+          startMeetingRecording: () => { meetingStarts++; return Promise.resolve(JSON.stringify({ microphone: true })); },
+          abortMeetingRecording: () => { meetingAborts++; }
+        };
+
+        const p1 = VI.start();
+        assert.strictEqual(global.VoiceInput.isBusy(), true, 'VoiceInput.isBusy() is synchronously true during meeting preflight');
+        const p2 = VI.start();
+        resolvePreflight(JSON.stringify({ available: true, local: { ready: true } }));
+        await Promise.all([p1, p2]);
+
+        assert.strictEqual(meetingStarts, 1, 'rapid double meeting start invokes startMeetingRecording once');
+        assert.strictEqual(log.inserted.length, 1, 'rapid double meeting start inserts one recording anchor');
+        assert.strictEqual(global.VoiceInput.isRecording(), true);
+        global.VoiceInput.abort();
+        assert.strictEqual(meetingAborts, 1);
+        assert.strictEqual(global.VoiceInput.isBusy(), false);
+      }
+
+      // 18c. Rapid double BarVoice.start(id) before checkSpeechPreflight resolves + BarVoice.cancel(id) during preflight.
+      {
+        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
+        const barRow = makeDomEl('div');
+        const barWrap = makeDomEl('div');
+        barRow.parentNode = barWrap;
+        let resolvePreflight = null;
+        let micCalls = 0;
+        let tracksStopped = 0;
+        const activeTimers = new Set();
+        const activeIntervals = new Set();
+        let nextTimerId = 1;
+
+        const bv = BarVoice.create({
+          document: fakeDoc,
+          window: global,
+          navigator: {
+            mediaDevices: {
+              getUserMedia: () => {
+                micCalls++;
+                return Promise.resolve({ getTracks: () => [{ stop() { tracksStopped++; } }] });
+              }
+            }
+          },
+          VoiceInput: global.VoiceInput,
+          MediaRecorder: LockTestRecorder,
+          Blob: global.Blob,
+          blobToBase64: () => Promise.resolve('QUJD'),
+          getConfig: () => ({ voice: { apiKey: 'k-test', realtime: { engine: 'whisper-local', whisper: { cloudFallback: true } } } }),
+          getBackend: () => ({
+            getSpeechStatus: () => new Promise((resolve) => { resolvePreflight = resolve; }),
+            transcribeAudioAsync: () => Promise.resolve()
+          }),
+          t: (k) => 'T:' + k,
+          setTimeout: () => { const id = nextTimerId++; activeTimers.add(id); return id; },
+          clearTimeout: (id) => { activeTimers.delete(id); },
+          setInterval: () => { const id = nextTimerId++; activeIntervals.add(id); return id; },
+          clearInterval: (id) => { activeIntervals.delete(id); }
+        });
+        bv.attach('ask', { input: makeDomEl('input'), row: barRow, send: makeDomEl('button') });
+
+        const bp1 = bv.start('ask');
+        assert.strictEqual(bv.busy('ask'), true, 'BarVoice.busy() is synchronously true during preflight');
+        assert.strictEqual(bv.phase('ask'), 'starting', 'BarVoice.phase() is synchronously starting during preflight');
+        const bp2 = bv.start('ask');
+        resolvePreflight(JSON.stringify({ available: true, local: { ready: true } }));
+        await Promise.all([bp1, bp2]);
+
+        assert.strictEqual(micCalls, 1, 'rapid double BarVoice.start() invokes getUserMedia once');
+        assert.strictEqual(bv.phase('ask'), 'listening');
+        bv.cancel('ask');
+        assert.strictEqual(tracksStopped, 1, 'cancel releases the single MediaStream track');
+        assert.strictEqual(activeTimers.size, 0, 'zero leaked BarVoice timers after cancel');
+        assert.strictEqual(activeIntervals.size, 0, 'zero leaked BarVoice intervals after cancel');
+
+        // Cancel while checkSpeechPreflight is pending prevents getUserMedia from being called
+        const bp3 = bv.start('ask');
+        assert.strictEqual(bv.phase('ask'), 'starting');
+        assert.strictEqual(bv.cancel('ask'), true);
+        assert.strictEqual(bv.phase('ask'), 'idle');
+        resolvePreflight(JSON.stringify({ available: true, local: { ready: true } }));
+        await bp3;
+        assert.strictEqual(micCalls, 1, 'BarVoice.cancel() during preflight prevents getUserMedia after preflight resolves');
+        assert.strictEqual(bv.phase('ask'), 'idle');
+      }
+
+      // 18d. Cross-surface rejection during preflight (BarVoice during VoiceInput preflight, and VoiceInput during BarVoice preflight).
+      {
+        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
+        const barRow = makeDomEl('div');
+        const barWrap = makeDomEl('div');
+        barRow.parentNode = barWrap;
+        let resolveEditorPreflight = null;
+        let resolveBarPreflight = null;
+        let editorMicCalls = 0;
+        let barMicCalls = 0;
+
+        const { log } = makeBridge({
+          getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: '', realtime: { engine: 'whisper-local', whisper: { cloudFallback: false } } } })
+        });
+        global.backend = {
+          getSpeechStatus: () => new Promise((resolve) => { resolveEditorPreflight = resolve; })
+        };
+        setNavigator({
+          mediaDevices: {
+            getUserMedia: () => { editorMicCalls++; return Promise.resolve({ getTracks: () => [{ stop() {} }] }); }
+          }
+        });
+        global.MediaRecorder = LockTestRecorder;
+
+        const bv = BarVoice.create({
+          document: fakeDoc,
+          window: global,
+          navigator: {
+            mediaDevices: {
+              getUserMedia: () => { barMicCalls++; return Promise.resolve({ getTracks: () => [{ stop() {} }] }); }
+            }
+          },
+          VoiceInput: global.VoiceInput,
+          MediaRecorder: LockTestRecorder,
+          getConfig: () => ({ voice: { apiKey: 'k-test', realtime: { engine: 'whisper-local', whisper: { cloudFallback: true } } } }),
+          getBackend: () => ({
+            getSpeechStatus: () => new Promise((resolve) => { resolveBarPreflight = resolve; }),
+            transcribeAudioAsync: () => Promise.resolve()
+          }),
+          t: (k) => 'T:' + k,
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+          setInterval: () => 1,
+          clearInterval: () => {}
+        });
+        bv.attach('ask', { input: makeDomEl('input'), row: barRow, send: makeDomEl('button') });
+        global.__barVoiceBusy = () => bv.busy();
+
+        // Editor in preflight -> BarVoice.start rejected as busy
+        const ep = VI.start();
+        assert.strictEqual(global.VoiceInput.isBusy(), true);
+        await bv.start('ask');
+        assert.strictEqual(bv.busy('ask'), false, 'BarVoice rejects start while VoiceInput is in preflight');
+        assert.strictEqual(barWrap.children[0].textContent, 'T:barVoiceEditorBusy');
+        assert.strictEqual(barMicCalls, 0);
+        resolveEditorPreflight(JSON.stringify({ available: false, local: { ready: false } }));
+        await ep;
+        assert.strictEqual(editorMicCalls, 0);
+        assert.strictEqual(global.VoiceInput.isBusy(), false);
+
+        // BarVoice in preflight -> VoiceInput.start rejected as busy
+        const bp = bv.start('ask');
+        assert.strictEqual(bv.busy('ask'), true);
+        await VI.start();
+        assert.strictEqual(global.VoiceInput.isBusy(), false, 'VoiceInput rejects start while BarVoice is in preflight');
+        assert.strictEqual(log.messages.at(-1)[0], 'T:voiceBarBusy');
+        assert.strictEqual(editorMicCalls, 0);
+        bv.cancel('ask');
+        resolveBarPreflight(JSON.stringify({ available: true, local: { ready: true } }));
+        await bp;
+        assert.strictEqual(barMicCalls, 0);
+      }
+
+      // 18e. 6+ transcription jobs keep all active watchdogs armed, bound audioBackups to 5, convert all to rescue anchors on timeout, and accept late __onVoiceResult.
+      {
+        const timers = useFakeTimers();
+        global.localStorage._reset();
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        const log = { messages: [], replaced: [] };
+        global.SykiBridge = {
+          t: (key) => 'T:' + key,
+          showMessage: (text, ms) => log.messages.push([text, ms]),
+          isEditorVisible: () => true,
+          getActiveEditor: () => editor,
+          getTabIdForEditor: () => 'tab-1',
+          insertTextWithUndo: (text) => { editor.value += (editor.value ? '\n' : '') + text; },
+          replaceAnchor: (_tabId, from, to) => {
+            if (!editor.value.includes(from)) return false;
+            editor.value = editor.value.replace(from, to);
+            log.replaced.push([from, to]);
+            return true;
+          },
+          getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'k-test', timeout: 30, refine: { enabled: false } } })
+        };
+
+        let audioSeq = 0;
+        global.SykiBlob = {
+          blobToBase64: () => Promise.resolve('AUDIO_' + (++audioSeq))
+        };
+        const sent = [];
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          transcribeAudioAsync: (reqId, b64, mime) => {
+            sent.push({ reqId, b64, mime });
+            return Promise.resolve();
+          }
+        };
+        setNavigator({
+          mediaDevices: {
+            getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] })
+          }
+        });
+        global.MediaRecorder = LockTestRecorder;
+        global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+        delete global.__barVoiceBusy;
+
+        const jobIds = [];
+        for (let i = 0; i < 6; i++) {
+          await VI.start();
+          global.VoiceInput.toggle(); // stop -> dispatch transcription
+          await tick();
+          const lastReq = sent[sent.length - 1];
+          jobIds.push(VI.idFromReqId(lastReq.reqId));
+        }
+
+        assert.strictEqual(sent.length, 6, 'all 6 transcription requests dispatched');
+        const watchdogTimers = timers.filter((t) => t.ms >= 50000);
+        assert.strictEqual(watchdogTimers.length, 6, 'all 6 jobs have watchdog timers armed');
+        assert.strictEqual(watchdogTimers.filter((t) => !t.cleared).length, 6, 'evicting audio backup for job 1 must NOT clear its watchdog timer');
+
+        // Fire all 6 watchdogs -> every job converts to a rescue anchor
+        watchdogTimers.forEach((t) => t.fn());
+        for (const id of jobIds) {
+          assert.ok(editor.value.includes(VI.buildRescueAnchor(id)), `job ${id} converted to rescue anchor on watchdog timeout`);
+          assert.ok(!editor.value.includes(VI.buildTranscribingAnchor(id)), `job ${id} no longer shows transcribing anchor`);
+        }
+
+        // Job 1 was evicted from the 5-entry audioBackups LRU -> clicking [再試行] reports voiceCacheMissing
+        const retry1Pos = editor.value.indexOf(`[再試行(id:${jobIds[0]})]`) + 2;
+        editor.selectionStart = retry1Pos;
+        editor.selectionEnd = retry1Pos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor, {}), true);
+        await tick();
+        assert.strictEqual(sent.length, 6, 'evicted job 1 has no in-memory audio backup to resend');
+        assert.strictEqual(log.messages.at(-1)[0], 'T:voiceCacheMissing');
+
+        // Job 2 is still in the 5-entry audioBackups LRU -> clicking [再試行] resends AUDIO_2
+        const retry2Pos = editor.value.indexOf(`[再試行(id:${jobIds[1]})]`) + 2;
+        editor.selectionStart = retry2Pos;
+        editor.selectionEnd = retry2Pos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor, {}), true);
+        await tick();
+        assert.strictEqual(sent.length, 7, 'job 2 retries from bounded audioBackups LRU');
+        assert.strictEqual(sent[6].b64, 'AUDIO_2');
+        global.__onVoiceResult('voice_' + jobIds[1], 'job 2 ok', '', '', '');
+        assert.ok(editor.value.includes('job 2 ok'));
+
+        // Late __onVoiceResult for timed-out job 1 still replaces its rescue anchor
+        global.__onVoiceResult('voice_' + jobIds[0], 'late job 1 transcript', '', '', '');
+        assert.ok(editor.value.includes('late job 1 transcript'), 'late __onVoiceResult replaces rescue anchor after giveUpWaiting removed job from pending');
+        assert.ok(!editor.value.includes(VI.buildRescueAnchor(jobIds[0])));
+
+        // 18f. sweepStaleTranscribing recovers stale marker backed by audioBackups and removes unrecoverable stale marker.
+        const staleBackedId = jobIds[2]; // still in audioBackups, no longer in pending after timeout
+        const staleLostId = 'zzzz';
+        editor.value = `prefix\n${VI.buildTranscribingAnchor(staleBackedId)}\n${VI.buildTranscribingAnchor(staleLostId)}\nsuffix`;
+        editor.selectionStart = 0;
+        editor.selectionEnd = 0;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor, {}), false, 'click outside rescue actions runs sweepStaleTranscribing');
+        assert.ok(editor.value.includes(VI.buildRescueAnchor(staleBackedId)), 'stale marker with audio backup is restored to rescue anchor');
+        assert.ok(!editor.value.includes(VI.buildTranscribingAnchor(staleBackedId)));
+        assert.ok(!editor.value.includes(VI.buildTranscribingAnchor(staleLostId)), 'unrecoverable stale marker is removed without leaving stranded text');
+        assert.ok(!editor.value.includes(VI.buildRescueAnchor(staleLostId)));
+
+        restore();
+      }
+
+      console.log('PASS: Synchronous start locks, cross-surface busy checks, unbounded watchdogs with bounded audio backups, and stale sweep all work.');
+    } finally {
+      if (prevVoiceProfiles === undefined) delete global.VoiceProfiles;
+      else global.VoiceProfiles = prevVoiceProfiles;
+      if (prevBarVoiceBusy === undefined) delete global.__barVoiceBusy;
+      else global.__barVoiceBusy = prevBarVoiceBusy;
+      if (prevSykiBlob === undefined) delete global.SykiBlob;
+      else global.SykiBlob = prevSykiBlob;
+    }
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');

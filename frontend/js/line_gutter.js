@@ -322,39 +322,21 @@
 
   // ---- Canvas 2D measurement -------------------------------------------------------------------
 
+  let _cachedPlatform = null;
+  function resolvePlatform() {
+    if (global && global.SykiPlatform) return global.SykiPlatform;
+    if (!_cachedPlatform && typeof require === 'function') {
+      try { _cachedPlatform = require('./platform.js'); } catch (_) { _cachedPlatform = null; }
+    }
+    return _cachedPlatform;
+  }
+
   function getCanvasCtx() {
-    // Only probe canvas when a browser Canvas constructor is present so Node DOM mocks that
-    // ignore createElement tag names keep using the synchronous DOM mirror fallback.
-    if (typeof global.HTMLCanvasElement !== 'function' && typeof global.OffscreenCanvas !== 'function') {
-      return null;
+    const platform = resolvePlatform();
+    if (platform && typeof platform.getMeasureCanvasCtx === 'function') {
+      return platform.getMeasureCanvasCtx(global);
     }
-    const shared = global.__sykiMeasureCanvas;
-    if (shared && shared.doc === global.document && shared.ctx) return shared.ctx;
-    let ctx = null;
-    try {
-      if (global.document && typeof global.document.createElement === 'function') {
-        const c = global.document.createElement('canvas');
-        if (c && typeof c.getContext === 'function') {
-          c.width = 1;
-          c.height = 1;
-          const candidate = c.getContext('2d');
-          if (candidate && typeof candidate.measureText === 'function') {
-            ctx = candidate;
-          }
-        }
-      }
-      if (!ctx && typeof global.OffscreenCanvas === 'function') {
-        const oc = new global.OffscreenCanvas(1, 1);
-        const candidate = oc && typeof oc.getContext === 'function' ? oc.getContext('2d') : null;
-        if (candidate && typeof candidate.measureText === 'function') {
-          ctx = candidate;
-        }
-      }
-    } catch (e) {
-      ctx = null;
-    }
-    global.__sykiMeasureCanvas = { doc: global.document, ctx };
-    return ctx;
+    return null;
   }
 
   function resetCanvasCache(st) {

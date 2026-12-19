@@ -6,16 +6,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const { extractSlice } = require('../../tests/helpers/source_extract.js');
 const DiskSync = require('./disk_sync.js');
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-
-function extractSlice(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker);
-  assert.notStrictEqual(start, -1, `start marker not found: ${startMarker}`);
-  const end = source.indexOf(endMarker, start);
-  assert.notStrictEqual(end, -1, `end marker not found: ${endMarker}`);
-  return source.slice(start, end);
-}
 
 const anchorGapSrc = extractSlice(appSrc, '  function anchorGap(', '  function endOfNoteInsertion(');
 const persistedContentSrc = extractSlice(appSrc, '  function persistedContent(', '  function applyAnchorReplacement(');

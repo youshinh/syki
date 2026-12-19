@@ -932,56 +932,55 @@ mod tests {
         }
     }
 
-    #[test]
-    fn decode_asset_arc_waits_for_in_flight_prewarm_without_duplicate_decode() {
-        let _lock = asset_cache_test_lock();
-        let _hook_reset = HookResetGuard;
-        clear_asset_cache();
+    struct PrewarmBarrier {
+        entered: Arc<(Mutex<bool>, Condvar)>,
+        release: Arc<(Mutex<bool>, Condvar)>,
+    }
 
-        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
-        assert!(
-            target.is_compressed && target.bytes.len() > 2 * 1024,
-            "/index.html must be a prewarmed compressed boot asset"
-        );
-        let target_key = target.bytes.as_ptr() as usize;
-        let expected_bytes = decompress_asset_arc(target);
+    impl PrewarmBarrier {
+        fn install(target_key: usize, panic_on_release: bool) -> Self {
+            let entered = Arc::new((Mutex::new(false), Condvar::new()));
+            let release = Arc::new((Mutex::new(false), Condvar::new()));
+            let entered_clone = Arc::clone(&entered);
+            let release_clone = Arc::clone(&release);
 
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let entered_clone = Arc::clone(&entered);
-        let release_clone = Arc::clone(&release);
-
-        *prewarm_before_decode_hook()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
-            if key == target_key {
-                {
-                    let mut flag = entered_clone.0.lock().unwrap();
-                    *flag = true;
-                    entered_clone.1.notify_all();
+            *prewarm_before_decode_hook()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
+                if key == target_key {
+                    {
+                        let mut flag = entered_clone.0.lock().unwrap();
+                        *flag = true;
+                        entered_clone.1.notify_all();
+                    }
+                    let mut rel = release_clone.0.lock().unwrap();
+                    while !*rel {
+                        rel = release_clone.1.wait(rel).unwrap();
+                    }
+                    if panic_on_release {
+                        panic!("simulated prewarm worker panic");
+                    }
                 }
-                let mut rel = release_clone.0.lock().unwrap();
-                while !*rel {
-                    rel = release_clone.1.wait(rel).unwrap();
-                }
-            }
-        }));
+            }));
 
-        let before_calls = DECOMPRESS_CALL_COUNT.load(Ordering::Relaxed);
-        let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
+            Self { entered, release }
+        }
 
-        // Wait until prewarm has registered `/index.html` as in-flight.
-        {
-            let mut flag = entered.0.lock().unwrap();
+        fn wait_entered(&self) {
+            let mut flag = self.entered.0.lock().unwrap();
             while !*flag {
-                flag = entered.1.wait(flag).unwrap();
+                flag = self.entered.1.wait(flag).unwrap();
             }
         }
 
-        // Start a UI-thread-like caller while prewarm is actively decoding `/index.html`.
-        let caller = std::thread::spawn(move || decode_asset_arc(target));
+        fn release(&self) {
+            let mut rel = self.release.0.lock().unwrap();
+            *rel = true;
+            self.release.1.notify_all();
+        }
+    }
 
-        // Wait until the caller has registered itself as a waiter on the in-flight decode.
+    fn wait_for_in_flight_waiter(target_key: usize) {
         loop {
             let waiters = {
                 let st = asset_cache_sync()
@@ -999,13 +998,37 @@ mod tests {
             }
             std::thread::yield_now();
         }
+    }
+
+    #[test]
+    fn decode_asset_arc_waits_for_in_flight_prewarm_without_duplicate_decode() {
+        let _lock = asset_cache_test_lock();
+        let _hook_reset = HookResetGuard;
+        clear_asset_cache();
+
+        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        assert!(
+            target.is_compressed && target.bytes.len() > 2 * 1024,
+            "/index.html must be a prewarmed compressed boot asset"
+        );
+        let target_key = target.bytes.as_ptr() as usize;
+        let expected_bytes = decompress_asset_arc(target);
+        let barrier = PrewarmBarrier::install(target_key, false);
+
+        let before_calls = DECOMPRESS_CALL_COUNT.load(Ordering::Relaxed);
+        let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
+
+        // Wait until prewarm has registered `/index.html` as in-flight.
+        barrier.wait_entered();
+
+        // Start a UI-thread-like caller while prewarm is actively decoding `/index.html`.
+        let caller = std::thread::spawn(move || decode_asset_arc(target));
+
+        // Wait until the caller has registered itself as a waiter on the in-flight decode.
+        wait_for_in_flight_waiter(target_key);
 
         // Release prewarm so it performs the single decode and hands off to the waiting caller.
-        {
-            let mut rel = release.0.lock().unwrap();
-            *rel = true;
-            release.1.notify_all();
-        }
+        barrier.release();
 
         let got = caller.join().expect("caller should finish cleanly");
         prewarm_handle
@@ -1056,56 +1079,13 @@ mod tests {
         let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
         let target_key = target.bytes.as_ptr() as usize;
         let expected_bytes = decompress_asset_arc(target);
-
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let entered_clone = Arc::clone(&entered);
-        let release_clone = Arc::clone(&release);
-
-        *prewarm_before_decode_hook()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
-            if key == target_key {
-                {
-                    let mut flag = entered_clone.0.lock().unwrap();
-                    *flag = true;
-                    entered_clone.1.notify_all();
-                }
-                let mut rel = release_clone.0.lock().unwrap();
-                while !*rel {
-                    rel = release_clone.1.wait(rel).unwrap();
-                }
-            }
-        }));
+        let barrier = PrewarmBarrier::install(target_key, false);
 
         let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
-
-        {
-            let mut flag = entered.0.lock().unwrap();
-            while !*flag {
-                flag = entered.1.wait(flag).unwrap();
-            }
-        }
+        barrier.wait_entered();
 
         let caller = std::thread::spawn(move || decode_asset_arc(target));
-
-        loop {
-            let waiters = {
-                let st = asset_cache_sync()
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let epoch = st.epoch;
-                st.in_flight
-                    .get(&(target_key, epoch))
-                    .map(|e| e.waiters)
-                    .unwrap_or(0)
-            };
-            if waiters >= 1 {
-                break;
-            }
-            std::thread::yield_now();
-        }
+        wait_for_in_flight_waiter(target_key);
 
         // Bumping epoch via clear_asset_cache must unblock the waiting caller immediately
         // even while the stale prewarm worker is still paused.
@@ -1117,11 +1097,7 @@ mod tests {
         assert_eq!(*got, *expected_bytes);
 
         // Now release the stale prewarm worker and verify it does not repopulate asset_cache.
-        {
-            let mut rel = release.0.lock().unwrap();
-            *rel = true;
-            release.1.notify_all();
-        }
+        barrier.release();
         prewarm_handle
             .join()
             .expect("stale prewarm worker should exit cleanly");
@@ -1152,63 +1128,15 @@ mod tests {
         let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
         let target_key = target.bytes.as_ptr() as usize;
         let expected_bytes = decompress_asset_arc(target);
-
-        let entered = Arc::new((Mutex::new(false), Condvar::new()));
-        let release = Arc::new((Mutex::new(false), Condvar::new()));
-        let entered_clone = Arc::clone(&entered);
-        let release_clone = Arc::clone(&release);
-
-        *prewarm_before_decode_hook()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |key| {
-            if key == target_key {
-                {
-                    let mut flag = entered_clone.0.lock().unwrap();
-                    *flag = true;
-                    entered_clone.1.notify_all();
-                }
-                let mut rel = release_clone.0.lock().unwrap();
-                while !*rel {
-                    rel = release_clone.1.wait(rel).unwrap();
-                }
-                panic!("simulated prewarm worker panic");
-            }
-        }));
+        let barrier = PrewarmBarrier::install(target_key, true);
 
         let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
-
-        {
-            let mut flag = entered.0.lock().unwrap();
-            while !*flag {
-                flag = entered.1.wait(flag).unwrap();
-            }
-        }
+        barrier.wait_entered();
 
         let caller = std::thread::spawn(move || decode_asset_arc(target));
+        wait_for_in_flight_waiter(target_key);
 
-        loop {
-            let waiters = {
-                let st = asset_cache_sync()
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                let epoch = st.epoch;
-                st.in_flight
-                    .get(&(target_key, epoch))
-                    .map(|e| e.waiters)
-                    .unwrap_or(0)
-            };
-            if waiters >= 1 {
-                break;
-            }
-            std::thread::yield_now();
-        }
-
-        {
-            let mut rel = release.0.lock().unwrap();
-            *rel = true;
-            release.1.notify_all();
-        }
+        barrier.release();
 
         assert!(
             prewarm_handle.join().is_err(),

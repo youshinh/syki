@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const { extractFunctionSource, extractSlice } = require('../../tests/helpers/source_extract.js');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const NoteTitle = require('./note_title.js');
 
@@ -14,14 +14,6 @@ const PANE_TARGET_SRC = [
   'function getActiveTab(',
   'function getActivePaneTarget(',
 ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
-
-function extractSlice(src, startMarker, endMarker) {
-  const start = src.indexOf(startMarker);
-  assert.ok(start !== -1, `Could not find start marker: ${startMarker}`);
-  const end = src.indexOf(endMarker, start);
-  assert.ok(end !== -1, `Could not find end marker: ${endMarker}`);
-  return src.slice(start, end);
-}
 
 const EXPORT_PLAIN_TEXT_SRC = extractSlice(
   APP_SRC,

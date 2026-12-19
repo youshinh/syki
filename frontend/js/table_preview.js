@@ -351,7 +351,6 @@
     if (!targetPane || typeof document === 'undefined') return;
     const filePath = (tabObj && (tabObj.path || tabObj.title)) || '';
     const delimiter = detectDelimiter(filePath) || ',';
-    const formatLabel = delimiter === '\t' ? 'TSV' : 'CSV';
     const text = rawContent || '';
     const parsed = parseDelimited(text, delimiter, { maxRows: DEFAULT_CHUNK_ROWS, maxCols: MAX_COLS });
     const storeKey = getStoreKey(tabObj);

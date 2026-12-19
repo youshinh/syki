@@ -381,6 +381,7 @@ fn cosine_similarity_f32(a: &[f32], b: &[f32]) -> f32 {
     cosine_similarity_scalar(a, b)
 }
 
+#[cfg(test)]
 pub fn cosine_similarity_scalar(a: &[f32], b: &[f32]) -> f32 {
     let mut dot = 0.0f32;
     let mut na = 0.0f32;
@@ -1561,6 +1562,7 @@ impl MmapVectorIndex {
         self.count
     }
 
+    #[cfg(test)]
     pub fn unique_files(&self) -> usize {
         self.unique_files
     }

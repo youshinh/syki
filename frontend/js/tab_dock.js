@@ -88,7 +88,6 @@
   }
 
   // Time constants for retracting (`!hover`): scaled from the configured animation duration so 250ms matches TAU_ALL / TAU_ROW.
-  const DEFAULT_HIDE_DURATION = 250;
   function hideTaus(durationMs) {
     const d = Number(durationMs);
     if (!isFinite(d)) return { all: TAU_ALL, row: TAU_ROW };
@@ -295,7 +294,7 @@
     };
   }
 
-  const api = { BASE_W, SIGMA, EXTRA_H, MIN_STRENGTH, TAU_ALL, TAU_ROW, DEFAULT_HIDE_DURATION, strengthOf, toUnmagnified, bell, rowWidth, textShare, fillShare, easeShare, hideTaus, create };
+  const api = { BASE_W, SIGMA, EXTRA_H, MIN_STRENGTH, TAU_ALL, TAU_ROW, strengthOf, toUnmagnified, bell, rowWidth, textShare, fillShare, easeShare, hideTaus, create };
   global.TabDock = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
