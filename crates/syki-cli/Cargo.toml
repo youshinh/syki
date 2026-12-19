@@ -13,5 +13,5 @@ path = "src/main.rs"
 syki-core = { path = "../syki-core", default-features = false }
 serde_json.workspace = true
 
-[build-dependencies]
+[target.'cfg(windows)'.build-dependencies]
 winresource.workspace = true

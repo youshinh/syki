@@ -12,6 +12,26 @@
     { id: 'cmd', label: 'CMD', short: 'cmd' }
   ];
 
+  function isMacPlatform(winOpt) {
+    const w = winOpt || (typeof window !== 'undefined' ? window : null);
+    if (w && w.SykiPlatform && typeof w.SykiPlatform.isMac === 'boolean') {
+      return w.SykiPlatform.isMac;
+    }
+    const nav = (w && w.navigator) || (typeof navigator !== 'undefined' ? navigator : null);
+    if (nav) {
+      const plat = (nav.userAgentData && nav.userAgentData.platform) || nav.platform || nav.userAgent || '';
+      if (/Mac|iPhone|iPod|iPad/i.test(String(plat))) return true;
+    }
+    return false;
+  }
+
+  function getPresets(winOpt) {
+    if (!isMacPlatform(winOpt)) return DEFAULT_PRESETS;
+    return DEFAULT_PRESETS
+      .filter((item) => item.id !== 'cmd')
+      .map((item) => (item.id === 'shell' ? { id: 'shell', label: 'zsh', short: 'zsh' } : item));
+  }
+
   function parseJsonArray(raw) {
     let list = raw;
     if (typeof list === 'string') {
@@ -922,11 +942,11 @@
     }
   }
 
-  function resolvePresetLabel(presetId) {
+  function resolvePresetLabel(presetId, winOpt) {
     const raw = String(presetId || '').trim();
     if (!raw) return 'Terminal';
     const clean = raw.replace(/^admin:/i, '');
-    const found = DEFAULT_PRESETS.find((p) => p.id === clean);
+    const found = getPresets(winOpt).find((p) => p.id === clean);
     return found ? found.label : clean;
   }
 
@@ -1995,19 +2015,29 @@
         }
       };
 
+      const isMac = isMacPlatform(win);
+      const presets = getPresets(win);
+
       const syncPresetAvailabilityUI = () => {
         const currentId = selectedPreset || 'shell';
         const available = isPresetAvailable(currentId);
-        const found = DEFAULT_PRESETS.find((item) => item.id === currentId);
+        const found = presets.find((item) => item.id === currentId);
         const presetLabel = found ? found.label : currentId;
         clearCopyFeedback();
         currentCopyableCmd = (!available && found && found.copyableCmd) ? found.copyableCmd : '';
         if (!available) {
-          presetGuideMsg.textContent = t(
-            'agentPresetUnavailableGuide',
-            '{preset} is not installed. Install it on PATH or choose an installed preset (such as PowerShell or CMD).',
-            { preset: presetLabel }
-          );
+          if (isMac) {
+            const macFallback = getControllerLang() === 'ja'
+              ? '{preset} はインストールされていません。PATH にインストールするか、利用可能なプリセット（zsh など）を選択してください。'
+              : '{preset} is not installed. Install it on PATH or choose an installed preset (such as zsh).';
+            presetGuideMsg.textContent = interpolateTemplate(macFallback, { preset: presetLabel });
+          } else {
+            presetGuideMsg.textContent = t(
+              'agentPresetUnavailableGuide',
+              '{preset} is not installed. Install it on PATH or choose an installed preset (such as PowerShell or CMD).',
+              { preset: presetLabel }
+            );
+          }
           if (found && found.installCmd) {
             presetGuideCmd.textContent = t('agentPresetInstallCmd', 'Install: {cmd}', { cmd: found.installCmd });
             if (presetGuideCmd.classList && typeof presetGuideCmd.classList.remove === 'function') {
@@ -2072,7 +2102,7 @@
         }
       };
 
-      DEFAULT_PRESETS.forEach((p) => {
+      presets.forEach((p) => {
         const btn = doc.createElement('button');
         btn.type = 'button';
         const isActive = selectedPreset === p.id;
@@ -2225,18 +2255,20 @@
         card.appendChild(histList);
       }
 
-      const adminWrap = doc.createElement('label');
-      adminWrap.className = 'agent-launcher-admin';
-      if (adminWrap.style) {
-        adminWrap.style.cssText = 'display:flex;align-items:center;gap:6px;margin:8px 0 4px;font-size:12px;color:var(--text-muted);cursor:pointer;';
-      }
       const adminChk = doc.createElement('input');
       adminChk.type = 'checkbox';
-      const adminSpan = doc.createElement('span');
-      adminSpan.textContent = t('agentRunAsAdmin', 'Run as Administrator (UAC, external window)');
-      adminWrap.appendChild(adminChk);
-      adminWrap.appendChild(adminSpan);
-      card.appendChild(adminWrap);
+      if (!isMac) {
+        const adminWrap = doc.createElement('label');
+        adminWrap.className = 'agent-launcher-admin';
+        if (adminWrap.style) {
+          adminWrap.style.cssText = 'display:flex;align-items:center;gap:6px;margin:8px 0 4px;font-size:12px;color:var(--text-muted);cursor:pointer;';
+        }
+        const adminSpan = doc.createElement('span');
+        adminSpan.textContent = t('agentRunAsAdmin', 'Run as Administrator (UAC, external window)');
+        adminWrap.appendChild(adminChk);
+        adminWrap.appendChild(adminSpan);
+        card.appendChild(adminWrap);
+      }
 
       const actions = doc.createElement('div');
       actions.className = 'agent-launcher-actions';
@@ -2290,10 +2322,10 @@
           syncPresetAvailabilityUI();
           return;
         }
-        const isAdmin = !!adminChk.checked;
+        const isAdmin = !isMac && !!adminChk.checked;
         const targetDir = selectedDir || '';
         const targetPreset = isAdmin ? ('admin:' + presetId) : presetId;
-        const found = DEFAULT_PRESETS.find((p) => p.id === presetId);
+        const found = presets.find((p) => p.id === presetId);
         const pLabel = found ? found.label : presetId;
         await runLauncherStart('start', startBtn, targetPreset, () => (
           isAdmin
@@ -4173,6 +4205,10 @@
     function syncAgentContextMenuItems(targetSessionId) {
       const copyEl = getById('agent-ctx-copy');
       const pasteEl = getById('agent-ctx-paste');
+      const adminShellEl = getById('agent-ctx-admin-shell');
+      if (adminShellEl && adminShellEl.classList) {
+        adminShellEl.classList.toggle('hidden', isMacPlatform(win));
+      }
       const startEl = getById('agent-ctx-loop-start');
       const stopEl = getById('agent-ctx-loop-stop');
       const ctrl = getCtrl();

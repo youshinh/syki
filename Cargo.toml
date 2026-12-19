@@ -5,6 +5,7 @@ members = [
     "crates/syki-win",
     "crates/syki-gui",
     "crates/syki-cli",
+    "crates/syki-mac",
 ]
 
 [workspace.package]

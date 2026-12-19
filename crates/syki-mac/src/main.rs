@@ -1,0 +1,1142 @@
+//! Minimal macOS WKWebView shell for syki.
+//!
+//! Serves the existing `frontend/` assets over a custom `syki://` protocol and
+//! bridges `window.chrome.webview` / `window.backend` RPC messages directly to
+//! `syki-core` storage and search APIs. Kept isolated from `syki-win` so
+//! Windows builds and CI remain untouched.
+
+#[cfg(not(target_os = "macos"))]
+fn main() {
+    eprintln!("syki-mac is only supported on macOS.");
+}
+
+#[cfg(target_os = "macos")]
+mod pty_mac;
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use crate::pty_mac;
+    use std::borrow::Cow;
+    use std::path::{Component, Path, PathBuf};
+    use std::process::Command;
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{json, Value};
+    use syki_core::rpc::{RpcRequest, RpcResponse, RuntimeEnv};
+    use syki_core::search::{scrap_filter_options, search_scraps_parallel, ScrapFilter};
+    use syki_core::storage::note::cyrb53_utf16_sig;
+    use syki_core::storage::{
+        ConfigStore, JsonConfigStore, NoteFileStore, SessionSaveDurability, SessionStore,
+    };
+    use syki_core::APP_VERSION;
+    use tao::event::{Event, WindowEvent};
+    use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+    use tao::window::{Fullscreen, WindowBuilder};
+    use wry::http::{header, Response};
+    use wry::WebViewBuilder;
+
+    const INIT_SCRIPT: &str = r#"
+(function () {
+  if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
+    return;
+  }
+  const listeners = new Set();
+  window.__sykiMacReceive = function (msg) {
+    const ev = { data: msg };
+    for (const fn of Array.from(listeners)) {
+      try { fn(ev); } catch (e) { console.error('[syki-mac] listener error:', e); }
+    }
+  };
+  window.chrome = window.chrome || {};
+  window.chrome.webview = {
+    postMessage: function (msg) {
+      try {
+        window.ipc.postMessage(typeof msg === 'string' ? msg : JSON.stringify(msg));
+      } catch (e) {
+        console.error('[syki-mac] postMessage error:', e);
+      }
+    },
+    addEventListener: function (type, fn) {
+      if (type === 'message' && typeof fn === 'function') listeners.add(fn);
+    },
+    removeEventListener: function (type, fn) {
+      if (type === 'message') listeners.delete(fn);
+    }
+  };
+})();
+"#;
+
+    const E2E_INIT_SCRIPT: &str = r#"
+(function () {
+  const errors = [];
+  window.addEventListener('error', (e) => errors.push(String(e.message || e.error || e)));
+  window.addEventListener('unhandledrejection', (e) => errors.push('unhandledrejection: ' + String(e.reason)));
+
+  const waitForBackend = (timeoutMs) => new Promise((resolve, reject) => {
+    const start = Date.now();
+    const tick = () => {
+      if (window.backend && typeof window.backend.getAppInfo === 'function') {
+        resolve(window.backend);
+      } else if (Date.now() - start > timeoutMs) {
+        reject(new Error('window.backend did not attach within ' + timeoutMs + 'ms'));
+      } else {
+        setTimeout(tick, 50);
+      }
+    };
+    tick();
+  });
+
+  const assert = (cond, msg) => {
+    if (!cond) throw new Error(msg);
+  };
+
+  const run = async () => {
+    const steps = [];
+    try {
+      const backend = await waitForBackend(10000);
+      steps.push('backend_attached');
+
+      const info = await backend.getAppInfo();
+      assert(info && info.os === 'darwin' && info.runtime === 'rust-wkwebview', 'unexpected getAppInfo: ' + JSON.stringify(info));
+      steps.push('getAppInfo');
+
+      const caps = await backend.getPlatformCapabilities();
+      assert(caps && caps.os === 'darwin' && caps.nativeImeSwitch === false, 'unexpected caps: ' + JSON.stringify(caps));
+      steps.push('getPlatformCapabilities');
+
+      const rawCfg = await backend.getConfig();
+      assert(typeof rawCfg === 'string' && JSON.parse(rawCfg).general, 'getConfig must return JSON string');
+      await backend.saveConfig(JSON.stringify({ general: { language: 'ja' }, scraps: { scrapDir: info.dataDir + '/scraps' } }));
+      const savedCfg = JSON.parse(await backend.getConfig());
+      assert(savedCfg.general && savedCfg.general.language === 'ja', 'saveConfig did not persist');
+      steps.push('config_roundtrip');
+
+      const delta = {
+        manifest: {
+          version: 2,
+          activeTabId: 'e2e-1',
+          tabs: [{ id: 'e2e-1', title: 'e2e.md', path: '', isDirty: true, hasBuffer: true, contentRev: 1 }]
+        },
+        buffers: { 'e2e-1': '# E2E日本語テスト\n本文OK' },
+        bufferRevs: { 'e2e-1': 1 },
+        removeBuffers: []
+      };
+      await backend.saveSessionDelta(JSON.stringify(delta));
+      const reloaded = JSON.parse(await backend.getSession());
+      assert(reloaded.tabs && reloaded.tabs[0] && reloaded.tabs[0].content.includes('E2E日本語テスト'), 'session roundtrip failed');
+      steps.push('session_roundtrip');
+
+      const scrapDir = await backend.getScrapDir();
+      const created = await backend.createNoteInFolder(scrapDir, 'e2e_note', '# テスト\nユニーク検索語_xyz987\n');
+      assert(created && created.success === true && created.sig, 'createNoteInFolder failed');
+      const readBack = await backend.readFileByPath(created.path);
+      assert(readBack && readBack.content.includes('ユニーク検索語_xyz987'), 'readFileByPath failed');
+      const conflict = await backend.saveFileChecked(created.path, 'stale', 'UTF-8', 'wrong-sig');
+      assert(conflict && conflict.conflict === true && conflict.success === false, 'conflict detection failed');
+      const updated = await backend.saveFileChecked(created.path, '# 更新済\nユニーク検索語_xyz987\n', 'UTF-8', created.sig);
+      assert(updated && updated.success === true && updated.conflict === false, 'saveFileChecked failed');
+      const hits = await backend.searchScraps('ユニーク検索語_xyz987', 10, '');
+      assert(Array.isArray(hits) && hits.length >= 1, 'searchScraps did not find created note');
+      steps.push('file_crud_and_search');
+
+      const editorEl = document.querySelector('textarea, [contenteditable="true"], #editor, .editor-container');
+      assert(!!editorEl, 'editor DOM element not found');
+      steps.push('editor_dom_mounted');
+
+      window.ipc.postMessage(JSON.stringify({
+        __sykiE2eReport: { ok: true, steps, consoleErrors: errors }
+      }));
+    } catch (err) {
+      window.ipc.postMessage(JSON.stringify({
+        __sykiE2eReport: { ok: false, error: String(err && err.message ? err.message : err), steps, consoleErrors: errors }
+      }));
+    }
+  };
+
+  if (document.readyState === 'complete' || document.readyState === 'interactive') {
+    setTimeout(run, 300);
+  } else {
+    window.addEventListener('DOMContentLoaded', () => setTimeout(run, 300));
+  }
+})();
+"#;
+
+    enum UserEvent {
+        EvalJs(String),
+        WindowAction(WindowAction),
+    }
+
+    enum WindowAction {
+        Minimize,
+        ToggleMaximize,
+        ToggleFullscreen,
+        Close,
+    }
+
+    struct MacCoreState {
+        env: RuntimeEnv,
+        config: JsonConfigStore,
+        session: SessionStore,
+        pty: pty_mac::PtyManager,
+        proxy: Option<EventLoopProxy<UserEvent>>,
+    }
+
+    impl MacCoreState {
+        fn new(env: RuntimeEnv, proxy: Option<EventLoopProxy<UserEvent>>) -> Self {
+            let _ = std::fs::create_dir_all(&env.data_dir);
+            let config = JsonConfigStore::new(env.data_dir.join("config.json"));
+            let session = SessionStore::new(env.data_dir.join("session.json"));
+            Self {
+                env,
+                config,
+                session,
+                pty: pty_mac::PtyManager::new(),
+                proxy,
+            }
+        }
+
+        fn send_response(&self, resp: RpcResponse) {
+            let Some(proxy) = &self.proxy else {
+                return;
+            };
+            if let Ok(json_str) = serde_json::to_string(&resp) {
+                let js = format!("window.__sykiMacReceive && window.__sykiMacReceive({json_str});");
+                let _ = proxy.send_event(UserEvent::EvalJs(js));
+            }
+        }
+
+        fn send_window_action(&self, action: WindowAction) {
+            if let Some(proxy) = &self.proxy {
+                let _ = proxy.send_event(UserEvent::WindowAction(action));
+            }
+        }
+    }
+
+    fn resolve_mac_runtime_env() -> RuntimeEnv {
+        if let Ok(custom) = std::env::var("SYKI_DATA_DIR") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return RuntimeEnv::from_env();
+            }
+        }
+        let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
+        let data_dir = PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("syki-sok");
+        let instance_id = std::env::var("SYKI_INSTANCE_ID")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "syki-sok-main".to_string());
+        RuntimeEnv {
+            data_dir,
+            instance_id,
+        }
+    }
+
+    fn find_frontend_dir() -> PathBuf {
+        let mut candidates = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            candidates.push(cwd.join("frontend"));
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                candidates.push(dir.join("frontend"));
+                candidates.push(dir.join("../Resources/frontend"));
+                candidates.push(dir.join("../../../frontend"));
+            }
+        }
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../frontend"));
+
+        for c in candidates {
+            if c.join("index.html").is_file() {
+                return c.canonicalize().unwrap_or(c);
+            }
+        }
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../frontend")
+    }
+
+    fn mime_type_for_path(path: &Path) -> &'static str {
+        match path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "html" | "htm" => "text/html; charset=utf-8",
+            "js" | "mjs" => "text/javascript; charset=utf-8",
+            "css" => "text/css; charset=utf-8",
+            "json" => "application/json; charset=utf-8",
+            "svg" => "image/svg+xml",
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            "gif" => "image/gif",
+            "ico" => "image/x-icon",
+            "woff2" => "font/woff2",
+            "woff" => "font/woff",
+            "ttf" => "font/ttf",
+            "wasm" => "application/wasm",
+            "txt" | "md" => "text/plain; charset=utf-8",
+            _ => "application/octet-stream",
+        }
+    }
+
+    fn serve_frontend_asset(frontend_root: &Path, uri_path: &str) -> Response<Cow<'static, [u8]>> {
+        let trimmed = uri_path.trim_start_matches('/');
+        let rel = if trimmed.is_empty() {
+            "index.html"
+        } else {
+            trimmed
+        };
+
+        let mut clean = PathBuf::new();
+        for comp in Path::new(rel).components() {
+            match comp {
+                Component::Normal(part) => clean.push(part),
+                Component::CurDir => {}
+                _ => {
+                    return Response::builder()
+                        .status(403)
+                        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                        .body(Cow::Borrowed(b"Forbidden".as_slice()))
+                        .unwrap();
+                }
+            }
+        }
+
+        let target = frontend_root.join(&clean);
+        match std::fs::read(&target) {
+            Ok(bytes) => Response::builder()
+                .status(200)
+                .header(header::CONTENT_TYPE, mime_type_for_path(&target))
+                .body(Cow::Owned(bytes))
+                .unwrap(),
+            Err(_) => Response::builder()
+                .status(404)
+                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .body(Cow::Borrowed(b"Not Found".as_slice()))
+                .unwrap(),
+        }
+    }
+
+    fn param_at<'a>(params: &'a Value, idx: usize) -> Option<&'a Value> {
+        params.as_array().and_then(|a| a.get(idx))
+    }
+
+    fn param_str(params: &Value, idx: usize) -> String {
+        param_at(params, idx)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    }
+
+    fn param_json_string(params: &Value, idx: usize) -> Result<String, String> {
+        match param_at(params, idx) {
+            Some(Value::String(s)) => Ok(s.clone()),
+            Some(other) => serde_json::to_string(other).map_err(|e| e.to_string()),
+            None => Err("missing JSON parameter".to_string()),
+        }
+    }
+
+    fn note_payload_from_path(path: &Path) -> Result<Value, String> {
+        let decoded = NoteFileStore::read_note_fast(path).map_err(|e| e.to_string())?;
+        let sig = cyrb53_utf16_sig(&decoded.content);
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled.md")
+            .to_string();
+        Ok(json!({
+            "path": path.to_string_lossy(),
+            "title": title,
+            "content": decoded.content,
+            "encoding": decoded.encoding_name,
+            "sig": sig,
+        }))
+    }
+
+    fn osascript(script: &str) -> Option<String> {
+        let out = Command::new("osascript")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if s.is_empty() {
+            None
+        } else {
+            Some(s)
+        }
+    }
+
+    fn escape_applescript_str(s: &str) -> String {
+        s.replace('\\', "\\\\").replace('"', "\\\"")
+    }
+
+    fn scan_folder_recursive(root: &Path, dir: &Path, out: &mut Vec<Value>, limit: usize) {
+        if out.len() >= limit {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+
+        for path in paths {
+            if out.len() >= limit {
+                return;
+            }
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with('.') {
+                continue;
+            }
+            if path.is_dir() {
+                if matches!(
+                    name,
+                    "node_modules" | "target" | "dist" | "build" | "__pycache__"
+                ) {
+                    continue;
+                }
+                scan_folder_recursive(root, &path, out, limit);
+                continue;
+            }
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if !matches!(ext.as_str(), "md" | "markdown" | "txt") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .into_owned();
+            let snippet = NoteFileStore::read_note_snippet(&path, 80).unwrap_or_default();
+            out.push(json!({
+                "path": path.to_string_lossy(),
+                "relPath": rel,
+                "title": name,
+                "snippet": snippet,
+            }));
+        }
+    }
+
+    fn save_note_checked(
+        path_str: &str,
+        content: &str,
+        encoding: &str,
+        expected_sig: &str,
+    ) -> Result<Value, String> {
+        let path = Path::new(path_str);
+        if path_str.trim().is_empty() {
+            return Err("empty file path".to_string());
+        }
+        if !expected_sig.is_empty() && path.exists() {
+            if let Ok(existing) = NoteFileStore::read_note_fast(path) {
+                let current_sig = cyrb53_utf16_sig(&existing.content);
+                if current_sig != expected_sig {
+                    let title = path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    return Ok(json!({
+                        "path": path_str,
+                        "title": title,
+                        "success": false,
+                        "conflict": true,
+                        "sig": current_sig,
+                    }));
+                }
+            }
+        }
+        let enc = if encoding.trim().is_empty() {
+            "UTF-8"
+        } else {
+            encoding
+        };
+        NoteFileStore::write_atomic_no_sig(path, content, enc).map_err(|e| e.to_string())?;
+        let new_sig = cyrb53_utf16_sig(content);
+        let title = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        Ok(json!({
+            "path": path_str,
+            "title": title,
+            "success": true,
+            "conflict": false,
+            "sig": new_sig,
+        }))
+    }
+
+    fn handle_rpc(state: &MacCoreState, req: RpcRequest) -> RpcResponse {
+        let id = req.id.clone();
+        let params = &req.params;
+
+        let res: Result<Value, String> = match req.method.as_str() {
+            "getAppVersion" => Ok(json!(APP_VERSION)),
+            "getAppInfo" => Ok(json!({
+                "version": APP_VERSION,
+                "os": "darwin",
+                "arch": std::env::consts::ARCH,
+                "dataDir": state.env.data_dir.to_string_lossy(),
+                "instanceId": state.env.instance_id,
+                "runtime": "rust-wkwebview",
+            })),
+            "getPlatformCapabilities" => Ok(json!({
+                "os": "darwin",
+                "nativeImeSwitch": false,
+                "tray": false,
+                "globalHotkey": false,
+                "aiOcr": false,
+                "winrtOcr": false,
+            })),
+            "uiReady" => Ok(json!(true)),
+            "trimMemory" => Ok(json!(true)),
+
+            "getConfig" => state
+                .config
+                .load_resolved_json()
+                .map(Value::String)
+                .map_err(|e| e.to_string()),
+            "saveConfig" => param_json_string(params, 0)
+                .and_then(|raw| state.config.save_raw(&raw).map_err(|e| e.to_string()))
+                .map(|_| json!(true)),
+
+            "getSession" => state
+                .session
+                .load_raw()
+                .map(Value::String)
+                .map_err(|e| e.to_string()),
+            "saveSessionDelta" => param_json_string(params, 0)
+                .and_then(|raw| {
+                    state
+                        .session
+                        .save_delta_raw_with_durability(&raw, SessionSaveDurability::Autosave)
+                        .map_err(|e| e.to_string())
+                })
+                .map(|_| json!(true)),
+            "saveSessionDeltaSync" => param_json_string(params, 0)
+                .and_then(|raw| {
+                    state
+                        .session
+                        .save_delta_raw_with_durability(&raw, SessionSaveDurability::FullSync)
+                        .map_err(|e| e.to_string())
+                })
+                .map(|_| json!(true)),
+
+            "getStartupFile" => {
+                if let Some(arg) = std::env::args().nth(1) {
+                    let p = PathBuf::from(arg);
+                    if p.is_file() {
+                        note_payload_from_path(&p)
+                    } else {
+                        Ok(Value::Null)
+                    }
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+
+            "openFile" => {
+                let script = r#"POSIX path of (choose file with prompt "Open note file")"#;
+                match osascript(script) {
+                    Some(p) => note_payload_from_path(Path::new(&p)),
+                    None => Ok(Value::Null),
+                }
+            }
+            "openFolder" => {
+                let script = r#"POSIX path of (choose folder with prompt "Open folder")"#;
+                Ok(osascript(script).map(Value::String).unwrap_or(Value::Null))
+            }
+            "pickFilePath" => {
+                let prompt = escape_applescript_str(&param_str(params, 0));
+                let script = if prompt.is_empty() {
+                    r#"POSIX path of (choose file)"#.to_string()
+                } else {
+                    format!(r#"POSIX path of (choose file with prompt "{prompt}")"#)
+                };
+                Ok(osascript(&script).map(Value::String).unwrap_or(Value::Null))
+            }
+            "scanFolderFiles" => {
+                let dir_str = param_str(params, 0);
+                let dir = Path::new(&dir_str);
+                let mut files = Vec::new();
+                if dir.is_dir() {
+                    scan_folder_recursive(dir, dir, &mut files, 500);
+                }
+                Ok(Value::Array(files))
+            }
+            "readFileByPath" => {
+                let p = param_str(params, 0);
+                note_payload_from_path(Path::new(&p))
+            }
+            "checkFilesDiskSig" => {
+                let paths = param_at(params, 0)
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                let mut results = Vec::with_capacity(paths.len());
+                for item in paths {
+                    let p_str = item.as_str().unwrap_or("");
+                    match NoteFileStore::read_note_fast(Path::new(p_str)) {
+                        Ok(decoded) => results.push(json!({
+                            "path": p_str,
+                            "sig": cyrb53_utf16_sig(&decoded.content),
+                            "ok": true,
+                        })),
+                        Err(_) => results.push(json!({
+                            "path": p_str,
+                            "sig": "",
+                            "ok": false,
+                        })),
+                    }
+                }
+                Ok(Value::Array(results))
+            }
+            "saveFile" => {
+                let path_str = param_str(params, 0);
+                let content = param_str(params, 1);
+                let encoding = param_str(params, 2);
+                save_note_checked(&path_str, &content, &encoding, "")
+            }
+            "saveFileChecked" | "saveFileCheckedAsync" => {
+                let path_str = param_str(params, 0);
+                let content = param_str(params, 1);
+                let encoding = param_str(params, 2);
+                let expected_sig = param_str(params, 3);
+                save_note_checked(&path_str, &content, &encoding, &expected_sig)
+            }
+            "saveFileAs" => {
+                let suggested = escape_applescript_str(&param_str(params, 0));
+                let content = param_str(params, 1);
+                let encoding = param_str(params, 2);
+                let script = if suggested.is_empty() {
+                    r#"POSIX path of (choose file name default name "Untitled.md")"#.to_string()
+                } else {
+                    format!(r#"POSIX path of (choose file name default name "{suggested}")"#)
+                };
+                match osascript(&script) {
+                    Some(path_str) => save_note_checked(&path_str, &content, &encoding, ""),
+                    None => Ok(Value::Null),
+                }
+            }
+            "createNoteInFolder" => {
+                let folder = param_str(params, 0);
+                let name = param_str(params, 1);
+                let content = param_str(params, 2);
+                let file_name = if name.trim().is_empty() {
+                    format!("{}.md", chrono::Local::now().format("%Y-%m-%d_%H%M%S"))
+                } else if name.ends_with(".md") || name.ends_with(".txt") {
+                    name
+                } else {
+                    format!("{name}.md")
+                };
+                let target = Path::new(&folder).join(&file_name);
+                if target.exists() {
+                    Err(format!("file already exists: {}", target.display()))
+                } else {
+                    save_note_checked(&target.to_string_lossy(), &content, "UTF-8", "")
+                }
+            }
+            "exportPlainTextAs" => {
+                let suggested = escape_applescript_str(&param_str(params, 0));
+                let content = param_str(params, 1);
+                let script = if suggested.is_empty() {
+                    r#"POSIX path of (choose file name default name "export.txt")"#.to_string()
+                } else {
+                    format!(r#"POSIX path of (choose file name default name "{suggested}")"#)
+                };
+                match osascript(&script) {
+                    Some(path_str) => save_note_checked(&path_str, &content, "UTF-8", ""),
+                    None => Ok(Value::Null),
+                }
+            }
+
+            "watchActiveFile" | "unwatchActiveFile" => Ok(json!(true)),
+
+            "getScrapDir" => Ok(json!(state.config.scrap_dir().to_string_lossy())),
+            "searchScraps" => {
+                let query = param_str(params, 0);
+                let limit = param_at(params, 1)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(50) as usize;
+                let filter_raw = param_str(params, 2);
+                let filter = ScrapFilter::parse(&filter_raw).unwrap_or_default();
+                let hits = search_scraps_parallel(&state.config.scrap_dir(), &query, limit, &filter);
+                serde_json::to_value(hits).map_err(|e| e.to_string())
+            }
+            "scrapFilterOptions" => {
+                let opts = scrap_filter_options(&state.config.scrap_dir());
+                serde_json::to_value(opts).map_err(|e| e.to_string())
+            }
+            "semanticStatus" => Ok(json!({
+                "available": false,
+                "ready": false,
+                "indexing": false,
+                "files": 0,
+                "chunks": 0,
+            })),
+            "semanticUpdate" | "cancelSemanticUpdate" => Ok(json!(false)),
+            "searchScrapsSemantic" => Ok(json!([])),
+
+            "openExternal" | "openPath" => {
+                let target = param_str(params, 0);
+                if !target.is_empty() {
+                    let _ = Command::new("open").arg(&target).spawn();
+                }
+                Ok(json!(true))
+            }
+            "revealPath" | "showInFileExplorer" => {
+                let target = param_str(params, 0);
+                if !target.is_empty() {
+                    let _ = Command::new("open").arg("-R").arg(&target).spawn();
+                }
+                Ok(json!(true))
+            }
+
+            "minimizeWindow" => {
+                state.send_window_action(WindowAction::Minimize);
+                Ok(json!(true))
+            }
+            "toggleMaximize" => {
+                state.send_window_action(WindowAction::ToggleMaximize);
+                Ok(json!(true))
+            }
+            "toggleFullscreen" => {
+                state.send_window_action(WindowAction::ToggleFullscreen);
+                Ok(json!(true))
+            }
+            "closeWindow" | "forceQuit" => {
+                state.send_window_action(WindowAction::Close);
+                Ok(json!(true))
+            }
+
+            // Phase 1 stubs for Windows-specific / heavy features
+            "openQuickCapture"
+            | "updateGlobalShortcut"
+            | "updateQuickCaptureShortcut"
+            | "setIMEMode"
+            | "cancelLLMRequest"
+            | "cancelCommandFilter"
+            | "cancelGhostInstall"
+            | "cancelDecisionInstall"
+            | "cancelLiteInstall"
+            | "cancelSpeechInstall"
+            | "cancelPiiFilterInstall"
+            | "printPreviewClose"
+            | "abortMeetingRecording"
+            | "saveQcThemeCache" => Ok(json!(true)),
+
+            "meetingRecordingSupported" => Ok(json!(false)),
+            "isSendToShortcutInstalled" => Ok(json!(false)),
+            "fileTypesStatus" => Ok(json!({ "registered": false })),
+            "getGhostStatus"
+            | "getDecisionStatus"
+            | "getLiteStatus"
+            | "getPiiModelStatus"
+            | "getSpeechStatus" => Ok(json!({ "installed": false, "available": false })),
+            "ptyAvailablePresets" => Ok(json!(pty_mac::PtyManager::available_presets_json())),
+            "ptySuggestDirs" => Ok(json!(pty_mac::PtyManager::suggest_dirs_json(&param_str(params, 0)))),
+            "ptyPickFolder" => {
+                let script = r#"POSIX path of (choose folder with prompt "Choose working folder")"#;
+                Ok(osascript(script).map(Value::String).unwrap_or(Value::Null))
+            }
+            "ptyStart" => {
+                let preset = param_str(params, 0);
+                let dir = param_str(params, 1);
+                let cols = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
+                let rows = param_at(params, 3).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+                let proxy = state.proxy.clone();
+                state.pty.start("", &preset, &dir, "", "", cols, rows, move |js| {
+                    if let Some(p) = &proxy {
+                        let _ = p.send_event(UserEvent::EvalJs(js));
+                    }
+                })
+            }
+            "ptyStartWithOptions" => {
+                let explicit_id = param_str(params, 0);
+                let preset = param_str(params, 1);
+                let dir = param_str(params, 2);
+                let label = param_str(params, 3);
+                let cli_session_id = param_str(params, 4);
+                let cols = param_at(params, 6).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
+                let rows = param_at(params, 7).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+                let proxy = state.proxy.clone();
+                state.pty.start(&explicit_id, &preset, &dir, &label, &cli_session_id, cols, rows, move |js| {
+                    if let Some(p) = &proxy {
+                        let _ = p.send_event(UserEvent::EvalJs(js));
+                    }
+                })
+            }
+            "ptyWrite" => {
+                let id = param_str(params, 0);
+                let b64 = param_str(params, 1);
+                state.pty.write_b64(&id, &b64).map(|_| json!(true))
+            }
+            "ptyResize" => {
+                let id = param_str(params, 0);
+                let cols = param_at(params, 1).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
+                let rows = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+                state.pty.resize(&id, cols, rows).map(|_| json!(true))
+            }
+            "ptyRename" => {
+                state.pty.rename(&param_str(params, 0), &param_str(params, 1));
+                Ok(json!(true))
+            }
+            "ptyClose" | "ptySleep" => {
+                state.pty.close(&param_str(params, 0));
+                Ok(json!(true))
+            }
+            "getAvailableSkillsJSON" => Ok(json!("[]")),
+            "getSkillInstruction" => Ok(json!("")),
+            "listPlugins" | "listVoiceCaches" | "ptyRecentSessions" | "getPolicyAuditLog" => {
+                Ok(json!([]))
+            }
+            "resolveDroppedFilePaths" => Ok(json!([])),
+            "appendEditLedger" => Ok(json!(true)),
+            "getNerveState" => Ok(json!("")),
+            "saveNerveState" => Ok(json!(true)),
+
+            other => Err(format!("not implemented on macOS yet: {other}")),
+        };
+
+        match res {
+            Ok(val) => RpcResponse::ok(id, val),
+            Err(err) => RpcResponse::err(id, err),
+        }
+    }
+
+    pub fn run() {
+        let e2e_mode = std::env::var("SYKI_E2E_TEST").as_deref() == Ok("1");
+        let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+        let proxy = event_loop.create_proxy();
+
+        let window = WindowBuilder::new()
+            .with_title(if e2e_mode { "syki (E2E)" } else { "syki" })
+            .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
+            .build(&event_loop)
+            .expect("failed to create macOS window");
+
+        let env = resolve_mac_runtime_env();
+        let frontend_dir = find_frontend_dir();
+        eprintln!(
+            "[syki-mac] v{} starting (dataDir={}, frontend={}, e2e={})",
+            APP_VERSION,
+            env.data_dir.display(),
+            frontend_dir.display(),
+            e2e_mode
+        );
+
+        let state = Arc::new(MacCoreState::new(env, Some(proxy)));
+        let state_for_ipc = Arc::clone(&state);
+        let frontend_for_proto = frontend_dir.clone();
+        let e2e_exit_code = Arc::new(Mutex::new(None::<i32>));
+        let e2e_exit_for_ipc = Arc::clone(&e2e_exit_code);
+        let proxy_for_e2e = state.proxy.clone();
+
+        let mut builder = WebViewBuilder::new()
+            .with_custom_protocol("syki".to_string(), move |_webview_id, request| {
+                serve_frontend_asset(&frontend_for_proto, request.uri().path())
+            })
+            .with_initialization_script(INIT_SCRIPT);
+
+        if e2e_mode {
+            builder = builder.with_initialization_script(E2E_INIT_SCRIPT);
+        }
+
+        let webview = builder
+            .with_ipc_handler(move |request| {
+                let body = request.body();
+                let Ok(val) = serde_json::from_str::<Value>(body) else {
+                    return;
+                };
+                if let Some(report) = val.get("__sykiE2eReport") {
+                    println!(
+                        "SYKI_E2E_REPORT={}",
+                        serde_json::to_string(report).unwrap_or_default()
+                    );
+                    let ok = report.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                    if let Ok(mut code) = e2e_exit_for_ipc.lock() {
+                        *code = Some(if ok { 0 } else { 1 });
+                    }
+                    if let Some(p) = &proxy_for_e2e {
+                        let _ = p.send_event(UserEvent::WindowAction(WindowAction::Close));
+                    }
+                    return;
+                }
+                // Ignore internal close ack messages
+                if val.get("__host_close_ack").is_some() {
+                    return;
+                }
+                let Ok(rpc_req) = serde_json::from_value::<RpcRequest>(val) else {
+                    return;
+                };
+                let state = Arc::clone(&state_for_ipc);
+                std::thread::spawn(move || {
+                    let resp = handle_rpc(&state, rpc_req);
+                    state.send_response(resp);
+                });
+            })
+            .with_devtools(true)
+            .with_url("syki://localhost/index.html")
+            .build(&window)
+            .expect("failed to create WKWebView");
+
+        let _keep_alive = Mutex::new(());
+
+        let e2e_exit_for_loop = Arc::clone(&e2e_exit_code);
+        event_loop.run(move |event, _, control_flow| {
+            *control_flow = ControlFlow::Wait;
+            match event {
+                Event::UserEvent(UserEvent::EvalJs(js)) => {
+                    let _ = webview.evaluate_script(&js);
+                }
+                Event::UserEvent(UserEvent::WindowAction(action)) => match action {
+                    WindowAction::Minimize => window.set_minimized(true),
+                    WindowAction::ToggleMaximize => window.set_maximized(!window.is_maximized()),
+                    WindowAction::ToggleFullscreen => {
+                        if window.fullscreen().is_some() {
+                            window.set_fullscreen(None);
+                        } else {
+                            window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                        }
+                    }
+                    WindowAction::Close => {
+                        if let Ok(code) = e2e_exit_for_loop.lock() {
+                            if let Some(exit_code) = *code {
+                                std::process::exit(exit_code);
+                            }
+                        }
+                        *control_flow = ControlFlow::Exit;
+                    }
+                },
+                Event::WindowEvent {
+                    event: WindowEvent::CloseRequested,
+                    ..
+                } => {
+                    *control_flow = ControlFlow::Exit;
+                }
+                _ => {}
+            }
+        });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        struct TempDirGuard(PathBuf);
+
+        impl TempDirGuard {
+            fn new(prefix: &str) -> Self {
+                let nanos = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos();
+                let dir = std::env::temp_dir().join(format!("syki-mac-test-{prefix}-{nanos}"));
+                std::fs::create_dir_all(&dir).unwrap();
+                Self(dir)
+            }
+
+            fn path(&self) -> &Path {
+                &self.0
+            }
+        }
+
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        fn make_state(data_dir: &Path) -> MacCoreState {
+            MacCoreState::new(
+                RuntimeEnv {
+                    data_dir: data_dir.to_path_buf(),
+                    instance_id: "test-instance".to_string(),
+                },
+                None,
+            )
+        }
+
+        fn call(state: &MacCoreState, method: &str, params: Value) -> RpcResponse {
+            handle_rpc(
+                state,
+                RpcRequest {
+                    id: "1".to_string(),
+                    method: method.to_string(),
+                    params,
+                },
+            )
+        }
+
+        #[test]
+        fn serve_frontend_asset_handles_mime_404_and_path_traversal() {
+            let frontend = find_frontend_dir();
+            let index = serve_frontend_asset(&frontend, "/");
+            assert_eq!(index.status(), 200);
+            assert_eq!(
+                index.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/html; charset=utf-8"
+            );
+            assert!(!index.body().is_empty());
+
+            let js = serve_frontend_asset(&frontend, "/js/backend_proxy.js");
+            assert_eq!(js.status(), 200);
+            assert_eq!(
+                js.headers().get(header::CONTENT_TYPE).unwrap(),
+                "text/javascript; charset=utf-8"
+            );
+
+            let missing = serve_frontend_asset(&frontend, "/does-not-exist.js");
+            assert_eq!(missing.status(), 404);
+
+            let traversal = serve_frontend_asset(&frontend, "/../Cargo.toml");
+            assert_eq!(traversal.status(), 403);
+        }
+
+        #[test]
+        fn rpc_metadata_config_and_session_roundtrip() {
+            let tmp = TempDirGuard::new("config-session");
+            let state = make_state(tmp.path());
+
+            let info = call(&state, "getAppInfo", json!([]));
+            assert!(info.ok);
+            let info_val = info.result.unwrap();
+            assert_eq!(info_val["os"], "darwin");
+            assert_eq!(info_val["runtime"], "rust-wkwebview");
+
+            let caps = call(&state, "getPlatformCapabilities", json!([]));
+            assert!(caps.ok);
+            assert_eq!(caps.result.unwrap()["nativeImeSwitch"], false);
+
+            let cfg_raw = call(&state, "getConfig", json!([]));
+            assert!(cfg_raw.ok);
+            assert!(cfg_raw.result.unwrap().is_string());
+
+            let saved = call(
+                &state,
+                "saveConfig",
+                json!([serde_json::to_string(&json!({
+                    "general": { "language": "ja" },
+                    "scraps": { "scrapDir": tmp.path().join("scraps").to_string_lossy() }
+                }))
+                .unwrap()]),
+            );
+            assert!(saved.ok);
+
+            let cfg_reloaded: Value = serde_json::from_str(
+                call(&state, "getConfig", json!([]))
+                    .result
+                    .unwrap()
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(cfg_reloaded["general"]["language"], "ja");
+
+            let delta = json!({
+                "manifest": {
+                    "version": 2,
+                    "activeTabId": "tab-1",
+                    "tabs": [{ "id": "tab-1", "title": "note.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }]
+                },
+                "buffers": { "tab-1": "こんにちは syki" },
+                "bufferRevs": { "tab-1": 1 },
+                "removeBuffers": []
+            });
+            assert!(call(&state, "saveSessionDelta", json!([delta.to_string()])).ok);
+            let session_raw = call(&state, "getSession", json!([])).result.unwrap();
+            let session_val: Value = serde_json::from_str(session_raw.as_str().unwrap()).unwrap();
+            assert_eq!(session_val["tabs"][0]["content"], "こんにちは syki");
+        }
+
+        #[test]
+        fn rpc_file_crud_conflict_scan_and_search() {
+            let tmp = TempDirGuard::new("files-search");
+            let state = make_state(tmp.path());
+            let scraps = tmp.path().join("scraps");
+            std::fs::create_dir_all(&scraps).unwrap();
+            let _ = call(
+                &state,
+                "saveConfig",
+                json!([json!({ "scraps": { "scrapDir": scraps.to_string_lossy() } }).to_string()]),
+            );
+
+            let created = call(
+                &state,
+                "createNoteInFolder",
+                json!([scraps.to_string_lossy(), "memo", "# 見出し\nテスト語_abc123\n"]),
+            );
+            assert!(created.ok);
+            let created_val = created.result.unwrap();
+            let note_path = created_val["path"].as_str().unwrap().to_string();
+            let initial_sig = created_val["sig"].as_str().unwrap().to_string();
+
+            // Read back & disk sig check
+            let read = call(&state, "readFileByPath", json!([note_path]));
+            assert!(read.ok);
+            assert_eq!(read.result.unwrap()["sig"], initial_sig);
+
+            let sigs = call(&state, "checkFilesDiskSig", json!([[note_path]]));
+            assert!(sigs.ok);
+            assert_eq!(sigs.result.unwrap()[0]["ok"], true);
+
+            // Conflict check with stale sig
+            let conflict = call(
+                &state,
+                "saveFileChecked",
+                json!([note_path, "old", "UTF-8", "stale-sig"]),
+            );
+            assert!(conflict.ok);
+            let c_val = conflict.result.unwrap();
+            assert_eq!(c_val["conflict"], true);
+            assert_eq!(c_val["success"], false);
+
+            // Successful checked save
+            let updated = call(
+                &state,
+                "saveFileChecked",
+                json!([note_path, "# 更新\nテスト語_abc123\n", "UTF-8", initial_sig]),
+            );
+            assert!(updated.ok);
+            assert_eq!(updated.result.unwrap()["conflict"], false);
+
+            // Scan folder & search scraps
+            let scanned = call(&state, "scanFolderFiles", json!([scraps.to_string_lossy()]));
+            assert!(scanned.ok);
+            assert_eq!(scanned.result.unwrap().as_array().unwrap().len(), 1);
+
+            let hits = call(&state, "searchScraps", json!(["テスト語_abc123", 10, ""]));
+            assert!(hits.ok);
+            assert_eq!(hits.result.unwrap().as_array().unwrap().len(), 1);
+
+            // Stubs & unknown method
+            assert!(call(&state, "openQuickCapture", json!([])).ok);
+            assert_eq!(
+                call(&state, "meetingRecordingSupported", json!([])).result,
+                Some(json!(false))
+            );
+            let unknown = call(&state, "totallyUnknownMethod", json!([]));
+            assert!(!unknown.ok);
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn main() {
+    mac::run();
+}
