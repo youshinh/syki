@@ -2260,17 +2260,56 @@
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
   }
 
+  function attachTabContentAccessor(tab, initialContent) {
+    if (!tab || typeof tab !== 'object') return tab;
+    const seed = initialContent !== undefined
+      ? (typeof initialContent === 'string' ? initialContent : (initialContent == null ? '' : String(initialContent)))
+      : (typeof tab._content === 'string' ? tab._content : (typeof tab.content === 'string' ? tab.content : ''));
+    Object.defineProperty(tab, '_content', {
+      value: seed,
+      writable: true,
+      enumerable: false,
+      configurable: true
+    });
+    Object.defineProperty(tab, 'content', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (this._contentDirty) {
+          return syncTabContent(this);
+        }
+        return typeof this._content === 'string' ? this._content : '';
+      },
+      set(val) {
+        this._content = typeof val === 'string' ? val : (val == null ? '' : String(val));
+        this._contentDirty = false;
+        this._contentDirtyEditor = null;
+      }
+    });
+    return tab;
+  }
+
   function syncTabContent(tab, explicitEditor) {
     if (!tab) return '';
+    const hasBacking = Object.prototype.hasOwnProperty.call(tab, '_content');
     if (tab._contentDirty) {
       const ed = explicitEditor
         || tab._contentDirtyEditor
         || (tab.id === activeTabId ? editorEl : (isSplitMode && secondaryViewMode === 'editor' && tab.id === secondaryTabId ? editorSecondary : null));
-      if (ed) {
-        tab.content = ed.value;
-      }
       tab._contentDirty = false;
       tab._contentDirtyEditor = null;
+      if (ed) {
+        const raw = ed.value;
+        const val = typeof raw === 'string' ? raw : '';
+        if (hasBacking) {
+          tab._content = val;
+        } else {
+          tab.content = val;
+        }
+      }
+    }
+    if (hasBacking) {
+      return typeof tab._content === 'string' ? tab._content : '';
     }
     return typeof tab.content === 'string' ? tab.content : '';
   }
@@ -3226,6 +3265,9 @@
       encoding: encoding || 'UTF-8',
       cursorPos: initialContent.length
     };
+    if (typeof attachTabContentAccessor === 'function') {
+      attachTabContentAccessor(newTab, initialContent);
+    }
     // A tab opened from a file remembers what the file holds and its line ending (see rememberDiskText).
     if (path && content !== undefined) rememberDiskText(newTab, initialContent);
     if (newTab.path) trackRecentFile(newTab);
@@ -25469,6 +25511,9 @@ OUTPUT FORMAT:
         encoding: (typeof r.encoding === 'string' && r.encoding) || 'UTF-8',
         cursorPos: cursorPos
       };
+      if (typeof attachTabContentAccessor === 'function') {
+        attachTabContentAccessor(tab, content);
+      }
       if (needsDiskHydration) tab.needsDiskHydration = true;
       if (Number.isInteger(r.contentRev) && r.contentRev >= 0) tab.contentRev = r.contentRev;
       if (typeof r.diskSig === 'string') tab.diskSig = r.diskSig;
