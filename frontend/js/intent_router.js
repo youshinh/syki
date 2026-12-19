@@ -182,6 +182,30 @@
     return updated;
   }
 
+  function normalizePromptText(text) {
+    return String(text || '').trim().slice(0, 60).replace(/\s+/g, ' ').toLowerCase();
+  }
+
+  function findSavedCorrection(rawInput, history) {
+    const target = normalizePromptText(rawInput);
+    if (!target || !Array.isArray(history) || history.length === 0) return null;
+    for (let i = history.length - 1; i >= 0; i--) {
+      const item = history[i];
+      if (!item || typeof item.correctedTo !== 'string' || !VALID_ROUTES.has(item.correctedTo)) continue;
+      if (normalizePromptText(item.text) === target) {
+        return {
+          route: item.correctedTo,
+          by: 'correction',
+          query: (item.correctedTo === 'search_semantic' || item.correctedTo === 'search_grep')
+            ? extractSearchQuery(rawInput)
+            : '',
+          historyId: item.id || ''
+        };
+      }
+    }
+    return null;
+  }
+
   function formatHistoryHint(history, maxItems) {
     const limit = typeof maxItems === 'number' && maxItems > 0 ? maxItems : 5;
     if (!Array.isArray(history) || history.length === 0) return '';
@@ -224,6 +248,18 @@
       return { route: 'ask_ai', by: 'bypass', query: '' };
     }
 
+    const history = loadHistory(o.storage);
+    const saved = findSavedCorrection(raw, history);
+    if (saved) {
+      const historyId = saved.historyId || recordIntent({
+        text: raw,
+        route: saved.route,
+        by: 'correction',
+        correctedTo: saved.route
+      }, o.storage);
+      return { route: saved.route, by: 'correction', query: saved.query, historyId };
+    }
+
     const fast = matchFastRule(raw, o.uiState);
     if (fast) {
       const historyId = recordIntent({ text: raw, route: fast.route, by: 'rule' }, o.storage);
@@ -234,7 +270,6 @@
       return { route: 'ask_ai', by: 'fallback', query: '' };
     }
 
-    const history = loadHistory(o.storage);
     const payload = buildDecisionPayload(raw, o.uiState, history, o.stripSecrets);
     let res = null;
     try {
@@ -298,6 +333,7 @@
     loadHistory,
     recordIntent,
     recordCorrection,
+    findSavedCorrection,
     formatHistoryHint,
     buildDecisionPayload,
     routeIntent

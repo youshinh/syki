@@ -1012,6 +1012,465 @@ function createSplitHarness(opts = {}) {
     assert.equal(h.statEncoding.textContent, 'UTF-8', 'openAgentPane must refresh status bar to primary tab');
   }
 
+  // 16. #context-menu edit actions target the right-clicked pane even when the opposite pane holds focus
+  {
+    const ctxSources = [
+      'function getTab(',
+      'function getActiveEditor(',
+      'function getActiveTab(',
+      'function getActivePaneTarget(',
+      'function getTabIdForEditor(',
+      'function insertDateAtCursor(',
+      'function resolveContextMenuEditor(',
+      'async function openContextMenuForTarget(',
+      'function bindDeferredContextMenuActions('
+    ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
+
+    function createContextMenuHarness(opts = {}) {
+      const tabA = { id: 'tab-a', title: 'Note A', content: 'Primary AAA', isDirty: false };
+      const tabB = { id: 'tab-b', title: 'Note B', content: 'Secondary BBB', isDirty: false };
+
+      const focusLog = [];
+      const selectLog = [];
+      const makeCtxEditor = (name, value, selStart, selEnd) => ({
+        name,
+        value,
+        selectionStart: selStart,
+        selectionEnd: selEnd,
+        focus() { focusLog.push(name); },
+        select() {
+          selectLog.push(name);
+          this.selectionStart = 0;
+          this.selectionEnd = this.value.length;
+        },
+        setSelectionRange(s, e) {
+          this.selectionStart = s;
+          this.selectionEnd = e;
+        }
+      });
+
+      const editorEl = makeCtxEditor('primary', opts.primaryValue ?? tabA.content, opts.primarySelStart ?? 0, opts.primarySelEnd ?? 7);
+      const editorSecondary = makeCtxEditor('secondary', opts.secondaryValue ?? tabB.content, opts.secondarySelStart ?? 0, opts.secondarySelEnd ?? 9);
+
+      const elements = new Map();
+      const makeBtn = (id) => {
+        const el = { id, onclick: null, classList: { add() {}, remove() {}, contains: () => false } };
+        elements.set(id, el);
+        return el;
+      };
+      [
+        'ctx-undo', 'ctx-redo', 'ctx-find', 'ctx-replace', 'ctx-goto-line', 'ctx-quick-pick',
+        'ctx-open-folder', 'ctx-llm-query', 'ctx-ai-correct', 'ctx-command-bar',
+        'ctx-convert-mermaid', 'ctx-mermaid-to-image', 'ctx-save-txt', 'ctx-copy-rich-text',
+        'ctx-cut', 'ctx-copy', 'ctx-paste', 'ctx-select-all', 'ctx-insert-date',
+        'ctx-toggle-preview', 'ctx-settings', 'ctx-zen', 'ctx-fullscreen', 'ctx-voice-input'
+      ].forEach(makeBtn);
+
+      const contextMenu = {
+        __sykiCtxBound: false,
+        classList: { add() {}, remove() {}, contains: () => false }
+      };
+
+      const copiedTexts = [];
+      const undoRedoCalls = [];
+      const inputCalls = [];
+      const insertCalls = [];
+      let clipboardText = opts.clipboardText ?? 'CLIP_TEXT';
+
+      const ctx = vm.createContext({
+        tabs: [tabA, tabB],
+        isSplitMode: true,
+        activePane: opts.activePane || 'primary',
+        secondaryViewMode: 'editor',
+        activeTabId: 'tab-a',
+        secondaryTabId: 'tab-b',
+        editorEl,
+        editorSecondary,
+        previewPane: null,
+        secondaryPreviewPane: null,
+        contextMenu,
+        tabContextMenu: null,
+        statusContextMenu: null,
+        ctxPreviewSide: null,
+        ctxOpenToSide: null,
+        ctxSaveAs: null,
+        contextMenuOpenSeq: 0,
+        contextMenuTargetEditor: null,
+        contextMenuTargetDrawWrap: null,
+        contextMenuTargetTabId: null,
+        agentBridge: null,
+        tabUndoHistory: {},
+        window: { getSelection: () => '' },
+        document: {
+          activeElement: opts.activePane === 'secondary' ? editorSecondary : editorEl,
+          getElementById: (id) => elements.get(id) || null,
+          execCommand() {}
+        },
+        navigator: {
+          clipboard: {
+            readText: async () => clipboardText
+          }
+        },
+        ensureAgentBridge: () => null,
+        ensureContextMenuHydrated: async () => contextMenu,
+        hideAllContextMenus() {},
+        forgetContextTabUnlessOnTab() {},
+        syncTabsSubmenu() {},
+        positionContextMenu() {},
+        applyTabUndoRedo(ed, dir) {
+          undoRedoCalls.push([ed === editorSecondary ? 'secondary' : 'primary', dir]);
+        },
+        copyTextToClipboard: async (text) => {
+          copiedTexts.push(text);
+          return true;
+        },
+        replaceRangeWithUndo(ed, start, end, replacement) {
+          ed.value = ed.value.slice(0, start) + replacement + ed.value.slice(end);
+          ed.selectionStart = start + replacement.length;
+          ed.selectionEnd = start + replacement.length;
+        },
+        insertTextWithUndo(text, targetEd) {
+          const ed = targetEd || ctx.getActiveEditor();
+          insertCalls.push([ed === editorSecondary ? 'secondary' : 'primary', text]);
+          const start = ed.selectionStart;
+          const end = ed.selectionEnd;
+          ed.value = ed.value.slice(0, start) + text + ed.value.slice(end);
+          ed.selectionStart = start + text.length;
+          ed.selectionEnd = start + text.length;
+        },
+        getFormattedDateTime: () => '2026-12-18 12:00',
+        onEditorInput(ed) {
+          inputCalls.push(ed === editorSecondary ? 'secondary' : (ed === editorEl ? 'primary' : 'default'));
+        },
+        openFindBar() {},
+        openGotoLineModal() {},
+        openQuickPick() {},
+        openFolder() {},
+        openInlinePromptBar() {},
+        triggerAICorrection() {},
+        openCommandBar() {},
+        convertSelectionToMermaid() {},
+        generateImageFromMermaid() {},
+        exportPlainText() {},
+        copyAsRichText() {},
+        togglePreview() {},
+        openSettings() {},
+        toggleZenMode() {},
+        toggleFullscreen() {},
+        refocusEditor() {},
+        triggerVoiceToggle() {}
+      });
+
+      vm.runInContext(
+        `${ctxSources}\nbindDeferredContextMenuActions();\nObject.assign(this, { openContextMenuForTarget, resolveContextMenuEditor, insertDateAtCursor });`,
+        ctx
+      );
+
+      return { ctx, editorEl, editorSecondary, elements, focusLog, selectLog, copiedTexts, undoRedoCalls, inputCalls, insertCalls };
+    }
+
+    // 16a. Primary holds focus; right-click on unfocused #editor-secondary routes all edit actions to secondary only
+    {
+      const h = createContextMenuHarness({
+        activePane: 'primary',
+        primaryValue: 'Primary AAA',
+        primarySelStart: 0,
+        primarySelEnd: 7,
+        secondaryValue: 'Secondary BBB',
+        secondarySelStart: 0,
+        secondarySelEnd: 9,
+        clipboardText: 'PASTED'
+      });
+
+      // ctx-select-all
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, h.editorSecondary);
+      h.elements.get('ctx-select-all').onclick();
+      assert.deepEqual(h.focusLog, ['secondary'], 'ctx-select-all must focus secondary editor');
+      assert.deepEqual(h.selectLog, ['secondary'], 'ctx-select-all must select secondary editor only');
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, null, 'contextMenuTargetEditor must be cleared after action');
+      assert.equal(h.editorEl.selectionEnd, 7, 'primary selection must remain untouched');
+
+      // ctx-undo & ctx-redo
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      h.elements.get('ctx-undo').onclick();
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, null);
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      h.elements.get('ctx-redo').onclick();
+      assert.deepEqual(h.undoRedoCalls, [['secondary', 'undo'], ['secondary', 'redo']]);
+
+      // ctx-copy reads secondary selection even when primary also has a selection
+      h.editorSecondary.setSelectionRange(0, 9);
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      h.elements.get('ctx-copy').onclick();
+      assert.deepEqual(h.copiedTexts, ['Secondary']);
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, null);
+
+      // ctx-cut mutates secondary only and calls onEditorInput(editorSecondary)
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      await h.elements.get('ctx-cut').onclick();
+      assert.equal(h.editorSecondary.value, ' BBB');
+      assert.equal(h.editorEl.value, 'Primary AAA', 'primary editor must remain untouched by secondary cut');
+      assert.deepEqual(h.inputCalls, ['secondary']);
+
+      // ctx-paste inserts into secondary only and calls onEditorInput(editorSecondary)
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      h.elements.get('ctx-paste').onclick();
+      await new Promise((r) => setImmediate(r));
+      assert.equal(h.editorSecondary.value, 'PASTED BBB');
+      assert.equal(h.editorEl.value, 'Primary AAA', 'primary editor must remain untouched by secondary paste');
+      assert.deepEqual(h.insertCalls[0], ['secondary', 'PASTED']);
+      assert.deepEqual(h.inputCalls, ['secondary', 'secondary']);
+
+      // ctx-insert-date inserts into secondary only and calls onEditorInput(editorSecondary)
+      await h.ctx.openContextMenuForTarget(h.editorSecondary, 100, 100, h.editorEl);
+      h.elements.get('ctx-insert-date').onclick();
+      assert.equal(h.editorSecondary.value, 'PASTED2026-12-18 12:00 BBB');
+      assert.equal(h.editorEl.value, 'Primary AAA', 'primary editor must remain untouched by secondary insert-date');
+      assert.deepEqual(h.insertCalls[1], ['secondary', '2026-12-18 12:00']);
+      assert.deepEqual(h.inputCalls, ['secondary', 'secondary', 'secondary']);
+
+      // Subsequent action without right-click falls back to activePane (primary)
+      h.elements.get('ctx-undo').onclick();
+      assert.deepEqual(h.undoRedoCalls[2], ['primary', 'undo']);
+    }
+
+    // 16b. Reverse direction: secondary holds focus; right-click on primary targets primary only
+    {
+      const h = createContextMenuHarness({
+        activePane: 'secondary',
+        primaryValue: 'Primary AAA',
+        primarySelStart: 0,
+        primarySelEnd: 7,
+        secondaryValue: 'Secondary BBB',
+        secondarySelStart: 0,
+        secondarySelEnd: 9
+      });
+
+      await h.ctx.openContextMenuForTarget(h.editorEl, 50, 50, h.editorSecondary);
+      h.elements.get('ctx-select-all').onclick();
+      assert.deepEqual(h.focusLog, ['primary']);
+      assert.deepEqual(h.selectLog, ['primary']);
+      assert.equal(h.editorSecondary.selectionEnd, 9);
+    }
+
+    // 16c. Image-drawing context-menu shortcuts remain intact and clear contextMenuTargetEditor
+    {
+      const h = createContextMenuHarness({ activePane: 'primary' });
+      const drawCalls = [];
+      const drawWrap = {
+        _imgDrawCut() { drawCalls.push('cut'); },
+        _imgDrawCopy() { drawCalls.push('copy'); },
+        _imgDrawPaste() { drawCalls.push('paste'); }
+      };
+
+      h.ctx.contextMenuTargetEditor = h.editorSecondary;
+      h.ctx.contextMenuTargetDrawWrap = drawWrap;
+      await h.elements.get('ctx-cut').onclick();
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, null);
+
+      h.ctx.contextMenuTargetEditor = h.editorSecondary;
+      h.ctx.contextMenuTargetDrawWrap = drawWrap;
+      h.elements.get('ctx-copy').onclick();
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, null);
+
+      h.ctx.contextMenuTargetEditor = h.editorSecondary;
+      h.ctx.contextMenuTargetDrawWrap = drawWrap;
+      h.elements.get('ctx-paste').onclick();
+      assert.strictEqual(h.ctx.contextMenuTargetEditor, null);
+
+      assert.deepEqual(drawCalls, ['cut', 'copy', 'paste']);
+    }
+  }
+
+  // 17. #editor-secondary input/click/keyup listeners wire IME Guardian and delegate to onEditorInput
+  {
+    const secSources = [
+      'function getTab(',
+      'function getActiveEditor(',
+      'function onEditorInput(',
+      'function updateImeGuardianFenceCacheOnInput(',
+      'function bindSecondaryEditorListeners('
+    ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
+
+    function createSecondaryImeHarness(opts = {}) {
+      const tabA = Object.assign({ id: 'tab-a', title: 'Note A', path: 'C:\\a.md', content: 'Primary', isDirty: false }, opts.tabA || {});
+      const tabB = Object.assign({ id: 'tab-b', title: 'Note B', path: 'C:\\b.md', content: '```js\nconst x = 1;\n```', isDirty: false }, opts.tabB || {});
+
+      const listeners = new Map();
+      const editorEl = makeEditor(opts.primaryValue ?? tabA.content, 0, 0);
+      const editorSecondary = Object.assign(
+        makeEditor(opts.secondaryValue ?? tabB.content, opts.secondarySelStart ?? 10, opts.secondarySelEnd ?? 10),
+        {
+          addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, []);
+            listeners.get(type).push(fn);
+          }
+        }
+      );
+
+      const fenceEdits = [];
+      const imeSyncCalls = [];
+      let ambientCalls = 0;
+      let cursorAuraCalls = 0;
+      const liveLoopSyncTabs = [];
+      let mirrorCount = 0;
+
+      const ctx = vm.createContext({
+        tabs: opts.tabs || [tabA, tabB],
+        isSplitMode: true,
+        activePane: 'secondary',
+        secondaryViewMode: 'editor',
+        activeTabId: opts.activeTabId || tabA.id,
+        secondaryTabId: opts.secondaryTabId || tabB.id,
+        isPreviewMode: false,
+        isComposing: false,
+        isApplyingUndoRedo: false,
+        isMirroringEditor: false,
+        lastLineCountText: null,
+        cachedSecondaryScrollTop: 0,
+        lastSyncedSecondaryGutterScrollTop: 0,
+        pendingBeforeInput: new WeakMap(),
+        pendingCompositionSnap: new WeakMap(),
+        suppressAutoHistoryDepth: 0,
+        editorEl,
+        editorSecondary,
+        secondaryLineNumbers: null,
+        findReplaceBar: null,
+        tabUndoHistory: null,
+        window: {},
+        imeGuardianInstance: {
+          _fenceText: '```js\nconst x = 1\n```',
+          applySimpleEdit(newText, pos, delLen, inserted) {
+            fenceEdits.push({ newText, pos, delLen, inserted });
+          },
+          invalidateFenceCache() {
+            fenceEdits.push({ invalidated: true });
+          }
+        },
+        agentBridge: {
+          scheduleLiveLoopInstructionSync(tab) { liveLoopSyncTabs.push(tab ? tab.id : null); },
+          flushPendingLoopNoteSyncs() {},
+          handleEditorClick: () => false
+        },
+        captureBeforeInputHint() {},
+        handleZenkakuGuardOnCompositionEnd: () => false,
+        recordAutoHistory() {},
+        patchTabItem() {},
+        syncAutoTitleFromHead() {},
+        mirrorEditorText(dst, src) {
+          mirrorCount++;
+          ctx.isMirroringEditor = true;
+          try {
+            dst.value = src.value;
+            // Simulate a synthetic re-entrant input event during mirroring to verify loop guard
+            for (const fn of (listeners.get('input') || [])) {
+              fn({ inputType: 'insertText', data: '!' });
+            }
+          } finally {
+            ctx.isMirroringEditor = false;
+          }
+        },
+        scheduleUpdateLineNumbers() {},
+        scheduleUpdateSecondaryLineNumbers() {},
+        scheduleUpdateStatusBar() {},
+        triggerAmbientContextDebounced() { ambientCalls++; },
+        armAutoSave() {},
+        saveSessionDebounced() {},
+        debouncedLivePreview() {},
+        triggerAutocompleteDebounced() {},
+        syncCodeBlockIMEMode(ed) {
+          imeSyncCalls.push(ed === editorSecondary ? 'secondary' : (ed === editorEl ? 'primary' : 'other'));
+        },
+        scheduleMemoryTrim() {},
+        triggerCursorAuraDebounced() { cursorAuraCalls++; },
+        hideCursorAura() {},
+        scheduleResetLayoutContainerScrolls() {},
+        resetLayoutContainerScrolls() {},
+        updatePaneFocusClasses() {},
+        searchMatches() {},
+        warmEditorToolsLazily() {},
+        handleUndoRedoKeydown: () => false,
+        handleEditorSmartKeydown: () => false,
+        applyTabIndent() {},
+        handleEditorPaste() {}
+      });
+
+      vm.runInContext(`${secSources}\nbindSecondaryEditorListeners();`, ctx);
+
+      const dispatch = (type, event) => {
+        for (const fn of (listeners.get(type) || [])) {
+          fn(event);
+        }
+      };
+
+      return { ctx, tabA, tabB, editorEl, editorSecondary, dispatch, fenceEdits, imeSyncCalls, liveLoopSyncTabs, getAmbientCalls: () => ambientCalls, getCursorAuraCalls: () => cursorAuraCalls, getMirrorCount: () => mirrorCount };
+    }
+
+    // 17a. input on #editor-secondary updates fence cache, delegates to onEditorInput, syncs IME, triggers ambient context & aura
+    {
+      const h = createSecondaryImeHarness({
+        secondaryValue: '```js\nconst x = 1;\n```',
+        secondarySelStart: 18,
+        secondarySelEnd: 18
+      });
+
+      h.dispatch('input', { inputType: 'insertText', data: ';' });
+
+      assert.equal(h.fenceEdits.length, 1, 'updateImeGuardianFenceCacheOnInput must run on secondary input');
+      assert.equal(h.fenceEdits[0].inserted, ';');
+      assert.equal(h.tabB.content, '```js\nconst x = 1;\n```');
+      assert.equal(h.tabB.isDirty, true);
+      assert.deepEqual(h.imeSyncCalls, ['secondary'], 'onEditorInput must invoke syncCodeBlockIMEMode(editorSecondary)');
+      assert.equal(h.getAmbientCalls(), 1, 'onEditorInput must invoke triggerAmbientContextDebounced()');
+      assert.deepEqual(h.liveLoopSyncTabs, ['tab-b']);
+      assert.equal(h.getCursorAuraCalls(), 1);
+    }
+
+    // 17b. Same-tab mirroring in #editor-secondary mirrors to #editor without recursive input loops
+    {
+      const sharedTab = { id: 'tab-shared', title: 'Shared', path: 'C:\\s.md', content: 'old', isDirty: false };
+      const h = createSecondaryImeHarness({
+        tabs: [sharedTab],
+        activeTabId: 'tab-shared',
+        secondaryTabId: 'tab-shared',
+        primaryValue: 'old',
+        secondaryValue: 'new!',
+        secondarySelStart: 4,
+        secondarySelEnd: 4
+      });
+
+      h.dispatch('input', { inputType: 'insertText', data: '!' });
+
+      assert.equal(h.editorEl.value, 'new!', 'same-tab edit in secondary must mirror to primary');
+      assert.equal(h.getMirrorCount(), 1, 'mirroring must not cause recursive input loops');
+      assert.deepEqual(h.imeSyncCalls, ['secondary']);
+    }
+
+    // 17c. click and navigation-key keyup on #editor-secondary call syncCodeBlockIMEMode(editorSecondary)
+    {
+      const h = createSecondaryImeHarness();
+
+      h.dispatch('click', {});
+      assert.deepEqual(h.imeSyncCalls, ['secondary'], 'click on secondary editor must call syncCodeBlockIMEMode(editorSecondary)');
+
+      for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown']) {
+        h.dispatch('keyup', { key });
+      }
+      assert.equal(h.imeSyncCalls.length, 9, 'each navigation keyup must call syncCodeBlockIMEMode(editorSecondary)');
+      assert.ok(h.imeSyncCalls.every((x) => x === 'secondary'));
+
+      // Non-navigation keyup must not redundantly call syncCodeBlockIMEMode
+      h.dispatch('keyup', { key: 'a' });
+      assert.equal(h.imeSyncCalls.length, 9, 'non-navigation keyup must not call syncCodeBlockIMEMode');
+
+      // Composing keyup must bail out
+      h.ctx.isComposing = true;
+      h.dispatch('keyup', { key: 'ArrowRight' });
+      assert.equal(h.imeSyncCalls.length, 9, 'composing keyup must not call syncCodeBlockIMEMode');
+    }
+  }
+
   console.log('All split-pane targeting regression tests passed.');
 })().catch((err) => {
   console.error(err);

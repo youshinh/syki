@@ -1685,13 +1685,22 @@ body[data-view="pair"] .secondary-editor-pane {
   white-space: pre;
   user-select: none;
   overflow: hidden;
-}
-#line-numbers {
   contain: layout style paint;
 }
-#line-numbers > div:not(.result-accent) {
+#line-numbers > div:not(.result-accent):not(.syki-gutter-viewport) {
   content-visibility: auto;
   contain-intrinsic-size: auto 22400px;
+}
+.syki-gutter-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100%;
+  padding: 0 6px;
+  pointer-events: none;
+  contain: layout style size;
+  will-change: transform;
 }
 
 /* The bars of result blocks (updateResultAccent in app.js): one overlay per gutter, made only when the note has a
@@ -1844,6 +1853,7 @@ body[data-view="pair"] .secondary-editor-pane {
   left: 0;
   right: 0;
   pointer-events: none;
+  contain: layout style;
   will-change: transform;
 }
 
@@ -1852,6 +1862,7 @@ body[data-view="pair"] .secondary-editor-pane {
   word-wrap: break-word;
   overflow-wrap: break-word;
   tab-size: inherit;
+  contain: layout style;
 }
 
 .syki-ve-comp {
@@ -3934,13 +3945,44 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   gap: 2px;
   margin-bottom: 8px;
 }
+.pii-dict-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
 .pii-dict-title {
   font-size: 12px;
   color: var(--text-main);
 }
+.pii-dict-save-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
 .pii-dict-hint {
   font-size: 11px;
   color: var(--text-muted);
+}
+.pii-filter-local-box {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+.pii-filter-local-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pii-filter-local-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
 }
 .pii-dict-add-row {
   display: flex;
@@ -7221,6 +7263,90 @@ body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
   color: var(--text-error-hover);
 }
 
+.agent-launcher-pending {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--accent-active-bg);
+  border: 1px solid var(--accent-color);
+  color: var(--text-main);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.agent-launcher-pending-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.agent-launcher-pending-title {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.agent-launcher-pending-text {
+  color: var(--text-main);
+  word-break: break-word;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.agent-launcher-pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.agent-launcher-pending-copy {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-btn);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.agent-launcher-pending-copy:hover {
+  border-color: var(--accent-color);
+}
+
+.agent-launcher-pending-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.agent-launcher-pending-dismiss:hover {
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+
 .agent-launcher-label {
   font-size: 11px;
   font-weight: 600;
@@ -7317,6 +7443,46 @@ body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
 }
 
 .agent-preset-guidance-cmd.hidden {
+  display: none;
+}
+
+.agent-preset-guidance-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.agent-preset-guidance-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border-button);
+  background-color: var(--bg-btn);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.agent-preset-guidance-btn:hover {
+  background-color: var(--bg-btn-hover);
+  color: var(--text-active);
+}
+
+.agent-preset-guidance-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.agent-preset-guidance-btn.hidden {
   display: none;
 }
 
@@ -7652,6 +7818,11 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-tab);
+  color: var(--text-muted);
+}
+
+.agent-history-unavailable {
+  border: 1px solid var(--border-color);
   color: var(--text-muted);
 }
 

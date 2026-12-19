@@ -14,22 +14,24 @@ const RENAMED_RETRY_BACKOFF_MS: [u64; 5] = [5, 10, 20, 40, 80];
 
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 thread_local! {
     static TEST_SYNC_ALL_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg(test)]
-pub(crate) fn reset_sync_all_count() {
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn reset_sync_all_count() {
     TEST_SYNC_ALL_COUNT.with(|c| c.set(0));
 }
 
-#[cfg(test)]
-pub(crate) fn sync_all_count() -> usize {
+#[cfg(any(test, feature = "test-helpers"))]
+#[doc(hidden)]
+pub fn sync_all_count() -> usize {
     TEST_SYNC_ALL_COUNT.with(|c| c.get())
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-helpers"))]
 fn record_sync_all() {
     TEST_SYNC_ALL_COUNT.with(|c| c.set(c.get() + 1));
 }
@@ -71,7 +73,7 @@ fn attempt_write_and_rename(
         .map_err(|err| (err, false))?;
     let write_result = if sync {
         file.write_all(data).and_then(|_| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-helpers"))]
             record_sync_all();
             file.sync_all()
         })
@@ -82,7 +84,7 @@ fn attempt_write_and_rename(
         Ok(()) => {}
         Err(err) => {
             if sync {
-                #[cfg(test)]
+                #[cfg(any(test, feature = "test-helpers"))]
                 record_sync_all();
                 let _ = file.sync_all();
             }

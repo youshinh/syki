@@ -36,7 +36,7 @@ export default {
 
     t.step('in the editor neither printer button is there');
     assert.equal(await display('#btn-preview-print'), 'none');
-    assert.equal(await s.ev("document.getElementById('btn-secondary-print').hidden"), true, 'the side pane is closed, and so is its button');
+    assert.equal(await s.ev("(function () { var e = document.getElementById('btn-secondary-print'); return !e || e.hidden; })()"), true, 'the side pane is closed, and so is its button');
 
     t.step('the preview opened beside the editor has the button in its header (and the full preview\'s button is still not there)');
     await s.key('v', { ctrl: true, alt: true });

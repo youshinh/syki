@@ -367,6 +367,43 @@ fn uses_sherpa_onnx(model_id: &str) -> bool {
     model_id == "nemotron-3.5-asr-ja-dialogue"
 }
 
+fn haas_v15_extra_args(model_id: &str, model_path: &Path, cfg: &Value) -> Vec<String> {
+    let file_lower = model_path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_haas_v15 = model_id.starts_with("haas-ja-v1.5")
+        || (file_lower.contains("haas-") && file_lower.contains("v1.5"));
+    if !is_haas_v15 {
+        return Vec::new();
+    }
+    let mut args = Vec::new();
+    if let Some(mode) = cfg
+        .pointer("/whisper/transcriptMode")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+    {
+        if matches!(mode, "verbatim" | "intended") {
+            args.push("--transcript-mode".to_string());
+            args.push(mode.to_string());
+        }
+    }
+    if let Some(voice_path) = cfg
+        .pointer("/whisper/focusVoicePath")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if Path::new(voice_path).is_file() {
+            args.push("--add-voice".to_string());
+            args.push(format!("focus={voice_path}"));
+            args.push("--voice".to_string());
+            args.push("focus".to_string());
+        }
+    }
+    args
+}
+
 fn uses_speech_cpp(model_id: &str, cfg: &Value) -> bool {
     if model_id.starts_with("haas-") {
         return true;
@@ -1757,6 +1794,9 @@ pub fn transcribe_local_with_config(
             .unwrap_or(false)
         {
             cmd.arg("--timestamps");
+        }
+        for arg in haas_v15_extra_args(&mid, &model_path, cfg) {
+            cmd.arg(arg);
         }
         cmd.args(["--device", "cpu", "--format", "json"]);
         if threads > 0 {
@@ -4795,5 +4835,42 @@ mod tests {
             extract_generate_content_text(&resp),
             "前半の文字起こし。後半の文字起こし。"
         );
+    }
+
+    #[test]
+    fn haas_v15_extra_args_applies_transcript_mode_and_focus_voice_only_for_v15() {
+        let tmp =
+            std::env::temp_dir().join(format!("syki_haas_v15_test_{}.gguf", std::process::id()));
+        std::fs::write(&tmp, b"voice").expect("create temp voice file");
+        let v15_path = Path::new("Haas-629M-ja-v1.5-Q8_0.gguf");
+        let v10_path = Path::new("Haas-616M-ja-v1.0-Q8_0.gguf");
+
+        let cfg = json!({
+            "whisper": {
+                "transcriptMode": "intended",
+                "focusVoicePath": tmp.to_string_lossy()
+            }
+        });
+
+        let v10_args = haas_v15_extra_args("haas-ja-v1.0-q8_0", v10_path, &cfg);
+        assert!(v10_args.is_empty(), "v1.0 must not receive v1.5 flags");
+
+        let v15_args = haas_v15_extra_args("custom-path", v15_path, &cfg);
+        assert_eq!(
+            v15_args,
+            vec![
+                "--transcript-mode".to_string(),
+                "intended".to_string(),
+                "--add-voice".to_string(),
+                format!("focus={}", tmp.to_string_lossy()),
+                "--voice".to_string(),
+                "focus".to_string(),
+            ]
+        );
+
+        let invalid_mode_cfg = json!({ "whisper": { "transcriptMode": "bogus" } });
+        assert!(haas_v15_extra_args("haas-ja-v1.5-q8_0", v15_path, &invalid_mode_cfg).is_empty());
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }
