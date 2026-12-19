@@ -8627,16 +8627,16 @@
       }
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
+    const hashMismatch = (notify) => {
+      const alreadyNotified = Boolean(notify && typeof showMessage === 'function');
+      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000);
+      return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
+    };
     const previewHash = computePayloadFnv1a64(res.maskedText);
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
       if (!previewHash || verifiedAutoHash !== previewHash) {
-        let alreadyNotified = false;
-        if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
-          showMessage(t('piiHashMismatch'), 5000);
-          alreadyNotified = true;
-        }
-        return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
+        return hashMismatch(!(opts && opts.nonInteractive));
       }
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
@@ -8688,12 +8688,7 @@
         return { prompt: raw, mappings: null, cancelled: true };
       }
       if (computePayloadFnv1a64(res.maskedText) !== previewHash) {
-        let alreadyNotified = false;
-        if (typeof showMessage === 'function') {
-          showMessage(t('piiHashMismatch'), 5000);
-          alreadyNotified = true;
-        }
-        return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
+        return hashMismatch(true);
       }
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'ask');
       return { prompt: res.maskedText, mappings, cancelled: false, piiSummary };
@@ -8703,12 +8698,7 @@
     }
     const verifiedSendHash = computePayloadFnv1a64(modalResult.maskedText);
     if (!modalResult.previewHash || modalResult.previewHash !== modalResult.sendHash || modalResult.previewHash !== verifiedSendHash) {
-      let alreadyNotified = false;
-      if (typeof showMessage === 'function') {
-        showMessage(t('piiHashMismatch'), 5000);
-        alreadyNotified = true;
-      }
-      return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
+      return hashMismatch(true);
     }
     const irreversibleCount = Math.max(0, res.hitCount - (Array.isArray(res.mappings) ? res.mappings.reduce((acc, m) => acc + (m.count || 0), 0) : 0));
     const activeMappedCount = Array.isArray(modalResult.mappings) ? modalResult.mappings.reduce((acc, m) => acc + (m.count || 1), 0) : 0;
@@ -8833,15 +8823,12 @@
     const cfg = llmCfg || (config && config.text) || {};
     preparePromptWithPiiMaskAsync(promptPayload, cfg).then((piiRes) => {
       if (piiRes && piiRes.cancelled) {
-        if (piiRes.failClosed) {
-          window.__onLLMResult(reqId, '', piiRes.error || t('errCodePiiInferenceFailed'), {
-            suppressToast: Boolean(piiRes.alreadyNotified)
-          });
-        } else {
-          window.__onLLMResult(reqId, '', t('piiSendCancelled'), {
-            suppressToast: Boolean(piiRes.alreadyNotified)
-          });
-        }
+        window.__onLLMResult(
+          reqId,
+          '',
+          piiRes.failClosed ? (piiRes.error || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
+          { suppressToast: Boolean(piiRes.alreadyNotified) }
+        );
         return;
       }
       const reqInfo = pendingLLMRequests.get(reqId);
@@ -15844,15 +15831,12 @@ OUTPUT FORMAT:
     if (window.backend && window.backend.generateImageAsync) {
       preparePromptWithPiiMaskAsync(imageGenPrompt, imageConfig).then((piiImg) => {
         if (piiImg && piiImg.cancelled) {
-          if (piiImg.failClosed) {
-            window.__onLLMResult(reqId, '', piiImg.error || t('errCodePiiInferenceFailed'), {
-              suppressToast: Boolean(piiImg.alreadyNotified)
-            });
-          } else {
-            window.__onLLMResult(reqId, '', t('piiSendCancelled'), {
-              suppressToast: Boolean(piiImg.alreadyNotified)
-            });
-          }
+          window.__onLLMResult(
+            reqId,
+            '',
+            piiImg.failClosed ? (piiImg.error || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
+            { suppressToast: Boolean(piiImg.alreadyNotified) }
+          );
           return;
         }
         let finalPrompt = piiImg ? piiImg.prompt : imageGenPrompt;
@@ -25032,38 +25016,31 @@ OUTPUT FORMAT:
   }
 
   function syncGlobalShortcutsOnSave(prevShortcut, prevQuickCapture, afterSavePromise) {
+    const b = window.backend;
     const curShortcut = (config.shortcuts && config.shortcuts.globalSummon) || DEFAULT_SHORTCUTS.globalSummon;
     const curQuickCapture = quickCaptureShortcutOf(config.shortcuts);
     const tasks = [];
-    if (curShortcut !== prevShortcut && window.backend && window.backend.updateGlobalShortcut) {
-      tasks.push(
-        Promise.resolve(window.backend.updateGlobalShortcut(curShortcut))
-          .then((ok) => ({ key: 'globalSummon', prev: prevShortcut, failed: ok === false }))
-          .catch((err) => {
-            console.warn('updateGlobalShortcut failed:', err);
-            return { key: 'globalSummon', prev: prevShortcut, failed: false };
-          })
-      );
+    for (const [key, cur, prev, method] of [
+      ['globalSummon', curShortcut, prevShortcut, 'updateGlobalShortcut'],
+      ['quickCapture', curQuickCapture, prevQuickCapture, 'updateQuickCaptureShortcut']
+    ]) {
+      if (cur !== prev && b && b[method]) {
+        tasks.push(
+          Promise.resolve(b[method](cur))
+            .then((ok) => ({ key, prev, failed: ok === false }))
+            .catch((err) => {
+              console.warn(method + ' failed:', err);
+              return { key, prev, failed: false };
+            })
+        );
+      }
     }
-    if (curQuickCapture !== prevQuickCapture && window.backend && window.backend.updateQuickCaptureShortcut) {
-      tasks.push(
-        Promise.resolve(window.backend.updateQuickCaptureShortcut(curQuickCapture))
-          .then((ok) => ({ key: 'quickCapture', prev: prevQuickCapture, failed: ok === false }))
-          .catch((err) => {
-            console.warn('updateQuickCaptureShortcut failed:', err);
-            return { key: 'quickCapture', prev: prevQuickCapture, failed: false };
-          })
-      );
-    }
-    if (tasks.length === 0) return Promise.resolve({ reverted: [], saved: true });
+    if (!tasks.length) return Promise.resolve({ reverted: [], saved: true });
     return Promise.all(tasks).then((results) => {
       const reverted = results.filter((r) => r && r.failed);
-      if (reverted.length === 0) return { reverted: [], saved: true };
-      if (config.shortcuts) {
-        reverted.forEach((r) => {
-          config.shortcuts[r.key] = r.prev;
-        });
-      }
+      if (!reverted.length) return { reverted: [], saved: true };
+      const revertedKeys = reverted.map((r) => r.key);
+      if (config.shortcuts) reverted.forEach((r) => { config.shortcuts[r.key] = r.prev; });
       clearShortcutParseCache();
       renderShortcutsTable();
       updateShortcutLabels();
@@ -25072,14 +25049,12 @@ OUTPUT FORMAT:
           try {
             if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
           } catch (e) {}
-          return { reverted: reverted.map((r) => r.key), saved: false };
+          return { reverted: revertedKeys, saved: false };
         }
         return savePersistentConfig().then((saved) => {
-          if (saved !== false) {
-            showMessage(t('globalShortcutRegisterFailed'), 5000, { important: true });
-          }
-          return { reverted: reverted.map((r) => r.key), saved };
-        }).catch(() => ({ reverted: reverted.map((r) => r.key), saved: false }));
+          if (saved !== false) showMessage(t('globalShortcutRegisterFailed'), 5000, { important: true });
+          return { reverted: revertedKeys, saved };
+        }).catch(() => ({ reverted: revertedKeys, saved: false }));
       });
     });
   }
