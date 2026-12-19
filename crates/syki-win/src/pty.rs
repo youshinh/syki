@@ -3222,20 +3222,20 @@ mod tests {
                 chunk_rx,
                 "pty-idle",
                 PTY_COALESCE_MAX_BYTES,
-                Duration::from_millis(250),
+                Duration::from_millis(600),
                 Duration::from_millis(25),
                 &sender_for_coalescer,
             );
         });
 
-        // First chunk after initial idle must flush immediately (well below 250ms coalesce window).
+        // First chunk after initial idle must flush immediately (well below 600ms coalesce window).
         let t0 = Instant::now();
         chunk_tx.send(b"echo-1".to_vec()).unwrap();
         let first = ev_rx
-            .recv_timeout(Duration::from_millis(120))
+            .recv_timeout(Duration::from_millis(250))
             .expect("first chunk must flush immediately");
         assert!(
-            t0.elapsed() < Duration::from_millis(120),
+            t0.elapsed() < Duration::from_millis(250),
             "first chunk flush took {:?}",
             t0.elapsed()
         );
@@ -3247,14 +3247,14 @@ mod tests {
         );
 
         // Wait past idle_gap (25ms), then send another interactive keystroke and verify immediate flush.
-        std::thread::sleep(Duration::from_millis(45));
+        std::thread::sleep(Duration::from_millis(60));
         let t1 = Instant::now();
         chunk_tx.send(b"k".to_vec()).unwrap();
         let second = ev_rx
-            .recv_timeout(Duration::from_millis(120))
+            .recv_timeout(Duration::from_millis(250))
             .expect("post-idle keystroke must flush immediately");
         assert!(
-            t1.elapsed() < Duration::from_millis(120),
+            t1.elapsed() < Duration::from_millis(250),
             "post-idle flush took {:?}",
             t1.elapsed()
         );

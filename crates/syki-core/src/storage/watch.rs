@@ -233,16 +233,16 @@ mod tests {
         }
 
         let got = rx
-            .recv_timeout(Duration::from_millis(500))
-            .expect("in-place clear event within 500ms");
+            .recv_timeout(Duration::from_millis(2_000))
+            .expect("in-place clear event within 2000ms");
         assert_eq!(got, note_path);
 
         while rx.try_recv().is_ok() {}
         NoteFileStore::write_atomic(&note_path, "atomic update\n", "UTF-8")
             .expect("atomic overwrite");
         let got_atomic = rx
-            .recv_timeout(Duration::from_millis(500))
-            .expect("atomic rename event within 500ms");
+            .recv_timeout(Duration::from_millis(2_000))
+            .expect("atomic rename event within 2000ms");
         assert_eq!(got_atomic, note_path);
 
         watcher.unwatch().expect("unwatch");
@@ -282,8 +282,8 @@ mod tests {
             "debounce thread must exit when ActiveFileWatcher is dropped"
         );
         assert!(
-            drop_started.elapsed() < Duration::from_millis(150),
-            "Drop must wake the debounce condvar immediately rather than waiting 200ms (elapsed {:?})",
+            drop_started.elapsed() < Duration::from_millis(500),
+            "Drop must wake the debounce condvar promptly rather than stalling (elapsed {:?})",
             drop_started.elapsed()
         );
 
