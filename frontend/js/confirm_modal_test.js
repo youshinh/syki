@@ -623,6 +623,50 @@ test('confirmSaveFailure offers Save as UTF-8 / Save as / Cancel for encoding_lo
   assert.equal(await p3, 'cancel');
 });
 
+test('confirmSaveFailure enforces DOM button order matching visual order and restores default order on cleanup', async () => {
+  const h = createHarness();
+  const footerOrder = () => h.el('confirm-modal-footer').children.map((c) => c.id);
+
+  // Hydrate first via a quick confirm, then scramble footer order to simulate prior reordering.
+  const p0 = h.confirmSaveFailure({ title: 'a.md', saveError: 'EACCES' });
+  await h.flushMicrotasks();
+  h.el('confirm-modal-cancel').click();
+  await p0;
+
+  const footer = h.el('confirm-modal-footer');
+  footer.appendChild(h.el('confirm-modal-save'));
+  footer.appendChild(h.el('confirm-modal-cancel'));
+  footer.appendChild(h.el('confirm-modal-ok'));
+  footer.appendChild(h.el('confirm-modal-dontsave'));
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-save',
+    'confirm-modal-cancel',
+    'confirm-modal-ok',
+    'confirm-modal-dontsave',
+  ]);
+
+  const p1 = h.confirmSaveFailure({
+    title: 'report.md',
+    saveError: 'EACCES: permission denied',
+  });
+  await h.flushMicrotasks();
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-cancel',
+    'confirm-modal-dontsave',
+    'confirm-modal-save',
+    'confirm-modal-ok',
+  ]);
+
+  h.el('confirm-modal-cancel').click();
+  assert.equal(await p1, 'cancel');
+  assert.deepEqual(footerOrder(), [
+    'confirm-modal-cancel',
+    'confirm-modal-dontsave',
+    'confirm-modal-save',
+    'confirm-modal-ok',
+  ]);
+});
+
 test('confirmDiskConflict renders compact diff summary and cleans it up on close', async () => {
   const h = createHarness();
   const diff = {

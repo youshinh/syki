@@ -139,7 +139,7 @@
 
 /* Settings v1.2.0: cross-tab search, section cards, status badges, and AI override folds */
 .settings-search-bar {
-  padding: 8px 24px 10px;
+  padding: 8px var(--modal-pad-x) 10px;
   border-bottom: 1px solid var(--panel-line);
   flex-shrink: 0;
 }
@@ -508,26 +508,32 @@ body.high-contrast .ai-cloud-chip {
     white-space: normal;
     word-break: break-word;
   }
+  #settings-modal,
+  #about-modal {
+    --modal-pad-x: 14px;
+    --modal-pad-y: 18px;
+  }
   #settings-modal .modal-header {
-    padding: 0 12px 0 14px;
+    padding: var(--modal-header-pad-y) calc(var(--modal-pad-x) - var(--modal-close-inset)) var(--modal-header-pad-y) var(--modal-pad-x);
     gap: 8px;
   }
   #settings-modal .settings-search-bar {
-    padding: 8px 14px 10px;
+    padding: 8px var(--modal-pad-x) 10px;
   }
   .settings-tabs {
     flex-wrap: wrap;
     height: auto;
     overflow-x: visible;
     gap: 6px 14px;
-    padding: 8px 14px 6px;
+    padding: 8px var(--modal-pad-x) 6px;
   }
   .settings-tab-btn {
     padding: 4px 0;
     margin-bottom: 0;
   }
-  #settings-modal .modal-body {
-    padding: 12px 14px 18px;
+  #settings-modal .modal-body,
+  #about-body {
+    padding: 12px var(--modal-pad-x) var(--modal-pad-y);
   }
   #settings-modal .form-row {
     flex-direction: column;
@@ -670,7 +676,7 @@ body.high-contrast .ai-cloud-chip {
 #settings-modal .modal-footer.settings-modal-footer {
   min-height: 56px;
   height: auto;
-  padding: 10px 24px;
+  padding: 10px var(--modal-pad-x);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -750,7 +756,7 @@ body.high-contrast .ai-cloud-chip {
 
 @media (max-width: 640px) {
   #settings-modal .modal-footer.settings-modal-footer {
-    padding: 10px 14px;
+    padding: 10px var(--modal-pad-x);
   }
 }
 
@@ -1311,12 +1317,6 @@ body.high-contrast .ai-cloud-chip {
   max-height: 78vh;
   display: flex;
   flex-direction: column;
-}
-
-.modal-header-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
 }
 
 .ai-activity-modal-body {

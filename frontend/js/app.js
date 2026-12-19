@@ -9364,12 +9364,6 @@
     header.className = 'modal-header';
     const heading = document.createElement('h2');
     heading.textContent = t('aiHistoryModalTitle') || 'AI Activity & Error Log';
-    const btnRow = document.createElement('div');
-    btnRow.className = 'modal-header-actions';
-    const clearBtn = document.createElement('button');
-    clearBtn.type = 'button';
-    clearBtn.className = 'btn-secondary btn-sm';
-    clearBtn.textContent = t('aiHistoryClear') || 'Clear';
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'btn-icon modal-close';
@@ -9377,10 +9371,16 @@
     closeBtn.title = closeLabel;
     closeBtn.setAttribute('aria-label', closeLabel);
     closeBtn.textContent = '✕';
-    btnRow.appendChild(clearBtn);
-    btnRow.appendChild(closeBtn);
     header.appendChild(heading);
-    header.appendChild(btnRow);
+    header.appendChild(closeBtn);
+
+    const footer = document.createElement('div');
+    footer.className = 'modal-footer';
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn-secondary';
+    clearBtn.textContent = t('aiHistoryClear') || 'Clear';
+    footer.appendChild(clearBtn);
 
     const body = document.createElement('div');
     body.className = 'modal-body ai-activity-modal-body';
@@ -9467,6 +9467,7 @@
     document.addEventListener('keydown', onKey);
     box.appendChild(header);
     box.appendChild(body);
+    box.appendChild(footer);
     overlay.appendChild(box);
     document.body.appendChild(overlay);
   }
@@ -10167,6 +10168,8 @@
           els.cancel.classList.remove('hidden');
           els.cancel.style.display = '';
         }
+        // DOM order matches visual order (Cancel | secondary | primary) so keyboard Tab follows left-to-right.
+        reorderConfirmFooterButtons([els.cancel, els.dontSave, els.save, els.ok]);
         els.modal.classList.add('confirm-save-failure');
       },
       buttons(els, cleanup) {
@@ -10177,6 +10180,7 @@
         handleConfirmModalEnterKey(e, els, cleanup, { primary: primaryAction, dontSave: secondaryAction });
       },
       onCleanup(els) {
+        reorderConfirmFooterButtons([els.cancel, els.dontSave, els.save, els.ok]);
         els.modal.classList.remove('confirm-save-failure');
       },
       getInitialFocus(els) {
