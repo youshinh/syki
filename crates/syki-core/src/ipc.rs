@@ -526,6 +526,7 @@ impl IpcPipeServer {
         })
     }
 
+    #[cfg(test)]
     pub fn pipe_name(&self) -> &str {
         &self.pipe_name
     }

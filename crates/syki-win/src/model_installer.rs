@@ -385,24 +385,6 @@ impl InstallContext {
         )
     }
 
-    /// Downloads, extracts, and verifies the shared `llama-server.exe` runtime archive into
-    /// `self.dir()`, emitting progress, `"canceled"`, and `"error"` events on the `"runtime"` stage.
-    /// Returns `true` only when extraction succeeds and `llama-server.exe` is present.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn run_llama_runtime_step(&self, step: &LlamaRuntimeStep<'_>) -> bool {
-        self.run_llama_runtime_step_with_zip(
-            step,
-            &VerifiedZipStep {
-                url: LLAMA_RUNTIME_URL,
-                expected_sha256: LLAMA_RUNTIME_SHA256,
-                expected_size: LLAMA_RUNTIME_SIZE,
-                user_agent: step.user_agent,
-                patterns: LLAMA_RUNTIME_PATTERNS,
-            },
-        )
-    }
-
     #[cfg(test)]
     fn run_llama_runtime_step_with_zip(
         &self,
