@@ -1740,7 +1740,7 @@
         this._focused = false;
         this._dragging = false;
         this._stopDragAutoScroll();
-        this._clearCompDedupGuard();
+        this._resetCompositionState();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
         if (!this._shadowRoot) {
@@ -1765,12 +1765,14 @@
         this._compEnd = this._selEnd;
         this._compText = '';
         this._clearCompDedupGuard();
+        this._pendingEnsureCaret = true;
         this.scheduleRender();
       });
 
       inputEl.addEventListener('compositionupdate', (e) => {
         if (!this._isComposing) return;
         this._compText = (e && typeof e.data === 'string') ? e.data : (inputEl.value || '');
+        this._pendingEnsureCaret = true;
         this.scheduleRender();
       });
 
@@ -1795,14 +1797,20 @@
 
       // Raw input from inputEl (printable characters & CDP Input.dispatchKeyEvent)
       inputEl.addEventListener('input', (e) => {
-        if (this._isComposing) return;
-        e.stopImmediatePropagation();
+        if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+        if (this._isComposing || (e && e.isComposing)) return;
         const text = inputEl.value;
+        const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
+        if (inputType === 'insertFromComposition') {
+          this._clearCompDedupGuard();
+          inputEl.value = '';
+          return;
+        }
         if (this._compDedupActive) {
           const lastCommitted = this._compDedupText;
-          const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
           this._clearCompDedupGuard();
-          if (inputType === 'insertFromComposition' || (text === lastCommitted && inputType !== 'insertText')) {
+          if (text === lastCommitted && inputType !== 'insertText') {
             inputEl.value = '';
             return;
           }
@@ -1810,7 +1818,7 @@
         inputEl.value = '';
         if (this._disabled || this._readOnly || !text) return;
         this.applyTransaction(this._selStart, this._selEnd, text, {
-          inputType: (e && e.inputType) || 'insertText',
+          inputType: inputType || 'insertText',
           dispatchInput: true,
           ensureCaretVisible: true
         });
@@ -1845,10 +1853,9 @@
       const parent = host.parentElement || this.doc;
       if (parent && typeof parent.addEventListener === 'function') {
         this._onDefaultKeyDown = (e) => {
-          if (this._isComposing) return;
+          if (e.defaultPrevented || this._isComposing || e.isComposing || e.keyCode === 229) return;
           if (e.target !== inputEl && e.target !== host) return;
           this._clearCompDedupGuard();
-          if (e.defaultPrevented) return;
           this._handleDefaultKeyDown(e);
         };
         this._onDefaultPaste = (e) => {
@@ -1923,6 +1930,10 @@
       this._onWindowBlur = () => {
         this._dragging = false;
         this._stopDragAutoScroll();
+        if (this._isComposing || this._compText || this._compDedupActive) {
+          this._resetCompositionState();
+          this.scheduleRender();
+        }
       };
 
       if (this.win && typeof this.win.addEventListener === 'function') {
@@ -2325,6 +2336,7 @@
             self._lastEdit = null;
             self._lastEditConsumed = true;
             self._syntaxVersion++;
+            self._resetCompositionState();
             self.scheduleRender();
           }
         },
@@ -2477,6 +2489,15 @@
       };
     }
 
+    _resetCompositionState() {
+      this._isComposing = false;
+      this._compStart = 0;
+      this._compEnd = 0;
+      this._compText = '';
+      this._clearCompDedupGuard();
+      if (this.inputEl) this.inputEl.value = '';
+    }
+
     _clearCompDedupGuard() {
       this._compDedupActive = false;
       this._compDedupText = '';
@@ -2511,7 +2532,7 @@
       this._destroyed = true;
       this._dragging = false;
       this._stopDragAutoScroll();
-      this._clearCompDedupGuard();
+      this._resetCompositionState();
       if (this._rafId && typeof this.win.cancelAnimationFrame === 'function') {
         this.win.cancelAnimationFrame(this._rafId);
         this._rafId = 0;

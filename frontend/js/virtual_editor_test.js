@@ -552,6 +552,237 @@ function createFakeEnv(opts) {
   });
 }
 
+// 5f. Chromium/WebView2 event ordering: compositionstart -> compositionupdate -> composing input -> compositionend -> direct input
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '日本語' }));
+  inputEl.dispatchEvent(new FakeEvent('input', {
+    bubbles: true,
+    composed: true,
+    isComposing: true,
+    inputType: 'insertCompositionText',
+    data: '日本語'
+  }));
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', {
+    bubbles: true,
+    isComposing: false,
+    inputType: 'insertText',
+    data: 'a'
+  }));
+
+  assert.equal(ed.value, '日本語a', 'Direct ASCII input immediately after WebView2 IME commit must not be dropped');
+  assert.equal(inputEl.value, '', 'Hidden inputEl sink must be empty after direct input');
+}
+
+// 5g. Escape cancel: hello + compositionstart + empty compositionend + direct '!'
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'hello';
+  ed.setSelectionRange(5, 5);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  inputEl.value = '!';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, data: '!' }));
+
+  assert.equal(ed.value, 'hello!', 'Direct input after empty compositionend cancel must insert cleanly');
+  assert.equal(inputEl.value, '');
+}
+
+// 5h. Blur mid-composition (element blur, window blur, and host.value setter) resets state and restores caret
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  ed.focus();
+  env.flushRaf();
+  assert.equal(ve.caretEl.style.display, '', 'Caret should be visible when focused and not composing');
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'あ';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  env.flushRaf();
+  assert.equal(ve._isComposing, true);
+  assert.equal(ve._compText, 'あ');
+  assert.equal(ve.caretEl.style.display, 'none', 'Caret should hide during active composition');
+
+  // Blur without compositionend
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+  assert.equal(ve._isComposing, false, 'blur must reset _isComposing');
+  assert.equal(ve._compText, '', 'blur must reset _compText');
+  assert.equal(inputEl.value, '', 'blur must clear hidden inputEl.value');
+
+  // Refocus recovers caret visibility and direct typing works
+  ed.focus();
+  env.flushRaf();
+  assert.equal(ve.caretEl.style.display, '', 'Caret visibility must recover on refocus after mid-composition blur');
+  inputEl.value = 'x';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertText', data: 'x' }));
+  assert.equal(ed.value, 'x');
+
+  // Programmatic host.value setter mid-composition resets composition state
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'い';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'い' }));
+  assert.equal(ve._isComposing, true);
+  ed.value = 'replaced';
+  assert.equal(ve._isComposing, false, 'host.value setter must reset _isComposing');
+  assert.equal(ve._compText, '', 'host.value setter must reset _compText');
+  assert.equal(inputEl.value, '', 'host.value setter must clear hidden inputEl.value');
+  assert.equal(ed.value, 'replaced');
+
+  // Window blur mid-composition also resets composition state
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'う';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'う' }));
+  ve._onWindowBlur();
+  assert.equal(ve._isComposing, false, 'window blur must reset _isComposing');
+  assert.equal(ve._compText, '', 'window blur must reset _compText');
+  assert.equal(inputEl.value, '', 'window blur must clear hidden inputEl.value');
+}
+
+// 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'abc';
+  ed.setSelectionRange(3, 3);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+  assert.equal(ve._isComposing, false);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', isComposing: true }));
+  assert.equal(ed.value, 'abc', 'Enter with isComposing: true must be ignored');
+  assert.equal(ed.selectionStart, 3);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', isComposing: true }));
+  assert.equal(ed.value, 'abc', 'Backspace with isComposing: true must be ignored');
+  assert.equal(ed.selectionStart, 3);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter', keyCode: 229 }));
+  assert.equal(ed.value, 'abc', 'Enter with keyCode 229 must be ignored');
+  assert.equal(ed.selectionStart, 3);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', keyCode: 229 }));
+  assert.equal(ed.value, 'abc', 'Backspace with keyCode 229 must be ignored');
+  assert.equal(ed.selectionStart, 3);
+}
+
+// 5j. Shadow DOM isolation: composing input events must never bubble to host or document
+{
+  const env = createFakeEnv();
+  const origCreate = env.doc.createElement.bind(env.doc);
+  env.doc.listeners = new Map();
+  env.doc.addEventListener = function (type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  };
+  env.wrapper.parentNode = env.doc;
+  env.doc.createElement = function (tag) {
+    const el = origCreate(tag);
+    if (String(tag).toLowerCase() === 'div') {
+      el.attachShadow = function () {
+        const sr = origCreate('shadow-root');
+        sr.parentNode = el; // Simulate composed: true bubbling across open Shadow DOM boundary
+        el.shadowRoot = sr;
+        return sr;
+      };
+    }
+    return el;
+  };
+
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  let hostInputs = 0;
+  let docInputs = 0;
+  ed.addEventListener('input', () => { hostInputs++; });
+  env.doc.addEventListener('input', () => { docInputs++; });
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'にほんご';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
+  inputEl.dispatchEvent(new FakeEvent('input', {
+    bubbles: true,
+    composed: true,
+    isComposing: true,
+    inputType: 'insertCompositionText',
+    data: 'にほんご'
+  }));
+
+  assert.equal(hostInputs, 0, 'Composing input event must not leak to Shadow DOM host');
+  assert.equal(docInputs, 0, 'Composing input event must not leak to document');
+
+  // Even when ve._isComposing is false, an input event with e.isComposing === true must be stopped and ignored
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  inputEl.value = 'か';
+  inputEl.dispatchEvent(new FakeEvent('input', {
+    bubbles: true,
+    composed: true,
+    isComposing: true,
+    inputType: 'insertCompositionText',
+    data: 'か'
+  }));
+  assert.equal(hostInputs, 0, 'Event with e.isComposing === true must not leak to host');
+  assert.equal(docInputs, 0, 'Event with e.isComposing === true must not leak to document');
+  assert.equal(ed.value, '', 'Event with e.isComposing === true must not mutate buffer');
+}
+
+// 5k. Scrolled-away viewport reveals active IME caret on compositionstart and compositionupdate
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+  ed.value = Array.from({ length: 100 }, (_, i) => `Line ${i}`).join('\n');
+  ed.setSelectionRange(0, 0);
+  env.flushRaf();
+
+  ed.scrollTop = 1000;
+  env.flushRaf();
+  assert.ok(ed.scrollTop > 0);
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  assert.equal(ve._pendingEnsureCaret, true, 'compositionstart must request ensureCaretVisible');
+  env.flushRaf();
+  assert.equal(ed.scrollTop, 0, 'compositionstart must scroll caret into view');
+
+  ed.scrollTop = 1000;
+  env.flushRaf();
+  assert.ok(ed.scrollTop > 0);
+
+  inputEl.value = 'あ';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  assert.equal(ve._pendingEnsureCaret, true, 'compositionupdate must request ensureCaretVisible');
+  env.flushRaf();
+  assert.equal(ed.scrollTop, 0, 'compositionupdate must scroll caret into view');
+}
+
 // 6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation
 {
   const env = createFakeEnv();
