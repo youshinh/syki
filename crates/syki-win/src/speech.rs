@@ -191,17 +191,17 @@ struct CatalogPart {
 
 fn catalog_runtime_speech() -> CatalogPart {
     CatalogPart {
-        id: "speech-runtime-v0.10.1-win-x64",
+        id: "speech-runtime-v0.20.0-win-x64",
         kind: "runtime",
         role: "runtime",
-        title: "speech.cpp 実行ファイル (v0.10.1 / Windows x64 AVX2/Vulkan)",
-        note: "軽量・高速なローカル音声認識エンジン(約28MB)",
-        url: "https://github.com/nyosegawa/speech.cpp/releases/download/v0.10.1/speech-0.10.1-windows-x64-vulkan.zip".into(),
-        sha256: "a8fe0e4b4f463c460e7ace9d38c363bec08b254cac5a7f764b7967af35d4fa1a".into(),
-        size: 29_548_632,
+        title: "speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)",
+        note: "軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)",
+        url: "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-windows-x64-vulkan.zip".into(),
+        sha256: "cf375bfb105aa46ec982c041cd03826d7ff8aff98e31d2cc5cb103bafa3f30c2".into(),
+        size: 21_198_547,
         entry: "speech.exe".into(),
         is_zip: true,
-        extract_patterns: &["speech.exe", "speech.dll"],
+        extract_patterns: &["speech.exe", "speech.dll", "ggml*.dll"],
     }
 }
 
@@ -276,6 +276,33 @@ fn catalog_asr_models() -> Vec<CatalogPart> {
             is_zip: true,
             extract_patterns: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
         },
+        mk(
+            "haas-ja-v1.5-q8_0",
+            "Haas-ja v1.5 量子化版(q8_0・推奨)",
+            "日本語特化の最新ASRモデル。フィラー制御・雑音耐性・フォーカス対応。約652MB",
+            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q8_0.gguf".into(),
+            "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b",
+            683_840_800,
+            "Haas-629M-ja-v1.5-Q8_0.gguf",
+        ),
+        mk(
+            "haas-ja-v1.5-q5_k",
+            "Haas-ja v1.5 バランス版(q5_k)",
+            "高精度を維持しつつ軽量化した日本語ASRモデル。約434MB",
+            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q5_K.gguf".into(),
+            "dcf8e22a351ea156bb48109c22c36e8f1b8c35c5669c5a3841679286b47e457d",
+            455_480_608,
+            "Haas-629M-ja-v1.5-Q5_K.gguf",
+        ),
+        mk(
+            "haas-ja-v1.5-q4_k",
+            "Haas-ja v1.5 超軽量版(q4_k)",
+            "メモリ消費を抑えた高速・軽量日本語ASRモデル。約362MB",
+            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q4_K.gguf".into(),
+            "7b3070e07c37450d1d66a9bf90d7edb7d753e653aa2f40038f57bb9fed594daf",
+            379_360_544,
+            "Haas-629M-ja-v1.5-Q4_K.gguf",
+        ),
         mk("haas-ja-v1.0-q8_0", "Haas-ja v1.0 量子化版(q8_0・推奨)", "日本語特化の超高速・高精度ストリーミング対応ASRモデル。約626MB",
            "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q8_0.gguf".into(),
            "cd5f60b2f1c411404b83fca4a65e3ce30a26d9e951b6a346529e65f22758afeb", 656_381_472, "Haas-616M-ja-v1.0-Q8_0.gguf"),
