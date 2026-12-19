@@ -75,23 +75,23 @@ const REPO_ROOT = path.resolve(HERE, '..');
   }
 }
 
-// 4. CI workflow includes Python py_compile in node-checks and PowerShell AST check before Rust setup in build-and-test.
+// 4. CI workflow includes Python py_compile in node-checks and PowerShell AST check before Rust setup in rust-lint-and-test.
 {
   const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   const nodeChecksStart = ciYml.indexOf('  node-checks:');
-  const buildAndTestStart = ciYml.indexOf('  build-and-test:');
-  const smokeTestsStart = ciYml.indexOf('  smoke-tests:');
+  const rustLintStart = ciYml.indexOf('  rust-lint-and-test:');
+  const buildReleaseStart = ciYml.indexOf('  build-release:');
 
-  assert.ok(nodeChecksStart >= 0 && buildAndTestStart > nodeChecksStart && smokeTestsStart > buildAndTestStart);
+  assert.ok(nodeChecksStart >= 0 && rustLintStart > nodeChecksStart && buildReleaseStart > rustLintStart);
 
-  const nodeChecksBlock = ciYml.slice(nodeChecksStart, buildAndTestStart);
+  const nodeChecksBlock = ciYml.slice(nodeChecksStart, rustLintStart);
   assert.match(nodeChecksBlock, /python3\s+-m\s+py_compile/, 'node-checks must run python3 -m py_compile');
   assert.match(nodeChecksBlock, /tools\/pii\//, 'node-checks Python check must target tools/pii/');
 
-  const buildBlock = ciYml.slice(buildAndTestStart, smokeTestsStart);
-  const psParseIdx = buildBlock.indexOf('[System.Management.Automation.Language.Parser]::ParseFile');
-  const setupRustIdx = buildBlock.indexOf('Setup Rust');
-  assert.ok(psParseIdx >= 0, 'build-and-test must parse .ps1 files via Parser::ParseFile');
+  const rustLintBlock = ciYml.slice(rustLintStart, buildReleaseStart);
+  const psParseIdx = rustLintBlock.indexOf('[System.Management.Automation.Language.Parser]::ParseFile');
+  const setupRustIdx = rustLintBlock.indexOf('Setup Rust');
+  assert.ok(psParseIdx >= 0, 'rust-lint-and-test must parse .ps1 files via Parser::ParseFile');
   assert.ok(setupRustIdx > psParseIdx, 'PowerShell syntax check must run before Rust setup/build steps');
 }
 
