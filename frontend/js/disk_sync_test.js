@@ -200,8 +200,7 @@ function createDiskVerifyHarness(opts) {
 
   const winObj = {
     DiskSync: instrumentedDS,
-    backend: options.backend || {},
-    refocusActiveEditor() {}
+    backend: options.backend || {}
   };
 
   const ctx = {
@@ -214,6 +213,7 @@ function createDiskVerifyHarness(opts) {
     tabUndoHistory: null,
     cachedLineCount: 0,
     window: winObj,
+    refocusActiveEditor() {},
     setTimeout(fn, ms) {
       const id = nextTimerId++;
       timers.set(id, { fn, ms });

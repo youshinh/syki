@@ -43,6 +43,8 @@ const REPO_ROOT = path.resolve(HERE, '..');
     .task-card-lessons { display: flex; }
     .task-lessons-line { flex: 1; }
     .btn-task-lessons { border: 0; }
+    .btn-subtle { background: transparent; }
+    .mermaid-tone-btn { display: none; }
     @keyframes slotFadeIn { from { opacity: 0; } to { opacity: 1; } }
   `;
   const hits = findPrunedCssSelectors(badCss);
@@ -62,6 +64,8 @@ const REPO_ROOT = path.resolve(HERE, '..');
     '.task-card-lessons',
     '.task-lessons-line',
     '.btn-task-lessons',
+    '.btn-subtle',
+    '.mermaid-tone-btn',
     '@keyframes slotFadeIn',
   ]) {
     assert.ok(hits.includes(expected), `expected ${expected} to be flagged, got: ${hits.join(', ')}`);

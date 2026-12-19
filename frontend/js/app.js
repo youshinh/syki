@@ -2590,8 +2590,6 @@
     if (!(end > start)) return;
     window.GhostDiff.flash(editor, start, end, { durationMs: config.ghost_diff_duration_ms || 4000 });
   }
-  // Sibling modules that put text into the note themselves (Quick Actions) mark it the same way.
-  window.flashGhostDiff = flashGhostDiff;
 
   // What really goes in when the waiting text \`anchor\` (found at \`at\` in \`text\`) is taken out for \`replacement\`. An ask under a line waits
   // with its own line breaks in front ("\n\n[AI Generating: x...]\n"). Taking it out for nothing (a failure, a cancel) also takes the
@@ -3847,18 +3845,18 @@
     return editorEl;
   }
 
-  window.refocusActiveEditor = function () {
+  function refocusActiveEditor() {
     const editor = getActiveEditor();
     if (editor && typeof editor.focus === 'function') {
       try { window.focus(); } catch (_) {}
       editor.focus();
     }
-  };
+  }
 
   let windowRestoreVerifyTimer = null;
 
   window.__onWindowRestored = function () {
-    window.refocusActiveEditor();
+    refocusActiveEditor();
     if (typeof verifyRestoredTabsAgainstDisk === 'function') {
       if (windowRestoreVerifyTimer !== null) {
         clearTimeout(windowRestoreVerifyTimer);
@@ -3872,7 +3870,7 @@
 
   window.__onNewTabRequested = function () {
     createTab();
-    window.refocusActiveEditor();
+    refocusActiveEditor();
   };
 
   // Get the tab corresponding to the currently active pane
@@ -14186,13 +14184,11 @@
     if (!curTab || !editor) return;
 
     let targetText = '';
-    let isExplicitSelection = false;
     let start = editor.selectionStart;
     let end = editor.selectionEnd;
 
     if (end > start) {
       targetText = editor.value.substring(start, end).trim();
-      isExplicitSelection = true;
     } else {
       const text = editor.value;
       const prevNewline = text.lastIndexOf('\n', start - 1);
@@ -24745,7 +24741,6 @@ OUTPUT FORMAT:
 
     // Snapshot comparison for differential / dirty updates
     const prev = openedConfigSnapshot || {};
-    const prevScraps = prev.scraps || {};
     const prevShortcuts = prev.shortcuts || {};
     const prevGeneral = prev.general || {};
     const prevAppearanceSignature = window.Appearance ? window.Appearance.signature(window.Appearance.normalize(prev.appearance, prevGeneral.theme)) : '';
