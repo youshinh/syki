@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -115,7 +116,7 @@ assert.ok(illusRes.prompt.includes('Illustration direction:'));
 assert.ok(illusRes.prompt.includes('paper-and-ink aesthetic'));
 
 // 8. app.js generateImagePromptFromMermaid does not hardcode Material Design 3
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = readAppSources(__dirname);
 const genPromptMatch = appSrc.match(/async\s+function\s+generateImagePromptFromMermaid\s*\([\s\S]*?\n  \}/);
 assert.ok(genPromptMatch, 'generateImagePromptFromMermaid should exist in app.js');
 assert.ok(!genPromptMatch[0].includes('Material Design 3'), 'generateImagePromptFromMermaid must not hardcode Material Design 3');

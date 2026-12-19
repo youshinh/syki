@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression checks ensuring frontend/js/app.js does not cache lazy-loaded globals at startup
 // or keep duplicated inline fallbacks for infographic_prompt.js, find_replace_engine.js,
 // line_operations.js, or editor_zoom.js.
@@ -6,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const APP_JS_PATH = path.join(__dirname, 'app.js');
-const appSrc = fs.readFileSync(APP_JS_PATH, 'utf8');
+const appSrc = readAppSources(path.dirname(APP_JS_PATH));
 
 console.log('=== Lazy Module Delegation Regression Tests ===');
 

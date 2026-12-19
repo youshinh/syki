@@ -21,7 +21,6 @@
     "js/html_comments.js",
     "js/html_export.js",
     "js/html_to_md.js",
-    "js/i18n_ja.js",
     "js/image_draw.js",
     "js/infographic_prompt.js",
     "js/intent_router.js",

@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for shared beforeinput hint capture across split editors in frontend/js/app.js.
 // Verifies secondary pane undo atomicity (paste/cut/drop), exact pre-edit selection restoration,
 // O(1) changedSpan fast path (trustedHint: true), hint object reuse, active flag reset, guard
@@ -9,7 +10,7 @@ const vm = require('node:vm');
 
 const TabUndoHistory = require('./tab_undo_history.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 
 function extractAddEventListenerStatement(src, marker) {
   const start = src.indexOf(marker);

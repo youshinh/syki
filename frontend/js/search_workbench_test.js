@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 const assert = require('assert');
 const SykiSearchWorkbench = require('./search_workbench.js');
 
@@ -1559,7 +1560,7 @@ test('__onSemanticIdleProgress announces start transition politely via A11y.anno
 test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via getTabIdForEditor', async () => {
   const fs = require('fs');
   const path = require('path');
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = readAppSources(__dirname);
   const createIdx = appSrc.indexOf('window.SykiSearchWorkbench.create({');
   assert.ok(createIdx !== -1, 'app.js must wire SykiSearchWorkbench.create');
   const createBlock = appSrc.slice(createIdx, createIdx + 900);

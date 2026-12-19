@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -135,6 +135,7 @@ struct BundledAssets {
     boot_bundle_js: Vec<u8>,
     deferred_js: Vec<u8>,
     deferred_css: Vec<u8>,
+    i18n_ja_js: Vec<u8>,
     inlined_urls: HashSet<String>,
 }
 
@@ -323,6 +324,73 @@ fn parse_asset_manifest(src: &str) -> Result<Vec<String>, String> {
     assets.ok_or_else(|| "manifest missing required 'assets' field".to_string())
 }
 
+fn extract_feature_module(js: &str) -> Option<(String, String)> {
+    let key_marker = "global.SykiFeatures.";
+    let key_start = js.find(key_marker)? + key_marker.len();
+    let key_rest = &js[key_start..];
+    let key_end = key_rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_')?;
+    let key = key_rest[..key_end].to_string();
+
+    let body_start_marker = "// @syki-bundle-body-start";
+    let body_end_marker = "// @syki-bundle-body-end";
+    let start = js.find(body_start_marker)? + body_start_marker.len();
+    let end = js.find(body_end_marker)?;
+    if end <= start {
+        return None;
+    }
+    Some((key, js[start..end].to_string()))
+}
+
+fn merge_app_with_features(app_js: &str, features: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(
+        app_js.len() + features.values().map(String::len).sum::<usize>() + 1024,
+    );
+    let mut skip_define_props = false;
+    let mut stripped_with = false;
+    let lines: Vec<&str> = app_js.lines().collect();
+    for (idx, &line) in lines.iter().enumerate() {
+        let trimmed = line.trim();
+        if skip_define_props {
+            if trimmed == "});" {
+                skip_define_props = false;
+            }
+            continue;
+        }
+        if trimmed.starts_with("const SykiApp = ") || trimmed.starts_with("const __features = ") {
+            continue;
+        }
+        if !stripped_with && trimmed == "with (SykiApp) {" {
+            stripped_with = true;
+            continue;
+        }
+        if trimmed == "Object.defineProperties(SykiApp, {" {
+            skip_define_props = true;
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("if (typeof __features.") {
+            if let Some(key_end) = rest.find(" === 'function')") {
+                let key = &rest[..key_end];
+                if let Some(body) = features.get(key) {
+                    out.push_str(body);
+                    out.push('\n');
+                    continue;
+                }
+            }
+        }
+        // Skip the closing `}` of `with (SykiApp) {` immediately before top-level `})();`
+        if stripped_with && trimmed == "}" {
+            if let Some(&next) = lines.get(idx + 1) {
+                if next == "})();" {
+                    continue;
+                }
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let index_path = frontend_root.join("index.html");
     println!("cargo:rerun-if-changed={}", index_path.display());
@@ -334,6 +402,7 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let mut deferred_css = String::with_capacity(32 * 1024);
     let mut boot_head_js = String::with_capacity(8 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
+    let mut feature_bodies: HashMap<String, String> = HashMap::new();
     let mut deferred_js = String::with_capacity(128 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
@@ -408,7 +477,22 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
                     deferred_js.push_str(";\n");
                     continue;
                 }
-                bundled_js.push_str(&minify_js(&js));
+                if rel.starts_with("js/features/") && rel.ends_with(".js") {
+                    if let Some((key, body)) = extract_feature_module(&js) {
+                        feature_bodies.insert(key, body);
+                        if !js_slot_inserted {
+                            out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
+                            js_slot_inserted = true;
+                        }
+                        continue;
+                    }
+                }
+                let final_js = if rel == "js/app.js" && !feature_bodies.is_empty() {
+                    merge_app_with_features(&js, &feature_bodies)
+                } else {
+                    js
+                };
+                bundled_js.push_str(&minify_js(&final_js));
                 bundled_js.push_str(";\n");
                 if !js_slot_inserted {
                     out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
@@ -459,12 +543,39 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
         .replace("<link rel=\"shortcut icon\" href=\"app.png\">\n", "")
         .replace("  <!--SYKI_BUNDLED_CSS-->\n", &style_tag)
         .replace("  <!--SYKI_BUNDLED_JS-->\n", "");
+    let i18n_dir = frontend_root.join("js/i18n");
+    let mut i18n_ja_bundled = String::new();
+    if i18n_dir.is_dir() {
+        println!("cargo:rerun-if-changed={}", i18n_dir.display());
+        let mut ja_files: Vec<PathBuf> = fs::read_dir(&i18n_dir)
+            .expect("read frontend/js/i18n")
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.ends_with(".ja.js"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        ja_files.sort();
+        for ja_path in ja_files {
+            println!("cargo:rerun-if-changed={}", ja_path.display());
+            let js = fs::read_to_string(&ja_path).unwrap_or_else(|err| {
+                panic!("failed to read {}: {err}", ja_path.display());
+            });
+            i18n_ja_bundled.push_str(&minify_js(&js));
+            i18n_ja_bundled.push_str(";\n");
+        }
+    }
+
     BundledAssets {
         index_html: final_html.into_bytes(),
         boot_head_js: boot_head_js.into_bytes(),
         boot_bundle_js: boot_bundle_js.into_bytes(),
         deferred_js: deferred_js.into_bytes(),
         deferred_css: deferred_css.into_bytes(),
+        i18n_ja_js: i18n_ja_bundled.into_bytes(),
         inlined_urls,
     }
 }
@@ -548,6 +659,13 @@ fn main() {
         entries.push((
             "/__boot_deferred.css".to_string(),
             "text/css; charset=utf-8",
+            String::new(),
+        ));
+    }
+    if !bundled.i18n_ja_js.is_empty() {
+        entries.push((
+            "/js/i18n_ja.js".to_string(),
+            "application/javascript; charset=utf-8",
             String::new(),
         ));
     }
@@ -647,6 +765,11 @@ fn main() {
         }
         if url_path == "/__boot_deferred.css" {
             emit_asset(next_idx, &url_path, mime, &bundled.deferred_css, None);
+            next_idx += 1;
+            continue;
+        }
+        if url_path == "/js/i18n_ja.js" {
+            emit_asset(next_idx, &url_path, mime, &bundled.i18n_ja_js, None);
             next_idx += 1;
             continue;
         }

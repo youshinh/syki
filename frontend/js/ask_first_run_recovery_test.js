@@ -1,10 +1,11 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for Ask Bar first-run Later fallback and atomic syki-lite commit in frontend/js/app.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 const FirstRun = require('./first_run.js');
 
 function extractSlice(src, startMarker, endMarker) {
@@ -454,7 +455,7 @@ function createHarness(opts = {}) {
   {
     const inlinePromptHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'inline-prompt-bar.html'), 'utf8');
     const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     assert.match(inlinePromptHtml, /id="btn-ai-choice-lite"[^>]*>Install syki-lite \(~2\.5 GB\)<\/button>/);
     assert.match(settingsHtml, /id="btn-lite-install"[^>]*>モデルをダウンロード \(約2\.5 GB\)<\/button>/);
     assert.match(i18nSrc, /aiChoiceLite:\s*"Install syki-lite \(~2\.5 GB\)"/);

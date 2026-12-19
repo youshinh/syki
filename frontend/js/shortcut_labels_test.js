@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for unified shortcut label helpers, Command Palette descriptions,
 // Agent Terminal tooltips, togglePreview tooltips, platform modifier formatting,
 // and deferred partial menu hydration.
@@ -11,16 +12,16 @@ const ChromeLayout = require('./chrome_layout.js');
 
 console.log('=== shortcut_labels (app.js) ===');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-const I18N_EN_SRC = fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8');
-const I18N_JA_SRC = fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
+const I18N_EN_SRC = ['core', 'ai', 'voice', 'settings', 'scraps'].map((d) => fs.readFileSync(path.join(__dirname, 'i18n', `${d}.en.js`), 'utf8')).join('\n');
+const I18N_JA_SRC = ['core', 'ai', 'voice', 'settings', 'scraps'].map((d) => fs.readFileSync(path.join(__dirname, 'i18n', `${d}.ja.js`), 'utf8')).join('\n');
 
 function loadI18n() {
   const ctx = { window: { I18N: {} }, I18N: {} };
   ctx.window.SykiI18n = {
     registerLocale(lang, dict) {
-      ctx.I18N[lang] = dict;
-      ctx.window.I18N[lang] = dict;
+      ctx.I18N[lang] = Object.assign(ctx.I18N[lang] || {}, dict);
+      ctx.window.I18N[lang] = Object.assign(ctx.window.I18N[lang] || {}, dict);
     }
   };
   vm.runInNewContext(I18N_EN_SRC, ctx);

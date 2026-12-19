@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit tests for mutateEditorRange and migrated editor mutation callers in frontend/js/app.js.
 // Mirrors frontend/js/bulk_insert_test.js and verifies setRangeText, .value fallback,
 // custom selBefore/selAfter hints, finally cleanup, TabUndoHistory atomicity, and zero
@@ -18,7 +19,7 @@ const {
 } = require('../../tests/helpers/mock_dom.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 
 const FN_SOURCES = [
   'function recordAutoHistory(',

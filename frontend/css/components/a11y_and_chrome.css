@@ -1,0 +1,915 @@
+/* --- Settings package (export / import) dialog & Help menu moved to css/modals.css & css/panels.css --- */
+#about-modal .modal-card {
+  display: flex;
+  flex-direction: column;
+  width: min(var(--panel-width, 560px), calc(100vw - 32px));
+  max-width: none;
+  max-height: 88vh;
+}
+#about-modal .modal-header {
+  flex: none;
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 16px 0 24px;
+}
+#about-modal .modal-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+#about-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 24px 20px;
+  gap: 16px;
+}
+#about-modal .modal-footer {
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  height: 56px;
+  box-sizing: border-box;
+  padding: 0 24px;
+}
+#about-modal .modal-footer .btn-primary,
+#about-modal .modal-footer .btn-secondary,
+.about-card .btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#about-modal .modal-footer .btn-primary {
+  font-weight: 600;
+}
+.about-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.about-icon {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+}
+.about-name {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-active);
+}
+.about-version {
+  font-size: 13px;
+  user-select: text;
+}
+.about-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  user-select: text;
+}
+.about-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.about-label {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-color);
+  color: var(--accent-label, var(--accent-color));
+  font-size: 12px;
+  font-weight: 600;
+}
+.about-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 32px;
+}
+.about-key {
+  flex: none;
+  width: 96px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.about-path {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.about-update-row {
+  flex-wrap: wrap;
+}
+.about-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 13px;
+  user-select: text;
+}
+.about-status.is-newer {
+  color: var(--accent-label, var(--accent-color));
+}
+.about-status.is-error {
+  color: var(--salmon);
+}
+.about-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+  margin-left: auto;
+}
+.about-note {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.about-license {
+  margin: 0;
+  font-size: 13px;
+  user-select: text;
+}
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.about-link {
+  color: var(--accent-label, var(--accent-color));
+  font-size: 13px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.about-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.about-error {
+  margin: -4px 0 0 108px;
+  color: var(--salmon);
+  font-size: 12px;
+}
+
+/* Settings > General: the cloud hosts that were allowed, and the button that forgets them */
+.cfg-consent-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-height: 36px;
+  font-size: 12px;
+}
+.cfg-consent-hosts {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.cfg-consent-row .btn-secondary {
+  height: 24px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+/* Keyboard focus is visible everywhere (unified 2px --focus-ring outline, >= 4.97:1 across all themes). */
+:where(button, [role="button"], summary, a, input, textarea, select, [tabindex]):focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* Less motion when the system asks for it: no animation, no transition. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0s !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Print / save as PDF (print_panel.js). The same card, header, footer, buttons, select and switch as the other dialogs; the page as
+   it will be printed on the left (the PDF viewer, put in by script), the settings on the right. */
+.print-card {
+  width: min(1080px, 94vw);
+  max-width: 94vw;
+  overflow: hidden;
+}
+.print-body {
+  display: flex;
+  height: min(660px, 72vh);
+}
+.print-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  background: var(--bg-print-stage);
+  border-radius: 6px;
+  overflow: hidden;
+  margin: 10px;
+}
+.print-embed {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  border-radius: 6px;
+}
+.print-status {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  max-width: 80%;
+  padding: 8px 14px;
+  border-radius: 6px;
+  background: var(--shade-55);
+  color: var(--text-main);
+  font-size: 13px;
+  text-align: center;
+  z-index: 1;
+}
+.print-status.print-status-error {
+  color: var(--coral);
+  border: 1px solid var(--coral-50);
+}
+.print-error-panel {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(360px, calc(100% - 32px));
+  padding: 18px 20px;
+  border-radius: 8px;
+  background: var(--sheet);
+  border: 1px solid var(--coral-50);
+  box-shadow: var(--shadow-modal);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+  z-index: 2;
+}
+.print-error-heading {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-active);
+}
+.print-error-hint {
+  margin: 0 0 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+.print-error-details {
+  width: 100%;
+  margin-top: 6px;
+  text-align: left;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.print-error-details > summary {
+  cursor: pointer;
+  user-select: none;
+  color: var(--text-muted);
+}
+.print-error-detail {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  color: var(--coral);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-word;
+  max-height: 96px;
+  overflow-y: auto;
+}
+.print-side {
+  flex: 0 0 280px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px 18px;
+  border-left: 1px solid var(--border-color);
+  overflow-y: auto;
+}
+.print-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.print-field > label,
+.print-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.print-input {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 6px 10px;
+  color: var(--text-active);
+  font-size: 13px;
+  font-family: inherit;
+}
+.print-input:focus {
+  border-color: var(--focus-ring);
+}
+.print-input[aria-invalid="true"],
+.print-input[aria-invalid="true"]:focus {
+  border-color: var(--coral);
+}
+.print-field-error {
+  color: var(--coral);
+  font-size: 11px;
+  line-height: 1.4;
+}
+/* two buttons in one frame, the look of the Exact | Meaning switch of the notes search */
+.print-seg {
+  display: flex;
+  height: 30px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  overflow: hidden;
+}
+.print-seg-btn {
+  flex: 1;
+  background: transparent;
+  border: 0;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.print-seg-btn + .print-seg-btn {
+  border-left: 1px solid var(--border-color);
+}
+.print-seg-btn:hover {
+  color: var(--text-main);
+}
+.print-seg-btn.active {
+  background: var(--accent-active-bg);
+  color: var(--text-active);
+  font-weight: 600;
+}
+/* the on/off option is a switch, like the ones of the settings */
+.print-switch-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+}
+.print-switch-row > label {
+  grid-column: 1;
+  font-size: 13px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+.print-switch-row > input[type="checkbox"] {
+  grid-column: 2;
+  grid-row: 1;
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border-radius: 9px;
+  cursor: pointer;
+}
+.print-switch-row > input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+.print-switch-row > input[type="checkbox"]:checked::after {
+  left: 15px;
+}
+.print-switch-row > input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Shared toggle switch border, track, and thumb rules across Status AI, Settings, and Print */
+.status-ai-track,
+#settings-modal input[type="checkbox"]::before,
+.print-switch-row > input[type="checkbox"] {
+  box-sizing: border-box;
+  border: 1px solid var(--switch-track-border);
+  background: var(--switch-track);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.status-ai-row[aria-checked="true"] .status-ai-track,
+#settings-modal input[type="checkbox"]:checked::before,
+.print-switch-row > input[type="checkbox"]:checked {
+  background: var(--accent-color);
+  border-color: transparent;
+}
+.status-ai-track::after,
+#settings-modal input[type="checkbox"]::after,
+.print-switch-row > input[type="checkbox"]::after {
+  background: var(--switch-thumb);
+  transition: left 0.15s ease, background 0.15s ease;
+}
+.status-ai-row[aria-checked="true"] .status-ai-track::after,
+#settings-modal input[type="checkbox"]:checked::after,
+.print-switch-row > input[type="checkbox"]:checked::after {
+  background: var(--switch-thumb-on);
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-ai-track,
+  .status-ai-track::after,
+  #settings-modal input[type="checkbox"]::before,
+  #settings-modal input[type="checkbox"]::after,
+  .print-switch-row > input[type="checkbox"],
+  .print-switch-row > input[type="checkbox"]::after {
+    transition: none;
+  }
+}
+.print-hint {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.print-meta {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.print-summary {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.print-scope-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.print-footer {
+  justify-content: flex-start;
+}
+.print-spacer {
+  flex: 1;
+}
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn-primary:disabled:hover {
+  background: var(--accent-color);
+}
+@media (max-width: 760px) {
+  .print-body { flex-direction: column; height: 78vh; }
+  .print-side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--border-color); max-height: 40%; }
+}
+
+/* Settings > AI Models > Semantic search (js/semantic_settings.js): where the notes go, and the state of the index. A model on this PC
+   is green, a cloud model amber (the colours the other status lines of the settings use). */
+.semantic-dest {
+  margin: 4px 0 10px;
+  padding: 7px 12px;
+  border-left: 3px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--veil-03);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.semantic-dest.semantic-ok {
+  border-left-color: var(--semantic-ok-line);
+}
+
+.semantic-dest.semantic-warn {
+  border-left-color: var(--semantic-warn-line);
+}
+
+.semantic-line {
+  margin: 2px 0 6px;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.semantic-line.semantic-ok {
+  color: var(--semantic-ok-text);
+}
+
+.semantic-line.semantic-warn {
+  color: var(--semantic-warn-text);
+}
+
+.semantic-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 4px;
+}
+
+.semantic-buttons .btn-secondary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ---- The paper look: the few places where how a thing is drawn (not its colour; colours are tokens) has to differ from the ink look ---- */
+/* A spinner on an accent button is drawn in the button's text colour: the ink look's white ring on the button, a dark one here, would vanish */
+body.look-paper .btn-action .cli-spinner {
+  border-color: currentColor;
+  border-top-color: transparent;
+}
+/* Links in the preview and Settings modal use the accessible accent label on Ink; Paper preview keeps --accent-hover */
+.markdown-body a,
+#settings-modal a {
+  color: var(--accent-label);
+}
+body.look-paper .markdown-body a {
+  color: var(--accent-hover);
+}
+
+/* ---- The sticky note (v2 P5: docs/design/panel-template.md, "The face of a panel") --------------------------------------------------------------
+   Every floating panel is a sticky note: the ask / rewrite bar and the command bar (.inline-prompt-bar), the command
+   palette and the notes search (.quick-pick-modal), the All tabs list, and the AI popover.
+   Position, width, the fade and the field's rules are those of v1.10.5 (they are above, in chrome.css and in js/panel_fade.js); only the face changed.
+   - The paper is the ::before layer, three backgrounds stacked: the adhesive strip on top (a 6px band, the accent at 35%), a light tint of the accent,
+     and --sheet under both. No color-mix(): the tint is rgb(var(--accent-rgb) / alpha), so a self-chosen accent colours the note by itself. On the ink
+     look it is a dark paper (--sheet is lighter than the page), never a bright one.
+   - The folded corner is cut from that paper layer only (clip-path on ::before) and the flap is ::after, a triangle of --note-flap (darker than the
+     paper on the paper look, lighter than it on ink, where a dark triangle on a dark paper would not be seen): the two lie in the square of --note-fold
+     at the bottom right. The note itself carries no clip-path, filter or backdrop-filter: a clip-path on it would clip its
+     shadow, and a filter would make the text grey-scale anti-aliased (and cost a repaint of the whole note). Its shadow is a plain box-shadow, static.
+   - padding-bottom: --note-fold keeps every child out of the band that holds the fold, so no row (a selected row's fill, a hint at the right edge)
+     is ever drawn into the notch.
+   - Focus: while focus is inside the note, the strip is solid accent (--note-tape-focus). That replaces the border that turned accent in v1.10.5.
+   Compatibility (macOS 10.15 = Safari 15.6 is the oldest engine): clip-path: polygon() with calc() is Chrome 55 / Safari 13.1, inset is Chrome 87 /
+   Safari 14.1, stacked backgrounds and rgb(r g b / a) with var() channels are older than both. */
+.inline-prompt-bar,
+.quick-pick-modal,
+.tab-list-panel,
+.status-ai-pop {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: var(--note-shadow);
+  padding-bottom: var(--note-fold);
+  isolation: isolate;
+}
+
+.inline-prompt-bar::before,
+.quick-pick-modal::before,
+.tab-list-panel::before,
+.status-ai-pop::before {
+  --note-strip: var(--note-tape);
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 1px solid var(--panel-line);
+  background:
+    linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
+    linear-gradient(var(--note-tint), var(--note-tint)),
+    var(--sheet);
+  background-origin: border-box;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--note-fold)), calc(100% - var(--note-fold)) 100%, 0 100%);
+}
+
+.inline-prompt-bar:focus-within::before,
+.quick-pick-modal:focus-within::before,
+.tab-list-panel:focus-within::before,
+.status-ai-pop:focus-within::before {
+  --note-strip: var(--note-tape-focus);
+}
+
+.inline-prompt-bar::after,
+.quick-pick-modal::after,
+.tab-list-panel::after,
+.status-ai-pop::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--note-fold);
+  height: var(--note-fold);
+  pointer-events: none;
+  background: linear-gradient(to bottom right, var(--note-flap) 50%, transparent 50%);
+}
+
+/* Opaque Sticky Notes in light bar mode (no backdrop-filter repaint cost; header & status-bar stay translucent) */
+body[data-bars="light"] .inline-prompt-bar::before,
+body[data-bars="light"] .quick-pick-modal::before,
+body[data-bars="light"] .tab-list-panel::before,
+body[data-bars="light"] .status-ai-pop::before {
+  background:
+    linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
+    linear-gradient(var(--note-tint), var(--note-tint)),
+    var(--sheet);
+  background-origin: border-box;
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  body[data-bars="glass"] .inline-prompt-bar,
+  body[data-bars="glass"] .quick-pick-modal,
+  body[data-bars="glass"] .tab-list-panel,
+  body[data-bars="glass"] .status-ai-pop {
+    -webkit-backdrop-filter: blur(8px) saturate(1.15);
+    backdrop-filter: blur(8px) saturate(1.15);
+  }
+
+  body[data-bars="glass"] .inline-prompt-bar::before,
+  body[data-bars="glass"] .quick-pick-modal::before,
+  body[data-bars="glass"] .tab-list-panel::before,
+  body[data-bars="glass"] .status-ai-pop::before {
+    background:
+      linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
+      linear-gradient(var(--note-tint), var(--note-tint)),
+      rgb(var(--sheet-rgb) / 0.62);
+  }
+}
+
+/* Draggable Sticky Notes (cursor and drag state) */
+.inline-prompt-bar,
+.quick-pick-modal,
+.tab-list-panel,
+#settings-modal .modal-header {
+  cursor: grab;
+}
+
+.inline-prompt-bar input,
+.quick-pick-modal input,
+.modal-card input,
+.modal-card textarea {
+  cursor: auto;
+}
+
+.inline-prompt-bar button:not(:disabled):not([aria-disabled="true"]),
+.inline-prompt-bar select:not(:disabled),
+.inline-prompt-bar a,
+.quick-pick-modal button:not(:disabled):not([aria-disabled="true"]),
+.quick-pick-modal select:not(:disabled),
+.quick-pick-modal a,
+.modal-card button:not(:disabled):not([aria-disabled="true"]),
+.modal-card select:not(:disabled),
+.modal-card a {
+  cursor: pointer;
+}
+
+.inline-prompt-bar button:disabled,
+.inline-prompt-bar button[aria-disabled="true"],
+.inline-prompt-bar select:disabled,
+.quick-pick-modal button:disabled,
+.quick-pick-modal button[aria-disabled="true"],
+.quick-pick-modal select:disabled,
+.modal-card button:disabled,
+.modal-card button[aria-disabled="true"],
+.modal-card select:disabled {
+  cursor: default;
+}
+
+body.is-panel-dragging,
+body.is-panel-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* The notes that are modal (the palette, the notes search) dim the page less than a dialog does: a note is a quick
+   call, not a screen of its own. No blur: a blur over the whole window would cost a repaint of everything under it. */
+#quick-pick-modal,
+#scraps-search-modal {
+  background: var(--bg-scrim-note);
+}
+
+/* Forced colours (Windows high contrast): tints and shadows are not drawn, so the note is told from the page by a line and the focus by an outline. */
+@media (forced-colors: active) {
+  .inline-prompt-bar,
+  .quick-pick-modal,
+  .tab-list-panel,
+  .status-ai-pop {
+    background: Canvas;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    padding-bottom: 0;
+  }
+
+  .inline-prompt-bar::before,
+  .quick-pick-modal::before,
+  .tab-list-panel::before,
+  .status-ai-pop::before,
+  .inline-prompt-bar::after,
+  .quick-pick-modal::after,
+  .tab-list-panel::after,
+  .status-ai-pop::after {
+    display: none;
+  }
+
+  .inline-prompt-bar:focus-within,
+  .quick-pick-modal:focus-within,
+  .tab-list-panel:focus-within,
+  .status-ai-pop:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .modal-card {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+}
+
+/* ---- Drop zones, Immersive exit, Bar voice, Voice recovery, Settings v1.2.0 moved to css/modals.css & css/panels.css ---- */
+
+/* Experimental top tab bar (body.tabs-top): persistent horizontal tabs right under #header */
+body.tabs-top {
+  --ov-inset-top: calc(var(--ov-top) + 34px);
+}
+body.tabs-top #header {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+body.tabs-top #workspace #editor-pane {
+  padding-left: 0;
+}
+body.tabs-top:not([data-view="agent"]) #tab-index-right {
+  display: none !important;
+}
+body.tabs-top #tab-index-left {
+  --bar-a: 1;
+  top: var(--ov-top);
+  left: 0;
+  right: 0;
+  bottom: auto;
+  width: 100% !important;
+  height: 34px;
+  flex-direction: row;
+  align-items: center;
+  pointer-events: auto !important;
+  z-index: var(--z-chrome);
+  background-color: rgb(var(--bar-top-rgb) / var(--bar-a));
+  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.12);
+  transition: none !important;
+}
+body.tabs-top[data-bars="light"] #tab-index-left,
+body.tabs-top[data-bars="glass"] #tab-index-left {
+  --bar-a: 0.86;
+}
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  body.tabs-top[data-bars="glass"] #tab-index-left {
+    --bar-a: 0.55;
+    -webkit-backdrop-filter: blur(8px) saturate(1.15);
+    backdrop-filter: blur(8px) saturate(1.15);
+  }
+}
+body.tabs-top #tabs-scroll {
+  flex-direction: row;
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+body.tabs-top #tabs-scroll.tabs-fade-left {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, currentColor 24px);
+  mask-image: linear-gradient(to right, transparent 0, currentColor 24px);
+}
+body.tabs-top #tabs-scroll.tabs-fade-right {
+  -webkit-mask-image: linear-gradient(to left, transparent 0, currentColor 24px);
+  mask-image: linear-gradient(to left, transparent 0, currentColor 24px);
+}
+body.tabs-top #tabs-scroll.tabs-fade-left.tabs-fade-right {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, currentColor 24px, currentColor calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, currentColor 24px, currentColor calc(100% - 24px), transparent 100%);
+}
+body.tabs-top #tabs-list {
+  flex-direction: row;
+  align-items: stretch;
+  flex: 0 0 auto;
+  width: auto;
+  height: 100%;
+  min-width: 0;
+}
+body.tabs-top #tab-index-left .tab-item {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 92px;
+  max-width: 180px;
+  min-height: 0;
+  height: 100%;
+  padding: 0 8px 0 10px;
+  gap: 6px;
+  color: var(--tab-ink);
+  background-color: var(--tab-base) !important;
+  border-right: 1px solid rgb(var(--ink-rgb) / 0.08);
+}
+body.tabs-top #tab-index-left .tab-item:hover {
+  background-color: rgb(var(--ink-rgb) / 0.06) !important;
+}
+body.tabs-top #tab-index-left .tab-item.active {
+  color: var(--tab-ink);
+  background-color: rgb(var(--ink-rgb) / 0.1) !important;
+}
+body.tabs-top #tab-index-left .tab-item.active-secondary {
+  color: var(--tab-ink);
+  background-color: rgb(var(--ink-rgb) / 0.05) !important;
+}
+body.tabs-top #tab-index-left .tab-item.drag-over-left {
+  border-left: 2px solid currentColor;
+}
+body.tabs-top #tab-index-left .tab-item.drag-over-right {
+  border-right: 2px solid currentColor;
+}
+body.tabs-top #tab-index-left .tab-item::before {
+  top: auto;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  width: 100% !important;
+  height: 2px;
+  opacity: 0;
+  transition: none !important;
+}
+body.tabs-top #tab-index-left .tab-item.active::before {
+  opacity: 1;
+}
+body.tabs-top #tab-index-left .tab-item.active-secondary::before {
+  opacity: 0.42;
+}
+body.tabs-top #tab-index-left .tab-item.is-dirty::after,
+body.tabs-top #tab-index-left .tab-item.has-conflict::after {
+  left: 4px;
+}
+body.tabs-top #tab-index-left .tab-item .tab-select {
+  min-width: 0;
+}
+body.tabs-top #tab-index-left .tab-title {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+  transition: none !important;
+}
+body.tabs-top #tab-index-left .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+body.tabs-top #tab-index-left .tab-index-foot {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  flex: 0 0 auto;
+  width: auto;
+  height: 100%;
+  padding: 0 6px;
+  gap: 2px;
+  border-left: 1px solid rgb(var(--ink-rgb) / 0.08);
+}
+body.tabs-top #tab-index-left .tab-index-foot:not(.has-all-tabs) {
+  display: none;
+}
+body.tabs-top #tab-index-left .tab-index-btn {
+  width: 28px;
+  height: 28px;
+  background-color: transparent !important;
+  border-radius: 4px;
+}
+body.tabs-top #tab-index-left .tab-index-btn::before {
+  display: none;
+}
+body.tabs-top #tab-index-left .tab-index-btn svg {
+  opacity: 0.78 !important;
+  transition: none !important;
+}
+body.tabs-top #tab-index-left .tab-index-btn:hover {
+  background-color: rgb(var(--ink-rgb) / 0.08) !important;
+}
+body.tabs-top #btn-new-tab,
+body.tabs-top #btn-open-tab,
+body.tabs-top #btn-pin-tabs,
+body.tabs-top #tab-index-resizer {
+  display: none !important;
+}
+

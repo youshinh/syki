@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for frontend/js/i18n.js:
 // - Rejects duplicate translation keys within any locale block (I18N.en, I18N.ja, ...).
 // - Verifies I18N.en and I18N.ja define identical key sets with string values.
@@ -8,8 +9,14 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const I18N_PATH = path.join(__dirname, 'i18n.js');
-const I18N_EN_PATH = path.join(__dirname, 'i18n_en.js');
-const I18N_JA_PATH = path.join(__dirname, 'i18n_ja.js');
+const I18N_DIR = path.join(__dirname, 'i18n');
+const LOCALE_DOMAINS = ['core', 'ai', 'voice', 'settings', 'scraps'];
+function readLocaleDomainSources(lang) {
+  return LOCALE_DOMAINS.map((d) => ({
+    label: `i18n/${d}.${lang}.js`,
+    src: fs.readFileSync(path.join(I18N_DIR, `${d}.${lang}.js`), 'utf8'),
+  }));
+}
 
 /**
  * Tokenize JS source into structural tokens while skipping whitespace and comments.
@@ -194,17 +201,21 @@ function findDuplicateLocaleKeys(source) {
   assert.equal(duplicates[1].key, 'baz');
 }
 
-// 1. Parse frontend/js/i18n_en.js and frontend/js/i18n_ja.js and reject any duplicate keys
+// 1. Parse frontend/js/i18n/*.en.js and *.ja.js and reject any duplicate keys
 const runtimeSource = fs.readFileSync(I18N_PATH, 'utf8');
-const enSource = fs.readFileSync(I18N_EN_PATH, 'utf8');
-const jaSource = fs.readFileSync(I18N_JA_PATH, 'utf8');
-const extractDictObject = (src, label) => {
+const enDomainSources = readLocaleDomainSources('en');
+const jaDomainSources = readLocaleDomainSources('ja');
+const enSource = enDomainSources.map((d) => d.src).join('\n');
+const jaSource = jaDomainSources.map((d) => d.src).join('\n');
+const extractDictBody = (src, label) => {
   const start = src.indexOf('const dict = {');
   const end = src.indexOf('\n  };', start);
   assert.ok(start >= 0 && end > start, `Expected "const dict = { ... };" in ${label}`);
-  return src.slice(start + 'const dict = '.length, end + '\n  }'.length);
+  return src.slice(start + 'const dict = {'.length, end).trim();
 };
-const combinedForDupCheck = `const I18N = {\n  en: ${extractDictObject(enSource, 'i18n_en.js')},\n  ja: ${extractDictObject(jaSource, 'i18n_ja.js')}\n};`;
+const enCombinedBody = enDomainSources.map((d) => extractDictBody(d.src, d.label)).join(',\n');
+const jaCombinedBody = jaDomainSources.map((d) => extractDictBody(d.src, d.label)).join(',\n');
+const combinedForDupCheck = `const I18N = {\n  en: {\n${enCombinedBody}\n  },\n  ja: {\n${jaCombinedBody}\n  }\n};`;
 const { duplicates, localeKeys } = findDuplicateLocaleKeys(combinedForDupCheck);
 assert.deepEqual(
   duplicates,
@@ -299,7 +310,7 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
 
 // 5. Verify app.js t(key, params) respects string fallbacks without overriding caller fallback text
 {
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = readAppSources(__dirname);
   const m = appSrc.match(/function t\(key, params\) \{[\s\S]*?\n  \}/);
   assert.ok(m, 'Expected function t(key, params) in frontend/js/app.js');
   const tFn = vm.runInNewContext(
@@ -567,7 +578,7 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
 
 // 10. Deferred menu & popover hydration contract: translates both text and title attributes for all locales (en & ja)
 {
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = readAppSources(__dirname);
   const frontendDir = path.join(__dirname, '..');
 
   // 10a. Verify deferred menu/popover ensureModalHydrated calls do not pass skipTitles: true

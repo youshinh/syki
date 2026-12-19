@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit tests for preview_images.js: local images whose path has a space or non-ASCII characters
 // (the macOS "Application Support" folder) must reach the preview as the real file path.
 const assert = require('assert');
@@ -196,7 +197,7 @@ function srcsOf(md, text) {
 })();
 
 (function testHtmlPreviewImagePathConfinement() {
-  const appSource = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSource = readAppSources(__dirname);
   const start = appSource.indexOf('function htmlPreviewImagePath(');
   const end = appSource.indexOf('\n  function hasHtmlPreviewImages(', start);
   assert.ok(start !== -1 && end > start, 'htmlPreviewImagePath must be present in app.js');

@@ -171,7 +171,7 @@ steps:
     'all four verification jobs must remain read-only'
   );
   const expectedRootSkipFilter =
-    "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || !contains(github.event.head_commit.message, '[skip ci]')";
+    "startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || !contains(github.event.head_commit.message, '[skip ci]')";
   for (const rootJob of ['node-checks', 'build-and-test', 'smoke-tests']) {
     const jobIfMatch = new RegExp(
       `^  ${rootJob}:\\r?\\n(?:    .*\\r?\\n)*?    if:\\s*(.+)$`,
@@ -182,7 +182,7 @@ steps:
     assert.equal(
       actualIf,
       expectedRootSkipFilter,
-      `${rootJob} must exempt refs/tags/v and workflow_dispatch from [skip ci] while preserving the [skip ci] guard`
+      `${rootJob} must exempt refs/tags/v, workflow_dispatch, and schedule from [skip ci] while preserving the [skip ci] guard`
     );
   }
   const nodeChecksJobMatch = /^  node-checks:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(preWriteBlock);

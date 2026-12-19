@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for the preview link click handler in frontend/js/app.js.
 // Verifies that UNC, mixed-slash UNC, Win32/NT device, NUL-byte, ADS, remote file://,
 // and percent-encoded UNC targets never reach window.backend.readFileByPath or openExternal,
@@ -9,7 +10,7 @@ const vm = require('node:vm');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const APP_JS_PATH = path.join(REPO_ROOT, 'frontend', 'js', 'app.js');
-const appSrc = fs.readFileSync(APP_JS_PATH, 'utf8');
+const appSrc = readAppSources(path.dirname(APP_JS_PATH));
 
 // Extract isUnsafePreviewLocalPath and the [previewPane, secondaryPreviewPane] click listener from app.js
 const startMarker = '  function isUnsafePreviewLocalPath(p) {';

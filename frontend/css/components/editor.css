@@ -1,0 +1,577 @@
+/* Split View Mode (Flexible 2-Pane with Resizer) */
+#workspace.split-mode {
+  display: flex;
+  flex-direction: row;
+}
+
+#workspace.split-mode #editor-pane {
+  display: flex !important;
+  min-width: 150px;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* The divider between two pages. It is a separator the mouse drags and the keyboard moves (app.js initPaneResizer; role="separator" in the
+   page). Its width is --split-w, and so is what the left page leaves out of its own basis (applySplitRatio: calc((100% - --split-w) * ratio)),
+   which is why two pages are equal at 50:50 whatever the divider looks like:
+     pair   the gutter of a book: --gutter-w wide, a shadow across its middle and dots that fade towards both sides, nothing that moves
+     side   only a grip: --grip-w wide and invisible; the step between the page and the desk is the divider you see
+   Rested on, dragged, or focused by the keyboard it shows a 2px line of the accent. <body data-boundary> (Settings > Appearance) picks the
+   look of the pair's divider: dots (default), shade (the shadow alone) or line (a thin 5px divider). */
+#editor-pane,
+.pane-resizer {
+  --split-w: var(--gutter-w);
+}
+
+body[data-boundary="line"] #editor-pane,
+body[data-boundary="line"] .pane-resizer {
+  --split-w: 5px;
+}
+
+.pane-resizer {
+  position: relative;
+  flex: 0 0 var(--split-w);
+  width: var(--split-w);
+  height: 100%;
+  cursor: col-resize;
+  background: var(--gutter-shade);
+  outline: none;
+  z-index: 20;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* The dots: a plain background that never changes (it does not repaint while the pages scroll); the mask makes them fade towards the sides.
+   The mask uses only the alpha of currentColor. (-webkit-mask-image: Safari up to 15.x; mask-image without a prefix: Safari 15.4, Chrome 120.) */
+.pane-resizer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(circle, var(--gutter-dot) 1px, transparent 1.6px);
+  background-size: 8px 8px;
+  -webkit-mask-image: linear-gradient(to right, transparent, currentColor 35%, currentColor 65%, transparent);
+  mask-image: linear-gradient(to right, transparent, currentColor 35%, currentColor 65%, transparent);
+  pointer-events: none;
+}
+
+.pane-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(50% - 1px);
+  width: 2px;
+  background: var(--accent-hover);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  pointer-events: none;
+}
+
+.pane-resizer:hover::after,
+.pane-resizer.resizing::after {
+  opacity: 1;
+}
+
+/* (a rule of its own: an engine that does not know :focus-visible - Safari before 15.4 - would drop a whole rule that listed it) */
+.pane-resizer:focus-visible::after {
+  opacity: 1;
+}
+
+/* The accent line is the keyboard's focus mark here (the general ring below would draw a frame round a 24px gutter, and the line already
+   says it, along the whole height); forced colours draw their own outline (below). */
+.pane-resizer:focus-visible {
+  outline: none;
+}
+
+body[data-boundary="shade"] .pane-resizer::before,
+body[data-boundary="line"] .pane-resizer::before {
+  display: none;
+}
+
+body[data-boundary="line"] .pane-resizer {
+  background: none;
+  border-left: 1px solid var(--hair);
+}
+
+/* Secondary Pane (Right). */
+#secondary-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+  overflow: hidden;
+  background: var(--bg-editor);
+  height: 100%;
+}
+
+body[data-view="side"] #secondary-pane {
+  background: var(--bg-editor);
+}
+
+#workspace.split-mode #secondary-pane {
+  display: flex !important;
+  flex: 1 1 0;
+  box-sizing: border-box;
+  container-type: inline-size;
+}
+
+/* The right page's name and buttons: a small band at the top of the page, over the first of the 28px (--pad-top-extra) that both pages keep
+   free for it, not a bar of its own. It takes the width of what it holds and stands left of the page's scrollbar; the page colour at 90%
+   behind it keeps the text that scrolls under it from showing through. css/chrome.css fades it with the bars. */
+.pane-header {
+  position: absolute;
+  top: var(--ov-inset-top, var(--ov-top));
+  right: 20px;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: var(--pane-band-h);
+  max-width: calc(100% - 40px);
+  padding: 0 2px 0 10px;
+  background: rgb(var(--page-rgb) / 0.9);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+body[data-view="side"] .pane-header {
+  right: 20px;
+  background: rgb(var(--page-rgb) / 0.85);
+  border-radius: 6px;
+  backdrop-filter: blur(8px);
+}
+
+.pane-title {
+  flex: 0 1 auto;
+  min-width: 80px;
+  font-size: 12px;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 250px;
+  font-family: inherit;
+}
+
+.pane-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-pane-icon.pane-overflow-btn {
+  display: none;
+}
+
+/* Compact secondary pane header (<= 340px pane width, toggled by ResizeObserver on #secondary-pane) */
+.secondary-pane-container.pane-compact .pane-header {
+  right: 12px;
+  max-width: calc(100% - 20px);
+  padding: 0 2px 0 6px;
+  gap: 4px;
+}
+
+.secondary-pane-container.pane-compact .pane-actions {
+  gap: 2px;
+}
+
+.secondary-pane-container.pane-compact .btn-pane-icon {
+  padding: 2px 4px;
+}
+
+.secondary-pane-container.pane-compact #btn-secondary-sync,
+.secondary-pane-container.pane-compact #btn-secondary-print,
+.secondary-pane-container.pane-compact #btn-secondary-agent,
+.secondary-pane-container.pane-compact #btn-pty-loop-stop,
+.secondary-pane-container.pane-compact #btn-pty-link-to-left,
+.secondary-pane-container.pane-compact #btn-pty-done-next,
+.secondary-pane-container.pane-compact #btn-pty-sleep,
+.secondary-pane-container.pane-compact #btn-pty-relay,
+.secondary-pane-container.pane-compact #btn-pty-mermaid-preview,
+.secondary-pane-container.pane-compact #btn-pty-copy-to-left,
+.secondary-pane-container.pane-compact #btn-pty-summarize-to-left {
+  display: none !important;
+}
+
+.secondary-pane-container.pane-compact .pane-overflow-btn {
+  display: flex;
+}
+
+.secondary-pane-container.pane-compact .pty-loop-badge {
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.btn-pane-icon {
+  background: transparent;
+  border: none;
+  color: var(--ink-2);
+  cursor: pointer;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 4px 6px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.btn-pane-icon[hidden] {
+  display: none !important;
+}
+
+.btn-pane-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.btn-pane-icon:hover {
+  background: var(--bg-btn-hover);
+  color: var(--ink);
+}
+
+.btn-pane-icon.active {
+  color: var(--text-active);
+  background: var(--accent-active-bg);
+}
+
+.secondary-editor-pane {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-editor);
+  position: relative;
+  overflow: hidden;
+}
+
+.secondary-editor-pane .editor-wrapper {
+  position: relative;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-editor);
+}
+
+/* The right page's strip of tabs (two note pages on screen) stands on the page's right edge, left of the page's scrollbar when it has one. A page
+   without a scrollbar has no such wall, so the text keeps off the strip's reach by itself: the strip's own gap, its hit width and some air.
+   (The left page does the same with the padding of #editor-pane.) */
+#workspace[data-tabs="both"] #editor-secondary {
+  padding-right: max(var(--pad-x), calc(var(--tab-strip-gap-right) + var(--tab-hit-w) + 7px));
+}
+
+/* The side preview is a sheet of paper on the desk, as the full preview is (see #preview-pane): the sheet colour, the shadow, the desk's margin
+   on both sides, and the whole height of the page (the first line starts below the bar and the page's band: css/chrome.css has the padding).
+   An HTML note is a whole page of its own and fills the pane. */
+.secondary-preview-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  background: var(--sheet);
+  line-height: 1.7;
+}
+
+body[data-view="side"] .secondary-preview-pane {
+  --pad-top-extra: var(--pane-band-h);
+  margin: 0;
+  box-shadow: none;
+  border: none;
+  background: var(--bg-editor);
+}
+
+.secondary-preview-pane.html-mode {
+  background: var(--bg-html-page);
+  overflow: hidden !important;
+}
+
+body[data-view="side"] .secondary-preview-pane.html-mode {
+  margin: 0;
+  box-shadow: none;
+}
+
+.secondary-preview-pane.html-mode iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+  background: var(--bg-html-page);
+}
+
+/* Editor Pane. The editors, their ghost text and the number gutters take the typeface from --editor-font-user when Settings > Appearance
+   sets one (js/appearance.js: the chosen font in front of the list below); without it they use their own list, as they always did.
+   The text keeps its place: the number gutter and the text of the left page start after the strip, so the strip never covers a
+   result block's bar (the gutter's left edge) or the first digit. */
+#editor-pane {
+  display: flex;
+  padding-left: var(--tab-strip-w);
+  background: var(--bg-editor);
+  position: relative;
+  overflow: hidden;
+}
+
+/* The secondary pane's editor has the name band (.pane-header) above it, so it keeps room for it.
+   The primary editor has no band above it and starts right under the top header. */
+body[data-view="pair"] .secondary-editor-pane {
+  --pad-top-extra: var(--pane-band-h);
+}
+
+#line-numbers,
+.secondary-editor-pane .line-numbers {
+  position: relative;
+  width: 44px;
+  text-align: right;
+  font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre;
+  user-select: none;
+  overflow: hidden;
+  contain: layout style paint;
+}
+#line-numbers > div:not(.result-accent):not(.syki-gutter-viewport) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22400px;
+}
+.syki-gutter-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100%;
+  padding: 0 6px;
+  pointer-events: none;
+  contain: layout style size;
+  will-change: transform;
+}
+
+/* The bars of result blocks (updateResultAccent in app.js): one overlay per gutter, made only when the note has a
+   block. It sits at the gutter's left edge, 3px wide, and the digits are right-aligned inside 6px of padding, so
+   a bar never touches a number. Being inside the gutter it scrolls with the numbers. */
+.result-accent {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 3px;
+  height: 0;
+  pointer-events: none;
+}
+.result-accent-bar {
+  position: absolute;
+  left: 0;
+  width: 3px;
+}
+.result-accent-open { background: var(--result-open); }
+.result-accent-body { background: var(--result-body); }
+.result-accent-close { background: var(--result-close); }
+
+#editor-wrapper {
+  position: relative;
+  flex: 1;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-editor);
+}
+
+@keyframes auraFadeIn {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.90);
+  }
+  35% {
+    opacity: 0.12;
+    transform: translate(-50%, -50%) scale(0.94);
+  }
+  70% {
+    opacity: 0.60;
+    transform: translate(-50%, -50%) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+}
+
+#cursor-aura {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0.90);
+  opacity: 0;
+  transition: opacity 0.35s ease-out, transform 0.35s ease-out;
+  z-index: 20;
+  mix-blend-mode: var(--aura-blend);
+  filter: blur(4px);
+  will-change: opacity, transform;
+}
+
+#cursor-aura.active {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+  animation: auraFadeIn 2.6s cubic-bezier(0.25, 0.1, 0.25, 1) forwards !important;
+}
+
+#ghost-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  box-sizing: border-box;
+  color: transparent;
+  pointer-events: none;
+  font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
+  font-size: 14px;
+  line-height: 1.6;
+  tab-size: 4;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow: hidden;
+  user-select: none;
+  z-index: 1;
+}
+
+.ghost-prefix {
+  visibility: hidden;
+  opacity: 0;
+}
+
+.ghost-suggestion {
+  color: var(--accent-hover);
+  opacity: 0.8;
+  font-style: italic;
+}
+
+#editor,
+#editor-secondary {
+  display: block;
+  position: relative;
+  width: 100%;
+  height: 100%;
+  box-sizing: border-box;
+  background: transparent !important;
+  color: var(--text-editor);
+  border: none;
+  resize: none;
+  font-family: var(--editor-font-user, "Consolas", "BIZ UDGothic", "Meiryo", "Cascadia Code", monospace);
+  font-size: 14px;
+  line-height: 1.6;
+  tab-size: 4;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+  z-index: 2;
+  contain: strict;
+}
+
+#editor:focus-visible,
+#editor-secondary:focus-visible {
+  outline: none;
+}
+
+#editor::placeholder,
+#editor-secondary::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+/* Custom Virtualized Editor Viewport (.syki-ve) */
+.syki-ve {
+  overflow-y: auto;
+  overflow-x: hidden;
+  cursor: text;
+  outline: none;
+}
+
+.syki-ve-spacer {
+  width: 1px;
+  pointer-events: none;
+}
+
+.syki-ve-lines {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  contain: layout style;
+  will-change: transform;
+}
+
+.syki-ve-line {
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  overflow-wrap: break-word;
+  tab-size: inherit;
+  contain: layout style;
+}
+
+.syki-ve-comp {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 2px;
+}
+
+.syki-ve-selection {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.syki-ve-sel-rect {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: rgb(var(--accent-rgb) / 0.25);
+  pointer-events: none;
+}
+
+.syki-ve-caret {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1.5px;
+  background: var(--text-editor);
+  pointer-events: none;
+  animation: syki-ve-blink 1.06s steps(1, end) infinite;
+}
+
+@keyframes syki-ve-blink {
+  0%, 49% { opacity: 1; }
+  50%, 100% { opacity: 0; }
+}
+
+.syki-ve-placeholder {
+  position: absolute;
+  color: var(--text-placeholder);
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+}
+
+.syki-ve-input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1.6em;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  opacity: 0;
+  background: transparent;
+  color: transparent;
+  pointer-events: none;
+  overflow: hidden;
+  font: inherit;
+  contain: layout style size;
+}
+

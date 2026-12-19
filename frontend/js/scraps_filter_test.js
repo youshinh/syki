@@ -8,7 +8,7 @@ global.window = global;
 const SF = require('./scraps_filter.js');
 
 // A "t" like the app's: the table of the language, {name} filled in.
-const I18N = new Function(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nreturn I18N;')();
+const I18N = new Function(['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nreturn I18N;')();
 const tr = (lang) => (key, params) => {
   let s = I18N[lang][key];
   assert.ok(typeof s === 'string', `${lang} has no string for ${key}`);

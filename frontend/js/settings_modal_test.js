@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
@@ -332,7 +333,7 @@ function makeAutoDocHarness(config, extra = {}) {
 
   // 10. savePersistentConfig strips legacy flat scrap keys before serializing, and app.js has no legacy scrap shims
   {
-    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const appSrc = readAppSources(__dirname).replace(/\r\n/g, '\n');
     assert.ok(!appSrc.includes('legacyScrapSettings'), 'legacyScrapSettings shim is removed from app.js');
     assert.ok(!appSrc.includes('config.scrap_dir ='), 'Settings save does not dual-write config.scrap_dir');
     assert.ok(!appSrc.includes('|| config.scrap_dir'), 'openSettings does not fall back to config.scrap_dir');
@@ -861,8 +862,16 @@ function makeAutoDocHarness(config, extra = {}) {
 
     const i18nSrc = [
       fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8'),
-      fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8'),
-      fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'core.en.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'core.ja.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'ai.en.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'ai.ja.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'voice.en.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'voice.ja.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'settings.en.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'settings.ja.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'scraps.en.js'), 'utf8'),
+      fs.readFileSync(path.join(__dirname, 'i18n', 'scraps.ja.js'), 'utf8'),
     ].join('\n');
     const i18nCtx = {};
     require('vm').runInNewContext(i18nSrc + '\nthis.I18N = I18N;', i18nCtx);

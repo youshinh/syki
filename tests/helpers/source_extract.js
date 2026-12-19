@@ -1,6 +1,39 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const assert = require('node:assert/strict');
+
+/**
+ * Reads `frontend/js/app.js` concatenated with all extracted feature modules
+ * under `frontend/js/features/*.js` so source-slicing tests work seamlessly
+ * across the split app architecture.
+ */
+function readAppSources(frontendJsDir) {
+  const parts = [fs.readFileSync(path.join(frontendJsDir, 'app.js'), 'utf8')];
+  const featuresDir = path.join(frontendJsDir, 'features');
+  if (fs.existsSync(featuresDir) && fs.statSync(featuresDir).isDirectory()) {
+    for (const f of fs.readdirSync(featuresDir).filter((n) => n.endsWith('.js')).sort()) {
+      parts.push(fs.readFileSync(path.join(featuresDir, f), 'utf8'));
+    }
+  }
+  return parts.join('\n');
+}
+
+/**
+ * Reads `frontend/css/style.css` concatenated with all component stylesheets
+ * under `frontend/css/components/*.css`.
+ */
+function readStyleSources(frontendCssDir) {
+  const parts = [fs.readFileSync(path.join(frontendCssDir, 'style.css'), 'utf8')];
+  const componentsDir = path.join(frontendCssDir, 'components');
+  if (fs.existsSync(componentsDir) && fs.statSync(componentsDir).isDirectory()) {
+    for (const f of fs.readdirSync(componentsDir).filter((n) => n.endsWith('.css')).sort()) {
+      parts.push(fs.readFileSync(path.join(componentsDir, f), 'utf8'));
+    }
+  }
+  return parts.join('\n');
+}
 
 /**
  * Extracts a function definition from JavaScript source starting at `signature`
@@ -57,4 +90,6 @@ function extractFunctionSources(src, signatures) {
 module.exports = {
   extractFunctionSource,
   extractFunctionSources,
+  readAppSources,
+  readStyleSources,
 };

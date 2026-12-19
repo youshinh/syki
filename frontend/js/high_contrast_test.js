@@ -1,3 +1,4 @@
+const { readAppSources, readStyleSources } = require('../../tests/helpers/source_extract');
 // Contract & accessibility tests for opt-in High Contrast mode toggle and WCAG AA overrides.
 const assert = require('assert');
 const fs = require('fs');
@@ -7,8 +8,8 @@ const FRONTEND_DIR = path.resolve(__dirname, '..');
 const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
 const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
 const chromeCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'chrome.css'), 'utf8');
-const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
-const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+const styleCss = readStyleSources(path.join(FRONTEND_DIR, 'css'));
+const appJs = readAppSources(path.join(FRONTEND_DIR, 'js'));
 
 // 1. Native <button> semantics with aria-pressed in status bar and Settings > Appearance
 assert.match(

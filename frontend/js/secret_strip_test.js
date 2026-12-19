@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit tests for secret_strip.js: the copy of the settings kept in localStorage has no credentials.
 const assert = require('assert');
 const fs = require('fs');
@@ -236,7 +237,7 @@ class FakeStorage {
 // ---- wiring: index.html and app.js ------------------------------------------------------------------
 (function testWiring() {
   const html = read('../index.html');
-  const app = read('./app.js');
+  const app = readAppSources(__dirname);
 
   const at = (f) => html.indexOf('js/' + f + '?v=');
   assert.ok(at('secret_strip.js') > 0, 'index.html loads secret_strip.js');

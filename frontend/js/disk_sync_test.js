@@ -1,3 +1,4 @@
+const { extractFunctionSource, readAppSources } = require('../../tests/helpers/source_extract');
 // Unit tests for disk_sync.js: the fingerprint (shared vectors with pkg/textsig), the file's line ending, and the plan for a file seen
 // changed on disk. The behaviour in the real page (save refused, flagged tab, CRLF kept) is tests/smoke/66_file_changed_on_disk.mjs.
 const assert = require('assert');
@@ -158,7 +159,7 @@ check('summarizeDiff: computes line additions, deletions, char delta, and up to 
   assert.strictEqual(bigDiff.previewLines.length, 3);
 });
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = readAppSources(__dirname);
 function extractSlice(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
   assert.notStrictEqual(start, -1, `start marker not found: ${startMarker}`);
@@ -454,8 +455,8 @@ async function checkAsync(name, fn) {
 
   await checkAsync('adoptDiskText and refreshTabFromDisk record atomic undo entries so Ctrl+Z restores prior text', async () => {
     const TabUndoHistory = require('./tab_undo_history.js');
-    const adoptSrc = extractSlice(appSrc, '  function adoptDiskText(', '  // The tab now knows what its file holds:');
-    const refreshSrc = extractSlice(appSrc, '  async function refreshTabFromDisk(', '  // --- Feature 2: Webview Scrap Appended Listener ---');
+    const adoptSrc = extractFunctionSource(appSrc, 'function adoptDiskText(');
+    const refreshSrc = extractFunctionSource(appSrc, 'async function refreshTabFromDisk(');
     const history = TabUndoHistory.createManager();
     const tab1 = { id: 't1', path: 'C:\\a.md', content: 'local draft before reload', diskSig: DS.sum('base'), isDirty: false };
     const tab2 = { id: 't2', path: 'C:\\b.md', content: 'scrap before append', diskSig: DS.sum('scrap before append'), isDirty: false };

@@ -13,7 +13,11 @@ function loadI18n(frontendJsDir = DEFAULT_FRONTEND_JS_DIR) {
   if (frontendJsDir === DEFAULT_FRONTEND_JS_DIR && cachedI18n) {
     return cachedI18n;
   }
-  const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js']
+  const i18nDir = path.join(frontendJsDir, 'i18n');
+  const localeFiles = fs.existsSync(i18nDir)
+    ? fs.readdirSync(i18nDir).filter((f) => f.endsWith('.js')).sort().map((f) => path.join('i18n', f))
+    : ['i18n_en.js', 'i18n_ja.js'];
+  const src = ['i18n.js', ...localeFiles]
     .map((f) => fs.readFileSync(path.join(frontendJsDir, f), 'utf8'))
     .join('\n');
   const loaded = vm.runInNewContext(`${src}\n;I18N;`, {});

@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for Ask Bar bilingual preset resolution, localized prompt wrappers,
 // and unknown /command or @command early return without calling the LLM.
 const assert = require('node:assert/strict');
@@ -8,7 +9,7 @@ const vm = require('node:vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n } = require('../../tests/helpers/vm_harness.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = readAppSources(__dirname);
 const I18N = loadI18n(__dirname);
 
 const presetsMatch = appSrc.match(/const\s+INLINE_REWRITE_PRESETS\s*=\s*\[[\s\S]*?\];/);

@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for post-paint background startup sync deferral and
 // post-paint plugin discovery via backend.listPlugins().
 const assert = require('node:assert/strict');
@@ -9,7 +10,7 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const APP_JS_PATH = path.join(REPO_ROOT, 'frontend', 'js', 'app.js');
 const { KEPT_METHODS } = require('./backend_proxy.js');
 
-const appSrc = fs.readFileSync(APP_JS_PATH, 'utf8');
+const appSrc = readAppSources(path.dirname(APP_JS_PATH));
 
 function extractBraceBlock(source, signature) {
   const start = source.indexOf(signature);

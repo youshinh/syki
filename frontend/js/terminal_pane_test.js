@@ -1730,7 +1730,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
     const makeT = (lang) => (key, fallback, params) => {
       let text = (I18N[lang] && I18N[lang][key]) || fallback || key;
@@ -1920,7 +1920,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
 
     for (const [lang, expectedBadge] of [['en', 'Not installed'], ['ja', '未インストール']]) {
@@ -2655,7 +2655,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const i18nBox = { globalThis: {} };
     vm.runInNewContext(i18nSrc + '\nglobalThis.__I18N__ = I18N;', i18nBox);
     const dict = i18nBox.globalThis.__I18N__;
@@ -3241,7 +3241,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
 
     for (const [lang, expectedTitle, expectedHint] of [
@@ -3376,7 +3376,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
     const tJa = (k) => (I18N.ja && I18N.ja[k]) || k;
 
@@ -3839,7 +3839,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
 
     for (const [lang, expectedCopy, expectedCopied] of [

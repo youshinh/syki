@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Split-pane targeting regression tests for frontend/js/app.js.
 // Verifies paired { editor, tab, previewPane } resolution across Mermaid, AI image/prompt,
 // PNG export, ambient context, terminal summary, and side-preview relative link handlers.
@@ -8,7 +9,7 @@ const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 
 const FN_SOURCES = [
   'function getTab(',

@@ -758,6 +758,7 @@ mod tests {
             "/__boot_bundle.js",
             "/__boot_deferred.js",
             "/__boot_deferred.css",
+            "/js/i18n_ja.js",
         ]
         .into_iter()
         .map(String::from)

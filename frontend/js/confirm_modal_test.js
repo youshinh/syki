@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for the shared confirm-modal lifecycle in frontend/js/app.js
 // (openConfirmModal, confirmSaveDialog, customConfirm, confirmDiskConflict).
 const assert = require('node:assert/strict');
@@ -6,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const APP_JS_PATH = path.join(__dirname, 'app.js');
-const APP_SRC = fs.readFileSync(APP_JS_PATH, 'utf8');
+const APP_SRC = readAppSources(path.dirname(APP_JS_PATH));
 
 function extractSlice(src, startMarker, endMarker) {
   const start = src.indexOf(startMarker);

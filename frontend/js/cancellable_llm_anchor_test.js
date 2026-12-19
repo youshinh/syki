@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit and delegation tests for insertCancellableLLMAnchor in frontend/js/app.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -6,7 +7,7 @@ const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 
 const HELPER_SRC = extractFunctionSource(APP_SRC, 'function insertCancellableLLMAnchor(');
 

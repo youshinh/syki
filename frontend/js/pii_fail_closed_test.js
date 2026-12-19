@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit tests for Layer 2 PII fail-closed structured error propagation:
 // - backend_proxy.js attaches err.code / err.detail from RpcResponse::err_with_detail
 // - preparePromptWithPiiMaskAsync + dispatchProtectedQueryLLM preserve fail-closed security
@@ -10,7 +11,7 @@ const vm = require('vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n, createTranslator, createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = readAppSources(__dirname);
 const I18N = loadI18n();
 
 function makeOnLlmResult(llmResults, sandbox) {

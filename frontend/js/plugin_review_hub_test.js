@@ -1,4 +1,5 @@
 'use strict';
+const { readAppSources } = require('../../tests/helpers/source_extract');
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,7 +10,7 @@ const { extractFunctionSource: extractFunction } = require('../../tests/helpers/
 const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
-const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
+const appSrc = readAppSources(path.join(REPO_ROOT, 'frontend', 'js'));
 const settingsHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'partials', 'settings-modal.html'), 'utf8');
 const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'index.html'), 'utf8');
 const proxySrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'backend_proxy.js'), 'utf8');

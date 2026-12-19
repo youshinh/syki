@@ -11,7 +11,19 @@ const repoRoot = path.resolve(__dirname, '..');
 
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
-const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const STYLE_COMPONENT_FILES = [
+  'editor.css',
+  'preview.css',
+  'status_and_menus.css',
+  'settings_and_modals.css',
+  'overlays.css',
+  'a11y_and_chrome.css',
+  'agent_launcher.css',
+];
+const styleCss = [
+  readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8'),
+  ...STYLE_COMPONENT_FILES.map((f) => readFileSync(path.join(repoRoot, 'frontend/css/components', f), 'utf8')),
+].join('\n');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
 
 function stripComments(css) {

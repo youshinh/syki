@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for interactive intent override toasts, rollback, correction learning loop,
 // staged CLI/Agent execution, plain-language EN/JA copy, and localized diagram instructions.
 'use strict';
@@ -11,7 +12,7 @@ const vm = require('node:vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n, createMemoryStorage: makeMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = readAppSources(__dirname);
 const I18N = loadI18n(__dirname);
 const IntentRouter = require('./intent_router.js');
 

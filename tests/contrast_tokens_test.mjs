@@ -2,7 +2,7 @@
 // custom accents, and @media (prefers-contrast: more) enhanced tier.
 // Runs automatically via `node tools/run_js_tests.mjs`.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,9 +18,28 @@ const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), '
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
-const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const STYLE_COMPONENT_FILES = [
+  'editor.css',
+  'preview.css',
+  'status_and_menus.css',
+  'settings_and_modals.css',
+  'overlays.css',
+  'a11y_and_chrome.css',
+  'agent_launcher.css',
+];
+const styleCss = [
+  readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8'),
+  ...STYLE_COMPONENT_FILES.map((f) => readFileSync(path.join(repoRoot, 'frontend/css/components', f), 'utf8')),
+].join('\n');
 const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
-const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+const appJsParts = [readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8')];
+const featuresDir = path.join(repoRoot, 'frontend/js/features');
+if (existsSync(featuresDir)) {
+  for (const f of readdirSync(featuresDir).filter((n) => n.endsWith('.js')).sort()) {
+    appJsParts.push(readFileSync(path.join(featuresDir, f), 'utf8'));
+  }
+}
+const appJs = appJsParts.join('\n');
 const imageDrawJs = readFileSync(path.join(repoRoot, 'frontend/js/image_draw.js'), 'utf8');
 const partialsDir = path.join(repoRoot, 'frontend/partials');
 const partialFiles = readdirSync(partialsDir)

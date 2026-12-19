@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for syki-ghost / syki-decision preset activation,
 // #ghost-local-box ModelLifecycle error recovery and two-step removal confirmation,
 // and localized syki-lite preparing status in frontend/js/app.js.
@@ -6,13 +7,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 const MODAL_HTML = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
 const ModelLifecycle = require('./model_lifecycle.js');
 
 const i18nCtx = {};
 vm.createContext(i18nCtx);
-vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
+vm.runInContext(['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
 const I18N = i18nCtx.I18N;
 
 function makeT(lang) {

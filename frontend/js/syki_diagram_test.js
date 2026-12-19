@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit tests for syki_diagram.js and syki_dsl_compiler.js integration:
 // - ON/OFF toggle behavior (OFF: normal text model, ON: forced syki-diagram routing)
 // - Deterministic syki-dsl v1 -> Mermaid + Markdown table compilation
@@ -165,7 +166,7 @@ const SD = require('./syki_diagram.js');
   const fs = require('node:fs');
   const path = require('node:path');
   const vm = require('node:vm');
-  const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+  const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const sandbox = { window: {}, globalThis: {} };
   sandbox.self = sandbox.window;
   vm.runInNewContext(i18nSrc + '\n;window.I18N = typeof I18N !== "undefined" ? I18N : window.I18N;', sandbox);
@@ -230,7 +231,7 @@ const SD = require('./syki_diagram.js');
 (() => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const appJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appJs = readAppSources(__dirname);
 
   const clickStart = appJs.indexOf("if (btnInlineDiagramMode) {");
   const clickEnd = appJs.indexOf("async function refreshDiagramLocalUi()", clickStart);
@@ -261,8 +262,8 @@ const SD = require('./syki_diagram.js');
   const path = require('node:path');
   const vm = require('node:vm');
   const LlmError = require('./llm_error.js');
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-  const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+  const appSrc = readAppSources(__dirname);
+  const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
 
   const i18nBox = { window: {}, globalThis: {} };
   i18nBox.self = i18nBox.window;
@@ -594,8 +595,8 @@ const SD = require('./syki_diagram.js');
   const path = require('node:path');
   const vm = require('node:vm');
   const ModelLifecycle = require('./model_lifecycle.js');
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-  const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+  const appSrc = readAppSources(__dirname);
+  const i18nSrc = ['i18n.js', 'i18n/core.en.js', 'i18n/core.ja.js', 'i18n/ai.en.js', 'i18n/ai.ja.js', 'i18n/voice.en.js', 'i18n/voice.ja.js', 'i18n/settings.en.js', 'i18n/settings.ja.js', 'i18n/scraps.en.js', 'i18n/scraps.ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
 
   assert.ok(settingsHtml.includes('id="btn-lite-remove"'), 'settings-modal.html must include #btn-lite-remove');

@@ -1,10 +1,11 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Regression tests for save failure recovery, autosave pause, and status-bar routing in frontend/js/app.js.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = readAppSources(__dirname);
 const DiskSync = require('./disk_sync.js');
 
 function extractSlice(src, startMarker, endMarker) {

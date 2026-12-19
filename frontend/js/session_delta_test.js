@@ -1,3 +1,4 @@
+const { readAppSources } = require('../../tests/helpers/source_extract');
 // Unit & regression tests for incremental delta session IPC, per-tab contentRev tracking,
 // compact localStorage caching, LLM anchor stripping, immediate unload/visibility/discard
 // flush, synchronous local restore, and clean file-backed tab disk hydration.
@@ -7,7 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const DiskSync = require('./disk_sync.js');
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = readAppSources(__dirname);
 
 function extractSlice(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker);
