@@ -490,12 +490,12 @@ steps:
   );
   assert.match(
     publishBlock,
-    /gh release upload "\$\{tag\}" "\$\{zip\}" "\$\{sums\}"(?:\s|$)/,
+    /gh release upload "\$\{tag\}" "\$\{zip\}" "\$\{mac_zip\}" "\$\{sums\}"(?:\s|$)/,
     'publish-release must upload both $zip and $sums on existing releases'
   );
   assert.match(
     publishBlock,
-    /gh release create "\$\{tag\}" "\$\{zip\}" "\$\{sums\}"(?:\s|$)/,
+    /gh release create "\$\{tag\}" "\$\{zip\}" "\$\{mac_zip\}" "\$\{sums\}"(?:\s|$)/,
     'publish-release must attach both $zip and $sums on new releases'
   );
 
