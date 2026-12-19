@@ -206,6 +206,339 @@ function buildHarness(options = {}) {
     }
   }
 
+  // Helper to extract a top-level function declaration from app.js by brace matching
+  function extractFunctionSource(src, signature) {
+    const start = src.indexOf(signature);
+    assert.ok(start !== -1, `failed to locate ${signature} in app.js`);
+    const braceStart = src.indexOf('{', start);
+    assert.ok(braceStart !== -1, `failed to locate opening brace for ${signature}`);
+    let depth = 0;
+    let inStr = null;
+    let escaped = false;
+    for (let i = braceStart; i < src.length; i++) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === inStr) {
+          inStr = null;
+        }
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === '`') {
+        inStr = ch;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '/') {
+        const nl = src.indexOf('\n', i);
+        i = nl === -1 ? src.length : nl;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '*') {
+        const end = src.indexOf('*/', i + 2);
+        i = end === -1 ? src.length : end + 1;
+        continue;
+      }
+      if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`unterminated function body for ${signature}`);
+  }
+
+  // 6. Lazy hydration: secondaryPreviewPane starts as null, then receives bindPreviewLinkInterceptor
+  // via bindSecondaryPreviewListeners; covers #anchor, https://, unsafe UNC paths, and duplicate-bind guards.
+  {
+    const listenerLists = new Map();
+    function makeTrackablePane(id) {
+      return {
+        id,
+        addEventListener(type, fn) {
+          const key = `${id}:${type}`;
+          if (!listenerLists.has(key)) listenerLists.set(key, []);
+          listenerLists.get(key).push(fn);
+        }
+      };
+    }
+
+    const previewPane = makeTrackablePane('preview-pane');
+    const calls = [];
+    const anchorCalls = [];
+    const bindSecondarySrc = extractFunctionSource(appSrc, 'function bindSecondaryPreviewListeners(');
+
+    const ctx = vm.createContext({
+      window: {
+        FileAnchor: global.FileAnchor,
+        backend: {
+          readFileByPath: async (p) => {
+            calls.push({ fn: 'readFileByPath', args: [p] });
+            return { title: 'note.md', content: '# ok', path: p, encoding: 'UTF-8' };
+          },
+          openExternal: (url) => {
+            calls.push({ fn: 'openExternal', args: [url] });
+          }
+        },
+        open: (url) => {
+          calls.push({ fn: 'window.open', args: [url] });
+        }
+      },
+      previewPane,
+      secondaryPreviewPane: null,
+      scrollPreviewToAnchor: (pane, targetId, opts) => {
+        anchorCalls.push({ paneId: pane && pane.id, targetId, opts: opts ? { ...opts } : opts });
+        return true;
+      },
+      getActiveTab: () => ({ path: 'C:\\notes\\index.md' }),
+      createTab: () => {},
+      markPreviewUser: () => {},
+      shouldSyncScroll: () => false,
+      isSyncingPreviewScroll: false,
+      previewUserActive: false,
+      previewScrollRaf: 0,
+      console
+    });
+
+    vm.runInContext(handlerBlock + '\n' + bindSecondarySrc, ctx, { filename: 'app.js (lazy hydration)' });
+
+    // Before hydration, secondaryPreviewPane is null so only preview-pane has a click listener
+    assert.strictEqual((listenerLists.get('preview-pane:click') || []).length, 1);
+    assert.strictEqual((listenerLists.get('secondary-preview-pane:click') || []).length, 0);
+
+    // Simulate lazy hydration in bindSecondaryPaneOnce
+    const hydratedSecondary = makeTrackablePane('secondary-preview-pane');
+    ctx.secondaryPreviewPane = hydratedSecondary;
+    ctx.bindSecondaryPreviewListeners();
+    assert.strictEqual(
+      (listenerLists.get('secondary-preview-pane:click') || []).length,
+      1,
+      'bindSecondaryPreviewListeners must attach click interceptor to hydrated secondaryPreviewPane'
+    );
+
+    // Duplicate-bind guard: repeated calls to bindPreviewLinkInterceptor or bindSecondaryPreviewListeners
+    // must never attach a second click listener to the same pane.
+    ctx.bindPreviewLinkInterceptor(hydratedSecondary);
+    ctx.bindSecondaryPreviewListeners();
+    assert.strictEqual(
+      (listenerLists.get('secondary-preview-pane:click') || []).length,
+      1,
+      'WeakSet guard must prevent duplicate click listeners on secondaryPreviewPane'
+    );
+
+    async function dispatchClick(paneId, href) {
+      const fns = listenerLists.get(`${paneId}:click`) || [];
+      let prevented = 0;
+      const linkEl = {
+        href,
+        getAttribute(name) { return name === 'href' ? href : null; }
+      };
+      for (const fn of fns) {
+        await fn({
+          preventDefault() { prevented++; },
+          target: { closest(sel) { return sel === 'a' ? linkEl : null; } }
+        });
+      }
+      return { prevented };
+    }
+
+    // #anchor click in lazily hydrated secondaryPreviewPane
+    const anchorRes = await dispatchClick('secondary-preview-pane', '#sec-heading');
+    assert.strictEqual(anchorRes.prevented, 1);
+    assert.deepStrictEqual(anchorCalls, [
+      { paneId: 'secondary-preview-pane', targetId: 'sec-heading', opts: { smooth: true, focusTarget: true } }
+    ]);
+
+    // https:// click in lazily hydrated secondaryPreviewPane
+    calls.length = 0;
+    const extRes = await dispatchClick('secondary-preview-pane', 'https://example.com/side');
+    assert.strictEqual(extRes.prevented, 1);
+    assert.deepStrictEqual(calls, [{ fn: 'openExternal', args: ['https://example.com/side'] }]);
+
+    // Unsafe UNC path in lazily hydrated secondaryPreviewPane must remain blocked
+    calls.length = 0;
+    const uncRes = await dispatchClick('secondary-preview-pane', '//127.0.0.1/syki_unc_marker/doc.md');
+    assert.strictEqual(uncRes.prevented, 1);
+    assert.strictEqual(calls.length, 0, 'unsafe UNC path in secondaryPreviewPane must be blocked');
+  }
+
+  // 7. scrollPreviewToAnchor focus transfer, tabindex="-1", preventScroll: true,
+  // preservation of existing tabindex, natively focusable elements, legacy focus fallback,
+  // focusTarget: false, and jumpToHeading view behavior.
+  {
+    const anchorFnsSrc = [
+      'function findAnchorElementInPane(',
+      'function scrollPreviewToAnchor(',
+      'function jumpToHeading('
+    ].map((sig) => extractFunctionSource(appSrc, sig)).join('\n\n');
+
+    function makeAnchorTarget({ id, tagName = 'H2', attrs = {}, top = 300, throwOnFocusOpts = false }) {
+      const attrMap = new Map(Object.entries(attrs));
+      const events = [];
+      return {
+        id,
+        tagName,
+        events,
+        getBoundingClientRect: () => ({ top }),
+        hasAttribute: (name) => attrMap.has(name),
+        getAttribute: (name) => (attrMap.has(name) ? attrMap.get(name) : null),
+        setAttribute: (name, val) => {
+          events.push({ type: 'setAttribute', name, val: String(val) });
+          attrMap.set(name, String(val));
+        },
+        focus: (opts) => {
+          if (throwOnFocusOpts && opts !== undefined) {
+            throw new TypeError('focus options not supported');
+          }
+          events.push({ type: 'focus', opts: opts ? { ...opts } : opts });
+        }
+      };
+    }
+
+    function makeScrollPane(id, targets) {
+      const events = [];
+      return {
+        id,
+        scrollTop: 0,
+        events,
+        getBoundingClientRect: () => ({ top: 0 }),
+        querySelectorAll: (sel) => (sel === '[id]' ? targets : []),
+        scrollTo: (opts) => {
+          events.push({ type: 'scrollTo', opts });
+          if (typeof opts.top === 'number') {
+            this.scrollTop = opts.top;
+          }
+        }
+      };
+    }
+
+    const headingTarget = makeAnchorTarget({ id: 'intro', tagName: 'H2', top: 400 });
+    const footnoteTarget = makeAnchorTarget({ id: 'fn-1', tagName: 'LI', top: 900 });
+    const existingTabIndexTarget = makeAnchorTarget({ id: 'tabbed', tagName: 'H3', attrs: { tabindex: '0' }, top: 500 });
+    const nativeLinkTarget = makeAnchorTarget({ id: 'native-link', tagName: 'A', attrs: { href: '#fnref-1' }, top: 600 });
+    const legacyFocusTarget = makeAnchorTarget({ id: 'legacy', tagName: 'H2', top: 700, throwOnFocusOpts: true });
+    const noFocusTarget = makeAnchorTarget({ id: 'side-heading', tagName: 'H2', top: 800 });
+
+    const allTargets = [
+      headingTarget,
+      footnoteTarget,
+      existingTabIndexTarget,
+      nativeLinkTarget,
+      legacyFocusTarget,
+      noFocusTarget
+    ];
+
+    const callOrder = [];
+    for (const t of allTargets) {
+      const origFocus = t.focus;
+      t.focus = (opts) => {
+        callOrder.push(`focus:${t.id}`);
+        return origFocus(opts);
+      };
+    }
+
+    const previewPane = makeScrollPane('preview-pane', allTargets);
+    const secondaryPreviewPane = makeScrollPane('secondary-preview-pane', allTargets);
+    const origScrollTo = previewPane.scrollTo;
+    previewPane.scrollTo = (opts) => {
+      callOrder.push(`scrollTo:preview-pane:${opts.top}`);
+      return origScrollTo.call(previewPane, opts);
+    };
+
+    const gotoLines = [];
+    let currentView = 'preview';
+    const ctx = vm.createContext({
+      window: {
+        matchMedia: () => ({ matches: false }),
+        ViewLayout: { viewOf: () => currentView }
+      },
+      previewPane,
+      secondaryPreviewPane,
+      isPreviewMode: true,
+      isSplitMode: false,
+      secondaryViewMode: 'preview',
+      suppressPreviewScrollSync: () => {},
+      gotoLineNumber: (line) => gotoLines.push(line),
+      console
+    });
+
+    vm.runInContext(anchorFnsSrc, ctx, { filename: 'app.js (scrollPreviewToAnchor)' });
+
+    // Default focusTarget (omitted) assigns tabindex="-1" and focuses with preventScroll: true AFTER scrollTo
+    callOrder.length = 0;
+    assert.strictEqual(ctx.scrollPreviewToAnchor(previewPane, 'intro'), true);
+    assert.strictEqual(headingTarget.getAttribute('tabindex'), '-1');
+    assert.deepStrictEqual(
+      headingTarget.events.filter((e) => e.type === 'focus'),
+      [{ type: 'focus', opts: { preventScroll: true } }]
+    );
+    assert.deepStrictEqual(callOrder, ['scrollTo:preview-pane:348', 'focus:intro']);
+
+    // Footnote LI target with explicit focusTarget: true
+    assert.strictEqual(ctx.scrollPreviewToAnchor(previewPane, 'fn-1', { smooth: true, focusTarget: true }), true);
+    assert.strictEqual(footnoteTarget.getAttribute('tabindex'), '-1');
+    assert.deepStrictEqual(
+      footnoteTarget.events.filter((e) => e.type === 'focus'),
+      [{ type: 'focus', opts: { preventScroll: true } }]
+    );
+
+    // Existing tabindex="0" is preserved without overwriting
+    assert.strictEqual(ctx.scrollPreviewToAnchor(previewPane, 'tabbed', { smooth: true }), true);
+    assert.strictEqual(existingTabIndexTarget.getAttribute('tabindex'), '0');
+    assert.strictEqual(
+      existingTabIndexTarget.events.some((e) => e.type === 'setAttribute'),
+      false,
+      'must not overwrite existing tabindex attribute'
+    );
+    assert.deepStrictEqual(
+      existingTabIndexTarget.events.filter((e) => e.type === 'focus'),
+      [{ type: 'focus', opts: { preventScroll: true } }]
+    );
+
+    // Natively focusable <a href="..."> does not get tabindex="-1"
+    assert.strictEqual(ctx.scrollPreviewToAnchor(previewPane, 'native-link', { smooth: true }), true);
+    assert.strictEqual(nativeLinkTarget.getAttribute('tabindex'), null);
+    assert.deepStrictEqual(
+      nativeLinkTarget.events.filter((e) => e.type === 'focus'),
+      [{ type: 'focus', opts: { preventScroll: true } }]
+    );
+
+    // Older WebView fallback: if focus({ preventScroll: true }) throws, falls back to focus()
+    assert.strictEqual(ctx.scrollPreviewToAnchor(previewPane, 'legacy', { smooth: true }), true);
+    assert.strictEqual(legacyFocusTarget.getAttribute('tabindex'), '-1');
+    assert.deepStrictEqual(
+      legacyFocusTarget.events.filter((e) => e.type === 'focus'),
+      [{ type: 'focus', opts: undefined }]
+    );
+
+    // focusTarget: false scrolls without setting tabindex or calling focus
+    assert.strictEqual(ctx.scrollPreviewToAnchor(secondaryPreviewPane, 'side-heading', { smooth: true, focusTarget: false }), true);
+    assert.strictEqual(noFocusTarget.getAttribute('tabindex'), null);
+    assert.strictEqual(noFocusTarget.events.length, 0, 'focusTarget: false must not mutate tabindex or call focus');
+
+    // jumpToHeading in side-by-side view keeps editor focus intact (focusTarget: false)
+    currentView = 'side';
+    gotoLines.length = 0;
+    noFocusTarget.events.length = 0;
+    ctx.jumpToHeading({ line: 42, slug: 'side-heading' });
+    assert.deepStrictEqual(gotoLines, [42]);
+    assert.strictEqual(noFocusTarget.getAttribute('tabindex'), null);
+    assert.strictEqual(noFocusTarget.events.length, 0, 'side-by-side jumpToHeading must not steal focus from editor');
+
+    // jumpToHeading in full-preview view moves focus to heading (focusTarget: true)
+    currentView = 'preview';
+    const previewJumpTarget = makeAnchorTarget({ id: 'preview-jump', tagName: 'H2', top: 320 });
+    allTargets.push(previewJumpTarget);
+    ctx.jumpToHeading({ line: 10, slug: 'preview-jump' });
+    assert.strictEqual(previewJumpTarget.getAttribute('tabindex'), '-1');
+    assert.deepStrictEqual(
+      previewJumpTarget.events.filter((e) => e.type === 'focus'),
+      [{ type: 'focus', opts: { preventScroll: true } }]
+    );
+  }
+
   console.log('preview_link_safety_test.js: all assertions passed');
 })().catch((err) => {
   console.error(err);
