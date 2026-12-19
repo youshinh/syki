@@ -9,13 +9,34 @@ const DEFAULT_FRONTEND_JS_DIR = path.resolve(__dirname, '..', '..', 'frontend', 
 
 let cachedI18n = null;
 
+function readI18nSource(frontendJsDir = DEFAULT_FRONTEND_JS_DIR, langFilter = null) {
+  const parts = [fs.readFileSync(path.join(frontendJsDir, 'i18n.js'), 'utf8')];
+  const domainDir = path.join(frontendJsDir, 'i18n');
+  if (fs.existsSync(domainDir)) {
+    const files = fs.readdirSync(domainDir)
+      .filter((f) => {
+        if (langFilter === 'en') return f.endsWith('.en.js');
+        if (langFilter === 'ja') return f.endsWith('.ja.js');
+        return f.endsWith('.en.js') || f.endsWith('.ja.js');
+      })
+      .sort();
+    for (const f of files) {
+      parts.push(fs.readFileSync(path.join(domainDir, f), 'utf8'));
+    }
+  } else {
+    for (const f of ['i18n_en.js', 'i18n_ja.js']) {
+      const p = path.join(frontendJsDir, f);
+      if (fs.existsSync(p)) parts.push(fs.readFileSync(p, 'utf8'));
+    }
+  }
+  return parts.join('\n');
+}
+
 function loadI18n(frontendJsDir = DEFAULT_FRONTEND_JS_DIR) {
   if (frontendJsDir === DEFAULT_FRONTEND_JS_DIR && cachedI18n) {
     return cachedI18n;
   }
-  const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js']
-    .map((f) => fs.readFileSync(path.join(frontendJsDir, f), 'utf8'))
-    .join('\n');
+  const src = readI18nSource(frontendJsDir);
   const loaded = vm.runInNewContext(`${src}\n;I18N;`, {});
   if (frontendJsDir === DEFAULT_FRONTEND_JS_DIR) {
     cachedI18n = loaded;
@@ -163,6 +184,7 @@ module.exports = {
   createSandbox,
   createTranslator,
   installDeferredTimers,
+  readI18nSource,
   loadI18n,
   loadScriptsInSandbox,
 };

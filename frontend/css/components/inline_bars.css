@@ -1,0 +1,606 @@
+/* Floating Find & Replace Bar */
+.find-replace-bar {
+  position: absolute;
+  right: 24px;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
+  z-index: var(--z-floating);
+  background: var(--bg-modal);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  box-shadow: var(--shadow-bar);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+}
+
+.find-row, .replace-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.find-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 44px;
+}
+
+.find-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 170px;
+  min-width: 110px;
+}
+
+.find-input-wrap input {
+  background: var(--bg-field);
+  border: 1px solid var(--border-input);
+  color: var(--text-main);
+  font-size: 12px;
+  padding: 3px 56px 3px 8px;
+  border-radius: 4px;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.find-input-wrap input:focus {
+  border-color: var(--focus-ring);
+}
+
+.replace-input-wrap input {
+  padding-right: 8px;
+}
+
+.find-input-meta {
+  position: absolute;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.find-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.find-scope-badge {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--accent-label);
+  background: var(--bg-header);
+  border: 1px solid var(--hair);
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.find-replace-bar.is-preview-scope .find-input-wrap,
+.find-replace-bar.has-scope-badge .find-input-wrap {
+  flex: 1 1 230px;
+  min-width: 170px;
+}
+
+.find-replace-bar.is-preview-scope .find-input-wrap input,
+.find-replace-bar.has-scope-badge .find-input-wrap input {
+  padding-right: 124px;
+}
+
+.find-replace-bar .btn-toggle {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 11px;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.find-replace-bar .btn-toggle:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-active);
+}
+
+.find-replace-bar .btn-toggle.active {
+  background: var(--accent-active-bg);
+  border-color: var(--accent-color);
+  color: var(--text-active);
+}
+
+.find-replace-bar .btn-icon {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+  font-size: 11px;
+  height: var(--target-min);
+  width: var(--target-min);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.find-replace-bar .btn-icon:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-active);
+}
+
+.find-replace-bar .btn-action {
+  background: var(--bg-btn-action);
+  border: 1px solid var(--border-btn-action);
+  color: var(--text-main);
+  font-size: 11px;
+  padding: 0 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.find-replace-bar .btn-action:hover {
+  background: var(--bg-btn-action-hover);
+  color: var(--text-active);
+}
+
+@media (max-width: 520px) {
+  .find-replace-bar {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
+  .find-row,
+  .replace-row {
+    flex-wrap: wrap;
+  }
+  .find-input-wrap {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+}
+
+/* In-Place Non-Modal Ask Bar (Ctrl+L) and Command Bar (Ctrl+E) */
+/* Every floating panel shares this shell (docs/design/panel-template.md): 560px wide, centred, 16px under the header, one
+   face (a sticky note: the face is at the end of this file). It moves to the bottom edge only when the text it is about would sit
+   underneath it. */
+.inline-prompt-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: min(var(--panel-width, 560px), calc(100% - 32px));
+  z-index: var(--z-floating);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  overflow: hidden;
+  animation: promptFadeIn 0.12s ease-out;
+}
+
+/* A floating input panel (ask, rewrite, command, suggest) that lost focus: panel_fade.js adds this after a 0.4 s grace and closes it
+   0.2 s later. Focus coming back removes it again. */
+.panel-fading {
+  opacity: 0;
+  transition: opacity 0.2s ease-out;
+}
+
+@keyframes promptFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* The header: kind label, the field, the main button, close. 44px, the same in every panel. */
+.inline-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px 0 12px;
+}
+
+/* The kind of panel (Ask, Rewrite, CLI) is a label: bright accent text and a thin divider, no fill. A filled shape is what a
+   button looks like, and the Run button beside it is the only one here (docs/design/panel-template.md). The command
+   bar's badge also switches the mode when clicked; JS sets its colour (style.color) for the running / error states. */
+.inline-prompt-badge {
+  position: relative;
+  color: var(--accent-label);
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 20px;
+  padding: 0 10px 0 0;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+.inline-prompt-badge::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--border-color);
+}
+button.inline-prompt-badge {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  font-family: inherit;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+button.inline-prompt-badge:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button.inline-prompt-badge:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+button.inline-prompt-badge:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+/* Ctrl+K rewrite mode replaces the target in place instead of inserting below it. It looks like every other panel; the label
+   says Rewrite and the hint line says "replace". */
+
+/* What the ask bar is about (selection / current line / whole note), and a short hint on the right: the 28px context row */
+.inline-prompt-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-top: 1px solid var(--panel-line);
+  font-size: 12px;
+}
+
+/* The target chip is information, not a control: a pale grey pill, unlike the accent-filled Run button. */
+.inline-prompt-chip {
+  flex-shrink: 0;
+  padding: 1px 9px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  background: var(--veil-07);
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shown in the ask bar when no AI model can answer yet: what is wrong and the way to fix it. */
+.inline-prompt-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 12px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--amber-40);
+  border-radius: 4px;
+  background: var(--amber-12);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.inline-prompt-setup .btn-action {
+  height: 24px;
+  flex-shrink: 0;
+}
+
+/* A failed AI request: what happened in plain words, Retry, AI settings; the raw line behind "Details". */
+.inline-prompt-error {
+  flex-wrap: wrap;
+  border-color: var(--red-50);
+  background: var(--red-12);
+}
+.inline-prompt-error > span:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.inline-prompt-error-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.inline-prompt-error .btn-action {
+  height: 24px;
+}
+.inline-prompt-bar .btn-action.btn-outline {
+  background: transparent;
+  border: 1px solid var(--border-button);
+  color: var(--text-main);
+}
+/* The third kind of button (docs/design/panel-template.md): a pale fill, for the quiet choice next to a primary and an outline one. */
+.inline-prompt-bar .btn-action.btn-pale {
+  background: var(--veil-07);
+  border: 1px solid transparent;
+  color: var(--text-main);
+}
+
+/* First use of the ask bar with the untouched default model: a choice, not a problem, so it is neutral (no amber). The sentence
+   takes the first line, the three buttons (primary, outline, pale) sit under it and wrap on a narrow window. */
+.inline-prompt-choice {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  border-color: var(--border-color);
+  background: var(--veil-04);
+}
+.inline-prompt-choice > span:first-child {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.inline-prompt-choice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.inline-prompt-choice-later {
+  margin-left: auto;
+}
+.inline-prompt-choice .btn-action {
+  height: 28px;
+}
+.inline-prompt-lite-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.inline-prompt-lite-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-prompt-lite-bar {
+  width: 110px;
+  height: 6px;
+  flex-shrink: 0;
+  accent-color: var(--accent-color);
+}
+.inline-prompt-error-details {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.inline-prompt-error-details summary {
+  cursor: pointer;
+  width: max-content;
+}
+.inline-prompt-error-details div {
+  margin-top: 4px;
+  user-select: text;
+  word-break: break-all;
+}
+
+.inline-prompt-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+/* Where the text goes ("-> Local Ollama (model)" or "-> model (cloud)", UX review I3): between the target chip and the key hint. It is
+   cut with an ellipsis before the hint is (the whole sentence is in the tooltip). A cloud host takes the warm tone of the question
+   below it so the two read as one; the word "cloud" is in the text for anyone who does not see colour. */
+.inline-prompt-dest {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 96px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+.inline-prompt-dest > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inline-prompt-dest-arrow {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.inline-prompt-dest[data-kind="cloud"] {
+  color: var(--cloud-mark);
+}
+.inline-prompt-dest[data-kind="cloud"] .inline-prompt-dest-arrow {
+  color: inherit;
+}
+.inline-prompt-dest ~ .inline-prompt-hint {
+  flex: 0 1 auto;
+}
+
+/* The one-time question before text goes to a cloud host: the same banner as "no model yet", with the answer buttons on the right. */
+.inline-prompt-consent {
+  flex-wrap: wrap;
+}
+.inline-prompt-consent > span:first-child {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.inline-prompt-consent .inline-prompt-error-actions {
+  margin-left: auto;
+}
+
+/* The field has no box of its own: the panel is the box (its adhesive strip turns solid accent while it has focus). */
+#inline-prompt-input,
+#cli-filter-input {
+  flex: 1;
+  align-self: stretch;
+  background: transparent;
+  border: 0;
+  color: var(--text-main);
+  font-size: 14px;
+  /* Side room so the inset focus outline (2px, offset -2px) never sits on the first/last character. */
+  padding: 0 8px;
+  box-sizing: border-box;
+  font-family: inherit;
+  min-width: 0;
+}
+#inline-prompt-input::placeholder,
+#cli-filter-input::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+#cli-filter-input {
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+  font-size: 13px;
+  letter-spacing: 0.2px;
+}
+
+#inline-prompt-input:focus-visible,
+#cli-filter-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+/* The generated command / long command: the body row, edge to edge; it grows in height, never in width. */
+.cli-filter-preview {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--bg-field);
+  border: 0;
+  border-top: 1px solid var(--panel-line);
+  border-radius: 0;
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-code-preview);
+  word-break: break-all;
+  white-space: pre-wrap;
+  max-height: 132px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.cli-filter-preview:focus-visible,
+#pii-confirm-preview:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.inline-prompt-bar .btn-action {
+  background: var(--accent-color);
+  border: none;
+  color: var(--text-on-accent);
+  font-weight: 600;
+  font-size: 12px;
+  padding: 0 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  height: 28px;
+  white-space: nowrap;
+  transition: opacity 0.15s ease;
+}
+
+.inline-prompt-bar .btn-action:hover {
+  opacity: 0.88;
+}
+
+.inline-prompt-bar .btn-icon {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.inline-prompt-bar .btn-icon:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-active);
+}
+
+/* Zen mode (Shift+F11): css/chrome.css and js/chrome_overlay.js. */
+
+/* Ambient Context Pills */
+#stat-ambient-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+  max-width: 420px;
+}
+
+.ambient-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--shade-25);
+  border: 1px solid var(--border-button);
+  border-radius: 8px;
+  padding: 1px 8px;
+  font-size: 11px;
+  color: var(--text-on-statusbar);
+  cursor: pointer;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  max-width: 180px;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.ambient-pill:hover {
+  background: var(--accent-color);
+  color: var(--text-on-accent);
+  font-weight: 600;
+  border-color: var(--accent-color);
+}
+
+.ambient-pill-icon {
+  font-size: 11px;
+  opacity: 1;
+}
+

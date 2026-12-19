@@ -7,7 +7,7 @@ const GoText = require('./go_text.js');
 
 const ctx = {};
 vm.createContext(ctx);
-vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', ctx);
+vm.runInContext(['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', ctx);
 const I18N = ctx.I18N;
 const tr = (lang) => (key) => (I18N[lang][key] !== undefined ? I18N[lang][key] : key);
 const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/;

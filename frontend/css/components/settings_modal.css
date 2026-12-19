@@ -1,0 +1,910 @@
+/* Modal */
+.modal-backdrop {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100vw;
+  height: 100vh;
+  background: var(--bg-scrim);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: var(--z-modal);
+}
+
+.modal-backdrop.hidden {
+  display: none !important;
+  pointer-events: none !important;
+}
+
+.modal-card {
+  background: var(--sheet);
+  border: 1px solid var(--hair);
+  border-radius: var(--radius-lg);
+  width: 480px;
+  max-width: 90vw;
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+
+.settings-section-header {
+  border-bottom: 1px solid var(--border-color);
+  padding-bottom: 4px;
+  margin-bottom: 6px;
+}
+
+.settings-section-header h3 {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-label);
+  margin: 0;
+}
+
+.modal-small {
+  width: min(380px, 90vw);
+}
+
+.modal-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--border-color);
+}
+.modal-header h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.modal-body {
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.form-group label,
+.form-group .form-group-label {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.form-group input, .form-group textarea {
+  background: var(--bg-input);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 8px 10px;
+  color: var(--text-active);
+  font-size: 13px;
+  font-family: inherit;
+}
+
+.form-group input::placeholder,
+.form-group textarea::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+.form-group input:focus, .form-group textarea:focus {
+  border-color: var(--focus-ring);
+}
+
+.form-group small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* Settings, compact view (settings_compact.js): sections a beginner does not need start folded, and the explanation under
+   a field sits behind a small "?" button. Nothing is removed; it is the same markup, folded. */
+.settings-adv-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  margin-right: 14px;
+  font-size: 12px;
+  color: var(--text-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.settings-adv-toggle:hover { color: var(--text-main); }
+.settings-adv-toggle input {
+  margin: 0;
+  accent-color: var(--accent-hover, var(--accent-color));
+}
+
+details.settings-section { margin-top: 14px; }
+details.settings-section:first-child { margin-top: 0; }
+details.settings-section > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  border-radius: 4px;
+}
+details.settings-section > summary::-webkit-details-marker { display: none; }
+details.settings-section > summary::before {
+  content: '';
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--text-muted);
+  border-bottom: 1.5px solid var(--text-muted);
+  transform: rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+details.settings-section[open] > summary::before { transform: rotate(45deg); }
+details.settings-section > summary .settings-section-header {
+  flex: 1;
+  margin-top: 0 !important;
+}
+details.settings-section > summary:hover h3 { color: var(--accent-hover, var(--accent-color)); }
+details.settings-section > summary:focus-visible {
+  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline-offset: 2px;
+}
+details.settings-section:not([open]) > summary .settings-section-header { margin-bottom: 0; border-bottom-color: transparent; }
+.settings-section-body { padding-top: 4px; }
+
+.has-hint { position: relative; }
+.form-group.has-hint > label:first-of-type,
+.has-hint > .settings-subhead { padding-right: 30px; }
+.has-hint small.hint-collapsed { display: none; }
+.has-hint.hint-open small.hint-collapsed { display: block; }
+.hint-toggle {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  width: var(--target-min);
+  height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-color);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.hint-toggle:hover,
+.form-group.hint-open > .hint-toggle {
+  color: var(--text-active);
+  border-color: var(--accent-hover, var(--accent-color));
+}
+.hint-toggle:focus-visible {
+  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline-offset: 2px;
+}
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link:focus-visible {
+  position: fixed;
+  top: 6px;
+  left: 10px;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  box-shadow: var(--shadow-button);
+  outline: 2px solid var(--accent-label, var(--accent-color));
+  outline-offset: 2px;
+}
+
+/* Settings > Appearance: the accent swatches (one per choice, a click picks it), the row of the colour of one's own, the font row.
+   The swatch colours are tokens (--swatch-*); the pressed one has a ring in the text colour. */
+.accent-swatches {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.accent-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  background: var(--swatch-olive);
+}
+.accent-swatch[data-accent="blue"] { background: var(--swatch-blue); }
+.accent-swatch[data-accent="forest"] { background: var(--swatch-forest); }
+.accent-swatch[data-accent="charcoal"] { background: var(--swatch-charcoal); }
+.accent-swatch[data-accent="vermilion"] { background: var(--swatch-vermilion); }
+.accent-swatch[data-accent="custom"] { background: var(--swatch-custom); }
+.accent-swatch[aria-pressed="true"] {
+  outline: 2px solid var(--text-main);
+  outline-offset: 2px;
+}
+.accent-swatch:focus-visible {
+  outline: 2px solid var(--accent-hover);
+  outline-offset: 2px;
+}
+.accent-custom-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.accent-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pii-preset-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pii-preset-label {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.2;
+}
+.pii-dict-section {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+}
+.pii-dict-header {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+.pii-dict-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pii-dict-title {
+  font-size: 12px;
+  color: var(--text-main);
+}
+.pii-dict-save-note {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+.pii-dict-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.pii-filter-local-box {
+  margin-top: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+.pii-filter-local-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pii-filter-local-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pii-dict-add-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.pii-dict-term-field {
+  flex: 1 1 180px;
+  min-width: 140px;
+}
+.pii-dict-term-input {
+  width: 100%;
+  font-size: 12px;
+  padding: 4px 8px;
+  height: 28px;
+  box-sizing: border-box;
+}
+.pii-dict-cat-field {
+  flex: 0 0 auto;
+}
+.pii-dict-cat-select {
+  width: auto;
+  min-width: 110px;
+  height: 28px;
+  font-size: 12px;
+  padding: 2px 8px;
+}
+.pii-dict-add-btn {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.pii-dict-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.pii-dict-empty {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+.pii-dict-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 6px 3px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  background: var(--bg-input);
+  font-size: 12px;
+  color: var(--text-main);
+}
+.pii-dict-item-term {
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 220px;
+}
+.pii-dict-item-cat {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--veil-07);
+  flex-shrink: 0;
+}
+.pii-dict-item-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.pii-dict-item-remove:hover {
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+.accent-custom-row input[type="color"] {
+  width: 40px;
+  height: 32px;
+  padding: 2px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-input);
+  cursor: pointer;
+}
+.accent-custom-row input[type="text"] {
+  width: 110px;
+}
+.font-row,
+.settings-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.font-row input,
+.settings-input-row input[type="text"],
+.settings-input-row input[type="password"] {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+.font-row button,
+.settings-input-row button {
+  flex: 0 0 auto;
+}
+
+/* Shared select styling (extracted from the repeated inline style on
+   cfg-theme / cfg-language / cfg-default-agent — same computed look). */
+.form-select {
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--border-color);
+  padding: 6px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  width: 100%;
+}
+
+.modal-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 18px;
+  border-top: 1px solid var(--border-color);
+}
+
+.btn-primary {
+  background: var(--accent-color);
+  color: var(--text-on-accent);
+  border: none;
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 13px;
+}
+.btn-primary:hover {
+  background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
+}
+
+.btn-secondary {
+  background: var(--bg-btn);
+  color: var(--text-main);
+  border: 1px solid var(--border-button);
+  padding: 6px 14px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  font-size: 13px;
+}
+.btn-secondary:hover {
+  background: var(--bg-btn-hover);
+}
+.btn-secondary:disabled,
+.btn-secondary[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.btn-sm,
+.btn-primary.btn-sm,
+.btn-secondary.btn-sm {
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+/* High Contrast toggle button in Settings > Appearance: meets WCAG 2.2 AA (G174)
+   text (>= 4.5:1) and border (>= 3:1) contrast in both OFF and ON states across all themes. */
+.btn-high-contrast-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 5px 14px;
+  border-radius: 4px;
+  background: var(--bg-btn);
+  color: var(--text-main);
+  border: 1px solid var(--text-soft);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.btn-high-contrast-toggle:hover {
+  background: var(--bg-btn-hover);
+}
+.btn-high-contrast-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+.btn-high-contrast-toggle[aria-pressed="true"] {
+  background: var(--accent-color);
+  color: var(--text-on-accent);
+  border-color: var(--text-main);
+}
+.btn-high-contrast-toggle[aria-pressed="true"]:hover {
+  background: var(--accent-hover);
+  color: var(--tab-ink-hi);
+}
+
+/* ---- Settings dialog ----
+   The same measures as the floating panels (docs/design/panel-template.md, docs/design/settings-dialog.md): 560px wide,
+   48px header, 40px tabs, 36px rows, 28px buttons, category names in the bright accent, keys as kbd chips. The tab
+   never changes the dialog's size. Only #settings-modal is touched; the other dialogs keep their look. */
+#settings-modal .modal-card {
+  width: min(var(--panel-width, 560px), calc(100vw - 32px));
+  max-width: none;
+  height: min(620px, 88vh);
+  display: flex;
+  flex-direction: column;
+}
+
+#settings-modal .modal-header {
+  height: 48px;
+  padding: 0 16px 0 24px;
+  gap: 16px;
+  flex-shrink: 0;
+}
+#settings-modal .modal-header h2 {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+/* Tabs: text and an underline, no fill (a filled shape reads as a button) */
+.settings-tabs {
+  display: flex;
+  gap: 24px;
+  height: 40px;
+  padding: 0 24px;
+  background: transparent;
+  border-bottom: 1px solid var(--border-color);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+.settings-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.settings-tab-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid transparent;
+  margin-bottom: -1px;
+  color: var(--text-muted);
+  padding: 0;
+  font-size: 13px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: color 0.15s ease;
+}
+
+.settings-tab-btn:hover {
+  color: var(--text-active);
+}
+
+.settings-tab-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+.settings-tab-btn.active {
+  color: var(--text-active);
+  border-bottom-color: var(--accent-hover, var(--accent-color));
+  font-weight: 600;
+}
+
+/* The body scrolls; sections are 24px apart and the fields in them 12px apart, with the label 6px above its own field */
+#settings-modal .modal-body {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  padding: 16px 24px 24px;
+  gap: 0;
+}
+#settings-modal .settings-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+#settings-modal .settings-pane.hidden,
+#settings-modal .settings-pane[hidden] {
+  display: none;
+}
+#settings-modal .settings-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+}
+#settings-modal details.settings-section:first-child {
+  margin-top: 0;
+}
+#settings-modal .form-group {
+  gap: 6px;
+}
+#settings-modal .form-group small {
+  font-size: 12px;
+}
+#settings-modal .form-row {
+  gap: 16px !important;
+}
+#settings-modal .form-row > .form-group {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Category names: the bright accent, small and bold, with a rule. The fold mark sits at the right. */
+#settings-modal .settings-section-header {
+  border-bottom: 1px solid var(--panel-line);
+  padding-bottom: 6px;
+  margin-bottom: 0;
+}
+#settings-modal .settings-section-header h3 {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--accent-label, var(--accent-color));
+}
+#settings-modal details.settings-section > summary {
+  flex-direction: row-reverse;
+}
+#settings-modal details.settings-section > summary:hover h3 {
+  color: var(--text-active);
+}
+
+/* Fields: 32px high, the same border and focus as the panels' */
+#settings-modal .form-group input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]),
+#settings-modal .form-select {
+  height: 32px;
+  padding: 0 10px;
+}
+#settings-modal .form-group textarea {
+  padding: 8px 10px;
+}
+#settings-modal .form-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  background-image: var(--icon-select-chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  background-size: 14px 14px;
+}
+#settings-modal .form-group input:focus,
+#settings-modal .form-group textarea:focus,
+#settings-modal .form-select:focus {
+  border-color: var(--focus-ring);
+  box-shadow: none;
+}
+#settings-modal .form-group input:focus-visible,
+#settings-modal .form-group textarea:focus-visible,
+#settings-modal .form-select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* On/off options are switches, not the operating system's check boxes. The markup is unchanged (a checkbox in a label), so the
+   value, the id and Space still work; the switch goes to the right and the words stay at the left. */
+#settings-modal .form-group.inline-group > label,
+#settings-modal .settings-adv-toggle {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#settings-modal .form-group.inline-group > label {
+  min-height: 36px;
+  font-size: 13px;
+  color: var(--text-main);
+  cursor: pointer;
+}
+#settings-modal .settings-adv-toggle {
+  margin-right: 0;
+  flex-direction: row-reverse;
+  gap: 8px;
+}
+#settings-modal input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  margin: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+}
+#settings-modal input[type="checkbox"]::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 3px;
+  height: 18px;
+  border-radius: 9px;
+}
+#settings-modal input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+#settings-modal input[type="checkbox"]:checked::after {
+  left: 16px;
+}
+#settings-modal input[type="checkbox"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+#settings-modal .settings-adv-toggle input[type="checkbox"] {
+  width: 28px;
+  height: var(--target-min);
+  border-radius: 12px;
+}
+#settings-modal .settings-adv-toggle input[type="checkbox"]::before {
+  top: 4px;
+  height: 16px;
+  border-radius: 8px;
+}
+#settings-modal .settings-adv-toggle input[type="checkbox"]::after {
+  top: 6px;
+  width: 12px;
+  height: 12px;
+}
+#settings-modal .settings-adv-toggle input[type="checkbox"]:checked::after {
+  left: 14px;
+}
+/* The "?" of a switch row sits just left of the switch, centred on the 36px row */
+#settings-modal .form-group.inline-group.has-hint > .hint-toggle {
+  top: 6px;
+  right: 44px;
+}
+#settings-modal .form-group.inline-group.has-hint > label {
+  padding-right: 0;
+}
+#settings-modal .form-group.inline-group.has-hint > label > span {
+  margin-right: 36px;
+}
+@media (prefers-reduced-motion: reduce) {
+  #settings-modal input[type="checkbox"]::before,
+  #settings-modal input[type="checkbox"]::after { transition: none; }
+}
+
+/* A small heading inside a section of the settings: it names a group of rows (the Japanese input, the index tabs) without being a section. */
+#settings-modal .settings-subhead {
+  margin: 18px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, var(--text-main));
+}
+#settings-modal .settings-subhead:first-child {
+  margin-top: 6px;
+}
+
+/* Footer: 56px. Shared .btn-primary and .btn-secondary styling with compact footer sizing. */
+#settings-modal .modal-footer {
+  height: 56px;
+  padding: 0 24px;
+  gap: 8px;
+  flex-shrink: 0;
+}
+#settings-modal .modal-footer .btn-primary,
+#settings-modal .modal-footer .btn-secondary {
+  height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+}
+#settings-modal .modal-footer .btn-primary {
+  font-weight: 600;
+}
+
+/* Shortcuts: the hint line and Reset stay in view, only the list scrolls; rows of 36px, keys as kbd chips, category names as labels */
+#settings-modal .modal-body.tab-shortcuts-active {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+#settings-modal .modal-body.tab-shortcuts-active #pane-shortcuts {
+  flex: 1;
+  min-height: 0;
+  gap: 0;
+}
+#settings-modal #pane-shortcuts > div:first-child {
+  margin-bottom: 8px !important;
+}
+#settings-modal .shortcuts-table-wrap {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  overflow-y: auto;
+  border: 0;
+  border-radius: 0;
+}
+#settings-modal .shortcuts-table {
+  font-size: 13px;
+}
+#settings-modal .shortcuts-table th {
+  background: var(--bg-modal);
+  padding: 0 12px 6px;
+  font-weight: 400;
+  font-size: 12px;
+}
+#settings-modal .shortcuts-table td {
+  height: 36px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line-row);
+}
+#settings-modal .shortcut-category-row th {
+  background: var(--bg-modal) !important;
+  color: var(--accent-label, var(--accent-color)) !important;
+  font-size: 12px !important;
+  letter-spacing: 0.03em;
+  padding: 14px 12px 4px !important;
+  border-top: 0;
+  border-bottom: 1px solid var(--panel-line);
+}
+#settings-modal .shortcut-key-btn {
+  min-width: 88px;
+  height: 24px;
+  padding: 0 8px;
+  background: transparent;
+  border: 1px solid var(--border-button);
+  color: var(--text-key);
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+}
+#settings-modal .shortcut-key-btn:hover {
+  border-color: var(--accent-hover, var(--accent-color));
+  background: transparent;
+  color: var(--text-active);
+}
+#settings-modal .shortcut-key-btn.empty {
+  color: var(--text-key-empty);
+  border-style: dashed;
+  opacity: 1;
+}
+#settings-modal .shortcut-key-btn.recording {
+  border-color: var(--accent-hover, var(--accent-color));
+  background: var(--accent-active-bg);
+  color: var(--text-active);
+}
+

@@ -11,9 +11,9 @@ const ChromeLayout = require('./chrome_layout.js');
 
 console.log('=== shortcut_labels (app.js) ===');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-const I18N_EN_SRC = fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8');
-const I18N_JA_SRC = fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
+const I18N_EN_SRC = fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.en.js')).sort().map(f => fs.readFileSync(path.join(__dirname, 'i18n', f), 'utf8')).join('\n');
+const I18N_JA_SRC = fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.ja.js')).sort().map(f => fs.readFileSync(path.join(__dirname, 'i18n', f), 'utf8')).join('\n');
 
 function loadI18n() {
   const ctx = { window: { I18N: {} }, I18N: {} };

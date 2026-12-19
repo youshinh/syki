@@ -236,7 +236,7 @@ class FakeStorage {
 // ---- wiring: index.html and app.js ------------------------------------------------------------------
 (function testWiring() {
   const html = read('../index.html');
-  const app = read('./app.js');
+  const app = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
   const at = (f) => html.indexOf('js/' + f + '?v=');
   assert.ok(at('secret_strip.js') > 0, 'index.html loads secret_strip.js');

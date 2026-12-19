@@ -7,8 +7,8 @@ const FRONTEND_DIR = path.resolve(__dirname, '..');
 const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8');
 const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
 const chromeCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'chrome.css'), 'utf8');
-const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
-const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+const styleCss = [fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')) ? fs.readdirSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components', f), 'utf8')) : [])].join('\n');
+const appJs = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
 
 // 1. Native <button> semantics with aria-pressed in status bar and Settings > Appearance
 assert.match(

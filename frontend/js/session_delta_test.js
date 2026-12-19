@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
 const DiskSync = require('./disk_sync.js');
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
 const anchorGapSrc = extractSlice(appSrc, '  function anchorGap(', '  function endOfNoteInsertion(');
 const persistedContentSrc = extractSlice(appSrc, '  function persistedContent(', '  function applyAnchorReplacement(');

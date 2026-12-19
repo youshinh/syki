@@ -23,7 +23,7 @@ function readAllFrontendHtml() {
 }
 
 function loadI18n() {
-  const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(FRONTEND_DIR, 'js', f), 'utf8')).join('\n');
+  const src = ['i18n.js', ...fs.readdirSync(path.join(FRONTEND_DIR, 'js', 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(FRONTEND_DIR, 'js', f), 'utf8')).join('\n');
   const ctx = { window: {} };
   vm.runInNewContext(src + '\nwindow.I18N = I18N;', ctx);
   return ctx.window.I18N;
@@ -399,7 +399,7 @@ function makeFakeDom(lang) {
 
 // 7. Global F6 / Shift+F6 fallback in app.js when config.shortcuts.focusChrome is cleared
 {
-  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
 
   // Extract the exact focusChrome handler block and matchShortcut helpers from app.js
   const matchStart = appSrc.indexOf('  const shortcutParseCache = new Map();');
@@ -511,7 +511,7 @@ function makeFakeDom(lang) {
 
 // 7c. Terminal focus-isolation guard in app.js honors focusChrome / Shift+focusChrome and Ctrl+1
 {
-  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
   const matchStart = appSrc.indexOf('  const shortcutParseCache = new Map();');
   const matchEnd = appSrc.indexOf('\n  function updateShortcutLabels()', matchStart);
   assert.ok(matchStart > 0 && matchEnd > matchStart, 'should locate matchShortcut and matchFocusChromeShortcut in app.js');
@@ -643,7 +643,7 @@ function makeFakeDom(lang) {
   assert.match(piiPreviewTag[0], /\brole="region"/, '#pii-confirm-preview should declare role="region"');
   assert.match(piiPreviewTag[0], /\baria-labelledby="pii-confirm-preview-label"/, '#pii-confirm-preview should declare aria-labelledby="pii-confirm-preview-label"');
 
-  const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+  const styleCss = [fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')) ? fs.readdirSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components', f), 'utf8')) : [])].join('\n');
   assert.match(
     styleCss,
     /\.cli-filter-preview:focus-visible[\s\S]*?#pii-confirm-preview:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\)/,
@@ -1211,7 +1211,7 @@ function makeFakeDom(lang) {
 
 // 11. translateDomSubtree in app.js translates data-i18n-aria-label across EN/JA switches
 {
-  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
   const start = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
   const end = appSrc.indexOf('\n  let deferredModalI18nPending', start);
   assert.ok(start > 0 && end > start, 'should locate translateDomSubtree in app.js');
@@ -1400,7 +1400,7 @@ function makeFakeDom(lang) {
 // 14. initTabResizer in app.js always syncs ARIA range values at startup
 {
   const TabStrip = require('./tab_strip.js');
-  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
   const start = appSrc.indexOf("  const TAB_WIDTH_KEY = 'syki-tabs-pinned-w';");
   const end = appSrc.indexOf('\n  // --- Full screen:', start);
   assert.ok(start > 0 && end > start, 'should locate TAB_WIDTH_KEY / initTabResizer in app.js');
@@ -1633,7 +1633,7 @@ console.log('a11y_test: all assertions passed');
 
   // renderStatusOverflowMenu sets aria-labelledby on toggle buttons, role="group" on Zoom/Encoding, and descriptive aria-label on zoom reset
   {
-    const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+    const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
     const start = appSrc.indexOf('  function renderStatusOverflowMenu() {');
     const end = appSrc.indexOf('\n  let statusOverflowController = null;', start);
     assert.ok(start > 0 && end > start, 'should locate renderStatusOverflowMenu in app.js');
@@ -1695,7 +1695,7 @@ console.log('a11y_test: all assertions passed');
     const statEncoding = createDomNode('BUTTON', 'stat-encoding', [], {});
     statEncoding.textContent = 'UTF-8';
 
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
     const t = (key, vars) => {
       let s = (I18N.en && I18N.en[key]) || key;
@@ -1912,7 +1912,7 @@ console.log('a11y_test: all assertions passed');
 // 19. Deferred zoom popover buttons declare ARIA labels, localize with skipTitles=true, and hydration refreshes A11y once
 {
   const indexHtml = readAllFrontendHtml();
-  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
 
   // 19a. Static markup in #deferred-menus-template
   const zoomOutMatch = indexHtml.match(/<button\b[^>]*\bid="zoom-pop-out"[^>]*>/);
@@ -2080,7 +2080,7 @@ console.log('a11y_test: all assertions passed');
   assert.ok(!/\baria-live=/.test(diagramSetupMatch[0]), '#inline-prompt-diagram-setup must not set aria-live on the group container');
 
   // Verify translateDomSubtree localizes both progress bar aria-labels across EN/JA switches
-  const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
   const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
   const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
   assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
@@ -2234,7 +2234,7 @@ console.log('a11y_test: all assertions passed');
       assert.strictEqual(fakeToastEl.getAttribute('aria-label'), I18N.ja.floatingToastRegion);
 
       // CSS styles for .floating-toast-close and :focus-visible outlines
-      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const styleCss = [fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')) ? fs.readdirSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components', f), 'utf8')) : [])].join('\n');
       assert.match(styleCss, /\.floating-toast-close\s*\{[^}]*min-width:\s*var\(--target-min/s, 'style.css must style .floating-toast-close with --target-min');
       assert.match(styleCss, /\.floating-toast-action:focus-visible[\s\S]*\.floating-toast-close:focus-visible\s*\{[^}]*outline:/s, 'style.css must define :focus-visible outlines for toast buttons');
 
@@ -2553,7 +2553,7 @@ console.log('a11y_test: all assertions passed');
 
     // ---- Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8) ----
     const indexHtmlSrc = readAllFrontendHtml();
-    const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+    const styleCssSrc = [fs.readFileSync(path.join(path.join(__dirname, '..', 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(__dirname, '..', 'css'), 'components')) ? fs.readdirSync(path.join(path.join(__dirname, '..', 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(__dirname, '..', 'css'), 'components', f), 'utf8')) : [])].join('\n');
 
     const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
     assert.ok(statTasksMatch, '#stat-tasks button must exist in frontend/index.html');
@@ -2793,7 +2793,7 @@ console.log('a11y_test: all assertions passed');
 
       // 21c. Extracted #voice-inline-banner and #voice-recovery-bar behavior from app.js
       const voiceStart = appSrc.indexOf('  // Non-modal Inline Voice Setup / Warning Banner');
-      const voiceEnd = appSrc.indexOf('\n  function isNewerVersion(', voiceStart);
+      const voiceEnd = appSrc.indexOf('\n  // end voice banner', voiceStart);
       assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'should locate voice banner and recovery bar in app.js');
       const voiceRecoverySrc = appSrc.slice(voiceStart, voiceEnd);
 
@@ -2956,7 +2956,7 @@ console.log('a11y_test: all assertions passed');
 
     // 25. Disclosure aria-expanded behavior for #btn-toggle-replace and #btn-cli-filter-expand
     {
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
 
       function makeSimpleEl(id, initialClasses = [], initialAttrs = {}) {
         const classes = new Set(initialClasses);
@@ -3212,7 +3212,7 @@ console.log('a11y_test: all assertions passed');
     // polite live regions, runtime group label, and quick-install button sizing class.
     {
       const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
-      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const styleCss = [fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')) ? fs.readdirSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components', f), 'utf8')) : [])].join('\n');
 
       const progressSpecs = [
         {
@@ -3342,7 +3342,7 @@ console.log('a11y_test: all assertions passed');
       }
 
       // Verify translateDomSubtree localizes all Settings progress bars across EN/JA switches
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
       const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
       const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
       assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
@@ -3482,7 +3482,7 @@ console.log('a11y_test: all assertions passed');
 
       // 4. translateDomSubtree keeps #btn-pty-loop-stop title and aria-label synced across EN/JA switches
       {
-        const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+        const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
         const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
         const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
         let lang = 'en';
@@ -3520,7 +3520,7 @@ console.log('a11y_test: all assertions passed');
     // Mermaid preview overlay dialog semantics, Tab trap, Escape dismissal, localization, and focus lifecycle
     // (WCAG 2.2 SC 4.1.2, SC 2.1.1, SC 2.4.3)
     {
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
 
       // 1. Verify EN/JA localized i18n strings exist and are distinct
       for (const key of ['agentMermaidOverlayTitle', 'agentMermaidOverlayTitleMulti', 'agentMermaidCloseBtn']) {
@@ -3986,7 +3986,7 @@ console.log('a11y_test: all assertions passed');
       assert.match(helpMenuOpenMatch[0], /\baria-modal="false"/, '#help-menu must declare aria-modal="false"');
       assert.ok(!/\brole="group"/.test(helpMenuOpenMatch[0]), '#help-menu must not declare role="group"');
 
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
       assert.ok(
         !/btnHelp\.setAttribute\(\s*['"]aria-haspopup['"]\s*,\s*['"]true['"]\s*\)/.test(appSrc),
         'app.js must not set manual aria-haspopup="true" on btnHelp'
@@ -4369,8 +4369,8 @@ console.log('a11y_test: all assertions passed');
       assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML プレビュー');
 
       // Static contract checks for app.js and style.css
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
-      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.join(FRONTEND_DIR, 'js'));
+      const cssSrc = [fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')) ? fs.readdirSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(FRONTEND_DIR, 'css'), 'components', f), 'utf8')) : [])].join('\n');
       assert.ok(!appSrc.includes('#html-preview-frame'), 'app.js must not query duplicate #html-preview-frame ID');
       assert.ok(appSrc.includes('html-preview-frame-primary') && appSrc.includes('html-preview-frame-secondary'), 'app.js must assign pane-specific iframe IDs');
       assert.ok(appSrc.includes("sandbox', 'allow-scripts allow-modals allow-forms'"), 'HTML preview iframe sandbox must remain unchanged');

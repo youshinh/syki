@@ -1,6 +1,8 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 
 /**
  * Extracts a function definition from JavaScript source starting at `signature`
@@ -62,7 +64,38 @@ function extractSlice(src, startMarker, endMarker) {
   return src.slice(start, end);
 }
 
+
+const APP_FEATURE_ORDER = [
+  'tabs.js',
+  'split_panes.js',
+  'terminal.js',
+  'ai.js',
+  'files.js',
+  'cli_and_diagrams.js',
+  'voice.js',
+  'navigation.js',
+  'settings.js',
+  'rpc_surface.js',
+];
+
+function readAppSource(jsDir = path.resolve(__dirname, '..', '..', 'frontend', 'js')) {
+  const parts = [fs.readFileSync(path.join(jsDir, 'app.js'), 'utf8')];
+  const featDir = path.join(jsDir, 'features');
+  if (fs.existsSync(featDir)) {
+    const onDisk = new Set(fs.readdirSync(featDir).filter((f) => f.endsWith('.js') && !f.endsWith('_test.js')));
+    const ordered = [
+      ...APP_FEATURE_ORDER.filter((f) => onDisk.has(f)),
+      ...[...onDisk].filter((f) => !APP_FEATURE_ORDER.includes(f)).sort(),
+    ];
+    for (const f of ordered) {
+      parts.push(fs.readFileSync(path.join(featDir, f), 'utf8'));
+    }
+  }
+  return parts.join('\n');
+}
+
 module.exports = {
+  readAppSource,
   extractFunctionSource,
   extractFunctionSources,
   extractSlice,

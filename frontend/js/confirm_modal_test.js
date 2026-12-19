@@ -7,7 +7,7 @@ const vm = require('node:vm');
 
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
 const APP_JS_PATH = path.join(__dirname, 'app.js');
-const APP_SRC = fs.readFileSync(APP_JS_PATH, 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(path.dirname(APP_JS_PATH));
 
 const CONFIRM_CORE_SRC = extractSlice(
   APP_SRC,

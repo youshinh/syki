@@ -18,7 +18,17 @@ function scenario(id, domain, title, fn) {
   }
 }
 
-const appJs = fs.readFileSync(path.join(ROOT, 'frontend/js/app.js'), 'utf8');
+function readTreeConcat(dirPath, ext) {
+  const out = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) out.push(readTreeConcat(full, ext));
+    else if (entry.name.endsWith(ext)) out.push(fs.readFileSync(full, 'utf8'));
+  }
+  return out.join('\n');
+}
+
+const appJs = fs.readFileSync(path.join(ROOT, 'frontend/js/app.js'), 'utf8') + '\n' + readTreeConcat(path.join(ROOT, 'frontend/js/features'), '.js');
 const terminalPaneJs = fs.readFileSync(path.join(ROOT, 'frontend/js/terminal_pane.js'), 'utf8');
 const printPreviewJs = fs.readFileSync(path.join(ROOT, 'frontend/js/print_preview.js'), 'utf8');
 const searchWorkbenchJs = fs.readFileSync(path.join(ROOT, 'frontend/js/search_workbench.js'), 'utf8');
@@ -351,7 +361,7 @@ scenario('R2-47', 'Security', 'No hardcoded API keys (AIza...) anywhere in front
 });
 
 scenario('R2-48', 'Security', 'openExternal rejects unsafe URI schemes (file:/javascript:/vbscript:)', () => {
-  const rpcRs = fs.readFileSync(path.join(ROOT, 'crates/syki-win/src/rpc_dispatch.rs'), 'utf8');
+  const rpcRs = readTreeConcat(path.join(ROOT, 'crates/syki-win/src/rpc_dispatch'), '.rs');
   assert.ok(rpcRs.includes('open_external_rejects_unsafe_schemes'));
 });
 

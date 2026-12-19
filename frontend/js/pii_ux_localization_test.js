@@ -5,8 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const i18nSrc = ['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 global.window = global;
 const PiiMasker = require('./pii_masker.js');
 const GoText = require('./go_text.js');

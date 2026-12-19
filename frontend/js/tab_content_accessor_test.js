@@ -14,7 +14,7 @@ const TabUndoHistory = require('./tab_undo_history.js');
 const DiskSync = require('./disk_sync.js');
 const { extractFunctionSource, extractFunctionSources } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
 const CORE_FN_SOURCES = extractFunctionSources(APP_SRC, [
   'function getCachedScrollTop(',

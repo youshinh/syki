@@ -12,8 +12,17 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
     global.I18N = I18N;
   }
 
+  const LOCALE_DOMAINS = [
+    'core',
+    'menus_shortcuts',
+    'ai_models',
+    'voice_general',
+    'search_files',
+    'tasks_plugins',
+  ];
+
   const LOCALE_SCRIPTS = {
-    en: 'js/i18n_en.js?v=1.5.17',
+    en: 'js/i18n/core.en.js?v=1.5.17',
     ja: 'js/i18n_ja.js?v=1.5.17',
   };
 
@@ -29,6 +38,17 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
     I18N[norm] = dict;
     if (global && global.I18N && global.I18N !== I18N) {
       global.I18N[norm] = dict;
+    }
+  }
+
+  function registerLocalePart(lang, part) {
+    const norm = normalizeDefaultLang(lang);
+    if (!part || typeof part !== 'object') return;
+    const base = (I18N[norm] && typeof I18N[norm] === 'object') ? I18N[norm] : {};
+    Object.assign(base, part);
+    I18N[norm] = base;
+    if (global && global.I18N && global.I18N !== I18N) {
+      global.I18N[norm] = base;
     }
   }
 
@@ -50,27 +70,39 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
       return Promise.resolve(null);
     }
     if (typeof document !== 'undefined' && document.head) {
-      const p = new Promise(function (resolve, reject) {
-        const s = document.createElement('script');
-        s.src = src;
-        s.async = false;
-        s.onload = function () {
-          resolve(I18N[norm] || null);
-        };
-        s.onerror = function () {
-          delete localeLoadPromises[norm];
-          reject(new Error('Failed to load locale script: ' + src));
-        };
-        document.head.appendChild(s);
+      const loadScript = function (scriptSrc) {
+        return new Promise(function (resolve, reject) {
+          const s = document.createElement('script');
+          s.src = scriptSrc;
+          s.async = false;
+          s.onload = function () { resolve(); };
+          s.onerror = function () { reject(new Error('Failed to load locale script: ' + scriptSrc)); };
+          document.head.appendChild(s);
+        });
+      };
+      const p = loadScript(src).then(function () {
+        if (hasLocale(norm)) return I18N[norm];
+        // Direct browser dev serving (without build.rs bundle): load paired domain files under js/i18n/
+        let chain = Promise.resolve();
+        for (let i = 0; i < LOCALE_DOMAINS.length; i++) {
+          const domainSrc = 'js/i18n/' + LOCALE_DOMAINS[i] + '.' + norm + '.js?v=1.5.17';
+          chain = chain.then(function () { return loadScript(domainSrc); });
+        }
+        return chain.then(function () { return I18N[norm] || null; });
+      }).catch(function (err) {
+        delete localeLoadPromises[norm];
+        throw err;
       });
       localeLoadPromises[norm] = p;
       return p;
     }
     if (typeof require === 'function') {
       try {
-        const loaded = require('./i18n_' + norm + '.js');
-        if (loaded && typeof loaded === 'object') {
-          registerLocale(norm, loaded);
+        for (let i = 0; i < LOCALE_DOMAINS.length; i++) {
+          const loaded = require('./i18n/' + LOCALE_DOMAINS[i] + '.' + norm + '.js');
+          if (loaded && typeof loaded === 'object') {
+            registerLocalePart(norm, loaded);
+          }
         }
         return Promise.resolve(I18N[norm] || null);
       } catch (err) {
@@ -150,18 +182,24 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
     interpolate: interpolate,
     translate: translate,
     registerLocale: registerLocale,
+    registerLocalePart: registerLocalePart,
     hasLocale: hasLocale,
     ensureLocale: ensureLocale,
+    LOCALE_DOMAINS: LOCALE_DOMAINS,
     LOCALE_SCRIPTS: LOCALE_SCRIPTS
   };
   if (global) global.SykiI18n = api;
   if (typeof module !== 'undefined' && module.exports) {
     if (typeof require === 'function') {
       if (!hasLocale('en')) {
-        try { registerLocale('en', require('./i18n_en.js')); } catch (_) {}
+        for (let i = 0; i < LOCALE_DOMAINS.length; i++) {
+          try { registerLocalePart('en', require('./i18n/' + LOCALE_DOMAINS[i] + '.en.js')); } catch (_) {}
+        }
       }
       if (!hasLocale('ja')) {
-        try { registerLocale('ja', require('./i18n_ja.js')); } catch (_) {}
+        for (let i = 0; i < LOCALE_DOMAINS.length; i++) {
+          try { registerLocalePart('ja', require('./i18n/' + LOCALE_DOMAINS[i] + '.ja.js')); } catch (_) {}
+        }
       }
     }
     module.exports = api;

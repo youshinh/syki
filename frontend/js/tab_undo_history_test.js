@@ -585,7 +585,7 @@ const TabUndoHistory = require('./tab_undo_history.js');
   const vm = require('node:vm');
   const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
   const recordAutoSrc = extractFunctionSource(appSrc, /function\s+recordAutoHistory\s*\(/);
   const recordAtomicSrc = extractFunctionSource(appSrc, /function\s+recordAtomicTabEdit\s*\(/);
 

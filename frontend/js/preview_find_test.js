@@ -468,12 +468,12 @@ function createMockDocument() {
 // 2. Static integration contracts across app.js, index.html, i18n.js, tokens.css, style.css, chrome.css
 {
   const repoRoot = path.resolve(__dirname, '..', '..');
-  const appJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'app.js'), 'utf8');
+  const appJs = require('../../tests/helpers/source_extract.js').readAppSource(path.join(repoRoot, 'frontend', 'js'));
   const indexHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'index.html'), 'utf8');
   const findReplaceBarHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'partials', 'find-replace-bar.html'), 'utf8');
-  const i18nJs = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(repoRoot, 'frontend', 'js', f), 'utf8')).join('\n');
+  const i18nJs = ['i18n.js', ...fs.readdirSync(path.join(repoRoot, 'frontend', 'js', 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(repoRoot, 'frontend', 'js', f), 'utf8')).join('\n');
   const chromeCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'chrome.css'), 'utf8');
-  const styleCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'style.css'), 'utf8');
+  const styleCss = [fs.readFileSync(path.join(path.join(repoRoot, 'frontend', 'css'), 'style.css'), 'utf8'), ...(fs.existsSync(path.join(path.join(repoRoot, 'frontend', 'css'), 'components')) ? fs.readdirSync(path.join(path.join(repoRoot, 'frontend', 'css'), 'components')).filter(f => f.endsWith('.css')).sort().map(f => fs.readFileSync(path.join(path.join(repoRoot, 'frontend', 'css'), 'components', f), 'utf8')) : [])].join('\n');
   const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'tokens.css'), 'utf8');
 
   assert.ok(findReplaceBarHtml.includes('id="find-scope-badge"'), 'partials/find-replace-bar.html contains #find-scope-badge');
@@ -524,7 +524,7 @@ function createMockDocument() {
 (async () => {
   const vm = require('vm');
   const repoRoot = path.resolve(__dirname, '..', '..');
-  const appJs = fs.readFileSync(path.join(repoRoot, 'frontend', 'js', 'app.js'), 'utf8');
+  const appJs = require('../../tests/helpers/source_extract.js').readAppSource(path.join(repoRoot, 'frontend', 'js'));
 
   function extractFn(src, sig) {
     const start = src.indexOf(sig);

@@ -646,7 +646,7 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
   const vm = require('vm');
   const i18nCtx = {};
   vm.runInNewContext(
-    ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nthis.I18N = I18N;',
+    ['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nthis.I18N = I18N;',
     i18nCtx
   );
 

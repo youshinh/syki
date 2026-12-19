@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 const TabStrip = require('./tab_strip.js');
 
 const CLOSE_LIFECYCLE_SRC = extractSlice(

@@ -1,0 +1,189 @@
+/* Context Menu */
+#context-menu,
+#tab-context-menu,
+#status-context-menu {
+  position: fixed;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-menu);
+  border-radius: 4px;
+  padding: 4px 0;
+  z-index: var(--z-popover);
+  min-width: 210px;
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.menu-item {
+  padding: 6px 12px;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: 4px;
+  margin: 1px 4px;
+  transition: background 0.08s ease, color 0.08s ease;
+}
+
+.menu-item:hover,
+.menu-item:focus-visible {
+  background: var(--bg-context-hover);
+  color: var(--text-active);
+}
+
+.menu-item:focus-visible {
+  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline-offset: -2px;
+}
+
+.menu-item.disabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.menu-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  opacity: 0.85;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-main);
+}
+
+.menu-item:hover .menu-icon,
+.menu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.menu-label {
+  flex-grow: 1;
+  text-align: left;
+}
+
+.menu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 14px;
+}
+
+.menu-item:hover .shortcut,
+.menu-item:focus-visible .shortcut {
+  color: var(--text-active);
+}
+
+.menu-divider {
+  height: 1px;
+  background: var(--border-color);
+  margin: 4px 0;
+}
+
+/* Context Submenu */
+.menu-item.has-submenu {
+  position: relative;
+}
+
+.menu-item.has-submenu .submenu-arrow {
+  margin-left: auto;
+  font-size: 9px;
+  opacity: 0.6;
+  padding-left: 8px;
+}
+
+.context-submenu {
+  position: fixed;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-menu);
+  border-radius: 4px;
+  padding: 4px 0;
+  min-width: 170px;
+  max-width: 280px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  z-index: calc(var(--z-popover) + 10);
+}
+
+.submenu-item {
+  padding: 6px 10px;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: 4px;
+  margin: 1px 4px;
+  transition: background 0.08s ease, color 0.08s ease;
+}
+
+.submenu-item:hover,
+.submenu-item:focus-visible {
+  background: var(--bg-context-hover);
+  color: var(--text-active);
+}
+
+.submenu-item:focus-visible {
+  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline-offset: -2px;
+}
+
+.submenu-item.active {
+  color: var(--accent-label, var(--accent-color));
+  font-weight: 500;
+}
+
+.submenu-item .tab-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  flex-shrink: 0;
+  color: var(--accent-label, var(--accent-color));
+}
+
+.submenu-item .submenu-tab-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 1 !important;
+  pointer-events: auto;
+  color: inherit;
+  margin: 0;
+}
+
+.submenu-item .menu-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.submenu-item:hover .menu-icon,
+.submenu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.submenu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 16px;
+}
+
+.submenu-item:hover .shortcut,
+.submenu-item:focus-visible .shortcut {
+  color: var(--text-active);
+}
+
