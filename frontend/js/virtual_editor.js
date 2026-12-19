@@ -17,6 +17,23 @@
   const DEFAULT_LINE_HEIGHT = 22.4;
   const DEFAULT_FONT_SIZE = 14;
   const DEFAULT_TAB_SIZE = 4;
+  const MAX_WRAP_SLICE_CACHE = 512;
+
+  const NO_BREAK_BEFORE = new Set(
+    '.,!?;:)]}%、。，．・：；？！゛゜´｀¨＾￣＿ヽヾゝゞ〃仝々〆〇ー―‐／＼〜‖｜…‥’”）〕］｝〉》」』】°′″℃％‰' +
+    'ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ'
+  );
+  const NO_BREAK_AFTER = new Set('([{$¥£‘“（〔［｛〈《「『【〒');
+
+  function isCjkCode(code) {
+    return (
+      (code >= 0x3000 && code <= 0x9FFF) ||
+      (code >= 0xF900 && code <= 0xFAFF) ||
+      (code >= 0xFF00 && code <= 0xFFEF) ||
+      (code >= 0xAC00 && code <= 0xD7AF)
+    );
+  }
+
   const __perfKb = (typeof global !== 'undefined' && global.__sykiPreload && global.__sykiPreload.perf && global.__sykiPreload.perf.keyboard) || {};
   const LINK_MARK_MAX_CHARS = (__perfKb.linkMarkMaxChars >= 50000 && __perfKb.linkMarkMaxChars <= 150000)
     ? __perfKb.linkMarkMaxChars
@@ -340,6 +357,7 @@
       this._selEnd = 0;
       this._selDir = 'none';
       this._desiredCol = -1;
+      this._desiredX = -1;
       this._focused = false;
       this._disabled = !!this.options.disabled;
       this._readOnly = !!this.options.readOnly;
@@ -368,13 +386,15 @@
       this._clientWidth = 0;
       this._clientHeight = 0;
 
-      // Soft-wrap row counts & prefix sums
+      // Soft-wrap row counts, prefix sums & lazy wrap-slice cache
       this._rows = null;         // Uint32Array | null (null => all lines are 1 visual row)
       this._rowOffsets = null;   // Int32Array | null (visual row index of start of each logical line)
       this._totalRows = this.buffer.getLineCount();
       this._rowsVersion = -1;
       this._rowsWidth = -1;
       this._lastSpacerHeight = -1;
+      this._wrapSliceCache = new Map();
+      this._wrapSliceKey = '';
 
       // Recycled DOM pools (keyed by logical line identity)
       this._linePool = [];
@@ -396,6 +416,9 @@
       this._syntaxVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
+      this._dragClientX = 0;
+      this._dragClientY = 0;
+      this._dragScrollRafId = 0;
 
       this._buildDom();
       this._bindEvents();
@@ -504,7 +527,63 @@
       this._dirtyRows = true;
       this._lastSpacerHeight = -1;
       this._scrollTopSynced = false;
+      this._wrapSliceCache.clear();
+      this._wrapSliceKey = '';
       this.scheduleRender();
+    }
+
+    _getContentWidth() {
+      if (!(this._clientWidth > 0)) return 0;
+      return Math.max(1, this._clientWidth - this._padLeft - this._padRight);
+    }
+
+    _estimateWrappedRows(contentWidth) {
+      const lines = this.buffer.lines;
+      const lineCount = lines.length;
+      if (!(contentWidth > 0) || lineCount === 0) return null;
+      const avgCharW = this._charWidth > 0 ? this._charWidth : (this._fontSize * 0.6);
+      const maxCharW = Math.max(this._fontSize, avgCharW);
+      const maxSafeChars = Math.max(1, Math.floor(contentWidth / maxCharW));
+      const useFastEstimate = this.buffer.totalLength > 150000;
+      const tabPx = this._tabSize * avgCharW;
+      const wrapBudget = Math.max(1, contentWidth * 0.94);
+
+      let rows = null;
+      let anyWrapped = false;
+      for (let i = 0; i < lineCount; i++) {
+        const line = lines[i];
+        const len = line.length;
+        let r = 1;
+        if (len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1)) {
+          if (useFastEstimate) {
+            let estW = 0;
+            for (let j = 0; j < len; j++) {
+              const c = line.charCodeAt(j);
+              if (c === 9) {
+                estW = (Math.floor((estW + 1e-6) / tabPx) + 1) * tabPx;
+              } else {
+                estW += c >= 0x1100 ? this._fontSize : avgCharW;
+              }
+            }
+            if (estW > contentWidth) {
+              r = Math.max(2, Math.ceil(estW / wrapBudget));
+            }
+          } else {
+            r = this._getLineWrapSlices(line, contentWidth).length;
+          }
+        }
+        if (r > 1) {
+          if (!rows) {
+            rows = new Uint32Array(lineCount);
+            rows.fill(1, 0, i);
+          }
+          rows[i] = r;
+          anyWrapped = true;
+        } else if (rows) {
+          rows[i] = 1;
+        }
+      }
+      return anyWrapped ? rows : null;
     }
 
     getViewportState() {
@@ -664,6 +743,13 @@
       }
 
       if (!rows) {
+        const contentWidth = this._getContentWidth();
+        if (contentWidth > 0) {
+          rows = this._estimateWrappedRows(contentWidth);
+        }
+      }
+
+      if (!rows) {
         this._rows = null;
         this._rowOffsets = null;
         this._totalRows = lineCount;
@@ -767,17 +853,159 @@
       return lo;
     }
 
+    _measureSubstrWidth(str) {
+      if (!str) return 0;
+      return this._measurePrefixWidth(str, str.length);
+    }
+
+    _getLineWrapSlices(lineText, contentWidth) {
+      if (!lineText) return [{ start: 0, end: 0, width: 0 }];
+      const cw = typeof contentWidth === 'number' ? contentWidth : this._getContentWidth();
+      if (!(cw > 0)) {
+        return [{ start: 0, end: lineText.length, width: this._measureSubstrWidth(lineText) }];
+      }
+
+      const key = this._fontSpec + '|' + this._charWidth + '|' + this._tabSize + '|' + cw;
+      if (this._wrapSliceKey !== key) {
+        this._wrapSliceCache.clear();
+        this._wrapSliceKey = key;
+      }
+      const cached = this._wrapSliceCache.get(lineText);
+      if (cached) return cached;
+
+      const fullW = this._measureSubstrWidth(lineText);
+      if (fullW <= cw + 0.01) {
+        const single = [{ start: 0, end: lineText.length, width: fullW }];
+        if (this._wrapSliceCache.size >= MAX_WRAP_SLICE_CACHE) {
+          const firstKey = this._wrapSliceCache.keys().next().value;
+          this._wrapSliceCache.delete(firstKey);
+        }
+        this._wrapSliceCache.set(lineText, single);
+        return single;
+      }
+
+      const slices = [];
+      const len = lineText.length;
+      const limit = cw + 0.01;
+      const tabPx = this._tabSize * this._charWidth;
+      const spaceW = this._measureSubstrWidth(' ');
+      let rowStart = 0;
+      let x = 0;
+      let i = 0;
+
+      while (i < len) {
+        const code = lineText.charCodeAt(i);
+
+        // Whitespace (' ' or '\t'): preserved in pre-wrap; trailing spaces hang on current row.
+        if (code === 32 || code === 9) {
+          if (code === 32) {
+            x += spaceW;
+          } else {
+            x = (Math.floor((x + 1e-6) / tabPx) + 1) * tabPx;
+          }
+          i++;
+          continue;
+        }
+
+        // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster).
+        let segEnd = i + 1;
+        if ((code & 0xFC00) === 0xD800 && segEnd < len && (lineText.charCodeAt(segEnd) & 0xFC00) === 0xDC00) {
+          segEnd++;
+        }
+        const firstCjk = isCjkCode(code);
+        if (firstCjk) {
+          while (segEnd < len && NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
+            const nc = lineText.charCodeAt(segEnd);
+            if (nc === 32 || nc === 9) break;
+            segEnd++;
+          }
+          while (segEnd < len && NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
+            segEnd++;
+          }
+        } else {
+          while (segEnd < len) {
+            const nc = lineText.charCodeAt(segEnd);
+            if (nc === 32 || nc === 9) break;
+            const nch = lineText.charAt(segEnd);
+            if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
+              break;
+            }
+            if ((nc & 0xFC00) === 0xD800 && segEnd + 1 < len && (lineText.charCodeAt(segEnd + 1) & 0xFC00) === 0xDC00) {
+              segEnd += 2;
+              continue;
+            }
+            segEnd++;
+            if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
+              break;
+            }
+          }
+        }
+
+        const segStr = lineText.slice(i, segEnd);
+        const segW = this._measureSubstrWidth(segStr);
+
+        if (x > 0 && x + segW > limit) {
+          slices.push({ start: rowStart, end: i, width: Math.min(cw, x) });
+          rowStart = i;
+          x = 0;
+        }
+
+        if (segW <= limit) {
+          x += segW;
+        } else {
+          // Segment exceeds contentWidth -> break character-by-character (overflow-wrap: break-word).
+          let j = i;
+          while (j < segEnd) {
+            const jc = lineText.charCodeAt(j);
+            const step = ((jc & 0xFC00) === 0xD800 && j + 1 < segEnd && (lineText.charCodeAt(j + 1) & 0xFC00) === 0xDC00) ? 2 : 1;
+            const chW = this._measureSubstrWidth(lineText.slice(j, j + step));
+            if (x > 0 && x + chW > limit) {
+              slices.push({ start: rowStart, end: j, width: Math.min(cw, x) });
+              rowStart = j;
+              x = chW;
+            } else {
+              x += chW;
+            }
+            j += step;
+          }
+        }
+
+        i = segEnd;
+      }
+
+      if (rowStart < len || slices.length === 0) {
+        slices.push({ start: rowStart, end: len, width: Math.min(cw, x) });
+      }
+
+      if (this._wrapSliceCache.size >= MAX_WRAP_SLICE_CACHE) {
+        const firstKey = this._wrapSliceCache.keys().next().value;
+        this._wrapSliceCache.delete(firstKey);
+      }
+      this._wrapSliceCache.set(lineText, slices);
+      return slices;
+    }
+
+    _colToWrapRow(slices, col) {
+      if (!slices || slices.length <= 1) return 0;
+      for (let r = 0; r < slices.length; r++) {
+        if (col < slices[r].end || r === slices.length - 1) {
+          return r;
+        }
+      }
+      return slices.length - 1;
+    }
+
     _computeCharPixelCoordsSynced(charIndex) {
       const lc = this.buffer.offsetToLineCol(charIndex);
       const lineText = this.buffer.getLine(lc.line);
-      const contentWidth = Math.max(1, this._clientWidth - this._padLeft - this._padRight);
-      const rawX = this._measurePrefixWidth(lineText, lc.col);
-      let wrapRow = 0;
-      let xInRow = rawX;
-      const maxRows = this._lineRowCount(lc.line);
-      if (maxRows > 1 && contentWidth > 0 && rawX > contentWidth) {
-        wrapRow = Math.min(maxRows - 1, Math.floor(rawX / contentWidth));
-        xInRow = rawX - wrapRow * contentWidth;
+      const contentWidth = this._getContentWidth();
+      const slices = this._getLineWrapSlices(lineText, contentWidth);
+      const wrapRow = this._colToWrapRow(slices, lc.col);
+      const slice = slices[wrapRow];
+      const prefix = lineText.slice(slice.start, lc.col);
+      let xInRow = this._measurePrefixWidth(prefix, prefix.length);
+      if (contentWidth > 0 && xInRow > contentWidth) {
+        xInRow = contentWidth;
       }
       const top = this._padTop + this._lineTopPx(lc.line) + wrapRow * this._lineHeight;
       const left = this._padLeft + xInRow;
@@ -1090,42 +1318,66 @@
         }
       }
 
-      // Selection highlight rectangles (only for visible lines)
+      // Selection highlight rectangles (one per covered visual row for visible lines)
       let selPoolIdx = 0;
       if (this._selStart !== this._selEnd) {
         const startLC = this.buffer.offsetToLineCol(this._selStart);
         const endLC = this.buffer.offsetToLineCol(this._selEnd);
         const fromL = Math.max(firstLine, startLC.line);
         const toL = Math.min(lastLine, endLC.line);
-        const contentWidth = Math.max(20, this._clientWidth - this._padLeft - this._padRight);
+        const contentWidth = this._getContentWidth() || Math.max(20, this._clientWidth - this._padLeft - this._padRight);
 
         for (let l = fromL; l <= toL; l++) {
           const lineText = this.buffer.getLine(l);
           const colA = l === startLC.line ? startLC.col : 0;
           const colB = l === endLC.line ? endLC.col : lineText.length;
-          const leftPx = this._padLeft + this._measurePrefixWidth(lineText, colA);
-          let widthPx;
-          if (l < endLC.line) {
-            widthPx = Math.max(this._charWidth, contentWidth - (leftPx - this._padLeft));
-          } else {
-            const rightPx = this._padLeft + this._measurePrefixWidth(lineText, colB);
-            widthPx = Math.max(2, rightPx - leftPx);
-          }
-          const topPx = this._padTop + this._lineTopPx(l);
-          const heightPx = this._lineRowCount(l) * lh;
+          if (colA === colB && l === endLC.line) continue;
 
-          let rectEl = this._selPool[selPoolIdx];
-          if (!rectEl) {
-            rectEl = this.doc.createElement('div');
-            rectEl.className = 'syki-ve-sel-rect';
-            this.selLayerEl.appendChild(rectEl);
-            this._selPool.push(rectEl);
+          const slices = this._getLineWrapSlices(lineText, contentWidth);
+          const lineTopPx = this._padTop + this._lineTopPx(l);
+
+          for (let r = 0; r < slices.length; r++) {
+            const slice = slices[r];
+            const isLastSlice = r === slices.length - 1;
+            if (colB < slice.start) break;
+            if (colA > slice.end) continue;
+            if (colA === slice.end && !isLastSlice) continue;
+            if (colB === slice.start && colA < colB) break;
+
+            const rowStartCol = Math.max(colA, slice.start);
+            const rowEndCol = Math.min(colB, slice.end);
+            const rowText = lineText.slice(slice.start, slice.end);
+            const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
+            const startX = Math.min(contentWidth, rawStartX);
+
+            let widthPx;
+            if (l < endLC.line && isLastSlice) {
+              widthPx = Math.max(this._charWidth, contentWidth - startX);
+            } else {
+              const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
+              const endX = Math.min(contentWidth, rawEndX);
+              widthPx = Math.max(2, endX - startX);
+            }
+            if (startX + widthPx > contentWidth) {
+              widthPx = Math.max(0, contentWidth - startX);
+            }
+
+            const leftPx = this._padLeft + startX;
+            const topPx = lineTopPx + r * lh;
+
+            let rectEl = this._selPool[selPoolIdx];
+            if (!rectEl) {
+              rectEl = this.doc.createElement('div');
+              rectEl.className = 'syki-ve-sel-rect';
+              this.selLayerEl.appendChild(rectEl);
+              this._selPool.push(rectEl);
+            }
+            rectEl.style.display = '';
+            rectEl.style.transform = 'translate3d(' + Math.round(leftPx) + 'px,' + Math.round(topPx) + 'px,0)';
+            rectEl.style.width = Math.round(widthPx) + 'px';
+            rectEl.style.height = lh + 'px';
+            selPoolIdx++;
           }
-          rectEl.style.display = '';
-          rectEl.style.transform = 'translate3d(' + Math.round(leftPx) + 'px,' + Math.round(topPx) + 'px,0)';
-          rectEl.style.width = Math.round(widthPx) + 'px';
-          rectEl.style.height = Math.round(heightPx) + 'px';
-          selPoolIdx++;
         }
       }
       for (; selPoolIdx < this._selPool.length; selPoolIdx++) {
@@ -1285,6 +1537,7 @@
       this._selEnd = nextEnd;
       this._selDir = o.direction || 'none';
       this._desiredCol = -1;
+      this._desiredX = -1;
       const inputType = o.inputType || (res.normText.length > 0 ? 'insertText' : 'deleteContentBackward');
       this._lastEdit = {
         pos: s,
@@ -1369,6 +1622,8 @@
 
       inputEl.addEventListener('blur', () => {
         this._focused = false;
+        this._dragging = false;
+        this._stopDragAutoScroll();
         this._clearCompDedupGuard();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
@@ -1533,17 +1788,31 @@
 
       this._onMouseMove = (e) => {
         if (!this._dragging) return;
+        this._dragClientX = e.clientX;
+        this._dragClientY = e.clientY;
         const offset = this._hitTestClient(e.clientX, e.clientY);
         this._setSelectionBetween(this._dragAnchor, offset);
+        if (this._dragScrollDeltaY(e.clientY) !== 0) {
+          this._scheduleDragAutoScroll();
+        } else {
+          this._stopDragAutoScroll();
+        }
       };
 
       this._onMouseUp = () => {
         this._dragging = false;
+        this._stopDragAutoScroll();
+      };
+
+      this._onWindowBlur = () => {
+        this._dragging = false;
+        this._stopDragAutoScroll();
       };
 
       if (this.win && typeof this.win.addEventListener === 'function') {
         this.win.addEventListener('mousemove', this._onMouseMove);
         this.win.addEventListener('mouseup', this._onMouseUp);
+        this.win.addEventListener('blur', this._onWindowBlur);
       }
 
       // ResizeObserver for metric invalidation
@@ -1555,6 +1824,71 @@
       }
     }
 
+    _dragScrollDeltaY(clientY) {
+      const rect = typeof this.host.getBoundingClientRect === 'function'
+        ? this.host.getBoundingClientRect()
+        : null;
+      if (!rect) return 0;
+      const topEdge = rect.top || 0;
+      const bottomEdge = typeof rect.bottom === 'number'
+        ? rect.bottom
+        : (topEdge + (rect.height || this._clientHeight || 0));
+      if (!(bottomEdge > topEdge)) return 0;
+      if (clientY < topEdge) {
+        const dist = topEdge - clientY;
+        return -Math.min(48, Math.max(4, Math.round(dist * 0.35 + 4)));
+      }
+      if (clientY > bottomEdge) {
+        const dist = clientY - bottomEdge;
+        return Math.min(48, Math.max(4, Math.round(dist * 0.35 + 4)));
+      }
+      return 0;
+    }
+
+    _scheduleDragAutoScroll() {
+      if (this._dragScrollRafId || !this._dragging) return;
+      const raf = typeof this.win.requestAnimationFrame === 'function'
+        ? this.win.requestAnimationFrame.bind(this.win)
+        : (typeof global.requestAnimationFrame === 'function' ? global.requestAnimationFrame : null);
+      if (!raf) return;
+      this._dragScrollRafId = raf(() => {
+        this._stepDragAutoScroll();
+      });
+    }
+
+    _stopDragAutoScroll() {
+      if (this._dragScrollRafId) {
+        const caf = typeof this.win.cancelAnimationFrame === 'function'
+          ? this.win.cancelAnimationFrame.bind(this.win)
+          : (typeof global.cancelAnimationFrame === 'function' ? global.cancelAnimationFrame : null);
+        if (caf) caf(this._dragScrollRafId);
+        this._dragScrollRafId = 0;
+      }
+    }
+
+    _stepDragAutoScroll() {
+      this._dragScrollRafId = 0;
+      if (!this._dragging) return;
+      const deltaY = this._dragScrollDeltaY(this._dragClientY);
+      if (deltaY === 0) return;
+
+      this._readMetrics();
+      this._syncRowLayout();
+      const vh = this._clientHeight || 0;
+      const maxScroll = Math.max(0, this._scrollHeightPx() - vh);
+      const curScroll = this._getNativeScrollTop();
+      const nextScroll = clamp(curScroll + deltaY, 0, maxScroll);
+      if (nextScroll !== curScroll) {
+        this._setNativeScrollTop(nextScroll);
+        const offset = this._hitTestClient(this._dragClientX, this._dragClientY);
+        this._setSelectionBetween(this._dragAnchor, offset);
+        this.scheduleRender();
+        if (this._dragging && this._dragScrollDeltaY(this._dragClientY) !== 0) {
+          this._scheduleDragAutoScroll();
+        }
+      }
+    }
+
     _hitTestClient(clientX, clientY) {
       this._readMetrics();
       this._syncRowLayout();
@@ -1563,14 +1897,27 @@
         : { top: 0, left: 0 };
       const scrollTop = this._getNativeScrollTop();
       const localY = (clientY - rect.top) + scrollTop - this._padTop;
+      if (localY < -this._padTop) {
+        return 0;
+      }
       const localX = (clientX - rect.left) - this._padLeft;
       const visualRow = Math.max(0, Math.floor(localY / this._lineHeight));
+      if (visualRow >= this._totalRows) {
+        return this.buffer.totalLength;
+      }
       const lineIdx = this._visualRowToLine(visualRow);
       const lineText = this.buffer.getLine(lineIdx);
       const rowInLine = Math.max(0, visualRow - (this._rowOffsets ? this._rowOffsets[lineIdx] : lineIdx));
-      const contentWidth = Math.max(1, this._clientWidth - this._padLeft - this._padRight);
-      const effectiveX = Math.max(0, localX) + rowInLine * contentWidth;
-      const col = this._xToCol(lineText, effectiveX);
+      const contentWidth = this._getContentWidth();
+      const slices = this._getLineWrapSlices(lineText, contentWidth);
+      const sliceIdx = clamp(rowInLine, 0, slices.length - 1);
+      const slice = slices[sliceIdx];
+      const sliceText = lineText.slice(slice.start, slice.end);
+      let colInSlice = this._xToCol(sliceText, Math.max(0, localX));
+      if (sliceIdx < slices.length - 1 && colInSlice >= sliceText.length && sliceText.length > 0) {
+        colInSlice = sliceText.length - 1;
+      }
+      const col = slice.start + colInSlice;
       return this.buffer.lineColToOffset(lineIdx, col);
     }
 
@@ -1583,6 +1930,7 @@
       this._selEnd = e;
       this._selDir = dir || 'none';
       this._desiredCol = -1;
+      this._desiredX = -1;
       this.scheduleRender();
       if (changed && s !== e) {
         this._dispatchSimpleEvent('select', true);
@@ -1698,6 +2046,7 @@
             focus = Math.max(0, focus - 1);
           }
           this._desiredCol = -1;
+          this._desiredX = -1;
         } else if (key === 'ArrowRight') {
           if (!shift && this._selStart !== this._selEnd) {
             focus = this._selEnd;
@@ -1707,6 +2056,7 @@
             focus = Math.min(len, focus + 1);
           }
           this._desiredCol = -1;
+          this._desiredX = -1;
         } else if (key === 'Home') {
           if (mod) {
             focus = 0;
@@ -1715,6 +2065,7 @@
             focus = this.buffer.getLineStart(lc.line);
           }
           this._desiredCol = -1;
+          this._desiredX = -1;
         } else if (key === 'End') {
           if (mod) {
             focus = len;
@@ -1723,23 +2074,73 @@
             focus = this.buffer.getLineStart(lc.line) + this.buffer.getLine(lc.line).length;
           }
           this._desiredCol = -1;
+          this._desiredX = -1;
         } else if (key === 'ArrowUp' || key === 'ArrowDown' || key === 'PageUp' || key === 'PageDown') {
+          this._readMetrics();
+          this._syncRowLayout();
           const lc = this.buffer.offsetToLineCol(focus);
-          const col = this._desiredCol >= 0 ? this._desiredCol : lc.col;
-          const pageLines = Math.max(1, Math.floor((this._clientHeight || 400) / this._lineHeight) - 1);
-          const delta = key === 'ArrowUp' ? -1 : (key === 'ArrowDown' ? 1 : (key === 'PageUp' ? -pageLines : pageLines));
-          const nextLine = clamp(lc.line + delta, 0, this.buffer.getLineCount() - 1);
-          focus = this.buffer.lineColToOffset(nextLine, col);
-          this._desiredCol = col;
+          const contentWidth = this._getContentWidth();
+          const curLineText = this.buffer.getLine(lc.line);
+          const curSlices = this._getLineWrapSlices(curLineText, contentWidth);
+          const curRowInLine = this._colToWrapRow(curSlices, lc.col);
+          const curSlice = curSlices[curRowInLine];
+          const targetX = this._desiredX >= 0
+            ? this._desiredX
+            : this._measurePrefixWidth(curLineText.slice(curSlice.start, lc.col), lc.col - curSlice.start);
+
+          const lineCount = this.buffer.getLineCount();
+          let targetLine = lc.line;
+          let targetRowInLine = curRowInLine;
+          let targetSlices = curSlices;
+
+          if (key === 'ArrowUp') {
+            if (curRowInLine > 0) {
+              targetRowInLine = curRowInLine - 1;
+            } else if (lc.line > 0) {
+              targetLine = lc.line - 1;
+              targetSlices = this._getLineWrapSlices(this.buffer.getLine(targetLine), contentWidth);
+              targetRowInLine = targetSlices.length - 1;
+            }
+          } else if (key === 'ArrowDown') {
+            if (curRowInLine < curSlices.length - 1) {
+              targetRowInLine = curRowInLine + 1;
+            } else if (lc.line < lineCount - 1) {
+              targetLine = lc.line + 1;
+              targetSlices = this._getLineWrapSlices(this.buffer.getLine(targetLine), contentWidth);
+              targetRowInLine = 0;
+            }
+          } else {
+            const pageRows = Math.max(1, Math.floor((this._clientHeight || 400) / this._lineHeight) - 1);
+            const delta = key === 'PageUp' ? -pageRows : pageRows;
+            const curBaseRow = this._rowOffsets ? this._rowOffsets[lc.line] : lc.line;
+            const targetVisualRow = clamp(curBaseRow + curRowInLine + delta, 0, Math.max(0, this._totalRows - 1));
+            targetLine = this._visualRowToLine(targetVisualRow);
+            const targetBaseRow = this._rowOffsets ? this._rowOffsets[targetLine] : targetLine;
+            targetSlices = targetLine === lc.line ? curSlices : this._getLineWrapSlices(this.buffer.getLine(targetLine), contentWidth);
+            targetRowInLine = clamp(targetVisualRow - targetBaseRow, 0, targetSlices.length - 1);
+          }
+
+          const targetLineText = targetLine === lc.line ? curLineText : this.buffer.getLine(targetLine);
+          const targetSlice = targetSlices[clamp(targetRowInLine, 0, targetSlices.length - 1)];
+          const sliceText = targetLineText.slice(targetSlice.start, targetSlice.end);
+          let colInSlice = this._xToCol(sliceText, targetX);
+          if (targetRowInLine < targetSlices.length - 1 && colInSlice >= sliceText.length && sliceText.length > 0) {
+            colInSlice = sliceText.length - 1;
+          }
+          focus = this.buffer.lineColToOffset(targetLine, targetSlice.start + colInSlice);
+          this._desiredX = targetX;
+          this._desiredCol = targetSlice.start + colInSlice;
         }
 
+        const savedDesired = this._desiredCol;
+        const savedDesiredX = this._desiredX;
         if (shift) {
           this._setSelectionBetween(anchor, focus);
         } else {
-          const savedDesired = this._desiredCol;
           this._setSelectionInternal(focus, focus, 'none');
-          this._desiredCol = savedDesired;
         }
+        this._desiredCol = savedDesired;
+        this._desiredX = savedDesiredX;
         this.ensureCaretVisible();
       }
     }
@@ -1777,6 +2178,7 @@
             self._selEnd = end;
             self._selDir = 'none';
             self._desiredCol = -1;
+            self._desiredX = -1;
             self._dirtyRows = true;
             self._scrollTopSynced = false;
             self._lastEdit = null;
@@ -1796,6 +2198,7 @@
             self._selStart = n;
             if (self._selEnd < n) self._selEnd = n;
             self._desiredCol = -1;
+            self._desiredX = -1;
             self.scheduleRender();
           }
         },
@@ -1810,6 +2213,7 @@
             self._selEnd = n;
             if (self._selStart > n) self._selStart = n;
             self._desiredCol = -1;
+            self._desiredX = -1;
             self.scheduleRender();
           }
         },
@@ -1901,6 +2305,7 @@
         self._selEnd = e;
         self._selDir = (direction === 'forward' || direction === 'backward') ? direction : 'none';
         self._desiredCol = -1;
+        self._desiredX = -1;
         self.scheduleRender();
       };
 
@@ -1962,11 +2367,15 @@
     }
 
     destroy() {
+      this._dragging = false;
+      this._stopDragAutoScroll();
       this._clearCompDedupGuard();
       if (this._rafId && typeof this.win.cancelAnimationFrame === 'function') {
         this.win.cancelAnimationFrame(this._rafId);
         this._rafId = 0;
       }
+      this._wrapSliceCache.clear();
+      this._wrapSliceKey = '';
       if (this._ro) {
         this._ro.disconnect();
         this._ro = null;
@@ -1974,6 +2383,7 @@
       if (this.win && typeof this.win.removeEventListener === 'function') {
         this.win.removeEventListener('mousemove', this._onMouseMove);
         this.win.removeEventListener('mouseup', this._onMouseUp);
+        if (this._onWindowBlur) this.win.removeEventListener('blur', this._onWindowBlur);
       }
       const parent = this.host.parentElement || this.doc;
       if (parent && typeof parent.removeEventListener === 'function') {
