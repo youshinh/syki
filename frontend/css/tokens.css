@@ -31,6 +31,11 @@
   --radius-pill: 999px;
   /* Shared WCAG 2.2 SC 2.5.8 minimum interactive target size */
   --target-min: 24px;
+  /* Shared modal chrome spacing tokens (7px optical inset aligns 14px .modal-close glyph inside 28px hit box) */
+  --modal-pad-x: 18px;
+  --modal-pad-y: 18px;
+  --modal-header-pad-y: 12px;
+  --modal-close-inset: 7px;
   /* Shared monospace font stack */
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
