@@ -19,19 +19,10 @@
     { key: 'vad', id: 'silero-vad', controlIds: ['cfg-speech-diarize', 'cfg-speech-timestamps'] }
   ];
 
-  const REASON_CODE_KEYS = {
-    model_missing: 'speechReasonModelMissing',
-    runtime_missing: 'speechReasonRuntimeMissing',
-    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
-    custom_url_empty: 'speechReasonCustomUrlEmpty',
-    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
-    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
-    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
-    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
-    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
-    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
-    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
-  };
+  function resolvePreflightReasonCodeKeys() {
+    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
+    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
+  }
 
   const CATALOG_I18N_KEYS = {
     'speech-runtime-v0.10.1-win-x64': {
@@ -473,8 +464,9 @@
       }
       return translateOrFallback('speechReasonRuntimeMissing', null, local.reason || '');
     }
-    if (code && REASON_CODE_KEYS[code]) {
-      return translateOrFallback(REASON_CODE_KEYS[code], null, local.reason || '');
+    const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+    if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
+      return translateOrFallback(reasonCodeKeys[code], null, local.reason || '');
     }
     if (!code && !local.runtimeInstalled && local.modelInstalled && runtimeBytes > 0) {
       return translateOrFallback('speechReasonRuntimeMissingWithSize', { size: formatSize(runtimeBytes) }, local.reason || '');

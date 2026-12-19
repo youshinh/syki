@@ -428,19 +428,10 @@
     };
   }
 
-  const PREFLIGHT_REASON_CODE_KEYS = {
-    model_missing: 'speechReasonModelMissing',
-    runtime_missing: 'speechReasonRuntimeMissing',
-    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
-    custom_url_empty: 'speechReasonCustomUrlEmpty',
-    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
-    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
-    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
-    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
-    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
-    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
-    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
-  };
+  function resolvePreflightReasonCodeKeys() {
+    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
+    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
+  }
 
   function formatPreflightSetupMessage(preflight, trFn) {
     const translate = typeof trFn === 'function'
@@ -453,8 +444,9 @@
       const code = String(
         (preflight.reasonCode || (preflight.status && preflight.status.local && preflight.status.local.reasonCode)) || ''
       ).trim();
-      if (code && PREFLIGHT_REASON_CODE_KEYS[code]) {
-        const reasonKey = PREFLIGHT_REASON_CODE_KEYS[code];
+      const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+      if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
+        const reasonKey = reasonCodeKeys[code];
         const localized = translate(reasonKey);
         if (localized && localized !== reasonKey) return localized;
       }

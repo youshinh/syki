@@ -25413,20 +25413,7 @@ OUTPUT FORMAT:
           return false;
         }
         const prevSig = tab.diskSig || '';
-        tab.content = res.content;
-        tab.needsDiskHydration = false;
-        tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
-        rememberDiskText(tab, res.content, res.content);
-        if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
-        if (activeTabId === tab.id && editorEl) {
-          editorEl.value = res.content;
-          editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
-          cachedLineCount = 0;
-          updateLineNumbers();
-          updateStatusBar();
-          if (isPreviewMode) renderPreview();
-        }
-        if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
+        applyHydratedDiskContent(tab, res.content);
         return !!(prevSig && tab.diskSig && prevSig !== tab.diskSig);
       } catch (_) {
         return false;
@@ -27273,22 +27260,8 @@ OUTPUT FORMAT:
     const diskSig = (typeof res.sig === 'string' && res.sig) ? res.sig : window.DiskSync.sum(res.content);
     if (tab.needsDiskHydration && !tab.isDirty) {
       const prevSig = tab.diskSig || '';
-      const newSig = diskSig;
-      tab.content = res.content;
-      tab.needsDiskHydration = false;
-      tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
-      rememberDiskText(tab, res.content, res.content);
-      if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
-      if (activeTabId === tab.id && editorEl) {
-        editorEl.value = res.content;
-        editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
-        cachedLineCount = 0;
-        updateLineNumbers();
-        updateStatusBar();
-        if (isPreviewMode) renderPreview();
-      }
-      if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
-      return (prevSig && prevSig !== newSig) ? 'refreshed' : '';
+      applyHydratedDiskContent(tab, res.content);
+      return (prevSig && prevSig !== diskSig) ? 'refreshed' : '';
     }
     const plan = window.DiskSync.planExternalChange({
       tabSig: tab.diskSig,
@@ -27307,6 +27280,23 @@ OUTPUT FORMAT:
       return 'conflict';
     }
     return '';
+  }
+
+  function applyHydratedDiskContent(tab, content) {
+    tab.content = content;
+    tab.needsDiskHydration = false;
+    tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), content.length);
+    rememberDiskText(tab, content, content);
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (activeTabId === tab.id && editorEl) {
+      editorEl.value = content;
+      editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
+      cachedLineCount = 0;
+      updateLineNumbers();
+      updateStatusBar();
+      if (isPreviewMode) renderPreview();
+    }
+    if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
   }
 
   // slot_agent.js's file watcher callback read a changed file: a note that shows it follows it (see reconcileWithDisk). The app's

@@ -802,22 +802,10 @@
     ) {
       rawTail = mdInstance.renderer.rules.footnote_section([{ meta: { footnotes: footnotes } }], 0);
     } else {
-      const i18n = global.SykiI18n || (typeof require === 'function' ? (function () { try { return require('./i18n.js'); } catch (_) { return null; } })() : null);
-      const items = footnotes.map(function (fn, i) {
-        const n = i + 1;
-        const bodyHtml = (mdInstance && typeof mdInstance.renderInline === 'function')
-          ? mdInstance.renderInline(fn.body, {})
-          : escapeHtml(fn.body);
-        const backrefLabel = (i18n && typeof i18n.translate === 'function')
-          ? i18n.translate('footnoteBackrefLabel', {
-            defaultLang: 'en',
-            params: { n: n },
-            fallback: 'Back to footnote reference {n}'
-          })
-          : ('Back to footnote reference ' + n);
-        return '<li id="fn-' + n + '">' + bodyHtml + ' <a href="#fnref-' + n + '" class="footnote-backref" aria-label="' + escapeHtml(backrefLabel) + '">\u21A9</a></li>';
-      }).join('');
-      rawTail = '<section class="footnotes"><hr class="footnotes-sep"><ol class="footnotes-list">' + items + '</ol></section>\n';
+      const pm = (global && global.PreviewMarkdown) || (typeof require === 'function' ? (function () { try { return require('./preview_markdown.js'); } catch (_) { return null; } })() : null);
+      if (pm && typeof pm.renderFootnoteSectionHtml === 'function') {
+        rawTail = pm.renderFootnoteSectionHtml(footnotes, mdInstance);
+      }
     }
     return linkifyVsCodePathsHtml(rawTail, baseDir);
   }
