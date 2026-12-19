@@ -1196,16 +1196,9 @@ body.high-contrast .ai-cloud-chip {
   max-width: 560px;
   width: 92vw;
   max-height: 85vh;
-  display: flex;
-  flex-direction: column;
 }
 
 .pii-confirm-body {
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
   gap: 10px;
 }
 
@@ -1309,8 +1302,6 @@ body.high-contrast .ai-cloud-chip {
   max-width: 680px;
   width: 92vw;
   max-height: 78vh;
-  display: flex;
-  flex-direction: column;
 }
 
 .modal-header-actions {
@@ -1320,11 +1311,6 @@ body.high-contrast .ai-cloud-chip {
 }
 
 .ai-activity-modal-body {
-  overflow-y: auto;
-  flex: 1 1 auto;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
   gap: 8px;
 }
 
