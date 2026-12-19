@@ -25794,22 +25794,54 @@ OUTPUT FORMAT:
   };
 
   // items: [{ file, kind }] in the order dropped.
-  async function openDroppedMediaBatch(items) {
+  async function openDroppedMediaBatch(items, rejectedNonText) {
+    const rejected = Array.isArray(rejectedNonText) ? rejectedNonText : [];
     if (!window.backend || !window.backend.processDroppedMedia) {
-      items.forEach((it) => showMessage(t('dropNotTextFile', { name: it.file.name }), 4000));
+      const allRejected = rejected.concat(items.map((it) => it.file));
+      if (allRejected.length === 1) {
+        showMessage(t('dropNotTextFile', { name: allRejected[0].name }), 4000);
+      } else if (allRejected.length > 1) {
+        showMessage(t('dropNotTextFileMany', { count: allRejected.length }), 4000, { important: true });
+      }
       return;
     }
-    const readable = items.filter((it) => {
+    const oversized = [];
+    const readable = [];
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
       if (it.file.size > DROP_MEDIA_MAX_BYTES) {
-        showMessage(t('dropMediaTooLarge', { name: it.file.name }), 5000, { important: true });
-        return false;
+        oversized.push(it);
+      } else {
+        readable.push(it);
       }
-      return true;
-    });
-    if (readable.length === 0) return;
-    showMessage(readable.length === 1
+    }
+    const preWarnings = [];
+    if (oversized.length === 1) {
+      preWarnings.push(t('dropMediaTooLarge', { name: oversized[0].file.name }));
+    } else if (oversized.length > 1) {
+      preWarnings.push(t('dropMediaTooLargeMany', { count: oversized.length }));
+    }
+    if (rejected.length === 1) {
+      preWarnings.push(t('dropNotTextFile', { name: rejected[0].name }));
+    } else if (rejected.length > 1) {
+      preWarnings.push(t('dropNotTextFileMany', { count: rejected.length }));
+    }
+    const warningMsg = preWarnings.length === 2
+      ? t('dropBatchWarningJoin', { first: preWarnings[0], second: preWarnings[1] })
+      : (preWarnings[0] || '');
+
+    if (readable.length === 0) {
+      if (warningMsg) showMessage(warningMsg, 5000, { important: true });
+      return;
+    }
+    const workingMsg = readable.length === 1
       ? t(readable[0].kind === 'audio' ? 'dropMediaWorkingAudio' : 'dropMediaWorkingImage', { name: readable[0].file.name })
-      : t('dropMediaWorkingMany', { n: readable.length }), 4000);
+      : t('dropMediaWorkingMany', { n: readable.length });
+    if (warningMsg) {
+      showMessage(t('dropMediaWorkingWithWarning', { working: workingMsg, warning: warningMsg }), 5000, { important: true });
+    } else {
+      showMessage(workingMsg, 4000);
+    }
 
     // The drop is one entry of the task panel, with a cancel: it stops the files not yet sent, throws away the answers of those that are
     // out (the request itself cannot be aborted on the Go side), and no note is made.
@@ -25847,17 +25879,25 @@ OUTPUT FORMAT:
     if (batch.canceled) return; // cancelled in the task panel (the panel has already marked the entry): no note
 
     const sections = [];
-    let failed = 0;
+    const failedItems = [];
     readable.forEach((it, i) => {
       const r = results[i] || { error: '' };
       if (r.error) {
-        failed++;
-        showMessage(t('dropMediaFailed', { name: it.file.name, err: r.error }), 6000, { important: true });
+        failedItems.push({ name: it.file.name, err: r.error });
       }
       const body = r.error ? '> ' + t('dropMediaItemFailed', { err: r.error }) : r.text.replace(/\s+$/, '');
       sections.push(readable.length === 1 ? body : '## ' + it.file.name + '\n\n' + body);
     });
-    if (failed === readable.length) { endTask('failed'); return; } // nothing was read: no note, the messages above say why
+    const failed = failedItems.length;
+    if (failed === readable.length) {
+      endTask('failed');
+      if (failed === 1) {
+        showMessage(t('dropMediaFailed', { name: failedItems[0].name, err: failedItems[0].err }), 6000, { important: true });
+      } else {
+        showMessage(t('dropMediaFailedMany', { count: failed }), 6000, { important: true });
+      }
+      return;
+    }
     endTask('completed');
 
     const first = readable[0].file.name.replace(/\.[^.]+$/, '');
@@ -25867,7 +25907,11 @@ OUTPUT FORMAT:
     tab.isDirty = true;
     armAutoSave(tab);
     renderTabs();
-    showMessage(readable.length === 1 ? t('dropMediaDone', { name: readable[0].file.name }) : t('dropMediaDoneMany', { n: readable.length - failed }), 3000);
+    if (failed > 0) {
+      showMessage(t('dropMediaDoneWithFailed', { done: readable.length - failed, failed: failed }), 6000, { important: true });
+    } else {
+      showMessage(readable.length === 1 ? t('dropMediaDone', { name: readable[0].file.name }) : t('dropMediaDoneMany', { n: readable.length }), 3000);
+    }
   }
 
   window.addEventListener('drop', async (e) => {
@@ -25904,6 +25948,7 @@ OUTPUT FORMAT:
     if (dropped.length > 0) {
       const hostPaths = hostPathsPromise ? await hostPathsPromise : [];
       const mediaBatch = []; // the images and recordings of this drop: one note, read in parallel (openDroppedMediaBatch)
+      const rejectedNonText = [];
       for (let i = 0; i < dropped.length; i++) {
         const file = dropped[i];
         try {
@@ -25913,7 +25958,7 @@ OUTPUT FORMAT:
             continue;
           }
           if (!(await looksLikeTextFile(file))) {
-            showMessage(t('dropNotTextFile', { name: file.name }), 4000);
+            rejectedNonText.push(file);
             continue;
           }
           // Prefer the real filesystem path resolved by the WebView2 host from AdditionalObjects
@@ -25933,7 +25978,13 @@ OUTPUT FORMAT:
           console.warn('Failed to read dropped file:', err);
         }
       }
-      if (mediaBatch.length > 0) openDroppedMediaBatch(mediaBatch); // in the background: the text files above are already open
+      if (mediaBatch.length > 0) {
+        openDroppedMediaBatch(mediaBatch, rejectedNonText); // in the background: the text files above are already open
+      } else if (rejectedNonText.length === 1) {
+        showMessage(t('dropNotTextFile', { name: rejectedNonText[0].name }), 4000);
+      } else if (rejectedNonText.length > 1) {
+        showMessage(t('dropNotTextFileMany', { count: rejectedNonText.length }), 4000, { important: true });
+      }
     }
   });
 
@@ -27497,10 +27548,17 @@ OUTPUT FORMAT:
         if (reconcileWithDisk(tab, res) === 'refreshed') refreshed.push(tab);
       }
     }
-    if (refreshed.length === 1) showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
-    else if (refreshed.length > 1) showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
-    if (missing.length === 1) showMessage(t('diskMissingWhileClosed', { title: missing[0].title || '' }), 6000, { important: true });
-    else if (missing.length > 1) showMessage(t('diskMissingWhileClosedMany', { count: missing.length }), 6000, { important: true });
+    if (refreshed.length > 0 && missing.length > 0) {
+      showMessage(t('diskChangedAndMissingWhileClosed', { refreshed: refreshed.length, missing: missing.length }), 6000, { important: true });
+    } else if (refreshed.length === 1) {
+      showMessage(t('diskChangedWhileClosed', { title: refreshed[0].title || '' }), 5000);
+    } else if (refreshed.length > 1) {
+      showMessage(t('diskChangedWhileClosedMany', { count: refreshed.length }), 5000);
+    } else if (missing.length === 1) {
+      showMessage(t('diskMissingWhileClosed', { title: missing[0].title || '' }), 6000, { important: true });
+    } else if (missing.length > 1) {
+      showMessage(t('diskMissingWhileClosedMany', { count: missing.length }), 6000, { important: true });
+    }
     if (refreshed.length || missing.length) renderTabs();
   }
 
