@@ -81,6 +81,7 @@ function makeFakeDom() {
           for (const c of n.children) {
             if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
             if (sel === '[role=switch]' && c.getAttribute('role') === 'switch') out.push(c);
+            if (sel === '.status-ai-esc' && c.classList.contains('status-ai-esc')) out.push(c);
             walk(c);
           }
         };
@@ -88,6 +89,7 @@ function makeFakeDom() {
         return out;
       },
       addEventListener: (t, fn) => { (handlers[t] = handlers[t] || []).push(fn); },
+      fire: (t, ev) => (handlers[t] || []).forEach((fn) => fn(ev)),
       click: () => (handlers.click || []).forEach((fn) => fn({ target: el })),
       focus: () => { doc.activeElement = el; },
       getBoundingClientRect: () => ({ left: 1000, right: 1100, top: 760, bottom: 786, width: 100, height: 26 })
@@ -136,6 +138,7 @@ function makeFakeDom() {
     ctrl.open();
     const pop = doc.getElementById('status-ai-pop');
     assert.ok(pop && !pop.classList.contains('hidden'), 'popover opens for local AI');
+    assert.strictEqual(pop.querySelectorAll('.status-ai-esc').length, 0, 'popover must not render a static .status-ai-esc hint');
     assert.strictEqual(pop.querySelectorAll('[role=switch]').length, 2, 'local AI must show only 2 switches (no cloud PII switch)');
     assert.strictEqual(doc.getElementById('stat-ai-pii').parentNode, null, 'PII switch is detached for local AI');
 
