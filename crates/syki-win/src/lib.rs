@@ -32,3 +32,4 @@ pub(crate) mod test_support;
 pub mod ui_locale;
 pub(crate) mod verified_download;
 pub mod webview_host;
+pub(crate) mod win_job;

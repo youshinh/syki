@@ -6,13 +6,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 use crate::model_installer::{self, InstallState, StepError, VerifiedFileStep, VerifiedZipStep};
 use crate::pii_ort::{OrtEnvironment, OrtSession};
 use crate::pii_tokenizer::Tokenizer;
+use crate::verified_download::{self, FileVerifyError, VerifiedFileCache};
 
 pub const PII_MODEL_ID: &str = "youshinh/syki-filter";
 
@@ -150,13 +150,6 @@ struct LoadedPiiEngine {
     b17_encode_error_override: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct VerifiedFileEntry {
-    size: u64,
-    modified: std::time::SystemTime,
-    sha256: String,
-}
-
 static ENGINE_STATE: OnceLock<Mutex<Option<LoadedPiiEngine>>> = OnceLock::new();
 static ORT_ENV: OnceLock<Mutex<Option<OrtEnvironment>>> = OnceLock::new();
 static INSTALL_STATE: InstallState = InstallState::new();
@@ -164,21 +157,13 @@ static INSTALL_STATE: InstallState = InstallState::new();
 static VERIFIED_HASH_COMPUTATIONS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
-fn verified_artifact_cache() -> &'static Mutex<HashMap<PathBuf, VerifiedFileEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, VerifiedFileEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+fn verified_artifact_cache() -> &'static VerifiedFileCache {
+    static CACHE: OnceLock<VerifiedFileCache> = OnceLock::new();
+    CACHE.get_or_init(VerifiedFileCache::new)
 }
 
 fn clear_verified_artifact_cache() {
-    if let Ok(mut cache) = verified_artifact_cache().lock() {
-        cache.clear();
-    }
-}
-
-fn file_cache_key(path: &Path) -> Option<(u64, std::time::SystemTime)> {
-    let meta = fs::metadata(path).ok()?;
-    let modified = meta.modified().ok()?;
-    Some((meta.len(), modified))
+    verified_artifact_cache().clear();
 }
 
 fn resolve_ort_dll_path(data_dir: &Path) -> Option<PathBuf> {
@@ -284,20 +269,17 @@ fn resolve_model_paths(data_dir: &Path) -> Option<ResolvedModelPaths> {
     None
 }
 
-fn sha256_file(path: &Path) -> Result<String, String> {
-    let mut file =
-        fs::File::open(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => hasher.update(&buf[..n]),
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("Failed to read {}: {e}", path.display())),
+fn map_pii_verify_error(path: &Path, err: FileVerifyError) -> String {
+    match err {
+        FileVerifyError::Stat(e) | FileVerifyError::Open(e) | FileVerifyError::Read(e) => {
+            format!("Failed to read {}: {e}", path.display())
         }
+        FileVerifyError::Mismatch { .. } => "PII model SHA-256 mismatch (Fail-Closed)".to_string(),
     }
-    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn sha256_file(path: &Path) -> Result<String, String> {
+    verified_download::sha256_file(path).map_err(|e| map_pii_verify_error(path, e))
 }
 
 struct ValidatedManifest {
@@ -333,92 +315,29 @@ fn validate_manifest(
     Ok(ValidatedManifest { model_sha256, tau })
 }
 
+fn verify_artifact_sha256_cached(
+    path: &Path,
+    expected_sha256: &str,
+    return_bytes: bool,
+) -> Result<(String, Option<Vec<u8>>), String> {
+    verified_artifact_cache()
+        .verify_file_sha256(path, expected_sha256, return_bytes, || {
+            #[cfg(test)]
+            VERIFIED_HASH_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        })
+        .map_err(|e| map_pii_verify_error(path, e))
+}
+
 fn verify_file_sha256_cached(path: &Path, expected_sha256: &str) -> Result<String, String> {
-    let cache_key = file_cache_key(path);
-    if let Some((size, modified)) = cache_key {
-        if let Ok(cache) = verified_artifact_cache().lock() {
-            if let Some(entry) = cache.get(path) {
-                if entry.size == size
-                    && entry.modified == modified
-                    && entry.sha256.eq_ignore_ascii_case(expected_sha256)
-                {
-                    return Ok(entry.sha256.clone());
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    VERIFIED_HASH_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-    let actual_sha = sha256_file(path)?;
-    if !expected_sha256.eq_ignore_ascii_case(&actual_sha) {
-        if let Ok(mut cache) = verified_artifact_cache().lock() {
-            cache.remove(path);
-        }
-        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
-    }
-
-    if let Some((size, modified)) = cache_key {
-        if let Ok(mut cache) = verified_artifact_cache().lock() {
-            cache.insert(
-                path.to_path_buf(),
-                VerifiedFileEntry {
-                    size,
-                    modified,
-                    sha256: actual_sha.clone(),
-                },
-            );
-        }
-    }
-
-    Ok(actual_sha)
+    let (sha, _) = verify_artifact_sha256_cached(path, expected_sha256, false)?;
+    Ok(sha)
 }
 
 fn verify_tokenizer_sha256_cached(
     path: &Path,
     expected_sha256: &str,
 ) -> Result<(String, Option<Vec<u8>>), String> {
-    let cache_key = file_cache_key(path);
-    if let Some((size, modified)) = cache_key {
-        if let Ok(cache) = verified_artifact_cache().lock() {
-            if let Some(entry) = cache.get(path) {
-                if entry.size == size
-                    && entry.modified == modified
-                    && entry.sha256.eq_ignore_ascii_case(expected_sha256)
-                {
-                    return Ok((entry.sha256.clone(), None));
-                }
-            }
-        }
-    }
-
-    #[cfg(test)]
-    VERIFIED_HASH_COMPUTATIONS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-
-    let bytes = fs::read(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let actual_sha = format!("{:x}", Sha256::digest(&bytes));
-    if !expected_sha256.eq_ignore_ascii_case(&actual_sha) {
-        if let Ok(mut cache) = verified_artifact_cache().lock() {
-            cache.remove(path);
-        }
-        return Err("PII model SHA-256 mismatch (Fail-Closed)".to_string());
-    }
-
-    if let Some((size, modified)) = cache_key {
-        if let Ok(mut cache) = verified_artifact_cache().lock() {
-            cache.insert(
-                path.to_path_buf(),
-                VerifiedFileEntry {
-                    size,
-                    modified,
-                    sha256: actual_sha.clone(),
-                },
-            );
-        }
-    }
-
-    Ok((actual_sha, Some(bytes)))
+    verify_artifact_sha256_cached(path, expected_sha256, true)
 }
 
 fn verify_installed_artifacts_with_tokenizer_bytes(

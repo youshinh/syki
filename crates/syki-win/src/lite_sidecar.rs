@@ -4,13 +4,15 @@
 //! and automatic 5-minute idle sleep so `llama-server.exe` consumes 0 MB when idle.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::AtomicBool;
 
 use serde_json::{json, Value};
 
 pub use crate::llama_sidecar::SidecarLease;
-use crate::llama_sidecar::{LlamaSidecar, SidecarConfig, CREATE_NO_WINDOW};
+use crate::llama_sidecar::{
+    build_llama_server_args, build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar,
+    SidecarConfig, CREATE_NO_WINDOW,
+};
 use crate::model_installer::{self, InstallState, LlamaRuntimeStep, LLAMA_RUNTIME_SIZE};
 use crate::rpc_dispatch::EventSender;
 
@@ -222,41 +224,32 @@ pub fn resolve_lite_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
     model_installer::resolve_llama_runtime_path_for(data_dir, bin_name)
 }
 
-/// Builds low-RAM CPU-friendly arguments for `llama-server.exe`.
-pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
+fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'static> {
     let is_diagram = match model_path.file_name().and_then(|n| n.to_str()) {
         Some(name) => name.to_ascii_lowercase().contains("syki-diagram"),
         None => false,
     };
-    let ctx_size = if is_diagram {
-        DIAGRAM_DEFAULT_CTX
-    } else {
-        LITE_DEFAULT_CTX
-    };
-    let alias = if is_diagram {
-        "syki-diagram"
-    } else {
-        "syki-lite"
-    };
-    vec![
-        "-m".to_string(),
-        model_path.to_string_lossy().to_string(),
-        "--port".to_string(),
-        port.to_string(),
-        "--host".to_string(),
-        "127.0.0.1".to_string(),
-        "-ngl".to_string(),
-        "0".to_string(),
-        "-t".to_string(),
-        LITE_DEFAULT_THREADS.to_string(),
-        "-np".to_string(),
-        LITE_DEFAULT_PARALLEL.to_string(),
-        "-c".to_string(),
-        ctx_size.to_string(),
-        "--skip-chat-parsing".to_string(),
-        "--alias".to_string(),
-        alias.to_string(),
-    ]
+    LlamaServerCommandOptions {
+        threads: LITE_DEFAULT_THREADS,
+        ctx_size: if is_diagram {
+            DIAGRAM_DEFAULT_CTX
+        } else {
+            LITE_DEFAULT_CTX
+        },
+        parallel: Some(LITE_DEFAULT_PARALLEL),
+        skip_chat_parsing: true,
+        alias: Some(if is_diagram {
+            "syki-diagram"
+        } else {
+            "syki-lite"
+        }),
+    }
+}
+
+/// Builds low-RAM CPU-friendly arguments for `llama-server.exe`.
+pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
+    let opts = lite_server_command_options(model_path);
+    build_llama_server_args(model_path, port, &opts)
 }
 
 /// Ensures the managed `syki-lite` or `syki-diagram` sidecar server is running for `model`
@@ -274,13 +267,13 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<Sideca
 
     let sidecar = sidecar_for_model(model, &model_path);
     sidecar.ensure_running(model_path, |model_path, port| {
-        let args = build_server_args(model_path, port);
-        let mut cmd = Command::new(&runtime_path);
-        if let Some(parent) = runtime_path.parent() {
-            cmd.current_dir(parent);
-        }
-        cmd.args(&args);
-        Ok(cmd)
+        let opts = lite_server_command_options(model_path);
+        Ok(build_llama_server_command(
+            &runtime_path,
+            model_path,
+            port,
+            &opts,
+        ))
     })
 }
 

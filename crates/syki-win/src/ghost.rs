@@ -9,12 +9,12 @@
 //!   or when `syki` hides to tray).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::{json, Value};
 
 use crate::llama_sidecar::{
-    LlamaSidecar, SidecarConfig, BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
+    build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar, SidecarConfig,
+    BELOW_NORMAL_PRIORITY_CLASS, CREATE_NO_WINDOW,
 };
 #[cfg(test)]
 use crate::model_installer::LLAMA_RUNTIME_FILE;
@@ -227,17 +227,7 @@ pub(crate) fn sidecar_for_test() -> &'static LlamaSidecar {
 
 pub fn remove_ghost(data_dir: &Path) -> Result<(), String> {
     stop_ghost_server();
-    let dir = data_dir.join("ghost");
-    if dir.exists() {
-        let model_file = dir.join(GHOST_MODEL_FILE);
-        if model_file.is_file() {
-            std::fs::remove_file(&model_file).map_err(|e| e.to_string())?;
-        }
-        model_installer::preserve_legacy_runtime_if_needed(data_dir, &dir)?;
-        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    model_installer::cleanup_runtime_if_unused(data_dir)?;
-    Ok(())
+    model_installer::remove_managed_model_dir(data_dir, "ghost", GHOST_MODEL_FILE)
 }
 
 fn optimal_cpu_threads() -> usize {
@@ -262,21 +252,18 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<crate::llama_sidecar::Sidec
     let threads = optimal_cpu_threads();
 
     SIDECAR.ensure_running(model, |model, port| {
-        let mut cmd = Command::new(&runtime);
-        cmd.current_dir(runtime.parent().unwrap_or_else(|| Path::new(".")))
-            .arg("-m")
-            .arg(model)
-            .arg("--host")
-            .arg("127.0.0.1")
-            .arg("--port")
-            .arg(port.to_string())
-            .arg("-ngl")
-            .arg("0")
-            .arg("-t")
-            .arg(threads.to_string())
-            .arg("-c")
-            .arg("2048");
-        Ok(cmd)
+        Ok(build_llama_server_command(
+            &runtime,
+            model,
+            port,
+            &LlamaServerCommandOptions {
+                threads,
+                ctx_size: 2048,
+                parallel: None,
+                skip_chat_parsing: false,
+                alias: None,
+            },
+        ))
     })
 }
 
