@@ -52,6 +52,11 @@ class FakeElement {
     };
   }
   get parentElement() { return this.parentNode; }
+  get nextSibling() {
+    if (!this.parentNode || !Array.isArray(this.parentNode.children)) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+  }
   get textContent() { return this._textContent; }
   set textContent(v) {
     this._textContent = String(v == null ? '' : v);
@@ -63,10 +68,44 @@ class FakeElement {
   }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   removeAttribute(k) { this.attrs.delete(k); }
+  _detachFromParent(node) {
+    if (node.parentNode && Array.isArray(node.parentNode.children)) {
+      const prevIdx = node.parentNode.children.indexOf(node);
+      if (prevIdx >= 0) node.parentNode.children.splice(prevIdx, 1);
+    }
+    node.parentNode = null;
+  }
   appendChild(child) {
+    if (child && child._isFragment) {
+      const items = child.children.slice();
+      child.children.length = 0;
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    this._detachFromParent(child);
     child.parentNode = this;
     this.children.push(child);
     return child;
+  }
+  insertBefore(newChild, refNode) {
+    if (refNode == null) return this.appendChild(newChild);
+    const refIdx = this.children.indexOf(refNode);
+    if (refIdx === -1) {
+      const err = new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    if (newChild && newChild._isFragment) {
+      const items = newChild.children.slice();
+      newChild.children.length = 0;
+      for (const item of items) this.insertBefore(item, refNode);
+      return newChild;
+    }
+    this._detachFromParent(newChild);
+    const idx = this.children.indexOf(refNode);
+    newChild.parentNode = this;
+    this.children.splice(idx, 0, newChild);
+    return newChild;
   }
   replaceChild(newChild, oldChild) {
     const idx = this.children.indexOf(oldChild);
@@ -168,6 +207,11 @@ function createFakeEnv() {
     defaultView: win,
     activeElement: null,
     createElement(tag) { return new FakeElement(tag, doc); },
+    createDocumentFragment() {
+      const frag = new FakeElement('#document-fragment', doc);
+      frag._isFragment = true;
+      return frag;
+    },
     createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
     querySelector() { return null; }
   };
@@ -566,7 +610,80 @@ function createFakeEnv() {
   }
 }
 
-// 8. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
+// 8. Keyed line recycling preserves DOM identity & onViewportChange + inline links
+{
+  const env = createFakeEnv();
+  const prevFA = global.FileAnchor;
+  global.FileAnchor = {
+    scanLinks(text) {
+      const out = [];
+      const re = /(!)?\[([^\]]*)\]\(([^)]+)\)/g;
+      let m;
+      while ((m = re.exec(text))) {
+        out.push({ start: m.index, end: m.index + m[0].length, label: m[2], target: m[3], isImage: !!m[1], remote: /^https?:/i.test(m[3]) });
+      }
+      return out;
+    },
+    segmentText(text, links) {
+      const out = [];
+      let pos = 0;
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (l.start > pos) out.push({ text: text.slice(pos, l.start), link: -1 });
+        out.push({ text: text.slice(l.start, l.end), link: i });
+        pos = l.end;
+      }
+      if (pos < text.length) out.push({ text: text.slice(pos), link: -1 });
+      return out;
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const vpUpdates = [];
+    ve.onViewportChange((vp) => vpUpdates.push(vp));
+
+    const lines = Array.from({ length: 200 }, (_, i) => {
+      if (i === 10) return 'Check [spec](./spec.md) and ![pic](./img.png)';
+      return `Line ${i}: body`;
+    });
+    ed.value = lines.join('\n');
+    env.flushRaf();
+
+    assert.ok(vpUpdates.length >= 1, 'onViewportChange should fire on render');
+    const firstVp = vpUpdates[vpUpdates.length - 1];
+    assert.equal(firstVp.firstLine, 0);
+    assert.equal(firstVp.lineCount, 200);
+
+    // Inline link spans rendered inside line 10
+    const visibleSpans = ve.getVisibleLinkSpans();
+    assert.equal(visibleSpans.length, 2, 'Line 10 should render 2 inline link spans');
+    assert.equal(visibleSpans[0].el.className, 'lnk');
+    assert.equal(visibleSpans[1].el.className, 'lnk lnk-img');
+
+    // Capture DOM node identity for line 15 before scrolling by 3 lines
+    const line15Before = ve._activeLines.get(15);
+    assert.ok(line15Before, 'Line 15 should be active before scroll');
+    let textSetCount = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(line15Before), 'textContent');
+    Object.defineProperty(line15Before, 'textContent', {
+      get() { return origDesc.get.call(this); },
+      set(v) { textSetCount++; origDesc.set.call(this, v); }
+    });
+
+    ed.scrollTop = Math.round(3 * 22.4);
+    env.flushRaf();
+
+    const line15After = ve._activeLines.get(15);
+    assert.strictEqual(line15After, line15Before, 'Unchanged visible line 15 must retain identical DOM node after scroll');
+    assert.equal(textSetCount, 0, 'Unchanged visible line 15 must not rewrite textContent on scroll');
+  } finally {
+    if (prevFA === undefined) delete global.FileAnchor;
+    else global.FileAnchor = prevFA;
+  }
+}
+
+// 9. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -674,7 +791,7 @@ function createFakeEnv() {
   ed.scrollTop = 400; // stale/restored scrollTop exceeding maxScroll=0
   env.flushRaf();
   assert.equal(
-    ve._linePool[0].textContent,
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
     'Log line 1',
     'Clamped native scrollTop must not leave lines 1..8 unrendered'
   );
@@ -686,9 +803,38 @@ function createFakeEnv() {
   ed.value = 'Line A\nLine B';
   env.flushRaf();
   assert.equal(
-    ve._linePool[0].textContent,
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
     'Line A',
     'value setter must invalidate cached scrollTop so shrunk docs render from line 1'
+  );
+}
+
+// ---- 11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor ----
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+
+  // Render 10 lines
+  ed.value = Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n');
+  env.flushRaf();
+
+  // Shrink to 3 lines -> lines 3..9 move to _freeLines while staying in linesEl.children after line 2
+  ed.value = 'a\nb\nc';
+  env.flushRaf();
+
+  // Grow back to 10 lines -> acquiring _freeLines detaches tailEl.nextSibling into botFrag;
+  // renderNow must resolve the anchor after populating botFrag and keep ascending line order.
+  ed.value = Array.from({ length: 10 }, (_, i) => `new ${i}`).join('\n');
+  env.flushRaf();
+
+  const visibleOrder = ve.linesEl.children
+    .filter((n) => !n._hidden)
+    .map((n) => n._lineIdx);
+  assert.deepEqual(
+    visibleOrder,
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    'Visible line elements must remain in ascending logical line order after shrink-then-grow'
   );
 }
 

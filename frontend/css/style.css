@@ -1685,13 +1685,22 @@ body[data-view="pair"] .secondary-editor-pane {
   white-space: pre;
   user-select: none;
   overflow: hidden;
-}
-#line-numbers {
   contain: layout style paint;
 }
-#line-numbers > div:not(.result-accent) {
+#line-numbers > div:not(.result-accent):not(.syki-gutter-viewport) {
   content-visibility: auto;
   contain-intrinsic-size: auto 22400px;
+}
+.syki-gutter-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100%;
+  padding: 0 6px;
+  pointer-events: none;
+  contain: layout style size;
+  will-change: transform;
 }
 
 /* The bars of result blocks (updateResultAccent in app.js): one overlay per gutter, made only when the note has a
@@ -1844,6 +1853,7 @@ body[data-view="pair"] .secondary-editor-pane {
   left: 0;
   right: 0;
   pointer-events: none;
+  contain: layout style;
   will-change: transform;
 }
 
@@ -1852,6 +1862,7 @@ body[data-view="pair"] .secondary-editor-pane {
   word-wrap: break-word;
   overflow-wrap: break-word;
   tab-size: inherit;
+  contain: layout style;
 }
 
 .syki-ve-comp {

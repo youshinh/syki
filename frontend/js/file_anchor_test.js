@@ -1217,6 +1217,50 @@ function makeAnchorNode(tag, upperCase = false) {
         global.getCharPixelCoords = () => ({ left: 0, top: 0 });
         await FA2.checkHoverLegacy(legacyEditor, 10, 10);
         assert.strictEqual(imgEl.alt, 'Legacy Chart', 'checkHoverLegacy must pass trimmed label as img.alt');
+
+        // 7. VirtualEditor skips .fanchor-layer, uses inline link spans for hitTest/hover/Ctrl+Click,
+        //    and plain textarea .fanchor-layer CSS includes contain:layout style
+        assert.ok(styleEl && styleEl.textContent.includes('contain:layout style'), '.fanchor-layer CSS must declare contain:layout style');
+        const veParent = makeRichNode('div');
+        const inlineSpan = makeRichNode('span');
+        inlineSpan.className = 'lnk lnk-img';
+        inlineSpan._rects = [{ left: 10, top: 20, right: 120, bottom: 40 }];
+        const inlineLink = { start: 0, end: 21, label: 'Diagram', target: './assets/diag.png', isImage: true, remote: false };
+        let veRefreshCalls = 0;
+        let veGetValueCalls = 0;
+        const veHost = {
+          tagName: 'DIV',
+          style: {},
+          selectionStart: 5,
+          parentElement: veParent,
+          get value() { veGetValueCalls++; return '![Diagram](./assets/diag.png)'; },
+          __sykiVirtualEditor: {
+            buffer: {
+              offsetToLineCol: () => ({ line: 0, col: 5 }),
+              getLine: () => '![Diagram](./assets/diag.png)'
+            },
+            refreshLinks: () => { veRefreshCalls++; },
+            getVisibleLinkSpans: () => [{ el: inlineSpan, link: inlineLink, lineIdx: 0 }]
+          }
+        };
+        veParent.appendChild(veHost);
+        FA2.updateMarks(veHost, false);
+        assert.strictEqual(veParent.children.length, 1, 'VirtualEditor must not create a separate .fanchor-layer DOM element');
+        assert.strictEqual(veGetValueCalls, 0, 'updateMarks on VirtualEditor must not read editor.value');
+        FA2.updateMarks(veHost, true);
+        assert.strictEqual(veRefreshCalls, 1, 'forced updateMarks on VirtualEditor should invoke refreshLinks()');
+        const veHit = FA2.hitTest(veHost, 50, 30);
+        assert.ok(veHit && veHit.link.target === './assets/diag.png', 'hitTest on VirtualEditor must hit inline link span');
+        await FA2.checkHover(veHost, 50, 30);
+        assert.strictEqual(imgEl.alt, 'Diagram', 'checkHover on VirtualEditor must show tooltip for inline image link');
+        let openedPath = null;
+        global.backend = { openPath: async (p) => { openedPath = p; } };
+        const clicked = FA2.handleEditorClick(veHost, { ctrlKey: true, clientX: 50, clientY: 30 });
+        assert.strictEqual(clicked, true, 'Ctrl+Click on VirtualEditor inline link must open target');
+        assert.strictEqual(veGetValueCalls, 0, 'Ctrl+Click on VirtualEditor must not serialize full editor.value');
+        await Promise.resolve();
+        await Promise.resolve();
+        assert.strictEqual(openedPath, './assets/diag.png');
       } finally {
         global.setTimeout = prevSetTimeout;
         global.clearTimeout = prevClearTimeout;
