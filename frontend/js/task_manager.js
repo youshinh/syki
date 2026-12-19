@@ -217,11 +217,57 @@
   let globalListenersBound = false;
   let statTasksFallbackClick = null;
 
+  function getBottomLayout() {
+    const ov = (typeof window !== 'undefined' && window.ChromeOverlay) || global.ChromeOverlay;
+    return ov && ov.bottomLayout ? ov.bottomLayout : null;
+  }
+
+  function computePanelBaseBottom(liveBottom) {
+    const gap = 6;
+    const minBottom = (typeof liveBottom === 'number' && Number.isFinite(liveBottom) ? liveBottom : 0) + gap;
+    if (isElementVisible(statTasksEl) && typeof statTasksEl.getBoundingClientRect === 'function') {
+      const r = statTasksEl.getBoundingClientRect();
+      const vh = typeof window !== 'undefined' && typeof window.innerHeight === 'number' ? window.innerHeight : 0;
+      if (r && r.height > 0 && vh > 0) {
+        return Math.max(minBottom, Math.round(vh - r.top + gap));
+      }
+    }
+    return minBottom;
+  }
+
+  function registerPanelLayout() {
+    const layout = getBottomLayout();
+    if (!layout || typeof layout.register !== 'function') return;
+    layout.register('running-tasks-panel', {
+      priority: 20,
+      group: 'right-popover',
+      getEl: () => tasksPanelEl,
+      isOpen: () => isPanelVisible,
+      close: () => hidePanel({ focus: false }),
+      baseBottom: (liveBottom) => computePanelBaseBottom(liveBottom)
+    });
+  }
+
+  function positionPanel() {
+    if (!tasksPanelEl || !tasksPanelEl.style) return;
+    const layout = getBottomLayout();
+    const liveBottom = layout && typeof layout.getBottomInset === 'function' ? layout.getBottomInset() : 24;
+    const bottom = computePanelBaseBottom(liveBottom);
+    tasksPanelEl.style.bottom = `${bottom}px`;
+    const vw = typeof window !== 'undefined' && typeof window.innerWidth === 'number' ? window.innerWidth : 0;
+    if (vw > 0) {
+      tasksPanelEl.style.right = vw <= 420 ? '8px' : '16px';
+    }
+    if (layout && typeof layout.recalculate === 'function') layout.recalculate();
+  }
+
   function bindPanelDom() {
     tasksPanelEl = document.getElementById('running-tasks-panel');
     tasksListEl = document.getElementById('tasks-panel-list');
     activeCountBadgeEl = document.getElementById('tasks-active-count');
     if (!tasksPanelEl) return false;
+
+    registerPanelLayout();
 
     if (panelController && typeof panelController.destroy === 'function') {
       panelController.destroy();
@@ -237,7 +283,11 @@
       panelController = global.A11y.bindPopover({
         trigger: statTasksEl,
         popover: tasksPanelEl,
+        position: positionPanel,
         onOpen: () => {
+          registerPanelLayout();
+          const layout = getBottomLayout();
+          if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen('running-tasks-panel');
           if (!priorOpenerEl) capturePriorOpener();
           isPanelVisible = true;
           renderUI();
@@ -246,6 +296,8 @@
           const wasOutsidePointer = closingByOutsidePointer;
           closingByOutsidePointer = false;
           isPanelVisible = false;
+          const layout = getBottomLayout();
+          if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('running-tasks-panel');
           if (!suppressAutoRestore && !wasOutsidePointer && !isElementVisible(statTasksEl)) {
             const active = typeof document !== 'undefined' ? document.activeElement : null;
             const needsRestore = !active
@@ -531,12 +583,16 @@
       return;
     }
     capturePriorOpener();
+    registerPanelLayout();
+    const layout = getBottomLayout();
+    if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen('running-tasks-panel');
     tasksPanelEl.classList.remove('hidden');
     isPanelVisible = true;
     if (statTasksEl && typeof statTasksEl.setAttribute === 'function') {
       statTasksEl.setAttribute('aria-expanded', 'true');
     }
     renderUI();
+    positionPanel();
     focusFirstPanelControl();
   }
 
@@ -555,6 +611,8 @@
       } else {
         tasksPanelEl.classList.add('hidden');
         isPanelVisible = false;
+        const layout = getBottomLayout();
+        if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('running-tasks-panel');
       }
       return;
     }
@@ -564,6 +622,8 @@
     if (statTasksEl && typeof statTasksEl.setAttribute === 'function') {
       statTasksEl.setAttribute('aria-expanded', 'false');
     }
+    const layout = getBottomLayout();
+    if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('running-tasks-panel');
     if (wasVisible && shouldRestoreFocus) {
       restoreFallbackCloseFocus();
     }

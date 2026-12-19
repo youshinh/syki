@@ -266,6 +266,42 @@ steps:
     'build-release must enable cache-on-failure: true on Swatinem/rust-cache'
   );
 
+  assert.match(
+    rustLintAndTestBlock,
+    /cargo clippy --locked -p syki-core --no-default-features --all-targets -- -D warnings\b/,
+    'rust-lint-and-test must run locked clippy on lean syki-core (--no-default-features)'
+  );
+  assert.match(
+    rustLintAndTestBlock,
+    /cargo test --locked -p syki-core --no-default-features\b/,
+    'rust-lint-and-test must run locked tests on lean syki-core (--no-default-features)'
+  );
+  assert.match(
+    rustLintAndTestBlock,
+    /cargo clippy --locked -p syki-cli --all-targets -- -D warnings\b/,
+    'rust-lint-and-test must run locked clippy on standalone syki-cli'
+  );
+  assert.match(
+    rustLintAndTestBlock,
+    /cargo test --locked -p syki-cli\b/,
+    'rust-lint-and-test must run locked tests on standalone syki-cli'
+  );
+  assert.match(
+    buildReleaseBlock,
+    /cargo build --locked --release -p syki-gui\b/,
+    'build-release must build syki-gui in release mode separately'
+  );
+  assert.match(
+    buildReleaseBlock,
+    /cargo build --locked --release -p syki-cli\b/,
+    'build-release must build syki-cli in release mode separately to preserve lean dependencies'
+  );
+  assert.doesNotMatch(
+    buildReleaseBlock,
+    /cargo build[^\r\n]*--release[^\r\n]*--workspace\b/,
+    'build-release must not use unified --workspace release builds that enable syki-core full in syki-cli'
+  );
+
   const packageStepMatch = /^      - name: Package Release Artifact\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
     buildReleaseBlock
   );
@@ -476,6 +512,21 @@ steps:
     'package_release.ps1 must compute SHA-256 of the release zip'
   );
   assert.match(pkgScript, /SHA256SUMS\.txt/, 'package_release.ps1 must write SHA256SUMS.txt');
+  assert.match(
+    pkgScript,
+    /cargo build --locked --release -p syki-gui\b/,
+    'package_release.ps1 must build syki-gui in release mode separately'
+  );
+  assert.match(
+    pkgScript,
+    /cargo build --locked --release -p syki-cli\b/,
+    'package_release.ps1 must build syki-cli in release mode separately to preserve lean dependencies'
+  );
+  assert.doesNotMatch(
+    pkgScript,
+    /cargo build[^\r\n]*--release[^\r\n]*--workspace\b/,
+    'package_release.ps1 must not use unified --workspace release builds that enable syki-core full in syki-cli'
+  );
 
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
