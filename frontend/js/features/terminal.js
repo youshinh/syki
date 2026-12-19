@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.terminal = function register_terminal(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   async function openAgentPane(opts) {
     const seq = ++secondaryPaneSeq;
     const o = opts || {};
@@ -438,6 +439,7 @@
   }
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'agentMermaidOverlayOpener', { get() { return agentMermaidOverlayOpener; }, set(v) { agentMermaidOverlayOpener = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'agentMermaidOverlayTitleSeq', { get() { return agentMermaidOverlayTitleSeq; }, set(v) { agentMermaidOverlayTitleSeq = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'livePreviewTimer', { get() { return livePreviewTimer; }, set(v) { livePreviewTimer = v; }, enumerable: true, configurable: true });

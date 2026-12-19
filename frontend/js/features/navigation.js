@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.navigation = function register_navigation(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---
   let quickPickItems = [];
   let quickPickRenderedItems = [];
@@ -4260,6 +4261,7 @@
   // Header Help button: wired via A11y.bindPopover in the help menu section below (with openHelpMenu fallback when absent).
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'quickPickItems', { get() { return quickPickItems; }, set(v) { quickPickItems = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'quickPickRenderedItems', { get() { return quickPickRenderedItems; }, set(v) { quickPickRenderedItems = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'quickPickRenderedEls', { get() { return quickPickRenderedEls; }, set(v) { quickPickRenderedEls = v; }, enumerable: true, configurable: true });

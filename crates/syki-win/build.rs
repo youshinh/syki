@@ -335,6 +335,7 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     let mut boot_head_js = String::with_capacity(8 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
     let mut deferred_js = String::with_capacity(128 * 1024);
+    let mut inlined_feature_bodies = String::with_capacity(1280 * 1024);
     let mut out_html = String::with_capacity(raw_html.len());
     let mut css_slot_inserted = false;
     let mut js_slot_inserted = false;
@@ -406,6 +407,38 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
                 if DEFERRED_BOOT_JS.contains(&rel.as_str()) {
                     deferred_js.push_str(&minify_js(&js));
                     deferred_js.push_str(";\n");
+                    continue;
+                }
+                if rel.starts_with("js/features/") && rel.ends_with(".js") {
+                    const BODY_START: &str = "// @syki-feature-body-start";
+                    const BODY_END: &str = "// @syki-feature-body-end";
+                    if let (Some(s), Some(e)) = (js.find(BODY_START), js.find(BODY_END)) {
+                        let body = &js[s + BODY_START.len()..e];
+                        inlined_feature_bodies.push_str(body);
+                        inlined_feature_bodies.push('\n');
+                        continue;
+                    }
+                }
+                if rel == "js/app.js" && !inlined_feature_bodies.is_empty() {
+                    const BRIDGE_START: &str = "// @syki-feature-bridge-start";
+                    const BRIDGE_END: &str = "// @syki-feature-bridge-end";
+                    let s = js
+                        .find(BRIDGE_START)
+                        .expect("frontend/js/app.js missing @syki-feature-bridge-start marker");
+                    let e = js
+                        .find(BRIDGE_END)
+                        .expect("frontend/js/app.js missing @syki-feature-bridge-end marker");
+                    let mut combined =
+                        String::with_capacity(js.len() + inlined_feature_bodies.len());
+                    combined.push_str(&js[..s]);
+                    combined.push_str(&inlined_feature_bodies);
+                    combined.push_str(&js[e + BRIDGE_END.len()..]);
+                    bundled_js.push_str(&minify_js(&combined));
+                    bundled_js.push_str(";\n");
+                    if !js_slot_inserted {
+                        out_html.push_str("  <!--SYKI_BUNDLED_JS-->\n");
+                        js_slot_inserted = true;
+                    }
                     continue;
                 }
                 bundled_js.push_str(&minify_js(&js));

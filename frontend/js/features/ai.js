@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.ai = function register_ai(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // --- Zenkaku / Hankaku Guards & Code Block IME Mode Steering ---
   let lastInCodeBlock = false;
   let imeSyncTimer = null;
@@ -4454,6 +4455,7 @@
   // end ai choice handlers
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'lastInCodeBlock', { get() { return lastInCodeBlock; }, set(v) { lastInCodeBlock = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'imeSyncTimer', { get() { return imeSyncTimer; }, set(v) { imeSyncTimer = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'localAiCapsCache', { get() { return localAiCapsCache; }, set(v) { localAiCapsCache = v; }, enumerable: true, configurable: true });

@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.cli_and_diagrams = function register_cli_and_diagrams(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // --- Command bar (Ctrl+E): a shell filter over the selection, or AI that writes the command ---
   const CLI_PRESET_SNIPPETS = [
     { value: 'sort', label: '行を昇順ソート (Sort ascending)' },
@@ -1528,6 +1529,7 @@ OUTPUT FORMAT:
   }
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'isAiCliMode', { get() { return isAiCliMode; }, set(v) { isAiCliMode = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'isAiCliGenerating', { get() { return isAiCliGenerating; }, set(v) { isAiCliGenerating = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'activeAiCliGenReqId', { get() { return activeAiCliGenReqId; }, set(v) { activeAiCliGenReqId = v; }, enumerable: true, configurable: true });

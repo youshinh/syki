@@ -2730,6 +2730,7 @@
   // Shared cross-domain state owned by SykiApp context
   let barVoice, bootInitializing, cliBadgeVerdict, deferredMenusHydrated, htmlPreviewImgCache, isComposing, lastRestoredSessionRaw, pluginPlatformState;
 
+  // @syki-feature-bridge-start
   const SykiApp = Object.create(null);
   SykiApp.register = function registerFeatureApi(api) {
     if (api && typeof api === 'object') Object.assign(SykiApp, api);
@@ -3226,6 +3227,7 @@
     }
   }
   bootstrapFeatures();
+  // @syki-feature-bridge-end
 
   // App Startup Entrypoint (Zero-Latency Instant Paint)
   function initApp() {

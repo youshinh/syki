@@ -89,12 +89,13 @@ pub(in crate::webview_host) use preload::*;
 pub(in crate::webview_host) use resource_router::*;
 #[allow(unused_imports)]
 pub use resource_router::{
-    is_allowed_virtual_uri, is_deferred_resource_route, DynamicRouteRequest, VIRTUAL_ORIGIN,
+    is_allowed_virtual_uri, is_deferred_resource_route, DetachGuard, DynamicRouteHandler,
+    DynamicRouteRequest, VIRTUAL_ORIGIN,
 };
 #[allow(unused_imports)]
-pub use window_proc::allow_set_foreground_any;
-#[allow(unused_imports)]
 pub(in crate::webview_host) use window_proc::*;
+#[allow(unused_imports)]
+pub use window_proc::{allow_set_foreground_any, DetachCallback};
 #[allow(unused_imports)]
 pub(in crate::webview_host) use worker_pool::*;
 

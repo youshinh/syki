@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.voice = function register_voice(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   let voiceModulesInitialized = false;
   let pendingEarlyVoiceAfterDefer = false;
   function ensureVoiceModules() {
@@ -439,6 +440,7 @@
 
 
   // end voice banner
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'voiceModulesInitialized', { get() { return voiceModulesInitialized; }, set(v) { voiceModulesInitialized = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'pendingEarlyVoiceAfterDefer', { get() { return pendingEarlyVoiceAfterDefer; }, set(v) { pendingEarlyVoiceAfterDefer = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'voiceBannerA11y', { get() { return voiceBannerA11y; }, set(v) { voiceBannerA11y = v; }, enumerable: true, configurable: true });

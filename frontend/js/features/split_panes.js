@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.split_panes = function register_split_panes(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // ---- The four displays (v2, js/view_layout.js): one page, two editors, the editor with the preview beside it, the preview alone. ----
   // The state is the three variables above; this puts its name on <body data-view="page|pair|side|preview"> and the stylesheet reads that one
   // attribute (css/style.css). It is called by the four functions that change the state, after they have changed it. Cheap to repeat: it writes
@@ -1857,6 +1858,7 @@
   }, true);
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'currentView', { get() { return currentView; }, set(v) { currentView = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'deskWatch', { get() { return deskWatch; }, set(v) { deskWatch = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'deskWheelOn', { get() { return deskWheelOn; }, set(v) { deskWheelOn = v; }, enumerable: true, configurable: true });

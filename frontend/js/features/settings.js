@@ -3,8 +3,13 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.settings = function register_settings(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // --- Responsive Header Overflow Menu (ResizeObserver + ChromeLayout + MenuA11y) ---
   let headerOverflowRaf = 0;
+  // The provider the last detection found ('' = none we know), null = no line is showing.
+  // Declared at top of module so applyLanguage() -> renderProviderDetectLine() never hits TDZ
+  // and does not hoist via `var` outside `with (SykiApp)`.
+  let lastDetectedProvider = null;
 
   function isHeaderOverflowOpen() {
     return !!headerOverflowMenu && !headerOverflowMenu.classList.contains('hidden');
@@ -3414,9 +3419,7 @@
   // silently guess Ollama/Gemini/OpenAI from the URL shape with no feedback.
   // This surfaces what was actually detected, using the backend's own
   // heuristic (never re-implemented here).
-  // The provider the last detection found ('' = none we know), null = no line is showing. A var, not a let: applyLanguage()
-  // reads it through renderProviderDetectLine(), and it may run before this line has.
-  var lastDetectedProvider = null;
+  // (lastDetectedProvider is declared at top of this module so renderProviderDetectLine() is always safe.)
 
   // Writes the protocol line from the provider that was detected last, so that a change of the UI language can write it
   // again without asking the backend. Does nothing while no protocol has been detected.
@@ -5809,6 +5812,7 @@
   }
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'headerOverflowRaf', { get() { return headerOverflowRaf; }, set(v) { headerOverflowRaf = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'statusOverflowController', { get() { return statusOverflowController; }, set(v) { statusOverflowController = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'settingsModalController', { get() { return settingsModalController; }, set(v) { settingsModalController = v; }, enumerable: true, configurable: true });

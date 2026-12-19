@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.tabs = function register_tabs(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // ---- The waiting text of an AI request: one per request, and never part of a saved file ----
 
   // The label of the text a request leaves in the note while it waits ("AI Correcting...", "Transcribing Image (Gemini)...").
@@ -2436,6 +2437,7 @@
   }
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'editorToolsWarmScheduled', { get() { return editorToolsWarmScheduled; }, set(v) { editorToolsWarmScheduled = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'windowRestoreVerifyTimer', { get() { return windowRestoreVerifyTimer; }, set(v) { windowRestoreVerifyTimer = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'contextMenuTargetTabId', { get() { return contextMenuTargetTabId; }, set(v) { contextMenuTargetTabId = v; }, enumerable: true, configurable: true });

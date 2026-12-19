@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.files = function register_files(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // or 'cancel'. The same modal as the close prompt, so it is never stacked on another question; no letter shortcuts, Esc cancels,
   // and Enter presses the focused button (Save as first: it destroys nothing).
   async function confirmDiskConflict(title) {
@@ -2574,6 +2575,7 @@
   document.addEventListener('fullscreenchange', syncFullscreenState);
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'htmlExportLoadingPromise', { get() { return htmlExportLoadingPromise; }, set(v) { htmlExportLoadingPromise = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'workspaceRootPath', { get() { return workspaceRootPath; }, set(v) { workspaceRootPath = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'workspaceNotes', { get() { return workspaceNotes; }, set(v) { workspaceNotes = v; }, enumerable: true, configurable: true });

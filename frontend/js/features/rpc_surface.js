@@ -3,6 +3,7 @@
   global.SykiFeatures = global.SykiFeatures || {};
   global.SykiFeatures.rpc_surface = function register_rpc_surface(SykiApp) {
     with (SykiApp) {
+  // @syki-feature-body-start
   // ---- The update check (UX review I2), About syki::sok (I1) and the Help menu ----
   // Nothing here runs at start-up except the one timer that asks GitHub for the latest release number, and only when
   // general.checkUpdates is not false. About syki::sok > Check now works whatever that setting says.
@@ -2854,6 +2855,7 @@
   }
 
 
+  // @syki-feature-body-end
       Object.defineProperty(SykiApp, 'updateState', { get() { return updateState; }, set(v) { updateState = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'updateCheckPromise', { get() { return updateCheckPromise; }, set(v) { updateCheckPromise = v; }, enumerable: true, configurable: true });
       Object.defineProperty(SykiApp, 'updateNoticeQueuedFor', { get() { return updateNoticeQueuedFor; }, set(v) { updateNoticeQueuedFor = v; }, enumerable: true, configurable: true });
