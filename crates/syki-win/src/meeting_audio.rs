@@ -2795,7 +2795,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
         std::fs::create_dir_all(&temp_dir).expect("create temp dir");
 
-        let recorder = MeetingAudioRecorder::new();
+        let recorder = MeetingRecorder::new();
         {
             let mut guard = recorder.active.lock().expect("recorder mutex");
             *guard = RecorderState::Faulted(AudioSnapshot {

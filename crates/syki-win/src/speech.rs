@@ -5713,8 +5713,10 @@ mod tests {
         let data_dir = std::env::temp_dir().join(format!("syki_speech_nospeech_cache_{nanos}"));
         std::fs::create_dir_all(&data_dir).unwrap();
 
-        let (base_url, handle) =
-            spawn_one_shot_json_server(r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#);
+        let (base_url, handle) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+        );
         let audio_bytes = encode_wav_pcm16(&[0, 0, 0, 0], 16_000, 1);
         let audio_b64 = STANDARD.encode(&audio_bytes);
         let cached = save_audio_to_cache(&data_dir, &audio_b64, "audio/wav").unwrap();
@@ -5742,8 +5744,10 @@ mod tests {
             cached.canonicalize().unwrap()
         );
 
-        let (base_url2, handle2) =
-            spawn_one_shot_json_server(r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#);
+        let (base_url2, handle2) = spawn_one_shot_json_server(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":""}]}}]}"#,
+        );
         let cfg2 = json!({
             "engine": "gemini",
             "noCache": false,
