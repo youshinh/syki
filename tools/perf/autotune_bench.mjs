@@ -12,7 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { startExplore, sleep } from '../explore/kit.mjs';
+import { startExplore, sleep, isTransientInfraError } from '../explore/kit.mjs';
 import { generateNote } from './gen_note.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +31,10 @@ const PARAMS_PATH = path.resolve(opt('--params', path.join(REPO, 'config', 'perf
 const SKIP_NATIVE = hasFlag('--skip-native');
 const MODE = opt('--mode', SKIP_NATIVE ? 'browser' : 'all'); // all | native | browser
 const OUT_PATH = opt('--out', '');
+const BROWSER_TIMEOUT_MS = Math.max(
+  1,
+  Number(opt('--browser-timeout-ms', process.env.AUTOTUNE_BROWSER_TIMEOUT_MS || '120000')) || 120000
+);
 
 const round2 = (n) => Number(Number(n || 0).toFixed(2));
 function median(arr) {
@@ -129,14 +133,23 @@ function runNativeBench(paramsPath) {
   }
 }
 
-async function runBrowserBench(paramsPath, params) {
+async function runBrowserBenchOnce(paramsPath, params, timeoutMs) {
   const prevEnv = process.env.SYKI_PERF_PARAMS_FILE;
   process.env.SYKI_PERF_PARAMS_FILE = paramsPath;
-  const t0 = performance.now();
-  const s = await startExplore({ title: 'syki-autotune' });
-  const cdpReadyMs = round2(performance.now() - t0);
+  let s = null;
+  let timedOut = false;
+  let timer = null;
 
-  try {
+  const body = (async () => {
+    const t0 = performance.now();
+    const created = await startExplore({ title: 'syki-autotune' });
+    if (timedOut) {
+      try { await created.close(); } catch { /* best effort */ }
+      return null;
+    }
+    s = created;
+    const cdpReadyMs = round2(performance.now() - t0);
+
     await s.page.cdp.send('Performance.enable');
     // Install heartbeat monitor (10ms interval)
     await s.ev(`(function () {
@@ -336,10 +349,40 @@ async function runBrowserBench(paramsPath, params) {
         findMs: round2(findMs)
       }
     };
+  })();
+  body.catch(() => {});
+
+  try {
+    return await Promise.race([
+      body,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`runBrowserBench timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      })
+    ]);
   } finally {
+    if (timer) clearTimeout(timer);
     if (prevEnv === undefined) delete process.env.SYKI_PERF_PARAMS_FILE;
     else process.env.SYKI_PERF_PARAMS_FILE = prevEnv;
-    await s.close();
+    if (s) {
+      try { await Promise.race([s.close(), sleep(5000)]); } catch { /* best effort */ }
+    }
+  }
+}
+
+async function runBrowserBench(paramsPath, params) {
+  const deadline = Date.now() + BROWSER_TIMEOUT_MS;
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const remainingMs = Math.max(1, deadline - Date.now());
+    try {
+      return await runBrowserBenchOnce(paramsPath, params, remainingMs);
+    } catch (err) {
+      const canRetry = attempt === 1 && isTransientInfraError(err) && (deadline - Date.now() > 1000);
+      if (!canRetry) throw err;
+      console.error(`[autotune_bench] transient browser error on attempt 1, retrying once: ${err && err.message ? err.message : err}`);
+    }
   }
 }
 

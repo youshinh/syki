@@ -26,8 +26,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { startExplore } from '../../tools/explore/kit.mjs';
+import { createBrowserWorker, isTransientInfraError, shouldRecycleBrowserError, startExplore } from '../../tools/explore/kit.mjs';
 import { findEdge } from '../../tools/eval_server/cdp.mjs';
+import { startServer } from '../../tools/eval_server/server.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -85,9 +86,9 @@ function firstLines(text, n) {
   return String(text).split('\n').slice(0, n).join('\n');
 }
 
-async function runFlow(flow) {
+async function runFlowAttempt(flow, { base, worker, attempt }) {
   const started = Date.now();
-  const result = { flow, status: 'pass', ms: 0, message: '', step: '', known: [], fixed: [], consoleErrors: [], shot: '' };
+  const result = { flow, status: 'pass', ms: 0, message: '', step: '', known: [], fixed: [], consoleErrors: [], shot: '', attempts: attempt };
   let step = '(starting the session)';
   const t = {
     lang: LANG,
@@ -104,29 +105,45 @@ async function runFlow(flow) {
   };
 
   let session = null;
+  let timedOut = false;
+  let caughtErr = null;
+  let timer = null;
+  const timeoutMs = flow.timeoutMs || 30000;
   try {
-    const spec = typeof flow.session === 'function' ? flow.session(LANG) : (flow.session || {});
-    session = await startExplore({ lang: LANG, ...spec });
-    step = '(the flow started)';
-    const timeoutMs = flow.timeoutMs || 30000;
-    let timer = null;
-    const run = Promise.resolve().then(() => flow.run(session, t));
+    const run = (async () => {
+      const spec = typeof flow.session === 'function' ? flow.session(LANG) : (flow.session || {});
+      const created = await startExplore({ lang: LANG, base, worker, ...spec });
+      if (timedOut) {
+        try { await created.close(); } catch { /* best effort */ }
+        return;
+      }
+      session = created;
+      step = '(the flow started)';
+      await flow.run(session, t);
+    })();
     run.catch(() => {}); // a flow abandoned by the time-out must not become an unhandled rejection later
     await Promise.race([
       run,
-      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`the flow did not finish in ${fmtSeconds(timeoutMs)}`)), timeoutMs); }),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          reject(new Error(`the flow did not finish in ${fmtSeconds(timeoutMs)}`));
+        }, timeoutMs);
+      }),
     ]);
     clearTimeout(timer);
+    timer = null;
     step = '(after the flow: the browser console)';
     const st = await session.state();
     const allowed = flow.allowConsoleErrors || [];
     result.consoleErrors = st.consoleErrors.filter((e) => !allowed.some((re) => re.test(e)));
     if (result.consoleErrors.length) throw new Error('the page logged errors:\n  ' + result.consoleErrors.join('\n  '));
   } catch (err) {
+    caughtErr = err;
     result.status = 'fail';
     result.message = err && err.message ? err.message : String(err);
     result.step = step;
-    if (session) {
+    if (session && !shouldRecycleBrowserError(err)) {
       try {
         const st = await session.state();
         const open = Object.keys(st.panels).filter((k) => st.panels[k]);
@@ -135,6 +152,9 @@ async function runFlow(flow) {
       } catch { /* the page is gone: the message above is all there is */ }
     }
   } finally {
+    if (timer) clearTimeout(timer);
+    const timedOutOnStart = timedOut && step === '(starting the session)';
+    const needsRecycle = timedOutOnStart || shouldRecycleBrowserError(caughtErr) || (worker && !worker.isHealthy());
     if (session) {
       try {
         const res = await session.close();
@@ -143,13 +163,46 @@ async function runFlow(flow) {
         result.leftovers = 'closing the session failed: ' + err.message;
       }
     }
+    if (worker && needsRecycle && worker.isHealthy()) {
+      try {
+        const rec = await worker.recycle();
+        if (!rec.processGone || !rec.profileGone) {
+          result.leftovers = result.leftovers || `browser left behind: ${JSON.stringify(rec)}`;
+        }
+      } catch (err) {
+        result.leftovers = result.leftovers || ('recycling the browser failed: ' + err.message);
+      }
+    }
     result.ms = Date.now() - started;
   }
-  if (flow.knownFailing) {
-    if (result.status === 'fail') { result.status = 'xfail'; }
-    else { result.status = 'xpass'; }
+  return { result, err: caughtErr, timedOutOnStart: timedOut && step === '(starting the session)' };
+}
+
+async function runFlow(flow, { base, worker }) {
+  const first = await runFlowAttempt(flow, { base, worker, attempt: 1 });
+  let finalResult = first.result;
+  if (first.result.status === 'fail' && (isTransientInfraError(first.err) || first.timedOutOnStart)) {
+    if (worker) {
+      try {
+        const rec = await worker.recycle();
+        if (!rec.processGone || !rec.profileGone) {
+          first.result.leftovers = first.result.leftovers || `browser left behind: ${JSON.stringify(rec)}`;
+        }
+      } catch (err) {
+        first.result.leftovers = first.result.leftovers || ('recycling the browser failed: ' + err.message);
+      }
+    }
+    const second = await runFlowAttempt(flow, { base, worker, attempt: 2 });
+    finalResult = second.result;
+    finalResult.retried = true;
+    finalResult.ms += first.result.ms;
+    if (first.result.leftovers && !finalResult.leftovers) finalResult.leftovers = first.result.leftovers;
   }
-  return result;
+  if (flow.knownFailing) {
+    if (finalResult.status === 'fail') { finalResult.status = 'xfail'; }
+    else { finalResult.status = 'xpass'; }
+  }
+  return finalResult;
 }
 
 // ---- main -----------------------------------------------------------------------------------------------
@@ -180,23 +233,47 @@ if (process.platform !== 'win32') {
 }
 
 const T0 = Date.now();
-console.log(`syki::sok smoke: ${selected.length} flow(s), UI language ${LANG}, ${Math.min(JOBS, selected.length)} at a time\n`);
+const workerCount = Math.min(JOBS, selected.length);
+console.log(`syki::sok smoke: ${selected.length} flow(s), UI language ${LANG}, ${workerCount} at a time\n`);
+
+const sharedServer = await startServer({ title: 'syki-smoke' });
+const sharedBase = `http://127.0.0.1:${sharedServer.port}`;
 
 const results = new Array(selected.length);
+const workerLeftovers = [];
 let next = 0;
 async function worker() {
-  for (;;) {
-    const i = next++;
-    if (i >= selected.length) return;
-    const r = await runFlow(selected[i]);
-    results[i] = r;
-    report(r);
+  const browserWorker = createBrowserWorker();
+  try {
+    for (;;) {
+      const i = next++;
+      if (i >= selected.length) return;
+      const r = await runFlow(selected[i], { base: sharedBase, worker: browserWorker });
+      results[i] = r;
+      report(r);
+    }
+  } finally {
+    try {
+      const res = await browserWorker.close();
+      if (!res.processGone || !res.profileGone) {
+        const msg = (res.leftovers && res.leftovers.length)
+          ? res.leftovers.join('; ')
+          : `browser left behind: ${JSON.stringify(res)}`;
+        workerLeftovers.push(msg);
+        console.log(`      WARNING ${msg}`);
+      }
+    } catch (err) {
+      const msg = 'closing the worker browser failed: ' + (err && err.message ? err.message : String(err));
+      workerLeftovers.push(msg);
+      console.log(`      WARNING ${msg}`);
+    }
   }
 }
 
 function report(r) {
   const label = { pass: 'PASS ', fail: 'FAIL ', xfail: 'XFAIL', xpass: 'XPASS' }[r.status];
-  console.log(`${label} ${r.flow.id}  ${r.flow.title}  (${fmtSeconds(r.ms)})`);
+  const retryTag = r.retried ? ' [retried]' : '';
+  console.log(`${label} ${r.flow.id}  ${r.flow.title}  (${fmtSeconds(r.ms)})${retryTag}`);
   if (r.status === 'fail') {
     console.log(`      failed at: ${r.step}`);
     console.log(r.message.split('\n').filter((l) => l.trim()).map((l) => '      ' + l).join('\n'));
@@ -209,12 +286,16 @@ function report(r) {
   if (r.leftovers) console.log(`      WARNING ${r.leftovers}`);
 }
 
-await Promise.all(Array.from({ length: Math.min(JOBS, selected.length) }, worker));
+try {
+  await Promise.all(Array.from({ length: workerCount }, worker));
+} finally {
+  await sharedServer.close();
+}
 
-const count = (status) => results.filter((r) => r.status === status).length;
+const count = (status) => results.filter((r) => r && r.status === status).length;
 const failed = count('fail');
-const knownIssues = results.reduce((n, r) => n + r.known.length, 0);
-const leftovers = results.filter((r) => r.leftovers).length;
+const knownIssues = results.reduce((n, r) => n + (r ? r.known.length : 0), 0);
+const leftovers = results.filter((r) => r && r.leftovers).length + workerLeftovers.length;
 const durationMs = Date.now() - T0;
 if (JSON_OUT) {
   fs.mkdirSync(path.dirname(path.resolve(JSON_OUT)), { recursive: true });
