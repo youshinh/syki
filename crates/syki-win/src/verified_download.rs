@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -16,7 +16,40 @@ use sha2::{Digest, Sha256};
 
 const MAX_IN_MEMORY_PREALLOC_BYTES: usize = 64 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
+static ZIP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const FILE_HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+/// RAII guard that removes a temporary file on drop unless disarmed.
+pub(crate) struct TempFileGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempFileGuard {
+    pub(crate) fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        self.path.as_deref().unwrap_or_else(|| Path::new(""))
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.path = None;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+fn unique_zip_tmp_path(dest_dir: &Path) -> PathBuf {
+    let seq = ZIP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    dest_dir.join(format!(".dl-zip-{}-{seq}.tmp", std::process::id()))
+}
 
 /// Cached metadata and digest for a previously verified file on disk.
 #[derive(Debug, Clone)]
@@ -371,7 +404,7 @@ where
     )
 }
 
-/// Verifies a ZIP archive stream against `expected_sha256` and extracts matching entries
+/// Verifies a ZIP archive stream against `expected_sha256` on disk and extracts matching entries
 /// into `dest_dir` only after the full archive digest matches.
 #[cfg(test)]
 pub(crate) fn verify_and_extract_zip_from_reader<R, F>(
@@ -387,20 +420,27 @@ where
     R: Read + ?Sized,
     F: FnMut(u64, u64),
 {
-    let zip_bytes = read_and_verify_sha256(
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Create {} failed: {e}", dest_dir.display()))?;
+    let tmp_guard = TempFileGuard::new(unique_zip_tmp_path(dest_dir));
+    read_and_verify_sha256(
         reader,
         expected_sha256,
         total_size,
         cancel_flag,
-        None,
+        Some(tmp_guard.path()),
         on_progress,
-    )?
-    .ok_or_else(|| "Verified archive bytes missing".to_string())?;
-    crate::speech::extract_zip_filtered(&zip_bytes, dest_dir, patterns)
+    )?;
+    crate::speech::extract_zip_filtered_from_path(
+        tmp_guard.path(),
+        dest_dir,
+        patterns,
+        Some(cancel_flag),
+    )
 }
 
-/// Downloads a ZIP archive from `url`, verifies its SHA-256 digest against `expected_sha256`,
-/// and extracts matching entries into `dest_dir` only after verification succeeds.
+/// Downloads a ZIP archive from `url` to a disk-backed temporary file, verifies its SHA-256 digest
+/// against `expected_sha256`, and streams matching entries into `dest_dir` only after verification succeeds.
 #[allow(clippy::too_many_arguments)]
 pub fn download_and_extract_verified_zip<F>(
     url: &str,
@@ -415,17 +455,24 @@ pub fn download_and_extract_verified_zip<F>(
 where
     F: FnMut(u64, u64),
 {
-    let zip_bytes = download_verified(
+    std::fs::create_dir_all(dest_dir)
+        .map_err(|e| format!("Create {} failed: {e}", dest_dir.display()))?;
+    let tmp_guard = TempFileGuard::new(unique_zip_tmp_path(dest_dir));
+    download_verified(
         url,
         expected_sha256,
         expected_size,
         user_agent,
         cancel_flag,
-        None,
+        Some(tmp_guard.path()),
         on_progress,
-    )?
-    .ok_or_else(|| "Verified archive bytes missing".to_string())?;
-    crate::speech::extract_zip_filtered(&zip_bytes, dest_dir, patterns)
+    )?;
+    crate::speech::extract_zip_filtered_from_path(
+        tmp_guard.path(),
+        dest_dir,
+        patterns,
+        Some(cancel_flag),
+    )
 }
 
 #[cfg(test)]
@@ -652,6 +699,78 @@ mod tests {
         assert_eq!(auths[2], None);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_and_extract_verified_zip_streams_to_disk_and_cleans_up_temp_files() {
+        let zip_bytes = crate::test_support::make_stored_zip(&[
+            ("bin/runtime.dll", b"disk-backed-runtime"),
+            ("bin/ignored.txt", b"skip-me"),
+        ]);
+        let good_sha = sha256_hex(&zip_bytes);
+        let bad_sha = sha256_hex(b"wrong-archive-bytes");
+
+        let (base_url, handle) =
+            spawn_scripted_http_server(vec![MockHttpResponse::binary(zip_bytes.clone()); 2]);
+        let url = format!("{base_url}/archive.zip");
+        let cancel = AtomicBool::new(false);
+
+        // 1. Valid archive extracts matched entry and leaves no .tmp files behind
+        let ok_dir = temp_test_dir("zip-disk-ok");
+        download_and_extract_verified_zip(
+            &url,
+            &good_sha,
+            zip_bytes.len() as u64,
+            "syki-test/1.0",
+            &cancel,
+            &ok_dir,
+            &["*.dll"],
+            |_, _| {},
+        )
+        .expect("verified zip download should succeed");
+        assert_eq!(
+            std::fs::read(ok_dir.join("runtime.dll")).unwrap(),
+            b"disk-backed-runtime"
+        );
+        assert!(!ok_dir.join("ignored.txt").exists());
+        let leftover_ok: Vec<_> = std::fs::read_dir(&ok_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_ok.is_empty(),
+            "expected no .tmp files after zip extraction, found: {leftover_ok:?}"
+        );
+
+        // 2. SHA-256 mismatch extracts nothing and deletes .tmp file
+        let bad_dir = temp_test_dir("zip-disk-bad");
+        let err = download_and_extract_verified_zip(
+            &url,
+            &bad_sha,
+            zip_bytes.len() as u64,
+            "syki-test/1.0",
+            &cancel,
+            &bad_dir,
+            &["*.dll"],
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("SHA-256 verification failed"), "got: {err}");
+        assert!(!bad_dir.join("runtime.dll").exists());
+        let leftover_bad: Vec<_> = std::fs::read_dir(&bad_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover_bad.is_empty(),
+            "expected no .tmp files after SHA-256 mismatch, found: {leftover_bad:?}"
+        );
+
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&ok_dir);
+        let _ = std::fs::remove_dir_all(&bad_dir);
     }
 
     #[test]
