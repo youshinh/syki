@@ -742,4 +742,174 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   console.log('PASS: no body, no Zen.');
 }
 
+// ============================================================================================================================
+// Bottom-edge overlay layout registry tests
+// ============================================================================================================================
+
+function makeLayoutEl(id, rect, hidden) {
+  const classes = new Set(hidden ? ['hidden'] : []);
+  const props = new Map();
+  let curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, rect || {});
+  const el = {
+    id,
+    isConnected: true,
+    style: {
+      bottom: '',
+      maxHeight: '',
+      display: '',
+      setProperty(k, v) { props.set(k, v); },
+      getPropertyValue(k) { return props.get(k) || ''; }
+    },
+    classList: {
+      add(c) { classes.add(c); },
+      remove(c) { classes.delete(c); },
+      contains(c) { return classes.has(c); }
+    },
+    getBoundingClientRect() { return curRect; },
+    setRect(r) { curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, r); }
+  };
+  return el;
+}
+
+// 1. Live --ov-live-bottom measurement via ResizeObserver, narrow wrap, and hidden statusbar (0px)
+{
+  const rootProps = new Map();
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 1280, top: 696, bottom: 720, width: 1280, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 1280, top: 0, bottom: 38, width: 1280, height: 38 }, false);
+  let roCallback = null;
+  let observedTarget = null;
+  class FakeRO {
+    constructor(cb) { roCallback = cb; }
+    observe(target) { observedTarget = target; }
+    disconnect() { observedTarget = null; }
+  }
+  const winListeners = new Map();
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    addEventListener(type, fn) { winListeners.set(type, fn); },
+    removeEventListener(type) { winListeners.delete(type); }
+  };
+  const doc = {
+    documentElement: {
+      style: {
+        setProperty(k, v) { rootProps.set(k, v); },
+        getPropertyValue(k) { return rootProps.get(k) || ''; }
+      }
+    },
+    getElementById(id) {
+      if (id === 'status-bar') return statusBar;
+      if (id === 'header') return header;
+      return null;
+    }
+  };
+
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: FakeRO });
+  bl.start();
+  assert.strictEqual(observedTarget, statusBar, 'ResizeObserver observes #status-bar');
+  assert.strictEqual(rootProps.get('--ov-live-bottom'), '24px', 'initial --ov-live-bottom matches 24px bar');
+  assert.strictEqual(rootProps.has('--ov-bottom'), false, 'never mutates --ov-bottom');
+  assert.strictEqual(rootProps.has('--ov-inset-bottom'), false, 'never mutates --ov-inset-bottom');
+
+  // Narrow viewport wrapping status bar to 52px
+  statusBar.setRect({ left: 0, right: 500, top: 668, bottom: 720, width: 500, height: 52 });
+  roCallback();
+  assert.strictEqual(rootProps.get('--ov-live-bottom'), '52px', 'tracks wrapped #status-bar height');
+
+  // Mini-note mode hides status bar with display: none -> 0px
+  statusBar.style.display = 'none';
+  statusBar.setRect({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 });
+  winListeners.get('resize')();
+  assert.strictEqual(rootProps.get('--ov-live-bottom'), '0px', 'resolves to 0px when status bar is hidden');
+  bl.stop();
+  assert.strictEqual(observedTarget, null, 'stop disconnects ResizeObserver');
+  console.log('PASS: bottomLayout measures live #status-bar height (normal, wrapped, hidden 0px) without mutating --ov-bottom.');
+}
+
+// 2. Lifting #floating-toast above bottom-docked #inline-prompt-bar (>= 8px gap), ignoring top-docked bar
+{
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 1280, top: 696, bottom: 720, width: 1280, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 1280, top: 0, bottom: 38, width: 1280, height: 38 }, false);
+  const inlineBar = makeLayoutEl('inline-prompt-bar', { left: 360, right: 920, top: 594, bottom: 680, width: 560, height: 86 }, false);
+  inlineBar.classList.add('panel-dock-bottom');
+  const toast = makeLayoutEl('floating-toast', { left: 540, right: 740, top: 650, bottom: 684, width: 200, height: 34 }, false);
+  const els = { 'status-bar': statusBar, header, 'inline-prompt-bar': inlineBar, 'floating-toast': toast };
+  const doc = {
+    documentElement: { style: { setProperty() {} } },
+    getElementById(id) { return els[id] || null; }
+  };
+  const win = { innerWidth: 1280, innerHeight: 720 };
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+  bl.recalculate();
+  // inlineBar top is 594 -> 720 - 594 = 126px from bottom; toast gap is 10px -> 136px
+  assert.strictEqual(toast.style.bottom, '136px', 'toast lifts above bottom-docked inline-prompt-bar with >= 8px gap');
+  const toastTopEdgeFromBottom = 136;
+  const inlineTopFromBottom = 720 - 594;
+  assert.ok(toastTopEdgeFromBottom - inlineTopFromBottom >= 8, 'gap between toast and inline-prompt-bar is at least 8px');
+
+  // When inline-prompt-bar docks back to top (no .panel-dock-bottom), toast returns to CSS default
+  inlineBar.classList.remove('panel-dock-bottom');
+  inlineBar.setRect({ left: 360, right: 920, top: 54, bottom: 140, width: 560, height: 86 });
+  bl.recalculate();
+  assert.strictEqual(toast.style.bottom, '', 'toast resets to CSS default when inline-prompt-bar is top-docked');
+  console.log('PASS: bottomLayout lifts #floating-toast above bottom-docked #inline-prompt-bar and ignores top-docked bars.');
+}
+
+// 3. Right-column popover mutual exclusion + shifting .voice-rescue-pill and #floating-toast at 800x600
+{
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 800, top: 576, bottom: 600, width: 800, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 800, top: 0, bottom: 38, width: 800, height: 38 }, false);
+  const tasksPanel = makeLayoutEl('running-tasks-panel', { left: 404, right: 784, top: 310, bottom: 570, width: 380, height: 260 }, false);
+  const aiPop = makeLayoutEl('status-ai-pop', { left: 464, right: 784, top: 370, bottom: 570, width: 320, height: 200 }, true);
+  const rescuePill = makeLayoutEl('voice-rescue-pill', { left: 484, right: 784, top: 472, bottom: 516, width: 300, height: 44 }, false);
+  const toast = makeLayoutEl('floating-toast', { left: 300, right: 500, top: 530, bottom: 564, width: 200, height: 34 }, false);
+  const els = {
+    'status-bar': statusBar,
+    header,
+    'running-tasks-panel': tasksPanel,
+    'status-ai-pop': aiPop,
+    'voice-rescue-pill': rescuePill,
+    'floating-toast': toast
+  };
+  const doc = {
+    documentElement: { style: { setProperty() {} } },
+    getElementById(id) { return els[id] || null; }
+  };
+  const win = { innerWidth: 800, innerHeight: 600 };
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+  let tasksClosed = 0;
+  bl.register('running-tasks-panel', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => tasksPanel,
+    isOpen: () => !tasksPanel.classList.contains('hidden'),
+    close: () => { tasksClosed++; tasksPanel.classList.add('hidden'); }
+  });
+  bl.register('status-ai-pop', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => aiPop,
+    isOpen: () => !aiPop.classList.contains('hidden'),
+    close: () => { aiPop.classList.add('hidden'); }
+  });
+
+  bl.notifyOpen('running-tasks-panel');
+  const rescueBottom = parseInt(rescuePill.style.bottom, 10);
+  const toastBottom = parseInt(toast.style.bottom, 10);
+  assert.ok(rescueBottom >= 290 + 8, `rescue pill (${rescueBottom}px) clears tasksPanel top (290px from bottom)`);
+  assert.ok(toastBottom >= rescueBottom + 44 + 10, `toast (${toastBottom}px) clears rescue pill (${rescueBottom + 44}px from bottom)`);
+  assert.ok(600 - toastBottom - 34 >= 46, 'toast remains inside viewport below header');
+
+  // Opening status-ai-pop closes competing running-tasks-panel
+  aiPop.classList.remove('hidden');
+  bl.notifyOpen('status-ai-pop');
+  assert.strictEqual(tasksClosed, 1, 'opening status-ai-pop closes competing running-tasks-panel');
+  assert.strictEqual(tasksPanel.classList.contains('hidden'), true, 'running-tasks-panel is now hidden');
+  const rescueBottomAfter = parseInt(rescuePill.style.bottom, 10);
+  assert.ok(rescueBottomAfter >= 230 + 8 && rescueBottomAfter < rescueBottom, 'rescue pill settles above shorter aiPop');
+  console.log('PASS: bottomLayout coordinates right-column popovers, .voice-rescue-pill, and #floating-toast with mutual exclusion.');
+}
+
 console.log('\nAll chrome_overlay tests PASSED!');

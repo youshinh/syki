@@ -2601,17 +2601,62 @@ console.log('a11y_test: all assertions passed');
         const reopenStart = appSrc.indexOf('  function reopenCliFilterAfterError(');
         const reopenEnd = appSrc.indexOf('\n  function scrollEditorAndSyncGutter(', reopenStart);
         assert.ok(reopenStart > 0 && reopenEnd > reopenStart, 'should locate reopenCliFilterAfterError in app.js');
+        const chromeOverlaySrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'chrome_overlay.js'), 'utf8');
+        const coBox = { window: {}, document: {} };
+        coBox.window = coBox;
+        vm.runInNewContext(chromeOverlaySrc, coBox);
         const cliBarEl = {
+          id: 'cli-filter-bar',
+          isConnected: true,
+          style: {},
           classList: {
             _hidden: true,
             remove(c) { if (c === 'hidden') this._hidden = false; },
             contains(c) { return c === 'hidden' ? this._hidden : false; },
           },
-          getBoundingClientRect: () => ({ top: 640, height: 50 }),
+          getBoundingClientRect: () => ({ left: 360, right: 920, top: 640, bottom: 690, width: 560, height: 50 }),
         };
+        const statusBarEl = {
+          id: 'status-bar',
+          isConnected: true,
+          style: {},
+          classList: { contains: () => false },
+          getBoundingClientRect: () => ({ left: 0, right: 1280, top: 696, bottom: 720, width: 1280, height: 24 }),
+        };
+        const headerEl = {
+          id: 'header',
+          isConnected: true,
+          style: {},
+          classList: { contains: () => false },
+          getBoundingClientRect: () => ({ left: 0, right: 1280, top: 0, bottom: 38, width: 1280, height: 38 }),
+        };
+        h.floatingToast.getBoundingClientRect = () => ({ left: 540, right: 740, top: 650, bottom: 684, width: 200, height: 34 });
+        const cliDoc = Object.assign({}, h.doc, {
+          documentElement: { style: { setProperty() {} } },
+          getElementById: (id) => {
+            if (id === 'cli-filter-bar') return cliBarEl;
+            if (id === 'floating-toast') return h.floatingToast;
+            if (id === 'status-bar') return statusBarEl;
+            if (id === 'header') return headerEl;
+            return h.doc.getElementById(id);
+          },
+        });
+        const cliWin = { innerWidth: 1280, innerHeight: 720, A11y: { announce() {} } };
+        const bottomLayout = coBox.ChromeOverlay.createBottomLayout({ doc: cliDoc, win: cliWin, ResizeObserver: null });
+        bottomLayout.register('floating-toast', {
+          priority: 40,
+          getEl: () => h.floatingToast,
+          isOpen: () => !h.floatingToast.classList.contains('hidden'),
+        });
+        bottomLayout.register('cli-filter-bar', {
+          priority: 10,
+          getEl: () => cliBarEl,
+          isOpen: () => !cliBarEl.classList.contains('hidden'),
+        });
+        cliWin.ChromeOverlay = { bottomLayout };
         const cliSandbox = {
-          document: h.doc,
-          window: { innerWidth: 1280, innerHeight: 720, A11y: { announce() {} } },
+          document: cliDoc,
+          window: cliWin,
           floatingToast: h.floatingToast,
           statMessage: h.statMessage,
           statusOverflowMenu: null,

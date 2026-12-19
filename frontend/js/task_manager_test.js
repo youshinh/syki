@@ -616,6 +616,121 @@ console.log("Test 6: command and llm tasks list and cancel cleanly");
       }
       console.log("PASS: Test 9");
 
+      // Test 10: bindPanelDom passes dynamic position callback to A11y.bindPopover and coordinates with ChromeOverlay.bottomLayout
+      console.log("Test 10: bindPanelDom position callback & bottomLayout coordination");
+      {
+        const fs10 = require('fs');
+        const path10 = require('path');
+        const vm10 = require('vm');
+        const tmCode10 = fs10.readFileSync(path10.join(__dirname, 'task_manager.js'), 'utf8');
+        const makeEl10 = (id, initClasses) => {
+          const classes = new Set(initClasses || []);
+          return {
+            id,
+            isConnected: true,
+            style: {},
+            textContent: '',
+            innerHTML: '',
+            title: '',
+            classList: {
+              add(c) { classes.add(c); },
+              remove(c) { classes.delete(c); },
+              contains(c) { return classes.has(c); }
+            },
+            setAttribute() {},
+            getAttribute() { return null; },
+            hasAttribute() { return false; },
+            contains() { return false; },
+            querySelector() { return null; },
+            querySelectorAll() { return []; },
+            addEventListener() {},
+            removeEventListener() {},
+            focus() {}
+          };
+        };
+        const bindCalls = [];
+        const notified = [];
+        let recalcCalls = 0;
+        const fakeLayout = {
+          getBottomInset: () => 52,
+          register: (id, cfg) => { notified.push({ op: 'register', id, group: cfg.group }); },
+          notifyOpen: (id) => { notified.push({ op: 'open', id }); },
+          notifyClose: (id) => { notified.push({ op: 'close', id }); },
+          recalculate: () => { recalcCalls++; }
+        };
+        const panelEl = makeEl10('running-tasks-panel', ['hidden']);
+        const listEl = makeEl10('tasks-panel-list');
+        const badgeEl = makeEl10('tasks-active-count');
+        const triggerEl = makeEl10('stat-tasks');
+        triggerEl.getBoundingClientRect = () => ({ top: 550, bottom: 574, left: 680, right: 780, width: 100, height: 24 });
+        const doc10 = {
+          readyState: 'complete',
+          hidden: false,
+          body: makeEl10('body'),
+          documentElement: makeEl10('html'),
+          activeElement: null,
+          getElementById(id) {
+            if (id === 'running-tasks-panel') return panelEl;
+            if (id === 'tasks-panel-list') return listEl;
+            if (id === 'tasks-active-count') return badgeEl;
+            if (id === 'stat-tasks') return triggerEl;
+            return null;
+          },
+          addEventListener() {},
+          removeEventListener() {}
+        };
+        const a11y10 = {
+          bindPopover(opts) {
+            bindCalls.push(opts);
+            let open = false;
+            return {
+              open() {
+                if (opts.onOpen) opts.onOpen();
+                panelEl.classList.remove('hidden');
+                if (opts.position) opts.position();
+                open = true;
+              },
+              close() {
+                open = false;
+                panelEl.classList.add('hidden');
+                if (opts.onClose) opts.onClose();
+              },
+              isOpen: () => open,
+              destroy() {}
+            };
+          }
+        };
+        const win10 = {
+          innerWidth: 500,
+          innerHeight: 600,
+          ChromeOverlay: { bottomLayout: fakeLayout },
+          A11y: a11y10
+        };
+        const ctx10 = {
+          document: doc10,
+          window: win10,
+          ChromeOverlay: { bottomLayout: fakeLayout },
+          A11y: a11y10,
+          console,
+          setTimeout,
+          clearTimeout,
+          setInterval,
+          clearInterval,
+          Date
+        };
+        vm10.createContext(ctx10);
+        vm10.runInContext(tmCode10, ctx10);
+        assert.strictEqual(bindCalls.length, 1, 'A11y.bindPopover called once');
+        assert.strictEqual(typeof bindCalls[0].position, 'function', 'A11y.bindPopover receives dynamic position callback');
+        win10.TaskManager.showPanel();
+        assert.strictEqual(panelEl.style.bottom, '58px', 'panel bottom clears 52px wrapped status bar + 6px gap');
+        assert(notified.some((e) => e.op === 'open' && e.id === 'running-tasks-panel'), 'notifyOpen called for running-tasks-panel');
+        assert(recalcCalls >= 1, 'recalculate called on panel position');
+        win10.TaskManager.hidePanel();
+        assert(notified.some((e) => e.op === 'close' && e.id === 'running-tasks-panel'), 'notifyClose called for running-tasks-panel');
+      }
+      console.log("PASS: Test 10");
+
       console.log("All TaskManager tests PASS!");
     }, 5);
   }).catch((err) => {
