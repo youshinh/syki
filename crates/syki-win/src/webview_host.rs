@@ -4764,11 +4764,11 @@ pub fn run_webview_host_with_handle(
         .map_err(webview2_com::Error::WindowsError)?;
     }
 
-    // Show the host frame and paint the GDI boot membrane in parallel while WebView2
-    // initializes its browser process instead of blocking environment creation.
+    // Show the host frame without a synchronous UpdateWindow so GetMessageW runs
+    // immediately and dispatches WM_APP_ENV_READY (starting CreateCoreWebView2Controller)
+    // before WM_PAINT runs paint_boot_membrane (posted messages outrank WM_PAINT).
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = UpdateWindow(hwnd);
     }
     write_perf_trace_event("window_shown", startup_t0.elapsed().as_secs_f64() * 1000.0);
 
