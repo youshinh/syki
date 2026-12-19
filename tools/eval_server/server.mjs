@@ -98,6 +98,22 @@ export function startServer({ title }) {
 
     if (pathname.startsWith('/__eval/')) return send(res, 404, 'text/plain', 'not found');
 
+    const i18nBundleMatch = /^\/js\/i18n_(en|ja)\.js$/.exec(pathname);
+    if (i18nBundleMatch) {
+      const lang = i18nBundleMatch[1];
+      const i18nDir = path.join(FRONTEND, 'js', 'i18n');
+      if (fs.existsSync(i18nDir) && fs.statSync(i18nDir).isDirectory()) {
+        const suffix = `.${lang}.js`;
+        const parts = fs.readdirSync(i18nDir)
+          .filter((f) => f.endsWith(suffix))
+          .sort()
+          .map((f) => fs.readFileSync(path.join(i18nDir, f), 'utf8'));
+        if (parts.length > 0) {
+          return send(res, 200, MIME['.js'], parts.join('\n;\n'));
+        }
+      }
+    }
+
     const rel = pathname.replace(/^\/+/, '');
     const file = path.resolve(FRONTEND, rel);
     if (!file.startsWith(FRONTEND + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
