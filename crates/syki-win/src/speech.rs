@@ -4839,7 +4839,8 @@ mod tests {
 
     #[test]
     fn haas_v15_extra_args_applies_transcript_mode_and_focus_voice_only_for_v15() {
-        let tmp = std::env::temp_dir().join(format!("syki_haas_v15_test_{}.gguf", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("syki_haas_v15_test_{}.gguf", std::process::id()));
         std::fs::write(&tmp, b"voice").expect("create temp voice file");
         let v15_path = Path::new("Haas-629M-ja-v1.5-Q8_0.gguf");
         let v10_path = Path::new("Haas-616M-ja-v1.0-Q8_0.gguf");
