@@ -4,7 +4,8 @@
 //! - Persistent `HINTERNET` session handles with HTTP/1.1 keep-alive pooling
 //! - Automatic Windows system proxy rules for external hosts and `NO_PROXY` for loopback
 //! - System Windows certificate store TLS validation for HTTPS (never weakened)
-//! - Automatic HTTPS/HTTP redirect following with HTTPS->HTTP downgrade protection
+//! - Bounded manual HTTP/HTTPS redirect handling with cross-origin auth header stripping
+//!   and HTTPS->HTTP downgrade protection
 //! - Per-request connect, send, receive, and overall timeouts
 //! - Streaming `std::io::Read` response bodies with immediate chunk delivery for SSE & SHA-256
 //! - Deterministic RAII `Drop` guards for every `HINTERNET` handle
@@ -25,13 +26,21 @@ use windows::Win32::Networking::WinHttp::{
     ERROR_WINHTTP_TIMEOUT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
     WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
     WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_OPTION_REDIRECT_POLICY,
-    WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP, WINHTTP_QUERY_FLAG_NUMBER,
+    WINHTTP_OPTION_REDIRECT_POLICY_NEVER, WINHTTP_QUERY_FLAG_NUMBER,
     WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE, WINHTTP_QUERY_STATUS_TEXT,
 };
 
 const DEFAULT_USER_AGENT: &str = "syki-app";
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_REDIRECT_HOPS: usize = 10;
+const SENSITIVE_REDIRECT_HEADERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "cookie",
+    "x-api-key",
+    "x-goog-api-key",
+];
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 const WSAETIMEDOUT: u32 = 10060;
 
@@ -164,6 +173,156 @@ impl ParsedUrl {
         self.host.eq_ignore_ascii_case("localhost")
             || self.host == "127.0.0.1"
             || self.host == "::1"
+    }
+
+    pub(crate) fn same_origin(&self, other: &Self) -> bool {
+        self.is_https == other.is_https
+            && self.port == other.port
+            && self.host.eq_ignore_ascii_case(&other.host)
+    }
+}
+
+fn is_redirect_status(status: u16) -> bool {
+    matches!(status, 301..=303 | 307 | 308)
+}
+
+fn is_sensitive_redirect_header(name: &str) -> bool {
+    SENSITIVE_REDIRECT_HEADERS
+        .iter()
+        .any(|sensitive| name.eq_ignore_ascii_case(sensitive))
+}
+
+fn is_body_framing_header(name: &str) -> bool {
+    name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("content-type")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+}
+
+/// Returns `true` when `s` starts with an RFC 3986 scheme (`ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"`)
+/// before any path, query, or fragment delimiter.
+fn has_url_scheme(s: &str) -> bool {
+    let Some(delim_idx) = s.find([':', '/', '?', '#']) else {
+        return false;
+    };
+    if s.as_bytes()[delim_idx] != b':' || delim_idx == 0 {
+        return false;
+    }
+    let scheme = &s.as_bytes()[..delim_idx];
+    scheme[0].is_ascii_alphabetic()
+        && scheme[1..]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn normalize_dot_segments(path: &str) -> String {
+    let stripped = path.strip_prefix('/').unwrap_or(path);
+    let mut segments: Vec<&str> = Vec::new();
+    let mut last_was_dot = false;
+    for seg in stripped.split('/') {
+        match seg {
+            "." => {
+                last_was_dot = true;
+            }
+            ".." => {
+                segments.pop();
+                last_was_dot = true;
+            }
+            other => {
+                segments.push(other);
+                last_was_dot = false;
+            }
+        }
+    }
+    if last_was_dot && !segments.is_empty() && segments.last() != Some(&"") {
+        segments.push("");
+    }
+    format!("/{}", segments.join("/"))
+}
+
+fn resolve_redirect_url(current: &ParsedUrl, location: &str) -> Result<ParsedUrl, String> {
+    let loc = location.trim();
+    if loc.is_empty() {
+        return Err("redirect Location header is empty".to_string());
+    }
+    if loc.chars().any(|c| c.is_control()) {
+        return Err("redirect Location contains control characters".to_string());
+    }
+
+    let next = if loc.starts_with("//") {
+        let scheme = if current.is_https { "https:" } else { "http:" };
+        ParsedUrl::parse(&format!("{scheme}{loc}"))?
+    } else if has_url_scheme(loc) {
+        ParsedUrl::parse(loc)?
+    } else {
+        let without_frag = loc.split('#').next().unwrap_or(loc);
+        let path_and_query = if without_frag.is_empty() {
+            current.path_and_query.clone()
+        } else if without_frag.starts_with('/') {
+            match without_frag.split_once('?') {
+                Some((p, q)) => format!("{}?{q}", normalize_dot_segments(p)),
+                None => normalize_dot_segments(without_frag),
+            }
+        } else if without_frag.starts_with('?') {
+            let base_path = current
+                .path_and_query
+                .split('?')
+                .next()
+                .unwrap_or(&current.path_and_query);
+            format!("{base_path}{without_frag}")
+        } else {
+            let base_path = current
+                .path_and_query
+                .split('?')
+                .next()
+                .unwrap_or(&current.path_and_query);
+            let base_dir = match base_path.rfind('/') {
+                Some(idx) => &base_path[..=idx],
+                None => "/",
+            };
+            let merged = format!("{base_dir}{without_frag}");
+            match merged.split_once('?') {
+                Some((p, q)) => format!("{}?{q}", normalize_dot_segments(p)),
+                None => normalize_dot_segments(&merged),
+            }
+        };
+        ParsedUrl {
+            is_https: current.is_https,
+            host: current.host.clone(),
+            port: current.port,
+            path_and_query,
+        }
+    };
+
+    if current.is_https && !next.is_https {
+        return Err("refusing HTTPS-to-HTTP redirect downgrade".to_string());
+    }
+
+    Ok(next)
+}
+
+fn apply_redirect_transition<'b>(
+    status: u16,
+    current_url: &ParsedUrl,
+    next_url: &ParsedUrl,
+    method: &'static str,
+    body: &'b [u8],
+    headers: &mut Vec<(String, String)>,
+) -> (&'static str, &'b [u8]) {
+    if !current_url.same_origin(next_url) {
+        headers.retain(|(name, _)| !is_sensitive_redirect_header(name));
+    }
+
+    match status {
+        301..=303 => {
+            if !method.eq_ignore_ascii_case("GET") && !method.eq_ignore_ascii_case("HEAD") {
+                headers.retain(|(name, _)| !is_body_framing_header(name));
+                ("GET", &[])
+            } else {
+                (method, body)
+            }
+        }
+        307 | 308 => (method, body),
+        _ => (method, body),
     }
 }
 
@@ -558,7 +717,7 @@ impl<'a> HttpRequest<'a> {
     }
 
     pub(crate) fn send_bytes(self, body: &[u8]) -> Result<HttpResponse, HttpError> {
-        let parsed = ParsedUrl::parse(&self.url)
+        let mut current_url = ParsedUrl::parse(&self.url)
             .map_err(|e| HttpError::Transport(TransportError::invalid(e)))?;
 
         for (name, value) in &self.headers {
@@ -575,127 +734,197 @@ impl<'a> HttpRequest<'a> {
             )));
         }
 
-        let session = self.client.session_for_host(parsed.is_loopback())?;
+        let overall_deadline = self.timeout.map(|ot| Instant::now() + ot);
+        let mut current_method = self.method;
+        let mut current_body = body;
+        let mut current_headers = self.headers;
+        let mut hops: usize = 0;
 
-        let host_w = to_wide_null(&parsed.host);
-        // SAFETY: `session` is a valid session handle and `host_w` is NUL-terminated UTF-16.
-        let connect_raw =
-            unsafe { WinHttpConnect(session.raw(), PCWSTR(host_w.as_ptr()), parsed.port, 0) };
-        let connect = WinHttpHandle::new(connect_raw).ok_or_else(|| {
-            HttpError::Transport(TransportError::from_winhttp(
-                last_win32_error(),
-                "WinHttpConnect",
-            ))
-        })?;
+        loop {
+            let now = Instant::now();
+            let remaining_overall = match overall_deadline {
+                Some(dl) => {
+                    if now >= dl {
+                        return Err(HttpError::Transport(TransportError::from_winhttp(
+                            ERROR_WINHTTP_TIMEOUT,
+                            "WinHttpReceiveResponse",
+                        )));
+                    }
+                    Some(dl.saturating_duration_since(now))
+                }
+                None => None,
+            };
 
-        let verb_w = to_wide_null(self.method);
-        let path_w = to_wide_null(&parsed.path_and_query);
-        let flags = if parsed.is_https {
-            WINHTTP_FLAG_SECURE
-        } else {
-            WINHTTP_OPEN_REQUEST_FLAGS(0)
-        };
-        // SAFETY: `connect` is a valid connection handle; `verb_w` and `path_w` are NUL-terminated UTF-16.
-        let request_raw = unsafe {
-            WinHttpOpenRequest(
-                connect.raw(),
-                PCWSTR(verb_w.as_ptr()),
-                PCWSTR(path_w.as_ptr()),
-                PCWSTR::null(),
-                PCWSTR::null(),
-                std::ptr::null(),
-                flags,
-            )
-        };
-        let request = WinHttpHandle::new(request_raw).ok_or_else(|| {
-            HttpError::Transport(TransportError::from_winhttp(
-                last_win32_error(),
-                "WinHttpOpenRequest",
-            ))
-        })?;
+            let session = self.client.session_for_host(current_url.is_loopback())?;
 
-        // Follow redirects (including HTTPS->HTTPS) while disallowing HTTPS->HTTP downgrades.
-        let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
-        let policy_bytes = redirect_policy.to_ne_bytes();
-        // SAFETY: `request` is a valid request handle and `policy_bytes` holds a valid `u32` option.
-        let _ = unsafe {
-            WinHttpSetOption(
-                Some(request.raw()),
-                WINHTTP_OPTION_REDIRECT_POLICY,
-                Some(&policy_bytes),
-            )
-        };
+            let host_w = to_wide_null(&current_url.host);
+            // SAFETY: `session` is a valid session handle and `host_w` is NUL-terminated UTF-16.
+            let connect_raw = unsafe {
+                WinHttpConnect(session.raw(), PCWSTR(host_w.as_ptr()), current_url.port, 0)
+            };
+            let connect = WinHttpHandle::new(connect_raw).ok_or_else(|| {
+                HttpError::Transport(TransportError::from_winhttp(
+                    last_win32_error(),
+                    "WinHttpConnect",
+                ))
+            })?;
 
-        let eff = compute_effective_timeouts(
-            self.client.connect_timeout,
-            self.client.read_timeout,
-            self.client.write_timeout,
-            self.timeout,
-            Instant::now(),
-        );
-        // SAFETY: `request` is a valid request handle.
-        if unsafe {
-            WinHttpSetTimeouts(
-                request.raw(),
-                eff.resolve_ms,
-                eff.connect_ms,
-                eff.send_ms,
-                eff.receive_ms,
-            )
-        }
-        .is_err()
-        {
-            return Err(HttpError::Transport(TransportError::from_winhttp(
-                last_win32_error(),
-                "WinHttpSetTimeouts",
-            )));
-        }
+            let verb_w = to_wide_null(current_method);
+            let path_w = to_wide_null(&current_url.path_and_query);
+            let flags = if current_url.is_https {
+                WINHTTP_FLAG_SECURE
+            } else {
+                WINHTTP_OPEN_REQUEST_FLAGS(0)
+            };
+            // SAFETY: `connect` is a valid connection handle; `verb_w` and `path_w` are NUL-terminated UTF-16.
+            let request_raw = unsafe {
+                WinHttpOpenRequest(
+                    connect.raw(),
+                    PCWSTR(verb_w.as_ptr()),
+                    PCWSTR(path_w.as_ptr()),
+                    PCWSTR::null(),
+                    PCWSTR::null(),
+                    std::ptr::null(),
+                    flags,
+                )
+            };
+            let request = WinHttpHandle::new(request_raw).ok_or_else(|| {
+                HttpError::Transport(TransportError::from_winhttp(
+                    last_win32_error(),
+                    "WinHttpOpenRequest",
+                ))
+            })?;
 
-        for (name, value) in &self.headers {
-            let line = format!("{name}: {value}");
-            let line_w: Vec<u16> = line.encode_utf16().collect();
-            // SAFETY: `request` is a valid request handle and `line_w` is valid UTF-16.
+            // Disable automatic WinHTTP redirects so cross-origin auth headers can be stripped
+            // and HTTPS->HTTP downgrades / hop limits enforced manually.
+            let redirect_policy: u32 = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+            let policy_bytes = redirect_policy.to_ne_bytes();
+            // SAFETY: `request` is a valid request handle and `policy_bytes` holds a valid `u32` option.
             if unsafe {
-                WinHttpAddRequestHeaders(
-                    request.raw(),
-                    &line_w,
-                    WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                WinHttpSetOption(
+                    Some(request.raw()),
+                    WINHTTP_OPTION_REDIRECT_POLICY,
+                    Some(&policy_bytes),
                 )
             }
             .is_err()
             {
                 return Err(HttpError::Transport(TransportError::from_winhttp(
                     last_win32_error(),
-                    "WinHttpAddRequestHeaders",
+                    "WinHttpSetOption(WINHTTP_OPTION_REDIRECT_POLICY)",
                 )));
             }
-        }
 
-        let (request, connect, session) =
-            send_and_receive_request(request, connect, session, body, eff.deadline)?;
+            let eff = compute_effective_timeouts(
+                self.client.connect_timeout,
+                self.client.read_timeout,
+                self.client.write_timeout,
+                remaining_overall,
+                now,
+            );
+            // SAFETY: `request` is a valid request handle.
+            if unsafe {
+                WinHttpSetTimeouts(
+                    request.raw(),
+                    eff.resolve_ms,
+                    eff.connect_ms,
+                    eff.send_ms,
+                    eff.receive_ms,
+                )
+            }
+            .is_err()
+            {
+                return Err(HttpError::Transport(TransportError::from_winhttp(
+                    last_win32_error(),
+                    "WinHttpSetTimeouts",
+                )));
+            }
 
-        let status = query_status_code(request.raw())?;
-        let status_text = query_header_string(request.raw(), WINHTTP_QUERY_STATUS_TEXT);
-        let raw_headers = query_header_string(request.raw(), WINHTTP_QUERY_RAW_HEADERS_CRLF);
-        let headers = parse_raw_headers_crlf(&raw_headers);
+            for (name, value) in &current_headers {
+                let line = format!("{name}: {value}");
+                let line_w: Vec<u16> = line.encode_utf16().collect();
+                // SAFETY: `request` is a valid request handle and `line_w` is valid UTF-16.
+                if unsafe {
+                    WinHttpAddRequestHeaders(
+                        request.raw(),
+                        &line_w,
+                        WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE,
+                    )
+                }
+                .is_err()
+                {
+                    return Err(HttpError::Transport(TransportError::from_winhttp(
+                        last_win32_error(),
+                        "WinHttpAddRequestHeaders",
+                    )));
+                }
+            }
 
-        let reader = HttpBodyReader {
-            request,
-            _connect: connect,
-            _session: session,
-            deadline: eff.deadline,
-        };
-        let response = HttpResponse {
-            status,
-            status_text,
-            headers,
-            reader,
-        };
+            let (request, connect, session) = send_and_receive_request(
+                request,
+                connect,
+                session,
+                current_body,
+                overall_deadline,
+            )?;
 
-        if status >= 400 {
-            Err(HttpError::Status(status, response))
-        } else {
-            Ok(response)
+            let status = query_status_code(request.raw())?;
+            let status_text = query_header_string(request.raw(), WINHTTP_QUERY_STATUS_TEXT);
+            let raw_headers = query_header_string(request.raw(), WINHTTP_QUERY_RAW_HEADERS_CRLF);
+            let headers = parse_raw_headers_crlf(&raw_headers);
+
+            if is_redirect_status(status) {
+                if let Some((_, location)) = headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("Location"))
+                {
+                    drop(request);
+                    drop(connect);
+                    drop(session);
+
+                    if hops >= MAX_REDIRECT_HOPS {
+                        return Err(HttpError::Transport(TransportError::invalid(format!(
+                            "too many redirects (exceeded {MAX_REDIRECT_HOPS} hops)"
+                        ))));
+                    }
+
+                    let next_url = resolve_redirect_url(&current_url, location)
+                        .map_err(|e| HttpError::Transport(TransportError::invalid(e)))?;
+
+                    let (next_method, next_body) = apply_redirect_transition(
+                        status,
+                        &current_url,
+                        &next_url,
+                        current_method,
+                        current_body,
+                        &mut current_headers,
+                    );
+                    current_url = next_url;
+                    current_method = next_method;
+                    current_body = next_body;
+                    hops += 1;
+                    continue;
+                }
+            }
+
+            let reader = HttpBodyReader {
+                request,
+                _connect: connect,
+                _session: session,
+                deadline: overall_deadline,
+            };
+            let response = HttpResponse {
+                status,
+                status_text,
+                headers,
+                reader,
+            };
+
+            if status >= 400 {
+                return Err(HttpError::Status(status, response));
+            } else {
+                return Ok(response);
+            }
         }
     }
 }
@@ -1140,6 +1369,410 @@ mod tests {
             .expect_err("short timeout should fail");
         done.store(true, std::sync::atomic::Ordering::Release);
         handle.join().unwrap();
+        assert!(
+            crate::llm::is_timeout_error(&err),
+            "expected timeout error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn parsed_url_same_origin_checks_scheme_case_insensitive_host_and_port() {
+        let base =
+            ParsedUrl::parse("https://HuggingFace.co/org/model/resolve/main/a.gguf").unwrap();
+        let same_case = ParsedUrl::parse("https://huggingface.co:443/other").unwrap();
+        assert!(base.same_origin(&same_case));
+
+        let diff_scheme = ParsedUrl::parse("http://huggingface.co:443/other").unwrap();
+        assert!(!base.same_origin(&diff_scheme));
+
+        let diff_port = ParsedUrl::parse("https://huggingface.co:8443/other").unwrap();
+        assert!(!base.same_origin(&diff_port));
+
+        let diff_host = ParsedUrl::parse("https://cdn-lfs.hf.co/other").unwrap();
+        assert!(!base.same_origin(&diff_host));
+
+        let ipv6_a = ParsedUrl::parse("http://[::1]:8080/a").unwrap();
+        let ipv6_b = ParsedUrl::parse("http://[::1]:8080/b").unwrap();
+        let ipv6_c = ParsedUrl::parse("http://[::1]:8081/b").unwrap();
+        assert!(ipv6_a.same_origin(&ipv6_b));
+        assert!(!ipv6_a.same_origin(&ipv6_c));
+    }
+
+    #[test]
+    fn resolve_redirect_url_handles_relative_absolute_and_rejects_downgrades_or_bad_schemes() {
+        let base = ParsedUrl::parse("https://huggingface.co/org/repo/resolve/main/model.gguf?x=1")
+            .unwrap();
+
+        // Absolute HTTPS URL.
+        let abs = resolve_redirect_url(&base, "https://cdn.example.com/blobs/abc?sig=1").unwrap();
+        assert!(abs.is_https);
+        assert_eq!(abs.host, "cdn.example.com");
+        assert_eq!(abs.port, 443);
+        assert_eq!(abs.path_and_query, "/blobs/abc?sig=1");
+        assert!(!base.same_origin(&abs));
+
+        // Scheme-relative URL inherits HTTPS.
+        let scheme_rel = resolve_redirect_url(&base, "//cdn.example.com:8443/v1/file").unwrap();
+        assert!(scheme_rel.is_https);
+        assert_eq!(scheme_rel.host, "cdn.example.com");
+        assert_eq!(scheme_rel.port, 8443);
+        assert_eq!(scheme_rel.path_and_query, "/v1/file");
+
+        // Origin-relative path with dot segments and query.
+        let orig_rel = resolve_redirect_url(&base, "/v2/a/../b/file.gguf?dl=1#frag").unwrap();
+        assert!(base.same_origin(&orig_rel));
+        assert_eq!(orig_rel.path_and_query, "/v2/b/file.gguf?dl=1");
+
+        // Relative path against current directory.
+        let path_rel = resolve_redirect_url(&base, "../other/weights.gguf?v=2").unwrap();
+        assert!(base.same_origin(&path_rel));
+        assert_eq!(
+            path_rel.path_and_query,
+            "/org/repo/resolve/other/weights.gguf?v=2"
+        );
+
+        // Query-only and fragment-only references.
+        let query_rel = resolve_redirect_url(&base, "?download=true").unwrap();
+        assert_eq!(
+            query_rel.path_and_query,
+            "/org/repo/resolve/main/model.gguf?download=true"
+        );
+        let frag_rel = resolve_redirect_url(&base, "#top").unwrap();
+        assert_eq!(frag_rel.path_and_query, base.path_and_query);
+
+        // Path containing a colon after '/' is not misclassified as a scheme.
+        let colon_path = resolve_redirect_url(&base, "/v1/models/foo:bar").unwrap();
+        assert_eq!(colon_path.path_and_query, "/v1/models/foo:bar");
+
+        // HTTP -> HTTPS upgrade is allowed.
+        let http_base = ParsedUrl::parse("http://example.com/start").unwrap();
+        let upgraded = resolve_redirect_url(&http_base, "https://example.com/secure").unwrap();
+        assert!(upgraded.is_https);
+        assert!(!http_base.same_origin(&upgraded));
+
+        // HTTPS -> HTTP downgrade must be rejected.
+        let downgrade = resolve_redirect_url(&base, "http://huggingface.co/insecure");
+        assert!(downgrade.is_err());
+        assert!(downgrade.unwrap_err().contains("downgrade"));
+
+        let upper_downgrade = resolve_redirect_url(&base, "HTTP://cdn.example.com/file");
+        assert!(upper_downgrade.is_err());
+
+        // Non-HTTP(S) schemes and invalid Location values must be rejected.
+        assert!(resolve_redirect_url(&base, "ftp://example.com/file").is_err());
+        assert!(resolve_redirect_url(&base, "file:///C:/Windows/win.ini").is_err());
+        assert!(resolve_redirect_url(&base, "javascript:alert(1)").is_err());
+        assert!(resolve_redirect_url(&base, "data:text/plain,hello").is_err());
+        assert!(resolve_redirect_url(&base, "").is_err());
+        assert!(resolve_redirect_url(&base, "   ").is_err());
+        assert!(resolve_redirect_url(&base, "/bad\r\nheader").is_err());
+    }
+
+    #[test]
+    fn apply_redirect_transition_strips_sensitive_headers_cross_origin_and_follows_method_rules() {
+        let origin_a = ParsedUrl::parse("https://api.example.com/v1/chat").unwrap();
+        let same_origin = ParsedUrl::parse("https://API.EXAMPLE.COM:443/v2/chat").unwrap();
+        let origin_b = ParsedUrl::parse("https://cdn.other.example/blob").unwrap();
+
+        let sample_headers = || {
+            vec![
+                ("Authorization".to_string(), "Bearer secret-1".to_string()),
+                (
+                    "Proxy-Authorization".to_string(),
+                    "Basic proxy-secret".to_string(),
+                ),
+                ("Cookie".to_string(), "session=secret-cookie".to_string()),
+                ("X-API-KEY".to_string(), "anthropic-secret".to_string()),
+                ("x-goog-api-key".to_string(), "gemini-secret".to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("X-Trace-Id".to_string(), "trace-123".to_string()),
+            ]
+        };
+
+        // Cross-origin 302 POST -> GET drops all 5 sensitive headers + body headers + body.
+        let mut h = sample_headers();
+        let (method, body) = apply_redirect_transition(
+            302,
+            &origin_a,
+            &origin_b,
+            "POST",
+            br#"{"prompt":"hi"}"#,
+            &mut h,
+        );
+        assert_eq!(method, "GET");
+        assert!(body.is_empty());
+        assert_eq!(h, vec![("X-Trace-Id".to_string(), "trace-123".to_string())]);
+
+        // Cross-origin 307 POST preserves method, body, and Content-Type, but strips sensitive headers.
+        let mut h307 = sample_headers();
+        let (method307, body307) = apply_redirect_transition(
+            307,
+            &origin_a,
+            &origin_b,
+            "POST",
+            br#"{"prompt":"hi"}"#,
+            &mut h307,
+        );
+        assert_eq!(method307, "POST");
+        assert_eq!(body307, br#"{"prompt":"hi"}"#);
+        assert_eq!(
+            h307,
+            vec![
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("X-Trace-Id".to_string(), "trace-123".to_string()),
+            ]
+        );
+
+        // Same-origin 308 POST preserves method, body, and all sensitive headers.
+        let mut h308 = sample_headers();
+        let (method308, body308) = apply_redirect_transition(
+            308,
+            &origin_a,
+            &same_origin,
+            "POST",
+            br#"{"prompt":"hi"}"#,
+            &mut h308,
+        );
+        assert_eq!(method308, "POST");
+        assert_eq!(body308, br#"{"prompt":"hi"}"#);
+        assert_eq!(h308.len(), 7);
+
+        // Same-origin 301/303 POST switches to GET with empty body while keeping auth headers.
+        for code in [301u16, 303u16] {
+            let mut hs = sample_headers();
+            let (m, b) = apply_redirect_transition(
+                code,
+                &origin_a,
+                &same_origin,
+                "POST",
+                b"payload",
+                &mut hs,
+            );
+            assert_eq!(m, "GET");
+            assert!(b.is_empty());
+            assert!(hs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("authorization")));
+            assert!(hs.iter().any(|(k, _)| k.eq_ignore_ascii_case("x-api-key")));
+            assert!(hs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("x-goog-api-key")));
+            assert!(!hs
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("content-type")));
+        }
+    }
+
+    #[test]
+    fn winhttp_client_strips_sensitive_headers_on_cross_origin_redirect_and_preserves_same_origin()
+    {
+        let client = HttpClient::builder()
+            .timeout_connect(Duration::from_secs(5))
+            .build();
+
+        // Cross-origin redirect: port A -> port B (different ports = different origins).
+        let server_b =
+            MockHttpServer::one_shot(MockHttpResponse::json("200 OK", r#"{"from":"b"}"#));
+        let target_b = format!("{}/blobs/model.gguf", server_b.base_url());
+        let server_a = MockHttpServer::one_shot(MockHttpResponse::redirect("302 Found", target_b));
+
+        let resp = client
+            .get(&format!("{}/resolve/main/model.gguf", server_a.base_url()))
+            .timeout(Duration::from_secs(5))
+            .set("Authorization", "Bearer hf-secret-token")
+            .set("Proxy-Authorization", "Basic proxy-secret-token")
+            .set("Cookie", "sid=cookie-secret-token")
+            .set("x-api-key", "anthropic-secret-key")
+            .set("x-goog-api-key", "gemini-secret-key")
+            .set("X-Trace-Id", "trace-cross-origin")
+            .call()
+            .expect("cross-origin 302 should succeed");
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.into_string().unwrap(), r#"{"from":"b"}"#);
+
+        let reqs_a = server_a.finish();
+        let reqs_b = server_b.finish();
+        assert_eq!(reqs_a.len(), 1);
+        assert_eq!(reqs_b.len(), 1);
+
+        // Origin A received all credentials.
+        assert_eq!(
+            reqs_a[0].header("Authorization"),
+            Some("Bearer hf-secret-token")
+        );
+        assert_eq!(
+            reqs_a[0].header("Proxy-Authorization"),
+            Some("Basic proxy-secret-token")
+        );
+        assert_eq!(reqs_a[0].header("Cookie"), Some("sid=cookie-secret-token"));
+        assert_eq!(reqs_a[0].header("x-api-key"), Some("anthropic-secret-key"));
+        assert_eq!(
+            reqs_a[0].header("x-goog-api-key"),
+            Some("gemini-secret-key")
+        );
+
+        // Origin B must NOT receive any sensitive headers or secret values.
+        assert_eq!(reqs_b[0].request_line(), "GET /blobs/model.gguf HTTP/1.1");
+        assert_eq!(reqs_b[0].header("Authorization"), None);
+        assert_eq!(reqs_b[0].header("Proxy-Authorization"), None);
+        assert_eq!(reqs_b[0].header("Cookie"), None);
+        assert_eq!(reqs_b[0].header("x-api-key"), None);
+        assert_eq!(reqs_b[0].header("x-goog-api-key"), None);
+        assert_eq!(reqs_b[0].header("X-Trace-Id"), Some("trace-cross-origin"));
+        for leaked in [
+            "hf-secret-token",
+            "proxy-secret-token",
+            "cookie-secret-token",
+            "anthropic-secret-key",
+            "gemini-secret-key",
+        ] {
+            assert!(
+                !reqs_b[0].raw().contains(leaked),
+                "origin B unexpectedly received secret `{leaked}`"
+            );
+        }
+
+        // Same-origin redirect (relative Location on same server/port) retains all credentials.
+        let same_server = MockHttpServer::scripted(vec![
+            MockHttpResponse::redirect("302 Found", "/final/path?ok=1"),
+            MockHttpResponse::json("200 OK", r#"{"same_origin":true}"#),
+        ]);
+        let same_resp = client
+            .get(&format!("{}/initial/path", same_server.base_url()))
+            .timeout(Duration::from_secs(5))
+            .set("Authorization", "Bearer same-origin-token")
+            .set("Proxy-Authorization", "Basic same-proxy")
+            .set("Cookie", "sid=same-cookie")
+            .set("x-api-key", "same-api-key")
+            .set("x-goog-api-key", "same-goog-key")
+            .call()
+            .expect("same-origin 302 should succeed");
+        assert_eq!(same_resp.status(), 200);
+        assert_eq!(same_resp.into_string().unwrap(), r#"{"same_origin":true}"#);
+
+        let same_reqs = same_server.finish();
+        assert_eq!(same_reqs.len(), 2);
+        assert_eq!(same_reqs[1].request_line(), "GET /final/path?ok=1 HTTP/1.1");
+        assert_eq!(
+            same_reqs[1].header("Authorization"),
+            Some("Bearer same-origin-token")
+        );
+        assert_eq!(
+            same_reqs[1].header("Proxy-Authorization"),
+            Some("Basic same-proxy")
+        );
+        assert_eq!(same_reqs[1].header("Cookie"), Some("sid=same-cookie"));
+        assert_eq!(same_reqs[1].header("x-api-key"), Some("same-api-key"));
+        assert_eq!(same_reqs[1].header("x-goog-api-key"), Some("same-goog-key"));
+    }
+
+    #[test]
+    fn winhttp_client_redirect_method_semantics_302_and_307() {
+        let client = HttpClient::builder()
+            .timeout_connect(Duration::from_secs(5))
+            .build();
+
+        // 302 POST -> GET with empty body and stripped Authorization across origins.
+        let dest_302 = MockHttpServer::one_shot(MockHttpResponse::json("200 OK", r#"{"ok":302}"#));
+        let src_302 = MockHttpServer::one_shot(MockHttpResponse::redirect(
+            "302 Found",
+            format!("{}/after-302", dest_302.base_url()),
+        ));
+        let resp_302 = client
+            .post(&format!("{}/submit", src_302.base_url()))
+            .timeout(Duration::from_secs(5))
+            .set("Content-Type", "application/json")
+            .set("Authorization", "Bearer post-secret")
+            .send_string(r#"{"msg":"hello"}"#)
+            .expect("302 redirect should succeed");
+        assert_eq!(resp_302.into_string().unwrap(), r#"{"ok":302}"#);
+        let _ = src_302.finish();
+        let reqs_302 = dest_302.finish();
+        assert_eq!(reqs_302[0].request_line(), "GET /after-302 HTTP/1.1");
+        assert!(reqs_302[0].body().is_empty());
+        assert_eq!(reqs_302[0].header("Authorization"), None);
+
+        // 307 POST -> preserves POST and body while stripping Authorization across origins.
+        let dest_307 = MockHttpServer::one_shot(MockHttpResponse::json("200 OK", r#"{"ok":307}"#));
+        let src_307 = MockHttpServer::one_shot(MockHttpResponse::redirect(
+            "307 Temporary Redirect",
+            format!("{}/after-307", dest_307.base_url()),
+        ));
+        let resp_307 = client
+            .post(&format!("{}/submit", src_307.base_url()))
+            .timeout(Duration::from_secs(5))
+            .set("Content-Type", "application/json")
+            .set("Authorization", "Bearer post-secret-307")
+            .send_string(r#"{"msg":"keep-me"}"#)
+            .expect("307 redirect should succeed");
+        assert_eq!(resp_307.into_string().unwrap(), r#"{"ok":307}"#);
+        let _ = src_307.finish();
+        let reqs_307 = dest_307.finish();
+        assert_eq!(reqs_307[0].request_line(), "POST /after-307 HTTP/1.1");
+        assert_eq!(reqs_307[0].body(), r#"{"msg":"keep-me"}"#);
+        assert_eq!(reqs_307[0].header("Authorization"), None);
+    }
+
+    #[test]
+    fn winhttp_client_enforces_redirect_hop_limit_and_rejects_bad_scheme() {
+        let client = HttpClient::builder()
+            .timeout_connect(Duration::from_secs(5))
+            .build();
+
+        // 11 redirects (exceeds MAX_REDIRECT_HOPS = 10) must fail closed without leaking secrets.
+        let loop_server = MockHttpServer::with_handler(MAX_REDIRECT_HOPS + 1, |idx, _req| {
+            MockHttpResponse::redirect("302 Found", format!("/hop-{}", idx + 1))
+        });
+        let err = client
+            .get(&format!("{}/hop-0", loop_server.base_url()))
+            .timeout(Duration::from_secs(5))
+            .set("Authorization", "Bearer do-not-log-this-secret")
+            .call()
+            .expect_err("redirect loop should fail");
+        let _ = loop_server.finish();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("too many redirects"),
+            "unexpected error: {msg}"
+        );
+        assert!(!msg.contains("do-not-log-this-secret"));
+
+        // Non-HTTP(S) Location scheme must fail closed.
+        let bad_scheme_server = MockHttpServer::one_shot(MockHttpResponse::redirect(
+            "302 Found",
+            "ftp://example.com/secret.bin",
+        ));
+        let err = client
+            .get(&format!("{}/start", bad_scheme_server.base_url()))
+            .timeout(Duration::from_secs(5))
+            .set("x-api-key", "do-not-log-api-key")
+            .call()
+            .expect_err("ftp redirect should fail");
+        let _ = bad_scheme_server.finish();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("unsupported or invalid URL scheme"),
+            "unexpected error: {msg}"
+        );
+        assert!(!msg.contains("do-not-log-api-key"));
+    }
+
+    #[test]
+    fn winhttp_client_enforces_overall_timeout_across_redirect_hops() {
+        let server = MockHttpServer::scripted(vec![
+            MockHttpResponse::redirect("302 Found", "/hop-2").with_delay(Duration::from_millis(80)),
+            MockHttpResponse::json("200 OK", r#"{"late":true}"#)
+                .with_delay(Duration::from_millis(400)),
+        ]);
+        let client = HttpClient::builder()
+            .timeout_connect(Duration::from_secs(5))
+            .build();
+        let err = client
+            .get(&format!("{}/hop-1", server.base_url()))
+            .timeout(Duration::from_millis(160))
+            .call()
+            .expect_err("overall timeout across hops should fail");
+        let _ = server.finish();
         assert!(
             crate::llm::is_timeout_error(&err),
             "expected timeout error, got: {err}"
