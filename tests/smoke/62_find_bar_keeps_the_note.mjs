@@ -9,7 +9,7 @@ import { assert, focusEditor, settle, waitFocus, waitHidden, waitShown } from '.
 const NOTE = 'fox one\nfox two\nfox three';
 const noteText = async (s) => (await s.state()).tabs[0].content;
 const selection = (s) => s.ev('[document.getElementById("editor").selectionStart, document.getElementById("editor").selectionEnd]');
-const activeId = (s) => s.ev('document.activeElement && document.activeElement.id');
+const activeId = (s) => s.ev('(function () { var a = document.activeElement; if (!a) return ""; var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null; return (r && r.id) || a.id || ""; })()');
 const marks = (s) => s.ev('document.querySelectorAll(".find-match-rect").length');
 
 export default {
