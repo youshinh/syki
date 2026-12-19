@@ -17,40 +17,21 @@ use syki_core::storage::atomic::write_atomic_bytes;
 
 use crate::llm::normalize_api_host;
 use crate::rpc_dispatch::EventSender;
+use crate::verified_download::TempFileGuard;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const DEFAULT_LOCAL_STT_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_FFMPEG_TIMEOUT_SECS: u64 = 30;
 const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
-static INSTALL_CANCELLED: AtomicBool = AtomicBool::new(false);
+static INSTALL_STATE: crate::model_installer::InstallState =
+    crate::model_installer::InstallState::new();
+static ACTIVE_INSTALL_REQ_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static LOCAL_STT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
-struct TempFileGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-    fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    fn path(&self) -> &Path {
-        self.path.as_deref().unwrap_or_else(|| Path::new(""))
-    }
-
-    fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(p) = self.path.take() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
+fn active_install_req_id() -> &'static Mutex<Option<String>> {
+    ACTIVE_INSTALL_REQ_ID.get_or_init(|| Mutex::new(None))
 }
 
 fn local_stt_lock() -> &'static Mutex<()> {
@@ -854,59 +835,126 @@ fn zip_matches_pattern(normalized: &str, patterns: &[&str]) -> bool {
     })
 }
 
-pub(crate) fn extract_zip_filtered(
-    zip_bytes: &[u8],
+struct CancellableReader<'a, R> {
+    inner: R,
+    cancel_flag: Option<&'a AtomicBool>,
+}
+
+impl<R: std::io::Read> std::io::Read for CancellableReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err(std::io::Error::other(
+                crate::model_installer::CANCELED_SENTINEL,
+            ));
+        }
+        self.inner.read(buf)
+    }
+}
+
+pub(crate) fn extract_zip_filtered_from_path(
+    zip_path: &Path,
     dest_dir: &Path,
     patterns: &[&str],
+    cancel_flag: Option<&AtomicBool>,
 ) -> Result<(), String> {
-    use std::io::Read;
-    // Locate End of Central Directory (0x06054b50)
-    let search_start = zip_bytes.len().saturating_sub(65_557);
-    let eocd_pos = (search_start..=zip_bytes.len().saturating_sub(22))
+    let mut file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("failed to open zip archive {}: {e}", zip_path.display()))?;
+    extract_zip_filtered(&mut file, dest_dir, patterns, cancel_flag)
+}
+
+pub(crate) fn extract_zip_filtered<R: std::io::Read + std::io::Seek>(
+    reader: &mut R,
+    dest_dir: &Path,
+    patterns: &[&str],
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(), String> {
+    use std::io::{BufWriter, Read, SeekFrom, Write};
+
+    if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+        return Err(crate::model_installer::CANCELED_SENTINEL.to_string());
+    }
+
+    let file_len = reader
+        .seek(SeekFrom::End(0))
+        .map_err(|e| format!("zip seek failed: {e}"))?;
+    if file_len < 22 {
+        return Err("invalid zip archive (EOCD not found)".to_string());
+    }
+
+    // Locate End of Central Directory (0x06054b50) within the trailing 65,557 bytes.
+    let search_len = file_len.min(65_557) as usize;
+    let search_start = file_len - search_len as u64;
+    reader
+        .seek(SeekFrom::Start(search_start))
+        .map_err(|e| format!("zip seek failed: {e}"))?;
+    let mut tail = vec![0u8; search_len];
+    reader
+        .read_exact(&mut tail)
+        .map_err(|e| format!("zip read failed: {e}"))?;
+    let eocd_pos = (0..=search_len - 22)
         .rev()
-        .find(|&i| zip_bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
+        .find(|&i| tail[i..i + 4] == [0x50, 0x4b, 0x05, 0x06])
         .ok_or_else(|| "invalid zip archive (EOCD not found)".to_string())?;
-    let total_entries =
-        u16::from_le_bytes([zip_bytes[eocd_pos + 10], zip_bytes[eocd_pos + 11]]) as usize;
+    let total_entries = u16::from_le_bytes([tail[eocd_pos + 10], tail[eocd_pos + 11]]) as usize;
     let cd_offset = u32::from_le_bytes([
-        zip_bytes[eocd_pos + 16],
-        zip_bytes[eocd_pos + 17],
-        zip_bytes[eocd_pos + 18],
-        zip_bytes[eocd_pos + 19],
-    ]) as usize;
+        tail[eocd_pos + 16],
+        tail[eocd_pos + 17],
+        tail[eocd_pos + 18],
+        tail[eocd_pos + 19],
+    ]) as u64;
 
     std::fs::create_dir_all(dest_dir)
         .map_err(|e| format!("failed to create destination directory: {e}"))?;
     let canonical_dest = std::fs::canonicalize(dest_dir)
         .map_err(|e| format!("failed to canonicalize destination directory: {e}"))?;
 
-    let mut pos = cd_offset;
+    let map_extract_err = |e: std::io::Error, prefix: &str| -> String {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire))
+            || e.to_string() == crate::model_installer::CANCELED_SENTINEL
+        {
+            crate::model_installer::CANCELED_SENTINEL.to_string()
+        } else {
+            format!("{prefix}: {e}")
+        }
+    };
+
+    let mut cd_pos = cd_offset;
     for _ in 0..total_entries {
-        if pos + 46 > zip_bytes.len() || zip_bytes[pos..pos + 4] != [0x50, 0x4b, 0x01, 0x02] {
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err(crate::model_installer::CANCELED_SENTINEL.to_string());
+        }
+        if cd_pos.saturating_add(46) > file_len {
             break;
         }
-        let method = u16::from_le_bytes([zip_bytes[pos + 10], zip_bytes[pos + 11]]);
-        let comp_size = u32::from_le_bytes([
-            zip_bytes[pos + 20],
-            zip_bytes[pos + 21],
-            zip_bytes[pos + 22],
-            zip_bytes[pos + 23],
-        ]) as usize;
-        let name_len = u16::from_le_bytes([zip_bytes[pos + 28], zip_bytes[pos + 29]]) as usize;
-        let extra_len = u16::from_le_bytes([zip_bytes[pos + 30], zip_bytes[pos + 31]]) as usize;
-        let comment_len = u16::from_le_bytes([zip_bytes[pos + 32], zip_bytes[pos + 33]]) as usize;
-        let local_off = u32::from_le_bytes([
-            zip_bytes[pos + 42],
-            zip_bytes[pos + 43],
-            zip_bytes[pos + 44],
-            zip_bytes[pos + 45],
-        ]) as usize;
-        if pos + 46 + name_len > zip_bytes.len() {
+        reader
+            .seek(SeekFrom::Start(cd_pos))
+            .map_err(|e| format!("zip seek failed: {e}"))?;
+        let mut cd_hdr = [0u8; 46];
+        reader
+            .read_exact(&mut cd_hdr)
+            .map_err(|e| format!("zip read failed: {e}"))?;
+        if cd_hdr[0..4] != [0x50, 0x4b, 0x01, 0x02] {
+            break;
+        }
+        let method = u16::from_le_bytes([cd_hdr[10], cd_hdr[11]]);
+        let comp_size = u32::from_le_bytes([cd_hdr[20], cd_hdr[21], cd_hdr[22], cd_hdr[23]]) as u64;
+        let name_len = u16::from_le_bytes([cd_hdr[28], cd_hdr[29]]) as usize;
+        let extra_len = u16::from_le_bytes([cd_hdr[30], cd_hdr[31]]) as u64;
+        let comment_len = u16::from_le_bytes([cd_hdr[32], cd_hdr[33]]) as u64;
+        let local_off = u32::from_le_bytes([cd_hdr[42], cd_hdr[43], cd_hdr[44], cd_hdr[45]]) as u64;
+        if cd_pos.saturating_add(46).saturating_add(name_len as u64) > file_len {
             return Err("truncated zip central directory entry".to_string());
         }
-        let entry_name =
-            String::from_utf8_lossy(&zip_bytes[pos + 46..pos + 46 + name_len]).into_owned();
-        pos += 46 + name_len + extra_len + comment_len;
+        let mut name_bytes = vec![0u8; name_len];
+        reader
+            .read_exact(&mut name_bytes)
+            .map_err(|_| "truncated zip central directory entry".to_string())?;
+        let entry_name = String::from_utf8_lossy(&name_bytes).into_owned();
+        cd_pos = cd_pos
+            .saturating_add(46)
+            .saturating_add(name_len as u64)
+            .saturating_add(extra_len)
+            .saturating_add(comment_len);
 
         let normalized = entry_name.replace('\\', "/");
         if normalized.ends_with('/') {
@@ -916,45 +964,103 @@ pub(crate) fn extract_zip_filtered(
         if !zip_matches_pattern(&normalized, patterns) {
             continue;
         }
-        if local_off + 30 > zip_bytes.len()
-            || zip_bytes[local_off..local_off + 4] != [0x50, 0x4b, 0x03, 0x04]
-        {
+        if local_off.saturating_add(30) > file_len {
             continue;
         }
-        let l_name_len =
-            u16::from_le_bytes([zip_bytes[local_off + 26], zip_bytes[local_off + 27]]) as usize;
-        let l_extra_len =
-            u16::from_le_bytes([zip_bytes[local_off + 28], zip_bytes[local_off + 29]]) as usize;
-        let data_start = local_off + 30 + l_name_len + l_extra_len;
+        reader
+            .seek(SeekFrom::Start(local_off))
+            .map_err(|e| format!("zip seek failed: {e}"))?;
+        let mut local_hdr = [0u8; 30];
+        reader
+            .read_exact(&mut local_hdr)
+            .map_err(|e| format!("zip read failed: {e}"))?;
+        if local_hdr[0..4] != [0x50, 0x4b, 0x03, 0x04] {
+            continue;
+        }
+        let l_name_len = u16::from_le_bytes([local_hdr[26], local_hdr[27]]) as u64;
+        let l_extra_len = u16::from_le_bytes([local_hdr[28], local_hdr[29]]) as u64;
+        let data_start = local_off
+            .saturating_add(30)
+            .saturating_add(l_name_len)
+            .saturating_add(l_extra_len);
         let data_end = data_start.saturating_add(comp_size);
-        if data_end > zip_bytes.len() {
+        if data_end > file_len {
             return Err("truncated zip entry".to_string());
         }
-        let slice = &zip_bytes[data_start..data_end];
-        let out_bytes = match method {
-            0 => slice.to_vec(),
-            8 => {
-                let mut dec = flate2::read::DeflateDecoder::new(slice);
-                let mut buf = Vec::new();
-                dec.read_to_end(&mut buf)
-                    .map_err(|e| format!("zip deflate error: {e}"))?;
-                buf
-            }
-            other => return Err(format!("unsupported zip compression method: {other}")),
-        };
+        if method != 0 && method != 8 {
+            return Err(format!("unsupported zip compression method: {method}"));
+        }
+
         let out_path = canonical_dest.join(base);
         if out_path.parent() != Some(canonical_dest.as_path()) {
             return Err(format!(
                 "zip entry escapes destination directory: {normalized}"
             ));
         }
-        write_atomic_bytes(&out_path, &out_bytes).map_err(|e| e.to_string())?;
+
+        reader
+            .seek(SeekFrom::Start(data_start))
+            .map_err(|e| format!("zip seek failed: {e}"))?;
+
+        let tmp_seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+        let entry_tmp_path =
+            canonical_dest.join(format!(".{base}.tmp.{}.{}", std::process::id(), tmp_seq));
+        let mut entry_tmp_guard = TempFileGuard::new(entry_tmp_path);
+        let out_file = std::fs::File::create(entry_tmp_guard.path())
+            .map_err(|e| format!("zip temp file create failed: {e}"))?;
+        let mut writer = BufWriter::new(out_file);
+
+        let bounded = (&mut *reader).take(comp_size);
+        let mut cancellable = CancellableReader {
+            inner: bounded,
+            cancel_flag,
+        };
+        match method {
+            0 => {
+                std::io::copy(&mut cancellable, &mut writer)
+                    .map_err(|e| map_extract_err(e, "zip extract error"))?;
+            }
+            8 => {
+                let mut dec = flate2::read::DeflateDecoder::new(cancellable);
+                std::io::copy(&mut dec, &mut writer)
+                    .map_err(|e| map_extract_err(e, "zip deflate error"))?;
+            }
+            other => return Err(format!("unsupported zip compression method: {other}")),
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("zip flush error: {e}"))?;
+        drop(writer);
+
+        if cancel_flag.is_some_and(|f| f.load(Ordering::Acquire)) {
+            return Err(crate::model_installer::CANCELED_SENTINEL.to_string());
+        }
+        crate::model_installer::replace_file_from_temp(entry_tmp_guard.path(), &out_path)?;
+        entry_tmp_guard.disarm();
     }
     Ok(())
 }
 
-pub fn cancel_speech_install() {
-    INSTALL_CANCELLED.store(true, Ordering::Release);
+fn cancel_speech_install_with_state(
+    state: &'static crate::model_installer::InstallState,
+    active_req: &'static Mutex<Option<String>>,
+    req_id: Option<&str>,
+) -> bool {
+    let active = active_req.lock().unwrap_or_else(|e| e.into_inner());
+    let req = req_id.map(str::trim).filter(|s| !s.is_empty());
+    let matches = match req {
+        None => true,
+        Some(id) => active.as_deref() == Some(id),
+    };
+    if matches {
+        state.cancel_if_running()
+    } else {
+        false
+    }
+}
+
+pub fn cancel_speech_install(req_id: Option<&str>) -> bool {
+    cancel_speech_install_with_state(&INSTALL_STATE, active_install_req_id(), req_id)
 }
 
 /// Classifies a speech runtime/model/transcription error string into a stable RPC error code.
@@ -1001,6 +1107,235 @@ pub fn error_detail(err: &str, part: Option<&str>) -> Value {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn install_speech_part_async_with_state(
+    state: &'static crate::model_installer::InstallState,
+    active_req: &'static Mutex<Option<String>>,
+    data_dir: PathBuf,
+    req_id: String,
+    which: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) -> Option<std::thread::JoinHandle<()>> {
+    let dir = speech_dir(&data_dir);
+    let mut active = active_req.lock().unwrap_or_else(|e| e.into_inner());
+    let req_id_for_worker = req_id.clone();
+    let req_id_for_state = req_id.clone();
+    let sender_for_worker = sender.clone();
+
+    let handle = crate::model_installer::spawn_install_with_guard(
+        state,
+        "speech:install",
+        "音声モデルのインストールが既に進行中です",
+        req_id,
+        sender,
+        dir,
+        task_guard,
+        move |ctx| {
+            struct ActiveReqGuard {
+                active_req: &'static Mutex<Option<String>>,
+                req_id: String,
+            }
+            impl Drop for ActiveReqGuard {
+                fn drop(&mut self) {
+                    let mut guard = self.active_req.lock().unwrap_or_else(|e| e.into_inner());
+                    if guard.as_deref() == Some(self.req_id.as_str()) {
+                        *guard = None;
+                    }
+                }
+            }
+            let _req_guard = ActiveReqGuard {
+                active_req,
+                req_id: req_id_for_worker.clone(),
+            };
+
+            let emit = |state_str: &str, done: u64, total: u64, msg: &str| {
+                if let Some(ref tx) = sender_for_worker {
+                    let mut payload = json!({
+                        "reqId": req_id_for_worker,
+                        "state": state_str,
+                        "done": done,
+                        "total": total,
+                        "message": msg
+                    });
+                    if state_str == "error" {
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("code".to_string(), json!(error_code(msg)));
+                        }
+                    }
+                    tx(RpcEvent {
+                        topic: "speech:install".to_string(),
+                        payload,
+                    });
+                }
+            };
+
+            let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
+            if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
+                let raw_url = cfg
+                    .pointer("/whisper/customUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if let Err(e) = validate_custom_model_url(raw_url) {
+                    emit("error", 0, 0, &e);
+                    return;
+                }
+            }
+            let Some(part) = resolve_part_for(&which, &cfg) else {
+                emit("error", 0, 0, "この項目はインストールできません");
+                return;
+            };
+            let dir = ctx.dir().to_path_buf();
+            let (expected_sha256, dest_path) = match validate_install_part(&part, &dir) {
+                Ok(v) => v,
+                Err(e) => {
+                    emit("error", 0, 0, &e);
+                    return;
+                }
+            };
+
+            let agent = crate::http_client::HttpClient::builder()
+                .timeout_connect(std::time::Duration::from_secs(20))
+                .build();
+            let resp = match agent.get(&part.url).call() {
+                Ok(r) => r,
+                Err(e) => {
+                    emit(
+                        "error",
+                        0,
+                        0,
+                        &format!(
+                            "ダウンロード失敗: {}",
+                            crate::llm::redact_url_secrets(&e.to_string())
+                        ),
+                    );
+                    return;
+                }
+            };
+            let total = resp
+                .header("Content-Length")
+                .and_then(|s| s.parse::<u64>().ok())
+                .unwrap_or(part.size);
+
+            let tmp_path = dir.join(format!(
+                ".dl-{}.tmp",
+                req_id_for_worker.replace(['/', '\\', ':'], "_")
+            ));
+            let mut tmp_guard = TempFileGuard::new(tmp_path);
+            let mut reader = resp.into_reader();
+            let mut done = 0u64;
+            let mut final_total = total;
+            if let Err(e) = crate::verified_download::read_and_verify_sha256(
+                &mut reader,
+                &expected_sha256,
+                total,
+                ctx.cancel_flag(),
+                Some(tmp_guard.path()),
+                |d, t| {
+                    done = d;
+                    final_total = t;
+                    emit("progress", d, t, "");
+                },
+            ) {
+                if e == crate::model_installer::CANCELED_SENTINEL {
+                    emit("canceled", done, final_total, "");
+                } else {
+                    emit("error", done, final_total, &e);
+                }
+                return;
+            }
+            let total = final_total;
+
+            if part.is_zip {
+                let dest_dir = part_extract_dir(&dir, &part);
+                if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+                    emit("error", done, total, &e.to_string());
+                    return;
+                }
+                if let Err(e) = extract_zip_filtered_from_path(
+                    tmp_guard.path(),
+                    &dest_dir,
+                    part.extract_patterns,
+                    Some(ctx.cancel_flag()),
+                ) {
+                    if e == crate::model_installer::CANCELED_SENTINEL {
+                        emit("canceled", done, total, "");
+                    } else {
+                        emit("error", done, total, &e);
+                    }
+                    return;
+                }
+                drop(tmp_guard);
+            } else if part.id != "custom-url"
+                && !part.extract_patterns.is_empty()
+                && part.url.ends_with(".tar.bz2")
+            {
+                let mut tar_cmd = Command::new("tar");
+                tar_cmd
+                    .arg("-xjf")
+                    .arg(tmp_guard.path())
+                    .arg("-C")
+                    .arg(&dir)
+                    .arg("--strip-components=2");
+                for pat in part.extract_patterns {
+                    tar_cmd.arg(pat);
+                }
+                let out = tar_cmd.creation_flags(CREATE_NO_WINDOW).output();
+                drop(tmp_guard);
+                match out {
+                    Ok(o) if o.status.success() => {}
+                    Ok(o) => {
+                        let stderr = String::from_utf8_lossy(&o.stderr);
+                        emit(
+                            "error",
+                            done,
+                            total,
+                            &format!("展開に失敗しました: {stderr}"),
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        emit("error", done, total, &format!("tar 実行失敗: {e}"));
+                        return;
+                    }
+                }
+            } else {
+                let (_, verified_dest) =
+                    match resolve_contained_speech_path(&dir, &part.entry, part.id != "custom-url")
+                    {
+                        Ok(v) => v,
+                        Err(e) => {
+                            emit("error", done, total, &e);
+                            return;
+                        }
+                    };
+                if verified_dest != dest_path {
+                    emit(
+                        "error",
+                        done,
+                        total,
+                        "保存先パスが変更されたため中止しました",
+                    );
+                    return;
+                }
+                if let Err(e) = std::fs::rename(tmp_guard.path(), &verified_dest) {
+                    emit("error", done, total, &e.to_string());
+                    return;
+                }
+                tmp_guard.disarm();
+            }
+
+            emit("done", done, total, "");
+        },
+    );
+    if handle.is_some() {
+        *active = Some(req_id_for_state);
+    }
+    drop(active);
+    handle
+}
+
 pub fn install_speech_part_async_with_guard(
     data_dir: PathBuf,
     req_id: String,
@@ -1009,186 +1344,16 @@ pub fn install_speech_part_async_with_guard(
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
-    INSTALL_CANCELLED.store(false, Ordering::Release);
-    std::thread::spawn(move || {
-        let _task_guard = task_guard;
-        let emit = |state: &str, done: u64, total: u64, msg: &str| {
-            if let Some(ref tx) = sender {
-                let mut payload = json!({
-                    "reqId": req_id,
-                    "state": state,
-                    "done": done,
-                    "total": total,
-                    "message": msg
-                });
-                if state == "error" {
-                    if let Some(obj) = payload.as_object_mut() {
-                        obj.insert("code".to_string(), json!(error_code(msg)));
-                    }
-                }
-                tx(RpcEvent {
-                    topic: "speech:install".to_string(),
-                    payload,
-                });
-            }
-        };
-
-        let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
-        if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
-            let raw_url = cfg
-                .pointer("/whisper/customUrl")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            if let Err(e) = validate_custom_model_url(raw_url) {
-                emit("error", 0, 0, &e);
-                return;
-            }
-        }
-        let Some(part) = resolve_part_for(&which, &cfg) else {
-            emit("error", 0, 0, "この項目はインストールできません");
-            return;
-        };
-        let dir = speech_dir(&data_dir);
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            emit("error", 0, 0, &e.to_string());
-            return;
-        }
-        let (expected_sha256, dest_path) = match validate_install_part(&part, &dir) {
-            Ok(v) => v,
-            Err(e) => {
-                emit("error", 0, 0, &e);
-                return;
-            }
-        };
-
-        let agent = crate::http_client::HttpClient::builder()
-            .timeout_connect(std::time::Duration::from_secs(20))
-            .build();
-        let resp = match agent.get(&part.url).call() {
-            Ok(r) => r,
-            Err(e) => {
-                emit(
-                    "error",
-                    0,
-                    0,
-                    &format!(
-                        "ダウンロード失敗: {}",
-                        crate::llm::redact_url_secrets(&e.to_string())
-                    ),
-                );
-                return;
-            }
-        };
-        let total = resp
-            .header("Content-Length")
-            .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or(part.size);
-
-        let tmp_path = dir.join(format!(".dl-{}.tmp", req_id.replace(['/', '\\', ':'], "_")));
-        let mut reader = resp.into_reader();
-        let dest_tmp = if part.is_zip {
-            None
-        } else {
-            Some(tmp_path.as_path())
-        };
-        let mut done = 0u64;
-        let mut final_total = total;
-        let zip_buf = match crate::verified_download::read_and_verify_sha256(
-            &mut reader,
-            &expected_sha256,
-            total,
-            &INSTALL_CANCELLED,
-            dest_tmp,
-            |d, t| {
-                done = d;
-                final_total = t;
-                emit("progress", d, t, "");
-            },
-        ) {
-            Ok(bytes_opt) => bytes_opt.unwrap_or_default(),
-            Err(e) if e == "__CANCELED__" => {
-                emit("canceled", done, final_total, "");
-                return;
-            }
-            Err(e) => {
-                emit("error", done, final_total, &e);
-                return;
-            }
-        };
-        let total = final_total;
-
-        if part.is_zip {
-            let dest_dir = part_extract_dir(&dir, &part);
-            if let Err(e) = std::fs::create_dir_all(&dest_dir) {
-                emit("error", done, total, &e.to_string());
-                return;
-            }
-            if let Err(e) = extract_zip_filtered(&zip_buf, &dest_dir, part.extract_patterns) {
-                emit("error", done, total, &e);
-                return;
-            }
-        } else if part.id != "custom-url"
-            && !part.extract_patterns.is_empty()
-            && part.url.ends_with(".tar.bz2")
-        {
-            let mut tar_cmd = Command::new("tar");
-            tar_cmd
-                .arg("-xjf")
-                .arg(&tmp_path)
-                .arg("-C")
-                .arg(&dir)
-                .arg("--strip-components=2");
-            for pat in part.extract_patterns {
-                tar_cmd.arg(pat);
-            }
-            let out = tar_cmd.creation_flags(CREATE_NO_WINDOW).output();
-            let _ = std::fs::remove_file(&tmp_path);
-            match out {
-                Ok(o) if o.status.success() => {}
-                Ok(o) => {
-                    let stderr = String::from_utf8_lossy(&o.stderr);
-                    emit(
-                        "error",
-                        done,
-                        total,
-                        &format!("展開に失敗しました: {stderr}"),
-                    );
-                    return;
-                }
-                Err(e) => {
-                    emit("error", done, total, &format!("tar 実行失敗: {e}"));
-                    return;
-                }
-            }
-        } else {
-            let (_, verified_dest) =
-                match resolve_contained_speech_path(&dir, &part.entry, part.id != "custom-url") {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = std::fs::remove_file(&tmp_path);
-                        emit("error", done, total, &e);
-                        return;
-                    }
-                };
-            if verified_dest != dest_path {
-                let _ = std::fs::remove_file(&tmp_path);
-                emit(
-                    "error",
-                    done,
-                    total,
-                    "保存先パスが変更されたため中止しました",
-                );
-                return;
-            }
-            if let Err(e) = std::fs::rename(&tmp_path, &verified_dest) {
-                let _ = std::fs::remove_file(&tmp_path);
-                emit("error", done, total, &e.to_string());
-                return;
-            }
-        }
-
-        emit("done", done, total, "");
-    });
+    let _ = install_speech_part_async_with_state(
+        &INSTALL_STATE,
+        active_install_req_id(),
+        data_dir,
+        req_id,
+        which,
+        voice_config_json,
+        sender,
+        task_guard,
+    );
 }
 
 pub fn remove_speech_part(
@@ -3160,7 +3325,13 @@ mod tests {
             ("runtimes/win-x64/native/onnxruntime.dll", b"x64-good"),
             ("runtimes/win-arm64/native/onnxruntime.dll", b"arm64-bad"),
         ]);
-        extract_zip_filtered(&zip, &dir, &["runtimes/win-x64/native/onnxruntime.dll"]).unwrap();
+        extract_zip_filtered(
+            &mut std::io::Cursor::new(&zip),
+            &dir,
+            &["runtimes/win-x64/native/onnxruntime.dll"],
+            None,
+        )
+        .unwrap();
         let extracted = std::fs::read(dir.join("onnxruntime.dll")).unwrap();
         assert_eq!(extracted, b"x64-good");
 
@@ -3192,9 +3363,10 @@ mod tests {
 
         for (entry_name, patterns, forbidden_name) in cases {
             let zip = make_stored_zip(&[(entry_name, b"evil-payload")]);
-            let err = extract_zip_filtered(&zip, &dest, patterns).expect_err(&format!(
-                "expected error for unsafe zip entry: {entry_name}"
-            ));
+            let err = extract_zip_filtered(&mut std::io::Cursor::new(&zip), &dest, patterns, None)
+                .expect_err(&format!(
+                    "expected error for unsafe zip entry: {entry_name}"
+                ));
             assert!(
                 err.contains("unsafe zip"),
                 "unexpected error for {entry_name}: {err}"
@@ -3233,7 +3405,13 @@ mod tests {
                 b"win-backslash-good",
             ),
         ]);
-        extract_zip_filtered(&zip, &dir, &["runtimes/win-x64/native/onnxruntime.dll"]).unwrap();
+        extract_zip_filtered(
+            &mut std::io::Cursor::new(&zip),
+            &dir,
+            &["runtimes/win-x64/native/onnxruntime.dll"],
+            None,
+        )
+        .unwrap();
         let extracted = std::fs::read(dir.join("onnxruntime.dll")).unwrap();
         assert_eq!(extracted, b"win-backslash-good");
 
@@ -4872,5 +5050,354 @@ mod tests {
         assert!(haas_v15_extra_args("haas-ja-v1.5-q8_0", v15_path, &invalid_mode_cfg).is_empty());
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    fn make_mixed_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut body = Vec::new();
+        let mut cd = Vec::new();
+        for (name, data, deflate) in entries {
+            let off = body.len() as u32;
+            let nb = name.as_bytes();
+            let (method, payload): (u16, Vec<u8>) = if *deflate {
+                let mut enc =
+                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+                enc.write_all(data).unwrap();
+                (8, enc.finish().unwrap())
+            } else {
+                (0, data.to_vec())
+            };
+
+            body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            body.extend_from_slice(&20u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&method.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(nb);
+            body.extend_from_slice(&payload);
+
+            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&20u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&method.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u16.to_le_bytes());
+            cd.extend_from_slice(&0u32.to_le_bytes());
+            cd.extend_from_slice(&off.to_le_bytes());
+            cd.extend_from_slice(nb);
+        }
+        let cd_off = body.len() as u32;
+        let cd_size = cd.len() as u32;
+        body.extend_from_slice(&cd);
+        body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        body.extend_from_slice(&cd_size.to_le_bytes());
+        body.extend_from_slice(&cd_off.to_le_bytes());
+        body.extend_from_slice(&0u16.to_le_bytes());
+        body
+    }
+
+    #[test]
+    fn extract_zip_filtered_from_path_streams_stored_and_deflated_entries_and_honors_cancel() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki_zip_stream_{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let stored_payload = b"stored-speech-runtime-binary".to_vec();
+        let deflated_payload = b"deflated-nemotron-onnx-chunk-".repeat(2048);
+        let zip_bytes = make_mixed_zip(&[
+            ("nested/stored.dll", &stored_payload, false),
+            ("nested/model.onnx", &deflated_payload, true),
+            ("nested/ignored.txt", b"ignored", true),
+        ]);
+        let zip_path = dir.join("archive.zip");
+        std::fs::write(&zip_path, &zip_bytes).unwrap();
+
+        let out_dir = dir.join("out");
+        let cancel = AtomicBool::new(false);
+        extract_zip_filtered_from_path(&zip_path, &out_dir, &["*.dll", "*.onnx"], Some(&cancel))
+            .expect("streaming extraction should succeed");
+        assert_eq!(
+            std::fs::read(out_dir.join("stored.dll")).unwrap(),
+            stored_payload
+        );
+        assert_eq!(
+            std::fs::read(out_dir.join("model.onnx")).unwrap(),
+            deflated_payload
+        );
+        assert!(!out_dir.join("ignored.txt").exists());
+        let leftover_tmp: Vec<_> = std::fs::read_dir(&out_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(
+            leftover_tmp.is_empty(),
+            "leftover tmp files: {leftover_tmp:?}"
+        );
+
+        // Pre-set cancel flag aborts immediately without writing output files
+        let canceled_dir = dir.join("canceled");
+        let canceled_flag = AtomicBool::new(true);
+        let err = extract_zip_filtered_from_path(
+            &zip_path,
+            &canceled_dir,
+            &["*.dll", "*.onnx"],
+            Some(&canceled_flag),
+        )
+        .unwrap_err();
+        assert_eq!(err, crate::model_installer::CANCELED_SENTINEL);
+        assert!(!canceled_dir.join("stored.dll").exists());
+        assert!(!canceled_dir.join("model.onnx").exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn speech_install_state_rejects_concurrent_call_and_preserves_cancel_flag() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_busy_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let barrier_entered = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let barrier_release = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let b1 = std::sync::Arc::clone(&barrier_entered);
+        let b2 = std::sync::Arc::clone(&barrier_release);
+
+        // Acquire TEST_STATE with a simulated active worker
+        *active_req.lock().unwrap() = Some("req-first".to_string());
+        let first_handle = crate::model_installer::spawn_install_with_guard(
+            &TEST_STATE,
+            "speech:install",
+            "busy",
+            "req-first".to_string(),
+            None,
+            speech_dir(&data_dir),
+            None,
+            move |ctx| {
+                b1.wait();
+                b2.wait();
+                assert!(
+                    ctx.cancel_flag().load(Ordering::Acquire),
+                    "second busy install must not clear first worker cancel flag"
+                );
+            },
+        )
+        .expect("first install should start");
+
+        barrier_entered.wait();
+
+        // Stale reqId must not cancel active install
+        assert!(!cancel_speech_install_with_state(
+            &TEST_STATE,
+            active_req,
+            Some("req-stale")
+        ));
+        assert!(!TEST_STATE.cancel_flag().load(Ordering::Acquire));
+
+        // Active reqId cancels active install
+        assert!(cancel_speech_install_with_state(
+            &TEST_STATE,
+            active_req,
+            Some("req-first")
+        ));
+        assert!(TEST_STATE.cancel_flag().load(Ordering::Acquire));
+
+        // Second concurrent install must fail fast with error and NOT reset cancel flag
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let second_handle = install_speech_part_async_with_state(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-second".to_string(),
+            "model".to_string(),
+            "{}".to_string(),
+            Some(sender),
+            None,
+        );
+        assert!(
+            second_handle.is_none(),
+            "concurrent install must be rejected"
+        );
+        let evt = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("busy error event");
+        assert_eq!(evt.topic, "speech:install");
+        assert_eq!(evt.payload["reqId"], "req-second");
+        assert_eq!(evt.payload["state"], "error");
+        assert!(
+            TEST_STATE.cancel_flag().load(Ordering::Acquire),
+            "busy rejection must not clear first worker's cancel flag"
+        );
+        assert_eq!(active_req.lock().unwrap().as_deref(), Some("req-first"));
+
+        barrier_release.wait();
+        first_handle.join().unwrap();
+        *active_req.lock().unwrap() = None;
+        assert!(!TEST_STATE.is_in_progress());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn speech_install_state_drop_guard_recovers_after_worker_panic() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_panic_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        *active_req.lock().unwrap() = Some("req-panic".to_string());
+        let panic_handle = crate::model_installer::spawn_install_with_guard(
+            &TEST_STATE,
+            "speech:install",
+            "busy",
+            "req-panic".to_string(),
+            None,
+            speech_dir(&data_dir),
+            None,
+            move |_ctx| {
+                struct ClearOnDrop(&'static Mutex<Option<String>>);
+                impl Drop for ClearOnDrop {
+                    fn drop(&mut self) {
+                        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    }
+                }
+                let _clear = ClearOnDrop(active_req);
+                panic!("simulated worker panic");
+            },
+        )
+        .expect("panic worker should spawn");
+
+        assert!(panic_handle.join().is_err(), "worker should have panicked");
+        assert!(
+            !TEST_STATE.is_in_progress(),
+            "Drop guard must reset in_progress after panic"
+        );
+        assert_eq!(*active_req.lock().unwrap(), None);
+
+        // Subsequent install can proceed cleanly
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let next_handle = install_speech_part_async_with_state(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-after-panic".to_string(),
+            "unsupported-part".to_string(),
+            "{}".to_string(),
+            Some(sender),
+            None,
+        )
+        .expect("subsequent install should acquire state after panic");
+        next_handle.join().unwrap();
+        let evt = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("should emit unsupported error from worker, not busy");
+        assert_eq!(evt.payload["reqId"], "req-after-panic");
+        assert_eq!(evt.payload["code"], "SPEECH_PART_UNSUPPORTED");
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn speech_cancel_empty_req_id_cancels_active_install_for_backward_compat() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        // When idle, empty or specific cancel does nothing
+        assert!(!cancel_speech_install_with_state(
+            &TEST_STATE,
+            active_req,
+            None
+        ));
+        assert!(!cancel_speech_install_with_state(
+            &TEST_STATE,
+            active_req,
+            Some("")
+        ));
+        assert!(!TEST_STATE.cancel_flag().load(Ordering::Acquire));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_cancel_compat_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let b_in = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let b_out = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let b1 = std::sync::Arc::clone(&b_in);
+        let b2 = std::sync::Arc::clone(&b_out);
+        *active_req.lock().unwrap() = Some("req-compat".to_string());
+        let h = crate::model_installer::spawn_install_with_guard(
+            &TEST_STATE,
+            "speech:install",
+            "busy",
+            "req-compat".to_string(),
+            None,
+            speech_dir(&data_dir),
+            None,
+            move |ctx| {
+                b1.wait();
+                b2.wait();
+                assert!(ctx.cancel_flag().load(Ordering::Acquire));
+            },
+        )
+        .unwrap();
+
+        b_in.wait();
+        assert!(cancel_speech_install_with_state(
+            &TEST_STATE,
+            active_req,
+            Some("")
+        ));
+        b_out.wait();
+        h.join().unwrap();
+        *active_req.lock().unwrap() = None;
+
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 }

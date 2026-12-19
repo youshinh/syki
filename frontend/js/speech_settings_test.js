@@ -788,6 +788,95 @@ const LEGACY_WHISPER = {
     console.log('speech focus & ARIA accessibility test passed');
   }
 
+  // Single-flight speech install guard: active slot disables other install buttons and blocks concurrent starts
+  {
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S8 = require('./speech_settings.js');
+    const doc = fakeDoc(FORM_IDS.concat([
+      'speech-storage-dir', 'speech-unsupported',
+      'speech-runtime-status', 'speech-runtime-progress', 'speech-runtime-hint',
+      'btn-speech-runtime-install', 'btn-speech-runtime-cancel', 'btn-speech-runtime-remove',
+      'speech-model-status-rt', 'speech-model-note-rt', 'speech-ready-hint-rt', 'speech-model-progress-rt',
+      'btn-speech-model-install-rt', 'btn-speech-model-cancel-rt', 'btn-speech-model-remove-rt', 'btn-speech-quick-runtime-rt',
+      'speech-model-status-bt', 'speech-model-note-bt', 'speech-ready-hint-bt', 'speech-model-progress-bt',
+      'btn-speech-model-install-bt', 'btn-speech-model-cancel-bt', 'btn-speech-model-remove-bt', 'btn-speech-quick-runtime-bt',
+      'speech-addon-row-diarize', 'speech-addon-status-diarize', 'speech-addon-progress-diarize',
+      'btn-speech-addon-install-diarize', 'btn-speech-addon-cancel-diarize', 'btn-speech-addon-remove-diarize'
+    ]));
+    const { els } = doc;
+    els['cfg-speech-engine-rt'].value = 'whisper-local';
+    els['cfg-speech-engine-bt'].value = 'whisper-local';
+    els['cfg-speech-diarize'].checked = true;
+
+    const statusPayload = {
+      supported: true,
+      storageDir: 'C:\\syki\\speech',
+      defaultModel: 'm1',
+      runtime: { part: { id: 'rt', title: 'Runtime', size: 1000 }, status: { installed: false, size: 0 } },
+      models: [{ part: { id: 'm1', title: 'Model 1', note: 'Fast', size: 2000 }, status: { installed: false, size: 0 } }],
+      addons: [{ part: { id: 'nemotron-3-diarization', size: 3000 }, status: { installed: false, size: 0 } }],
+      local: { ready: false, runtimeInstalled: false, modelInstalled: false, reasonCode: 'runtime_missing' }
+    };
+
+    const started = [];
+    const canceled = [];
+    const fakeBackend = {
+      getSpeechStatus: () => JSON.stringify(statusPayload),
+      installSpeechPartAsync: (reqId, part) => {
+        started.push({ reqId, part });
+        return Promise.resolve();
+      },
+      cancelSpeechInstall: (reqId) => {
+        canceled.push(reqId);
+        return Promise.resolve();
+      },
+      removeSpeechPart: () => Promise.resolve()
+    };
+
+    S8.init({ t: (k) => k, backend: fakeBackend, doc });
+    await S8.refresh();
+
+    // Initially all install actions are enabled
+    assert.strictEqual(els['btn-speech-runtime-install'].disabled, false);
+    assert.strictEqual(els['btn-speech-model-install-rt'].disabled, false);
+    assert.strictEqual(els['btn-speech-model-install-bt'].disabled, false);
+    assert.strictEqual(els['btn-speech-addon-install-diarize'].disabled, false);
+    assert.strictEqual(els['btn-speech-quick-runtime-rt'].disabled, false);
+
+    // Start realtime model install -> other install buttons become disabled
+    els['btn-speech-model-install-rt'].click();
+    assert.strictEqual(started.length, 1);
+    assert.strictEqual(started[0].part, 'model');
+    assert.strictEqual(els['btn-speech-runtime-install'].disabled, true, 'runtime install button disabled while model installs');
+    assert.strictEqual(els['btn-speech-model-install-bt'].disabled, true, 'batch model install button disabled while realtime model installs');
+    assert.strictEqual(els['btn-speech-addon-install-diarize'].disabled, true, 'addon install button disabled while model installs');
+    assert.strictEqual(els['btn-speech-quick-runtime-rt'].disabled, true, 'quick runtime button disabled while model installs');
+
+    // Clicking other install buttons programmatically while active must not invoke backend again
+    els['btn-speech-runtime-install'].click();
+    els['btn-speech-model-install-bt'].click();
+    els['btn-speech-addon-install-diarize'].click();
+    assert.strictEqual(started.length, 1, 'concurrent speech install clicks must be ignored while active');
+
+    // Cancel sends the exact active reqId
+    els['btn-speech-model-cancel-rt'].click();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.deepStrictEqual(canceled, [started[0].reqId], 'cancel passes active reqId');
+
+    // Canceled event re-enables other install buttons and allows starting a new install
+    S8.onInstallEvent(started[0].reqId, 'canceled', 0, 2000, '');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(els['btn-speech-runtime-install'].disabled, false, 'runtime install re-enabled after cancel');
+    assert.strictEqual(els['btn-speech-model-install-bt'].disabled, false, 'batch model install re-enabled after cancel');
+    assert.strictEqual(els['btn-speech-addon-install-diarize'].disabled, false, 'addon install re-enabled after cancel');
+    assert.strictEqual(els['btn-speech-quick-runtime-rt'].disabled, false, 'quick runtime button re-enabled after cancel');
+
+    els['btn-speech-runtime-install'].click();
+    assert.strictEqual(started.length, 2, 'new install starts cleanly after previous install canceled');
+    assert.strictEqual(started[1].part, 'runtime');
+    console.log('speech single-flight install & reqId cancel test passed');
+  }
+
   console.log('speech_settings tests passed');
 })().catch((err) => {
   console.error(err);

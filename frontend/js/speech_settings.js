@@ -504,8 +504,12 @@
     sel.value = known ? wanted : (status.defaultModel || '');
   }
 
+  function hasActiveInstall() {
+    return Object.values(installs).some(Boolean);
+  }
+
   // idSuffix: '' for the shared program row, '-rt' / '-bt' for a model row; prefix: 'runtime' | 'model'.
-  function renderRow(prefix, idSuffix, entry, downloading, supported) {
+  function renderRow(prefix, idSuffix, entry, downloading, supported, otherDownloading) {
     const statusEl = $('speech-' + prefix + '-status' + idSuffix);
     const installBtn = $('btn-speech-' + prefix + '-install' + idSuffix);
     const removeBtn = $('btn-speech-' + prefix + '-remove' + idSuffix);
@@ -521,6 +525,7 @@
       if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
     }
     setHidden(installBtn, downloading || installed || !entry || !supported);
+    if (installBtn) installBtn.disabled = !!otherDownloading;
     setHidden(removeBtn, downloading || !installed);
     setHidden(cancelBtn, !downloading);
     setHidden(progress, !downloading);
@@ -531,6 +536,7 @@
     const any = lastStatus.realtime || lastStatus.batch;
     if (!any) return;
     const supported = !!any.supported;
+    const anyDownloading = hasActiveInstall();
     setHidden($('speech-unsupported'), supported);
     // where the on-device engine does not exist (macOS), it cannot be chosen
     PROFILES.forEach((p) => {
@@ -538,7 +544,7 @@
       if (sel && sel.options) Array.from(sel.options).forEach((o) => { if (o.value === LOCAL_ENGINE) o.disabled = !supported; });
     });
 
-    renderRow('runtime', '', any.runtime, !!installs.runtime, supported);
+    renderRow('runtime', '', any.runtime, !!installs.runtime, supported, anyDownloading && !installs.runtime);
     setText('speech-storage-dir', any.storageDir || '');
 
     PROFILES.forEach((p) => {
@@ -552,7 +558,8 @@
       setHidden($('speech-custom-url' + p.sfx), !isUrl);
       setHidden($('speech-model-actions' + p.sfx), isPath);
       const entry = isPath ? null : (isUrl ? status.custom : findPart(status, modelId));
-      renderRow('model', p.sfx, entry, !!installs['model' + p.sfx], supported);
+      const modelDownloading = !!installs['model' + p.sfx];
+      renderRow('model', p.sfx, entry, modelDownloading, supported, anyDownloading && !modelDownloading);
       setText('speech-model-note' + p.sfx, entry && entry.part ? catalogNote(entry.part) : '');
       if (isUrl && !status.custom) setText('speech-model-status' + p.sfx, '');
 
@@ -582,9 +589,11 @@
           }
           if (quickBtn) quickBtn.textContent = t('speechDownloadEngine') || '音声認識エンジンをダウンロード';
           setHidden(quickBtn, !isMissingRuntime || !!installs.runtime);
+          if (quickBtn) quickBtn.disabled = anyDownloading && !installs.runtime;
         }
       } else {
         setHidden(quickBtn, true);
+        if (quickBtn) quickBtn.disabled = false;
         if (hintEl) {
           hintEl.style.color = '';
           hintEl.style.fontWeight = 'normal';
@@ -600,7 +609,8 @@
       setHidden($('speech-addon-row-' + ad.key), !isVisible || !supported);
       if (isVisible) {
         const entry = findAddon(any, ad.id);
-        renderRow('addon', '-' + ad.key, entry, !!installs['addon-' + ad.key], supported);
+        const addonDownloading = !!installs['addon-' + ad.key];
+        renderRow('addon', '-' + ad.key, entry, addonDownloading, supported, anyDownloading && !addonDownloading);
       }
     });
   }
@@ -611,7 +621,7 @@
 
   // slot: 'runtime', 'model-rt', 'model-bt', or 'addon-<key>'.
   function startInstall(slot) {
-    if (!hasBackend() || typeof backend.installSpeechPartAsync !== 'function' || installs[slot]) return;
+    if (!hasBackend() || typeof backend.installSpeechPartAsync !== 'function' || hasActiveInstall()) return;
     clearSlotFeedback(slot);
     delete pendingRemovals[slot];
     const isAddon = slot.startsWith('addon-');
