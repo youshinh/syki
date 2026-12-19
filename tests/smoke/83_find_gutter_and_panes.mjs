@@ -54,6 +54,7 @@ export default {
 
     t.step('a note of 12,000 lines: the five-digit numbers fit in the gutter');
     await setNote(s, "Array.from({ length: 12000 }, function (_, i) { return 'line ' + i; }).join('\\n')");
+    await s.ev("var e = document.getElementById('editor'); e.scrollTop = e.scrollHeight; e.dispatchEvent(new Event('scroll'));");
     await s.waitFor("document.getElementById('line-numbers').lastElementChild && /12000/.test(document.getElementById('line-numbers').lastElementChild.textContent)");
     const cut = await s.ev(`(function () {
       var g = document.getElementById('line-numbers');

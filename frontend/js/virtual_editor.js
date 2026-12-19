@@ -34,6 +34,11 @@
     );
   }
 
+  const __perfKb = (typeof global !== 'undefined' && global.__sykiPreload && global.__sykiPreload.perf && global.__sykiPreload.perf.keyboard) || {};
+  const LINK_MARK_MAX_CHARS = (__perfKb.linkMarkMaxChars >= 50000 && __perfKb.linkMarkMaxChars <= 150000)
+    ? __perfKb.linkMarkMaxChars
+    : 150000;
+
   function normalizeEol(str) {
     if (typeof str !== 'string') str = String(str == null ? '' : str);
     if (str.indexOf('\r') === -1) return str;
@@ -363,7 +368,9 @@
       this._compStart = 0;
       this._compEnd = 0;
       this._compText = '';
-      this._justEndedComp = false;
+      this._compDedupActive = false;
+      this._compDedupText = '';
+      this._compDedupToken = 0;
 
       // Cached layout metrics (refreshed on ResizeObserver / invalidateMetrics, never during render)
       this._metricsValid = false;
@@ -389,9 +396,14 @@
       this._wrapSliceCache = new Map();
       this._wrapSliceKey = '';
 
-      // Recycled DOM pools
+      // Recycled DOM pools (keyed by logical line identity)
       this._linePool = [];
+      this._activeLines = new Map();
+      this._freeLines = [];
       this._selPool = [];
+      this._viewportListeners = new Set();
+      this._viewportState = null;
+      this._linkMarkVersion = 0;
       this._rafId = 0;
       this._dirty = true;
       this._dirtyRows = true;
@@ -574,6 +586,140 @@
       return anyWrapped ? rows : null;
     }
 
+    getViewportState() {
+      return this._viewportState;
+    }
+
+    onViewportChange(fn) {
+      if (typeof fn === 'function') this._viewportListeners.add(fn);
+    }
+
+    offViewportChange(fn) {
+      if (typeof fn === 'function') this._viewportListeners.delete(fn);
+    }
+
+    refreshLinks() {
+      this._linkMarkVersion++;
+      this.scheduleRender();
+    }
+
+    getVisibleLinkSpans() {
+      const out = [];
+      this._activeLines.forEach((el) => {
+        if (!el._hidden && el._linkSpans && el._linkSpans.length > 0) {
+          for (let i = 0; i < el._linkSpans.length; i++) {
+            out.push(el._linkSpans[i]);
+          }
+        }
+      });
+      return out;
+    }
+
+    _acquireLineEl() {
+      if (this._freeLines.length > 0) {
+        return this._freeLines.pop();
+      }
+      const el = this.doc.createElement('div');
+      el.className = 'syki-ve-line';
+      el._lastText = null;
+      el._hadComp = false;
+      el._hadLinks = false;
+      el._linkSpans = null;
+      el._linkVersion = -1;
+      el._lineIdx = -1;
+      el._hidden = false;
+      this._linePool.push(el);
+      return el;
+    }
+
+    _renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks) {
+      if (isCompLine) {
+        const before = text.slice(0, compLC.col);
+        const after = (compEndLC && compEndLC.line === lineIdx)
+          ? text.slice(compEndLC.col)
+          : '';
+        el.textContent = '';
+        if (before) el.appendChild(this.doc.createTextNode(before));
+        const span = this.doc.createElement('span');
+        span.className = 'syki-ve-comp';
+        span.textContent = this._compText;
+        el.appendChild(span);
+        if (after) el.appendChild(this.doc.createTextNode(after));
+        el._lastText = null;
+        el._hadComp = true;
+        el._hadLinks = false;
+        el._linkSpans = null;
+        el._linkVersion = -1;
+        return;
+      }
+
+      const targetLinkVersion = allowLinks ? this._linkMarkVersion : -2;
+      if (!el._hadComp && el._lastText === text && el._linkVersion === targetLinkVersion) {
+        return;
+      }
+
+      if (
+        allowLinks &&
+        (text.indexOf('](') !== -1 || text.indexOf('://') !== -1) &&
+        global.FileAnchor &&
+        typeof global.FileAnchor.scanLinks === 'function' &&
+        typeof global.FileAnchor.segmentText === 'function'
+      ) {
+        const links = global.FileAnchor.scanLinks(text);
+        if (links && links.length > 0) {
+          const parts = global.FileAnchor.segmentText(text, links);
+          const useFrag = typeof this.doc.createDocumentFragment === 'function';
+          const container = useFrag ? this.doc.createDocumentFragment() : el;
+          const spans = [];
+          if (!useFrag) el.textContent = '';
+          for (let i = 0; i < parts.length; i++) {
+            const part = parts[i];
+            if (part.link < 0) {
+              container.appendChild(this.doc.createTextNode(part.text));
+              continue;
+            }
+            const link = links[part.link];
+            const span = this.doc.createElement('span');
+            span.className = link.isImage && !link.remote ? 'lnk lnk-img' : 'lnk';
+            span.textContent = part.text;
+            container.appendChild(span);
+            spans.push({ el: span, link: link, lineIdx: lineIdx });
+          }
+          if (useFrag) {
+            el.textContent = '';
+            el.appendChild(container);
+          }
+          el._lastText = text;
+          el._hadComp = false;
+          el._hadLinks = true;
+          el._linkSpans = spans;
+          el._linkVersion = targetLinkVersion;
+          return;
+        }
+      }
+
+      const display = text.length === 0 ? '\u200b' : text;
+      if (
+        !el._hadComp &&
+        !el._hadLinks &&
+        el.firstChild &&
+        el.firstChild.nodeType === 3 &&
+        el.childNodes &&
+        el.childNodes.length === 1
+      ) {
+        if (el.firstChild.nodeValue !== display) {
+          el.firstChild.nodeValue = display;
+        }
+      } else {
+        el.textContent = display;
+      }
+      el._lastText = text;
+      el._hadComp = false;
+      el._hadLinks = false;
+      el._linkSpans = null;
+      el._linkVersion = targetLinkVersion;
+    }
+
     _syncRowLayout() {
       const lineCount = this.buffer.getLineCount();
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
@@ -582,6 +728,7 @@
       this._rowsVersion = this.buffer.version;
       this._rowsWidth = this._clientWidth;
       this._dirtyRows = false;
+      this._rowsRevision = (this._rowsRevision || 0) + 1;
 
       let rows = null;
       if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
@@ -939,9 +1086,10 @@
       const firstVisualRow = Math.floor(visibleTop / lh);
       const lastVisualRow = Math.ceil((visibleTop + viewHeight) / lh);
 
-      const firstLine = Math.max(0, this._visualRowToLine(firstVisualRow) - OVERSCAN_LINES);
-      const lastLine = Math.min(lineCount - 1, this._visualRowToLine(lastVisualRow) + OVERSCAN_LINES);
-      const needed = Math.max(0, lastLine - firstLine + 1);
+      const visFirstLine = this._visualRowToLine(firstVisualRow);
+      const visLastLine = this._visualRowToLine(lastVisualRow);
+      const firstLine = Math.max(0, visFirstLine - OVERSCAN_LINES);
+      const lastLine = Math.min(lineCount - 1, visLastLine + OVERSCAN_LINES);
 
       // Keep horizontal padding aligned with host padding box and translate the lines container
       // to the exact top of firstLine; children stack in normal block flow so soft-wrapped lines
@@ -962,57 +1110,136 @@
         this.linesEl._lastY = containerY;
       }
 
-      // Grow recycled line pool only up to needed visible+overscan count
-      while (this._linePool.length < needed) {
-        const el = this.doc.createElement('div');
-        el.className = 'syki-ve-line';
-        el._lastText = null;
-        el._hadComp = false;
-        this.linesEl.appendChild(el);
-        this._linePool.push(el);
-      }
+      // Release active line elements that scrolled outside [firstLine, lastLine] into free pool.
+      let firstKeptIdx = -1;
+      let lastKeptIdx = -1;
+      this._activeLines.forEach((el, idx) => {
+        if (idx < firstLine || idx > lastLine) {
+          this._activeLines.delete(idx);
+          el._lineIdx = -1;
+          el._linkSpans = null;
+          this._freeLines.push(el);
+        } else {
+          if (firstKeptIdx === -1 || idx < firstKeptIdx) firstKeptIdx = idx;
+          if (idx > lastKeptIdx) lastKeptIdx = idx;
+        }
+      });
 
       const compLC = this._isComposing ? this.buffer.offsetToLineCol(this._compStart) : null;
       const compEndLC = this._isComposing ? this.buffer.offsetToLineCol(this._compEnd) : null;
+      const allowLinks =
+        this.buffer.totalLength > 0 &&
+        this.buffer.totalLength <= LINK_MARK_MAX_CHARS &&
+        !!(global.FileAnchor && typeof global.FileAnchor.scanLinks === 'function');
+      const canInsertBefore = typeof this.linesEl.insertBefore === 'function';
 
-      let poolIdx = 0;
-      for (let lineIdx = firstLine; lineIdx <= lastLine; lineIdx++) {
-        const el = this._linePool[poolIdx++];
-        if (el._hidden) {
-          el.style.display = '';
-          el._hidden = false;
-        }
-        const text = this.buffer.getLine(lineIdx);
-        if (this._isComposing && compLC && lineIdx === compLC.line) {
-          const before = text.slice(0, compLC.col);
-          const after = (compEndLC && compEndLC.line === lineIdx)
-            ? text.slice(compEndLC.col)
-            : '';
-          el.textContent = '';
-          if (before) el.appendChild(this.doc.createTextNode(before));
-          const span = this.doc.createElement('span');
-          span.className = 'syki-ve-comp';
-          span.textContent = this._compText;
-          el.appendChild(span);
-          if (after) el.appendChild(this.doc.createTextNode(after));
-          el._lastText = null;
-          el._hadComp = true;
-        } else {
-          const display = text.length === 0 ? '\u200b' : text;
-          if (el._hadComp || el._lastText !== display) {
-            el.textContent = display;
-            el._lastText = display;
-            el._hadComp = false;
+      if (firstKeptIdx !== -1) {
+        const firstKeptEl = this._activeLines.get(firstKeptIdx);
+        const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
+        if (firstLine < firstKeptIdx) {
+          const topFrag = useFrag ? this.doc.createDocumentFragment() : null;
+          for (let lineIdx = firstLine; lineIdx < firstKeptIdx; lineIdx++) {
+            const el = this._acquireLineEl();
+            if (el._hidden) {
+              el.style.display = '';
+              el._hidden = false;
+            }
+            const text = this.buffer.getLine(lineIdx);
+            const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
+            this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
+            el._lineIdx = lineIdx;
+            this._activeLines.set(lineIdx, el);
+            if (topFrag) {
+              topFrag.appendChild(el);
+            } else if (canInsertBefore) {
+              this.linesEl.insertBefore(el, firstKeptEl);
+            } else if (el.parentNode !== this.linesEl) {
+              this.linesEl.appendChild(el);
+            }
+          }
+          if (topFrag) {
+            if (firstKeptEl && firstKeptEl.parentNode === this.linesEl) {
+              this.linesEl.insertBefore(topFrag, firstKeptEl);
+            } else {
+              this.linesEl.appendChild(topFrag);
+            }
           }
         }
+
+        for (let lineIdx = firstKeptIdx; lineIdx <= lastKeptIdx; lineIdx++) {
+          const el = this._activeLines.get(lineIdx);
+          if (!el) continue;
+          if (el._hidden) {
+            el.style.display = '';
+            el._hidden = false;
+          }
+          const text = this.buffer.getLine(lineIdx);
+          const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
+          this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
+        }
+
+        if (lastKeptIdx < lastLine) {
+          const lastKeptEl = this._activeLines.get(lastKeptIdx);
+          let tailEl = lastKeptEl;
+          const botFrag = useFrag ? this.doc.createDocumentFragment() : null;
+          for (let lineIdx = lastKeptIdx + 1; lineIdx <= lastLine; lineIdx++) {
+            const el = this._acquireLineEl();
+            if (el._hidden) {
+              el.style.display = '';
+              el._hidden = false;
+            }
+            const text = this.buffer.getLine(lineIdx);
+            const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
+            this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
+            el._lineIdx = lineIdx;
+            this._activeLines.set(lineIdx, el);
+            if (botFrag) {
+              botFrag.appendChild(el);
+            } else if (canInsertBefore) {
+              const sib = tailEl && tailEl.parentNode === this.linesEl ? tailEl.nextSibling : null;
+              if (sib) this.linesEl.insertBefore(el, sib);
+              else this.linesEl.appendChild(el);
+            } else if (el.parentNode !== this.linesEl) {
+              this.linesEl.appendChild(el);
+            }
+            tailEl = el;
+          }
+          if (botFrag) {
+            const nextSib = lastKeptEl && lastKeptEl.parentNode === this.linesEl ? lastKeptEl.nextSibling : null;
+            if (nextSib) this.linesEl.insertBefore(botFrag, nextSib);
+            else this.linesEl.appendChild(botFrag);
+          }
+        }
+      } else {
+        const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
+        const frag = useFrag ? this.doc.createDocumentFragment() : null;
+        for (let lineIdx = firstLine; lineIdx <= lastLine; lineIdx++) {
+          const el = this._acquireLineEl();
+          if (el._hidden) {
+            el.style.display = '';
+            el._hidden = false;
+          }
+          const text = this.buffer.getLine(lineIdx);
+          const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
+          this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
+          el._lineIdx = lineIdx;
+          this._activeLines.set(lineIdx, el);
+          if (frag) {
+            frag.appendChild(el);
+          } else if (canInsertBefore || el.parentNode !== this.linesEl) {
+            this.linesEl.appendChild(el);
+          }
+        }
+        if (frag) this.linesEl.appendChild(frag);
       }
 
-      for (; poolIdx < this._linePool.length; poolIdx++) {
-        const el = this._linePool[poolIdx];
+      for (let i = 0; i < this._freeLines.length; i++) {
+        const el = this._freeLines[i];
         if (!el._hidden) {
           el.style.display = 'none';
           el._hidden = true;
         }
+        el._linkSpans = null;
       }
 
       // Placeholder visibility
@@ -1028,6 +1255,32 @@
       }
 
       this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
+
+      // Expose unified viewport state to gutter and external subscribers
+      const vp = {
+        firstLine: firstLine,
+        lastLine: lastLine,
+        visFirstLine: visFirstLine,
+        visLastLine: visLastLine,
+        lineCount: lineCount,
+        lineHeight: lh,
+        padTop: this._padTop,
+        padBottom: this._padBottom,
+        scrollTop: scrollTop,
+        clientHeight: this._clientHeight,
+        rows: this._rows,
+        rowsRevision: this._rowsRevision || 0,
+        rowOffsets: this._rowOffsets,
+        totalRows: this._totalRows,
+        containerY: containerY,
+        bufferVersion: this.buffer.version
+      };
+      this._viewportState = vp;
+      if (this._viewportListeners.size > 0) {
+        this._viewportListeners.forEach((fn) => {
+          try { fn(vp); } catch (_) {}
+        });
+      }
     }
 
     _renderCaretAndSelection(firstLine, lastLine, precomputedCoords) {
@@ -1371,6 +1624,7 @@
         this._focused = false;
         this._dragging = false;
         this._stopDragAutoScroll();
+        this._clearCompDedupGuard();
         host.classList.remove('syki-ve-focused');
         this.scheduleRender();
         if (!this._shadowRoot) {
@@ -1394,7 +1648,7 @@
         this._compStart = this._selStart;
         this._compEnd = this._selEnd;
         this._compText = '';
-        this._justEndedComp = false;
+        this._clearCompDedupGuard();
         this.scheduleRender();
       });
 
@@ -1410,14 +1664,15 @@
         const cEnd = this._compEnd;
         this._isComposing = false;
         this._compText = '';
-        this._justEndedComp = true;
         inputEl.value = '';
         if (!this._disabled && !this._readOnly) {
+          this._armCompDedupGuard(committed);
           this.applyTransaction(cStart, cEnd, committed, {
             dispatchInput: false,
             ensureCaretVisible: true
           });
         } else {
+          this._clearCompDedupGuard();
           this.scheduleRender();
         }
       });
@@ -1426,12 +1681,16 @@
       inputEl.addEventListener('input', (e) => {
         if (this._isComposing) return;
         e.stopImmediatePropagation();
-        if (this._justEndedComp) {
-          this._justEndedComp = false;
-          inputEl.value = '';
-          return;
-        }
         const text = inputEl.value;
+        if (this._compDedupActive) {
+          const lastCommitted = this._compDedupText;
+          const inputType = (e && typeof e.inputType === 'string') ? e.inputType : '';
+          this._clearCompDedupGuard();
+          if (inputType === 'insertFromComposition' || (text === lastCommitted && inputType !== 'insertText')) {
+            inputEl.value = '';
+            return;
+          }
+        }
         inputEl.value = '';
         if (this._disabled || this._readOnly || !text) return;
         this.applyTransaction(this._selStart, this._selEnd, text, {
@@ -1470,8 +1729,10 @@
       const parent = host.parentElement || this.doc;
       if (parent && typeof parent.addEventListener === 'function') {
         this._onDefaultKeyDown = (e) => {
-          if (e.defaultPrevented || this._isComposing) return;
+          if (this._isComposing) return;
           if (e.target !== inputEl && e.target !== host) return;
+          this._clearCompDedupGuard();
+          if (e.defaultPrevented) return;
           this._handleDefaultKeyDown(e);
         };
         this._onDefaultPaste = (e) => {
@@ -2075,9 +2336,40 @@
       };
     }
 
+    _clearCompDedupGuard() {
+      this._compDedupActive = false;
+      this._compDedupText = '';
+      this._compDedupToken++;
+    }
+
+    _armCompDedupGuard(committed) {
+      if (!committed) {
+        this._clearCompDedupGuard();
+        return;
+      }
+      this._compDedupActive = true;
+      this._compDedupText = committed;
+      const token = ++this._compDedupToken;
+      const clearIfCurrent = () => {
+        if (this._compDedupToken === token) {
+          this._compDedupActive = false;
+          this._compDedupText = '';
+        }
+      };
+      const qm = (this.win && typeof this.win.queueMicrotask === 'function')
+        ? this.win.queueMicrotask.bind(this.win)
+        : (typeof queueMicrotask === 'function' ? queueMicrotask : null);
+      if (qm) {
+        qm(clearIfCurrent);
+      } else {
+        Promise.resolve().then(clearIfCurrent);
+      }
+    }
+
     destroy() {
       this._dragging = false;
       this._stopDragAutoScroll();
+      this._clearCompDedupGuard();
       if (this._rafId && typeof this.win.cancelAnimationFrame === 'function') {
         this.win.cancelAnimationFrame(this._rafId);
         this._rafId = 0;
@@ -2098,6 +2390,9 @@
         if (this._onDefaultKeyDown) parent.removeEventListener('keydown', this._onDefaultKeyDown);
         if (this._onDefaultPaste) parent.removeEventListener('paste', this._onDefaultPaste);
       }
+      this._viewportListeners.clear();
+      this._activeLines.clear();
+      this._freeLines.length = 0;
     }
   }
 

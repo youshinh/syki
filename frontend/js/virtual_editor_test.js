@@ -52,6 +52,11 @@ class FakeElement {
     };
   }
   get parentElement() { return this.parentNode; }
+  get nextSibling() {
+    if (!this.parentNode || !Array.isArray(this.parentNode.children)) return null;
+    const i = this.parentNode.children.indexOf(this);
+    return i >= 0 && i + 1 < this.parentNode.children.length ? this.parentNode.children[i + 1] : null;
+  }
   get textContent() { return this._textContent; }
   set textContent(v) {
     this._textContent = String(v == null ? '' : v);
@@ -63,10 +68,44 @@ class FakeElement {
   }
   getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; }
   removeAttribute(k) { this.attrs.delete(k); }
+  _detachFromParent(node) {
+    if (node.parentNode && Array.isArray(node.parentNode.children)) {
+      const prevIdx = node.parentNode.children.indexOf(node);
+      if (prevIdx >= 0) node.parentNode.children.splice(prevIdx, 1);
+    }
+    node.parentNode = null;
+  }
   appendChild(child) {
+    if (child && child._isFragment) {
+      const items = child.children.slice();
+      child.children.length = 0;
+      for (const item of items) this.appendChild(item);
+      return child;
+    }
+    this._detachFromParent(child);
     child.parentNode = this;
     this.children.push(child);
     return child;
+  }
+  insertBefore(newChild, refNode) {
+    if (refNode == null) return this.appendChild(newChild);
+    const refIdx = this.children.indexOf(refNode);
+    if (refIdx === -1) {
+      const err = new Error("Failed to execute 'insertBefore' on 'Node': The node before which the new node is to be inserted is not a child of this node.");
+      err.name = 'NotFoundError';
+      throw err;
+    }
+    if (newChild && newChild._isFragment) {
+      const items = newChild.children.slice();
+      newChild.children.length = 0;
+      for (const item of items) this.insertBefore(item, refNode);
+      return newChild;
+    }
+    this._detachFromParent(newChild);
+    const idx = this.children.indexOf(refNode);
+    newChild.parentNode = this;
+    this.children.splice(idx, 0, newChild);
+    return newChild;
   }
   replaceChild(newChild, oldChild) {
     const idx = this.children.indexOf(oldChild);
@@ -184,6 +223,11 @@ function createFakeEnv() {
     defaultView: win,
     activeElement: null,
     createElement(tag) { return new FakeElement(tag, doc); },
+    createDocumentFragment() {
+      const frag = new FakeElement('#document-fragment', doc);
+      frag._isFragment = true;
+      return frag;
+    },
     createTextNode(txt) { return { nodeType: 3, textContent: String(txt) }; },
     querySelector() { return null; }
   };
@@ -358,6 +402,144 @@ function createFakeEnv() {
   assert.equal(ed.value, 'Hello 日本語');
   assert.equal(ed.selectionStart, 9);
   assert.equal(inputEl.value, '', 'Hidden input sink must stay empty after compositionend');
+
+  // 5a. WebView2/Blink: no trailing input after compositionend -> subsequent printable input must not be dropped
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  inputEl.value = 'b';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'b' }));
+  assert.equal(ed.value, 'Hello 日本語ab');
+  assert.equal(ed.selectionStart, 11);
+}
+
+// 5b. Canceled IME composition (empty data) followed by printable input
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'にほんご';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
+  inputEl.value = '';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  assert.equal(ed.__sykiVirtualEditor._compDedupActive, false, 'Empty compositionend must not arm dedup guard');
+  assert.equal(ed.value, 'Hello ');
+
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello a');
+  assert.equal(ed.selectionStart, 7);
+}
+
+// 5c. Firefox same-turn trailing insertFromComposition & duplicate payload suppression
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ed.value, 'Hello 日本語');
+
+  // Immediate same-turn trailing insertFromComposition must be suppressed
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: '日本語' }));
+  assert.equal(ed.value, 'Hello 日本語', 'Trailing insertFromComposition must not duplicate committed text');
+  assert.equal(inputEl.value, '');
+
+  // Follow-up printable input inserts normally
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello 日本語a');
+  assert.equal(ed.selectionStart, 10);
+
+  // Same-turn duplicate input without inputType matching lastCommitted is also suppressed
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '仮名';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '仮名' }));
+  inputEl.value = '仮名';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true }));
+  assert.equal(ed.value, 'Hello 日本語a仮名', 'Trailing untyped duplicate input must not duplicate committed text');
+  inputEl.value = 'z';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' }));
+  assert.equal(ed.value, 'Hello 日本語a仮名z');
+}
+
+// 5d. Intermediate Enter / Backspace keydown and blur clear dedup guard
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Enter between compositionend and printable input
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
+  assert.equal(ve._compDedupActive, false, 'Non-composing Enter keydown must clear dedup guard');
+  inputEl.value = 'a';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'Hello 日本語\na');
+
+  // Backspace between compositionend and printable input
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'テスト';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'テスト' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace' }));
+  assert.equal(ve._compDedupActive, false, 'Non-composing Backspace keydown must clear dedup guard');
+  inputEl.value = 'x';
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
+  assert.equal(ed.value, 'Hello 日本語\naテスx');
+
+  // Blur clears dedup guard immediately
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'あ';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
+  assert.equal(ve._compDedupActive, true);
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+  assert.equal(ve._compDedupActive, false, 'blur must clear dedup guard');
+}
+
+// 5e. Microtask clears dedup guard automatically after current event turn
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  ed.value = 'Hello ';
+  ed.setSelectionRange(6, 6);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = '日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ve._compDedupActive, true, 'Guard is armed synchronously on non-empty compositionend');
+
+  queueMicrotask(() => {
+    assert.equal(ve._compDedupActive, false, 'Guard must auto-clear in microtask after current turn');
+    assert.equal(ve._compDedupText, '');
+    inputEl.value = '!';
+    inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
+    assert.equal(ed.value, 'Hello 日本語!');
+  });
 }
 
 // 6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation
@@ -444,7 +626,80 @@ function createFakeEnv() {
   }
 }
 
-// 8. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
+// 8. Keyed line recycling preserves DOM identity & onViewportChange + inline links
+{
+  const env = createFakeEnv();
+  const prevFA = global.FileAnchor;
+  global.FileAnchor = {
+    scanLinks(text) {
+      const out = [];
+      const re = /(!)?\[([^\]]*)\]\(([^)]+)\)/g;
+      let m;
+      while ((m = re.exec(text))) {
+        out.push({ start: m.index, end: m.index + m[0].length, label: m[2], target: m[3], isImage: !!m[1], remote: /^https?:/i.test(m[3]) });
+      }
+      return out;
+    },
+    segmentText(text, links) {
+      const out = [];
+      let pos = 0;
+      for (let i = 0; i < links.length; i++) {
+        const l = links[i];
+        if (l.start > pos) out.push({ text: text.slice(pos, l.start), link: -1 });
+        out.push({ text: text.slice(l.start, l.end), link: i });
+        pos = l.end;
+      }
+      if (pos < text.length) out.push({ text: text.slice(pos), link: -1 });
+      return out;
+    }
+  };
+  try {
+    const ed = VirtualEditor.mount(env.ta);
+    const ve = ed.__sykiVirtualEditor;
+    const vpUpdates = [];
+    ve.onViewportChange((vp) => vpUpdates.push(vp));
+
+    const lines = Array.from({ length: 200 }, (_, i) => {
+      if (i === 10) return 'Check [spec](./spec.md) and ![pic](./img.png)';
+      return `Line ${i}: body`;
+    });
+    ed.value = lines.join('\n');
+    env.flushRaf();
+
+    assert.ok(vpUpdates.length >= 1, 'onViewportChange should fire on render');
+    const firstVp = vpUpdates[vpUpdates.length - 1];
+    assert.equal(firstVp.firstLine, 0);
+    assert.equal(firstVp.lineCount, 200);
+
+    // Inline link spans rendered inside line 10
+    const visibleSpans = ve.getVisibleLinkSpans();
+    assert.equal(visibleSpans.length, 2, 'Line 10 should render 2 inline link spans');
+    assert.equal(visibleSpans[0].el.className, 'lnk');
+    assert.equal(visibleSpans[1].el.className, 'lnk lnk-img');
+
+    // Capture DOM node identity for line 15 before scrolling by 3 lines
+    const line15Before = ve._activeLines.get(15);
+    assert.ok(line15Before, 'Line 15 should be active before scroll');
+    let textSetCount = 0;
+    const origDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(line15Before), 'textContent');
+    Object.defineProperty(line15Before, 'textContent', {
+      get() { return origDesc.get.call(this); },
+      set(v) { textSetCount++; origDesc.set.call(this, v); }
+    });
+
+    ed.scrollTop = Math.round(3 * 22.4);
+    env.flushRaf();
+
+    const line15After = ve._activeLines.get(15);
+    assert.strictEqual(line15After, line15Before, 'Unchanged visible line 15 must retain identical DOM node after scroll');
+    assert.equal(textSetCount, 0, 'Unchanged visible line 15 must not rewrite textContent on scroll');
+  } finally {
+    if (prevFA === undefined) delete global.FileAnchor;
+    else global.FileAnchor = prevFA;
+  }
+}
+
+// 9. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -552,7 +807,7 @@ function createFakeEnv() {
   ed.scrollTop = 400; // stale/restored scrollTop exceeding maxScroll=0
   env.flushRaf();
   assert.equal(
-    ve._linePool[0].textContent,
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
     'Log line 1',
     'Clamped native scrollTop must not leave lines 1..8 unrendered'
   );
@@ -564,9 +819,38 @@ function createFakeEnv() {
   ed.value = 'Line A\nLine B';
   env.flushRaf();
   assert.equal(
-    ve._linePool[0].textContent,
+    ve.linesEl.children.filter((n) => !n._hidden)[0].textContent,
     'Line A',
     'value setter must invalidate cached scrollTop so shrunk docs render from line 1'
+  );
+}
+
+// ---- 11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor ----
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+
+  // Render 10 lines
+  ed.value = Array.from({ length: 10 }, (_, i) => `line ${i}`).join('\n');
+  env.flushRaf();
+
+  // Shrink to 3 lines -> lines 3..9 move to _freeLines while staying in linesEl.children after line 2
+  ed.value = 'a\nb\nc';
+  env.flushRaf();
+
+  // Grow back to 10 lines -> acquiring _freeLines detaches tailEl.nextSibling into botFrag;
+  // renderNow must resolve the anchor after populating botFrag and keep ascending line order.
+  ed.value = Array.from({ length: 10 }, (_, i) => `new ${i}`).join('\n');
+  env.flushRaf();
+
+  const visibleOrder = ve.linesEl.children
+    .filter((n) => !n._hidden)
+    .map((n) => n._lineIdx);
+  assert.deepEqual(
+    visibleOrder,
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    'Visible line elements must remain in ascending logical line order after shrink-then-grow'
   );
 }
 
@@ -576,7 +860,7 @@ function parseTranslate3d(transformStr) {
   return { left: Number(m[1]), top: Number(m[2]) };
 }
 
-// 9. Multi-row wrapped selection rectangles (row 0 only + spanning rows 0..2 bounded inside contentWidth)
+// 12. Multi-row wrapped selection rectangles (row 0 only + spanning rows 0..2 bounded inside contentWidth)
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -602,7 +886,7 @@ function parseTranslate3d(transformStr) {
   assert.equal(para.slice(slices[1].start, slices[1].end), 'bravoooooo ');
   assert.equal(para.slice(slices[2].start, slices[2].end), 'charlie');
 
-  // 9a. Selecting text on row 0 only paints a single rectangle of height _lineHeight on row 0
+  // 12a. Selecting text on row 0 only paints a single rectangle of height _lineHeight on row 0
   ed.setSelectionRange(0, 5); // "alpha"
   env.flushRaf();
   const visibleRow0Rects = ve._selPool.filter((el) => el.style.display !== 'none');
@@ -613,7 +897,7 @@ function parseTranslate3d(transformStr) {
   assert.equal(parseFloat(visibleRow0Rects[0].style.height), ve._lineHeight, 'Row-0 rect height must equal _lineHeight');
   assert.ok(parseFloat(visibleRow0Rects[0].style.width) <= contentWidth, 'Row-0 rect width must stay inside contentWidth');
 
-  // 9b. Selecting across rows 0..2 emits 3 separate visual-row rectangles, each bounded inside contentWidth
+  // 12b. Selecting across rows 0..2 emits 3 separate visual-row rectangles, each bounded inside contentWidth
   ed.setSelectionRange(2, para.length - 2); // "pha bravoooooo charl"
   env.flushRaf();
   const visibleMultiRects = ve._selPool.filter((el) => el.style.display !== 'none');
@@ -630,7 +914,7 @@ function parseTranslate3d(transformStr) {
   assert.equal(parseTranslate3d(visibleMultiRects[1].style.transform).left, ve._padLeft, 'Row 1 rect must start at padLeft');
   assert.equal(parseTranslate3d(visibleMultiRects[2].style.transform).left, ve._padLeft, 'Row 2 rect must start at padLeft');
 
-  // 9c. Selecting on row 2 only paints 1 rect on row 2, not overflowing contentWidth
+  // 12c. Selecting on row 2 only paints 1 rect on row 2, not overflowing contentWidth
   const charlieStart = para.indexOf('charlie');
   ed.setSelectionRange(charlieStart + 1, charlieStart + 5); // "harl"
   env.flushRaf();
@@ -642,7 +926,7 @@ function parseTranslate3d(transformStr) {
   assert.ok((r2Pos.left - ve._padLeft) + parseFloat(row2Rects[0].style.width) <= contentWidth + 1);
 }
 
-// 10. Row 2+ caret placement (caretEl + inputEl) and _hitTestClient accuracy with ragged margins
+// 13. Row 2+ caret placement (caretEl + inputEl) and _hitTestClient accuracy with ragged margins
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -695,7 +979,7 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve._getLineWrapSlices(para, ve._getContentWidth()).length, 1, 'Wide viewport unwraps paragraph to 1 row');
 }
 
-// 11. Visual-row ArrowUp, ArrowDown, PageUp, PageDown navigation preserving horizontal pixel X
+// 14. Visual-row ArrowUp, ArrowDown, PageUp, PageDown navigation preserving horizontal pixel X
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -745,7 +1029,7 @@ function parseTranslate3d(transformStr) {
   assert.equal(ed.selectionStart, para.indexOf('bravoooooo') + 3, 'PageUp must move back by viewport visual rows');
 }
 
-// 12. Drag auto-scroll past viewport edges via rAF and cleanup on mouseup / blur / destroy
+// 15. Drag auto-scroll past viewport edges via rAF and cleanup on mouseup / blur / destroy
 {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
@@ -799,7 +1083,7 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve._dragScrollRafId, 0, 'destroy must cancel drag auto-scroll timer');
 }
 
-// 13. 150,000+ character wrapped note preserves full wrapped scroll height when LineGutter.rowsFor returns null
+// 16. 150,000+ character wrapped note preserves full wrapped scroll height when LineGutter.rowsFor returns null
 {
   const env = createFakeEnv();
   const prevLineGutter = global.LineGutter;
@@ -836,7 +1120,7 @@ function parseTranslate3d(transformStr) {
     // Scrolling to the bottom must render the final line
     ed.scrollTop = Math.max(0, ed.scrollHeight - ed.clientHeight);
     env.flushRaf();
-    const visibleTexts = ve._linePool.filter((n) => !n._hidden).map((n) => n.textContent);
+    const visibleTexts = ve.linesEl.children.filter((n) => !n._hidden).map((n) => n.textContent);
     assert.ok(visibleTexts.some((t) => t.startsWith('Line 1799:')), 'Final line 1799 must be reachable at bottom scroll');
   } finally {
     if (prevLineGutter === undefined) delete global.LineGutter;
