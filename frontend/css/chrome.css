@@ -204,10 +204,6 @@ body[data-bars="glass"] #status-bar {
 }
 
 /* Everything that was placed "under the header" is placed under the bar. */
-.preview-badge {
-  top: calc(var(--ov-top) + 7px);
-}
-
 .preview-print-btn {
   top: calc(var(--ov-top) + 5px);
 }
@@ -465,8 +461,7 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     background: Highlight;
   }
 
-  /* The PREVIEW label was a filled pill. */
-  .preview-badge,
+  /* The find-scope label was a filled pill. */
   .find-scope-badge {
     border: 1px solid CanvasText;
   }

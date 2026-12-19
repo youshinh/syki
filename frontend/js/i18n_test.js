@@ -552,17 +552,6 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
     [],
     `Elements with data-i18n must not wrap child element tags (translateDomSubtree overwrites textContent):\n${allViolations.map((v) => `  ${v.file}:${v.line} <${v.tag}${v.id ? ` id="${v.id}"` : ''} data-i18n="${v.key}"> wraps <${v.childTag}>`).join('\n')}`
   );
-
-  // Specifically verify #preview-badge keeps its eye <svg> and inner <span data-i18n="preview">
-  const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
-  const previewBadgeMatch = indexHtml.match(/<div\b[^>]*\bid="preview-badge"[^>]*>([\s\S]*?)<\/div>/);
-  assert.ok(previewBadgeMatch, 'Expected #preview-badge in frontend/index.html');
-  assert.ok(
-    !/\bdata-i18n\s*=/.test(previewBadgeMatch[0].slice(0, previewBadgeMatch[0].indexOf('>') + 1)),
-    '#preview-badge outer <div> must not declare data-i18n'
-  );
-  assert.ok(previewBadgeMatch[1].includes('<svg'), '#preview-badge must keep its eye <svg> icon');
-  assert.match(previewBadgeMatch[1], /<span\b[^>]*\bdata-i18n="preview"[^>]*>/, '#preview-badge must keep data-i18n="preview" on its inner <span>');
 }
 
 // 10. Deferred menu & popover hydration contract: translates both text and title attributes for all locales (en & ja)

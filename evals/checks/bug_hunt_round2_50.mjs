@@ -225,8 +225,9 @@ scenario('R2-25', 'TerminalPane', 'terminal_pane strips ANSI CSI/OSC sequences w
   assert.ok(terminalPaneJs.includes('\\x1b') || terminalPaneJs.includes('\\u001b'));
 });
 
-scenario('R2-26', 'TerminalPane', 'btn-pty-relay guards against < 2 sessions without crashing', () => {
-  const idx = terminalPaneJs.indexOf("wireHeaderBtn('btn-pty-relay'");
+scenario('R2-26', 'TerminalPane', 'relayActiveSessionOutput guards against < 2 sessions without crashing', () => {
+  const idx = terminalPaneJs.indexOf('function relayActiveSessionOutput');
+  assert.ok(idx !== -1, 'relayActiveSessionOutput helper must exist');
   const body = terminalPaneJs.slice(idx, idx + 450);
   assert.ok(body.includes('others.length') || body.includes('if (target)'));
 });
