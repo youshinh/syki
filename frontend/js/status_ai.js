@@ -288,14 +288,8 @@
       const historyBtn = el('button', 'status-ai-settings');
       historyBtn.type = 'button';
       historyBtn.id = 'btn-status-ai-history';
-      const hint = el('span', 'status-ai-esc');
-      const kbd = el('kbd', null, 'Esc');
-      const hintText = el('span');
-      hint.appendChild(kbd);
-      hint.appendChild(hintText);
       foot.appendChild(settings);
       foot.appendChild(historyBtn);
-      foot.appendChild(hint);
 
       pop.appendChild(head);
       pop.appendChild(body);
@@ -332,7 +326,7 @@
       pop.addEventListener('keydown', onPopKey);
       pop.addEventListener('focusout', onFocusOut);
 
-      parts = { body: body, label: label, chip: chip, prediction: prediction, voice: voice, pii: pii, error: error, pausedBox: pausedBox, pausedText: pausedText, pausedBtn: pausedBtn, settings: settings, historyBtn: historyBtn, hintText: hintText };
+      parts = { body: body, label: label, chip: chip, prediction: prediction, voice: voice, pii: pii, error: error, pausedBox: pausedBox, pausedText: pausedText, pausedBtn: pausedBtn, settings: settings, historyBtn: historyBtn };
     }
 
     function drawSwitch(row, on, name, hintText) {
@@ -383,7 +377,6 @@
         parts.historyBtn.classList.toggle('hidden', !hasHistoryAction);
         setText(parts.historyBtn, t('aiPopHistoryBtn'));
       }
-      setText(parts.hintText, t('aiPopClose'));
     }
 
     function controls() {

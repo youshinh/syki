@@ -253,7 +253,6 @@
     aiPopPredictError: "Text prediction failed: {error}",
     aiPopPredictPaused: "Cloud text prediction paused because personal data was detected. Switch to Auto-mask in PII settings to mask automatically.",
     aiPopPiiSettingsBtn: "PII settings",
-    aiPopClose: "close",
     toastAutosaveOn: "Autosave: on",
     toastAutosaveOff: "Autosave: off",
     toastPredictionOn: "Text prediction: on",

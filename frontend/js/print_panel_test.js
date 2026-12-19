@@ -197,8 +197,7 @@ const PP = require('./print_panel.js');
     ['print-summary', 'div'],
     ['print-save', 'button'],
     ['print-system', 'button'],
-    ['print-cancel', 'button'],
-    ['print-close', 'button']
+    ['print-cancel', 'button']
   ];
   for (const [id, tag, cls] of ids) makeEl(id, tag, cls);
 
@@ -317,7 +316,7 @@ const PP = require('./print_panel.js');
     // 5. Closing modal also cleans up dynamic style if afterprint never fired
     byIdMap.get('print-system').onclick();
     assert.ok(byIdMap.get(PP.DYNAMIC_STYLE_ID));
-    byIdMap.get('print-close').onclick();
+    byIdMap.get('print-cancel').onclick();
     assert.strictEqual(byIdMap.get(PP.DYNAMIC_STYLE_ID), undefined, 'modal close removes dynamic style');
 
     // 6. #print-system stays disabled and ignores clicks while host.prepare() is pending, then enables once prepare() settles even if printPreview fails
@@ -342,7 +341,7 @@ const PP = require('./print_panel.js');
     assert.strictEqual(byIdMap.get('print-save').disabled, true, '#print-save stays disabled when printPreview fails');
     byIdMap.get('print-system').onclick();
     assert.strictEqual(systemPrintCalls, 1, 'clicking #print-system after prepare() settles invokes systemPrint');
-    byIdMap.get('print-close').onclick();
+    byIdMap.get('print-cancel').onclick();
 
     console.log('print_panel tests passed');
   } finally {

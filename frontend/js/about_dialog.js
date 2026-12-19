@@ -266,10 +266,8 @@
   function wireStatic(modal) {
     if (modal.getAttribute('data-about-wired') === '1') return;
     modal.setAttribute('data-about-wired', '1');
-    const close = byId('about-close');
     const done = byId('about-done');
     const copy = byId('about-copy');
-    if (close) close.addEventListener('click', function () { closeDialog(); });
     if (done) done.addEventListener('click', function () { closeDialog(); });
     if (copy) copy.addEventListener('click', function () { copyDetails(); });
     // A click on the dim area (not the card) closes it, like the command palette.
