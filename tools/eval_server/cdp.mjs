@@ -124,54 +124,253 @@ export function leftoverProcesses(handle) {
 }
 
 // ---- CDP client ---------------------------------------------------------------------------------
+export const DEFAULT_CDP_TIMEOUT_MS = 20000;
+
+function removeListener(map, method, cb) {
+  const arr = map.get(method);
+  if (!arr) return;
+  const next = arr.filter((f) => f !== cb);
+  if (next.length) map.set(method, next);
+  else map.delete(method);
+}
+
+function createOnceWaiter(owner, method, opts = {}) {
+  const timeoutMs = typeof opts === 'number' ? opts : (opts && opts.timeoutMs ? opts.timeoutMs : 0);
+  if (owner.closed) {
+    const p = Promise.reject(owner.closeError || new Error(`CDP is closed (cannot wait for ${method})`));
+    p.cancel = () => {};
+    return p;
+  }
+  let waiter = null;
+  const promise = new Promise((resolve, reject) => {
+    const cleanup = () => {
+      if (!waiter) return;
+      if (waiter.timer) clearTimeout(waiter.timer);
+      removeListener(owner.listeners, method, waiter.cb);
+      owner.waiters.delete(waiter);
+      waiter = null;
+    };
+    const cb = (params) => {
+      cleanup();
+      resolve(params);
+    };
+    const timer = timeoutMs > 0
+      ? setTimeout(() => {
+          cleanup();
+          reject(new Error(`CDP event "${method}" timed out after ${timeoutMs}ms`));
+        }, timeoutMs)
+      : null;
+    waiter = { method, cb, reject, timer, cleanup };
+    owner.waiters.add(waiter);
+    owner.listeners.set(method, [...(owner.listeners.get(method) || []), cb]);
+  });
+  promise.cancel = () => {
+    if (waiter) waiter.cleanup();
+  };
+  return promise;
+}
+
+export class CDPSession {
+  constructor(parent, sessionId) {
+    this.parent = parent;
+    this.sessionId = sessionId;
+    this.listeners = new Map();
+    this.waiters = new Set();
+    this.closed = false;
+    this.closeError = null;
+  }
+
+  send(method, params = {}, opts = {}) {
+    if (this.closed) {
+      return Promise.reject(this.closeError || new Error(`CDP session closed (cannot send ${method})`));
+    }
+    return this.parent.send(method, params, { ...opts, sessionId: this.sessionId });
+  }
+
+  once(method, opts = {}) {
+    return createOnceWaiter(this, method, opts);
+  }
+
+  _dispatchEvent(method, params) {
+    const cbs = this.listeners.get(method);
+    if (!cbs || !cbs.length) return;
+    for (const cb of [...cbs]) cb(params);
+  }
+
+  _onDisconnect(err) {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeError = err;
+    for (const [id, entry] of [...this.parent.pending.entries()]) {
+      if (entry.sessionId === this.sessionId) {
+        if (entry.timer) clearTimeout(entry.timer);
+        this.parent.pending.delete(id);
+        entry.reject(err);
+      }
+    }
+    for (const waiter of [...this.waiters]) {
+      waiter.cleanup();
+      waiter.reject(err);
+    }
+    this.waiters.clear();
+    this.listeners.clear();
+    this.parent.sessions.delete(this.sessionId);
+  }
+
+  close() {
+    this._onDisconnect(new Error('CDP session closed'));
+  }
+}
+
 export class CDP {
-  constructor(ws) {
+  constructor(ws, { timeoutMs = DEFAULT_CDP_TIMEOUT_MS } = {}) {
     this.ws = ws;
     this.id = 0;
+    this.defaultTimeoutMs = timeoutMs;
     this.pending = new Map();
     this.listeners = new Map();
+    this.waiters = new Set();
+    this.sessions = new Map();
+    this.closed = false;
+    this.closeError = null;
+
     ws.addEventListener('message', (ev) => {
-      const msg = JSON.parse(ev.data);
+      let msg;
+      try {
+        msg = JSON.parse(ev.data);
+      } catch {
+        return;
+      }
       if (msg.id && this.pending.has(msg.id)) {
-        const { resolve, reject } = this.pending.get(msg.id);
+        const entry = this.pending.get(msg.id);
         this.pending.delete(msg.id);
-        if (msg.error) reject(new Error(`${msg.error.message} (${msg.error.code})`));
-        else resolve(msg.result);
+        if (entry.timer) clearTimeout(entry.timer);
+        if (msg.error) entry.reject(new Error(`${msg.error.message} (${msg.error.code})`));
+        else entry.resolve(msg.result);
       } else if (msg.method) {
-        for (const cb of this.listeners.get(msg.method) || []) cb(msg.params);
+        if (msg.sessionId) {
+          const sess = this.sessions.get(msg.sessionId);
+          if (sess) sess._dispatchEvent(msg.method, msg.params);
+        } else {
+          if (msg.method === 'Target.detachedFromTarget' && msg.params && msg.params.sessionId) {
+            const sess = this.sessions.get(msg.params.sessionId);
+            if (sess) sess._onDisconnect(new Error(`CDP target detached (${msg.params.sessionId})`));
+          }
+          const cbs = this.listeners.get(msg.method);
+          if (cbs && cbs.length) {
+            for (const cb of [...cbs]) cb(msg.params);
+          }
+        }
+      }
+    });
+
+    ws.addEventListener('close', (ev) => {
+      const code = ev && ev.code ? ` (code ${ev.code})` : '';
+      const reason = ev && ev.reason ? `: ${ev.reason}` : '';
+      this._failAll(new Error(`CDP websocket closed${code}${reason}`));
+    });
+
+    ws.addEventListener('error', (ev) => {
+      const detail = ev && ev.message ? `: ${ev.message}` : '';
+      this._failAll(new Error(`CDP websocket error${detail}`));
+    });
+  }
+
+  _failAll(err) {
+    if (this.closed) return;
+    this.closed = true;
+    this.closeError = err;
+    for (const entry of this.pending.values()) {
+      if (entry.timer) clearTimeout(entry.timer);
+      entry.reject(err);
+    }
+    this.pending.clear();
+    for (const waiter of [...this.waiters]) {
+      waiter.cleanup();
+      waiter.reject(err);
+    }
+    this.waiters.clear();
+    for (const sess of [...this.sessions.values()]) {
+      sess._onDisconnect(err);
+    }
+    this.sessions.clear();
+  }
+
+  static async connect(wsUrl, { timeoutMs = 15000, commandTimeoutMs = DEFAULT_CDP_TIMEOUT_MS } = {}) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (fn, arg) => {
+        if (settled) return;
+        settled = true;
+        if (timer) clearTimeout(timer);
+        ws.removeEventListener('open', onOpen);
+        ws.removeEventListener('error', onError);
+        ws.removeEventListener('close', onClose);
+        fn(arg);
+      };
+      const onOpen = () => done(resolve);
+      const onError = () => done(reject, new Error('CDP websocket error'));
+      const onClose = () => done(reject, new Error('CDP websocket closed during connect'));
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            try { ws.close(); } catch { /* closed */ }
+            done(reject, new Error(`CDP websocket connect timed out after ${timeoutMs}ms`));
+          }, timeoutMs)
+        : null;
+      ws.addEventListener('open', onOpen, { once: true });
+      ws.addEventListener('error', onError, { once: true });
+      ws.addEventListener('close', onClose, { once: true });
+    });
+    return new CDP(ws, { timeoutMs: commandTimeoutMs });
+  }
+
+  createSession(sessionId) {
+    const sess = new CDPSession(this, sessionId);
+    this.sessions.set(sessionId, sess);
+    return sess;
+  }
+
+  send(method, params = {}, opts = {}) {
+    if (this.closed || (this.ws.readyState !== undefined && this.ws.readyState !== 1)) {
+      return Promise.reject(this.closeError || new Error(`CDP websocket is closed (cannot send ${method})`));
+    }
+    const id = ++this.id;
+    const timeoutMs = opts && opts.timeoutMs !== undefined ? opts.timeoutMs : this.defaultTimeoutMs;
+    const sessionId = opts && opts.sessionId ? opts.sessionId : undefined;
+    return new Promise((resolve, reject) => {
+      const timer = timeoutMs > 0
+        ? setTimeout(() => {
+            if (!this.pending.has(id)) return;
+            this.pending.delete(id);
+            reject(new Error(`CDP command "${method}" timed out after ${timeoutMs}ms`));
+          }, timeoutMs)
+        : null;
+      this.pending.set(id, { resolve, reject, timer, sessionId });
+      try {
+        const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
+        this.ws.send(JSON.stringify(payload));
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        this.pending.delete(id);
+        reject(new Error(`CDP websocket send failed for ${method}: ${err && err.message ? err.message : err}`));
       }
     });
   }
 
-  static async connect(wsUrl) {
-    const ws = new WebSocket(wsUrl);
-    await new Promise((resolve, reject) => {
-      ws.addEventListener('open', resolve, { once: true });
-      ws.addEventListener('error', () => reject(new Error('CDP websocket error')), { once: true });
-    });
-    return new CDP(ws);
+  once(method, opts = {}) {
+    if (this.closed || (this.ws.readyState !== undefined && this.ws.readyState !== 1)) {
+      const p = Promise.reject(this.closeError || new Error(`CDP websocket is closed (cannot wait for ${method})`));
+      p.cancel = () => {};
+      return p;
+    }
+    return createOnceWaiter(this, method, opts);
   }
 
-  send(method, params = {}) {
-    const id = ++this.id;
-    return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
-      this.ws.send(JSON.stringify({ id, method, params }));
-    });
+  close() {
+    this._failAll(new Error('CDP connection closed'));
+    try { this.ws.close(); } catch { /* closed */ }
   }
-
-  once(method) {
-    return new Promise((resolve) => {
-      const cb = (p) => {
-        const arr = this.listeners.get(method) || [];
-        this.listeners.set(method, arr.filter((f) => f !== cb));
-        resolve(p);
-      };
-      this.listeners.set(method, [...(this.listeners.get(method) || []), cb]);
-    });
-  }
-
-  close() { try { this.ws.close(); } catch { /* closed */ } }
 }
 
 const KEYS = {
@@ -230,6 +429,28 @@ export class Page {
     return page;
   }
 
+  static async attachTarget(browserCdp, targetId, media = []) {
+    const { sessionId } = await browserCdp.send('Target.attachToTarget', { targetId, flatten: true });
+    const session = browserCdp.createSession(sessionId);
+    try {
+      await session.send('Page.enable');
+      await session.send('Runtime.enable');
+      await session.send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      const page = new Page(session, null);
+      page.targetId = targetId;
+      page.sessionId = sessionId;
+      await page.setMedia(media);
+      try {
+        const w = await browserCdp.send('Browser.getWindowForTarget', { targetId });
+        page.windowId = w.windowId;
+      } catch { /* windowId optional in headless target contexts */ }
+      return page;
+    } catch (err) {
+      session.close();
+      throw err;
+    }
+  }
+
   // Emulation.setEmulatedMedia REPLACES the whole list each time it is called, so this always sends the base feature plus `media`.
   // The setting belongs to the browser tab, not to a document: it stays across navigations.
   async setMedia(media = []) {
@@ -257,9 +478,20 @@ export class Page {
     return r.result.value;
   }
 
-  async navigate(url) {
-    const loaded = this.cdp.once('Page.loadEventFired');
-    await this.cdp.send('Page.navigate', { url });
+  async navigate(url, { timeoutMs = DEFAULT_CDP_TIMEOUT_MS } = {}) {
+    const loaded = this.cdp.once('Page.loadEventFired', { timeoutMs });
+    loaded.catch(() => {});
+    let res;
+    try {
+      res = await this.cdp.send('Page.navigate', { url }, { timeoutMs });
+    } catch (err) {
+      loaded.cancel?.();
+      throw err;
+    }
+    if (res && res.errorText) {
+      loaded.cancel?.();
+      throw new Error(`Page.navigate failed: ${res.errorText} (${url})`);
+    }
     await loaded;
   }
 
@@ -315,7 +547,12 @@ export class Page {
   async waitFor(expression, { timeout = 8000, interval = 100, label = expression } = {}) {
     const start = Date.now();
     while (Date.now() - start < timeout) {
-      try { if (await this.eval(expression)) return true; } catch { /* page still loading */ }
+      try {
+        if (await this.eval(expression)) return true;
+      } catch (err) {
+        if (this.cdp.closed || (this.cdp.parent && this.cdp.parent.closed)) throw err;
+        /* page still loading */
+      }
       await sleep(interval);
     }
     throw new Error('timed out waiting for: ' + label);

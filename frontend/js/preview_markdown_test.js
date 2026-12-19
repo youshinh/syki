@@ -473,10 +473,11 @@ class MockDocument {
   assert.ok(!html.includes('<script>alert(1)</script>'), 'Raw script tag must remain escaped');
 })();
 
-// ---- CJK-friendly emphasis (** / *) around Japanese punctuation ----
+// ---- CJK-friendly emphasis (* / _ / ~) around Japanese punctuation ----
 {
   const md = newMd();
   PM.installCjkEmphasisRules(md);
+  // Existing `*` / `**` cases
   assert.strictEqual(md.renderInline('あいう**太字テスト**えお'), 'あいう<strong>太字テスト</strong>えお');
   assert.strictEqual(md.renderInline('あいう**テスト（括弧）**えお'), 'あいう<strong>テスト（括弧）</strong>えお');
   assert.strictEqual(md.renderInline('あいう**「テスト」**えお'), 'あいう<strong>「テスト」</strong>えお');
@@ -487,6 +488,43 @@ class MockDocument {
   assert.strictEqual(md.renderInline('2 * 3 * 4'), '2 * 3 * 4');
   assert.strictEqual(md.renderInline('あ　**テスト**　い'), 'あ　<strong>テスト</strong>　い');
   assert.strictEqual(md.renderInline('`**テスト。**`'), '<code>**テスト。**</code>');
+
+  // CJK `~~` strikethrough cases
+  assert.strictEqual(md.renderInline('あいう~~取消線~~えお'), 'あいう<s>取消線</s>えお');
+  assert.strictEqual(md.renderInline('あいう~~「取消」~~えお'), 'あいう<s>「取消」</s>えお');
+  assert.strictEqual(md.renderInline('あいう~~テスト（括弧）~~えお'), 'あいう<s>テスト（括弧）</s>えお');
+  assert.strictEqual(md.renderInline('あいう~~テスト。~~えお'), 'あいう<s>テスト。</s>えお');
+  assert.strictEqual(md.renderInline('Hello~~「取消」~~World'), 'Hello<s>「取消」</s>World');
+  assert.strictEqual(md.renderInline('English~~(補足)~~日本語'), 'English<s>(補足)</s>日本語');
+
+  // CJK `_` and `__` emphasis cases
+  assert.strictEqual(md.renderInline('あいう_斜体_えお'), 'あいう<em>斜体</em>えお');
+  assert.strictEqual(md.renderInline('あいう_「斜体」_えお'), 'あいう<em>「斜体」</em>えお');
+  assert.strictEqual(md.renderInline('あいう__太字__えお'), 'あいう<strong>太字</strong>えお');
+  assert.strictEqual(md.renderInline('あいう__「太字」__えお'), 'あいう<strong>「太字」</strong>えお');
+  assert.strictEqual(md.renderInline('あいう__テスト（括弧）__えお'), 'あいう<strong>テスト（括弧）</strong>えお');
+  assert.strictEqual(md.renderInline('日本語_(補足)_日本語'), '日本語<em>(補足)</em>日本語');
+  assert.strictEqual(md.renderInline('あいう__太字と_斜体_の混在__えお'), 'あいう<strong>太字と<em>斜体</em>の混在</strong>えお');
+
+  // Mixed ASCII/Unicode punctuation spans adjacent to CJK text
+  assert.strictEqual(md.renderInline('English**(補足)**日本語'), 'English<strong>(補足)</strong>日本語');
+  assert.strictEqual(md.renderInline('日本語**(補足)**English'), '日本語<strong>(補足)</strong>English');
+  assert.strictEqual(md.renderInline('English**“重要”**English'), 'English<strong>“重要”</strong>English');
+  // Pure ASCII punctuation span keeps stock CommonMark behavior
+  assert.strictEqual(md.renderInline('foo*(bar)*baz'), 'foo*(bar)*baz');
+
+  // Asymmetric delimiter runs and closing-punctuation opener preservation
+  assert.strictEqual(md.renderInline('あ**「テスト」*い'), 'あ*<em>「テスト」</em>い');
+  assert.strictEqual(md.renderInline('あ*「テスト」**い'), 'あ<em>「テスト」</em>*い');
+  assert.strictEqual(md.renderInline('「テスト」**強調**'), '「テスト」<strong>強調</strong>');
+  assert.strictEqual(md.renderInline('「テスト」**強調**「別」'), '「テスト」<strong>強調</strong>「別」');
+  assert.strictEqual(md.renderInline('あ**「太字」と*「斜体」*の混在**い'), 'あ<strong>「太字」と<em>「斜体」</em>の混在</strong>い');
+
+  // Negative checks: ASCII snake_case, mixed CJK+ASCII snake_case, spaces, and U+3000 full-width spaces
+  assert.strictEqual(md.renderInline('foo_bar_baz'), 'foo_bar_baz');
+  assert.strictEqual(md.renderInline('日本語_foo_bar_日本語'), '日本語_foo_bar_日本語');
+  assert.strictEqual(md.renderInline('日本語**　スペース　**日本語'), '日本語**　スペース　**日本語');
+  assert.strictEqual(md.renderInline('日本語~~　スペース　~~日本語'), '日本語~~　スペース　~~日本語');
 }
 
 console.log('preview_markdown tests passed');

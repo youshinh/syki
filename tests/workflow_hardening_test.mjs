@@ -341,23 +341,77 @@ steps:
     /name:\s*\$\{\{\s*needs\.build-release\.outputs\.release_zip_artifact\s*\}\}/
   );
 
-  // commit-perf-history runs on ubuntu-latest with job-level concurrency and must not request attestation or OIDC write permissions.
+  // commit-perf-history runs on ubuntu-latest with job-level concurrency, must not request attestation or OIDC write permissions,
+  // must mint a SHA-pinned GitHub App token for checkout and gh CLI, must omit [skip ci],
+  // must guard against recursive perf-history push loops, and must capture auto-merge exit status without failing.
   const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
   assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
+  const commitPerfBlock = commitPerfMatch[1];
   assert.match(
-    commitPerfMatch[1],
+    commitPerfBlock,
     /^    runs-on:\s*ubuntu-latest$/m,
     'commit-perf-history must run on ubuntu-latest'
   );
   assert.match(
-    commitPerfMatch[1],
+    commitPerfBlock,
     /^    concurrency:\r?\n      group: perf-history-branch\r?\n      cancel-in-progress: false/m,
     'commit-perf-history must serialize via perf-history-branch concurrency group'
   );
   assert.doesNotMatch(
-    commitPerfMatch[1],
+    commitPerfBlock,
     /(?:id-token|attestations):\s*write/,
     'commit-perf-history must not grant id-token or attestations write permissions'
+  );
+  assert.match(
+    commitPerfBlock,
+    /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
+    'commit-perf-history must pin actions/create-github-app-token to a 40-char commit SHA'
+  );
+  assert.match(
+    commitPerfBlock,
+    /token:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-perf-history must pass the GitHub App token to actions/checkout'
+  );
+  assert.match(
+    commitPerfBlock,
+    /GH_TOKEN:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-perf-history must pass GH_TOKEN from steps.app-token.outputs.token'
+  );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /GH_TOKEN:\s*\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}/,
+    'commit-perf-history must not use github.token for bot PR creation'
+  );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /\[skip ci\]/,
+    'commit-perf-history must not include [skip ci] in its commit message'
+  );
+  for (const guardedFile of [
+    'docs/perf-history.jsonl',
+    'docs/PERF_HISTORY.md',
+    'docs/autotune-history.jsonl',
+    'docs/AUTOTUNE_HISTORY.md',
+  ]) {
+    assert.ok(
+      commitPerfBlock.includes(`'${guardedFile}'`),
+      `commit-perf-history loop guard must cover ${guardedFile}`
+    );
+  }
+  assert.match(
+    commitPerfBlock,
+    /GITHUB_EVENT_NAME[^\n]*=\s*'push'/,
+    'commit-perf-history loop guard must scope skipping to push events'
+  );
+  assert.match(
+    commitPerfBlock,
+    /gh pr merge chore\/perf-history --auto --squash\b/,
+    'commit-perf-history must request squash auto-merge for chore/perf-history'
+  );
+  assert.match(
+    commitPerfBlock,
+    /merge_output="\$\(gh pr merge chore\/perf-history --auto --squash 2>&1\)" \|\| merge_exit=\$\?/,
+    'commit-perf-history must capture optional auto-merge exit status without failing the step'
   );
 
   // publish-release runs on ubuntu-latest, grants least-privilege attestation permissions,
@@ -482,8 +536,23 @@ steps:
   );
   assert.match(
     commitAutotuneBlock,
-    /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/,
-    'commit-autotune must pass GH_TOKEN from github.token'
+    /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
+    'commit-autotune must pin actions/create-github-app-token to a 40-char commit SHA'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /token:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-autotune must pass the GitHub App token to actions/checkout'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /GH_TOKEN:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-autotune must pass GH_TOKEN from steps.app-token.outputs.token'
+  );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /GH_TOKEN:\s*\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}/,
+    'commit-autotune must not use github.token for bot PR creation'
   );
   assert.match(
     commitAutotuneBlock,
@@ -509,6 +578,11 @@ steps:
     commitAutotuneBlock,
     /gh pr merge chore\/weekly-autotune --auto --squash\b/,
     'commit-autotune must request squash auto-merge for chore/weekly-autotune'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /merge_output="\$\(gh pr merge chore\/weekly-autotune --auto --squash 2>&1\)" \|\| merge_exit=\$\?/,
+    'commit-autotune must capture optional auto-merge exit status without failing the step'
   );
   assert.doesNotMatch(
     commitAutotuneBlock,

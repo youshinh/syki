@@ -281,7 +281,7 @@
   function splitMarkdownSections(markdown) {
     const text = String(markdown || '');
     if (!text) {
-      return { sections: [], hasGlobalDefs: false, globalSignature: '', refDefs: [], footnoteDefs: [] };
+      return { sections: [], sectionRanges: [], lineCount: 0, hasGlobalDefs: false, globalSignature: '', refDefs: [], footnoteDefs: [] };
     }
 
     const rawLines = text.split('\n');
@@ -401,7 +401,10 @@
 
     // Second pass: split into stable top-level sections outside fences and block math.
     const sections = [];
+    const sectionRanges = [];
     let start = 0;
+    let sectionStart = -1;
+    let sectionEnd = -1;
     let sectionHasContent = false;
     let activeList = null; // { type, marker } when current section contains a top-level list
 
@@ -410,6 +413,8 @@
       const line = lines[i];
 
       if (inFenceOrMath[i]) {
+        if (!sectionHasContent) sectionStart = i;
+        sectionEnd = i;
         sectionHasContent = true;
         i++;
         continue;
@@ -448,8 +453,14 @@
           const chunk = lines.slice(start, i).join('\n');
           if (chunk.trim() !== '') {
             sections.push(chunk);
+            sectionRanges.push({
+              startLine: sectionStart >= 0 ? sectionStart : start,
+              endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, i - 1)
+            });
           }
           start = j;
+          sectionStart = -1;
+          sectionEnd = -1;
           sectionHasContent = false;
           activeList = null;
         }
@@ -463,8 +474,14 @@
         const chunk = lines.slice(start, i).join('\n');
         if (chunk.trim() !== '') {
           sections.push(chunk);
+          sectionRanges.push({
+            startLine: sectionStart >= 0 ? sectionStart : start,
+            endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, i - 1)
+          });
         }
         start = i;
+        sectionStart = i;
+        sectionEnd = i;
         sectionHasContent = true;
         activeList = null;
         i++;
@@ -472,12 +489,14 @@
       }
 
       if (!sectionHasContent) {
+        sectionStart = i;
         activeList = parseListMarker(line);
       } else if (!activeList && !line.startsWith(' ') && !line.startsWith('\t')) {
         const lm = parseListMarker(line);
         if (lm) activeList = lm;
       }
 
+      sectionEnd = i;
       sectionHasContent = true;
       i++;
     }
@@ -486,11 +505,17 @@
       const tail = lines.slice(start).join('\n');
       if (tail.trim() !== '') {
         sections.push(tail);
+        sectionRanges.push({
+          startLine: sectionStart >= 0 ? sectionStart : start,
+          endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, lineCount - 1)
+        });
       }
     }
 
     return {
       sections: sections,
+      sectionRanges: sectionRanges,
+      lineCount: lineCount,
       hasGlobalDefs: hasGlobalDefs,
       globalSignature: globalSignature,
       refDefs: refDefs,
@@ -886,6 +911,23 @@
     return { html: linkedHtml, footnoteIds: footnoteIds, hit: false };
   }
 
+  function applySectionLineAttrs(el, range) {
+    if (!el || !range || typeof el.setAttribute !== 'function') return;
+    const startStr = String(range.startLine);
+    const endStr = String(range.endLine);
+    if (typeof el.getAttribute === 'function') {
+      if (el.getAttribute('data-source-line') !== startStr) {
+        el.setAttribute('data-source-line', startStr);
+      }
+      if (el.getAttribute('data-source-line-end') !== endStr) {
+        el.setAttribute('data-source-line-end', endStr);
+      }
+    } else {
+      el.setAttribute('data-source-line', startStr);
+      el.setAttribute('data-source-line-end', endStr);
+    }
+  }
+
   function appendFragmentBeforeNotice(container, frag) {
     const notice = findNoticeElement(container);
     if (notice && notice.parentNode === container) {
@@ -897,6 +939,7 @@
 
   function mountSectionBatch(container, st, doc, job, minCount, maxEnd, budgetMs, isInitial) {
     const nextSections = job.nextSections;
+    const nextRanges = job.nextRanges;
     const nextKeys = job.nextKeys;
     const total = nextSections.length;
     const hardEnd = Math.min(total, maxEnd);
@@ -915,6 +958,7 @@
       if (hasHeading) headingsChanged = true;
       const el = doc.createElement('div');
       el.className = 'md-section';
+      applySectionLineAttrs(el, nextRanges ? nextRanges[i] : null);
       el.innerHTML = res.html;
       frag.appendChild(el);
       st.entries.push({ key: nextKeys[i], el: el, hasHeading: hasHeading, footnoteIds: res.footnoteIds });
@@ -1040,6 +1084,7 @@
 
     const split = splitMarkdownSections(rawText);
     const nextSections = split.sections;
+    const nextRanges = split.sectionRanges;
     const sectionKeyPrefix = baseDir + '\0' + split.globalSignature + '\0';
     const nextKeys = nextSections.map(function (s) { return sectionKeyPrefix + s; });
 
@@ -1105,6 +1150,7 @@
         frameId: null,
         nextIndex: 0,
         nextSections: nextSections,
+        nextRanges: nextRanges,
         nextKeys: nextKeys,
         mdInstance: mdInstance,
         baseDir: baseDir,
@@ -1153,6 +1199,9 @@
     const nextMidLen = diff.nextMidEnd - diff.nextMidStart;
 
     if (prevMidLen === 0 && nextMidLen === 0) {
+      for (let i = 0; i < prevEntries.length; i++) {
+        applySectionLineAttrs(prevEntries[i].el, nextRanges[i]);
+      }
       return {
         mode: 'incremental',
         dirtyElements: [],
@@ -1194,6 +1243,7 @@
       if (!res.hit) renderedSections++;
       const hasHeading = htmlHasHeading(res.html);
       if (prevEntry.hasHeading || hasHeading) headingsChanged = true;
+      applySectionLineAttrs(prevEntry.el, nextRanges[nextIdx]);
       prevEntry.el.innerHTML = res.html;
       updatedMidEntries[k] = { key: nextKeys[nextIdx], el: prevEntry.el, hasHeading: hasHeading, footnoteIds: res.footnoteIds };
       dirtyElements.push(prevEntry.el);
@@ -1216,6 +1266,7 @@
         if (hasHeading) headingsChanged = true;
         const el = doc.createElement('div');
         el.className = 'md-section';
+        applySectionLineAttrs(el, nextRanges[nextIdx]);
         el.innerHTML = res.html;
         frag.appendChild(el);
         updatedMidEntries[k] = { key: nextKeys[nextIdx], el: el, hasHeading: hasHeading, footnoteIds: res.footnoteIds };
@@ -1244,6 +1295,14 @@
     const nextEntries = prevEntries
       .slice(0, diff.prefix)
       .concat(updatedMidEntries, prevEntries.slice(diff.prevMidEnd));
+
+    // Refresh source-line anchor attributes on reused prefix/suffix sections without touching innerHTML
+    for (let i = 0; i < diff.prefix; i++) {
+      applySectionLineAttrs(nextEntries[i].el, nextRanges[i]);
+    }
+    for (let i = diff.nextMidEnd; i < nextEntries.length; i++) {
+      applySectionLineAttrs(nextEntries[i].el, nextRanges[i]);
+    }
 
     let dirtySectionCount = dirtyElements.length;
 
@@ -1302,6 +1361,63 @@
     };
   }
 
+  // ---- 5. Section-Anchor Piecewise-Linear Scroll Interpolation -----------------------------
+
+  // Builds a monotonic array of { editorY, previewY } anchor points from section source lines
+  // and their measured preview top offsets (relative to the preview pane's content origin).
+  function buildScrollAnchors(sectionOffsets, editorLineHeight, maxEditorScroll, maxPreviewScroll) {
+    if (!sectionOffsets || sectionOffsets.length === 0 || !(editorLineHeight > 0) || !(maxEditorScroll > 0) || !(maxPreviewScroll > 0)) {
+      return null;
+    }
+    const anchors = [{ editorY: 0, previewY: 0 }];
+    let lastE = 0;
+    let lastP = 0;
+    for (let i = 0; i < sectionOffsets.length; i++) {
+      const item = sectionOffsets[i];
+      if (!item || !Number.isFinite(item.startLine) || !Number.isFinite(item.previewY)) continue;
+      const e = item.startLine * editorLineHeight;
+      const p = item.previewY < 0 ? 0 : item.previewY;
+      if (e <= 0 && p <= 0) continue;
+      if (e >= maxEditorScroll || p >= maxPreviewScroll) break;
+      if (e <= lastE) continue;
+      const clampedP = p < lastP ? lastP : p;
+      anchors.push({ editorY: e, previewY: clampedP });
+      lastE = e;
+      lastP = clampedP;
+    }
+    if (lastE < maxEditorScroll || lastP < maxPreviewScroll) {
+      anchors.push({ editorY: maxEditorScroll, previewY: maxPreviewScroll });
+    }
+    return anchors;
+  }
+
+  // Piecewise-linear interpolation along a monotonic anchor table from `fromKey` to `toKey`.
+  function interpolateScroll(anchors, value, fromKey, toKey) {
+    if (!anchors || anchors.length === 0) return 0;
+    const first = anchors[0];
+    const last = anchors[anchors.length - 1];
+    if (!(value > first[fromKey])) return first[toKey];
+    if (value >= last[fromKey]) return last[toKey];
+
+    let lo = 0;
+    let hi = anchors.length - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >> 1;
+      if (anchors[mid][fromKey] <= value) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+
+    const a = anchors[lo];
+    const b = anchors[hi];
+    const span = b[fromKey] - a[fromKey];
+    if (!(span > 0)) return a[toKey];
+    const t = (value - a[fromKey]) / span;
+    return a[toKey] + t * (b[toKey] - a[toKey]);
+  }
+
   const api = {
     splitMarkdownSections: splitMarkdownSections,
     linkifyVsCodePathsHtml: linkifyVsCodePathsHtml,
@@ -1311,7 +1427,9 @@
     cancelPendingMount: cancelPendingMount,
     hasPendingMount: hasPendingMount,
     flushPendingMount: flushPendingMount,
-    isPaneReusable: isPaneReusable
+    isPaneReusable: isPaneReusable,
+    buildScrollAnchors: buildScrollAnchors,
+    interpolateScroll: interpolateScroll
   };
 
   global.PreviewIncremental = api;
