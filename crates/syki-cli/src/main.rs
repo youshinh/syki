@@ -660,10 +660,33 @@ fn report_failure(message: &str) -> ! {
     exit(2);
 }
 
+fn is_cli_bench_timing_enabled<F>(lookup: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    matches!(
+        lookup("SYKI_CLI_BENCH_TIMING").as_deref().map(str::trim),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+fn format_cli_startup_timing(elapsed_ms: f64) -> String {
+    format!("SYKI_CLI_STARTUP_MS={elapsed_ms:.4}")
+}
+
+fn maybe_report_cli_startup_timing(startup_t0: std::time::Instant) {
+    if is_cli_bench_timing_enabled(|k| std::env::var(k).ok()) {
+        let elapsed_ms = startup_t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("{}", format_cli_startup_timing(elapsed_ms));
+    }
+}
+
 fn main() {
+    let startup_t0 = std::time::Instant::now();
     if let Some(first) = std::env::args().nth(1) {
         if matches!(first.as_str(), "--version" | "-V") {
             println!("syki-cli {}", APP_VERSION);
+            maybe_report_cli_startup_timing(startup_t0);
             return;
         }
         if matches!(first.as_str(), "--help" | "-h") {
@@ -706,6 +729,7 @@ fn main() {
     match action {
         CliAction::Version => {
             println!("syki-cli {}", APP_VERSION);
+            maybe_report_cli_startup_timing(startup_t0);
             exit(0);
         }
         CliAction::Help => {
@@ -1050,5 +1074,31 @@ mod tests {
             assert_eq!(out, "ok");
             assert_eq!(*events.borrow(), vec!["send"]);
         }
+    }
+
+    #[test]
+    fn cli_bench_timing_stays_inactive_when_env_unset_or_blank() {
+        assert!(!is_cli_bench_timing_enabled(|_| None));
+        assert!(!is_cli_bench_timing_enabled(|_| Some(String::new())));
+        assert!(!is_cli_bench_timing_enabled(|_| Some("   ".to_string())));
+        assert!(!is_cli_bench_timing_enabled(|_| Some("0".to_string())));
+        assert!(!is_cli_bench_timing_enabled(|_| Some("false".to_string())));
+    }
+
+    #[test]
+    fn cli_bench_timing_activates_and_formats_when_enabled() {
+        for truthy in ["1", "true", "TRUE", "yes", "YES", " 1 "] {
+            assert!(
+                is_cli_bench_timing_enabled(|k| {
+                    (k == "SYKI_CLI_BENCH_TIMING").then(|| truthy.to_string())
+                }),
+                "expected `{truthy}` to enable CLI bench timing"
+            );
+        }
+        assert_eq!(
+            format_cli_startup_timing(0.12345),
+            "SYKI_CLI_STARTUP_MS=0.1235"
+        );
+        assert_eq!(format_cli_startup_timing(4.5), "SYKI_CLI_STARTUP_MS=4.5000");
     }
 }

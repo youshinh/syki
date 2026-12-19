@@ -277,8 +277,9 @@ jobs:
             $evalJson = powershell -NoProfile -ExecutionPolicy Bypass -File evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest | Out-String
             if ($LASTEXITCODE -ne 0) { throw "rust_and_perf_eval.ps1 exited with $LASTEXITCODE" }
             $evalObj = $evalJson | ConvertFrom-Json
-            Write-Host "CLI cold start (informational): $($evalObj.checks.'cli.cold_start_ms'.detail)"
+            Write-Host "CLI internal startup: $($evalObj.checks.'cli.cold_start_ms'.detail) | OS spawn: $($evalObj.checks.'cli.os_spawn_ms'.detail)"
             foreach ($gate in @(
+              'cli.cold_start_ms',
               'cli.kept_subcommands',
               'cli.pruned_subcommands_rejected',
               'perf.hotkey_wake_ms',
