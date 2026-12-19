@@ -678,8 +678,8 @@ struct LocalConPtyHandles {
     process_handle: Option<isize>,
 }
 
-impl Drop for LocalConPtyHandles {
-    fn drop(&mut self) {
+impl LocalConPtyHandles {
+    fn close_all(&mut self) {
         if let Some(hpcon) = self.hpcon.take() {
             unsafe {
                 ClosePseudoConsole(HPCON(hpcon));
@@ -691,6 +691,42 @@ impl Drop for LocalConPtyHandles {
             }
         }
     }
+}
+
+impl Drop for LocalConPtyHandles {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
+/// Waits for a ConPTY child process to exit, normalizes `STILL_ACTIVE_CODE`,
+/// runs `before_cleanup` (for caller-specific notification ordering), and closes
+/// the ConPTY pseudo-console and process handles under `handles`.
+fn wait_and_cleanup_conpty_process(
+    proc_raw: isize,
+    handles: Option<&Mutex<LocalConPtyHandles>>,
+    before_cleanup: impl FnOnce(),
+) -> u32 {
+    let hproc = HANDLE(proc_raw as *mut _);
+    let mut exit_code = 0u32;
+    unsafe {
+        let _ = WaitForSingleObject(hproc, INFINITE);
+        let _ = GetExitCodeProcess(hproc, &mut exit_code);
+        if exit_code == STILL_ACTIVE_CODE {
+            exit_code = 0;
+        }
+    }
+
+    before_cleanup();
+
+    if let Some(handles) = handles {
+        let mut guard = handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.close_all();
+    }
+
+    exit_code
 }
 
 enum PtyBackend {
@@ -1056,33 +1092,13 @@ impl PtyManager {
         // output pipe so `forward_pty_output` receives EOF instead of blocking
         // indefinitely) and close the process handle once waiting is complete.
         let waiter = std::thread::spawn(move || {
-            let hproc = HANDLE(proc_raw as *mut _);
-            let mut exit_code = 0u32;
-            unsafe {
-                let _ = WaitForSingleObject(hproc, INFINITE);
-                let _ = GetExitCodeProcess(hproc, &mut exit_code);
-                if exit_code == STILL_ACTIVE_CODE {
-                    exit_code = 0;
-                }
-            }
-
-            session_waiter.closed.store(true, Ordering::Release);
-            if let PtyBackend::Local { handles, .. } = &session_waiter.backend {
-                let mut guard = handles
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(hpcon) = guard.hpcon.take() {
-                    unsafe {
-                        ClosePseudoConsole(HPCON(hpcon));
-                    }
-                }
-                if let Some(hproc_raw) = guard.process_handle.take() {
-                    unsafe {
-                        let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
-                    }
-                }
-            }
-            exit_code
+            let handles = match &session_waiter.backend {
+                PtyBackend::Local { handles, .. } => Some(handles),
+                PtyBackend::ElevatedBridge { .. } => None,
+            };
+            wait_and_cleanup_conpty_process(proc_raw, handles, || {
+                session_waiter.closed.store(true, Ordering::Release);
+            })
         });
 
         std::thread::spawn(move || {
@@ -1720,31 +1736,7 @@ fn run_elevated_pty_helper_inner(
     let handles_waiter = Arc::clone(&handles);
     let child_exited_waiter = Arc::clone(&child_exited);
     let waiter = std::thread::spawn(move || {
-        let hproc = HANDLE(proc_raw as *mut _);
-        let mut exit_code = 0u32;
-        unsafe {
-            let _ = WaitForSingleObject(hproc, INFINITE);
-            let _ = GetExitCodeProcess(hproc, &mut exit_code);
-            if exit_code == STILL_ACTIVE_CODE {
-                exit_code = 0;
-            }
-        }
-
-        {
-            let mut guard = handles_waiter
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(hpcon_raw) = guard.hpcon.take() {
-                unsafe {
-                    ClosePseudoConsole(HPCON(hpcon_raw));
-                }
-            }
-            if let Some(hproc_raw) = guard.process_handle.take() {
-                unsafe {
-                    let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
-                }
-            }
-        }
+        let exit_code = wait_and_cleanup_conpty_process(proc_raw, Some(&handles_waiter), || {});
 
         child_exited_waiter.store(true, Ordering::Release);
         unsafe {

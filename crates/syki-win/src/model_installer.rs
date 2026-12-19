@@ -186,6 +186,27 @@ pub fn cleanup_runtime_if_unused(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes a managed local AI feature directory under `data_dir`, migrating any legacy
+/// `llama-server.exe` runtime into `<data_dir>/runtime` if another managed model still
+/// requires it, and cleaning up `<data_dir>/runtime` if no managed models remain.
+pub fn remove_managed_model_dir(
+    data_dir: &Path,
+    feature_subdir: &str,
+    model_file: &str,
+) -> Result<(), String> {
+    let dir = data_dir.join(feature_subdir);
+    if dir.exists() {
+        let model_path = dir.join(model_file);
+        if model_path.is_file() {
+            std::fs::remove_file(&model_path).map_err(|e| e.to_string())?;
+        }
+        preserve_legacy_runtime_if_needed(data_dir, &dir)?;
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    cleanup_runtime_if_unused(data_dir)?;
+    Ok(())
+}
+
 /// Shared atomic installation state for a single offline AI installer module.
 pub struct InstallState {
     in_progress: AtomicBool,

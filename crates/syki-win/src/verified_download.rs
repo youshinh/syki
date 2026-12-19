@@ -5,15 +5,154 @@
 //! Archives are never extracted and temporary files are never returned/retained unless
 //! the full downloaded stream matches the pinned digest.
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use sha2::{Digest, Sha256};
 
 const MAX_IN_MEMORY_PREALLOC_BYTES: usize = 64 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
+const FILE_HASH_CHUNK_BYTES: usize = 64 * 1024;
+
+/// Cached metadata and digest for a previously verified file on disk.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedFileEntry {
+    pub(crate) size: u64,
+    pub(crate) modified: SystemTime,
+    pub(crate) sha256: String,
+}
+
+/// Structured error returned by cached on-disk SHA-256 verification so callers can
+/// preserve their exact user-facing and fail-closed error formats.
+#[derive(Debug)]
+pub(crate) enum FileVerifyError {
+    Stat(std::io::Error),
+    Open(std::io::Error),
+    Read(std::io::Error),
+    Mismatch { expected: String, actual: String },
+}
+
+/// Computes the lowercase hex SHA-256 digest of a file using 64 KiB streaming reads
+/// with `ErrorKind::Interrupted` retries.
+pub(crate) fn sha256_file(path: &Path) -> Result<String, FileVerifyError> {
+    let mut file = std::fs::File::open(path).map_err(FileVerifyError::Open)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; FILE_HASH_CHUNK_BYTES];
+    loop {
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => hasher.update(&buf[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(FileVerifyError::Read(e)),
+        }
+    }
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn read_file_and_sha256(path: &Path) -> Result<(String, Vec<u8>), FileVerifyError> {
+    let mut file = std::fs::File::open(path).map_err(FileVerifyError::Open)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(FileVerifyError::Read)?;
+    let actual = format!("{:x}", Sha256::digest(&bytes));
+    Ok((actual, bytes))
+}
+
+/// Process-local cache of verified `(path -> (size, modified, sha256))` entries.
+pub(crate) struct VerifiedFileCache {
+    entries: Mutex<HashMap<PathBuf, VerifiedFileEntry>>,
+}
+
+impl VerifiedFileCache {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut cache) = self.entries.lock() {
+            cache.clear();
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn lock(
+        &self,
+    ) -> std::sync::LockResult<std::sync::MutexGuard<'_, HashMap<PathBuf, VerifiedFileEntry>>> {
+        self.entries.lock()
+    }
+
+    /// Verifies `path` against `expected_sha256`, reusing a cached digest when both
+    /// file size and `modified` timestamp match.
+    ///
+    /// - Invokes `on_hash_compute` only when a cache miss requires hashing the file.
+    /// - When `return_bytes` is `true` and a cache miss occurs, reads the file once and
+    ///   returns `Ok((sha256, Some(bytes)))`; on cache hit returns `Ok((sha256, None))`.
+    /// - Evicts any stale cache entry for `path` on SHA-256 mismatch.
+    pub(crate) fn verify_file_sha256(
+        &self,
+        path: &Path,
+        expected_sha256: &str,
+        return_bytes: bool,
+        on_hash_compute: impl FnOnce(),
+    ) -> Result<(String, Option<Vec<u8>>), FileVerifyError> {
+        let expected = expected_sha256.trim();
+        let meta = std::fs::metadata(path).map_err(FileVerifyError::Stat)?;
+        let cache_key = meta.modified().ok().map(|modified| (meta.len(), modified));
+
+        if let Some((size, modified)) = cache_key {
+            if let Ok(cache) = self.entries.lock() {
+                if let Some(entry) = cache.get(path) {
+                    if entry.size == size
+                        && entry.modified == modified
+                        && entry.sha256.eq_ignore_ascii_case(expected)
+                    {
+                        return Ok((entry.sha256.clone(), None));
+                    }
+                }
+            }
+        }
+
+        on_hash_compute();
+
+        let (actual_sha, bytes_opt) = if return_bytes {
+            let (sha, bytes) = read_file_and_sha256(path)?;
+            (sha, Some(bytes))
+        } else {
+            (sha256_file(path)?, None)
+        };
+
+        if !expected.eq_ignore_ascii_case(&actual_sha) {
+            if let Ok(mut cache) = self.entries.lock() {
+                cache.remove(path);
+            }
+            return Err(FileVerifyError::Mismatch {
+                expected: expected.to_string(),
+                actual: actual_sha,
+            });
+        }
+
+        if let Some((size, modified)) = cache_key {
+            if let Ok(mut cache) = self.entries.lock() {
+                cache.insert(
+                    path.to_path_buf(),
+                    VerifiedFileEntry {
+                        size,
+                        modified,
+                        sha256: actual_sha.clone(),
+                    },
+                );
+            }
+        }
+
+        Ok((actual_sha, bytes_opt))
+    }
+}
 
 /// Validates that `expected_sha256` is a non-empty 64-character hexadecimal SHA-256 digest.
 pub fn validate_sha256_hex(expected_sha256: &str) -> Result<&str, String> {
@@ -511,6 +650,63 @@ mod tests {
             Some("authorization: bearer hf_secret_test_token".to_string())
         );
         assert_eq!(auths[2], None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verified_file_cache_hits_invalidates_on_mtime_and_evicts_on_mismatch() {
+        let dir = temp_test_dir("file-cache");
+        let file_path = dir.join("artifact.bin");
+        let payload = b"verified-file-cache-payload-0123456789";
+        let expected = sha256_hex(payload);
+        std::fs::write(&file_path, payload).unwrap();
+
+        let cache = VerifiedFileCache::new();
+        let mut computes = 0usize;
+
+        // 1. Cold verify computes hash and optionally returns bytes
+        let (sha1, bytes1) = cache
+            .verify_file_sha256(&file_path, &expected, true, || computes += 1)
+            .unwrap();
+        assert_eq!(sha1, expected);
+        assert_eq!(bytes1.as_deref(), Some(payload.as_slice()));
+        assert_eq!(computes, 1);
+
+        // 2. Warm verify hits cache without re-hashing
+        let (sha2, bytes2) = cache
+            .verify_file_sha256(&file_path, &expected, true, || computes += 1)
+            .unwrap();
+        assert_eq!(sha2, expected);
+        assert!(bytes2.is_none());
+        assert_eq!(computes, 1);
+
+        // 3. Modified timestamp invalidates cache and triggers re-hash
+        let orig_mtime = std::fs::metadata(&file_path).unwrap().modified().unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&file_path)
+            .unwrap()
+            .set_modified(orig_mtime + Duration::from_secs(10))
+            .unwrap();
+        let (sha3, bytes3) = cache
+            .verify_file_sha256(&file_path, &expected, false, || computes += 1)
+            .unwrap();
+        assert_eq!(sha3, expected);
+        assert!(bytes3.is_none());
+        assert_eq!(computes, 2);
+
+        // 4. Mismatch evicts entry from cache
+        let wrong = sha256_hex(b"different-expected-payload");
+        let err = cache
+            .verify_file_sha256(&file_path, &wrong, false, || computes += 1)
+            .unwrap_err();
+        assert!(matches!(err, FileVerifyError::Mismatch { .. }));
+        assert_eq!(computes, 3);
+        assert!(
+            !cache.lock().unwrap().contains_key(&file_path),
+            "mismatch must evict cached entry"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
