@@ -662,6 +662,7 @@
     }
     const activeEd = getActiveEditor();
     if (activeEd) positionCliBar(activeEd);
+    if (typeof syncFloatingToastOffset === 'function') syncFloatingToastOffset();
   }
 
   function scrollEditorAndSyncGutter(editor, targetScroll) {
@@ -11148,11 +11149,14 @@
       floatingToast.setAttribute('aria-hidden', 'true');
       floatingToast.style.bottom = '';
     }
-    if (statMessage && prevText && statMessage.textContent === prevText) {
-      statMessage.textContent = '';
-      statMessage.title = '';
-      statMessage.removeAttribute('data-quiet');
-      statMessage.removeAttribute('data-important');
+    if (statMessage) {
+      statMessage.removeAttribute('data-toast-active');
+      if (prevText && statMessage.textContent === prevText) {
+        statMessage.textContent = '';
+        statMessage.title = '';
+        statMessage.removeAttribute('data-quiet');
+        statMessage.removeAttribute('data-important');
+      }
     }
     restoreStatMessageLive();
 
@@ -11212,27 +11216,33 @@
     }
     const hasActions = actions.length > 0;
     const isInteractive = !!(floatingToast && hasActions && trimmed.length > 0);
-    const keepActiveInteractiveToast = !isInteractive && isInteractiveToastOpen() && (isFocusInsideFloatingToast() || isQuiet);
+    const keepActiveInteractiveToast = !isInteractive && !isImportant && isInteractiveToastOpen();
 
     if (isInteractive) {
       pauseStatMessageLive();
     } else if (!keepActiveInteractiveToast && interactiveToastActive) {
+      const opener = interactiveToastOpener;
+      const hadFocus = isFocusInsideFloatingToast();
       interactiveToastActive = false;
       interactiveToastOpener = null;
       interactiveToastText = '';
       restoreStatMessageLive();
+      if (hadFocus) restoreToastFocus(opener);
     }
+
+    const isZen = document.body && document.body.classList.contains('zen-mode');
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
+    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen)));
+    const toastActive = keepActiveInteractiveToast || shouldFloat;
 
     // The marks first, the text last: the status bar watches the text (css/chrome.css and js/chrome_overlay.js read both).
     if (isQuiet) statMessage.setAttribute('data-quiet', ''); else statMessage.removeAttribute('data-quiet');
     if (isImportant) statMessage.setAttribute('data-important', ''); else statMessage.removeAttribute('data-important');
+    if (toastActive) statMessage.setAttribute('data-toast-active', ''); else statMessage.removeAttribute('data-toast-active');
     statMessage.textContent = text;
     statMessage.title = text;
 
     if (floatingToast && !keepActiveInteractiveToast) {
-      const isZen = document.body && document.body.classList.contains('zen-mode');
-      const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-      const shouldFloat = trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen));
       if (shouldFloat) {
         floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
@@ -11307,11 +11317,15 @@
         statMessage.title = '';
         statMessage.removeAttribute('data-quiet');
         statMessage.removeAttribute('data-important');
+        if (!interactiveToastActive) {
+          statMessage.removeAttribute('data-toast-active');
+        }
         if (floatingToast && !interactiveToastActive) {
           floatingToast.textContent = '';
           floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
           floatingToast.setAttribute('aria-hidden', 'true');
+          floatingToast.style.bottom = '';
         }
       }
     }, duration || 2500);
@@ -28293,6 +28307,64 @@ OUTPUT FORMAT:
         insert: (text) => { if (window.__sykiRPC) window.__sykiRPC.replaceSelection(String(text == null ? '' : text)); },
         openTab: (opts) => (window.__sykiRPC ? window.__sykiRPC.openTab(opts) : null),
       };
+      function createPluginToastBridge(emit, nowFn) {
+        const DEDUPE_MS = 1500;
+        const WINDOW_MS = 5000;
+        const MAX_PER_WINDOW = 3;
+        const MAX_BUCKETS = 64;
+        const getNow = typeof nowFn === 'function' ? nowFn : () => Date.now();
+        const buckets = new Map();
+
+        return function pluginToast(msg, level) {
+          if (typeof emit !== 'function') return;
+          const text = String(msg == null ? '' : msg);
+          if (!text.trim()) return;
+          const isError = level === 'error';
+          const prefixMatch = text.match(/^\[([^\]]{1,64})\]\s*/);
+          const pluginKey = prefixMatch ? prefixMatch[1] : '__default__';
+          const bucketKey = pluginKey + (isError ? ':error' : ':normal');
+          const now = getNow();
+
+          if (buckets.size >= MAX_BUCKETS && !buckets.has(bucketKey)) {
+            for (const [k, b] of buckets.entries()) {
+              if (now - b.lastAt > WINDOW_MS) buckets.delete(k);
+            }
+            if (buckets.size >= MAX_BUCKETS) {
+              const oldestKey = buckets.keys().next().value;
+              if (oldestKey !== undefined) buckets.delete(oldestKey);
+            }
+          }
+
+          let bucket = buckets.get(bucketKey);
+          if (!bucket) {
+            bucket = { lastText: '', lastAt: -Infinity, timestamps: [] };
+            buckets.set(bucketKey, bucket);
+          }
+
+          if (bucket.lastText === text && (now - bucket.lastAt) < DEDUPE_MS) {
+            return;
+          }
+
+          bucket.timestamps = bucket.timestamps.filter((ts) => (now - ts) < WINDOW_MS);
+          if (bucket.timestamps.length >= MAX_PER_WINDOW) {
+            return;
+          }
+
+          bucket.lastText = text;
+          bucket.lastAt = now;
+          bucket.timestamps.push(now);
+          if (isError) {
+            emit(text, 5000, { important: true });
+          } else {
+            emit(text, 3000);
+          }
+        };
+      }
+
+      const pluginToastBridge = createPluginToastBridge((text, duration, opts) => {
+        if (typeof showMessage === 'function') showMessage(text, duration, opts);
+      });
+
       const deps = {
         queryDecision: queryDecisionModel,
         locale: (config && config.general && config.general.language === 'en') ? 'en' : 'ja',
@@ -28303,7 +28375,7 @@ OUTPUT FORMAT:
         replaceSelection: editorAdapter.replaceSelection,
         insertAtCursor: editorAdapter.insert,
         openTab: editorAdapter.openTab,
-        toast: (msg) => { if (typeof showMessage === 'function') showMessage(String(msg || ''), 3000); },
+        toast: pluginToastBridge,
         getTheme: () => (document.body && document.body.classList.contains('look-paper') ? 'paper' : 'ink'),
         mountPanel: (slot, opts) => {
           const panelOpts = (opts && typeof opts === 'object') ? opts : ((slot && typeof slot === 'object') ? slot : {});
