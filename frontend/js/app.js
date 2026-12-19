@@ -27636,15 +27636,6 @@ OUTPUT FORMAT:
     return wb ? wb.openForRpc(opts, rpcFail) : null;
   }
 
-  // Resolves when the pane has no diagram left to draw (a mermaid block is a <pre><code class="language-mermaid"> until it is drawn), or
-  // after waitMs: a diagram that never comes does not stop the printing (it prints as the page shows it).
-  async function waitForDiagrams(pane, waitMs) {
-    const until = Date.now() + waitMs;
-    while (pane.querySelector('pre code.language-mermaid') && Date.now() < until) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
-  }
-
   // RPC print.pdf: a tab's preview as a PDF file. The tab's Markdown preview is shown (the tab that was active and the preview as it was,
   // off, full or side, are put back at the end), prepared the way the printer button does (the pictures loaded, the diagrams drawn
   // light for paper) and printed by the same engine as the print panel (backend.printSavePdf). settings were checked by the Go side
@@ -27667,7 +27658,6 @@ OUTPUT FORMAT:
         rpcFail('invalid_params', 'an HTML page has no print layout: only a Markdown note can be saved as a PDF');
       }
       flushPreviewMountIfPending(previewPane);
-      await waitForDiagrams(previewPane, 4000);
       if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
       if (!window.PrintPanel) await loadScript('js/print_panel.js?v=1.0.1');
       restoreDiagrams = await window.PrintPreview.prepare(previewPane, {
