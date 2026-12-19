@@ -1,4 +1,5 @@
 /target
+/dist
 *.exe
 *.pdb
 node_modules/

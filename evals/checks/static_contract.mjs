@@ -1553,12 +1553,15 @@ function checkRustWorkspace(repoRoot) {
   };
 }
 
-function checkRustStaticPattern(repoRoot, pattern, label) {
+function checkRustStaticPattern(repoRoot, pattern, label, excludePrefixes = []) {
   const cratesDir = path.join(repoRoot, 'crates');
   if (!fs.existsSync(cratesDir)) {
     return { ok: false, status: 'pending', detail: `crates/ not created yet (#01) for ${label}` };
   }
-  const rsFiles = walkFiles(cratesDir, (n) => n.endsWith('.rs') || n === 'Cargo.toml');
+  const rsFiles = walkFiles(cratesDir, (n) => n.endsWith('.rs') || n === 'Cargo.toml').filter((p) => {
+    const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+    return !excludePrefixes.some((prefix) => rel.startsWith(prefix));
+  });
   const hits = [];
   for (const p of rsFiles) {
     const txt = fs.readFileSync(p, 'utf8');
@@ -1962,7 +1965,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'fixtures.v1_valid': checkFixturesValid(repoRoot),
     'rust.workspace_present': checkRustWorkspace(repoRoot),
     'rust.zero_powershell_static': checkRustStaticPattern(repoRoot, /powershell(?:\.exe)?/i, 'powershell'),
-    'rust.zero_macos_static': checkRustStaticPattern(repoRoot, /target_os\s*=\s*"macos"|\b(?:objc|cocoa|core_foundation)\b/i, 'macOS/objc'),
+    'rust.zero_macos_static': checkRustStaticPattern(repoRoot, /target_os\s*=\s*"macos"|\b(?:objc|cocoa|core_foundation)\b/i, 'macOS/objc', ['crates/syki-mac/']),
     ...runWorkflowHardeningChecks(repoRoot),
   };
   const keys = Object.keys(checks);

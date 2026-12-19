@@ -3,62 +3,79 @@
 //! Uses `\\.\pipe\syki-<instance_id>` with a per-session random auth token
 //! stored atomically in `<data_dir>/ipc-session.json`.
 
+#[cfg(windows)]
 use std::fs::OpenOptions;
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use std::io::Read;
+#[cfg(windows)]
 use std::io::{BufRead, BufReader, Write};
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use std::sync::Arc;
+#[cfg(windows)]
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(windows)]
 use windows::core::HSTRING;
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::core::PWSTR;
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::Foundation::{
     CloseHandle, LocalFree, ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, INVALID_HANDLE_VALUE,
 };
+#[cfg(windows)]
 use windows::Win32::Foundation::{
     GetLastError, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT,
 };
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::Security::{
     GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
     TOKEN_USER,
 };
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
 };
+#[cfg(windows)]
 use windows::Win32::System::Pipes::WaitNamedPipeW;
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
     PIPE_WAIT,
 };
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use crate::rpc::RuntimeEnv;
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 use crate::storage::atomic::write_atomic_bytes_nosync;
+
+#[cfg(unix)]
+#[path = "ipc_unix.rs"]
+mod unix;
+
+#[cfg(unix)]
+pub use unix::{allow_set_foreground_for_pid, is_pipe_available, pipe_name_for, send_ipc_request};
+#[cfg(all(unix, feature = "full"))]
+pub use unix::{generate_token, save_ipc_session, IpcPipeServer};
 
 /// Non-blocking `WaitNamedPipeW` timeout (`NMPWAIT_NOWAIT = 1`).
 /// Do NOT pass `0` (`NMPWAIT_USE_DEFAULT_WAIT`), which waits up to the pipe's default timeout (50 ms).
+#[cfg(windows)]
 const NMPWAIT_NOWAIT: u32 = 1;
 
 pub const MAX_IPC_LINE_BYTES: usize = 12 * 1024 * 1024;
@@ -128,6 +145,7 @@ impl IpcReply {
 }
 
 /// Computes the instance-scoped Windows Named Pipe path.
+#[cfg(windows)]
 pub fn pipe_name_for(env: &RuntimeEnv) -> String {
     let clean: String = env
         .instance_id
@@ -153,7 +171,7 @@ pub fn session_file_path(env: &RuntimeEnv) -> PathBuf {
 }
 
 /// Generates a per-process 256-bit cryptographically random hex token via `BCryptGenRandom`.
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 pub fn generate_token() -> String {
     let mut buf = [0u8; 32];
     let status = unsafe { BCryptGenRandom(None, &mut buf, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
@@ -168,12 +186,12 @@ pub fn generate_token() -> String {
     hex
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 pub struct CurrentUserPipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 impl CurrentUserPipeSecurity {
     pub fn new() -> Result<Self, String> {
         unsafe {
@@ -227,7 +245,7 @@ impl CurrentUserPipeSecurity {
     }
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 impl Drop for CurrentUserPipeSecurity {
     fn drop(&mut self) {
         if !self.sd.0.is_null() {
@@ -239,10 +257,10 @@ impl Drop for CurrentUserPipeSecurity {
     }
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 unsafe impl Send for CurrentUserPipeSecurity {}
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
@@ -255,6 +273,7 @@ pub fn load_ipc_session(path: &Path) -> std::io::Result<IpcSession> {
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
+#[cfg(windows)]
 pub fn is_pipe_available(pipe_name: &str) -> bool {
     let pipe_h = HSTRING::from(pipe_name);
     unsafe {
@@ -270,12 +289,14 @@ pub fn is_pipe_available(pipe_name: &str) -> bool {
 
 /// Grants foreground activation permission to the target GUI process (`pid`),
 /// falling back to `ASFW_ANY` if `pid == 0` or the PID-scoped grant fails.
+#[cfg(windows)]
 pub fn allow_set_foreground_for_pid(pid: u32) {
     allow_set_foreground_with(pid, |target| unsafe {
         AllowSetForegroundWindow(target).is_ok()
     });
 }
 
+#[cfg(windows)]
 fn allow_set_foreground_with(pid: u32, mut grant: impl FnMut(u32) -> bool) {
     if pid != 0 && grant(pid) {
         return;
@@ -284,6 +305,7 @@ fn allow_set_foreground_with(pid: u32, mut grant: impl FnMut(u32) -> bool) {
 }
 
 /// Sends a single [`IpcEnvelope`] over the Windows Named Pipe and waits for [`IpcReply`].
+#[cfg(windows)]
 pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, String> {
     const MAX_CONNECT_ATTEMPTS: usize = 5;
     let pipe_h = HSTRING::from(pipe_name);
@@ -336,7 +358,7 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
     serde_json::from_str::<IpcReply>(line.trim()).map_err(|e| format!("invalid ipc reply: {e}"))
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) -> Option<HANDLE> {
     let sa = pipe_sec.as_security_attributes();
     let h = unsafe {
@@ -359,7 +381,7 @@ fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) ->
 }
 
 /// Background Windows Named Pipe listener for single-instance & CLI RPC.
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 pub struct IpcPipeServer {
     pipe_name: String,
     session_path: PathBuf,
@@ -368,7 +390,7 @@ pub struct IpcPipeServer {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 impl IpcPipeServer {
     pub fn start<F>(env: &RuntimeEnv, handler: F) -> Result<Self, String>
     where
@@ -557,7 +579,7 @@ impl IpcPipeServer {
     }
 }
 
-#[cfg(feature = "full")]
+#[cfg(all(windows, feature = "full"))]
 impl Drop for IpcPipeServer {
     fn drop(&mut self) {
         self.stop();
@@ -608,7 +630,7 @@ pub fn build_plugin_rpc_envelope(
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
     use serde_json::json;

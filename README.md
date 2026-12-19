@@ -7,7 +7,7 @@
   <img src="https://img.shields.io/badge/privacy-local--first-71717a?style=flat-square&labelColor=3f3f46" alt="Local-First Privacy">
 </p>
 
-An instant, featherweight Markdown scratchpad for Windows. &nbsp;[日本語](README.ja.md)
+An instant, featherweight Markdown scratchpad for Windows & macOS (Apple Silicon). &nbsp;[日本語](README.ja.md)
 
 <p align="center">
   <img src="img/poster_icon.gif?v=3" width="525" alt="syki">&nbsp;<img src="img/poster_spec.svg" width="305" alt="syki primitives">
@@ -24,26 +24,35 @@ An instant, featherweight Markdown scratchpad for Windows. &nbsp;[日本語](REA
 ### Why syki?
 
 - **Zero lock-in:** Plain `.md` files — a membrane, not a vault.
-- **Extreme speed:** ~300 ms warm start, ~10 ms tray wake (~1 ms QuickCap), ~1 MB detached idle.
+- **Extreme speed:** ~300 ms warm start, ~10 ms tray wake (~1 ms QuickCap), ~1 MB detached idle on Windows; ~1.5 s cold WKWebView shell launch on macOS.
 - **Hackable:** Rust core with customizable `user.css` and `plugins/`.
 
 ---
 
 ### Quick Start
 
-1. **Run:** Download `syki-*.zip` from [Releases](https://github.com/youshinh/syki/releases/latest), then launch `syki.exe`.
-2. **Connect AI:** Add `skills/syki/SKILL.md` to your Agent to configure or extend `syki` via natural language.
+1. **Windows:** Download `syki-v<ver>-windows-x64.zip` from Releases, then launch `syki.exe`.
+2. **macOS (Apple Silicon):** Download `syki-v<ver>-macos-arm64.zip` from Releases, unzip `syki.app`, and launch it (build from source with `bash scripts/build_mac.sh`).
+   - Built-in editor mic input and local STT (**`Haas-ja`** via `speech.cpp` Metal) are supported. For local transcription, install `nyosegawa/speech.cpp` and optionally `brew install ffmpeg`.
+   - Windows-only features (global hotkey Quick Capture popup, Win32 tray, WASAPI meeting audio) are not included yet in the macOS shell (`syki-mac`).
+3. **Connect AI:** Add `skills/syki/SKILL.md` to your Agent to configure or extend `syki` via natural language.
 
 <details>
 <summary>Verify release downloads (SHA-256 & Attestation)</summary>
 
 ```powershell
-# Compare against SHA256SUMS.txt from the same release
+# Windows: compare against SHA256SUMS.txt from the same release
 Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
 
 # Optional: verify GitHub Actions build provenance
 gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
+```
+
+```bash
+# macOS (Apple Silicon)
+shasum -a 256 syki-v<ver>-macos-arm64.zip
+grep macos-arm64 SHA256SUMS.txt
 ```
 </details>
 
