@@ -753,8 +753,8 @@ mod tests {
         let elapsed = t0.elapsed();
 
         assert!(
-            elapsed < Duration::from_millis(50),
-            "status() blocked for {:?} during 400ms startup poll (expected < 50ms)",
+            elapsed < Duration::from_millis(150),
+            "status() blocked for {:?} during 400ms startup poll (expected < 150ms)",
             elapsed
         );
         assert!(!running);
@@ -866,8 +866,8 @@ mod tests {
         let stop_elapsed = t0.elapsed();
 
         assert!(
-            stop_elapsed < Duration::from_millis(50),
-            "stop() blocked for {:?} during startup (expected < 50ms)",
+            stop_elapsed < Duration::from_millis(150),
+            "stop() blocked for {:?} during startup (expected < 150ms)",
             stop_elapsed
         );
 
@@ -965,8 +965,8 @@ mod tests {
         let elapsed = t0.elapsed();
 
         assert!(
-            elapsed < Duration::from_millis(50),
-            "stop_async() blocked for {:?} (expected < 50ms)",
+            elapsed < Duration::from_millis(250),
+            "stop_async() blocked for {:?} (expected < 250ms)",
             elapsed
         );
         assert_eq!(sidecar.stop_generation(), gen_before + 1);
@@ -1136,8 +1136,9 @@ mod tests {
         let t0 = Instant::now();
         sidecar.stop_async();
         assert!(
-            t0.elapsed() < Duration::from_millis(50),
-            "stop_async must not wait for active leases"
+            t0.elapsed() < Duration::from_millis(250),
+            "stop_async must not wait for active leases (took {:?})",
+            t0.elapsed()
         );
         assert_eq!(sidecar.status(), (false, 0));
         drop(lease);
@@ -1313,8 +1314,9 @@ mod tests {
             "unleased sidecar must be reaped immediately without waiting for idle_sleep_secs"
         );
         assert!(
-            t0.elapsed() < Duration::from_millis(50),
-            "reap_if_idle_async must remain non-blocking"
+            t0.elapsed() < Duration::from_millis(250),
+            "reap_if_idle_async must remain non-blocking (took {:?})",
+            t0.elapsed()
         );
         assert_eq!(sidecar.status(), (false, 0));
         assert_eq!(

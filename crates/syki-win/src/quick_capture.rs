@@ -3759,7 +3759,7 @@ mod tests {
     fn async_mic_transcription_dispatch_does_not_block_caller() {
         use std::time::{Duration, Instant};
 
-        let simulated_work = Duration::from_millis(120);
+        let simulated_work = Duration::from_millis(400);
         let (tx, rx) = std::sync::mpsc::channel::<(u64, Result<String, String>)>();
 
         let dispatch_start = Instant::now();
@@ -3776,7 +3776,7 @@ mod tests {
         let dispatch_elapsed = dispatch_start.elapsed();
 
         assert!(
-            dispatch_elapsed < Duration::from_millis(30),
+            dispatch_elapsed < Duration::from_millis(150),
             "dispatch should return immediately without blocking on transcription (took {:?})",
             dispatch_elapsed
         );

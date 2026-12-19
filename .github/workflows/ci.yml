@@ -107,8 +107,87 @@ jobs:
       - name: Rust Clippy Lint
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2
+        with:
+          tool: nextest
+
       - name: Rust Workspace Tests
-        run: cargo test --locked --workspace
+        id: rust-tests
+        run: cargo nextest run --locked --workspace --profile ci
+
+      - name: Publish Rust Test Failure Summary
+        if: failure() && steps.rust-tests.outcome == 'failure'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $junitPath = "target/nextest/ci/junit.xml"
+          if (-not (Test-Path $junitPath)) {
+            $msg = "Rust Workspace Tests failed before producing $junitPath (check compilation or runner errors)."
+            Write-Host "::error title=Rust Test Run Failed::$msg"
+            if ($env:GITHUB_STEP_SUMMARY) {
+              "### Rust Test Failures`n`n$msg" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+            }
+            exit 0
+          }
+          [xml]$xml = Get-Content -Path $junitPath -Raw
+          $failures = @()
+          foreach ($suite in @($xml.testsuites.testsuite)) {
+            if ($null -eq $suite) { continue }
+            $suiteName = [string]$suite.name
+            foreach ($tc in @($suite.testcase)) {
+              if ($null -eq $tc) { continue }
+              $failNode = $tc.failure
+              if ($null -eq $failNode) { $failNode = $tc.error }
+              if ($null -eq $failNode) { continue }
+              $failItem = @($failNode)[0]
+              $testName = [string]$tc.name
+              $msgText = ""
+              if ($failItem -is [System.Xml.XmlElement]) {
+                $msgAttr = [string]$failItem.GetAttribute("message")
+                $innerText = [string]$failItem.InnerText
+                $msgText = ($msgAttr + " " + $innerText).Trim()
+              } else {
+                $msgText = ([string]$failItem).Trim()
+              }
+              if (-not $msgText -and $tc.'system-err') {
+                $msgText = ([string]$tc.'system-err').Trim()
+              }
+              if (-not $msgText -and $tc.'system-out') {
+                $msgText = ([string]$tc.'system-out').Trim()
+              }
+              $singleLine = ($msgText -replace "`r?`n", " " -replace "\s+", " ").Trim()
+              if ($singleLine.Length -gt 400) {
+                $singleLine = $singleLine.Substring(0, 400) + "..."
+              }
+              $failures += [PSCustomObject]@{
+                Suite = $suiteName
+                Name = $testName
+                Message = $singleLine
+              }
+              Write-Host "::error title=Rust Test Fail ($suiteName::$testName)::$singleLine"
+            }
+          }
+          if ($env:GITHUB_STEP_SUMMARY) {
+            $bt = [char]96
+            $md = New-Object System.Collections.Generic.List[string]
+            $md.Add("### Rust Test Failures ($($failures.Count))")
+            $md.Add("")
+            if ($failures.Count -eq 0) {
+              $md.Add("No failing test cases were recorded in ${bt}$junitPath${bt}.")
+            } else {
+              $md.Add("| Binary / Suite | Test | Failure |")
+              $md.Add("| --- | --- | --- |")
+              foreach ($f in $failures) {
+                $safeSuite = $f.Suite.Replace("|", "\|")
+                $safeName = $f.Name.Replace("|", "\|")
+                $safeMsg = $f.Message.Replace("|", "\|")
+                $md.Add("| ${bt}${safeSuite}${bt} | ${bt}${safeName}${bt} | $safeMsg |")
+              }
+            }
+            $md -join "`n" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
+          }
 
       - name: PII Golden Tokenizer Contract
         shell: pwsh

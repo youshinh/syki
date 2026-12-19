@@ -1,0 +1,15 @@
+[profile.ci]
+# Print failing tests immediately as they occur, and summarize at the end.
+failure-output = "immediate-final"
+# Run the full suite even after a failure so JUnit XML captures every failing test.
+fail-fast = false
+# Warn on slow tests after 30s and terminate hung tests after 2 periods (60s).
+slow-timeout = { period = "30s", terminate-after = 2 }
+# Detect leaked child processes or inherited handles after test exit.
+leak-timeout = "2s"
+
+[profile.ci.junit]
+path = "junit.xml"
+report-name = "syki-ci"
+store-success-output = false
+store-failure-output = true
