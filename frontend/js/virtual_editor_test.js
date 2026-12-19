@@ -1666,4 +1666,60 @@ function parseTranslate3d(transformStr) {
   }
 }
 
-console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+)');
+// 22. Virtualized find-match highlight layer (bounded DOM pool, active match distinction, huge note, clear on edit/close)
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  // Build a >200k-char note (exceeding CHAR_MIRROR_FULL_LIMIT) with 3,000 matches
+  const lines = Array.from({ length: 3000 }, (_, i) => `Line ${String(i).padStart(4, '0')}: target phrase ` + 'x'.repeat(55));
+  const hugeNote = lines.join('\n');
+  assert.ok(hugeNote.length > 200000, 'test note should exceed CHAR_MIRROR_FULL_LIMIT');
+  ed.value = hugeNote;
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  assert.ok(ve.findLayerEl && ve.findLayerEl.className === 'syki-ve-find-matches', 'findLayerEl should be mounted');
+  assert.ok(ed.children.indexOf(ve.findLayerEl) < ed.children.indexOf(ve.linesEl), 'findLayerEl must sit behind linesEl');
+
+  // Collect all 3,000 match ranges
+  const matches = [];
+  for (let i = 0; i < 3000; i++) {
+    const start = ve.buffer.lineColToOffset(i, 11);
+    matches.push({ start, end: start + 6 });
+  }
+
+  ed.setSearchMatches(matches, 2);
+  const visibleRectsTop = ve._findPool.filter((el) => el.style.display !== 'none');
+  const maxExpectedVisible = 20 + 2 * VirtualEditor.OVERSCAN_LINES + 4;
+  assert.ok(visibleRectsTop.length >= 20 && visibleRectsTop.length <= maxExpectedVisible,
+    `Expected visible find rects in [20, ${maxExpectedVisible}], got ${visibleRectsTop.length}`);
+  assert.ok(ve._findPool.length <= maxExpectedVisible, `Find pool must stay bounded: ${ve._findPool.length}`);
+
+  const activeRectsTop = visibleRectsTop.filter((el) => el.className.includes('syki-ve-find-rect-active'));
+  assert.equal(activeRectsTop.length, 1, 'Exactly one active match rect should be highlighted');
+  assert.ok(activeRectsTop[0].className.includes('find-match-rect'), 'Active match rect preserves .find-match-rect');
+
+  // Scroll to middle (line 1500) and update active index -> pool recycles without growing unboundedly
+  ed.scrollTop = Math.round(1500 * 22.4);
+  ed.setSearchMatches(matches, 1505);
+  const visibleRectsMid = ve._findPool.filter((el) => el.style.display !== 'none');
+  assert.ok(visibleRectsMid.length >= 20 && visibleRectsMid.length <= maxExpectedVisible);
+  assert.ok(ve._findPool.length <= maxExpectedVisible, `Find pool must stay bounded after scroll: ${ve._findPool.length}`);
+  assert.equal(visibleRectsMid.filter((el) => el.className.includes('syki-ve-find-rect-active')).length, 1);
+
+  // Buffer mutation clears stale find highlights
+  ve.applyTransaction(0, 0, '!', { dispatchInput: false });
+  env.flushRaf();
+  assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'Buffer edit clears stale find highlights');
+  assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
+
+  // Re-apply and clear via setSearchMatches([], -1)
+  ed.setSearchMatches(matches, 1505);
+  assert.ok(ve._findPool.filter((el) => el.style.display !== 'none').length > 0);
+  ed.setSearchMatches([], -1);
+  assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'setSearchMatches([], -1) clears all match highlights');
+}
+
+console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer)');

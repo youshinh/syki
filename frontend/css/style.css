@@ -1871,6 +1871,26 @@ body[data-view="pair"] .secondary-editor-pane {
   text-underline-offset: 2px;
 }
 
+.syki-ve-find-matches {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.syki-ve-find-rect {
+  position: absolute;
+  background: var(--preview-find-match-bg);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.syki-ve-find-rect-active {
+  background: var(--accent-active-bg);
+  box-shadow: 0 0 0 1px var(--accent-hover);
+}
+
 .syki-ve-selection {
   position: absolute;
   top: 0;
@@ -4660,12 +4680,14 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   cursor: default;
 }
 
-.find-replace-bar.is-preview-scope .find-input-wrap {
+.find-replace-bar.is-preview-scope .find-input-wrap,
+.find-replace-bar.has-scope-badge .find-input-wrap {
   flex: 1 1 230px;
   min-width: 170px;
 }
 
-.find-replace-bar.is-preview-scope .find-input-wrap input {
+.find-replace-bar.is-preview-scope .find-input-wrap input,
+.find-replace-bar.has-scope-badge .find-input-wrap input {
   padding-right: 124px;
 }
 
