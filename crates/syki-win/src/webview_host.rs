@@ -954,13 +954,149 @@ fn dispatch_rpc_message(raw_json: &str, handler: &dyn Fn(&RpcRequest) -> RpcResp
     }
 }
 
+fn skip_json_ws(bytes: &[u8], i: &mut usize) {
+    while let Some(&b) = bytes.get(*i) {
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            *i += 1;
+        } else {
+            break;
+        }
+    }
+}
+
+/// Scans a JSON string starting at the opening `"` and returns
+/// `(inner_start, inner_end, has_escape)`, advancing `i` past the closing `"`.
+fn scan_json_string(bytes: &[u8], i: &mut usize) -> Option<(usize, usize, bool)> {
+    if bytes.get(*i) != Some(&b'"') {
+        return None;
+    }
+    *i += 1;
+    let start = *i;
+    let mut has_escape = false;
+    while let Some(&b) = bytes.get(*i) {
+        match b {
+            b'\\' => {
+                has_escape = true;
+                *i += 2;
+                if *i > bytes.len() {
+                    return None;
+                }
+            }
+            b'"' => {
+                let end = *i;
+                *i += 1;
+                return Some((start, end, has_escape));
+            }
+            _ => {
+                *i += 1;
+            }
+        }
+    }
+    None
+}
+
+/// Skips any JSON value starting at `i` without allocating a `serde_json::Value` tree.
+fn skip_json_value(bytes: &[u8], i: &mut usize) -> bool {
+    match bytes.get(*i) {
+        Some(b'"') => scan_json_string(bytes, i).is_some(),
+        Some(b'{' | b'[') => {
+            let mut depth = 1_usize;
+            *i += 1;
+            while depth > 0 {
+                match bytes.get(*i) {
+                    None => return false,
+                    Some(b'"') => {
+                        if scan_json_string(bytes, i).is_none() {
+                            return false;
+                        }
+                    }
+                    Some(b'{' | b'[') => {
+                        depth += 1;
+                        *i += 1;
+                    }
+                    Some(b'}' | b']') => {
+                        depth -= 1;
+                        *i += 1;
+                    }
+                    Some(_) => {
+                        *i += 1;
+                    }
+                }
+            }
+            true
+        }
+        Some(b'}' | b']' | b',' | b':') | None => false,
+        Some(_) => {
+            while let Some(&b) = bytes.get(*i) {
+                if matches!(b, b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']') {
+                    break;
+                }
+                *i += 1;
+            }
+            true
+        }
+    }
+}
+
+/// Extracts only the top-level `"method"` string from a raw JSON RPC message
+/// without building a `serde_json::Value` tree for `"params"`.
+fn extract_rpc_method(raw_json: &str) -> Option<String> {
+    let bytes = raw_json.as_bytes();
+    let mut i = 0;
+    skip_json_ws(bytes, &mut i);
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    loop {
+        skip_json_ws(bytes, &mut i);
+        if bytes.get(i) == Some(&b'}') {
+            return None;
+        }
+        let (key_start, key_end, key_escaped) = scan_json_string(bytes, &mut i)?;
+        let is_method = if key_escaped {
+            serde_json::from_str::<String>(&raw_json[key_start - 1..key_end + 1])
+                .ok()
+                .as_deref()
+                == Some("method")
+        } else {
+            &raw_json[key_start..key_end] == "method"
+        };
+        skip_json_ws(bytes, &mut i);
+        if bytes.get(i) != Some(&b':') {
+            return None;
+        }
+        i += 1;
+        skip_json_ws(bytes, &mut i);
+        if is_method {
+            let (val_start, val_end, val_escaped) = scan_json_string(bytes, &mut i)?;
+            return if val_escaped {
+                serde_json::from_str::<String>(&raw_json[val_start - 1..val_end + 1]).ok()
+            } else {
+                Some(raw_json[val_start..val_end].to_string())
+            };
+        }
+        if !skip_json_value(bytes, &mut i) {
+            return None;
+        }
+        skip_json_ws(bytes, &mut i);
+        match bytes.get(i) {
+            Some(b',') => {
+                i += 1;
+            }
+            Some(b'}') => return None,
+            _ => return None,
+        }
+    }
+}
+
 fn spawn_rpc_workers(
     count: usize,
     rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
     event_queue: Arc<Mutex<VecDeque<String>>>,
     notify: Arc<dyn Fn() + Send + Sync>,
-) -> mpsc::Sender<RpcRequest> {
-    let (tx, rx) = mpsc::channel::<RpcRequest>();
+) -> mpsc::Sender<String> {
+    let (tx, rx) = mpsc::channel::<String>();
     let shared_rx = Arc::new(Mutex::new(rx));
     for _ in 0..count {
         let rx = Arc::clone(&shared_rx);
@@ -968,18 +1104,25 @@ fn spawn_rpc_workers(
         let q = Arc::clone(&event_queue);
         let notify = Arc::clone(&notify);
         std::thread::spawn(move || loop {
-            let req = {
+            let raw_json = {
                 let guard = rx.lock().unwrap_or_else(|e| e.into_inner());
                 match guard.recv() {
                     Ok(msg) => msg,
                     Err(_) => break,
                 }
             };
-            let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rpc(&req))) {
-                Ok(r) => r,
-                Err(_) => RpcResponse::err(&req.id, "internal rpc error"),
+            let reply_json = match serde_json::from_str::<RpcRequest>(&raw_json) {
+                Ok(req) => {
+                    let resp = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        rpc(&req)
+                    })) {
+                        Ok(r) => r,
+                        Err(_) => RpcResponse::err(&req.id, "internal rpc error"),
+                    };
+                    serialize_rpc_response(&resp)
+                }
+                Err(err) => invalid_rpc_request_json(&err),
             };
-            let reply_json = serialize_rpc_response(&resp);
             q.lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(reply_json);
@@ -995,11 +1138,11 @@ fn spawn_rpc_workers(
 /// 2 interactive search workers spawned lazily on the first [`RpcLane::Search`] call, and
 /// 4 blocking workers spawned lazily on the first [`RpcLane::Blocking`] call.
 struct RpcWorkerPool {
-    fast_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
-    session_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
-    io_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
-    search_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
-    blocking_tx: Mutex<Option<mpsc::Sender<RpcRequest>>>,
+    fast_tx: Mutex<Option<mpsc::Sender<String>>>,
+    session_tx: Mutex<Option<mpsc::Sender<String>>>,
+    io_tx: Mutex<Option<mpsc::Sender<String>>>,
+    search_tx: Mutex<Option<mpsc::Sender<String>>>,
+    blocking_tx: Mutex<Option<mpsc::Sender<String>>>,
     rpc_handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync>,
     lane_classifier: RpcLaneClassifier,
     event_queue: Arc<Mutex<VecDeque<String>>>,
@@ -1032,72 +1175,87 @@ impl RpcWorkerPool {
         }
     }
 
-    /// Parses `raw_json` into [`RpcRequest`] once and routes it to the fast, session, io, search, or blocking lane.
-    /// Malformed JSON enqueues the exact `invalid rpc request:` error envelope immediately.
-    fn submit_raw(&self, raw_json: &str) {
-        match serde_json::from_str::<RpcRequest>(raw_json) {
-            Ok(req) => match (self.lane_classifier)(req.method.as_str()) {
-                RpcLane::Fast => {
-                    let mut slot = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
-                    let tx = slot.get_or_insert_with(|| {
-                        spawn_rpc_workers(
-                            FAST_RPC_WORKERS,
-                            Arc::clone(&self.rpc_handler),
-                            Arc::clone(&self.event_queue),
-                            Arc::clone(&self.notify),
-                        )
-                    });
-                    let _ = tx.send(req);
-                }
-                RpcLane::Session => {
-                    let mut slot = self.session_tx.lock().unwrap_or_else(|e| e.into_inner());
-                    let tx = slot.get_or_insert_with(|| {
-                        spawn_rpc_workers(
-                            SESSION_RPC_WORKERS,
-                            Arc::clone(&self.rpc_handler),
-                            Arc::clone(&self.event_queue),
-                            Arc::clone(&self.notify),
-                        )
-                    });
-                    let _ = tx.send(req);
-                }
-                RpcLane::Io => {
-                    let mut slot = self.io_tx.lock().unwrap_or_else(|e| e.into_inner());
-                    let tx = slot.get_or_insert_with(|| {
-                        spawn_rpc_workers(
-                            IO_RPC_WORKERS,
-                            Arc::clone(&self.rpc_handler),
-                            Arc::clone(&self.event_queue),
-                            Arc::clone(&self.notify),
-                        )
-                    });
-                    let _ = tx.send(req);
-                }
-                RpcLane::Search => {
-                    let mut slot = self.search_tx.lock().unwrap_or_else(|e| e.into_inner());
-                    let tx = slot.get_or_insert_with(|| {
-                        spawn_rpc_workers(
-                            SEARCH_RPC_WORKERS,
-                            Arc::clone(&self.rpc_handler),
-                            Arc::clone(&self.event_queue),
-                            Arc::clone(&self.notify),
-                        )
-                    });
-                    let _ = tx.send(req);
-                }
-                RpcLane::Blocking => {
-                    let mut slot = self.blocking_tx.lock().unwrap_or_else(|e| e.into_inner());
-                    let tx = slot.get_or_insert_with(|| {
-                        spawn_rpc_workers(
-                            BLOCKING_RPC_WORKERS,
-                            Arc::clone(&self.rpc_handler),
-                            Arc::clone(&self.event_queue),
-                            Arc::clone(&self.notify),
-                        )
-                    });
-                    let _ = tx.send(req);
-                }
-            },
+    fn send_to_lane(&self, lane: RpcLane, raw_json: String) {
+        match lane {
+            RpcLane::Fast => {
+                let mut slot = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
+                let tx = slot.get_or_insert_with(|| {
+                    spawn_rpc_workers(
+                        FAST_RPC_WORKERS,
+                        Arc::clone(&self.rpc_handler),
+                        Arc::clone(&self.event_queue),
+                        Arc::clone(&self.notify),
+                    )
+                });
+                let _ = tx.send(raw_json);
+            }
+            RpcLane::Session => {
+                let mut slot = self.session_tx.lock().unwrap_or_else(|e| e.into_inner());
+                let tx = slot.get_or_insert_with(|| {
+                    spawn_rpc_workers(
+                        SESSION_RPC_WORKERS,
+                        Arc::clone(&self.rpc_handler),
+                        Arc::clone(&self.event_queue),
+                        Arc::clone(&self.notify),
+                    )
+                });
+                let _ = tx.send(raw_json);
+            }
+            RpcLane::Io => {
+                let mut slot = self.io_tx.lock().unwrap_or_else(|e| e.into_inner());
+                let tx = slot.get_or_insert_with(|| {
+                    spawn_rpc_workers(
+                        IO_RPC_WORKERS,
+                        Arc::clone(&self.rpc_handler),
+                        Arc::clone(&self.event_queue),
+                        Arc::clone(&self.notify),
+                    )
+                });
+                let _ = tx.send(raw_json);
+            }
+            RpcLane::Search => {
+                let mut slot = self.search_tx.lock().unwrap_or_else(|e| e.into_inner());
+                let tx = slot.get_or_insert_with(|| {
+                    spawn_rpc_workers(
+                        SEARCH_RPC_WORKERS,
+                        Arc::clone(&self.rpc_handler),
+                        Arc::clone(&self.event_queue),
+                        Arc::clone(&self.notify),
+                    )
+                });
+                let _ = tx.send(raw_json);
+            }
+            RpcLane::Blocking => {
+                let mut slot = self.blocking_tx.lock().unwrap_or_else(|e| e.into_inner());
+                let tx = slot.get_or_insert_with(|| {
+                    spawn_rpc_workers(
+                        BLOCKING_RPC_WORKERS,
+                        Arc::clone(&self.rpc_handler),
+                        Arc::clone(&self.event_queue),
+                        Arc::clone(&self.notify),
+                    )
+                });
+                let _ = tx.send(raw_json);
+            }
+        }
+    }
+
+    /// Peeks the top-level `"method"` field without allocating a `serde_json::Value` tree
+    /// and routes the raw JSON string to the fast, session, io, search, or blocking lane
+    /// for full parsing and execution on a worker thread.
+    /// Malformed JSON or requests missing `"method"` enqueue the exact `invalid rpc request:` error envelope.
+    fn submit_raw(&self, raw_json: impl Into<String>) {
+        let raw_json = raw_json.into();
+        if let Some(method) = extract_rpc_method(&raw_json) {
+            let lane = (self.lane_classifier)(method.as_str());
+            self.send_to_lane(lane, raw_json);
+            return;
+        }
+        match serde_json::from_str::<RpcRequest>(&raw_json) {
+            Ok(req) => {
+                let lane = (self.lane_classifier)(req.method.as_str());
+                self.send_to_lane(lane, raw_json);
+            }
             Err(err) => {
                 let reply_json = invalid_rpc_request_json(&err);
                 self.event_queue
@@ -3587,11 +3745,11 @@ fn finish_attach_webview_controller(
                     if raw_json.contains("\"resolveDroppedFilePaths\"") {
                         let paths = extract_additional_file_paths(&args);
                         if let Some(rewritten) = inject_resolved_dropped_paths(&raw_json, &paths) {
-                            rpc_pool.submit_raw(&rewritten);
+                            rpc_pool.submit_raw(rewritten);
                             return Ok(());
                         }
                     }
-                    rpc_pool.submit_raw(&raw_json);
+                    rpc_pool.submit_raw(raw_json);
                 }
                 Ok(())
             })),
@@ -5228,7 +5386,7 @@ mod tests {
         }
 
         fn submit(&self, id: &str, method: &str) {
-            self.pool.submit_raw(&format!(
+            self.pool.submit_raw(format!(
                 r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
             ));
         }
@@ -5526,7 +5684,7 @@ mod tests {
             ("sess-3", "saveSessionDelta"),
             ("sess-4", "saveSessionDeltaSync"),
         ] {
-            pool.submit_raw(&format!(
+            pool.submit_raw(format!(
                 r#"{{"id":"{id}","method":"{method}","params":[]}}"#
             ));
         }
@@ -5685,9 +5843,93 @@ mod tests {
             "fast-only traffic must keep the io worker pool uninitialized"
         );
         assert!(
+            !pool.has_search_pool(),
+            "fast-only traffic must keep the search worker pool uninitialized"
+        );
+        assert!(
             !pool.has_blocking_pool(),
             "fast-only traffic must keep the blocking worker pool uninitialized"
         );
+    }
+
+    #[test]
+    fn extract_rpc_method_handles_field_order_large_params_and_escaped_strings() {
+        let large_blob = "x".repeat(256 * 1024);
+
+        // Method before large params.
+        let before =
+            format!(r#"{{"id":"1","method":"saveSessionDelta","params":["{large_blob}"]}}"#);
+        assert_eq!(
+            extract_rpc_method(&before).as_deref(),
+            Some("saveSessionDelta")
+        );
+
+        // Method after large params containing nested objects, fake method keys, and escaped quotes/backslashes.
+        let after = format!(
+            r#"{{ "id": "2", "params": [{{"method": "fakeNested", "text": "quote \" and backslash \\\" and braces {{}} [] {large_blob}"}}, 42, true, null], "method": "transcribeAudioAsync" }}"#
+        );
+        assert_eq!(
+            extract_rpc_method(&after).as_deref(),
+            Some("transcribeAudioAsync")
+        );
+
+        // Escaped method key and escaped characters inside method value.
+        let escaped = r#"{"id":"3","meth\u006fd":"processDroppedMedia"}"#;
+        assert_eq!(
+            extract_rpc_method(escaped).as_deref(),
+            Some("processDroppedMedia")
+        );
+        let escaped_val = r#"{"id":"4","method":"custom\"Method"}"#;
+        assert_eq!(
+            extract_rpc_method(escaped_val).as_deref(),
+            Some("custom\"Method")
+        );
+
+        // Missing, non-string, non-object, or malformed inputs return None.
+        assert_eq!(extract_rpc_method(r#"{"id":"5","params":[]}"#), None);
+        assert_eq!(extract_rpc_method(r#"{"id":"6","method":123}"#), None);
+        assert_eq!(extract_rpc_method(r#"["not","an","object"]"#), None);
+        assert_eq!(extract_rpc_method("{not json"), None);
+    }
+
+    #[test]
+    fn worker_parsed_malformed_json_after_valid_method_emits_exact_error_envelope() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, notify_rx) = new_notify_channel();
+
+        let pool = RpcWorkerPool::new(
+            Arc::new(default_tracer_handler),
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        // Valid top-level "method" routes to the fast worker, which fails full RpcRequest parsing.
+        let raw_truncated = r#"{"id":"1","method":"getAppVersion","params":[1, 2"#;
+        pool.submit_raw(raw_truncated);
+
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("worker emits invalid rpc request envelope");
+
+        let queued = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("error envelope queued");
+        let expected = dispatch_rpc_message(raw_truncated, &default_tracer_handler);
+        assert_eq!(queued, expected);
+
+        let parsed: RpcResponse = serde_json::from_str(&queued).expect("valid error envelope");
+        assert!(!parsed.ok);
+        assert!(parsed
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("invalid rpc request:"));
+        assert!(!pool.has_io_pool());
+        assert!(!pool.has_search_pool());
+        assert!(!pool.has_blocking_pool());
     }
 
     #[test]
@@ -5727,7 +5969,7 @@ mod tests {
             ("warm-search", "mSearch"),
             ("warm-blocking", "mBlocking"),
         ] {
-            pool.submit_raw(&format!(
+            pool.submit_raw(format!(
                 r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
             ));
             notify_rx
@@ -5781,7 +6023,7 @@ mod tests {
                 ("blocking", "mBlocking"),
             ] {
                 let id = format!("reattach-{cycle}-{suffix}");
-                pool.submit_raw(&format!(
+                pool.submit_raw(format!(
                     r#"{{"id":"{id}","method":"{method}","params":{{}}}}"#
                 ));
                 notify_rx

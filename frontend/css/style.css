@@ -1685,13 +1685,22 @@ body[data-view="pair"] .secondary-editor-pane {
   white-space: pre;
   user-select: none;
   overflow: hidden;
-}
-#line-numbers {
   contain: layout style paint;
 }
-#line-numbers > div:not(.result-accent) {
+#line-numbers > div:not(.result-accent):not(.syki-gutter-viewport) {
   content-visibility: auto;
   contain-intrinsic-size: auto 22400px;
+}
+.syki-gutter-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 100%;
+  padding: 0 6px;
+  pointer-events: none;
+  contain: layout style size;
+  will-change: transform;
 }
 
 /* The bars of result blocks (updateResultAccent in app.js): one overlay per gutter, made only when the note has a
@@ -1844,6 +1853,7 @@ body[data-view="pair"] .secondary-editor-pane {
   left: 0;
   right: 0;
   pointer-events: none;
+  contain: layout style;
   will-change: transform;
 }
 
@@ -1852,6 +1862,7 @@ body[data-view="pair"] .secondary-editor-pane {
   word-wrap: break-word;
   overflow-wrap: break-word;
   tab-size: inherit;
+  contain: layout style;
 }
 
 .syki-ve-comp {
@@ -7435,6 +7446,46 @@ body.tabs-pinned[data-view="agent"] .secondary-agent-pane {
   display: none;
 }
 
+.agent-preset-guidance-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.agent-preset-guidance-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 4px;
+  border: 1px solid var(--border-button);
+  background-color: var(--bg-btn);
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.agent-preset-guidance-btn:hover {
+  background-color: var(--bg-btn-hover);
+  color: var(--text-active);
+}
+
+.agent-preset-guidance-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.agent-preset-guidance-btn.hidden {
+  display: none;
+}
+
 .agent-dir-list {
   display: flex;
   flex-direction: column;
@@ -7767,6 +7818,11 @@ body.tabs-pinned[data-view="agent"] .agent-mermaid-bar {
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--bg-tab);
+  color: var(--text-muted);
+}
+
+.agent-history-unavailable {
+  border: 1px solid var(--border-color);
   color: var(--text-muted);
 }
 

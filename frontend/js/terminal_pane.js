@@ -5,8 +5,8 @@
   const RECENT_DIRS_KEY = 'syki.pty.recentDirs.v1';
   const MAX_RECENT_DIRS = 6;
   const DEFAULT_PRESETS = [
-    { id: 'cc', label: 'Claude Code', short: 'cc', installCmd: 'npm install -g @anthropic-ai/claude-code' },
-    { id: 'codex', label: 'Codex', short: 'codex', installCmd: 'npm install -g @openai/codex' },
+    { id: 'cc', label: 'Claude Code', short: 'cc', installCmd: 'npm install -g @anthropic-ai/claude-code', copyableCmd: 'npm install -g @anthropic-ai/claude-code' },
+    { id: 'codex', label: 'Codex', short: 'codex', installCmd: 'npm install -g @openai/codex', copyableCmd: 'npm install -g @openai/codex' },
     { id: 'agy', label: 'Agy', short: 'agy', installCmd: 'Install Antigravity (agy) CLI on PATH' },
     { id: 'shell', label: 'PowerShell', short: 'ps' },
     { id: 'cmd', label: 'CMD', short: 'cmd' }
@@ -1083,8 +1083,9 @@
       return '';
     }
 
-    async function ensureAvailablePresets() {
-      if (Array.isArray(availablePresetsCache)) return availablePresetsCache;
+    async function ensureAvailablePresets(opts) {
+      const force = !!(opts && opts.force);
+      if (!force && Array.isArray(availablePresetsCache)) return availablePresetsCache;
       const backend = d.backend || (win && win.backend);
       if (backend && typeof backend.ptyAvailablePresets === 'function') {
         try {
@@ -1105,7 +1106,7 @@
           }
         } catch (_) {}
       }
-      return null;
+      return Array.isArray(availablePresetsCache) ? availablePresetsCache : null;
     }
 
     async function resolvePreferredAgentPreset(explicit) {
@@ -1617,7 +1618,7 @@
 
       const fetchAvail = () => {
         try {
-          return Promise.resolve(ensureAvailablePresets()).catch(() => null);
+          return Promise.resolve(ensureAvailablePresets({ force: true })).catch(() => null);
         } catch (_) {
           return Promise.resolve(null);
         }
@@ -1650,14 +1651,19 @@
       ]);
       if (renderGen !== launcherRenderSeq || !launcherEl) return;
 
-      const hasKnownAvailability = Array.isArray(avail);
-      const isPresetAvailable = (presetId) => !hasKnownAvailability || avail.indexOf(presetId) >= 0;
+      let currentAvail = avail;
+      const hasKnownAvailability = () => Array.isArray(currentAvail);
+      const isPresetAvailable = (presetId) => {
+        if (!hasKnownAvailability()) return true;
+        const cleanId = String(presetId || '').trim().replace(/^admin:/i, '');
+        return currentAvail.indexOf(cleanId) >= 0;
+      };
       if (!userPickedPreset) {
         const cfgPreset = normalizeAgentPreset(typeof d.getDefaultAgent === 'function' ? d.getDefaultAgent() : '');
         if (cfgPreset && isPresetAvailable(cfgPreset)) {
           selectedPreset = cfgPreset;
-        } else if (hasKnownAvailability && avail.length > 0 && !isPresetAvailable(selectedPreset)) {
-          selectedPreset = pickFirstAvailablePreset(avail) || avail[0];
+        } else if (hasKnownAvailability() && currentAvail.length > 0 && !isPresetAvailable(selectedPreset)) {
+          selectedPreset = pickFirstAvailablePreset(currentAvail) || currentAvail[0];
         }
       }
 
@@ -1757,24 +1763,38 @@
         pendingPromptBannerEl = pendingBanner;
       }
 
-      const resumeButtons = [];
+      const resumeItems = [];
       let startBtn = null;
+      let recheckBtn = null;
+      let checkingPresets = false;
+      let copyResetTimer = null;
       let currentRetryFn = null;
 
       const setLauncherBusy = (busy, mode, activeBtn) => {
         if (startBtn) {
           const unavailable = !isPresetAvailable(selectedPreset || 'shell');
           startBtn.disabled = !!busy || unavailable;
+          if (typeof startBtn.setAttribute === 'function') {
+            startBtn.setAttribute('aria-disabled', startBtn.disabled ? 'true' : 'false');
+          }
           startBtn.textContent = (busy && mode === 'start')
             ? t('agentLauncherStarting', 'Starting...')
             : t('agentLaunch', 'Launch');
         }
-        for (let i = 0; i < resumeButtons.length; i++) {
-          const rb = resumeButtons[i];
-          rb.disabled = !!busy;
+        for (let i = 0; i < resumeItems.length; i++) {
+          const item = resumeItems[i];
+          const rb = item.btn;
+          const unavailable = !isPresetAvailable(item.entry.preset);
+          rb.disabled = !!busy || unavailable;
+          if (typeof rb.setAttribute === 'function') {
+            rb.setAttribute('aria-disabled', rb.disabled ? 'true' : 'false');
+          }
           rb.textContent = (busy && mode === 'resume' && rb === activeBtn)
             ? t('agentLauncherResuming', 'Resuming...')
             : t('agentResumeBtn', 'Resume');
+        }
+        if (recheckBtn) {
+          recheckBtn.disabled = !!busy || checkingPresets;
         }
         retryBtn.disabled = !!busy;
       };
@@ -1786,9 +1806,11 @@
         }
       };
 
-      const showBannerError = (err, retryFn, presetId) => {
-        const classified = classifyStartupError(err, presetId, t);
-        errorMsgEl.textContent = classified.message;
+      const showBannerError = (err, retryFn, presetId, directMessage) => {
+        const msg = (typeof directMessage === 'string' && directMessage)
+          ? directMessage
+          : classifyStartupError(err, presetId, t).message;
+        errorMsgEl.textContent = msg;
         currentRetryFn = typeof retryFn === 'function' ? retryFn : null;
         if (retryBtn.classList && typeof retryBtn.classList.toggle === 'function') {
           retryBtn.classList.toggle('hidden', !currentRetryFn);
@@ -1866,14 +1888,120 @@
       presetGuideMsg.className = 'agent-preset-guidance-msg';
       const presetGuideCmd = doc.createElement('code');
       presetGuideCmd.className = 'agent-preset-guidance-cmd';
+      const presetGuideActions = doc.createElement('div');
+      presetGuideActions.className = 'agent-preset-guidance-actions';
+      const copyInstallBtn = doc.createElement('button');
+      copyInstallBtn.type = 'button';
+      copyInstallBtn.className = 'btn-secondary agent-preset-guidance-btn hidden';
+      if (copyInstallBtn.classList && typeof copyInstallBtn.classList.add === 'function') {
+        copyInstallBtn.classList.add('hidden');
+      }
+      copyInstallBtn.textContent = t('agentPresetCopyCmd', 'Copy');
+      recheckBtn = doc.createElement('button');
+      recheckBtn.type = 'button';
+      recheckBtn.className = 'btn-secondary agent-preset-guidance-btn';
+      recheckBtn.textContent = t('agentPresetRecheck', 'Re-check');
+      presetGuideActions.appendChild(copyInstallBtn);
+      presetGuideActions.appendChild(recheckBtn);
       presetGuideEl.appendChild(presetGuideMsg);
       presetGuideEl.appendChild(presetGuideCmd);
+      presetGuideEl.appendChild(presetGuideActions);
+
+      const clearCopyFeedback = () => {
+        if (copyResetTimer) {
+          clearTimeout(copyResetTimer);
+          copyResetTimer = null;
+        }
+        copyInstallBtn.textContent = t('agentPresetCopyCmd', 'Copy');
+      };
+
+      let currentCopyableCmd = '';
+      copyInstallBtn.onclick = async () => {
+        if (!currentCopyableCmd) return;
+        const ok = await copyText(currentCopyableCmd);
+        if (renderGen !== launcherRenderSeq || !launcherEl || !ok) return;
+        if (copyResetTimer) {
+          clearTimeout(copyResetTimer);
+          copyResetTimer = null;
+        }
+        copyInstallBtn.textContent = t('agentPresetCopied', 'Copied');
+        copyResetTimer = setTimeout(() => {
+          copyResetTimer = null;
+          if (renderGen !== launcherRenderSeq || !launcherEl) return;
+          copyInstallBtn.textContent = t('agentPresetCopyCmd', 'Copy');
+        }, 1600);
+        if (copyResetTimer && typeof copyResetTimer.unref === 'function') {
+          copyResetTimer.unref();
+        }
+      };
+
+      const presetBtnRefs = [];
+
+      const syncHistoryAvailabilityUI = () => {
+        for (let i = 0; i < resumeItems.length; i++) {
+          const item = resumeItems[i];
+          const availForRow = isPresetAvailable(item.entry.preset);
+          if (availForRow) {
+            item.stateEl.className = 'agent-history-badge';
+            if (item.stateEl.classList && typeof item.stateEl.classList.remove === 'function') {
+              item.stateEl.classList.remove('agent-history-unavailable');
+            }
+            item.stateEl.textContent = item.entry.status === 'dormant'
+              ? t('agentDormantBadge', 'dormant')
+              : t('agentClosedBadge', 'closed');
+          } else {
+            item.stateEl.className = 'agent-history-badge agent-history-unavailable';
+            if (item.stateEl.classList && typeof item.stateEl.classList.add === 'function') {
+              item.stateEl.classList.add('agent-history-unavailable');
+            }
+            item.stateEl.textContent = notInstalledText;
+          }
+          item.btn.disabled = !!startingSession || !availForRow;
+          if (typeof item.btn.setAttribute === 'function') {
+            item.btn.setAttribute('aria-disabled', item.btn.disabled ? 'true' : 'false');
+          }
+        }
+      };
+
+      const syncPresetButtonsUI = () => {
+        const known = hasKnownAvailability();
+        for (let i = 0; i < presetBtnRefs.length; i++) {
+          const ref = presetBtnRefs[i];
+          const isActive = selectedPreset === ref.preset.id;
+          const isAvailable = isPresetAvailable(ref.preset.id);
+          ref.btn.className = 'agent-preset-btn' + (isActive ? ' active' : '') + (!isAvailable ? ' unavailable' : '');
+          if (ref.btn.classList && typeof ref.btn.classList.toggle === 'function') {
+            ref.btn.classList.toggle('active', isActive);
+            ref.btn.classList.toggle('unavailable', !isAvailable);
+          }
+          ref.btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+          if (known) {
+            ref.btn.setAttribute('data-available', isAvailable ? 'true' : 'false');
+          }
+          if (!isAvailable) {
+            if (!ref.statusEl) {
+              const statusEl = doc.createElement('span');
+              statusEl.className = 'agent-preset-status';
+              statusEl.textContent = notInstalledText;
+              ref.btn.appendChild(statusEl);
+              ref.statusEl = statusEl;
+            }
+          } else if (ref.statusEl) {
+            if (typeof ref.btn.removeChild === 'function') {
+              ref.btn.removeChild(ref.statusEl);
+            }
+            ref.statusEl = null;
+          }
+        }
+      };
 
       const syncPresetAvailabilityUI = () => {
         const currentId = selectedPreset || 'shell';
         const available = isPresetAvailable(currentId);
         const found = DEFAULT_PRESETS.find((item) => item.id === currentId);
         const presetLabel = found ? found.label : currentId;
+        clearCopyFeedback();
+        currentCopyableCmd = (!available && found && found.copyableCmd) ? found.copyableCmd : '';
         if (!available) {
           presetGuideMsg.textContent = t(
             'agentPresetUnavailableGuide',
@@ -1891,16 +2019,55 @@
               presetGuideCmd.classList.add('hidden');
             }
           }
+          if (currentCopyableCmd) {
+            if (copyInstallBtn.classList && typeof copyInstallBtn.classList.remove === 'function') {
+              copyInstallBtn.classList.remove('hidden');
+            }
+            copyInstallBtn.setAttribute('aria-label', `${t('agentPresetCopyCmd', 'Copy')} ${currentCopyableCmd}`);
+          } else if (copyInstallBtn.classList && typeof copyInstallBtn.classList.add === 'function') {
+            copyInstallBtn.classList.add('hidden');
+          }
           if (presetGuideEl.classList && typeof presetGuideEl.classList.remove === 'function') {
             presetGuideEl.classList.remove('hidden');
           }
-        } else if (presetGuideEl.classList && typeof presetGuideEl.classList.add === 'function') {
-          presetGuideEl.classList.add('hidden');
+        } else {
+          if (copyInstallBtn.classList && typeof copyInstallBtn.classList.add === 'function') {
+            copyInstallBtn.classList.add('hidden');
+          }
+          if (presetGuideEl.classList && typeof presetGuideEl.classList.add === 'function') {
+            presetGuideEl.classList.add('hidden');
+          }
         }
         if (startBtn) {
           startBtn.disabled = startingSession || !available;
           if (typeof startBtn.setAttribute === 'function') {
             startBtn.setAttribute('aria-disabled', startBtn.disabled ? 'true' : 'false');
+          }
+        }
+      };
+
+      recheckBtn.onclick = async () => {
+        if (checkingPresets || startingSession) return;
+        const wasUnavailable = !isPresetAvailable(selectedPreset || 'shell');
+        checkingPresets = true;
+        recheckBtn.disabled = true;
+        recheckBtn.textContent = t('agentPresetChecking', 'Checking...');
+        try {
+          const nextAvail = await ensureAvailablePresets({ force: true });
+          if (renderGen !== launcherRenderSeq || !launcherEl) return;
+          if (Array.isArray(nextAvail)) {
+            currentAvail = nextAvail;
+          }
+        } finally {
+          if (renderGen !== launcherRenderSeq || !launcherEl) return;
+          checkingPresets = false;
+          recheckBtn.disabled = startingSession;
+          recheckBtn.textContent = t('agentPresetRecheck', 'Re-check');
+          syncPresetButtonsUI();
+          syncPresetAvailabilityUI();
+          syncHistoryAvailabilityUI();
+          if (wasUnavailable && isPresetAvailable(selectedPreset || 'shell') && startBtn && !startBtn.disabled && typeof startBtn.focus === 'function') {
+            startBtn.focus();
           }
         }
       };
@@ -1911,38 +2078,30 @@
         const isActive = selectedPreset === p.id;
         const isAvailable = isPresetAvailable(p.id);
         btn.className = 'agent-preset-btn' + (isActive ? ' active' : '') + (!isAvailable ? ' unavailable' : '');
+        if (btn.classList && typeof btn.classList.toggle === 'function') {
+          btn.classList.toggle('active', isActive);
+          btn.classList.toggle('unavailable', !isAvailable);
+        }
         btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
-        if (hasKnownAvailability) {
+        if (hasKnownAvailability()) {
           btn.setAttribute('data-available', isAvailable ? 'true' : 'false');
         }
         const nameEl = doc.createElement('span');
         nameEl.className = 'agent-preset-name';
         nameEl.textContent = p.label;
         btn.appendChild(nameEl);
+        let statusEl = null;
         if (!isAvailable) {
-          const statusEl = doc.createElement('span');
+          statusEl = doc.createElement('span');
           statusEl.className = 'agent-preset-status';
           statusEl.textContent = notInstalledText;
           btn.appendChild(statusEl);
         }
+        presetBtnRefs.push({ preset: p, btn, statusEl });
         btn.onclick = () => {
           selectedPreset = p.id;
           userPickedPreset = true;
-          const all = typeof cliRow.querySelectorAll === 'function'
-            ? cliRow.querySelectorAll('.agent-preset-btn')
-            : (cliRow.children || []);
-          for (let i = 0; i < all.length; i++) {
-            if (all[i].classList && typeof all[i].classList.remove === 'function') {
-              all[i].classList.remove('active');
-            }
-            if (typeof all[i].setAttribute === 'function') {
-              all[i].setAttribute('aria-pressed', 'false');
-            }
-          }
-          if (btn.classList && typeof btn.classList.add === 'function') {
-            btn.classList.add('active');
-          }
-          btn.setAttribute('aria-pressed', 'true');
+          syncPresetButtonsUI();
           syncPresetAvailabilityUI();
         };
         cliRow.appendChild(btn);
@@ -2049,8 +2208,9 @@
           const resumeText = t('agentResumeBtn', 'Resume');
           hBtn.textContent = resumeText;
           hBtn.setAttribute('aria-label', `${resumeText} ${sessionSummary}`);
-          resumeButtons.push(hBtn);
+          resumeItems.push({ entry, btn: hBtn, stateEl: hState });
           hBtn.onclick = async () => {
+            if (!isPresetAvailable(entry.preset)) return;
             await runLauncherStart('resume', hBtn, entry.preset, () => startSession(entry.preset, entry.dir, {
               explicitId: entry.id,
               label: entry.label || '',
@@ -2061,6 +2221,7 @@
           hRow.appendChild(hBtn);
           histList.appendChild(hRow);
         });
+        syncHistoryAvailabilityUI();
         card.appendChild(histList);
       }
 
@@ -2088,6 +2249,8 @@
         if (!backend || typeof backend.ptyPickFolder !== 'function') return;
         try {
           const picked = await backend.ptyPickFolder();
+          if (renderGen !== launcherRenderSeq || !launcherEl) return;
+          clearBannerError();
           if (picked) {
             selectedDir = picked;
             if (!seen[picked]) {
@@ -2096,7 +2259,15 @@
             }
             renderDirs();
           }
-        } catch (_) {}
+        } catch (err) {
+          if (renderGen !== launcherRenderSeq || !launcherEl) return;
+          const baseMsg = t('agentErrPickFolder', 'Could not open the folder picker.');
+          const detail = (err && typeof err === 'object' && err.message)
+            ? String(err.message).trim()
+            : String(err == null ? '' : err).trim();
+          const fullMsg = detail ? `${baseMsg} (${detail})` : baseMsg;
+          showBannerError(err, () => browseBtn.onclick(), null, fullMsg);
+        }
       };
       actions.appendChild(browseBtn);
 
