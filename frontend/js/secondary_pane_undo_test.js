@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const TabUndoHistory = require('./tab_undo_history.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
 function extractAddEventListenerStatement(src, marker) {
   const start = src.indexOf(marker);

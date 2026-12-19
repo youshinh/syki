@@ -5,7 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 const FirstRun = require('./first_run.js');
 
 const IS_LLM_CONFIGURED_SRC = extractSlice(
@@ -35,7 +35,7 @@ const SETUP_BUTTON_HANDLER_SRC = extractSlice(
 const CHOICE_HANDLERS_SRC = extractSlice(
   APP_SRC,
   'function setInlineLiteInstallUi(opts) {',
-  '// --- Command bar (Ctrl+E):'
+  '// end ai choice handlers'
 );
 
 const ON_LITE_INSTALL_SRC = extractSlice(
@@ -447,7 +447,7 @@ function createHarness(opts = {}) {
   {
     const inlinePromptHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'inline-prompt-bar.html'), 'utf8');
     const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     assert.match(inlinePromptHtml, /id="btn-ai-choice-lite"[^>]*>Install syki-lite \(~2\.5 GB\)<\/button>/);
     assert.match(settingsHtml, /id="btn-lite-install"[^>]*>モデルをダウンロード \(約2\.5 GB\)<\/button>/);
     assert.match(i18nSrc, /aiChoiceLite:\s*"Install syki-lite \(~2\.5 GB\)"/);

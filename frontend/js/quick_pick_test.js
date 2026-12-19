@@ -9,7 +9,7 @@ const DocOutline = require('./doc_outline.js');
 
 console.log('=== quick_pick (app.js) ===');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
 function extractQuickPickSlice(src) {
   const startMarker = '  // --- Quick Pick Palette & Fast Fuzzy Search (Ctrl+Shift+P / Ctrl+P) ---';

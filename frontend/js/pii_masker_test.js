@@ -564,7 +564,7 @@ console.log('pii_masker_test: all assertions passed');
   const path = require('node:path');
   const vm = require('node:vm');
   const I18N = vm.runInNewContext(
-    ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\n;I18N;',
+    ['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\n;I18N;',
     {}
   );
 

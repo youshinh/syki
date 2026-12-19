@@ -19,14 +19,24 @@ function scenario(id, domain, title, fn) {
   }
 }
 
-const appJs = fs.readFileSync(path.join(ROOT, 'frontend/js/app.js'), 'utf8');
+function readTreeConcat(dirPath, ext) {
+  const out = [];
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) out.push(readTreeConcat(full, ext));
+    else if (entry.name.endsWith(ext)) out.push(fs.readFileSync(full, 'utf8'));
+  }
+  return out.join('\n');
+}
+
+const appJs = fs.readFileSync(path.join(ROOT, 'frontend/js/app.js'), 'utf8') + '\n' + readTreeConcat(path.join(ROOT, 'frontend/js/features'), '.js');
 const indexHtml = fs.readFileSync(path.join(ROOT, 'frontend/index.html'), 'utf8');
 const i18nJs = fs.readFileSync(path.join(ROOT, 'frontend/js/i18n.js'), 'utf8');
 const terminalPaneJs = fs.readFileSync(path.join(ROOT, 'frontend/js/terminal_pane.js'), 'utf8');
 const searchWorkbenchJs = fs.readFileSync(path.join(ROOT, 'frontend/js/search_workbench.js'), 'utf8');
 const searchRs = fs.readFileSync(path.join(ROOT, 'crates/syki-core/src/search.rs'), 'utf8');
 const scrapRs = fs.readFileSync(path.join(ROOT, 'crates/syki-core/src/storage/scrap.rs'), 'utf8');
-const rpcDispatchRs = fs.readFileSync(path.join(ROOT, 'crates/syki-win/src/rpc_dispatch.rs'), 'utf8');
+const rpcDispatchRs = readTreeConcat(path.join(ROOT, 'crates/syki-win/src/rpc_dispatch'), '.rs');
 const llmRs = fs.readFileSync(path.join(ROOT, 'crates/syki-win/src/llm.rs'), 'utf8');
 const shellPipeRs = fs.readFileSync(path.join(ROOT, 'crates/syki-win/src/shell_pipe.rs'), 'utf8');
 

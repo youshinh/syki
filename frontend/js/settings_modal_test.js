@@ -332,7 +332,7 @@ function makeAutoDocHarness(config, extra = {}) {
 
   // 10. savePersistentConfig strips legacy flat scrap keys before serializing, and app.js has no legacy scrap shims
   {
-    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname).replace(/\r\n/g, '\n');
     assert.ok(!appSrc.includes('legacyScrapSettings'), 'legacyScrapSettings shim is removed from app.js');
     assert.ok(!appSrc.includes('config.scrap_dir ='), 'Settings save does not dual-write config.scrap_dir');
     assert.ok(!appSrc.includes('|| config.scrap_dir'), 'openSettings does not fall back to config.scrap_dir');
@@ -861,8 +861,8 @@ function makeAutoDocHarness(config, extra = {}) {
 
     const i18nSrc = [
       fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8'),
-      fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8'),
-      fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8'),
+      ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.en.js')).sort().map(f => fs.readFileSync(path.join(__dirname, 'i18n', f), 'utf8')),
+      ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.ja.js')).sort().map(f => fs.readFileSync(path.join(__dirname, 'i18n', f), 'utf8')),
     ].join('\n');
     const i18nCtx = {};
     require('vm').runInNewContext(i18nSrc + '\nthis.I18N = I18N;', i18nCtx);

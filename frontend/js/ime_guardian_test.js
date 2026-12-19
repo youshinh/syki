@@ -557,7 +557,7 @@ function assertParityEverywhere(guardian, text, label) {
 })();
 
 (function appIntegrationTwoStepUndoAndVirtualEditorSync() {
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
   function extractListenerBlock(src, marker) {
     const start = src.indexOf(marker);

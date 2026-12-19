@@ -159,7 +159,7 @@ check('summarizeDiff: computes line additions, deletions, char delta, and up to 
   assert.strictEqual(bigDiff.previewLines.length, 3);
 });
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 const windowRestoredSrc = extractSlice(
   appSrc,
   '  let windowRestoreVerifyTimer = null;',

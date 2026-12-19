@@ -650,6 +650,31 @@ fn main() {
             next_idx += 1;
             continue;
         }
+        if url_path == "/js/i18n_ja.js" {
+            let i18n_dir = frontend_root.join("js").join("i18n");
+            println!("cargo:rerun-if-changed={}", i18n_dir.display());
+            let mut domain_files: Vec<PathBuf> = fs::read_dir(&i18n_dir)
+                .unwrap_or_else(|err| panic!("failed to read {}: {err}", i18n_dir.display()))
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.ends_with(".ja.js"))
+                })
+                .collect();
+            domain_files.sort();
+            let mut assembled = String::new();
+            for p in &domain_files {
+                println!("cargo:rerun-if-changed={}", p.display());
+                let src = fs::read_to_string(p)
+                    .unwrap_or_else(|err| panic!("failed to read {}: {err}", p.display()));
+                assembled.push_str(&minify_js(&src));
+                assembled.push_str(";\n");
+            }
+            emit_asset(next_idx, &url_path, mime, assembled.as_bytes(), None);
+            next_idx += 1;
+            continue;
+        }
         let raw_bytes = fs::read(&abs_path).expect("read asset bytes");
         if should_minify_standalone_js(&url_path) {
             if let Ok(src) = std::str::from_utf8(&raw_bytes) {

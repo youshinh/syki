@@ -1,0 +1,205 @@
+// Pruned files, HTML IDs, JS symbols, and CSS selector checks.
+import fs from 'node:fs';
+import path from 'node:path';
+import { collectFrontendCssFiles, collectFrontendHtmlFiles, walkFiles } from './common.mjs';
+
+const DELETED_PRUNED_JS_FILES = [
+  'frontend/js/agent_risk.js', 'frontend/js/agent_risk_test.js',
+  'frontend/js/auto_selector.js', 'frontend/js/auto_selector_test.js',
+  'frontend/js/config_pack.js', 'frontend/js/config_pack_test.js',
+  'frontend/js/jev_action.js', 'frontend/js/jev_action_test.js',
+  'frontend/js/lessons.js', 'frontend/js/lessons_test.js',
+  'frontend/js/mermaid_repair.js',
+  'frontend/js/slot_agent.js', 'frontend/js/slot_agent_test.js',
+  'frontend/js/slot_snippets.js', 'frontend/js/slot_snippets_test.js',
+  'frontend/js/speech_stream.js', 'frontend/js/speech_stream_worklet.js', 'frontend/js/speech_stream_test.js',
+  'frontend/js/tag_edit.js', 'frontend/js/tag_edit_test.js',
+];
+
+const PRUNED_HTML_IDS = [
+  'btn-mobile-drop', 'jev-action-panel', 'stat-gitsync', 'pack-modal',
+  'mobile-drop-modal', 'cf-bridge-qr-modal', 'tag-pick-modal',
+  'deep-search-modal', 'lesson-modal', 'local-ai-card', 'cfg-ocr-on-device',
+  'btn-scraps-deep', 'ctx-new-window',
+];
+
+const PRUNED_APP_JS_CALLS = [
+  'startMobileDrop', 'jevPredict', 'jevExecuteAsync', 'runSlotAgentAsync',
+  'lessonPlan', 'tagEdit', 'deepSearchPlan', 'packExport', 'triggerGitSync',
+  'testDiscordBridgeConnection', 'setupOllamaGemma4Async', 'startOllamaService',
+  'ActionPlan', 'sykiActionPlan', 'executeSykiActionPlan',
+  'buildFallbackSykiApi', 'isActionPlan', 'getCurrentTabPath', 'getActiveEditorEl',
+  'onDeepDialogChange', 'deepDialogOpen', 'closeScrapsSearchModal', 'setScrapsSearchMode',
+  'lastCursorAuraPos', '__sykiAgentController', '__testHelper',
+];
+
+const PRUNED_IME_GUARDIAN_SYMBOLS = [
+  'zenkakuAlnumToAscii',
+  'normalizeZenkakuMarkdown',
+];
+
+const PRUNED_CSS_IDS = [
+  ...PRUNED_HTML_IDS,
+  'mobile-drop-content',
+  'pack-body',
+  'slot-quick-selector',
+  'slot-run-button',
+  'btn-export-settings',
+  'btn-import-settings',
+];
+
+const PRUNED_CSS_CLASS_PREFIXES = [
+  'mobile-drop-',
+  'tag-pick-',
+  'lesson-',
+  'scraps-deep-',
+  'deep-search-',
+  'slot-selector-',
+  'slot-item-',
+  'jev-',
+  'pack-',
+  'task-lessons-',
+];
+
+const PRUNED_CSS_EXACT_CLASSES = [
+  'is-pack',
+  'task-card-lessons',
+  'btn-task-lessons',
+  'syki-floating-shell',
+  'modal-overlay',
+  'settings-slider-row',
+  'cfg-telemetry-info',
+  'cfg-telemetry-actions',
+  'btn-text',
+  'status-ai-sub',
+  'settings-details',
+  'btn-close',
+  'field-muted',
+  'btn-subtle',
+  'mermaid-tone-btn',
+];
+
+const PRUNED_CSS_KEYFRAMES = [
+  'slotFadeIn',
+];
+
+export function checkDeletedJsFiles(repoRoot) {
+  const remaining = DELETED_PRUNED_JS_FILES.filter((rel) => fs.existsSync(path.join(repoRoot, rel)));
+  return {
+    ok: remaining.length === 0,
+    status: remaining.length === 0 ? 'pass' : 'fail',
+    detail: remaining.length === 0 ? `0/${DELETED_PRUNED_JS_FILES.length} pruned JS files present` : `remaining: ${remaining.join(', ')}`,
+  };
+}
+
+export function checkHtmlPrunedIds(repoRoot) {
+  const htmlPath = path.join(repoRoot, 'frontend', 'index.html');
+  if (!fs.existsSync(htmlPath)) return { ok: false, status: 'fail', detail: 'frontend/index.html missing' };
+  const htmlFiles = collectFrontendHtmlFiles(repoRoot);
+  const offending = [];
+  let totalHits = 0;
+  for (const p of htmlFiles) {
+    const html = fs.readFileSync(p, 'utf8');
+    const present = PRUNED_HTML_IDS.filter((id) => new RegExp(`\\bid\\s*=\\s*["']${id}["']`).test(html));
+    if (present.length > 0) {
+      totalHits += present.length;
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${present.join(', ')}`);
+    }
+  }
+  return {
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 pruned IDs across ${htmlFiles.length} HTML file(s)`
+      : `still present (${totalHits}): ${offending.join('; ')}`,
+  };
+}
+
+export function checkAppJsPrunedCalls(repoRoot) {
+  const appPath = path.join(repoRoot, 'frontend', 'js', 'app.js');
+  if (!fs.existsSync(appPath)) return { ok: false, status: 'fail', detail: 'frontend/js/app.js missing' };
+  const parts = [fs.readFileSync(appPath, 'utf8')];
+  const featuresDir = path.join(repoRoot, 'frontend', 'js', 'features');
+  if (fs.existsSync(featuresDir)) {
+    for (const f of walkFiles(featuresDir, (n) => n.endsWith('.js') && !n.endsWith('_test.js')).sort()) {
+      parts.push(fs.readFileSync(f, 'utf8'));
+    }
+  }
+  const src = parts.join('\n');
+  const hits = PRUNED_APP_JS_CALLS.filter((sym) => new RegExp(`\\b${sym}\\b`).test(src));
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail: hits.length === 0 ? '0 pruned backend calls in app.js' : `still present (${hits.length}): ${hits.join(', ')}`,
+  };
+}
+
+export function checkImeGuardianPrunedSymbols(repoRoot) {
+  const imePath = path.join(repoRoot, 'frontend', 'js', 'ime_guardian.js');
+  if (!fs.existsSync(imePath)) return { ok: false, status: 'fail', detail: 'frontend/js/ime_guardian.js missing' };
+  const src = fs.readFileSync(imePath, 'utf8');
+  const hits = PRUNED_IME_GUARDIAN_SYMBOLS.filter((sym) => new RegExp(`\\b${sym}\\b`).test(src));
+  return {
+    ok: hits.length === 0,
+    status: hits.length === 0 ? 'pass' : 'fail',
+    detail: hits.length === 0 ? '0 pruned symbols in ime_guardian.js' : `still present (${hits.length}): ${hits.join(', ')}`,
+  };
+}
+
+export function findPrunedCssSelectors(cssText) {
+  const stripped = cssText.replace(/\/\*[\s\S]*?\*\//g, '');
+  const hits = new Set();
+
+  for (const id of PRUNED_CSS_IDS) {
+    if (new RegExp(`(?<!\\\\)#${id}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`#${id}`);
+    }
+  }
+
+  for (const prefix of PRUNED_CSS_CLASS_PREFIXES) {
+    const re = new RegExp(`(?<!\\\\)\\.${prefix}[A-Za-z0-9_-]*`, 'g');
+    let m;
+    while ((m = re.exec(stripped))) {
+      hits.add(m[0]);
+    }
+  }
+
+  for (const cls of PRUNED_CSS_EXACT_CLASSES) {
+    if (new RegExp(`(?<!\\\\)\\.${cls}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`.${cls}`);
+    }
+  }
+
+  for (const kf of PRUNED_CSS_KEYFRAMES) {
+    if (new RegExp(`@keyframes\\s+${kf}(?![A-Za-z0-9_-])`).test(stripped)) {
+      hits.add(`@keyframes ${kf}`);
+    }
+  }
+
+  return [...hits];
+}
+
+export function checkCssPrunedSelectors(repoRoot) {
+  const cssDir = path.join(repoRoot, 'frontend', 'css');
+  if (!fs.existsSync(cssDir)) return { ok: false, status: 'fail', detail: 'frontend/css missing' };
+  const cssFiles = walkFiles(cssDir, (n) => n.endsWith('.css')).sort();
+  const offending = [];
+  let totalHits = 0;
+  for (const p of cssFiles) {
+    const src = fs.readFileSync(p, 'utf8');
+    const hits = findPrunedCssSelectors(src);
+    if (hits.length > 0) {
+      totalHits += hits.length;
+      const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
+      offending.push(`${rel}: ${hits.join(', ')}`);
+    }
+  }
+  return {
+    ok: offending.length === 0,
+    status: offending.length === 0 ? 'pass' : 'fail',
+    detail: offending.length === 0
+      ? `0 pruned selectors across ${cssFiles.length} CSS file(s)`
+      : `pruned selectors found (${totalHits}): ${offending.join('; ')}`,
+  };
+}

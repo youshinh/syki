@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
 const HELPER_SRC = extractFunctionSource(APP_SRC, 'function insertCancellableLLMAnchor(');
 

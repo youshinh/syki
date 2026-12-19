@@ -1,0 +1,678 @@
+/* Status Bar */
+#status-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  color: var(--text-on-statusbar);
+  font-size: 12px;
+  padding: 0 10px;
+  overflow: hidden;
+  contain: layout style;
+}
+
+.status-left, .status-center, .status-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* A long toast must not squeeze or wrap the other items: the sides keep their size and the message is cut with an
+   ellipsis (its full text is the tooltip). With a short or empty message nothing changes. */
+.status-left, .status-right {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.editor-exit-hint {
+  color: var(--text-on-statusbar);
+  user-select: none;
+  white-space: nowrap;
+}
+.status-center {
+  min-width: 0;
+}
+#stat-llm-indicator {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+#stat-message {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The items on the right of the bar are real <button>s (Tab, Enter / Space, aria-pressed for the on/off ones). Each is the whole
+   24px height of the bar, so it is a 24px target, and draws its pill inside (::before), so the look is as it was. */
+.clickable-badge {
+  position: relative;
+  isolation: isolate;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (max-width: 520px) {
+  #status-bar {
+    flex-wrap: wrap;
+    align-items: center;
+    row-gap: 2px;
+    column-gap: 6px;
+    padding: 0 6px;
+  }
+  .status-left,
+  .status-center,
+  .status-right {
+    flex-wrap: nowrap;
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 100%;
+    gap: 4px 6px;
+    white-space: nowrap;
+  }
+  .status-right {
+    justify-content: flex-end;
+    margin-left: auto;
+  }
+  #status-bar .clickable-badge {
+    padding: 0 7px;
+  }
+  #status-bar #stat-ai {
+    max-width: 110px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+.clickable-badge::before {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  z-index: -1;
+  border-radius: 4px;
+  background: var(--shade-25);
+  border: 1px solid var(--border-button);
+  box-sizing: border-box;
+}
+.clickable-badge:hover::before {
+  background: var(--shade-45);
+}
+/* The ring stays inside the button: the bar is only 24px high and sits at the edge of the window. There it lies over the bar colour,
+   not over the darker pill, and the accent ring of the rest of the app is only 1.2:1 (blue bar) to 2.4:1 there: it is white, which is at
+   least 4.6:1 on all four bars. */
+.clickable-badge:focus-visible {
+  outline: 2px solid var(--text-on-statusbar);
+  outline-offset: -2px;
+}
+.clickable-badge.status-disabled {
+  color: var(--text-on-statusbar-muted);
+  opacity: 1;
+  cursor: pointer;
+}
+.clickable-badge.status-disabled::before {
+  background: transparent;
+  border-style: dashed;
+}
+.clickable-badge.status-disabled:hover {
+  color: var(--text-on-statusbar);
+  opacity: 1;
+}
+.clickable-badge.status-disabled:hover::before {
+  background: var(--shade-35);
+}
+#stat-zoom.is-default-zoom {
+  color: var(--text-on-statusbar-muted);
+  opacity: 1;
+}
+.status-pii {
+  justify-content: center;
+  padding: 0 7px;
+}
+.status-pii svg {
+  display: block;
+  flex-shrink: 0;
+}
+.status-pii:not(.status-disabled) .pii-shield-off {
+  display: none;
+}
+.status-pii.status-disabled .pii-shield-on {
+  display: none;
+}
+.status-pii.status-disabled .pii-shield-off {
+  display: block;
+}
+/* Each button carries 3px of its own room around the pill: the gap between pills stays 12px. */
+.status-right {
+  gap: 6px;
+}
+
+/* Plugin review status pill (non-blocking startup & crash notice) */
+.plugin-status-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--target-min);
+  border-radius: var(--radius-pill);
+  background: rgb(var(--accent-rgb) / 0.22);
+  border: 0;
+  box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.5);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.plugin-status-pill.hidden {
+  display: none;
+}
+.plugin-status-review-btn.clickable-badge {
+  height: 100%;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-active);
+}
+.plugin-status-review-btn.clickable-badge::before {
+  display: none;
+}
+.plugin-status-review-btn.clickable-badge:hover {
+  background: rgb(var(--accent-rgb) / 0.32);
+}
+.plugin-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-label);
+  flex-shrink: 0;
+}
+.plugin-status-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  width: var(--target-min);
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid rgb(var(--accent-rgb) / 0.35);
+  background: transparent;
+  color: var(--text-on-statusbar);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.plugin-status-dismiss-btn:hover {
+  background: rgb(var(--accent-rgb) / 0.32);
+  color: var(--text-active);
+}
+.plugin-status-dismiss-btn:focus-visible {
+  outline: 2px solid var(--text-on-statusbar);
+  outline-offset: -2px;
+}
+
+/* The AI item: amber while no model can answer (a click sets one up), red after a failed text prediction, and a small pulse
+   in the corner of the pill while a prediction request is out (no change of width, so the bar does not shift). */
+.status-ai.status-ai-unset {
+  color: var(--status-warn);
+}
+.status-ai.status-ai-error {
+  color: var(--status-error);
+}
+.status-ai.status-ai-paused {
+  color: var(--text-on-statusbar-muted);
+}
+.status-ai.status-ai-paused::before {
+  border: 1px dashed var(--text-on-statusbar-muted);
+}
+.status-ai.status-ai-downloading::after {
+  content: '';
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  width: var(--ai-download-pct, 0%);
+  max-width: calc(100% - 8px);
+  height: 2px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.85;
+  pointer-events: none;
+}
+#stat-autosave.status-autosave-failed,
+#stat-overflow-btn.status-autosave-failed {
+  color: var(--text-on-danger);
+}
+#stat-autosave.status-autosave-failed::before,
+#stat-overflow-btn.status-autosave-failed::before {
+  background: var(--bg-danger-solid);
+  border-color: var(--bg-danger-solid);
+}
+#stat-autosave.status-autosave-failed:hover::before,
+#stat-overflow-btn.status-autosave-failed:hover::before {
+  background: var(--bg-danger-solid-hover);
+  border-color: var(--bg-danger-solid-hover);
+}
+#stat-autosave.status-autosave-conflict,
+#stat-overflow-btn.status-autosave-conflict {
+  color: var(--text-on-warn);
+  font-weight: 600;
+}
+#stat-autosave.status-autosave-conflict::before,
+#stat-overflow-btn.status-autosave-conflict::before {
+  background: var(--bg-warn-solid);
+  border-color: var(--bg-warn-solid);
+}
+#stat-autosave.status-autosave-conflict:hover::before,
+#stat-overflow-btn.status-autosave-conflict:hover::before {
+  background: var(--bg-warn-solid-hover);
+  border-color: var(--bg-warn-solid-hover);
+}
+.status-ai[data-busy="1"]::after {
+  content: '';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  animation: pulse-dot 1.8s infinite ease-in-out;
+}
+
+/* The AI popover (status_ai.js). A panel like the others (docs/design/panel-template.md): a sticky note (the face is at the end of this
+   file). The label is bright accent text over a divider, rows are 36px or more, the switch is the 32 x 18 one of Settings, the one
+   button is 28px. It opens upwards from the item and is placed by script (right / bottom). */
+.status-ai-pop {
+  position: fixed;
+  right: 16px;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  color: var(--text-main);
+  font-size: 13px;
+  z-index: var(--z-popover);
+  overflow: hidden;
+  animation: status-ai-pop-in 0.12s ease-out;
+}
+.status-ai-pop.hidden {
+  display: none !important;
+}
+@keyframes status-ai-pop-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.status-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--panel-line);
+}
+.status-ai-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--accent-label, var(--accent-color));
+}
+/* The model in use: information, not a control (a pale grey pill, like the target chip of the ask bar). */
+.status-ai-chip {
+  min-width: 0;
+  max-width: 220px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  background: var(--veil-07);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-ai-body {
+  padding: 4px 0;
+}
+.status-ai-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.status-ai-row:hover {
+  background: var(--bg-btn);
+}
+.status-ai-row:focus-visible {
+  outline-offset: -2px;
+}
+.status-ai-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.status-ai-row-name {
+  font-size: 13px;
+  color: var(--text-main);
+}
+.status-ai-row-hint {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.status-ai-row-hint.hidden {
+  display: none !important;
+}
+.status-ai-row.hidden {
+  display: none !important;
+}
+.status-ai-track {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+}
+.status-ai-track::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+.status-ai-row[aria-checked="true"] .status-ai-track::after {
+  left: 15px;
+}
+/* The last text prediction failed: one line of red under the switches. */
+.status-ai-error-line {
+  margin: 4px 12px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--red-50);
+  border-radius: 4px;
+  background: var(--red-12);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.status-ai-error-line.hidden {
+  display: none !important;
+}
+.status-ai-paused-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 12px 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.status-ai-paused-line.hidden {
+  display: none !important;
+}
+.status-ai-paused-text {
+  overflow-wrap: anywhere;
+}
+.status-ai-paused-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+.status-ai-paused-btn:hover {
+  background: var(--bg-btn);
+}
+.status-ai-paused-btn.hidden {
+  display: none !important;
+}
+.status-ai-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--panel-line);
+}
+/* The one button: an outline (secondary), 28px. */
+.status-ai-settings {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.status-ai-settings:hover {
+  background: var(--bg-btn);
+}
+.status-ai-esc {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.status-ai-esc kbd {
+  padding: 0 5px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  font-family: ui-monospace, "Cascadia Code", Consolas, monospace;
+  font-size: 11px;
+  line-height: 16px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-ai-pop { animation: none; }
+  .status-ai-track, .status-ai-track::after { transition: none; }
+}
+
+.encoding-popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 156px;
+  padding: 6px 0;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: var(--shadow-popover);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.encoding-popover.hidden {
+  display: none !important;
+}
+.encoding-popover-title {
+  padding: 3px 12px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+.encoding-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.encoding-popover-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft, var(--text-main));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.encoding-popover-opt:hover {
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+.encoding-popover-opt:focus-visible {
+  outline-offset: -2px;
+}
+.encoding-popover-opt.is-active {
+  background: var(--bg-btn);
+  color: var(--text-main);
+  font-weight: 500;
+}
+.encoding-popover-opt .encoding-check {
+  opacity: 0;
+  flex-shrink: 0;
+}
+.encoding-popover-opt.is-active .encoding-check {
+  opacity: 1;
+}
+
+#stat-selection {
+  background: var(--veil-15);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  letter-spacing: 0.2px;
+  user-select: none;
+}
+
+.spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--veil-30);
+  border-radius: 50%;
+  border-top-color: var(--text-active);
+  animation: spin 0.8s linear infinite;
+}
+
+.cli-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--veil-25);
+  border-top-color: var(--text-active);
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+.cli-spinner-sm {
+  width: 10px;
+  height: 10px;
+  border-width: 1.8px;
+  margin-right: 5px;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Toolbar / right-click menu customisation (chrome_layout.js). Its own class rather than .hidden:
+   other code toggles .hidden on some of these items and must not undo the user's choice. */
+.layout-hidden {
+  display: none !important;
+}
+
+.layout-block-title {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 12px 0 4px;
+}
+
+.layout-list {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 4px 0;
+}
+
+.layout-group + .layout-group {
+  border-top: 1px solid var(--border-color);
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+.layout-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+}
+
+.layout-row input[type="checkbox"] {
+  margin: 0;
+  flex: none;
+}
+
+.layout-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-muted);
+}
+
+.layout-icon svg {
+  width: 16px;
+  height: 16px;
+}
+
+.layout-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.layout-move {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.layout-move:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+
+.layout-reset {
+  margin-top: 12px;
+}
+

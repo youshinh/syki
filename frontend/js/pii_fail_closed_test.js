@@ -10,7 +10,7 @@ const vm = require('vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n, createTranslator, createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 const I18N = loadI18n();
 
 function makeOnLlmResult(llmResults, sandbox) {

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const APP_JS_PATH = path.join(__dirname, 'app.js');
-const appSrc = fs.readFileSync(APP_JS_PATH, 'utf8');
+const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(path.dirname(APP_JS_PATH));
 
 console.log('=== Lazy Module Delegation Regression Tests ===');
 

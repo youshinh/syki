@@ -483,7 +483,7 @@ function createMermaidTestDom() {
     );
   }
 
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
   assert.ok(!/\bunescape\s*\(/.test(appSrc), 'app.js must not call deprecated unescape()');
 })();
 
@@ -492,7 +492,7 @@ function createMermaidTestDom() {
   // or every section is "clean" and the diagrams are never redrawn (the Style buttons would do nothing).
   const fs = require('fs');
   const path = require('path');
-  const src = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const src = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
   const m = src.match(/function redrawAllMermaidPreviews\(\) \{[\s\S]*?\n  \}\r?\n/);
   assert.ok(m, 'redrawAllMermaidPreviews must exist');
   const body = m[0];

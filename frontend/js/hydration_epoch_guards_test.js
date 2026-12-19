@@ -9,7 +9,7 @@ const vm = require('node:vm');
 
 const { extractFunctionSources } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 
 function deferred() {
   let resolve;
@@ -260,7 +260,7 @@ function createPaneHarness(opts = {}) {
 }
 
 const voiceStart = APP_SRC.indexOf('  // Non-modal Inline Voice Setup / Warning Banner');
-const voiceEnd = APP_SRC.indexOf('\n  function isNewerVersion(', voiceStart);
+const voiceEnd = APP_SRC.indexOf('\n  // end voice banner', voiceStart);
 assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'Expected voice banner block in app.js');
 const VOICE_BANNER_SRC = APP_SRC.slice(voiceStart, voiceEnd);
 

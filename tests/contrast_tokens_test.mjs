@@ -2,7 +2,7 @@
 // custom accents, and @media (prefers-contrast: more) enhanced tier.
 // Runs automatically via `node tools/run_js_tests.mjs`.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,9 +18,21 @@ const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), '
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
-const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const styleCss = [
+  readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8'),
+  ...(existsSync(path.join(repoRoot, 'frontend/css/components'))
+    ? readdirSync(path.join(repoRoot, 'frontend/css/components')).filter((f) => f.endsWith('.css')).sort()
+      .map((f) => readFileSync(path.join(repoRoot, 'frontend/css/components', f), 'utf8'))
+    : []),
+].join('\n');
 const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
-const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+const appJs = [
+  ...(existsSync(path.join(repoRoot, 'frontend/js/features'))
+    ? readdirSync(path.join(repoRoot, 'frontend/js/features')).filter((f) => f.endsWith('.js')).sort()
+      .map((f) => readFileSync(path.join(repoRoot, 'frontend/js/features', f), 'utf8'))
+    : []),
+  readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8'),
+].join('\n');
 const imageDrawJs = readFileSync(path.join(repoRoot, 'frontend/js/image_draw.js'), 'utf8');
 const partialsDir = path.join(repoRoot, 'frontend/partials');
 const partialFiles = readdirSync(partialsDir)

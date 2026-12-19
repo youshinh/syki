@@ -113,7 +113,7 @@ assert.strictEqual(normalizeCssColorToHex(''), null);
 {
   const fs = require('fs');
   const path = require('path');
-  const appJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appJs = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
   const applyAppearanceMatch = /function\s+applyAppearance\s*\([^)]*\)\s*\{([\s\S]*?)\n  \}/.exec(appJs);
   assert.ok(applyAppearanceMatch, 'app.js must define applyAppearance()');
   assert.match(

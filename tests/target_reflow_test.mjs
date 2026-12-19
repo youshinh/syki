@@ -2,7 +2,7 @@
 // and SC 1.4.10 (Reflow at 320px) CSS breakpoints, preserving Safari 15.6 compat.
 // Runs automatically via `node tools/run_js_tests.mjs`.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -11,7 +11,13 @@ const repoRoot = path.resolve(__dirname, '..');
 
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
-const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const styleCss = [
+  readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8'),
+  ...(existsSync(path.join(repoRoot, 'frontend/css/components'))
+    ? readdirSync(path.join(repoRoot, 'frontend/css/components')).filter((f) => f.endsWith('.css')).sort()
+      .map((f) => readFileSync(path.join(repoRoot, 'frontend/css/components', f), 'utf8'))
+    : []),
+].join('\n');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
 
 function stripComments(css) {

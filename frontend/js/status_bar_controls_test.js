@@ -216,7 +216,7 @@ function makeFakeDom() {
     const frontendDir = path.resolve(__dirname, '..');
     const indexHtml = fs.readFileSync(path.join(frontendDir, 'index.html'), 'utf8');
     const encodingPopoverHtml = fs.readFileSync(path.join(frontendDir, 'partials', 'encoding-popover.html'), 'utf8');
-    const appJs = fs.readFileSync(path.join(frontendDir, 'js', 'app.js'), 'utf8');
+    const appJs = require('../../tests/helpers/source_extract.js').readAppSource(path.join(frontendDir, 'js'));
 
     // #stat-high-contrast and #stat-pii start hidden in markup
     assert.match(indexHtml, /id="stat-high-contrast"[^>]*class="[^"]*\bhidden\b/, '#stat-high-contrast must start hidden in index.html');

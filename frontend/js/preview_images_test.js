@@ -196,7 +196,7 @@ function srcsOf(md, text) {
 })();
 
 (function testHtmlPreviewImagePathConfinement() {
-  const appSource = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSource = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
   const start = appSource.indexOf('function htmlPreviewImagePath(');
   const end = appSource.indexOf('\n  function hasHtmlPreviewImages(', start);
   assert.ok(start !== -1 && end > start, 'htmlPreviewImagePath must be present in app.js');

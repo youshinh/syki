@@ -15,7 +15,13 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 
 const i18nSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'i18n.js'), 'utf8');
 const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
+const appSrc = [
+  ...(fs.existsSync(path.join(REPO_ROOT, 'frontend', 'js', 'features'))
+    ? fs.readdirSync(path.join(REPO_ROOT, 'frontend', 'js', 'features')).filter((f) => f.endsWith('.js')).sort()
+      .map((f) => fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'features', f), 'utf8'))
+    : []),
+  fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8'),
+].join('\n');
 
 function makeTranslator(lang) {
   return (key, vars) => {

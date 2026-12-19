@@ -6,7 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const PI = require('./preview_incremental.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = require('../../tests/helpers/source_extract.js').readAppSource(__dirname);
 const startMarker = '// Smart Section-Anchor Scroll Synchronization';
 const endMarker = 'function escapeHtml(str)';
 const startIdx = appSrc.indexOf(startMarker);

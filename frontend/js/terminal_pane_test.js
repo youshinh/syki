@@ -2657,7 +2657,7 @@ function makeMockEnv() {
     const fs = require('fs');
     const path = require('path');
     const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+    const i18nSrc = ['i18n.js', ...fs.readdirSync(path.join(__dirname, 'i18n')).filter(f => f.endsWith('.js')).sort().map(f => path.join('i18n', f))].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
     const i18nBox = { globalThis: {} };
     vm.runInNewContext(i18nSrc + '\nglobalThis.__I18N__ = I18N;', i18nBox);
     const dict = i18nBox.globalThis.__I18N__;
