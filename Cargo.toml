@@ -42,3 +42,9 @@ panic = "abort"
 
 [profile.release.package.lzma-rust2]
 opt-level = 3
+
+[profile.release.package.syki-core]
+opt-level = "s"
+
+[profile.release.package.syki-win]
+opt-level = "s"
