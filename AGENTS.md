@@ -43,11 +43,16 @@ Get-ChildItem -Path evals, tools -Recurse -Filter *.ps1 -File | ForEach-Object {
   }
 }
 
-# 2. Rust フォーマット（.rs ステージ時は pre-commit フックでも自動実行）・Clippy・テスト・リリースビルド & パッケージ検証
+# 2. Rust フォーマット（.rs ステージ時は pre-commit フックでも自動実行）・Clippy・テスト（lean syki-core / 単体 syki-cli 含む）・分離リリースビルド & パッケージ検証
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
-cargo build --locked --release --workspace
+cargo clippy --locked -p syki-core --no-default-features --all-targets -- -D warnings
+cargo test --locked -p syki-core --no-default-features
+cargo clippy --locked -p syki-cli --all-targets -- -D warnings
+cargo test --locked -p syki-cli
+cargo build --locked --release -p syki-gui
+cargo build --locked --release -p syki-cli
 powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -SkipBuild
 
 # 3. 同梱プラグイン契約検証 & プラグイン E2E スイート (25件)
@@ -76,8 +81,8 @@ node tests/smoke/run.mjs
 ### CI 5 ジョブ並列検証構成（`.github/workflows/ci.yml`）
 PR / push では以下の読み取り専用 5 ジョブが独立したチェックステータスを報告し、すべて成功した場合のみ後続の `commit-perf-history` / `publish-release`（いずれも `ubuntu-latest`）が実行される。ワークフローレベルの `concurrency` により PR の古い実行は即時キャンセルされ、`main` push はキュー暴走を防ぎつつ `v*` タグ実行は完走する。通常のブランチ push ではコミットメッセージに `[skip ci]` が含まれるとルートジョブ（`node-checks` / `rust-lint-and-test` / `build-release` / `smoke-tests`）をスキップするが、`v*` リリースタグ push および手動実行（`workflow_dispatch`）は `[skip ci]` コミット上でも 5 つの検証ジョブすべてを必ず実行する。
 - `node-checks` (`ubuntu-latest`): `static_contract.mjs`（`frontend/js/*.js`、`examples/plugins/**/*.js`、および `tools/`・`tests/`・`evals/` 配下の全 `.js`/`.mjs` の `node --check` を含む）、`python3 -m py_compile` による `tools/pii/*.py` の構文チェック、`run_js_tests.mjs`、`plugin_scenarios_random20_test.mjs`、`bug_hunt_round3_converge.mjs`、`tools/pii/evaluate.py` を即時実行。
-- `rust-lint-and-test` (`windows-latest`): Rust ビルドより前に `evals/`・`tools/` 配下の全 `.ps1` を `[System.Management.Automation.Language.Parser]::ParseFile` で構文検証し、続いて `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace --profile ci`（CI あたり 1 回のみ）、PII ゴールデン契約を実行（`Swatinem/rust-cache` は `cache-on-failure: true`）。
-- `build-release` (`windows-latest`): `rust-lint-and-test` と並列に `cargo build --locked --release --workspace`、リリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有、および全 CI 実行での `tools/ci/package_release.ps1 -SkipBuild` によるパッケージングと `SHA256SUMS.txt` 検証（`v*` タグ push 時のみ `-Version` 指定と `release-zip-*` アーティファクトのアップロードを実施）を実行（`Swatinem/rust-cache` は `cache-on-failure: true`）。
+- `rust-lint-and-test` (`windows-latest`): Rust ビルドより前に `evals/`・`tools/` 配下の全 `.ps1` を `[System.Management.Automation.Language.Parser]::ParseFile` で構文検証し、続いて `cargo fmt --all -- --check`、`cargo clippy --locked --workspace --all-targets -- -D warnings`、`cargo nextest run --locked --workspace --profile ci`（CI あたり 1 回のみ）、lean `syki-core`（`cargo clippy --locked -p syki-core --no-default-features --all-targets -- -D warnings` / `cargo test --locked -p syki-core --no-default-features`）および単体 `syki-cli`（`cargo clippy --locked -p syki-cli --all-targets -- -D warnings` / `cargo test --locked -p syki-cli`）の検証、PII ゴールデン契約を実行（`Swatinem/rust-cache` は `cache-on-failure: true`）。
+- `build-release` (`windows-latest`): `rust-lint-and-test` と並列に feature unification を避ける分離リリースビルド（`cargo build --locked --release -p syki-gui` および `cargo build --locked --release -p syki-cli`）、リリースバイナリ（`syki.exe`, `syki-cli.exe`）のアーティファクト共有、および全 CI 実行での `tools/ci/package_release.ps1 -SkipBuild` によるパッケージングと `SHA256SUMS.txt` 検証（`v*` タグ push 時のみ `-Version` 指定と `release-zip-*` アーティファクトのアップロードを実施）を実行（`Swatinem/rust-cache` は `cache-on-failure: true`）。
 - `smoke-tests` (`windows-latest`): `build-release` の完了やリリースバイナリ取得を待たずに即時実行し、モックバックエンド上のヘッドレス Edge で `node tests/smoke/run.mjs` を検証。
 - `perf-and-cli-gates` (`windows-latest`, `needs: build-release`): `rust-lint-and-test` の失敗時にも実行され、ダウンロード済みの `target/release/syki-cli.exe` で全 `examples/plugins/*/plugin.js` に対する `syki-cli plugin check` と `plugin_scenarios_e2e_test.mjs` / `plugin_scenarios_gap10_test.mjs`（`SYKI_CLI_PATH=target/release/syki-cli.exe`）を実行した上で、`evals/rust_and_perf_eval.ps1 -Json -SkipCargoTest` で CLI 2 項目（`cli.kept_subcommands`, `cli.pruned_subcommands_rejected`）とプローブ 3 項目（`perf.hotkey_wake_ms`, `perf.detached_ram_mb`, `perf.zero_powershell_runtime`）の全 5 ゲートを強制（`cli.cold_start_ms` は OS プロセス生成オーバーヘッドのため情報出力のみ）し、`native_load_bench.ps1` / `autotune_bench.mjs` を検証。
 - Bot PR 自動配信（`commit-perf-history` / `weekly-autotune.yml` の `commit-autotune`、いずれも `ubuntu-latest`）: `GITHUB_TOKEN` による `pull_request` トリガー抑止を回避するため、SHA 固定の `actions/create-github-app-token` で `contents: write` / `pull-requests: write` にスコープした短期 GitHub App トークン（リポジトリ変数またはシークレット `BOT_APP_ID` とシークレット `BOT_APP_PRIVATE_KEY`）を発行し、`actions/checkout` と `GH_TOKEN` に渡して `chore/perf-history` / `chore/weekly-autotune` の PR 作成・更新および `gh pr merge --auto --squash`（リポジトリ設定で `allow_auto_merge: true` が必要）を行う。`commit-perf-history` はジョブレベルの `concurrency`（`group: perf-history-branch`, `cancel-in-progress: false`）で直列化され、`[skip ci]` を付与せずにコミットして必須チェック（`rust-lint-and-test` / `build-release` 等）を自動起動する一方、`push` イベントの変更が `docs/perf-history.jsonl` / `docs/PERF_HISTORY.md` / `docs/autotune-history.jsonl` / `docs/AUTOTUNE_HISTORY.md` のみの場合は PR 作成をスキップするループ防止ガードを備える。

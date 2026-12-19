@@ -18,6 +18,7 @@
 :root {
   --ov-top: 38px;
   --ov-bottom: 24px;
+  --ov-live-bottom: var(--ov-bottom);
   --ov-inset-top: var(--ov-top);
   --ov-inset-bottom: var(--ov-bottom);
   --pad-x: 14px;
@@ -222,7 +223,7 @@ body[data-bars="glass"] #status-bar {
 
 .inline-prompt-bar.panel-dock-bottom {
   top: auto;
-  bottom: calc(var(--ov-bottom) + var(--panel-top, 16px));
+  bottom: calc(var(--ov-live-bottom, var(--ov-bottom)) + var(--panel-top, 16px));
 }
 
 body[data-view="side"] .quick-pick-modal,
@@ -240,7 +241,7 @@ body.dark-theme {
 
 .status-ai-pop,
 .running-tasks-panel {
-  bottom: calc(var(--ov-bottom) + 6px);
+  bottom: calc(var(--ov-live-bottom, var(--ov-bottom)) + 6px);
 }
 
 /* ---- Zen mode (the permanent switch, Shift+F11) ---------------------------------------------------------------------------------
