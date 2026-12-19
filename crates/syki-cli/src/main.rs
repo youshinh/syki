@@ -186,35 +186,8 @@ fn decode_pipe_bytes(raw: &[u8], limit_bytes: usize) -> Result<PipeInput, String
     let truncated = raw.len() > limit_bytes;
     let slice = if truncated { &raw[..limit_bytes] } else { raw };
 
-    let decoded = if !truncated {
-        syki_core::storage::NoteFileStore::decode_bytes_strict(slice).map(|(s, _)| s)
-    } else {
-        // When truncated at an arbitrary byte cap, a multi-byte UTF-8 sequence may be split
-        // and accidentally look like valid Shift_JIS. Prefer UTF-8 with 0..=3 byte trim first.
-        let mut found = None;
-        for trim in 0..=3 {
-            if slice.len() > trim {
-                let cand = &slice[..slice.len() - trim];
-                if let Ok(s) = std::str::from_utf8(cand) {
-                    found = Some(s.to_string());
-                    break;
-                }
-            }
-        }
-        if found.is_none() {
-            for trim in 0..=3 {
-                if slice.len() > trim {
-                    if let Ok((s, _)) = syki_core::storage::NoteFileStore::decode_bytes_strict(
-                        &slice[..slice.len() - trim],
-                    ) {
-                        found = Some(s);
-                        break;
-                    }
-                }
-            }
-        }
-        found.ok_or_else(|| "failed to decode truncated input".to_string())
-    }?;
+    let decoded = syki_core::storage::NoteFileStore::decode_prefix_bytes_strict(slice, truncated)
+        .map(|(s, _)| s)?;
 
     let mut text = decoded;
     if truncated {
@@ -959,6 +932,75 @@ mod tests {
         assert!(res
             .text
             .contains("[truncated: input exceeded maxPipeSizeMB"));
+
+        // Truncated UTF-8 with BOM (including a split multi-byte character)
+        let utf8_bom_long = [b"\xEF\xBB\xBF".as_slice(), "あいうえお".as_bytes()].concat();
+        // 3-byte BOM + "あ"(3) + "い"(3) + first byte of "う"(1) = 10 bytes
+        let res = decode_pipe_bytes(&utf8_bom_long, 10).unwrap();
+        assert!(res.truncated);
+        assert!(!res.text.starts_with('\u{FEFF}'));
+        assert!(res.text.starts_with("あい\n\n[truncated:"));
+
+        // Truncated BOM-less UTF-16LE at even and odd byte caps
+        let mut bomless_utf16le = Vec::new();
+        for u in "hello world".encode_utf16() {
+            bomless_utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        let res_even = decode_pipe_bytes(&bomless_utf16le, 10).unwrap();
+        assert!(res_even.truncated);
+        assert!(!res_even.text.contains('\0'));
+        assert!(res_even.text.starts_with("hello\n\n[truncated:"));
+
+        let res_odd = decode_pipe_bytes(&bomless_utf16le, 11).unwrap();
+        assert!(res_odd.truncated);
+        assert!(!res_odd.text.contains('\0'));
+        assert!(res_odd.text.starts_with("hello\n\n[truncated:"));
+
+        // Truncated UTF-16LE with BOM (odd byte cap and split surrogate pair)
+        let mut utf16le_bom = vec![0xFF, 0xFE];
+        for u in "hello😀world".encode_utf16() {
+            utf16le_bom.extend_from_slice(&u.to_le_bytes());
+        }
+        // BOM (2) + "hel" (6) + 1 stray byte = 9 bytes
+        let res_le_odd = decode_pipe_bytes(&utf16le_bom, 9).unwrap();
+        assert!(res_le_odd.truncated);
+        assert!(res_le_odd.text.starts_with("hel\n\n[truncated:"));
+        // BOM (2) + "hello" (10) + high surrogate (2) = 14 bytes
+        let res_le_surrogate = decode_pipe_bytes(&utf16le_bom, 14).unwrap();
+        assert!(res_le_surrogate.truncated);
+        assert!(res_le_surrogate.text.starts_with("hello\n\n[truncated:"));
+
+        // Truncated UTF-16BE with BOM (odd byte cap and split surrogate pair)
+        let mut utf16be_bom = vec![0xFE, 0xFF];
+        for u in "hello😀world".encode_utf16() {
+            utf16be_bom.extend_from_slice(&u.to_be_bytes());
+        }
+        let res_be_odd = decode_pipe_bytes(&utf16be_bom, 9).unwrap();
+        assert!(res_be_odd.truncated);
+        assert!(res_be_odd.text.starts_with("hel\n\n[truncated:"));
+        let res_be_surrogate = decode_pipe_bytes(&utf16be_bom, 14).unwrap();
+        assert!(res_be_surrogate.truncated);
+        assert!(res_be_surrogate.text.starts_with("hello\n\n[truncated:"));
+
+        // Truncated BOM-less UTF-16LE with split surrogate pair
+        let mut bomless_surrogate = Vec::new();
+        for u in "hello😀world".encode_utf16() {
+            bomless_surrogate.extend_from_slice(&u.to_le_bytes());
+        }
+        // "hello" (10) + high surrogate (2) = 12 bytes
+        let res_bomless_surrogate = decode_pipe_bytes(&bomless_surrogate, 12).unwrap();
+        assert!(res_bomless_surrogate.truncated);
+        assert!(!res_bomless_surrogate.text.contains('\0'));
+        assert!(res_bomless_surrogate
+            .text
+            .starts_with("hello\n\n[truncated:"));
+
+        // Truncated invalid binary bytes (short 1..=3 byte caps and longer cap) must fail
+        let bad_binary = [0xFDu8, 0xFE, 0xFF, 0xFF, 0xFD, 0xFE];
+        assert!(decode_pipe_bytes(&bad_binary, 1).is_err());
+        assert!(decode_pipe_bytes(&bad_binary, 2).is_err());
+        assert!(decode_pipe_bytes(&bad_binary, 3).is_err());
+        assert!(decode_pipe_bytes(&bad_binary, 4).is_err());
     }
 
     #[test]
