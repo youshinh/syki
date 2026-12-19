@@ -83,10 +83,10 @@ fn verified_sha256_cache() -> &'static Mutex<Option<(PathBuf, u64, String)>> {
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
-/// Returns `true` when the config targets `syki-decision-v1` (either managed sidecar or explicit URL).
+/// Returns `true` when the config targets a managed `syki-decision` model (either managed sidecar or explicit URL).
 pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> bool {
     let p = provider.trim().to_ascii_lowercase();
-    if p == "syki-decision" || p == "syki-decision-v1" {
+    if p == "syki-decision" || p == DECISION_MODEL_ID || p.starts_with("syki-decision-") {
         return true;
     }
     let b = base_url.trim().to_ascii_lowercase();
@@ -94,7 +94,7 @@ pub fn is_syki_decision_target(provider: &str, base_url: &str, model: &str) -> b
         return true;
     }
     let m = model.trim().to_ascii_lowercase();
-    m == "syki-decision" || m == "syki-decision-v1" || m.starts_with("syki-decision-v1")
+    m == "syki-decision" || m == DECISION_MODEL_ID || m.starts_with("syki-decision-")
 }
 
 /// Returns the standard 8 `syki` intent choices matching training data.
@@ -1901,5 +1901,23 @@ mod tests {
             Some(DECISION_AOT_WEIGHTS_FILE)
         );
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn is_syki_decision_target_matches_versioned_decision_models() {
+        assert!(is_syki_decision_target("", "", DECISION_MODEL_ID));
+        assert!(is_syki_decision_target("", "", "syki-decision"));
+        assert!(is_syki_decision_target("", "", "syki-decision-v1"));
+        assert!(is_syki_decision_target("", "", "syki-decision-v2"));
+        assert!(is_syki_decision_target("", "", "syki-decision-v3"));
+        assert!(is_syki_decision_target("syki-decision", "", ""));
+        assert!(is_syki_decision_target("syki-decision-v2", "", ""));
+        assert!(is_syki_decision_target("", "syki-decision://local", ""));
+        assert!(!is_syki_decision_target(
+            "openai",
+            "https://api.openai.com/v1",
+            "gpt-4o-mini"
+        ));
+        assert!(!is_syki_decision_target("", "", "syki-decision2"));
     }
 }

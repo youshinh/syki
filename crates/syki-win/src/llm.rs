@@ -20,6 +20,109 @@ pub const OFFICIAL_OPENAI_HOST: &str = "api.openai.com";
 pub const OFFICIAL_ANTHROPIC_HOST: &str = "api.anthropic.com";
 pub const OFFICIAL_GEMINI_HOST: &str = "generativelanguage.googleapis.com";
 
+/// Managed local sidecar targets handled directly by `syki-win`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ManagedSidecarTarget {
+    Decision,
+    Lite,
+    Diagram,
+}
+
+/// Wire protocol used to communicate with an LLM or VLM endpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LlmWireProtocol {
+    Ollama,
+    Anthropic,
+    Gemini,
+    OpenAiCompat,
+}
+
+/// Classifies whether `(provider, base_url, model)` targets a managed local sidecar.
+pub(crate) fn classify_managed_sidecar(
+    provider: &str,
+    base_url: &str,
+    model: &str,
+) -> Option<ManagedSidecarTarget> {
+    if crate::decision::is_syki_decision_target(provider, base_url, model) {
+        return Some(ManagedSidecarTarget::Decision);
+    }
+    let p = provider.trim().to_ascii_lowercase();
+    let b = base_url.trim().to_ascii_lowercase();
+    if p == "syki-diagram"
+        || b == crate::lite_sidecar::DIAGRAM_PRESET_BASE_URL
+        || b.starts_with("syki-diagram://")
+    {
+        return Some(ManagedSidecarTarget::Diagram);
+    }
+    if p == "syki-lite"
+        || b == crate::lite_sidecar::LITE_PRESET_BASE_URL
+        || b.starts_with("syki-lite://")
+    {
+        return Some(ManagedSidecarTarget::Lite);
+    }
+    None
+}
+
+/// Resolves the wire protocol from a normalized provider name and resolved base URL.
+pub(crate) fn resolve_wire_protocol(provider: &str, base: &str) -> LlmWireProtocol {
+    let p = provider.trim().to_ascii_lowercase();
+    let b = base.trim().trim_end_matches('/').to_ascii_lowercase();
+    if p == "ollama" {
+        return LlmWireProtocol::Ollama;
+    }
+    if p == "anthropic" || b.contains("anthropic") {
+        return LlmWireProtocol::Anthropic;
+    }
+    if p == "gemini"
+        || (b.contains("googleapis.com") && !b.contains("/openai"))
+        || b.ends_with("/v1beta")
+    {
+        return LlmWireProtocol::Gemini;
+    }
+    LlmWireProtocol::OpenAiCompat
+}
+
+struct ResolvedLlmEndpoint {
+    base_url: String,
+    model: String,
+    api_key: String,
+    protocol: LlmWireProtocol,
+    _lite_lease: Option<crate::lite_sidecar::SidecarLease>,
+}
+
+fn resolve_llm_endpoint(
+    cfg: &LlmConfig,
+    data_dir: Option<&Path>,
+) -> Result<ResolvedLlmEndpoint, String> {
+    let provider = cfg.resolved_provider();
+    let mut base_url = cfg.resolved_base_url();
+    let model = cfg.resolved_model();
+    let api_key = cfg.resolved_api_key();
+    let sidecar = classify_managed_sidecar(&provider, &base_url, &cfg.model);
+    let _lite_lease = match sidecar {
+        Some(ManagedSidecarTarget::Lite | ManagedSidecarTarget::Diagram) => {
+            let sidecar_model =
+                if sidecar == Some(ManagedSidecarTarget::Diagram) && cfg.model.trim().is_empty() {
+                    "syki-diagram"
+                } else {
+                    model.as_str()
+                };
+            let lease = crate::lite_sidecar::ensure_lite_server(sidecar_model, data_dir)?;
+            base_url = lease.url().to_string();
+            Some(lease)
+        }
+        _ => None,
+    };
+    let protocol = resolve_wire_protocol(&provider, &base_url);
+    Ok(ResolvedLlmEndpoint {
+        base_url,
+        model,
+        api_key,
+        protocol,
+        _lite_lease,
+    })
+}
+
 /// Extracts a canonical lowercase host (preserving non-default ports) from a `base_url`,
 /// strictly parsing the URL authority and returning `None` for empty or malformed inputs.
 pub fn normalize_api_host(base_url: &str) -> Option<String> {
@@ -249,9 +352,7 @@ impl LlmConfig {
         }
         let provider = self.resolved_provider();
         let base_url = self.resolved_base_url();
-        if crate::lite_sidecar::is_syki_lite_target(&provider, &base_url)
-            || crate::decision::is_syki_decision_target(&provider, &base_url, &self.model)
-        {
+        if classify_managed_sidecar(&provider, &base_url, &self.model).is_some() {
             return String::new();
         }
         let Some(host) = normalize_api_host(&base_url) else {
@@ -872,17 +973,11 @@ pub fn query_llm_sync_with_data_dir(
         return Err("cancelled".to_string());
     }
 
-    let provider = cfg.resolved_provider();
-    let mut base = cfg.resolved_base_url();
-    let model = cfg.resolved_model();
-    let api_key = cfg.resolved_api_key();
-    let _lite_lease = if crate::lite_sidecar::is_syki_lite_target(&provider, &base) {
-        let lease = crate::lite_sidecar::ensure_lite_server(&model, data_dir)?;
-        base = lease.url().to_string();
-        Some(lease)
-    } else {
-        None
-    };
+    let endpoint = resolve_llm_endpoint(cfg, data_dir)?;
+    let _lite_lease = endpoint._lite_lease;
+    let base = endpoint.base_url;
+    let model = endpoint.model;
+    let api_key = endpoint.api_key;
 
     if is_cancelled(cancel_flag) {
         return Err("cancelled".to_string());
@@ -890,84 +985,86 @@ pub fn query_llm_sync_with_data_dir(
 
     let sys_prompt = cfg.system_prompt.trim();
 
-    if provider == "ollama" {
-        let url = format!("{base}/api/chat");
-        let mut messages = Vec::new();
-        if !sys_prompt.is_empty() {
-            messages.push(json!({ "role": "system", "content": sys_prompt }));
+    match endpoint.protocol {
+        LlmWireProtocol::Ollama => {
+            let url = format!("{base}/api/chat");
+            let mut messages = Vec::new();
+            if !sys_prompt.is_empty() {
+                messages.push(json!({ "role": "system", "content": sys_prompt }));
+            }
+            messages.push(json!({ "role": "user", "content": prompt }));
+            let body = json!({
+                "model": model,
+                "stream": false,
+                "messages": messages
+            });
+            let val = send_json_post(http_post_with_timeout(&url, timeout), &body)?;
+            return val
+                .pointer("/message/content")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| "Ollama response missing message.content".to_string());
         }
-        messages.push(json!({ "role": "user", "content": prompt }));
-        let body = json!({
-            "model": model,
-            "stream": false,
-            "messages": messages
-        });
-        let val = send_json_post(http_post_with_timeout(&url, timeout), &body)?;
-        return val
-            .pointer("/message/content")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "Ollama response missing message.content".to_string());
-    }
-
-    if provider == "anthropic" {
-        let url = format!("{base}/messages");
-        let mut body = json!({
-            "model": model,
-            "max_tokens": cfg.max_tokens.unwrap_or(2048),
-            "messages": [{ "role": "user", "content": prompt }]
-        });
-        if !sys_prompt.is_empty() {
-            body["system"] = json!(sys_prompt);
+        LlmWireProtocol::Anthropic => {
+            let url = format!("{base}/messages");
+            let mut body = json!({
+                "model": model,
+                "max_tokens": cfg.max_tokens.unwrap_or(2048),
+                "messages": [{ "role": "user", "content": prompt }]
+            });
+            if !sys_prompt.is_empty() {
+                body["system"] = json!(sys_prompt);
+            }
+            let mut req =
+                http_post_with_timeout(&url, timeout).set("anthropic-version", "2023-06-01");
+            if !api_key.is_empty() {
+                req = req.set("x-api-key", &api_key);
+            }
+            let val = send_json_post(req, &body)?;
+            return val
+                .pointer("/content/0/text")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| "Anthropic response missing content[0].text".to_string());
         }
-        let mut req = http_post_with_timeout(&url, timeout).set("anthropic-version", "2023-06-01");
-        if !api_key.is_empty() {
-            req = req.set("x-api-key", &api_key);
-        }
-        let val = send_json_post(req, &body)?;
-        return val
-            .pointer("/content/0/text")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "Anthropic response missing content[0].text".to_string());
-    }
-
-    if (base.contains("googleapis.com") && !base.contains("/openai")) || provider == "gemini" {
-        let root = resolve_gemini_root(&base);
-        let clean_model = model.trim_start_matches("models/");
-        let url = format!("{root}/v1beta/models/{clean_model}:generateContent");
-        let mut body = json!({
-            "contents": [{
-                "role": "user",
-                "parts": [{ "text": prompt }]
-            }]
-        });
-        if !sys_prompt.is_empty() {
-            body["systemInstruction"] = json!({
-                "parts": [{ "text": sys_prompt }]
+        LlmWireProtocol::Gemini => {
+            let root = resolve_gemini_root(&base);
+            let clean_model = model.trim_start_matches("models/");
+            let url = format!("{root}/v1beta/models/{clean_model}:generateContent");
+            let mut body = json!({
+                "contents": [{
+                    "role": "user",
+                    "parts": [{ "text": prompt }]
+                }]
+            });
+            if !sys_prompt.is_empty() {
+                body["systemInstruction"] = json!({
+                    "parts": [{ "text": sys_prompt }]
+                });
+            }
+            let mut gen_cfg = json!({});
+            if let Some(t) = cfg.temperature {
+                gen_cfg["temperature"] = json!(t);
+            }
+            if let Some(m) = cfg.max_tokens {
+                gen_cfg["maxOutputTokens"] = json!(m);
+                if clean_model.starts_with("gemini-2.5") && m <= 1024 {
+                    gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
+                }
+            }
+            if !gen_cfg.as_object().map(|o| o.is_empty()).unwrap_or(true) {
+                body["generationConfig"] = gen_cfg;
+            }
+            let mut req = http_post_with_timeout(&url, timeout);
+            if !api_key.is_empty() {
+                req = req.set("x-goog-api-key", &api_key);
+            }
+            let val = send_json_post(req, &body)?;
+            return extract_gemini_text(&val).ok_or_else(|| {
+                "Gemini response missing candidates[0].content.parts[0].text".to_string()
             });
         }
-        let mut gen_cfg = json!({});
-        if let Some(t) = cfg.temperature {
-            gen_cfg["temperature"] = json!(t);
-        }
-        if let Some(m) = cfg.max_tokens {
-            gen_cfg["maxOutputTokens"] = json!(m);
-            if clean_model.starts_with("gemini-2.5") && m <= 1024 {
-                gen_cfg["thinkingConfig"] = json!({ "thinkingBudget": 0 });
-            }
-        }
-        if !gen_cfg.as_object().map(|o| o.is_empty()).unwrap_or(true) {
-            body["generationConfig"] = gen_cfg;
-        }
-        let mut req = http_post_with_timeout(&url, timeout);
-        if !api_key.is_empty() {
-            req = req.set("x-goog-api-key", &api_key);
-        }
-        let val = send_json_post(req, &body)?;
-        return extract_gemini_text(&val).ok_or_else(|| {
-            "Gemini response missing candidates[0].content.parts[0].text".to_string()
-        });
+        LlmWireProtocol::OpenAiCompat => {}
     }
 
     // OpenAI-compatible (`/chat/completions`, works for OpenAI, Gemini OpenAI-compat, LM Studio, Strata)
@@ -1128,17 +1225,20 @@ pub fn query_llm_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, String> {
     query_llm_sync_with_timeout(prompt, cfg, Duration::from_secs(60))
 }
 
-/// Sends a Vision AI OCR / multimodal image prompt (AI-only; no WinRT OCR).
-pub fn query_vision_sync(
+/// Sends a Vision AI OCR / multimodal image prompt (AI-only; no WinRT OCR)
+/// with an optional `data_dir` for resolving managed `syki-lite://` / `syki-diagram://` sidecars.
+pub fn query_vision_sync_with_data_dir(
     prompt: &str,
     base64_data: &str,
     mime_type: &str,
     cfg: &LlmConfig,
+    data_dir: Option<&Path>,
 ) -> Result<String, String> {
-    let provider = cfg.resolved_provider();
-    let base = cfg.resolved_base_url();
-    let model = cfg.resolved_model();
-    let api_key = cfg.resolved_api_key();
+    let endpoint = resolve_llm_endpoint(cfg, data_dir)?;
+    let _lite_lease = endpoint._lite_lease;
+    let base = endpoint.base_url;
+    let model = endpoint.model;
+    let api_key = endpoint.api_key;
     let mime = if mime_type.trim().is_empty() {
         "image/png"
     } else {
@@ -1150,74 +1250,119 @@ pub fn query_vision_sync(
         .unwrap_or(base64_data)
         .trim();
 
-    if provider == "ollama" {
-        let url = format!("{base}/api/chat");
-        let body = json!({
-            "model": model,
-            "stream": false,
-            "messages": [{
-                "role": "user",
-                "content": prompt,
-                "images": [clean_b64]
-            }]
-        });
-        let val = send_json_post(http_post(&url), &body)?;
-        return val
-            .pointer("/message/content")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| "Ollama vision response missing message.content".to_string());
-    }
-
-    let is_gemini = base.contains("googleapis.com")
-        || base.trim_end_matches('/').ends_with("/v1beta")
-        || (provider == "gemini");
-    if is_gemini {
-        let root = resolve_gemini_root(&base);
-        let clean_model = model.trim_start_matches("models/");
-        let url = format!("{root}/v1beta/models/{clean_model}:generateContent");
-        let body = json!({
-            "contents": [{
-                "parts": [
-                    { "text": prompt },
-                    { "inline_data": { "mime_type": mime, "data": clean_b64 } }
-                ]
-            }]
-        });
-        let mut req = http_post(&url);
-        if !api_key.is_empty() {
-            req = req.set("x-goog-api-key", &api_key);
+    match endpoint.protocol {
+        LlmWireProtocol::Ollama => {
+            let url = format!("{base}/api/chat");
+            let body = json!({
+                "model": model,
+                "stream": false,
+                "messages": [{
+                    "role": "user",
+                    "content": prompt,
+                    "images": [clean_b64]
+                }]
+            });
+            let val = send_json_post(http_post(&url), &body)?;
+            val.pointer("/message/content")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| "Ollama vision response missing message.content".to_string())
         }
-        let val = send_json_post(req, &body)?;
-        return extract_gemini_text(&val).ok_or_else(|| {
-            "Gemini vision response missing candidates[0].content.parts[0].text".to_string()
-        });
+        LlmWireProtocol::Anthropic => {
+            let url = format!("{base}/messages");
+            let mut body = json!({
+                "model": model,
+                "max_tokens": cfg.max_tokens.unwrap_or(2048),
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": mime,
+                                "data": clean_b64
+                            }
+                        },
+                        {
+                            "type": "text",
+                            "text": prompt
+                        }
+                    ]
+                }]
+            });
+            let sys_prompt = cfg.system_prompt.trim();
+            if !sys_prompt.is_empty() {
+                body["system"] = json!(sys_prompt);
+            }
+            let mut req = http_post(&url).set("anthropic-version", "2023-06-01");
+            if !api_key.is_empty() {
+                req = req.set("x-api-key", &api_key);
+            }
+            let val = send_json_post(req, &body)?;
+            val.pointer("/content/0/text")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .ok_or_else(|| "Anthropic vision response missing content[0].text".to_string())
+        }
+        LlmWireProtocol::Gemini => {
+            let root = resolve_gemini_root(&base);
+            let clean_model = model.trim_start_matches("models/");
+            let url = format!("{root}/v1beta/models/{clean_model}:generateContent");
+            let body = json!({
+                "contents": [{
+                    "parts": [
+                        { "text": prompt },
+                        { "inline_data": { "mime_type": mime, "data": clean_b64 } }
+                    ]
+                }]
+            });
+            let mut req = http_post(&url);
+            if !api_key.is_empty() {
+                req = req.set("x-goog-api-key", &api_key);
+            }
+            let val = send_json_post(req, &body)?;
+            extract_gemini_text(&val).ok_or_else(|| {
+                "Gemini vision response missing candidates[0].content.parts[0].text".to_string()
+            })
+        }
+        LlmWireProtocol::OpenAiCompat => {
+            let data_url = format!("data:{mime};base64,{clean_b64}");
+            let url = resolve_openai_chat_url(&base);
+            let mut body = json!({
+                "model": model,
+                "messages": [{
+                    "role": "user",
+                    "content": [
+                        { "type": "text", "text": prompt },
+                        { "type": "image_url", "image_url": { "url": data_url } }
+                    ]
+                }]
+            });
+            if is_local_openai_compat(&base) {
+                body["chat_template_kwargs"] = json!({ "enable_thinking": false });
+            }
+            let mut req = http_post(&url);
+            if !api_key.is_empty() {
+                req = req.set("Authorization", &format!("Bearer {api_key}"));
+            }
+            let val = send_json_post(req, &body)?;
+            val.pointer("/choices/0/message/content")
+                .and_then(|v| v.as_str())
+                .map(strip_think_tags)
+                .ok_or_else(|| "Vision LLM response missing choices[0].message.content".to_string())
+        }
     }
+}
 
-    let data_url = format!("data:{mime};base64,{clean_b64}");
-    let url = resolve_openai_chat_url(&base);
-    let mut body = json!({
-        "model": model,
-        "messages": [{
-            "role": "user",
-            "content": [
-                { "type": "text", "text": prompt },
-                { "type": "image_url", "image_url": { "url": data_url } }
-            ]
-        }]
-    });
-    if is_local_openai_compat(&base) {
-        body["chat_template_kwargs"] = json!({ "enable_thinking": false });
-    }
-    let mut req = http_post(&url);
-    if !api_key.is_empty() {
-        req = req.set("Authorization", &format!("Bearer {api_key}"));
-    }
-    let val = send_json_post(req, &body)?;
-    val.pointer("/choices/0/message/content")
-        .and_then(|v| v.as_str())
-        .map(strip_think_tags)
-        .ok_or_else(|| "Vision LLM response missing choices[0].message.content".to_string())
+/// Sends a Vision AI OCR / multimodal image prompt (AI-only; no WinRT OCR).
+pub fn query_vision_sync(
+    prompt: &str,
+    base64_data: &str,
+    mime_type: &str,
+    cfg: &LlmConfig,
+) -> Result<String, String> {
+    query_vision_sync_with_data_dir(prompt, base64_data, mime_type, cfg, None)
 }
 
 pub fn autocomplete_async(
@@ -1278,19 +1423,27 @@ pub fn autocomplete_async(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn query_vision_async(
     req_id: String,
     prompt: String,
     base64_data: String,
     mime_type: String,
     config_json: String,
+    data_dir: Option<PathBuf>,
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
     std::thread::spawn(move || {
         let _task_guard = task_guard;
         let cfg = LlmConfig::from_json_str(&config_json);
-        let (result, error) = match query_vision_sync(&prompt, &base64_data, &mime_type, &cfg) {
+        let (result, error) = match query_vision_sync_with_data_dir(
+            &prompt,
+            &base64_data,
+            &mime_type,
+            &cfg,
+            data_dir.as_deref(),
+        ) {
             Ok(text) => (text, String::new()),
             Err(err) => (String::new(), err),
         };
@@ -1494,12 +1647,14 @@ pub fn generate_image_async(
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn process_dropped_media_async(
     req_id: String,
     _file_name: String,
     mime_type: String,
     base64_data: String,
     vision_config_json: String,
+    data_dir: Option<PathBuf>,
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
 ) {
@@ -1507,11 +1662,12 @@ pub fn process_dropped_media_async(
         let _task_guard = task_guard;
         let cfg = LlmConfig::from_json_str(&vision_config_json);
         let (text, error) = if mime_type.starts_with("image/") || mime_type.is_empty() {
-            match query_vision_sync(
+            match query_vision_sync_with_data_dir(
                 "Extract all readable text and key structure from this image in Markdown.",
                 &base64_data,
                 &mime_type,
                 &cfg,
+                data_dir.as_deref(),
             ) {
                 Ok(t) => (t, String::new()),
                 Err(e) => (String::new(), e),
@@ -1899,7 +2055,10 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
     let base_lower = cfg.base_url.trim().to_ascii_lowercase();
 
     if cfg.provider.trim().is_empty() {
-        if crate::decision::is_syki_decision_target(&cfg.provider, &cfg.base_url, &cfg.model) {
+        if matches!(
+            classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
+            Some(ManagedSidecarTarget::Decision)
+        ) {
             cfg.provider = "syki-decision".to_string();
         } else if base_lower.contains("11434") || base_lower.contains("ollama") {
             cfg.provider = "ollama".to_string();
@@ -1917,7 +2076,10 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
     }
 
     if cfg.base_url.trim().is_empty() {
-        if cfg.provider.eq_ignore_ascii_case("syki-decision") {
+        if matches!(
+            classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
+            Some(ManagedSidecarTarget::Decision)
+        ) {
             cfg.base_url = crate::decision::DECISION_PRESET_BASE_URL.to_string();
         } else {
             if model_lower.starts_with("jev-") {
@@ -1934,7 +2096,10 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
     }
 
     if cfg.model.trim().is_empty() {
-        if cfg.provider.eq_ignore_ascii_case("syki-decision") {
+        if matches!(
+            classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
+            Some(ManagedSidecarTarget::Decision)
+        ) {
             cfg.model = crate::decision::DECISION_MODEL_ID.to_string();
         } else if cfg.provider.eq_ignore_ascii_case("gemini") {
             cfg.model = "gemini-decision-1".to_string();
@@ -1943,7 +2108,9 @@ fn normalize_decision_llm_config(raw: &LlmConfig, fallback_cfg: Option<&LlmConfi
         }
     }
 
-    if cfg.api_key.trim().is_empty() {
+    if cfg.api_key.trim().is_empty()
+        && classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model).is_none()
+    {
         if let Some(fb) = fallback_cfg {
             let fb_key = fb.api_key.trim();
             if !fb_key.is_empty() {
@@ -2257,7 +2424,10 @@ pub fn query_decision_sync_with_options(
         return DecisionResult::cancelled_before_request(req_id, fallback);
     }
 
-    if crate::decision::is_syki_decision_target(&cfg.provider, &cfg.base_url, &cfg.model) {
+    if matches!(
+        classify_managed_sidecar(&cfg.provider, &cfg.base_url, &cfg.model),
+        Some(ManagedSidecarTarget::Decision)
+    ) {
         return crate::decision::query_syki_decision_sync(
             req_id,
             prompt,
@@ -2282,7 +2452,7 @@ pub fn query_decision_sync_with_options(
         })
     } else {
         let full_prompt = build_decision_prompt(prompt, choices);
-        query_llm_sync_with_timeout(&full_prompt, cfg, timeout)
+        query_llm_sync_with_data_dir(&full_prompt, cfg, timeout, data_dir, cancel_flag)
     };
 
     if is_cancelled(cancel_flag) {
@@ -3943,5 +4113,198 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.starts_with("HTTP read failed:"), "got: {err}");
+    }
+
+    #[test]
+    fn syki_decision_v2_normalization_and_api_key_suppression() {
+        let env_lookup = |name: &str| match name {
+            "OPENAI_API_KEY" => Some("sk-env-openai".to_string()),
+            "ANTHROPIC_API_KEY" => Some("sk-env-anthropic".to_string()),
+            "GEMINI_API_KEY" => Some("AIza-env-gemini".to_string()),
+            _ => None,
+        };
+
+        let cloud_default = LlmConfig {
+            provider: "openai".to_string(),
+            base_url: "https://api.openai.com/v1".to_string(),
+            model: "gpt-4o-mini".to_string(),
+            api_key: "sk-cloud-default".to_string(),
+            ..Default::default()
+        };
+
+        for model in ["syki-decision-v1", "syki-decision-v2", "syki-decision-v3"] {
+            let raw = LlmConfig {
+                model: model.to_string(),
+                ..Default::default()
+            };
+            assert_eq!(
+                raw.resolved_api_key_with_env(env_lookup),
+                "",
+                "env key must be suppressed for {model}"
+            );
+
+            let normalized = normalize_decision_llm_config(&raw, Some(&cloud_default));
+            assert_eq!(normalized.provider, "syki-decision");
+            assert_eq!(
+                normalized.base_url,
+                crate::decision::DECISION_PRESET_BASE_URL
+            );
+            assert_eq!(normalized.model, model);
+            assert_eq!(normalized.api_key, "");
+            assert_eq!(normalized.resolved_api_key_with_env(env_lookup), "");
+        }
+    }
+
+    #[test]
+    fn shared_sidecar_and_protocol_classifier_covers_all_targets() {
+        assert_eq!(
+            classify_managed_sidecar("", "", "syki-decision-v2"),
+            Some(ManagedSidecarTarget::Decision)
+        );
+        assert_eq!(
+            classify_managed_sidecar("", "", "syki-decision-v3"),
+            Some(ManagedSidecarTarget::Decision)
+        );
+        assert_eq!(
+            classify_managed_sidecar("", "syki-lite://local", ""),
+            Some(ManagedSidecarTarget::Lite)
+        );
+        assert_eq!(
+            classify_managed_sidecar("syki-diagram", "", ""),
+            Some(ManagedSidecarTarget::Diagram)
+        );
+        assert_eq!(
+            classify_managed_sidecar("openai", "https://api.openai.com/v1", "gpt-4o-mini"),
+            None
+        );
+
+        assert_eq!(
+            resolve_wire_protocol("ollama", "http://127.0.0.1:11434"),
+            LlmWireProtocol::Ollama
+        );
+        assert_eq!(
+            resolve_wire_protocol("anthropic", "http://127.0.0.1:8080/v1"),
+            LlmWireProtocol::Anthropic
+        );
+        assert_eq!(
+            resolve_wire_protocol("openai", "https://api.anthropic.com/v1"),
+            LlmWireProtocol::Anthropic
+        );
+        assert_eq!(
+            resolve_wire_protocol(
+                "gemini",
+                "https://generativelanguage.googleapis.com/v1beta/openai"
+            ),
+            LlmWireProtocol::Gemini
+        );
+        assert_eq!(
+            resolve_wire_protocol(
+                "openai",
+                "https://generativelanguage.googleapis.com/v1beta/openai"
+            ),
+            LlmWireProtocol::OpenAiCompat
+        );
+        assert_eq!(
+            resolve_wire_protocol("openai", "http://127.0.0.1:8080/v1beta"),
+            LlmWireProtocol::Gemini
+        );
+        assert_eq!(
+            resolve_wire_protocol("openai", "http://127.0.0.1:8080/v1"),
+            LlmWireProtocol::OpenAiCompat
+        );
+    }
+
+    #[test]
+    fn query_vision_sync_supports_anthropic_messages_api() {
+        let server = MockHttpServer::one_shot(MockHttpResponse::json(
+            "200 OK",
+            r#"{"content":[{"type":"text","text":"Extracted Markdown"}]}"#,
+        ));
+
+        let cfg = LlmConfig {
+            provider: "anthropic".to_string(),
+            base_url: format!("{}/v1", server.base_url()),
+            model: "claude-3-5-sonnet-latest".to_string(),
+            api_key: "sk-ant-vision".to_string(),
+            ..Default::default()
+        };
+
+        let result = query_vision_sync(
+            "Extract text",
+            "data:image/jpeg;base64,QUJD",
+            "image/jpeg",
+            &cfg,
+        )
+        .expect("anthropic vision request should succeed");
+        assert_eq!(result, "Extracted Markdown");
+
+        let captured = server.finish();
+        assert_eq!(captured.len(), 1);
+        let req = &captured[0];
+        assert!(
+            req.request_line().starts_with("POST /v1/messages "),
+            "unexpected request line: {}",
+            req.request_line()
+        );
+        assert_eq!(req.header("anthropic-version"), Some("2023-06-01"));
+        assert_eq!(req.header("x-api-key"), Some("sk-ant-vision"));
+
+        let body: Value = serde_json::from_str(req.body()).expect("valid json body");
+        assert_eq!(body["model"], "claude-3-5-sonnet-latest");
+        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["content"][0]["type"], "image");
+        assert_eq!(
+            body["messages"][0]["content"][0]["source"]["type"],
+            "base64"
+        );
+        assert_eq!(
+            body["messages"][0]["content"][0]["source"]["media_type"],
+            "image/jpeg"
+        );
+        assert_eq!(body["messages"][0]["content"][0]["source"]["data"], "QUJD");
+        assert_eq!(body["messages"][0]["content"][1]["type"], "text");
+        assert_eq!(body["messages"][0]["content"][1]["text"], "Extract text");
+    }
+
+    #[test]
+    fn query_vision_sync_with_data_dir_resolves_syki_lite_sidecar() {
+        let tmp = std::env::temp_dir().join(format!(
+            "syki_vision_lite_resolve_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let models_dir = tmp.join("models");
+        std::fs::create_dir_all(&models_dir).expect("mkdir models");
+
+        let cfg = LlmConfig {
+            base_url: crate::lite_sidecar::LITE_PRESET_BASE_URL.to_string(),
+            model: "syki-lite-v5".to_string(),
+            ..Default::default()
+        };
+
+        let missing_model_err =
+            query_vision_sync_with_data_dir("Extract text", "QUJD", "image/png", &cfg, Some(&tmp))
+                .expect_err("missing syki-lite model should fail in sidecar resolver");
+        assert!(
+            missing_model_err.contains("syki-lite GGUF model not found"),
+            "expected sidecar model resolution error, got: {missing_model_err}"
+        );
+
+        let dummy_model = models_dir.join(crate::lite_sidecar::LITE_V5_MODEL_FILE);
+        std::fs::write(&dummy_model, b"dummy").expect("write dummy gguf");
+
+        let missing_runtime_err =
+            query_vision_sync_with_data_dir("Extract text", "QUJD", "image/png", &cfg, Some(&tmp))
+                .expect_err("present model without runtime should fail in runtime lookup");
+        assert!(
+            missing_runtime_err.contains("llama-server.exe not found"),
+            "expected sidecar runtime resolution error using data_dir, got: {missing_runtime_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -28036,7 +28036,8 @@ OUTPUT FORMAT:
         if (
           baseLower === 'syki-decision://local' ||
           baseLower.startsWith('syki-decision://') ||
-          modelLower.startsWith('syki-decision')
+          modelLower === 'syki-decision' ||
+          modelLower.startsWith('syki-decision-')
         ) {
           provider = 'syki-decision';
         } else if (baseLower.includes('11434') || baseLower.includes('ollama')) {
@@ -28057,7 +28058,8 @@ OUTPUT FORMAT:
       }
 
       if (!baseUrl) {
-        if (provider.toLowerCase() === 'syki-decision') {
+        const providerLower = provider.toLowerCase();
+        if (providerLower === 'syki-decision' || providerLower.startsWith('syki-decision-')) {
           baseUrl = 'syki-decision://local';
         } else if (modelLower.startsWith('jev-') && fallbackCfg && String(fallbackCfg.baseUrl || '').trim()) {
           baseUrl = String(fallbackCfg.baseUrl).trim().replace(/\/+$/, '');

@@ -3511,6 +3511,7 @@ impl CoreState {
                     b64,
                     mime,
                     config_json,
+                    Some(self.env.data_dir.clone()),
                     sender,
                     self.acquire_task_guard(),
                 );
@@ -3572,6 +3573,7 @@ impl CoreState {
                         mime,
                         b64,
                         vision_cfg,
+                        Some(self.env.data_dir.clone()),
                         sender,
                         self.acquire_task_guard(),
                     );
