@@ -25,6 +25,9 @@
     const openAiModelsSettings = typeof deps.openAiModelsSettings === 'function'
       ? deps.openAiModelsSettings
       : null;
+    const formatScrapsSearchPlaceholder = typeof deps.formatScrapsSearchPlaceholder === 'function'
+      ? deps.formatScrapsSearchPlaceholder
+      : null;
     const getWorkspaceRootPath = typeof deps.getWorkspaceRootPath === 'function'
       ? deps.getWorkspaceRootPath
       : () => '';
@@ -807,7 +810,13 @@
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-pressed', active ? 'true' : 'false');
       });
-      if (scrapsSearchInput) scrapsSearchInput.placeholder = t(meaning ? 'scrapsSearchPlaceholderMeaning' : 'scrapsSearchPlaceholder');
+      if (scrapsSearchInput) {
+        scrapsSearchInput.placeholder = meaning
+          ? t('scrapsSearchPlaceholderMeaning')
+          : (formatScrapsSearchPlaceholder
+            ? formatScrapsSearchPlaceholder()
+            : (isMac ? t('scrapsSearchPlaceholder').replace('Ctrl+Shift+F', 'Cmd+Shift+F') : t('scrapsSearchPlaceholder')));
+      }
       const hint = document.getElementById('scraps-search-hint');
       if (hint) hint.textContent = meaning ? t('scrapsSearchHintMeaning', { mod: mod }) : t('scrapsSearchHint');
     }
