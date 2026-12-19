@@ -952,7 +952,7 @@ body.tab-dock-off .tab-index.dock-live {
 .floating-toast {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--ov-bottom) + 12px);
+  bottom: calc(var(--ov-live-bottom, var(--ov-bottom)) + 12px);
   transform: translateX(-50%);
   z-index: var(--z-toast);
   max-width: calc(100vw - 24px);
