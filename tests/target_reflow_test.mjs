@@ -368,4 +368,41 @@ assert.match(
   '.tab-index[data-side="right"] .tab-item .tab-conflict-mark must preserve mirrored left margin'
 );
 
+// 15. Narrow-viewport stacked split panes (@media (max-width: 480px)), compact .pane-title, and wrapped .status-right / #stat-recording (WCAG 2.2 SC 1.4.10)
+assert.match(
+  cleanStyle,
+  /\.secondary-pane-container\.pane-compact\s+\.pane-title\s*\{[^}]*flex:\s*1\s+1\s+0[^}]*min-width:\s*0/s,
+  'style.css must relax .pane-title to flex: 1 1 0 and min-width: 0 inside .pane-compact'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?#workspace\.split-mode\s*\{[^}]*flex-direction:\s*column/s,
+  'style.css must stack #workspace.split-mode vertically below 480px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?#workspace\.split-mode\s+#editor-pane,\s*#workspace\.split-mode\s+#secondary-pane\s*\{[^}]*min-width:\s*0[^}]*min-height:\s*0[^}]*width:\s*100%/s,
+  'style.css must reset min-width, min-height, and width on stacked split panes below 480px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*480px\)\s*\{[\s\S]*?#workspace\.split-mode\s+#pane-resizer\s*\{[^}]*width:\s*100%[^}]*height:\s*var\(--split-w\)[^}]*cursor:\s*row-resize/s,
+  'style.css must convert #pane-resizer to a horizontal bar reusing --split-w below 480px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.status-right\s*\{[^}]*flex-wrap:\s*wrap[^}]*justify-content:\s*flex-start/s,
+  'style.css must wrap and left-align .status-right below 520px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?#status-bar\s+#stat-recording\s*\{[^}]*flex-wrap:\s*wrap[^}]*white-space:\s*normal[^}]*height:\s*auto[^}]*min-height:\s*var\(--target-min\)[^}]*max-width:\s*100%/s,
+  'style.css must allow #stat-recording to wrap within 100% width below 520px'
+);
+assert.match(
+  cleanStyle,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?#status-bar\s+#stat-recording\s+\.rec-mode,\s*#status-bar\s+#stat-recording\s+\.rec-warn\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*overflow-wrap:\s*anywhere/s,
+  'style.css must allow .rec-mode and .rec-warn to shrink and wrap below 520px'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

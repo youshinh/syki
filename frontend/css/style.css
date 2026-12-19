@@ -1527,6 +1527,11 @@ body[data-view="side"] .pane-header {
   gap: 4px;
 }
 
+.secondary-pane-container.pane-compact .pane-title {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
 .secondary-pane-container.pane-compact .pane-actions {
   gap: 2px;
 }
@@ -1577,6 +1582,59 @@ body[data-view="side"] .pane-header {
 
 .btn-pane-icon[hidden] {
   display: none !important;
+}
+
+/* Narrow-viewport vertical split stacking (WCAG 2.2 SC 1.4.10 / C31 / C32) */
+@media (max-width: 480px) {
+  #workspace.split-mode {
+    flex-direction: column;
+  }
+
+  #workspace.split-mode #editor-pane,
+  #workspace.split-mode #secondary-pane {
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: auto;
+  }
+
+  #workspace.split-mode #editor-pane {
+    --ov-inset-bottom: 0px;
+  }
+
+  #workspace.split-mode #secondary-pane {
+    --ov-inset-top: 0px;
+  }
+
+  #workspace.split-mode #secondary-pane .pane-header {
+    top: 0;
+  }
+
+  #workspace.split-mode #pane-resizer {
+    flex: 0 0 var(--split-w);
+    width: 100%;
+    height: var(--split-w);
+    cursor: row-resize;
+  }
+
+  #workspace.split-mode #pane-resizer::before {
+    -webkit-mask-image: linear-gradient(to bottom, transparent, currentColor 35%, currentColor 65%, transparent);
+    mask-image: linear-gradient(to bottom, transparent, currentColor 35%, currentColor 65%, transparent);
+  }
+
+  #workspace.split-mode #pane-resizer::after {
+    top: calc(50% - 1px);
+    bottom: auto;
+    left: 0;
+    right: 0;
+    width: auto;
+    height: 2px;
+  }
+
+  body[data-boundary="line"] #workspace.split-mode #pane-resizer {
+    border-left: none;
+    border-top: 1px solid var(--hair);
+  }
 }
 
 .btn-pane-icon:disabled {
@@ -2868,8 +2926,7 @@ span.katex-error {
     padding: 0 6px;
   }
   .status-left,
-  .status-center,
-  .status-right {
+  .status-center {
     flex-wrap: nowrap;
     flex-shrink: 1;
     min-width: 0;
@@ -2878,8 +2935,33 @@ span.katex-error {
     white-space: nowrap;
   }
   .status-right {
-    justify-content: flex-end;
-    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    flex-shrink: 1;
+    min-width: 0;
+    max-width: 100%;
+    gap: 4px 6px;
+    margin-left: 0;
+  }
+  #status-bar #stat-recording {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+    white-space: normal;
+    height: auto;
+    min-height: var(--target-min);
+    max-width: 100%;
+    row-gap: 2px;
+    padding: 2px 7px;
+    box-sizing: border-box;
+  }
+  #status-bar #stat-recording .rec-mode,
+  #status-bar #stat-recording .rec-warn {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
   }
   #status-bar .clickable-badge {
     padding: 0 7px;
