@@ -480,11 +480,13 @@
     }
   }
 
-  // ---- CJK-friendly emphasis (* / **) rules ------------------------------------------------
-  // CommonMark's strict flanking-delimiter rules prevent `**` / `*` from opening or closing when
-  // adjacent to CJK punctuation (e.g. `あいう**テスト（括弧）**えお`, `あいう**「テスト」**えお`,
-  // `あいう**テスト。**えお`). Relax only `*` delimiters touching non-space CJK characters while
-  // preserving whitespace guards so `2 * 3 * 4` and code spans stay untouched.
+  // ---- CJK-friendly emphasis (* / _ / ~) rules ---------------------------------------------
+  // CommonMark's strict flanking-delimiter rules prevent `*`, `_`, and `~` from opening or closing
+  // when adjacent to CJK punctuation (e.g. `あいう**テスト（括弧）**えお`, `あいう~~「取消」~~えお`,
+  // `あいう__「太字」__えお`, `English**(補足)**日本語`). Relax delimiters touching non-space CJK
+  // characters (or looking past one punctuation char into a CJK span) while preserving whitespace
+  // guards (`2 * 3 * 4`, `**　スペース　**`), ASCII snake_case (`foo_bar_baz`, `日本語_foo_bar_日本語`),
+  // and pure ASCII spans (`foo*(bar)*baz`).
   function isCjkNonSpaceCode(code) {
     return (
       (code >= 0x3001 && code <= 0x30FF) ||
@@ -498,6 +500,49 @@
     );
   }
 
+  function isAsciiWordCode(code) {
+    return (
+      (code >= 0x30 && code <= 0x39) ||
+      (code >= 0x41 && code <= 0x5A) ||
+      (code >= 0x61 && code <= 0x7A)
+    );
+  }
+
+  function countUnmatchedOpeners(delimiters, marker) {
+    if (!delimiters || delimiters.length === 0) return 0;
+    let open = 0;
+    let i = 0;
+    while (i < delimiters.length) {
+      const d = delimiters[i];
+      if (d.marker !== marker) {
+        i++;
+        continue;
+      }
+      // Group consecutive delimiter entries belonging to the same scanned run so a run
+      // that is both open and close cannot cancel itself.
+      let runLen = 1;
+      while (
+        i + runLen < delimiters.length &&
+        delimiters[i + runLen].marker === marker &&
+        delimiters[i + runLen].token === delimiters[i + runLen - 1].token + 1
+      ) {
+        runLen++;
+      }
+      if (d.close && open > 0) {
+        const used = Math.min(runLen, open);
+        open -= used;
+        const remaining = runLen - used;
+        if (d.open && remaining > 0) {
+          open += remaining;
+        }
+      } else if (d.open) {
+        open += runLen;
+      }
+      i += runLen;
+    }
+    return open;
+  }
+
   function installCjkEmphasisRules(md) {
     if (!md || !md.inline || !md.inline.State || !md.inline.State.prototype) return;
     const proto = md.inline.State.prototype;
@@ -508,23 +553,79 @@
     const isSpace = md.utils && typeof md.utils.isWhiteSpace === 'function'
       ? md.utils.isWhiteSpace
       : function (c) { return c === 0x20 || c === 0x09 || c === 0x3000; };
+    const isAsciiPunct = md.utils && typeof md.utils.isMdAsciiPunct === 'function'
+      ? md.utils.isMdAsciiPunct
+      : function () { return false; };
+    const isUnicodePunct = md.utils && typeof md.utils.isPunctChar === 'function'
+      ? md.utils.isPunctChar
+      : function () { return false; };
+    const isPunct = function (code) {
+      return isAsciiPunct(code) || isUnicodePunct(String.fromCharCode(code));
+    };
 
     proto.scanDelims = function (start, canSplitWord) {
       const res = origScanDelims.call(this, start, canSplitWord);
-      if (!canSplitWord || !res || res.length <= 0) return res;
-      if (this.src.charCodeAt(start) !== 0x2A) return res;
+      if (!res || res.length <= 0) return res;
+
+      const marker = this.src.charCodeAt(start);
+      const isUnderscore = marker === 0x5F;
+      if (marker === 0x2A || marker === 0x7E) {
+        if (!canSplitWord) return res;
+      } else if (!isUnderscore) {
+        return res;
+      }
 
       const lastChar = start > 0 ? this.src.charCodeAt(start - 1) : 0x20;
       const nextPos = start + res.length;
       const nextChar = nextPos < this.posMax ? this.src.charCodeAt(nextPos) : 0x20;
+
+      // For `_`, never relax when either adjacent character is an ASCII word character
+      // so snake_case identifiers like `foo_bar_baz` and `日本語_foo_bar_日本語` stay untouched.
+      if (isUnderscore && (isAsciiWordCode(lastChar) || isAsciiWordCode(nextChar))) {
+        return res;
+      }
+
       const lastIsSpace = isSpace(lastChar) || lastChar === 0x0A || lastChar === 0x0D;
       const nextIsSpace = isSpace(nextChar) || nextChar === 0x0A || nextChar === 0x0D;
 
-      if (!res.can_open && !nextIsSpace && (isCjkNonSpaceCode(lastChar) || isCjkNonSpaceCode(nextChar))) {
+      const directCjk = isCjkNonSpaceCode(lastChar) || isCjkNonSpaceCode(nextChar);
+      const openTouchesCjk = directCjk || (
+        !nextIsSpace &&
+        isPunct(nextChar) &&
+        nextPos + 1 < this.posMax &&
+        isCjkNonSpaceCode(this.src.charCodeAt(nextPos + 1))
+      );
+      const closeTouchesCjk = directCjk || (
+        !lastIsSpace &&
+        isPunct(lastChar) &&
+        start >= 2 &&
+        isCjkNonSpaceCode(this.src.charCodeAt(start - 2))
+      );
+
+      if (!openTouchesCjk && !closeTouchesCjk) return res;
+
+      const origCanOpen = res.can_open;
+      const origCanClose = res.can_close;
+      const unmatchedOpen = countUnmatchedOpeners(this.delimiters, marker);
+
+      if (!origCanOpen && !nextIsSpace && openTouchesCjk) {
         res.can_open = true;
+        // When opening on CJK punctuation (e.g. `あ**「テスト」*い`) with no unmatched opener,
+        // clear `can_close` so CommonMark's multiple-of-3 rule does not block asymmetric runs.
+        if (unmatchedOpen === 0) {
+          res.can_close = false;
+        }
       }
-      if (!res.can_close && !lastIsSpace && (isCjkNonSpaceCode(lastChar) || isCjkNonSpaceCode(nextChar))) {
-        res.can_close = true;
+      if (!origCanClose && !lastIsSpace && closeTouchesCjk) {
+        if (origCanOpen || unmatchedOpen > 0 || (this.delimiters && this.delimiters.length > 0)) {
+          res.can_close = true;
+          // If `can_open` came from punctuation before the delimiter (e.g. `」*い`), clear it
+          // when closing an active opener so asymmetric runs like `あ**「テスト」*い` pair cleanly,
+          // while keeping `「テスト」**強調**` (where unmatchedOpen === 0) working as an opener.
+          if (origCanOpen && unmatchedOpen > 0) {
+            res.can_open = false;
+          }
+        }
       }
       return res;
     };

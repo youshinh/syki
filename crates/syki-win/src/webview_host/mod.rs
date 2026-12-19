@@ -30,7 +30,7 @@ use webview2_com::{
 };
 use windows::core::{w, Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{
-    COLORREF, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    CloseHandle, COLORREF, E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::{
@@ -43,7 +43,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{CoInitializeEx, IStream, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+use windows::Win32::System::Threading::{
+    AttachThreadInput, GetCurrentThreadId, OpenEventW, SetEvent, EVENT_MODIFY_STATE,
+};
 use windows::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwareness, PROCESS_PER_MONITOR_DPI_AWARE,
 };
@@ -576,13 +578,93 @@ fn load_perf_params_value() -> Option<serde_json::Value> {
     None
 }
 
-pub fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
-    let Ok(trace_path) = std::env::var("SYKI_PERF_TRACE_FILE") else {
-        return;
-    };
-    if trace_path.trim().is_empty() {
+static PERF_EVENT_INSTANCE_ID: Mutex<Option<String>> = Mutex::new(None);
+
+fn sanitize_perf_instance_id(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if clean.is_empty() {
+        "primary".to_string()
+    } else {
+        clean
+    }
+}
+
+/// Computes the instance-scoped Win32 named event path for a lifecycle phase.
+pub fn perf_event_name(instance_id: &str, phase: &str) -> String {
+    let clean = sanitize_perf_instance_id(instance_id);
+    format!(r"Local\syki-perf-{clean}-{phase}")
+}
+
+fn perf_trace_file_if_enabled() -> Option<String> {
+    let trace_path = std::env::var("SYKI_PERF_TRACE_FILE").ok()?;
+    let trimmed = trace_path.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// Registers the instance ID used for opt-in Win32 perf lifecycle events.
+/// No-ops immediately when `SYKI_PERF_TRACE_FILE` is unset.
+pub fn init_perf_event_instance(instance_id: &str) {
+    if perf_trace_file_if_enabled().is_none() {
         return;
     }
+    let clean = sanitize_perf_instance_id(instance_id);
+    if let Ok(mut guard) = PERF_EVENT_INSTANCE_ID.lock() {
+        *guard = Some(clean);
+    }
+}
+
+fn current_perf_instance_id() -> String {
+    if let Ok(guard) = PERF_EVENT_INSTANCE_ID.lock() {
+        if let Some(ref id) = *guard {
+            return id.clone();
+        }
+    }
+    let raw = std::env::var("SYKI_INSTANCE_ID").unwrap_or_else(|_| "syki-sok-main".to_string());
+    sanitize_perf_instance_id(&raw)
+}
+
+fn is_signaled_lifecycle_phase(phase: &str) -> bool {
+    matches!(phase, "app_ready" | "suspended" | "detached")
+}
+
+/// Signals an existing instance-scoped Win32 named event for `phase` when
+/// `SYKI_PERF_TRACE_FILE` is set. Returns `true` if a listener's event was opened
+/// and signaled; always returns `false` with zero Win32 calls when tracing is unset.
+pub fn signal_perf_lifecycle_event(phase: &str) -> bool {
+    if perf_trace_file_if_enabled().is_none() || !is_signaled_lifecycle_phase(phase) {
+        return false;
+    }
+    let instance_id = current_perf_instance_id();
+    let name = perf_event_name(&instance_id, phase);
+    let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let Ok(handle) = OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(wide.as_ptr())) else {
+            return false;
+        };
+        let ok = SetEvent(handle).is_ok();
+        let _ = CloseHandle(handle);
+        ok
+    }
+}
+
+pub fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
+    let Some(trace_path) = perf_trace_file_if_enabled() else {
+        return;
+    };
     use std::io::Write;
     if let Ok(mut f) = std::fs::OpenOptions::new()
         .create(true)
@@ -590,6 +672,9 @@ pub fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
         .open(trace_path)
     {
         let _ = writeln!(f, r#"{{"phase":"{}","ms":{:.2}}}"#, phase, elapsed_ms);
+    }
+    if is_signaled_lifecycle_phase(phase) {
+        let _ = signal_perf_lifecycle_event(phase);
     }
 }
 
@@ -692,18 +777,25 @@ fn resume_webview(wv3: Option<&ICoreWebView2_3>, wv19: Option<&ICoreWebView2_19>
     }
 }
 
-fn suspend_webview_low_memory(wv3: Option<&ICoreWebView2_3>, wv19: Option<&ICoreWebView2_19>) {
+fn suspend_webview_low_memory(
+    wv3: Option<&ICoreWebView2_3>,
+    wv19: Option<&ICoreWebView2_19>,
+    t0: std::time::Instant,
+) {
     set_webview_memory_low(wv19, true);
     if let Some(wv3) = wv3 {
-        let handler = TrySuspendCompletedHandler::create(Box::new(|_hr, _is_suspended| {
+        let handler = TrySuspendCompletedHandler::create(Box::new(move |_hr, _is_suspended| {
             trim_working_set_async();
+            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
             Ok(())
         }));
         if unsafe { wv3.TrySuspend(&handler) }.is_err() {
             trim_working_set_async();
+            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
         }
     } else {
         trim_working_set_async();
+        write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
     }
 }
 

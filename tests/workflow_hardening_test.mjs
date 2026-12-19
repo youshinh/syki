@@ -311,13 +311,67 @@ steps:
     /name:\s*\$\{\{\s*needs\.build-and-test\.outputs\.release_zip_artifact\s*\}\}/
   );
 
-  // commit-perf-history must not request attestation or OIDC write permissions.
+  // commit-perf-history must not request attestation or OIDC write permissions,
+  // must mint a SHA-pinned GitHub App token for checkout and gh CLI, must omit [skip ci],
+  // must guard against recursive perf-history push loops, and must clear $LASTEXITCODE after auto-merge.
   const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
   assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
+  const commitPerfBlock = commitPerfMatch[1];
   assert.doesNotMatch(
-    commitPerfMatch[1],
+    commitPerfBlock,
     /(?:id-token|attestations):\s*write/,
     'commit-perf-history must not grant id-token or attestations write permissions'
+  );
+  assert.match(
+    commitPerfBlock,
+    /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
+    'commit-perf-history must pin actions/create-github-app-token to a 40-char commit SHA'
+  );
+  assert.match(
+    commitPerfBlock,
+    /token:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-perf-history must pass the GitHub App token to actions/checkout'
+  );
+  assert.match(
+    commitPerfBlock,
+    /GH_TOKEN:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-perf-history must pass GH_TOKEN from steps.app-token.outputs.token'
+  );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /GH_TOKEN:\s*\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}/,
+    'commit-perf-history must not use github.token for bot PR creation'
+  );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /\[skip ci\]/,
+    'commit-perf-history must not include [skip ci] in its commit message'
+  );
+  for (const guardedFile of [
+    'docs/perf-history.jsonl',
+    'docs/PERF_HISTORY.md',
+    'docs/autotune-history.jsonl',
+    'docs/AUTOTUNE_HISTORY.md',
+  ]) {
+    assert.ok(
+      commitPerfBlock.includes(`'${guardedFile}'`),
+      `commit-perf-history loop guard must cover ${guardedFile}`
+    );
+  }
+  assert.match(
+    commitPerfBlock,
+    /\$env:GITHUB_EVENT_NAME -eq 'push'/,
+    'commit-perf-history loop guard must scope skipping to push events'
+  );
+  assert.match(
+    commitPerfBlock,
+    /gh pr merge chore\/perf-history --auto --squash\b/,
+    'commit-perf-history must request squash auto-merge for chore/perf-history'
+  );
+  assert.match(
+    commitPerfBlock,
+    /\$global:LASTEXITCODE\s*=\s*0/,
+    'commit-perf-history must reset $global:LASTEXITCODE after optional auto-merge'
   );
 
   // publish-release grants least-privilege attestation permissions, verifies SHA256SUMS.txt,
@@ -426,8 +480,23 @@ steps:
   );
   assert.match(
     commitAutotuneBlock,
-    /GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}/,
-    'commit-autotune must pass GH_TOKEN from github.token'
+    /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
+    'commit-autotune must pin actions/create-github-app-token to a 40-char commit SHA'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /token:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-autotune must pass the GitHub App token to actions/checkout'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /GH_TOKEN:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
+    'commit-autotune must pass GH_TOKEN from steps.app-token.outputs.token'
+  );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /GH_TOKEN:\s*\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}/,
+    'commit-autotune must not use github.token for bot PR creation'
   );
   assert.match(
     commitAutotuneBlock,
@@ -453,6 +522,11 @@ steps:
     commitAutotuneBlock,
     /gh pr merge chore\/weekly-autotune --auto --squash\b/,
     'commit-autotune must request squash auto-merge for chore/weekly-autotune'
+  );
+  assert.match(
+    commitAutotuneBlock,
+    /\$global:LASTEXITCODE\s*=\s*0/,
+    'commit-autotune must reset $global:LASTEXITCODE after optional auto-merge'
   );
   assert.doesNotMatch(
     commitAutotuneBlock,

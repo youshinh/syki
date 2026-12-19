@@ -174,6 +174,9 @@ fn wake_preload_and_hide_teardown_offload_latency_and_perf_trace() {
         std::fs::write(pdir.join("plugin.js"), &payload).unwrap();
     }
 
+    let _env_guard = PERF_TRACE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let trace_file = dir.join("perf_trace.ndjson");
     let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
     std::env::set_var("SYKI_PERF_TRACE_FILE", &trace_file);

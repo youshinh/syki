@@ -1575,9 +1575,23 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editorEl);
     pendingCompositionSnap.delete(editorEl);
+    const committedText = editorEl.value;
+    const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
+    const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
+    if (tabUndoHistory && activeTabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+      tabUndoHistory.record(activeTabId, committedText, {
+        prevText: typeof prevText === 'string' ? prevText : '',
+        selBefore: compSnap ? compSnap.sel : undefined,
+        selAfter: committedSel,
+        scrollTop: compScrollTop,
+        atomic: true,
+      });
+    }
+    let guardHandled = false;
     suppressAutoHistoryDepth++;
     try {
-      const guardHandled = handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
+      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
       offerEnglishRetype(e && e.data);
       if (!guardHandled) {
         onEditorInput(editorEl, getTab(activeTabId), false);
@@ -1585,13 +1599,12 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (tabUndoHistory && activeTabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
+    if (guardHandled && tabUndoHistory && activeTabId && editorEl.value !== committedText) {
       tabUndoHistory.record(activeTabId, editorEl.value, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
+        prevText: committedText,
+        selBefore: committedSel,
         selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-        scrollTop: compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop,
+        scrollTop: cachedPrimaryScrollTop,
         atomic: true,
       });
     }
@@ -1604,9 +1617,15 @@
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
     if (!imeGuardianInstance || !imeGuardianInstance.applySimpleEdit) return;
-    if (imeGuardianInstance._fenceText === null) return;
+    if (imeGuardianInstance._fenceText === null && !imeGuardianInstance._fenceBuffer) return;
     if (editor && editor.__sykiVirtualEditor) {
-      imeGuardianInstance.invalidateFenceCache();
+      const ve = editor.__sykiVirtualEditor;
+      const lastEdit = typeof ve.getLastEdit === 'function' ? ve.getLastEdit() : null;
+      if (lastEdit && ve.buffer && imeGuardianInstance._fenceBuffer === ve.buffer) {
+        imeGuardianInstance.applySimpleEdit(ve.buffer, lastEdit.pos, lastEdit.removed, lastEdit.inserted, lastEdit.version);
+      } else {
+        imeGuardianInstance.invalidateFenceCache();
+      }
       return;
     }
     const newText = editor.value;
@@ -1781,22 +1800,35 @@
       isComposing = false;
       const compSnap = pendingCompositionSnap.get(editorSecondary);
       pendingCompositionSnap.delete(editorSecondary);
+      const committedText = editorSecondary.value;
+      const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
+      const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
+      if (tabUndoHistory && secondaryTabId) {
+        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+        tabUndoHistory.record(secondaryTabId, committedText, {
+          prevText: typeof prevText === 'string' ? prevText : '',
+          selBefore: compSnap ? compSnap.sel : undefined,
+          selAfter: committedSel,
+          scrollTop: compScrollTop,
+          atomic: true,
+        });
+      }
+      let guardHandled = false;
       suppressAutoHistoryDepth++;
       try {
-        const guardHandled = handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
+        guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
         if (!guardHandled) {
           onEditorInput(editorSecondary, getTab(secondaryTabId), false);
         }
       } finally {
         suppressAutoHistoryDepth--;
       }
-      if (tabUndoHistory && secondaryTabId) {
-        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
+      if (guardHandled && tabUndoHistory && secondaryTabId && editorSecondary.value !== committedText) {
         tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
-          prevText: typeof prevText === 'string' ? prevText : '',
-          selBefore: compSnap ? compSnap.sel : undefined,
+          prevText: committedText,
+          selBefore: committedSel,
           selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-          scrollTop: compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop,
+          scrollTop: cachedSecondaryScrollTop,
           atomic: true,
         });
       }

@@ -1105,6 +1105,12 @@
       drawTabs();
       if (!bootInitializing) notifyTabOverflow();
     }
+    if (typeof syncFindScopeIndicator === 'function') {
+      syncFindScopeIndicator();
+    }
+    if ((!isSplitMode || secondaryViewMode !== 'editor') && typeof clearEditorFindHighlights === 'function' && editorSecondary) {
+      clearEditorFindHighlights(editorSecondary);
+    }
   }
 
   function selectTab(tabId) {

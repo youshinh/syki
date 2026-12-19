@@ -44,9 +44,15 @@ const MINIMAL_PDF = Buffer.from(
   'ascii',
 );
 
-function send(res, status, type, body) {
-  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+function send(res, status, type, body, cacheControl = 'no-store') {
+  res.writeHead(status, { 'Content-Type': type, 'Cache-Control': cacheControl });
   res.end(body);
+}
+
+const STATIC_CACHE_CONTROL = 'public, max-age=3600';
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[ch]));
 }
 
 function loadPerfParams() {
@@ -59,15 +65,37 @@ function loadPerfParams() {
   }
 }
 
-export function startServer({ title }) {
-  const indexTemplate = () => fs.readFileSync(path.join(FRONTEND, 'index.html'), 'utf8');
+export function startServer({ title = 'syki' } = {}) {
+  const indexPath = path.join(FRONTEND, 'index.html');
+  let indexTemplateCache = null;
+  const getIndexTemplate = () => {
+    if (indexTemplateCache === null) indexTemplateCache = fs.readFileSync(indexPath, 'utf8');
+    return indexTemplateCache;
+  };
+  let mockJsCache = null;
+  const getMockJs = () => {
+    if (mockJsCache === null) mockJsCache = fs.readFileSync(MOCK_JS);
+    return mockJsCache;
+  };
+  const assetCache = new Map();
+  const getStaticAsset = (file) => {
+    if (assetCache.has(file)) return assetCache.get(file);
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) return null;
+    const entry = {
+      type: MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      body: fs.readFileSync(file),
+    };
+    assetCache.set(file, entry);
+    return entry;
+  };
 
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
     const pathname = decodeURIComponent(url.pathname);
 
     if (pathname === '/' || pathname === '/index.html') {
-      const boot = buildBoot(Object.fromEntries(url.searchParams), title);
+      const pageTitle = url.searchParams.get('title') || title;
+      const boot = buildBoot(Object.fromEntries(url.searchParams), pageTitle);
       const perfParams = loadPerfParams();
       const perfScript = perfParams
         ? '<script>window.__sykiPreload = Object.assign(window.__sykiPreload || {}, { perf: ' +
@@ -78,25 +106,25 @@ export function startServer({ title }) {
         perfScript +
         '<script>window.__DOCSHOT_BOOT = ' + JSON.stringify(boot).replace(/</g, '\\u003c') + ';</script>\n' +
         '<script src="/__eval/mock.js"></script>\n';
-      let html = indexTemplate();
-      html = html.replace(/<title>[^<]*<\/title>/, '<title>' + title + '</title>');
+      let html = getIndexTemplate();
+      html = html.replace(/<title>[^<]*<\/title>/, '<title>' + escapeHtml(pageTitle) + '</title>');
       html = html.replace('<head>', '<head>\n' + inject);
-      return send(res, 200, MIME['.html'], html);
+      return send(res, 200, MIME['.html'], html, 'no-store');
     }
 
     if (pathname === '/__eval/mock.js') {
-      return send(res, 200, MIME['.js'], fs.readFileSync(MOCK_JS));
+      return send(res, 200, MIME['.js'], getMockJs(), STATIC_CACHE_CONTROL);
     }
 
     if (pathname === '/api/image' || pathname === '/api/local-asset') {
-      return send(res, 200, 'image/svg+xml', demoDiagramSvg());
+      return send(res, 200, 'image/svg+xml', demoDiagramSvg(), STATIC_CACHE_CONTROL);
     }
 
     if (pathname === '/api/print/preview.pdf') {
-      return send(res, 200, MIME['.pdf'], MINIMAL_PDF);
+      return send(res, 200, MIME['.pdf'], MINIMAL_PDF, STATIC_CACHE_CONTROL);
     }
 
-    if (pathname.startsWith('/__eval/')) return send(res, 404, 'text/plain', 'not found');
+    if (pathname.startsWith('/__eval/')) return send(res, 404, 'text/plain', 'not found', 'no-store');
 
     const i18nBundleMatch = /^\/js\/i18n_(en|ja)\.js$/.exec(pathname);
     if (i18nBundleMatch) {
@@ -116,14 +144,31 @@ export function startServer({ title }) {
 
     const rel = pathname.replace(/^\/+/, '');
     const file = path.resolve(FRONTEND, rel);
-    if (!file.startsWith(FRONTEND + path.sep) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
-      return send(res, 404, 'text/plain', 'not found');
+    if (!file.startsWith(FRONTEND + path.sep)) {
+      return send(res, 404, 'text/plain', 'not found', 'no-store');
     }
-    const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
-    return send(res, 200, type, fs.readFileSync(file));
+    const asset = getStaticAsset(file);
+    if (!asset) {
+      return send(res, 404, 'text/plain', 'not found', 'no-store');
+    }
+    return send(res, 200, asset.type, asset.body, STATIC_CACHE_CONTROL);
   });
 
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
+    closePromise = new Promise((resolve) => {
+      server.closeAllConnections?.();
+      try {
+        server.close(() => resolve());
+      } catch {
+        resolve();
+      }
+    });
+    return closePromise;
+  };
+
   return new Promise((resolve) => {
-    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port }));
+    server.listen(0, '127.0.0.1', () => resolve({ server, port: server.address().port, close }));
   });
 }

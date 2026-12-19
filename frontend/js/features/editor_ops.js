@@ -1104,10 +1104,82 @@
     }
   }
 
+  function clearEditorFindHighlights(targetEditor) {
+    const editors = targetEditor ? [targetEditor] : [editorEl, editorSecondary];
+    for (let i = 0; i < editors.length; i++) {
+      const ed = editors[i];
+      if (!ed) continue;
+      if (typeof ed.setSearchMatches === 'function') {
+        ed.setSearchMatches([], -1);
+      } else if (ed.__sykiVirtualEditor && typeof ed.__sykiVirtualEditor.setSearchMatches === 'function') {
+        ed.__sykiVirtualEditor.setSearchMatches([], -1);
+      }
+    }
+  }
+
+  function syncEditorFindHighlights(editor, matches, activeIdx) {
+    if (!editor) return;
+    if (editorEl && editorEl !== editor) clearEditorFindHighlights(editorEl);
+    if (editorSecondary && editorSecondary !== editor) clearEditorFindHighlights(editorSecondary);
+    if (typeof editor.setSearchMatches === 'function') {
+      editor.setSearchMatches(matches, activeIdx);
+    } else if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.setSearchMatches === 'function') {
+      editor.__sykiVirtualEditor.setSearchMatches(matches, activeIdx);
+    }
+  }
+
+  function scrollEditorMatchIntoView(editor, match, startCoords) {
+    if (!editor || !match) return null;
+    const ve = editor.__sykiVirtualEditor;
+    const coords = startCoords || (ve && typeof ve.getCharPixelCoords === 'function'
+      ? ve.getCharPixelCoords(match.start)
+      : getCharPixelCoords(match.start, editor));
+    const charTop = coords.top;
+    const viewHeight = editor.clientHeight || 0;
+    if (viewHeight <= 0) return coords;
+    // Find bar height + top margin is ~75px. We reserve ~80px top buffer so match is not hidden underneath it. The header bar is an
+    // overlay over the top of the first pane (the find bar sits under it), the status bar over the bottom of both.
+    const ov = overlayInsets(editor);
+    const topReserved = ov.top + 85;
+    const currentScroll = editor.scrollTop || 0;
+    const charBottom = charTop + 24;
+
+    // Check if match is already comfortably in view outside the find bar area
+    const isVisible = (charTop >= currentScroll + topReserved) && (charBottom <= currentScroll + viewHeight - ov.bottom - 20);
+    if (!isVisible) {
+      // Center the match in the visible area below the find bar
+      const availableHeight = Math.max(100, viewHeight - topReserved);
+      const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
+      scrollEditorAndSyncGutter(editor, targetScroll);
+    }
+    return coords;
+  }
+
   function syncFindScopeIndicator() {
     const previewScope = isPreviewFindActive();
-    if (findScopeBadge) findScopeBadge.classList.toggle('hidden', !previewScope);
-    if (findReplaceBar) findReplaceBar.classList.toggle('is-preview-scope', previewScope);
+    const splitEditorScope = !previewScope && !!(isSplitMode && secondaryViewMode === 'editor');
+    const showBadge = previewScope || splitEditorScope;
+    if (findScopeBadge) {
+      findScopeBadge.classList.toggle('hidden', !showBadge);
+      if (previewScope) {
+        findScopeBadge.setAttribute('data-i18n', 'findScopePreview');
+        findScopeBadge.setAttribute('data-i18n-title', 'findScopePreviewTitle');
+        findScopeBadge.textContent = t('findScopePreview');
+        findScopeBadge.title = t('findScopePreviewTitle');
+      } else if (splitEditorScope) {
+        const isSecondary = activePane === 'secondary' && !!editorSecondary;
+        const labelKey = isSecondary ? 'findScopeRightPane' : 'findScopeLeftPane';
+        const titleKey = isSecondary ? 'findScopeRightPaneTitle' : 'findScopeLeftPaneTitle';
+        findScopeBadge.setAttribute('data-i18n', labelKey);
+        findScopeBadge.setAttribute('data-i18n-title', titleKey);
+        findScopeBadge.textContent = t(labelKey);
+        findScopeBadge.title = t(titleKey);
+      }
+    }
+    if (findReplaceBar) {
+      findReplaceBar.classList.toggle('is-preview-scope', previewScope);
+      findReplaceBar.classList.toggle('has-scope-badge', showBadge);
+    }
   }
 
   function scrollPreviewMatchIntoView(matchEl) {
@@ -1240,6 +1312,12 @@
     findBarEpoch++;
     cancelPendingSearch();
     hideFindMark();
+    if (typeof clearEditorFindHighlights === 'function') {
+      clearEditorFindHighlights();
+    } else {
+      if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
+      if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+    }
     clearPreviewFindHighlights();
     clearFindCountError();
     if (findReplaceBar) findReplaceBar.classList.add('hidden');
@@ -1342,6 +1420,12 @@
       findSearchedText = null;
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
+      if (typeof clearEditorFindHighlights === 'function') {
+        clearEditorFindHighlights();
+      } else {
+        if (editorEl && typeof editorEl.setSearchMatches === 'function') editorEl.setSearchMatches([], -1);
+        if (editorSecondary && typeof editorSecondary.setSearchMatches === 'function') editorSecondary.setSearchMatches([], -1);
+      }
       return;
     }
 
@@ -1358,6 +1442,7 @@
     if (isPreviewFindActive()) {
       findMatches = [];
       findSearchedText = null;
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
       if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
         window.PreviewIncremental.flushPendingMount(previewPane);
       }
@@ -1395,6 +1480,7 @@
         findMatches.push({ start: match.index, end: match.index + match[0].length });
       });
     } catch (e) {
+      if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
       setFindCountRegexError(e);
       return;
     }
@@ -1402,12 +1488,25 @@
     if (findMatches.length === 0) {
       currentMatchIndex = -1;
       findCount.textContent = '0/0';
+      if (typeof clearEditorFindHighlights === 'function') {
+        clearEditorFindHighlights();
+      } else if (editor && typeof editor.setSearchMatches === 'function') {
+        editor.setSearchMatches([], -1);
+      }
     } else {
       const cursorPos = editor ? editor.selectionStart : 0;
       let closestIdx = findMatches.findIndex(m => m.start >= cursorPos);
       if (closestIdx === -1) closestIdx = 0;
       currentMatchIndex = closestIdx;
       findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
+      if (typeof syncEditorFindHighlights === 'function') {
+        syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
+      } else if (editor && typeof editor.setSearchMatches === 'function') {
+        editor.setSearchMatches(findMatches, currentMatchIndex);
+      }
+      if (typeof scrollEditorMatchIntoView === 'function') {
+        scrollEditorMatchIntoView(editor, findMatches[currentMatchIndex]);
+      }
     }
   }
 
@@ -1439,28 +1538,16 @@
     if (!keepFocus) editor.focus();
     editor.setSelectionRange(match.start, match.end);
 
-    const startCoords = getCharPixelCoords(match.start, editor);
-    const charTop = startCoords.top;
-    const viewHeight = editor.clientHeight;
-    // Find bar height + top margin is ~75px. We reserve ~80px top buffer so match is not hidden underneath it. The header bar is an
-    // overlay over the top of the first pane (the find bar sits under it), the status bar over the bottom of both.
-    const ov = overlayInsets(editor);
-    const topReserved = ov.top + 85;
-    const currentScroll = editor.scrollTop;
-    const charBottom = charTop + 24;
-
-    // Check if match is already comfortably in view outside the find bar area
-    const isVisible = (charTop >= currentScroll + topReserved) && (charBottom <= currentScroll + viewHeight - ov.bottom - 20);
-    if (!isVisible) {
-      // Center the match in the visible area below the find bar
-      const availableHeight = Math.max(100, viewHeight - topReserved);
-      const targetScroll = Math.max(0, charTop - topReserved - Math.floor(availableHeight / 3));
-      scrollEditorAndSyncGutter(editor, targetScroll);
-    }
-    revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
-    if (keepFocus) {
-      if (prevFocus && document.activeElement !== prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
-      showFindMark(editor, match.start, match.end, startCoords);
+    const startCoords = scrollEditorMatchIntoView(editor, match);
+    const hasVirtualEditor = !!(editor.__sykiVirtualEditor || typeof editor.setSearchMatches === 'function');
+    if (hasVirtualEditor) {
+      syncEditorFindHighlights(editor, findMatches, currentMatchIndex);
+    } else {
+      revealCaretInHugeNote(editor); // (focuses the note for a moment in a huge note)
+      if (keepFocus) {
+        if (prevFocus && document.activeElement !== prevFocus && typeof prevFocus.focus === 'function') prevFocus.focus();
+        showFindMark(editor, match.start, match.end, startCoords);
+      }
     }
 
     findCount.textContent = `${currentMatchIndex + 1}/${findMatches.length}`;
@@ -1674,6 +1761,7 @@
     const repVal = replaceInput.value || '';
     const text = editor.value;
     const engine = window.FindReplaceEngine;
+    const replacedCount = findMatches.length;
 
     try {
       const regex = engine.buildFindRegex(query, isRegex, isCaseSensitive);
@@ -1691,7 +1779,8 @@
         });
         replaced = parts.join('') + text.substring(from);
       }
-      if (replaced !== text) {
+      const didReplace = replaced !== text;
+      if (didReplace) {
         // One undo step, and only the stretch from the first change to the last goes through the editor (a whole-note
         // replacement of a big note would be slow and would fill the undo history with a copy of the note).
         const span = changedSpan(text, replaced);
@@ -1706,6 +1795,9 @@
       saveSessionDebounced();
       if (isPreviewMode || (isSplitMode && secondaryViewMode === 'preview')) debouncedLivePreview();
       searchMatches();
+      if (didReplace && replacedCount > 0 && typeof showMessage === 'function') {
+        showMessage(replacedCount === 1 ? t('replaceAllDoneOne') : t('replaceAllDone', { count: replacedCount }));
+      }
     } catch (e) {
       console.warn('Replace all regex error:', e);
     }
@@ -2280,6 +2372,9 @@
         getSearchSeed: { get() { return getSearchSeed; }, enumerable: true, configurable: true },
         isPreviewFindActive: { get() { return isPreviewFindActive; }, enumerable: true, configurable: true },
         clearPreviewFindHighlights: { get() { return clearPreviewFindHighlights; }, enumerable: true, configurable: true },
+        clearEditorFindHighlights: { get() { return clearEditorFindHighlights; }, enumerable: true, configurable: true },
+        syncEditorFindHighlights: { get() { return syncEditorFindHighlights; }, enumerable: true, configurable: true },
+        scrollEditorMatchIntoView: { get() { return scrollEditorMatchIntoView; }, enumerable: true, configurable: true },
         syncFindScopeIndicator: { get() { return syncFindScopeIndicator; }, enumerable: true, configurable: true },
         scrollPreviewMatchIntoView: { get() { return scrollPreviewMatchIntoView; }, enumerable: true, configurable: true },
         syncReplaceRowExpanded: { get() { return syncReplaceRowExpanded; }, enumerable: true, configurable: true },

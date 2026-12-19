@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) static PERF_TRACE_ENV_LOCK: Mutex<()> = Mutex::new(());
+
 mod gdi_paint;
 mod lifecycle;
 mod preload;

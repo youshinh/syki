@@ -377,10 +377,11 @@ pub(super) fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
             let wv3 = state.webview_3.borrow().clone();
             let wv19 = state.webview_19.borrow().clone();
             state.webview_memory_low.set(true);
-            suspend_webview_low_memory(wv3.as_ref(), wv19.as_ref());
+            suspend_webview_low_memory(wv3.as_ref(), wv19.as_ref(), t0);
         } else {
             state.webview_memory_low.set(false);
             trim_working_set_async();
+            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
         }
         if state.idle_detach_ms > 0 {
             unsafe {
@@ -868,6 +869,9 @@ pub(super) extern "system" fn host_wnd_proc(
                     );
                     let _ =
                         unsafe { PostMessageW(Some(hwnd), WM_APP_POST_WAKE, WPARAM(0), LPARAM(0)) };
+                    if frontend_ready {
+                        let _ = signal_perf_lifecycle_event("app_ready");
+                    }
                 }
                 if is_detached && state.frontend_ready.is_ready() {
                     if let Some(wv) = state.webview.borrow().as_ref() {
@@ -1012,15 +1016,21 @@ pub(super) extern "system" fn host_wnd_proc(
                         wv_opt.is_some(),
                         state.idle_detach_ms,
                         || {
+                            let suspend_t0 = std::time::Instant::now();
                             state.canvas.borrow_mut().suspend();
                             state.webview_memory_low.set(true);
-                            suspend_webview_low_memory(wv3_opt.as_ref(), wv19_opt.as_ref());
+                            suspend_webview_low_memory(
+                                wv3_opt.as_ref(),
+                                wv19_opt.as_ref(),
+                                suspend_t0,
+                            );
                         },
                         || unsafe {
                             let _ =
                                 SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
                         },
                         || {
+                            let detach_t0 = std::time::Instant::now();
                             state.preload.invalidate();
                             state.nav_ready.store(false, Ordering::Release);
                             state.frontend_ready.set_ready(false);
@@ -1075,6 +1085,10 @@ pub(super) extern "system" fn host_wnd_proc(
                                     None,
                                 );
                             }
+                            write_perf_trace_event(
+                                "detached",
+                                detach_t0.elapsed().as_secs_f64() * 1000.0,
+                            );
                         },
                     );
                 } else if w_param.0 == TIMER_DETACH_TRIM {

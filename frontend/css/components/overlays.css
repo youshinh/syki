@@ -89,12 +89,14 @@
   cursor: default;
 }
 
-.find-replace-bar.is-preview-scope .find-input-wrap {
+.find-replace-bar.is-preview-scope .find-input-wrap,
+.find-replace-bar.has-scope-badge .find-input-wrap {
   flex: 1 1 230px;
   min-width: 170px;
 }
 
-.find-replace-bar.is-preview-scope .find-input-wrap input {
+.find-replace-bar.is-preview-scope .find-input-wrap input,
+.find-replace-bar.has-scope-badge .find-input-wrap input {
   padding-right: 124px;
 }
 
