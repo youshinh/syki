@@ -533,6 +533,432 @@
     return controller;
   }
 
+  // ---- bottom-edge overlay layout registry --------------------------------------------------------------------------------
+  // Coordinates bottom-anchored overlays (#inline-prompt-bar, #cli-filter-bar, #running-tasks-panel, #status-ai-pop,
+  // #status-overflow-menu, #voice-rescue-pill, .voice-indicator, #floating-toast) above the live rendered height of
+  // #status-bar without mutating --ov-bottom or --ov-inset-bottom.
+
+  const OVERLAY_GAP = 8;
+  const TOAST_GAP = 10;
+  const POPOVER_GAP = 6;
+  const TOP_SAFE_MARGIN = 8;
+  const LIVE_BOTTOM_PROP = '--ov-live-bottom';
+
+  function isElVisible(el, win) {
+    if (!el) return false;
+    if (el.isConnected === false) return false;
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('hidden')) return false;
+    if (el.style && el.style.display === 'none') return false;
+    const w = win || (typeof window !== 'undefined' ? window : null);
+    if (w && typeof w.getComputedStyle === 'function') {
+      try {
+        const cs = w.getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      } catch (e) { /* ignore mock DOM */ }
+    }
+    return true;
+  }
+
+  function measureBarHeight(el, win) {
+    if (!isElVisible(el, win)) return 0;
+    const r = rectOf(el);
+    if (!r || !(r.height > 0)) return 0;
+    return Math.max(0, Math.round(r.height));
+  }
+
+  function rectsIntersectX(a, b) {
+    if (!a || !b) return false;
+    // In minimal mock DOMs where horizontal geometry is omitted (both width 0), assume intersection so stacking still applies.
+    const aHasX = (a.width > 0) || (a.right > a.left);
+    const bHasX = (b.width > 0) || (b.right > b.left);
+    if (!aHasX || !bHasX) return true;
+    return a.left < b.right && a.right > b.left;
+  }
+
+  function viewportHeightOf(win, doc) {
+    if (win && typeof win.innerHeight === 'number' && win.innerHeight > 0) return win.innerHeight;
+    if (doc && doc.documentElement && typeof doc.documentElement.clientHeight === 'number' && doc.documentElement.clientHeight > 0) {
+      return doc.documentElement.clientHeight;
+    }
+    return 0;
+  }
+
+  // Given a candidate rect `targetRect`, a list of lower-priority-index obstacle rects (already positioned),
+  // a `baseBottom` (px from viewport bottom), `gap` (px), `vpHeight`, and `topMargin` (px from top),
+  // compute the minimum `bottom` offset that clears every horizontally intersecting obstacle while staying inside the viewport.
+  function computeStackedBottom(targetRect, obstacles, baseBottom, gap, vpHeight, topMargin) {
+    let bottom = Math.max(0, Math.round(baseBottom || 0));
+    const g = typeof gap === 'number' ? gap : OVERLAY_GAP;
+    const vh = vpHeight || 0;
+    for (let i = 0; i < obstacles.length; i++) {
+      const ob = obstacles[i];
+      if (!ob || !(ob.height > 0)) continue;
+      if (!rectsIntersectX(targetRect, ob)) continue;
+      const obTopFromBottom = vh > 0 ? Math.round(vh - ob.top) : Math.round(ob.height);
+      const needed = obTopFromBottom + g;
+      if (needed > bottom) bottom = needed;
+    }
+    if (vh > 0 && targetRect && targetRect.height > 0) {
+      const topSafe = typeof topMargin === 'number' ? topMargin : TOP_SAFE_MARGIN;
+      const maxBottom = Math.max(Math.round(baseBottom || 0), Math.floor(vh - topSafe - targetRect.height));
+      if (bottom > maxBottom) bottom = maxBottom;
+    }
+    return Math.max(0, Math.round(bottom));
+  }
+
+  function isBottomDockedBar(el, vh) {
+    if (!el) return false;
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('panel-dock-bottom')) {
+      return true;
+    }
+    const r = rectOf(el);
+    if (!r || !(r.height > 0)) return false;
+    // Fallback for bars docked near the bottom edge (e.g. #cli-filter-bar in compact windows).
+    return vh > 0 && (vh - r.top) < 220 && r.bottom > vh * 0.5;
+  }
+
+  function createBottomLayout(opts) {
+    const o = opts || {};
+    const doc = o.doc || (typeof document !== 'undefined' ? document : null);
+    const win = o.win || (typeof window !== 'undefined' ? window : null);
+    const ResizeObs = o.ResizeObserver !== undefined
+      ? o.ResizeObserver
+      : (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : (typeof ResizeObserver === 'function' ? ResizeObserver : null));
+
+    const entries = new Map();
+    let started = false;
+    let resizeObserver = null;
+    let observedBar = null;
+    let lastLiveBottom = null;
+    let recalculating = false;
+
+    function statusBarEl() {
+      if (o.footer) return o.footer;
+      return doc && typeof doc.getElementById === 'function' ? doc.getElementById('status-bar') : null;
+    }
+
+    function headerHeight() {
+      const h = o.header || (doc && typeof doc.getElementById === 'function' ? doc.getElementById('header') : null);
+      return measureBarHeight(h, win);
+    }
+
+    function publishLiveBottom(height) {
+      const px = Math.max(0, Math.round(height || 0));
+      if (px === lastLiveBottom) return px;
+      lastLiveBottom = px;
+      const root = doc && doc.documentElement;
+      if (root && root.style && typeof root.style.setProperty === 'function') {
+        root.style.setProperty(LIVE_BOTTOM_PROP, px + 'px');
+      }
+      return px;
+    }
+
+    function measureStatusBar() {
+      const bar = statusBarEl();
+      const h = measureBarHeight(bar, win);
+      return publishLiveBottom(h);
+    }
+
+    function getBottomInset() {
+      return measureStatusBar();
+    }
+
+    function onViewportResize() {
+      recalculate();
+    }
+
+    function attachStatusBarObserver() {
+      const bar = statusBarEl();
+      if (!ResizeObs || !bar || observedBar === bar) return;
+      if (resizeObserver) {
+        try { resizeObserver.disconnect(); } catch (e) { /* ignore */ }
+      }
+      try {
+        resizeObserver = new ResizeObs(() => {
+          recalculate();
+        });
+        resizeObserver.observe(bar);
+        observedBar = bar;
+      } catch (e) {
+        resizeObserver = null;
+        observedBar = null;
+      }
+    }
+
+    function start() {
+      if (started) {
+        attachStatusBarObserver();
+        measureStatusBar();
+        return;
+      }
+      started = true;
+      attachStatusBarObserver();
+      measureStatusBar();
+      if (win && typeof win.addEventListener === 'function') {
+        win.addEventListener('resize', onViewportResize, { passive: true });
+      }
+    }
+
+    function stop() {
+      if (!started) return;
+      started = false;
+      if (resizeObserver) {
+        try { resizeObserver.disconnect(); } catch (e) { /* ignore */ }
+        resizeObserver = null;
+      }
+      observedBar = null;
+      if (win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('resize', onViewportResize);
+      }
+    }
+
+    function register(id, config) {
+      if (!id || !config) return;
+      entries.set(id, Object.assign({ id: id, priority: 50, group: null, gap: OVERLAY_GAP }, config));
+    }
+
+    function unregister(id) {
+      entries.delete(id);
+    }
+
+    function closeCompeting(id) {
+      const target = entries.get(id);
+      if (!target || !target.group) return;
+      const group = target.group;
+      entries.forEach((entry, key) => {
+        if (key === id || entry.group !== group) return;
+        const open = typeof entry.isOpen === 'function' ? entry.isOpen() : isElVisible(resolveEl(entry), win);
+        if (open && typeof entry.close === 'function') {
+          try { entry.close(); } catch (e) { /* ignore */ }
+        }
+      });
+    }
+
+    function resolveEl(entry) {
+      if (!entry) return null;
+      if (typeof entry.getEl === 'function') return entry.getEl();
+      return entry.el || null;
+    }
+
+    function getDomEl(id, selector) {
+      if (!doc) return null;
+      if (id && typeof doc.getElementById === 'function') {
+        const byId = doc.getElementById(id);
+        if (byId) return byId;
+      }
+      if (selector && typeof doc.querySelector === 'function') {
+        return doc.querySelector(selector);
+      }
+      return null;
+    }
+
+    function collectActiveById(id, el, vh) {
+      if (!el || !isElVisible(el, win)) return null;
+      if ((id === 'inline-prompt-bar' || id === 'cli-filter-bar') && !isBottomDockedBar(el, vh)) return null;
+      const r = rectOf(el);
+      if (!r || !(r.height > 0)) return null;
+      return { id: id, el: el, rect: r };
+    }
+
+    function clampPopoverMaxHeight(el, bottomPx, vh, topSafe, reserveAbove) {
+      if (!el || !el.style || !(vh > 0)) return;
+      const avail = Math.max(120, Math.floor(vh - bottomPx - topSafe - reserveAbove));
+      const defaultMax = 480;
+      const targetMax = Math.min(defaultMax, avail);
+      el.style.maxHeight = targetMax + 'px';
+    }
+
+    function applyVerticalOffset(el, obstacles, baseBottom, gap, vh, topSafe, resetWhenUnobstructed) {
+      if (!el || !el.style) return null;
+      // Clear previous inline override before measuring unobstructed horizontal rect if needed,
+      // or measure current horizontal span (left/right/width do not depend on bottom).
+      const r = rectOf(el);
+      if (!r || !(r.height > 0)) return null;
+      const stacked = computeStackedBottom(r, obstacles, baseBottom, gap, vh, topSafe);
+      const unobstructed = Math.max(0, Math.round(baseBottom));
+      if (resetWhenUnobstructed && stacked <= unobstructed) {
+        el.style.bottom = '';
+      } else {
+        el.style.bottom = stacked + 'px';
+      }
+      // Return the updated rect (synthetic if DOM doesn't reflow synchronously in mock tests)
+      const after = rectOf(el);
+      if (after && after.height > 0 && vh > 0) {
+        const expectedBottom = vh - stacked;
+        if (Math.abs(after.bottom - expectedBottom) <= 2) return after;
+      }
+      return {
+        left: r.left,
+        right: r.right,
+        width: r.width,
+        height: r.height,
+        bottom: vh > 0 ? vh - stacked : r.bottom,
+        top: vh > 0 ? vh - stacked - r.height : r.top
+      };
+    }
+
+    function recalculate() {
+      if (recalculating) return;
+      recalculating = true;
+      try {
+        attachStatusBarObserver();
+        const liveBottom = measureStatusBar();
+        const vh = viewportHeightOf(win, doc);
+        const topSafe = headerHeight() + TOP_SAFE_MARGIN;
+
+        // 1. Gather Priority 10 docked bars (#inline-prompt-bar, #cli-filter-bar)
+        const placedRects = [];
+        const inlineBar = resolveEl(entries.get('inline-prompt-bar')) || getDomEl('inline-prompt-bar');
+        const cliBar = resolveEl(entries.get('cli-filter-bar')) || getDomEl('cli-filter-bar');
+        const inlineActive = collectActiveById('inline-prompt-bar', inlineBar, vh);
+        if (inlineActive) placedRects.push(inlineActive.rect);
+        const cliActive = collectActiveById('cli-filter-bar', cliBar, vh);
+        if (cliActive) placedRects.push(cliActive.rect);
+
+        // Pre-measure rescue pill & toast height so tall right-column popovers leave room when both are open.
+        const rescueEl = resolveEl(entries.get('voice-rescue-pill')) || getDomEl('voice-rescue-pill', '.voice-rescue-pill');
+        const rescueVisible = isElVisible(rescueEl, win);
+        const rescueRect0 = rescueVisible ? rectOf(rescueEl) : null;
+        const toastEl = resolveEl(entries.get('floating-toast')) || getDomEl('floating-toast');
+        const toastVisible = isElVisible(toastEl, win);
+        const toastRect0 = toastVisible ? rectOf(toastEl) : null;
+
+        // 2. Priority 20 right-column popovers (#running-tasks-panel, #status-ai-pop, #status-overflow-menu)
+        const popoverIds = ['running-tasks-panel', 'status-ai-pop', 'status-overflow-menu'];
+        for (let i = 0; i < popoverIds.length; i++) {
+          const pid = popoverIds[i];
+          const entry = entries.get(pid);
+          const el = resolveEl(entry) || getDomEl(pid);
+          if (!el || !isElVisible(el, win)) {
+            if (el && el.style && pid === 'running-tasks-panel') el.style.maxHeight = '';
+            continue;
+          }
+          const baseBottom = liveBottom + POPOVER_GAP;
+          const r0 = rectOf(el);
+          if (!r0 || !(r0.height > 0)) continue;
+
+          // Respect any trigger-derived baseBottom, never drop below liveBottom + POPOVER_GAP,
+          // and lift above any horizontally intersecting bottom-docked bar.
+          const hasBaseFn = entry && typeof entry.baseBottom === 'function';
+          const entryBase = hasBaseFn ? entry.baseBottom(liveBottom) : baseBottom;
+          const startBottom = Number.isFinite(entryBase) ? Math.max(baseBottom, Math.round(entryBase)) : baseBottom;
+          const neededBottom = computeStackedBottom(r0, placedRects, startBottom, OVERLAY_GAP, vh, topSafe);
+
+          let reserveAbove = 0;
+          if (rescueRect0 && rescueRect0.height > 0 && rectsIntersectX(r0, rescueRect0)) {
+            reserveAbove += Math.round(rescueRect0.height) + OVERLAY_GAP;
+          }
+          if (toastRect0 && toastRect0.height > 0 && rectsIntersectX(r0, toastRect0)) {
+            reserveAbove += Math.round(toastRect0.height) + TOAST_GAP;
+          }
+          if (pid === 'running-tasks-panel' || pid === 'status-ai-pop') {
+            clampPopoverMaxHeight(el, neededBottom, vh, topSafe, reserveAbove);
+          }
+          if (el.style) {
+            if (!hasBaseFn && neededBottom <= baseBottom) {
+              el.style.bottom = '';
+            } else {
+              el.style.bottom = neededBottom + 'px';
+            }
+          }
+          const afterPop = rectOf(el);
+          const finalRect = (afterPop && afterPop.height > 0 && vh > 0 && Math.abs(afterPop.bottom - (vh - neededBottom)) <= 2)
+            ? afterPop
+            : {
+              left: r0.left,
+              right: r0.right,
+              width: r0.width,
+              height: r0.height,
+              bottom: vh > 0 ? vh - neededBottom : r0.bottom,
+              top: vh > 0 ? vh - neededBottom - r0.height : r0.top
+            };
+          placedRects.push(finalRect);
+        }
+
+        // 3. Priority 30 .voice-rescue-pill
+        if (rescueVisible && rescueEl) {
+          const defaultRescueBottom = liveBottom + 12;
+          const rescueFinal = applyVerticalOffset(rescueEl, placedRects, defaultRescueBottom, OVERLAY_GAP, vh, topSafe, false);
+          if (rescueFinal) placedRects.push(rescueFinal);
+        }
+
+        // 4. Priority 35 .voice-indicator (fallback left-bottom pill)
+        const indicatorEl = resolveEl(entries.get('voice-indicator')) || getDomEl(null, '.voice-indicator');
+        if (indicatorEl && isElVisible(indicatorEl, win)) {
+          const defaultIndicatorBottom = liveBottom + 12;
+          const indicatorFinal = applyVerticalOffset(indicatorEl, placedRects, defaultIndicatorBottom, OVERLAY_GAP, vh, topSafe, true);
+          if (indicatorFinal) placedRects.push(indicatorFinal);
+        }
+
+        // 5. Priority 40 #floating-toast
+        if (toastVisible && toastEl) {
+          const defaultToastBottom = liveBottom + 12;
+          applyVerticalOffset(toastEl, placedRects, defaultToastBottom, TOAST_GAP, vh, topSafe, true);
+        }
+      } finally {
+        recalculating = false;
+      }
+    }
+
+    function notifyOpen(id) {
+      closeCompeting(id);
+      recalculate();
+    }
+
+    function notifyClose() {
+      recalculate();
+    }
+
+    function computeFloatingToastBottom(toastEl) {
+      const liveBottom = measureStatusBar();
+      const el = toastEl || resolveEl(entries.get('floating-toast')) || getDomEl('floating-toast');
+      if (!el || !isElVisible(el, win)) return null;
+      const vh = viewportHeightOf(win, doc);
+      const topSafe = headerHeight() + TOP_SAFE_MARGIN;
+      const obstacles = [];
+      const ids = [
+        ['inline-prompt-bar', null],
+        ['cli-filter-bar', null],
+        ['running-tasks-panel', null],
+        ['status-ai-pop', null],
+        ['status-overflow-menu', null],
+        ['voice-rescue-pill', '.voice-rescue-pill'],
+        ['voice-indicator', '.voice-indicator']
+      ];
+      for (let i = 0; i < ids.length; i++) {
+        const entry = entries.get(ids[i][0]);
+        const node = resolveEl(entry) || getDomEl(ids[i][0], ids[i][1]);
+        const active = collectActiveById(ids[i][0], node, vh);
+        if (active) obstacles.push(active.rect);
+      }
+      const tr = rectOf(el);
+      if (!tr) return liveBottom + 12;
+      return computeStackedBottom(tr, obstacles, liveBottom + 12, TOAST_GAP, vh, topSafe);
+    }
+
+    return {
+      start: start,
+      stop: stop,
+      measureStatusBar: measureStatusBar,
+      getBottomInset: getBottomInset,
+      register: register,
+      unregister: unregister,
+      notifyOpen: notifyOpen,
+      notifyClose: notifyClose,
+      recalculate: recalculate,
+      computeFloatingToastBottom: computeFloatingToastBottom,
+      getLastLiveBottom: () => lastLiveBottom
+    };
+  }
+
+  let sharedBottomLayout = null;
+  function getBottomLayout() {
+    if (!sharedBottomLayout) {
+      sharedBottomLayout = createBottomLayout();
+    }
+    return sharedBottomLayout;
+  }
+
   const api = {
     DEAD_ZONE: DEAD_ZONE,
     HOT_ZONE: HOT_ZONE,
@@ -543,12 +969,21 @@
     FOOTER_PINS: FOOTER_PINS,
     ZEN_FOOTER_PINS: ZEN_FOOTER_PINS,
     HEADER_PINS: HEADER_PINS,
+    OVERLAY_GAP: OVERLAY_GAP,
+    TOAST_GAP: TOAST_GAP,
+    POPOVER_GAP: POPOVER_GAP,
+    LIVE_BOTTOM_PROP: LIVE_BOTTOM_PROP,
     coverage: coverage,
     insets: insets,
     hotZoneOf: hotZoneOf,
     movedFar: movedFar,
     isNavigationKey: isNavigationKey,
+    measureBarHeight: measureBarHeight,
+    rectsIntersectX: rectsIntersectX,
+    computeStackedBottom: computeStackedBottom,
     create: create,
+    createBottomLayout: createBottomLayout,
+    get bottomLayout() { return getBottomLayout(); },
     current: null
   };
   global.ChromeOverlay = api;
