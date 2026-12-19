@@ -331,6 +331,12 @@ class MockDocument {
   const html2 = md.render('Plain [^a] text');
   assert.ok(!html2.includes('footnote-ref') && !html2.includes('footnotes-list'), 'State must not leak across renders: ' + html2);
   assert.ok(html2.includes('[^a]'));
+
+  // Direct renderFootnoteSectionHtml export works with and without mdInstance.renderInline
+  assert.strictEqual(PM.renderFootnoteSectionHtml([], md), '');
+  const escapedFallback = PM.renderFootnoteSectionHtml([{ id: 'x', body: '<b>raw</b>' }], null);
+  assert.ok(escapedFallback.includes('<li id="fn-1">&lt;b&gt;raw&lt;/b&gt;'), 'Escapes body when mdInstance lacks renderInline');
+  assert.ok(escapedFallback.includes('class="footnote-backref" aria-label="Back to footnote reference 1"'));
 })();
 
 // ---- 4. DOM TreeWalker linkifyVsCodePaths tests -----------------------------------------

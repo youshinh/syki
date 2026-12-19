@@ -428,19 +428,10 @@
     };
   }
 
-  const PREFLIGHT_REASON_CODE_KEYS = {
-    model_missing: 'speechReasonModelMissing',
-    runtime_missing: 'speechReasonRuntimeMissing',
-    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
-    custom_url_empty: 'speechReasonCustomUrlEmpty',
-    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
-    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
-    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
-    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
-    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
-    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
-    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
-  };
+  function resolvePreflightReasonCodeKeys() {
+    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
+    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
+  }
 
   function formatPreflightSetupMessage(preflight, trFn) {
     const translate = typeof trFn === 'function'
@@ -453,8 +444,9 @@
       const code = String(
         (preflight.reasonCode || (preflight.status && preflight.status.local && preflight.status.local.reasonCode)) || ''
       ).trim();
-      if (code && PREFLIGHT_REASON_CODE_KEYS[code]) {
-        const reasonKey = PREFLIGHT_REASON_CODE_KEYS[code];
+      const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+      if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
+        const reasonKey = reasonCodeKeys[code];
         const localized = translate(reasonKey);
         if (localized && localized !== reasonKey) return localized;
       }
@@ -555,9 +547,11 @@
   let indicatorStartMs = 0;
   let indicatorHost = null; // the status-bar item (#stat-recording) that shows the recording, when the page has one
   const pending = new Map(); // id -> tabId, while a transcription request is in flight
-  // id -> { tabId, base64, mimeType, timer, timedOut }: the recording of a request that has not been answered yet, so a
-  // request that goes missing (or whose result could not be cached by the backend) can be sent again from memory.
-  const inflight = new Map();
+  // id -> { tabId, timer, timedOut }: active and timed-out watchdog metadata for every pending/timed-out request (unbounded so evicting audio backups never cancels watchdogs).
+  const watchdogs = new Map();
+  // id -> { base64, mimeType }: bounded LRU of in-memory audio backups (capped at MAX_KEPT_AUDIO) so a request
+  // that goes missing (or whose result could not be cached by the backend) can be sent again from memory.
+  const audioBackups = new Map();
   // id -> { refine, line, selection }: how the dictation was started (see requestConfigJSON). It lives
   // until the note has its result or the marker is discarded, so a retry asks the backend for the same
   // thing, and a rewrite that fails or is cancelled can put the selected text back.
@@ -565,6 +559,7 @@
   const MAX_KEPT_JOBS = 20;
 
   function isRecording() { return recording; }
+  function isBusy() { return recording || starting; }
 
   function rememberJob(id, job) {
     jobs.set(id, job);
@@ -591,20 +586,39 @@
     jobs.delete(id);
   }
 
-  function clearInflightTimer(entry) {
+  function clearWatchdogTimer(entry) {
     if (entry && entry.timer) { global.clearTimeout(entry.timer); entry.timer = null; }
   }
 
-  function dropInflight(id) {
-    clearInflightTimer(inflight.get(id));
-    inflight.delete(id);
+  function dropWatchdog(id) {
+    clearWatchdogTimer(watchdogs.get(id));
+    watchdogs.delete(id);
   }
 
-  function rememberInflight(id, entry) {
-    inflight.set(id, entry);
-    while (inflight.size > MAX_KEPT_AUDIO) {
-      const oldest = inflight.keys().next().value;
-      dropInflight(oldest);
+  function dropAudioBackup(id) {
+    audioBackups.delete(id);
+  }
+
+  function dropInflight(id) {
+    dropWatchdog(id);
+    dropAudioBackup(id);
+  }
+
+  function rememberWatchdog(id, tabId) {
+    const existing = watchdogs.get(id);
+    clearWatchdogTimer(existing);
+    const entry = { tabId: tabId, timer: null, timedOut: false };
+    watchdogs.set(id, entry);
+    return entry;
+  }
+
+  function rememberAudioBackup(id, base64, mimeType) {
+    if (!base64) return;
+    if (audioBackups.has(id)) audioBackups.delete(id);
+    audioBackups.set(id, { base64: base64, mimeType: mimeType || '' });
+    while (audioBackups.size > MAX_KEPT_AUDIO) {
+      const oldest = audioBackups.keys().next().value;
+      audioBackups.delete(oldest);
     }
   }
 
@@ -621,12 +635,13 @@
   // The request never answered: the marker becomes the retry marker, and a late answer is still accepted (see
   // __onVoiceResult).
   function giveUpWaiting(id, toastKey) {
-    const entry = inflight.get(id);
+    const entry = watchdogs.get(id);
     if (!entry || entry.timedOut) return;
-    clearInflightTimer(entry);
+    clearWatchdogTimer(entry);
     entry.timedOut = true;
     const bridge = global.SykiBridge;
     const tabId = pending.has(id) ? pending.get(id) : entry.tabId;
+    pending.delete(id);
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
       bridge.replaceAnchor(tabId, buildTranscribingAnchor(id), buildRescueAnchor(id));
     }
@@ -635,20 +650,20 @@
   }
 
   function armWatchdog(id, cfg) {
-    const entry = inflight.get(id);
+    const entry = watchdogs.get(id);
     if (!entry) return;
-    clearInflightTimer(entry);
+    clearWatchdogTimer(entry);
     entry.timedOut = false;
     entry.timer = global.setTimeout(() => giveUpWaiting(id, 'voiceTranscribeTimeout'), watchdogMs(cfg, jobFor(id, cfg)));
   }
 
   // Sends one recording to the backend. A refused call (the bound function rejecting) is treated like silence.
-  function sendForTranscription(id, entry, cfg) {
+  function sendForTranscription(id, audio, cfg) {
     const backend = global.backend;
     armWatchdog(id, cfg);
     let result;
     try {
-      result = backend.transcribeAudioAsync('voice_' + id, entry.base64, entry.mimeType, requestConfigJSON(cfg, jobFor(id, cfg)));
+      result = backend.transcribeAudioAsync('voice_' + id, audio.base64, audio.mimeType, requestConfigJSON(cfg, jobFor(id, cfg)));
     } catch (e) {
       giveUpWaiting(id, 'voiceTranscribeUnavailable');
       return;
@@ -681,12 +696,17 @@
   const STOP_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
   const SPLIT_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg>';
 
+  function getBottomLayout() {
+    const ov = global.ChromeOverlay || (global.window && global.window.ChromeOverlay);
+    return ov && ov.bottomLayout ? ov.bottomLayout : null;
+  }
+
   function ensureStyles() {
     if (global.document.getElementById('voice-input-styles')) return;
     const style = global.document.createElement('style');
     style.id = 'voice-input-styles';
     style.textContent =
-      '.voice-indicator{position:fixed;left:16px;bottom:16px;z-index:var(--z-toast);display:flex;align-items:center;' +
+      '.voice-indicator{position:fixed;left:16px;bottom:calc(var(--ov-live-bottom, var(--ov-bottom, 24px)) + 12px);z-index:var(--z-toast);display:flex;align-items:center;' +
       'gap:8px;background:var(--bg-modal);color:var(--text-main);' +
       'border:1px solid var(--border-color);border-radius:999px;padding:6px 12px;' +
       'font-size:12px;box-shadow:var(--shadow-indicator);}' +
@@ -819,6 +839,17 @@
     indicatorStartMs = Date.now();
     updateIndicator();
     indicatorTimer = global.setInterval(updateIndicator, 1000);
+    const layout = getBottomLayout();
+    if (layout) {
+      if (typeof layout.register === 'function') {
+        layout.register('voice-indicator', {
+          priority: 35,
+          getEl: () => indicatorEl,
+          isOpen: () => !!(indicatorEl && indicatorEl.parentNode)
+        });
+      }
+      if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-indicator');
+    }
   }
 
   function hideIndicator() {
@@ -832,8 +863,13 @@
       indicatorHost.classList.add('hidden');
       indicatorHost = null;
     }
+    const hadFallback = !!indicatorEl;
     if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
     indicatorEl = null;
+    if (hadFallback) {
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-indicator');
+    }
   }
 
   function hideRescuePill(id) {
@@ -845,6 +881,10 @@
     rescuePillId = null;
     if (pill && pill.parentNode) {
       pill.parentNode.removeChild(pill);
+    }
+    if (pill) {
+      const layout = getBottomLayout();
+      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-rescue-pill');
     }
     if (ctrl) {
       ctrl.restoreFocus();
@@ -927,6 +967,17 @@
       });
       rescuePillA11y.rememberOpener();
     }
+    const layout = getBottomLayout();
+    if (layout) {
+      if (typeof layout.register === 'function') {
+        layout.register('voice-rescue-pill', {
+          priority: 30,
+          getEl: () => rescuePillEl,
+          isOpen: () => !!(rescuePillEl && rescuePillEl.parentNode)
+        });
+      }
+      if (typeof layout.notifyOpen === 'function') layout.notifyOpen('voice-rescue-pill');
+    }
     return true;
   }
 
@@ -998,75 +1049,78 @@
   // Mic + the PC's sound, recorded and mixed by the backend (Windows). Not a MediaRecorder: a meeting runs for a long time and is
   // written to disk in pieces there; what comes back is the transcript of all of it.
   async function startMeeting(bridge) {
-    const editor = resolveActiveVoiceEditor(bridge);
-    if (!editor) return;
-    const backend = global.backend;
-    const cfgBatch = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
-    const preflight = await checkSpeechPreflight(cfgBatch, backend);
-    if (!preflight.ready) {
-      notifySetupNeeded(bridge, preflight);
-      return;
-    }
-    const id = genId();
     starting = true;
-    toast(bridge, 'voiceStarting', null, STARTING_TOAST_MS);
-    let info = {};
     try {
-      const res = await backend.startMeetingRecording('voice_' + id, true);
-      info = typeof res === 'string' ? JSON.parse(res || '{}') : (res || {});
-    } catch (e) {
+      const editor = resolveActiveVoiceEditor(bridge);
+      if (!editor) return;
+      const backend = global.backend;
+      const cfgBatch = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
+      const preflight = await checkSpeechPreflight(cfgBatch, backend);
+      if (!preflight.ready) {
+        notifySetupNeeded(bridge, preflight);
+        return;
+      }
+      const id = genId();
+      toast(bridge, 'voiceStarting', null, STARTING_TOAST_MS);
+      let info = {};
+      try {
+        const res = await backend.startMeetingRecording('voice_' + id, true);
+        info = typeof res === 'string' ? JSON.parse(res || '{}') : (res || {});
+      } catch (e) {
+        const errText = String((e && e.message) || e || '');
+        toast(bridge, 'voiceMeetingFailed', { error: errText }, ERROR_TOAST_MS);
+        if (typeof bridge.showVoiceBanner === 'function') {
+          bridge.showVoiceBanner({
+            kind: 'meeting-error',
+            text: tr(bridge, 'voiceMeetingFailed', { error: errText }),
+            showCheckAudio: true,
+            showSettings: true,
+            showInstallLocal: false
+          });
+        }
+        return;
+      }
       starting = false;
-      const errText = String((e && e.message) || e || '');
-      toast(bridge, 'voiceMeetingFailed', { error: errText }, ERROR_TOAST_MS);
-      if (typeof bridge.showVoiceBanner === 'function') {
-        bridge.showVoiceBanner({
-          kind: 'meeting-error',
-          text: tr(bridge, 'voiceMeetingFailed', { error: errText }),
-          showCheckAudio: true,
-          showSettings: true,
-          showInstallLocal: false
-        });
+      if (!editorIsVisible(bridge)) { // the view changed while the devices were opening
+        try { backend.abortMeetingRecording('voice_' + id); } catch (e) { /* ignore */ }
+        toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
+        return;
       }
-      return;
-    }
-    starting = false;
-    if (!editorIsVisible(bridge)) { // the view changed while the devices were opening
-      try { backend.abortMeetingRecording('voice_' + id); } catch (e) { /* ignore */ }
-      toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
-    }
-    // A meeting is not an edit of the selection: the marker goes where the selection ends, and the selected text stays.
-    try { editor.setSelectionRange(editor.selectionEnd, editor.selectionEnd); } catch (e) { /* ignore */ }
-    const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
-    const anchor = buildRecordingAnchor(id);
-    bridge.insertTextWithUndo(anchor, editor);
-    rememberJob(id, { refine: false, line: '', selection: '', meeting: true });
-    recording = true;
-    meetingMode = true;
-    meetingNoMic = !!(info && info.microphone === false);
-    stopping = false;
-    aborting = false;
-    currentId = id;
-    currentTabId = tabId;
-    currentAnchor = anchor;
-    showIndicator(bridge);
-    notifyState();
-    announceVoice(bridge, 'voiceAnnounceMeetingStart');
-    try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
-    if (meetingNoMic) {
-      if (typeof bridge.showVoiceBanner === 'function') {
-        const meta = cfgBatch.engine === 'whisper-local' ? tr(bridge, 'voiceEngineLocalReady') : tr(bridge, 'voiceEngineCloudReady');
-        bridge.showVoiceBanner({
-          kind: 'meeting-no-mic',
-          text: tr(bridge, 'voiceMeetingNoMic'),
-          meta: meta,
-          showCheckAudio: true,
-          showSettings: true,
-          showInstallLocal: false
-        });
+      // A meeting is not an edit of the selection: the marker goes where the selection ends, and the selected text stays.
+      try { editor.setSelectionRange(editor.selectionEnd, editor.selectionEnd); } catch (e) { /* ignore */ }
+      const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
+      const anchor = buildRecordingAnchor(id);
+      bridge.insertTextWithUndo(anchor, editor);
+      rememberJob(id, { refine: false, line: '', selection: '', meeting: true });
+      recording = true;
+      meetingMode = true;
+      meetingNoMic = !!(info && info.microphone === false);
+      stopping = false;
+      aborting = false;
+      currentId = id;
+      currentTabId = tabId;
+      currentAnchor = anchor;
+      showIndicator(bridge);
+      notifyState();
+      announceVoice(bridge, 'voiceAnnounceMeetingStart');
+      try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
+      if (meetingNoMic) {
+        if (typeof bridge.showVoiceBanner === 'function') {
+          const meta = cfgBatch.engine === 'whisper-local' ? tr(bridge, 'voiceEngineLocalReady') : tr(bridge, 'voiceEngineCloudReady');
+          bridge.showVoiceBanner({
+            kind: 'meeting-no-mic',
+            text: tr(bridge, 'voiceMeetingNoMic'),
+            meta: meta,
+            showCheckAudio: true,
+            showSettings: true,
+            showInstallLocal: false
+          });
+        }
+      } else if (typeof bridge.hideVoiceBanner === 'function') {
+        bridge.hideVoiceBanner();
       }
-    } else if (typeof bridge.hideVoiceBanner === 'function') {
-      bridge.hideVoiceBanner();
+    } finally {
+      starting = false;
     }
   }
 
@@ -1093,7 +1147,7 @@
     pending.set(id, tabId);
     const backend = global.backend;
     const cfg = resolveVoiceConfig(bridge && bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC }); // a meeting is the batch profile
-    rememberInflight(id, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+    rememberWatchdog(id, tabId);
     armWatchdog(id, cfg);
     let result;
     try {
@@ -1124,125 +1178,128 @@
       toast(bridge, 'voiceBarBusy', null, ERROR_TOAST_MS);
       return;
     }
-    const backendNow = global.backend;
-    const voiceNow = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
-    // With "record the PC's sound too" on, every recording is a meeting, and a meeting leaves the selected text alone and writes after it. But text that is
-    // selected while the second stage is on is the person's way of saying "do this to that": what they say is an instruction, and the PC's sound has no
-    // part in it. So a selection (and not the raw dictation, which never edits) is spoken to edit, with the microphone alone.
-    const pickedEditor = bridge.getActiveEditor && bridge.getActiveEditor();
-    const speaksToEdit = !!(pickedEditor && typeof pickedEditor.selectionStart === 'number' &&
-      pickedEditor.selectionEnd > pickedEditor.selectionStart && voiceNow.refine.enabled && !(opts && opts.raw));
-    if (backendNow && typeof backendNow.startMeetingRecording === 'function' && voiceNow.systemAudio && !speaksToEdit) {
-      await startMeeting(bridge);
-      return;
-    }
-    if (!global.navigator || !global.navigator.mediaDevices || !global.navigator.mediaDevices.getUserMedia || !global.MediaRecorder) {
-      toast(bridge, 'voiceMicDenied', null, ERROR_TOAST_MS);
-      return;
-    }
-    const editor = resolveActiveVoiceEditor(bridge);
-    if (!editor) return;
-
-    // With the second stage on, a selection is what the dictation edits (speak-to-edit), and the whole
-    // of it goes to the model: refuse one that is too big before the microphone is even asked for.
-    const cfgNow = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
-    const localEngine = cfgNow.engine === 'whisper-local';
-    // The second stage is a cloud model, so it does not run with the on-device engine (the text would leave the PC). A selection then
-    // cannot be spoken over: the dictation would replace it with what was said. It is refused before the microphone is asked for.
-    if (localEngine && cfgNow.refine.enabled && !(opts && opts.raw) && editor.selectionEnd > editor.selectionStart) {
-      toast(bridge, 'voiceEditNeedsCloud', null, ERROR_TOAST_MS);
-      return;
-    }
-    const refineOn = cfgNow.refine.enabled && !localEngine && !(opts && opts.raw);
-    if (refineOn && editor.selectionEnd - editor.selectionStart > MAX_EDIT_SELECTION) {
-      toast(bridge, 'voiceEditTooLong', { max: MAX_EDIT_SELECTION }, ERROR_TOAST_MS);
-      return;
-    }
-
-    const preflight = await checkSpeechPreflight(cfgNow, global.backend);
-    if (!preflight.ready) {
-      notifySetupNeeded(bridge, preflight);
-      return;
-    }
-    if (typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('setup');
-    const preferLocalMime = localEngine && preflight.localReady !== false;
-
-    // Something must show on screen the moment the shortcut / button is used, so the user can tell
-    // the press arrived even when the microphone takes a while (or a permission prompt is up).
     starting = true;
-    toast(bridge, 'voiceStarting', null, STARTING_TOAST_MS);
-    const waitTimer = global.setTimeout(() => toast(bridge, 'voiceWaitingPermission', null, WAITING_TOAST_MS), PERMISSION_WAIT_MS);
-
-    let stream;
     try {
-      if (localEngine && global.backend && typeof global.backend.prefetchSpeechModel === 'function') {
-        Promise.resolve(global.backend.prefetchSpeechModel()).catch(() => {});
+      const backendNow = global.backend;
+      const voiceNow = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
+      // With "record the PC's sound too" on, every recording is a meeting, and a meeting leaves the selected text alone and writes after it. But text that is
+      // selected while the second stage is on is the person's way of saying "do this to that": what they say is an instruction, and the PC's sound has no
+      // part in it. So a selection (and not the raw dictation, which never edits) is spoken to edit, with the microphone alone.
+      const pickedEditor = bridge.getActiveEditor && bridge.getActiveEditor();
+      const speaksToEdit = !!(pickedEditor && typeof pickedEditor.selectionStart === 'number' &&
+        pickedEditor.selectionEnd > pickedEditor.selectionStart && voiceNow.refine.enabled && !(opts && opts.raw));
+      if (backendNow && typeof backendNow.startMeetingRecording === 'function' && voiceNow.systemAudio && !speaksToEdit) {
+        await startMeeting(bridge);
+        return;
       }
-      stream = await global.navigator.mediaDevices.getUserMedia({ audio: true });
-    } catch (e) {
+      if (!global.navigator || !global.navigator.mediaDevices || !global.navigator.mediaDevices.getUserMedia || !global.MediaRecorder) {
+        toast(bridge, 'voiceMicDenied', null, ERROR_TOAST_MS);
+        return;
+      }
+      const editor = resolveActiveVoiceEditor(bridge);
+      if (!editor) return;
+
+      // With the second stage on, a selection is what the dictation edits (speak-to-edit), and the whole
+      // of it goes to the model: refuse one that is too big before the microphone is even asked for.
+      const cfgNow = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
+      const localEngine = cfgNow.engine === 'whisper-local';
+      // The second stage is a cloud model, so it does not run with the on-device engine (the text would leave the PC). A selection then
+      // cannot be spoken over: the dictation would replace it with what was said. It is refused before the microphone is asked for.
+      if (localEngine && cfgNow.refine.enabled && !(opts && opts.raw) && editor.selectionEnd > editor.selectionStart) {
+        toast(bridge, 'voiceEditNeedsCloud', null, ERROR_TOAST_MS);
+        return;
+      }
+      const refineOn = cfgNow.refine.enabled && !localEngine && !(opts && opts.raw);
+      if (refineOn && editor.selectionEnd - editor.selectionStart > MAX_EDIT_SELECTION) {
+        toast(bridge, 'voiceEditTooLong', { max: MAX_EDIT_SELECTION }, ERROR_TOAST_MS);
+        return;
+      }
+
+      const preflight = await checkSpeechPreflight(cfgNow, global.backend);
+      if (!preflight.ready) {
+        notifySetupNeeded(bridge, preflight);
+        return;
+      }
+      if (typeof bridge.hideVoiceBanner === 'function') bridge.hideVoiceBanner('setup');
+      const preferLocalMime = localEngine && preflight.localReady !== false;
+
+      // Something must show on screen the moment the shortcut / button is used, so the user can tell
+      // the press arrived even when the microphone takes a while (or a permission prompt is up).
+      toast(bridge, 'voiceStarting', null, STARTING_TOAST_MS);
+      const waitTimer = global.setTimeout(() => toast(bridge, 'voiceWaitingPermission', null, WAITING_TOAST_MS), PERMISSION_WAIT_MS);
+
+      let stream;
+      try {
+        if (localEngine && global.backend && typeof global.backend.prefetchSpeechModel === 'function') {
+          Promise.resolve(global.backend.prefetchSpeechModel()).catch(() => {});
+        }
+        stream = await global.navigator.mediaDevices.getUserMedia({ audio: true });
+      } catch (e) {
+        global.clearTimeout(waitTimer);
+        try { console.warn('[voice] getUserMedia failed', e && e.name, e && e.message); } catch (_) { /* ignore */ }
+        toast(bridge, micErrorKey(e), null, ERROR_TOAST_MS);
+        return;
+      }
       global.clearTimeout(waitTimer);
       starting = false;
-      try { console.warn('[voice] getUserMedia failed', e && e.name, e && e.message); } catch (_) { /* ignore */ }
-      toast(bridge, micErrorKey(e), null, ERROR_TOAST_MS);
-      return;
+
+      if (!editorIsVisible(bridge)) { // the view changed while the permission prompt was open
+        stopTracksOf(stream);
+        toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
+        return;
+      }
+
+      // Read now, after the permission prompt: this is the text the anchor is about to replace.
+      const context = editorContext(editor.value, editor.selectionStart, editor.selectionEnd);
+      if (refineOn && context.selection.length > MAX_EDIT_SELECTION) {
+        stopTracksOf(stream);
+        toast(bridge, 'voiceEditTooLong', { max: MAX_EDIT_SELECTION }, ERROR_TOAST_MS);
+        return;
+      }
+
+      const mimeType = chooseMimeType(global.MediaRecorder.isTypeSupported ? global.MediaRecorder.isTypeSupported.bind(global.MediaRecorder) : null, preferLocalMime);
+      let recorder;
+      try {
+        recorder = mimeType ? new global.MediaRecorder(stream, { mimeType: mimeType }) : new global.MediaRecorder(stream);
+      } catch (e) {
+        stopTracksOf(stream);
+        toast(bridge, 'voiceMicDenied', null, ERROR_TOAST_MS);
+        return;
+      }
+
+      const id = genId();
+      const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
+      const anchor = buildRecordingAnchor(id);
+      bridge.insertTextWithUndo(anchor, editor);
+      rememberJob(id, { refine: refineOn, line: context.line, selection: refineOn ? context.selection : '' });
+
+      recording = true;
+      stopping = false;
+      aborting = false;
+      currentId = id;
+      currentTabId = tabId;
+      currentAnchor = anchor;
+      chunks = [];
+      usedMimeType = (recorder.mimeType || mimeType || 'audio/webm');
+      mediaRecorder = recorder;
+      mediaStreamRef = stream;
+
+      recorder.ondataavailable = (ev) => { if (mediaRecorder === recorder && ev.data && ev.data.size > 0) chunks.push(ev.data); };
+      recorder.onstop = () => { if (mediaRecorder === recorder) onRecorderStop(); };
+      recorder.start();
+      logVoice(true);
+
+      const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
+
+      setupSilenceDetection(stream, cfg);
+      showIndicator(bridge);
+      notifyState();
+      announceVoice(bridge, 'voiceAnnounceStart');
+      // The recording indicator takes over from the "preparing" / "waiting" messages.
+      try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
+    } finally {
+      starting = false;
     }
-    global.clearTimeout(waitTimer);
-    starting = false;
-
-    if (!editorIsVisible(bridge)) { // the view changed while the permission prompt was open
-      stopTracksOf(stream);
-      toast(bridge, 'voiceNeedsEditor', null, ERROR_TOAST_MS);
-      return;
-    }
-
-    // Read now, after the permission prompt: this is the text the anchor is about to replace.
-    const context = editorContext(editor.value, editor.selectionStart, editor.selectionEnd);
-    if (refineOn && context.selection.length > MAX_EDIT_SELECTION) {
-      stopTracksOf(stream);
-      toast(bridge, 'voiceEditTooLong', { max: MAX_EDIT_SELECTION }, ERROR_TOAST_MS);
-      return;
-    }
-
-    const mimeType = chooseMimeType(global.MediaRecorder.isTypeSupported ? global.MediaRecorder.isTypeSupported.bind(global.MediaRecorder) : null, preferLocalMime);
-    let recorder;
-    try {
-      recorder = mimeType ? new global.MediaRecorder(stream, { mimeType: mimeType }) : new global.MediaRecorder(stream);
-    } catch (e) {
-      stopTracksOf(stream);
-      toast(bridge, 'voiceMicDenied', null, ERROR_TOAST_MS);
-      return;
-    }
-
-    const id = genId();
-    const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
-    const anchor = buildRecordingAnchor(id);
-    bridge.insertTextWithUndo(anchor, editor);
-    rememberJob(id, { refine: refineOn, line: context.line, selection: refineOn ? context.selection : '' });
-
-    recording = true;
-    stopping = false;
-    aborting = false;
-    currentId = id;
-    currentTabId = tabId;
-    currentAnchor = anchor;
-    chunks = [];
-    usedMimeType = (recorder.mimeType || mimeType || 'audio/webm');
-    mediaRecorder = recorder;
-    mediaStreamRef = stream;
-
-    recorder.ondataavailable = (ev) => { if (mediaRecorder === recorder && ev.data && ev.data.size > 0) chunks.push(ev.data); };
-    recorder.onstop = () => { if (mediaRecorder === recorder) onRecorderStop(); };
-    recorder.start();
-    logVoice(true);
-
-    const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
-
-    setupSilenceDetection(stream, cfg);
-    showIndicator(bridge);
-    notifyState();
-    announceVoice(bridge, 'voiceAnnounceStart');
-    // The recording indicator takes over from the "preparing" / "waiting" messages.
-    try { if (typeof bridge.showMessage === 'function') bridge.showMessage('', 1); } catch (e) { /* ignore */ }
   }
 
   function stopTracksOf(stream) {
@@ -1269,7 +1326,7 @@
       }
       pending.set(oldId, tabId);
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
-      rememberInflight(oldId, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+      rememberWatchdog(oldId, tabId);
       armWatchdog(oldId, cfg);
       currentId = newId;
       currentAnchor = newAnchor;
@@ -1337,8 +1394,9 @@
       (sykiBlob && typeof sykiBlob.blobToBase64 === 'function'
         ? sykiBlob.blobToBase64(blob, global.FileReader)
         : Promise.reject(new Error('SykiBlob.blobToBase64 is unavailable'))).then((base64) => {
-        rememberInflight(oldId, { tabId: tabId, base64: base64, mimeType: oldMime, timer: null, timedOut: false });
-        sendForTranscription(oldId, inflight.get(oldId), cfg);
+        rememberWatchdog(oldId, tabId);
+        rememberAudioBackup(oldId, base64, oldMime);
+        sendForTranscription(oldId, { base64: base64, mimeType: oldMime }, cfg);
       }).catch(() => {
         pending.delete(oldId);
         dropInflight(oldId);
@@ -1479,8 +1537,9 @@
     (sykiBlob && typeof sykiBlob.blobToBase64 === 'function'
       ? sykiBlob.blobToBase64(blob, global.FileReader)
       : Promise.reject(new Error('SykiBlob.blobToBase64 is unavailable'))).then((base64) => {
-      rememberInflight(id, { tabId: tabId, base64: base64, mimeType: mimeType, timer: null, timedOut: false });
-      sendForTranscription(id, inflight.get(id), cfg);
+      rememberWatchdog(id, tabId);
+      rememberAudioBackup(id, base64, mimeType);
+      sendForTranscription(id, { base64: base64, mimeType: mimeType }, cfg);
     }).catch(() => {
       // The recording could not even be read back: there is nothing to send and nothing to retry.
       pending.delete(id);
@@ -1505,16 +1564,17 @@
     const id = idFromReqId(reqId);
     if (!id) return;
     const bridge = global.SykiBridge;
-    const tabId = pending.has(id) ? pending.get(id) : null;
+    const entry = watchdogs.get(id);
+    const audio = audioBackups.get(id);
+    const tabId = pending.has(id) ? pending.get(id) : (entry ? entry.tabId : null);
     pending.delete(id);
-    const entry = inflight.get(id);
     // After the watchdog gave up, the note holds the retry marker instead of the "transcribing" one
     const rescueAnchor = buildRescueAnchor(id);
     const waitingAnchor = (entry && entry.timedOut) ? rescueAnchor : buildTranscribingAnchor(id);
     const failedJob = jobs.get(id);
     if (err) {
       const partial = String(text || '').trim();
-      const hasRecovery = !!(cachePath || (entry && entry.base64));
+      const hasRecovery = !!(cachePath || (audio && audio.base64));
       if (failedJob && failedJob.meeting && !hasRecovery) {
         if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
           bridge.replaceAnchor(tabId, waitingAnchor, partial);
@@ -1533,7 +1593,7 @@
       if (cachePath) {
         dropInflight(id); // the backend keeps the audio now
       } else if (entry) {
-        clearInflightTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
+        clearWatchdogTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
         entry.timedOut = true;
       }
       const failMsg = tr(bridge, 'voiceTranscribeFailed', { error: err });
@@ -1565,7 +1625,7 @@
 
     if (found.action === 'retry') {
       const cachePath = getCachePath(id);
-      const memory = inflight.get(id);
+      const memory = audioBackups.get(id);
       const fromMemory = !cachePath && !!(memory && memory.base64);
       if (!cachePath && !fromMemory) { toast(bridge, 'voiceCacheMissing'); return; }
       const transcribing = buildTranscribingAnchor(id);
@@ -1584,13 +1644,14 @@
       const isMeetingRetry = !!((existingJob && existingJob.meeting) || isMeetingCachePath(cachePath));
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, isMeetingRetry ? { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC } : undefined);
       if (fromMemory) {
-        memory.tabId = tabId;
+        rememberWatchdog(id, tabId);
+        rememberAudioBackup(id, memory.base64, memory.mimeType);
         sendForTranscription(id, memory, cfg);
         return;
       }
       if (isMeetingRetry) {
         rememberJob(id, { refine: false, line: '', selection: '', meeting: true });
-        rememberInflight(id, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+        rememberWatchdog(id, tabId);
         armWatchdog(id, cfg);
         let result;
         try { result = backend.retryVoiceCacheAsync('voice_' + id, cachePath, requestConfigJSON(cfg, null)); } catch (e) {
@@ -1610,8 +1671,8 @@
         }
         return;
       }
-      // The audio is in the backend's cache: only a marker entry is kept here, so the watchdog still applies
-      rememberInflight(id, { tabId: tabId, base64: '', mimeType: '', timer: null, timedOut: false });
+      // The audio is in the backend's cache: only a watchdog entry is kept here
+      rememberWatchdog(id, tabId);
       armWatchdog(id, cfg);
       let result;
       try { result = backend.retryVoiceCacheAsync('voice_' + id, cachePath, requestConfigJSON(cfg, jobFor(id, cfg))); } catch (e) { giveUpWaiting(id, 'voiceTranscribeUnavailable'); return; }
@@ -1630,6 +1691,7 @@
         const target = (res && (res.relPath || res.fileUrl)) || '';
         if (tabId != null && target) bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`);
         clearCacheEntry(id);
+        dropInflight(id);
         jobs.delete(id);
       } catch (e) {
         toast(bridge, 'voiceKeepFailed', { error: String((e && e.message) || e) });
@@ -1645,6 +1707,7 @@
           await backend.discardVoiceCache(cachePath);
         }
         removeMarker(bridge, tabId, anchorText, id);
+        dropInflight(id);
         clearCacheEntry(id);
       } catch (e) {
         toast(bridge, 'voiceDiscardFailed', { error: String((e && e.message) || e) });
@@ -1670,10 +1733,13 @@
     let restored = 0;
     let removed = 0;
     stale.forEach((s) => {
-      const memory = inflight.get(s.id);
+      const memory = audioBackups.get(s.id);
       const recoverable = !!getCachePath(s.id) || !!(memory && memory.base64);
       bridge.replaceAnchor(tabId, s.text, recoverable ? buildRescueAnchor(s.id) : markerReplacement(s.id));
-      if (!recoverable) jobs.delete(s.id);
+      if (!recoverable) {
+        jobs.delete(s.id);
+        dropWatchdog(s.id);
+      }
       if (recoverable) restored++; else removed++;
     });
     if (restored) toast(bridge, 'voiceStaleRestored', null, ERROR_TOAST_MS);
@@ -1715,6 +1781,7 @@
     splitAndContinue: splitAndContinue,
     abort: abort,
     isRecording: isRecording,
+    isBusy: isBusy,
     onStateChange: onStateChange,
     configJSON: configJSON,
     // what the bars' voice button (js/bar_voice.js) shares with the dictation: one config, one request shape, one set of mic errors

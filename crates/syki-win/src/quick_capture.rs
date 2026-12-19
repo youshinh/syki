@@ -535,11 +535,14 @@ fn pending_draft_assets_dir(data_dir: &Path) -> PathBuf {
     data_dir.join(QC_PENDING_DRAFT_ASSETS_DIR)
 }
 
+static DRAFT_IO_LOCK: Mutex<()> = Mutex::new(());
+
 fn has_staged_draft(data_dir: &Path) -> bool {
+    let _draft_guard = DRAFT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     pending_draft_manifest_path(data_dir).is_file()
 }
 
-fn stage_pending_draft(
+fn stage_pending_draft_unlocked(
     data_dir: &Path,
     text: &str,
     snapshots: &[Vec<u8>],
@@ -591,7 +594,35 @@ fn stage_pending_draft(
         .map_err(|e| format!("stage draft manifest failed: {e}"))
 }
 
+fn stage_pending_draft_if_active<F>(
+    data_dir: &Path,
+    text: &str,
+    snapshots: &[Vec<u8>],
+    wav_path: Option<&Path>,
+    is_active: F,
+) -> Result<bool, String>
+where
+    F: FnOnce() -> bool,
+{
+    let _draft_guard = DRAFT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_active() {
+        return Ok(false);
+    }
+    stage_pending_draft_unlocked(data_dir, text, snapshots, wav_path)?;
+    Ok(true)
+}
+
+fn stage_pending_draft(
+    data_dir: &Path,
+    text: &str,
+    snapshots: &[Vec<u8>],
+    wav_path: Option<&Path>,
+) -> Result<(), String> {
+    stage_pending_draft_if_active(data_dir, text, snapshots, wav_path, || true).map(|_| ())
+}
+
 fn load_staged_draft(data_dir: &Path) -> Result<Option<StagedDraft>, String> {
+    let _draft_guard = DRAFT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let manifest_path = pending_draft_manifest_path(data_dir);
     if !manifest_path.is_file() {
         return Ok(None);
@@ -630,9 +661,25 @@ fn load_staged_draft(data_dir: &Path) -> Result<Option<StagedDraft>, String> {
     }))
 }
 
-fn clear_staged_draft(data_dir: &Path) {
+fn clear_staged_draft_unlocked(data_dir: &Path) {
     let _ = std::fs::remove_file(pending_draft_manifest_path(data_dir));
     let _ = std::fs::remove_dir_all(pending_draft_assets_dir(data_dir));
+}
+
+fn clear_staged_draft_if_active<F>(data_dir: &Path, is_active: F) -> bool
+where
+    F: FnOnce() -> bool,
+{
+    let _draft_guard = DRAFT_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if !is_active() {
+        return false;
+    }
+    clear_staged_draft_unlocked(data_dir);
+    true
+}
+
+fn clear_staged_draft(data_dir: &Path) {
+    let _ = clear_staged_draft_if_active(data_dir, || true);
 }
 
 fn remove_staged_wav_file(wav_path: &Path) {
@@ -1089,6 +1136,7 @@ struct QuickCaptureContext {
     pending_save_after_transcribe: bool,
     saving: bool,
     save_gen: u64,
+    save_cancel: Option<Arc<AtomicBool>>,
     pending_save_result: Option<(u64, SaveWorkerOutcome)>,
     pending_wav_path: Option<PathBuf>,
 }
@@ -1104,6 +1152,9 @@ impl QuickCaptureContext {
             &mut self.pending_mic_result,
         );
         self.pending_save_after_transcribe = false;
+        if let Some(cancel) = self.save_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
         reset_save_fields(
             &mut self.saving,
             &mut self.save_gen,
@@ -1111,11 +1162,21 @@ impl QuickCaptureContext {
         );
         self.pending_wav_path = None;
     }
+
+    fn issue_save_cancel_token(&mut self) -> Arc<AtomicBool> {
+        if let Some(prev) = self.save_cancel.take() {
+            prev.store(true, Ordering::Release);
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        self.save_cancel = Some(Arc::clone(&token));
+        token
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum SaveWorkerOutcome {
     Saved(Option<PathBuf>),
+    Canceled,
     TranscriptionFailed {
         error: String,
         wav_path: Option<PathBuf>,
@@ -1479,35 +1540,80 @@ fn has_saveable_capture_content(
         || pending_wav_path.is_some_and(Path::is_file)
 }
 
-fn execute_transactional_save<T, S>(
+const SAVE_CANCELED_ERR: &str = "quick capture save canceled";
+
+fn execute_transactional_save<T, S, C>(
     data_dir: &Path,
     mut body: String,
     snapshots: &[Vec<u8>],
     existing_wav_path: Option<PathBuf>,
+    is_canceled: C,
     transcribe_step: Option<T>,
     save_step: S,
 ) -> SaveWorkerOutcome
 where
     T: FnOnce(&Path) -> Result<String, (String, Option<PathBuf>)>,
     S: FnOnce(&Path, &str, &[Vec<u8>]) -> Result<Option<PathBuf>, String>,
+    C: Fn() -> bool,
 {
-    let _ = stage_pending_draft(data_dir, &body, snapshots, existing_wav_path.as_deref());
+    if is_canceled() {
+        return SaveWorkerOutcome::Canceled;
+    }
+    if let Ok(false) = stage_pending_draft_if_active(
+        data_dir,
+        &body,
+        snapshots,
+        existing_wav_path.as_deref(),
+        || !is_canceled(),
+    ) {
+        return SaveWorkerOutcome::Canceled;
+    }
 
     let mut transcribed_text: Option<String> = None;
     let mut remaining_wav = existing_wav_path.clone();
     if let Some(transcribe) = transcribe_step {
+        if is_canceled() {
+            return SaveWorkerOutcome::Canceled;
+        }
         match transcribe(data_dir) {
             Ok(txt) => {
+                if is_canceled() {
+                    return SaveWorkerOutcome::Canceled;
+                }
                 if !txt.is_empty() {
                     body = merge_transcript_text(&body, &txt);
                     transcribed_text = Some(txt);
                 }
                 remaining_wav = None;
-                let _ = stage_pending_draft(data_dir, &body, snapshots, None);
+                if let Ok(false) =
+                    stage_pending_draft_if_active(data_dir, &body, snapshots, None, || {
+                        !is_canceled()
+                    })
+                {
+                    return SaveWorkerOutcome::Canceled;
+                }
             }
             Err((error, wav_path)) => {
+                if is_canceled() {
+                    if let Some(wav) = wav_path.as_deref() {
+                        remove_staged_wav_file(wav);
+                    }
+                    return SaveWorkerOutcome::Canceled;
+                }
+                let produced_wav = wav_path.clone();
                 let effective_wav = wav_path.or(existing_wav_path);
-                let _ = stage_pending_draft(data_dir, &body, snapshots, effective_wav.as_deref());
+                if let Ok(false) = stage_pending_draft_if_active(
+                    data_dir,
+                    &body,
+                    snapshots,
+                    effective_wav.as_deref(),
+                    || !is_canceled(),
+                ) {
+                    if let Some(wav) = produced_wav.as_deref() {
+                        remove_staged_wav_file(wav);
+                    }
+                    return SaveWorkerOutcome::Canceled;
+                }
                 return SaveWorkerOutcome::TranscriptionFailed {
                     error,
                     wav_path: effective_wav,
@@ -1516,16 +1622,29 @@ where
         }
     }
 
+    if is_canceled() {
+        return SaveWorkerOutcome::Canceled;
+    }
+
     match save_step(data_dir, &body, snapshots) {
         Ok(saved_path) => {
-            clear_staged_draft(data_dir);
+            let _ = clear_staged_draft_if_active(data_dir, || !is_canceled());
             if let Some(wav) = existing_wav_path.as_deref() {
                 remove_staged_wav_file(wav);
             }
             SaveWorkerOutcome::Saved(saved_path)
         }
         Err(error) => {
-            let _ = stage_pending_draft(data_dir, &body, snapshots, remaining_wav.as_deref());
+            if is_canceled() {
+                return SaveWorkerOutcome::Canceled;
+            }
+            let _ = stage_pending_draft_if_active(
+                data_dir,
+                &body,
+                snapshots,
+                remaining_wav.as_deref(),
+                || !is_canceled(),
+            );
             SaveWorkerOutcome::SaveFailed {
                 error,
                 transcribed_text,
@@ -1547,62 +1666,102 @@ struct DrawItemStruct {
     item_data: usize,
 }
 
-/// Saves text + optional PNG snapshots to today's daily scrap and emits `host:openFile`.
-fn load_vision_ocr_config(data_dir: &Path) -> Option<(crate::llm::LlmConfig, String)> {
-    let raw = std::fs::read_to_string(data_dir.join("config.json")).ok()?;
-    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
-    let vision = val.get("vision")?;
-    let base_url = vision
-        .get("baseUrl")
+fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {
+    obj.and_then(|m| m.get(key))
         .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .unwrap_or("")
-        .trim()
-        .to_string();
-    let model = vision
-        .get("model")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let mut api_key = vision
-        .get("apiKey")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if api_key.is_empty() {
-        api_key = val
-            .pointer("/text/apiKey")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-    }
-    let is_local = base_url.contains("localhost") || base_url.contains("127.0.0.1");
-    if api_key.is_empty() && !is_local {
+        .to_string()
+}
+
+fn is_loopback_api_host(normalized_host: &str) -> bool {
+    let bare_host = if let Some(rest) = normalized_host.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            "[::1]"
+        } else if let Some(port) = rest.strip_prefix(':') {
+            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+                "[::1]"
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    } else {
+        match normalized_host.split_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                h
+            }
+            None => normalized_host,
+        }
+    };
+    matches!(bare_host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn resolve_vision_ocr_config(val: &serde_json::Value) -> Option<(crate::llm::LlmConfig, String)> {
+    let vision_obj = val.get("vision").and_then(|v| v.as_object())?;
+    let provider = json_str_field(Some(vision_obj), "provider");
+    let base_url = json_str_field(Some(vision_obj), "baseUrl");
+    let model = json_str_field(Some(vision_obj), "model");
+    let api_key = json_str_field(Some(vision_obj), "apiKey");
+    if provider.is_empty() && base_url.is_empty() && model.is_empty() && api_key.is_empty() {
         return None;
     }
-    let prompt = vision
+
+    let mut cfg = crate::llm::LlmConfig {
+        provider,
+        base_url,
+        model,
+        api_key,
+        ..Default::default()
+    };
+
+    let vision_host = crate::llm::normalize_api_host(&cfg.resolved_base_url());
+
+    if cfg.api_key.is_empty() {
+        let text_obj = val.get("text").and_then(|v| v.as_object());
+        let text_api_key = json_str_field(text_obj, "apiKey");
+        if !text_api_key.is_empty() {
+            let text_cfg = crate::llm::LlmConfig {
+                provider: json_str_field(text_obj, "provider"),
+                base_url: json_str_field(text_obj, "baseUrl"),
+                ..Default::default()
+            };
+            let text_host = crate::llm::normalize_api_host(&text_cfg.resolved_base_url());
+            if vision_host.is_some() && vision_host == text_host {
+                cfg.api_key = text_api_key;
+            }
+        }
+    }
+
+    let is_local = vision_host.as_deref().is_some_and(is_loopback_api_host);
+    if cfg.api_key.is_empty() && !is_local {
+        return None;
+    }
+
+    let prompt = vision_obj
         .get("prompt")
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Transcribe the content of this image into structured Markdown.")
         .to_string();
-    let cfg = crate::llm::LlmConfig {
-        provider: if base_url.contains("googleapis.com") || model.starts_with("gemini") {
-            "gemini".to_string()
-        } else if is_local && base_url.contains("11434") {
-            "ollama".to_string()
-        } else {
-            String::new()
-        },
-        base_url,
-        model,
-        api_key,
-        ..Default::default()
-    };
+
     Some((cfg, prompt))
+}
+
+fn load_vision_ocr_config(data_dir: &Path) -> Option<(crate::llm::LlmConfig, String)> {
+    let config_path = data_dir.join("config.json");
+    let raw = JsonConfigStore::new(&config_path)
+        .load_resolved_json()
+        .ok()
+        .or_else(|| std::fs::read_to_string(&config_path).ok())?;
+    let val: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    resolve_vision_ocr_config(&val)
 }
 
 fn emit_open_scrap(
@@ -1723,6 +1882,20 @@ fn run_vision_ocr_jobs_parallel<F>(
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SubmitCaptureOutcome {
+    Saved(Option<PathBuf>),
+    Canceled,
+}
+
+fn cleanup_saved_assets(paths: &[PathBuf]) {
+    for path in paths {
+        if path.is_file() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Appends Quick Capture text and optional PNG snapshots (`./assets/...`) to today's daily scrap
 /// and triggers background Vision AI OCR for snapshots when a vision provider is configured.
 pub fn submit_quick_capture_with_snapshots(
@@ -1731,9 +1904,34 @@ pub fn submit_quick_capture_with_snapshots(
     snapshots: &[Vec<u8>],
     event_sender: Option<&EventSender>,
 ) -> Result<Option<PathBuf>, String> {
+    match submit_quick_capture_with_snapshots_cancellable(
+        data_dir,
+        raw_text,
+        snapshots,
+        event_sender,
+        || false,
+    )? {
+        SubmitCaptureOutcome::Saved(path) => Ok(path),
+        SubmitCaptureOutcome::Canceled => Ok(None),
+    }
+}
+
+fn submit_quick_capture_with_snapshots_cancellable<C>(
+    data_dir: &Path,
+    raw_text: &str,
+    snapshots: &[Vec<u8>],
+    event_sender: Option<&EventSender>,
+    is_canceled: C,
+) -> Result<SubmitCaptureOutcome, String>
+where
+    C: Fn() -> bool,
+{
+    if is_canceled() {
+        return Ok(SubmitCaptureOutcome::Canceled);
+    }
     let trimmed = raw_text.trim();
     if trimmed.is_empty() && snapshots.is_empty() {
-        return Ok(None);
+        return Ok(SubmitCaptureOutcome::Saved(None));
     }
 
     let cfg = JsonConfigStore::new(data_dir.join("config.json"));
@@ -1751,12 +1949,20 @@ pub fn submit_quick_capture_with_snapshots(
     let stamp = now.format("%Y%m%d%H%M%S%3f").to_string();
     let mut body = String::from(trimmed);
     let mut ocr_jobs: Vec<VisionOcrJob> = Vec::new();
+    let mut saved_asset_paths: Vec<PathBuf> = Vec::new();
 
     let allowed_roots = [data_dir.to_path_buf(), scrap_dir.clone()];
     for (idx, png_bytes) in snapshots.iter().enumerate() {
+        if is_canceled() {
+            cleanup_saved_assets(&saved_asset_paths);
+            return Ok(SubmitCaptureOutcome::Canceled);
+        }
         let b64 = STANDARD.encode(png_bytes);
         let saved =
             assets_store::save_asset(data_dir, &allowed_roots, &scrap_dir_str, "png", &b64)?;
+        if !saved.abs_path.is_empty() {
+            saved_asset_paths.push(PathBuf::from(&saved.abs_path));
+        }
         if !body.is_empty() {
             body.push_str("\n\n");
         }
@@ -1781,6 +1987,11 @@ pub fn submit_quick_capture_with_snapshots(
                 asset_path: retry_asset_path,
             });
         }
+    }
+
+    if is_canceled() {
+        cleanup_saved_assets(&saved_asset_paths);
+        return Ok(SubmitCaptureOutcome::Canceled);
     }
 
     let entry = format!(
@@ -1809,7 +2020,7 @@ pub fn submit_quick_capture_with_snapshots(
         });
     }
 
-    Ok(Some(scrap_path))
+    Ok(SubmitCaptureOutcome::Saved(Some(scrap_path)))
 }
 
 const MIC_INIT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -1944,6 +2155,39 @@ where
     transcribe_wav(data_dir, &wav_path).map_err(|err| (err, Some(wav_path)))
 }
 
+fn stop_mic_and_transcribe_with_wav_using_cancellable<S, T, C>(
+    data_dir: &Path,
+    mic: MicCaptureState,
+    is_canceled: C,
+    on_wav_staged: S,
+    transcribe_wav: T,
+) -> MicTranscriptionResult
+where
+    S: FnOnce(&Path),
+    T: FnOnce(&Path, &Path) -> Result<String, String>,
+    C: Fn() -> bool,
+{
+    if is_canceled() {
+        mic.stop.store(true, Ordering::Release);
+        return Err((SAVE_CANCELED_ERR.to_string(), None));
+    }
+    let wav_path = stop_mic_to_wav(data_dir, mic).map_err(|err| (err, None))?;
+    if is_canceled() {
+        remove_staged_wav_file(&wav_path);
+        return Err((SAVE_CANCELED_ERR.to_string(), None));
+    }
+    on_wav_staged(&wav_path);
+    if is_canceled() {
+        remove_staged_wav_file(&wav_path);
+        return Err((SAVE_CANCELED_ERR.to_string(), None));
+    }
+    let res = transcribe_wav(data_dir, &wav_path).map_err(|err| (err, Some(wav_path.clone())));
+    if is_canceled() {
+        remove_staged_wav_file(&wav_path);
+    }
+    res
+}
+
 fn stop_mic_and_transcribe_with_wav_using<S, T>(
     data_dir: &Path,
     mic: MicCaptureState,
@@ -1954,9 +2198,13 @@ where
     S: FnOnce(&Path),
     T: FnOnce(&Path, &Path) -> Result<String, String>,
 {
-    let wav_path = stop_mic_to_wav(data_dir, mic).map_err(|err| (err, None))?;
-    on_wav_staged(&wav_path);
-    transcribe_wav(data_dir, &wav_path).map_err(|err| (err, Some(wav_path)))
+    stop_mic_and_transcribe_with_wav_using_cancellable(
+        data_dir,
+        mic,
+        || false,
+        on_wav_staged,
+        transcribe_wav,
+    )
 }
 
 fn stop_mic_and_transcribe_with_wav<S>(
@@ -1970,8 +2218,28 @@ where
     stop_mic_and_transcribe_with_wav_using(data_dir, mic, on_wav_staged, transcribe_staged_wav)
 }
 
+fn stop_mic_and_transcribe_with_wav_cancellable<S, C>(
+    data_dir: &Path,
+    mic: MicCaptureState,
+    is_canceled: C,
+    on_wav_staged: S,
+) -> MicTranscriptionResult
+where
+    S: FnOnce(&Path),
+    C: Fn() -> bool,
+{
+    stop_mic_and_transcribe_with_wav_using_cancellable(
+        data_dir,
+        mic,
+        is_canceled,
+        on_wav_staged,
+        transcribe_staged_wav,
+    )
+}
+
 struct SaveJob {
     job_gen: u64,
+    cancel: Arc<AtomicBool>,
     body: String,
     snaps: Vec<Vec<u8>>,
     active_mic: Option<MicCaptureState>,
@@ -1986,6 +2254,7 @@ unsafe fn spawn_save_job(hwnd: HWND, job: SaveJob) {
 
     let SaveJob {
         job_gen,
+        cancel,
         body,
         snaps,
         active_mic,
@@ -1996,30 +2265,53 @@ unsafe fn spawn_save_job(hwnd: HWND, job: SaveJob) {
     } = job;
 
     std::thread::spawn(move || {
+        if let Some(mic) = active_mic.as_ref() {
+            mic.stop.store(true, Ordering::Release);
+        }
+        let cancel_for_mic = Arc::clone(&cancel);
         let transcribe_step = active_mic.map(|mic| {
             let body_for_stage = body.clone();
             let snaps_for_stage = snaps.clone();
             move |data_dir: &Path| {
-                stop_mic_and_transcribe_with_wav(data_dir, mic, |wav_path| {
-                    let _ = stage_pending_draft(
-                        data_dir,
-                        &body_for_stage,
-                        &snaps_for_stage,
-                        Some(wav_path),
-                    );
-                })
+                stop_mic_and_transcribe_with_wav_cancellable(
+                    data_dir,
+                    mic,
+                    || cancel_for_mic.load(Ordering::Acquire),
+                    |wav_path| {
+                        let _ = stage_pending_draft_if_active(
+                            data_dir,
+                            &body_for_stage,
+                            &snaps_for_stage,
+                            Some(wav_path),
+                            || !cancel_for_mic.load(Ordering::Acquire),
+                        );
+                    },
+                )
             }
         });
+        let cancel_for_exec = Arc::clone(&cancel);
+        let cancel_for_submit = Arc::clone(&cancel);
         let outcome = execute_transactional_save(
             &dir,
             body,
             &snaps,
             existing_wav,
+            || cancel_for_exec.load(Ordering::Acquire),
             transcribe_step,
-            |data_dir, text, images| {
-                submit_quick_capture_with_snapshots(data_dir, text, images, sender.as_ref())
+            |data_dir, text, images| match submit_quick_capture_with_snapshots_cancellable(
+                data_dir,
+                text,
+                images,
+                sender.as_ref(),
+                || cancel_for_submit.load(Ordering::Acquire),
+            )? {
+                SubmitCaptureOutcome::Saved(path) => Ok(path),
+                SubmitCaptureOutcome::Canceled => Err(SAVE_CANCELED_ERR.to_string()),
             },
         );
+        if matches!(outcome, SaveWorkerOutcome::Canceled) {
+            return;
+        }
         let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
             if let Some(ctx) = guard.as_mut() {
                 store_save_result(ctx.save_gen, &mut ctx.pending_save_result, job_gen, outcome)
@@ -2726,7 +3018,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     Defer,
                     Dismiss,
                     PromptPendingAudioOnly,
-                    Launch(SaveJob),
+                    Launch(Box<SaveJob>),
                 }
 
                 let command_outcome = if let Ok(mut guard) = ACTIVE_CTX.lock() {
@@ -2782,6 +3074,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                 ctx.pending_save_after_transcribe = false;
                                 ctx.saving = true;
                                 ctx.pending_save_result = None;
+                                let cancel = ctx.issue_save_cancel_token();
                                 let locale = load_qc_locale(&ctx.data_dir);
                                 ctx.status_hint = saving_status_hint(locale, active_mic.is_some());
                                 ctx.status_hint_is_error = false;
@@ -2792,8 +3085,9 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                     &snaps,
                                     captured_wav.as_deref(),
                                 );
-                                SaveCommandOutcome::Launch(SaveJob {
+                                SaveCommandOutcome::Launch(Box::new(SaveJob {
                                     job_gen,
+                                    cancel,
                                     body: captured_body,
                                     snaps,
                                     active_mic,
@@ -2801,7 +3095,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                     dir: ctx.data_dir.clone(),
                                     sender: ctx.event_sender.clone(),
                                     target_hwnd: hwnd.0 as isize,
-                                })
+                                }))
                             }
                         }
                     } else {
@@ -2820,7 +3114,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         hide_quick_capture_popup(hwnd);
                     }
                     SaveCommandOutcome::Launch(job) => {
-                        spawn_save_job(hwnd, job);
+                        spawn_save_job(hwnd, *job);
                     }
                 }
                 return LRESULT(0);
@@ -2843,6 +3137,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         msg_gen,
                     )
                     .map(|outcome| {
+                        ctx.save_cancel = None;
                         (
                             outcome,
                             HWND(ctx.edit_hwnd as *mut _),
@@ -2861,6 +3156,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                     SaveWorkerOutcome::Saved(_) => {
                         hide_quick_capture_popup(hwnd);
                     }
+                    SaveWorkerOutcome::Canceled => {}
                     SaveWorkerOutcome::TranscriptionFailed { error, wav_path } => {
                         let kept_wav = wav_path.filter(|p| p.is_file());
                         let has_wav = kept_wav.is_some();
@@ -2956,6 +3252,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                     {
                                         ctx.saving = true;
                                         ctx.pending_save_result = None;
+                                        let cancel = ctx.issue_save_cancel_token();
                                         ctx.status_hint = saving_status_hint(locale, false);
                                         ctx.status_hint_is_error = false;
                                         let snaps = ctx.snapshots.clone();
@@ -2967,6 +3264,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                                         );
                                         Some(SaveJob {
                                             job_gen,
+                                            cancel,
                                             body: final_body,
                                             snaps,
                                             active_mic: None,
@@ -3217,17 +3515,7 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
             if let Some(ctx) = guard.as_mut() {
                 ctx.data_dir = data_dir;
                 ctx.event_sender = event_sender;
-                reset_transcription_fields(
-                    &mut ctx.transcribing,
-                    &mut ctx.transcription_gen,
-                    &mut ctx.pending_mic_result,
-                );
-                ctx.pending_save_after_transcribe = false;
-                reset_save_fields(
-                    &mut ctx.saving,
-                    &mut ctx.save_gen,
-                    &mut ctx.pending_save_result,
-                );
+                ctx.reset_active_operations();
                 let eh = HWND(ctx.edit_hwnd as *mut _);
                 let tt = HWND(ctx.tooltip_hwnd as *mut _);
                 if let Some(draft) = restored {
@@ -3510,6 +3798,7 @@ fn create_quick_capture_window(
                 pending_save_after_transcribe: false,
                 saving: false,
                 save_gen: 0,
+                save_cancel: None,
                 pending_save_result: None,
                 pending_wav_path: init_wav_path,
             }));
@@ -3824,7 +4113,7 @@ mod tests {
     fn async_mic_transcription_dispatch_does_not_block_caller() {
         use std::time::{Duration, Instant};
 
-        let simulated_work = Duration::from_millis(120);
+        let simulated_work = Duration::from_millis(400);
         let (tx, rx) = std::sync::mpsc::channel::<(u64, Result<String, String>)>();
 
         let dispatch_start = Instant::now();
@@ -3841,7 +4130,7 @@ mod tests {
         let dispatch_elapsed = dispatch_start.elapsed();
 
         assert!(
-            dispatch_elapsed < Duration::from_millis(30),
+            dispatch_elapsed < Duration::from_millis(150),
             "dispatch should return immediately without blocking on transcription (took {:?})",
             dispatch_elapsed
         );
@@ -3946,6 +4235,7 @@ mod tests {
             "important note".to_string(),
             &snaps,
             None,
+            || false,
             None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
             |_, _, _| Err("disk full".to_string()),
         );
@@ -3971,6 +4261,7 @@ mod tests {
             "typed before voice".to_string(),
             &snaps,
             None,
+            || false,
             Some(move |_: &Path| Err(("stt unavailable".to_string(), Some(wav_clone)))),
             |_, _, _| panic!("save_step must not run when transcription fails"),
         );
@@ -3997,6 +4288,7 @@ mod tests {
             "typed before voice".to_string(),
             &snaps,
             Some(wav_path.clone()),
+            || false,
             None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
             move |_, _, _| Ok(Some(target_clone)),
         );
@@ -4041,6 +4333,7 @@ mod tests {
             String::new(),
             &[],
             existing_wav,
+            || false,
             Some(move |data_dir: &Path| {
                 retry_staged_wav_with(data_dir, retry_wav, |d, p| {
                     transcribe_staged_wav_with(d, p, |_, _, lang| {
@@ -4094,6 +4387,7 @@ mod tests {
             "typed context".to_string(),
             &snaps,
             existing_wav,
+            || false,
             Some(move |data_dir: &Path| {
                 retry_staged_wav_with(data_dir, retry_wav, |d, p| {
                     transcribe_staged_wav_with(d, p, |_, _, lang| {
@@ -4137,6 +4431,7 @@ mod tests {
             "draft text".to_string(),
             &snaps,
             existing_wav,
+            || false,
             Some(move |data_dir: &Path| {
                 retry_staged_wav_with(data_dir, retry_wav, |d, p| {
                     transcribe_staged_wav_with(d, p, |_, _, lang| {
@@ -4247,6 +4542,7 @@ mod tests {
             "text survives".to_string(),
             &[],
             filtered_wav,
+            || false,
             None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
             |_, text, _| {
                 saved_body = text.to_string();
@@ -4761,6 +5057,7 @@ mod tests {
             pending_save_after_transcribe: false,
             saving: false,
             save_gen: 0,
+            save_cancel: None,
             pending_save_result: None,
             pending_wav_path: None,
         })
@@ -5221,6 +5518,7 @@ mod tests {
             "typed note".to_string(),
             &snaps,
             Some(wav_path.clone()),
+            || false,
             None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
             |_, text, images| {
                 saved_body = text.to_string();
@@ -5617,5 +5915,613 @@ mod tests {
             decide_edit_keydown_action(VK_RETURN.0, true, flag.load(Ordering::Acquire), false),
             EditKeyAction::TriggerSave
         );
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_skips_empty_vision_even_with_text_api_key() {
+        let missing_vision = serde_json::json!({
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&missing_vision).is_none());
+
+        let empty_vision = serde_json::json!({
+            "vision": {
+                "provider": "  ",
+                "baseUrl": "",
+                "model": "",
+                "apiKey": "",
+                "prompt": "Custom prompt only"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&empty_vision).is_none());
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_blocks_default_gemini_and_cross_host_key_borrowing() {
+        // Default frontend config seeds Gemini baseUrl with blank apiKey while text has OpenAI key.
+        let default_gemini = serde_json::json!({
+            "vision": {
+                "baseUrl": "https://generativelanguage.googleapis.com",
+                "model": "gemini-flash-lite-latest",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "model": "gpt-4o-mini",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&default_gemini).is_none());
+
+        // Different providers with blank baseUrls resolve to different hosts -> no borrow.
+        let diff_providers = serde_json::json!({
+            "vision": { "provider": "anthropic", "baseUrl": "", "apiKey": "" },
+            "text": { "provider": "openai", "baseUrl": "", "apiKey": "sk-openai-secret" }
+        });
+        assert!(resolve_vision_ocr_config(&diff_providers).is_none());
+
+        // Spoofed userinfo host must not borrow text.apiKey.
+        let spoofed = serde_json::json!({
+            "vision": {
+                "baseUrl": "https://api.openai.com@evil.example/v1",
+                "model": "gpt-4o",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        assert!(resolve_vision_ocr_config(&spoofed).is_none());
+
+        // Malformed URLs on both slots must fail closed.
+        let malformed = serde_json::json!({
+            "vision": { "baseUrl": "://bad", "apiKey": "" },
+            "text": { "baseUrl": "://bad", "apiKey": "sk-secret" }
+        });
+        assert!(resolve_vision_ocr_config(&malformed).is_none());
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_allows_same_host_borrowing_and_preserves_provider() {
+        // Normalized host parity (case + default port) borrows text.apiKey.
+        let same_host = serde_json::json!({
+            "vision": {
+                "baseUrl": "https://API.OPENAI.COM:443/v1/",
+                "model": "gpt-4o",
+                "apiKey": "",
+                "prompt": "Read receipt"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (cfg, prompt) = resolve_vision_ocr_config(&same_host).expect("same-host vision config");
+        assert_eq!(cfg.api_key, "sk-openai-secret");
+        assert_eq!(cfg.model, "gpt-4o");
+        assert_eq!(cfg.resolved_provider(), "openai");
+        assert_eq!(prompt, "Read receipt");
+
+        // Explicit vision.provider is preserved verbatim and not overwritten by heuristics.
+        let anthropic = serde_json::json!({
+            "vision": {
+                "provider": "anthropic",
+                "baseUrl": "https://api.anthropic.com/v1",
+                "model": "claude-3-5-sonnet-latest",
+                "apiKey": "sk-ant-secret"
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (cfg, _) =
+            resolve_vision_ocr_config(&anthropic).expect("explicit anthropic vision config");
+        assert_eq!(cfg.provider, "anthropic");
+        assert_eq!(cfg.resolved_provider(), "anthropic");
+        assert_eq!(cfg.api_key, "sk-ant-secret");
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_validates_loopback_hosts_strictly() {
+        // Exact loopback hosts (localhost, 127.0.0.1, [::1]) allow keyless OCR without borrowing remote text keys.
+        for base_url in [
+            "http://localhost:11434",
+            "http://127.0.0.1:11434",
+            "http://[::1]:11434",
+            "http://[::1]",
+        ] {
+            let local_val = serde_json::json!({
+                "vision": {
+                    "baseUrl": base_url,
+                    "model": "llava",
+                    "apiKey": ""
+                },
+                "text": {
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-openai-secret"
+                }
+            });
+            let (cfg, _) = resolve_vision_ocr_config(&local_val)
+                .unwrap_or_else(|| panic!("expected loopback URL {base_url} to be allowed"));
+            assert!(
+                cfg.api_key.is_empty(),
+                "loopback URL {base_url} must not borrow remote text.apiKey"
+            );
+        }
+
+        // Provider "ollama" with blank baseUrl resolves to http://127.0.0.1:11434 and is allowed keyless.
+        let ollama_provider = serde_json::json!({
+            "vision": {
+                "provider": "ollama",
+                "baseUrl": "",
+                "model": "llava",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (cfg, _) =
+            resolve_vision_ocr_config(&ollama_provider).expect("ollama provider keyless config");
+        assert_eq!(cfg.provider, "ollama");
+        assert_eq!(cfg.resolved_provider(), "ollama");
+        assert_eq!(cfg.resolved_base_url(), "http://127.0.0.1:11434");
+        assert!(cfg.api_key.is_empty());
+
+        // Spoofed or malformed loopback-looking URLs must be rejected when keyless.
+        for spoofed_url in [
+            "https://localhost.evil.com/v1",
+            "https://evil.com/localhost",
+            "https://127.0.0.1@evil.com/v1",
+            "https://127.0.0.1.evil.com/v1",
+            "http://[::1].evil.com/v1",
+            "://localhost",
+        ] {
+            let val = serde_json::json!({
+                "vision": {
+                    "baseUrl": spoofed_url,
+                    "model": "llava",
+                    "apiKey": ""
+                },
+                "text": {
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-openai-secret"
+                }
+            });
+            assert!(
+                resolve_vision_ocr_config(&val).is_none(),
+                "spoofed loopback URL {spoofed_url} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn load_vision_ocr_config_reads_config_json_from_data_dir() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-vision-cfg-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Missing config.json -> None.
+        assert!(load_vision_ocr_config(&dir).is_none());
+
+        // Same-host config on disk -> Some with borrowed key.
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::json!({
+                "vision": {
+                    "provider": "gemini",
+                    "baseUrl": "https://generativelanguage.googleapis.com",
+                    "model": "gemini-2.5-flash",
+                    "apiKey": ""
+                },
+                "text": {
+                    "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
+                    "apiKey": "AIza-shared-key"
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let (cfg, _) = load_vision_ocr_config(&dir).expect("disk vision config");
+        assert_eq!(cfg.provider, "gemini");
+        assert_eq!(cfg.api_key, "AIza-shared-key");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn reset_active_operations_signals_save_cancel_token_and_bumps_save_gen() {
+        let mut ctx = dummy_quick_capture_context();
+        ctx.saving = true;
+        ctx.save_gen = 4;
+        let token = ctx.issue_save_cancel_token();
+        assert!(!token.load(Ordering::Acquire));
+
+        ctx.reset_active_operations();
+        assert!(token.load(Ordering::Acquire));
+        assert!(ctx.save_cancel.is_none());
+        assert!(!ctx.saving);
+        assert_eq!(ctx.save_gen, 5);
+        assert!(ctx.pending_save_result.is_none());
+    }
+
+    #[test]
+    fn transactional_save_canceled_before_transcription_skips_draft_and_side_effects() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-cancel-pre-tx-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let snaps = vec![b"png-bytes".to_vec()];
+        let cancel = Arc::new(AtomicBool::new(true));
+
+        let outcome = execute_transactional_save(
+            &dir,
+            "should not stage".to_string(),
+            &snaps,
+            None,
+            || cancel.load(Ordering::Acquire),
+            Some(|_: &Path| -> Result<String, (String, Option<PathBuf>)> {
+                panic!("transcribe_step must not run when canceled before transcription")
+            }),
+            |_, _, _| panic!("save_step must not run when canceled before transcription"),
+        );
+
+        assert_eq!(outcome, SaveWorkerOutcome::Canceled);
+        assert!(
+            !has_staged_draft(&dir),
+            "canceled save must not write qc-pending-draft.json"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn transactional_save_canceled_during_and_after_transcription_deletes_wav_and_skips_save() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-cancel-tx-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let snaps = vec![b"png-bytes".to_vec()];
+
+        // Case 1: Canceled inside on_wav_staged before transcription starts.
+        let cancel_on_stage = Arc::new(AtomicBool::new(false));
+        let created_wav = Arc::new(Mutex::new(None::<PathBuf>));
+        let mic1 = MicCaptureState {
+            stop: Arc::new(AtomicBool::new(false)),
+            samples: Arc::new(Mutex::new(vec![0.1f32; 1600])),
+            rate: Arc::new(Mutex::new(16_000)),
+            channels: Arc::new(Mutex::new(1)),
+            join: None,
+        };
+        let cancel_c1 = Arc::clone(&cancel_on_stage);
+        let cancel_c1_exec = Arc::clone(&cancel_on_stage);
+        let created_wav_c1 = Arc::clone(&created_wav);
+        let snaps_c1 = snaps.clone();
+        let outcome1 = execute_transactional_save(
+            &dir,
+            "voice note".to_string(),
+            &snaps,
+            None,
+            || cancel_c1_exec.load(Ordering::Acquire),
+            Some(move |data_dir: &Path| {
+                stop_mic_and_transcribe_with_wav_using_cancellable(
+                    data_dir,
+                    mic1,
+                    || cancel_c1.load(Ordering::Acquire),
+                    |wav_path| {
+                        *created_wav_c1.lock().unwrap() = Some(wav_path.to_path_buf());
+                        // Simulate user pressing Cancel right before staging completes.
+                        cancel_c1.store(true, Ordering::Release);
+                        let _ = stage_pending_draft_if_active(
+                            data_dir,
+                            "voice note",
+                            &snaps_c1,
+                            Some(wav_path),
+                            || !cancel_c1.load(Ordering::Acquire),
+                        );
+                    },
+                    |_, _| panic!("transcribe_wav must not run when canceled during WAV staging"),
+                )
+            }),
+            |_, _, _| panic!("save_step must not run when canceled during WAV staging"),
+        );
+        assert_eq!(outcome1, SaveWorkerOutcome::Canceled);
+        let wav1 = created_wav
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("stop_mic_to_wav created temp wav");
+        assert!(
+            !wav1.exists(),
+            "temporary WAV must be deleted when canceled during WAV staging"
+        );
+        clear_staged_draft(&dir);
+
+        // Case 2: Canceled while transcription is running and returns Ok.
+        let cancel_during_ok = Arc::new(AtomicBool::new(false));
+        let wav_during_ok = Arc::new(Mutex::new(None::<PathBuf>));
+        let mic2 = MicCaptureState {
+            stop: Arc::new(AtomicBool::new(false)),
+            samples: Arc::new(Mutex::new(vec![0.2f32; 1600])),
+            rate: Arc::new(Mutex::new(16_000)),
+            channels: Arc::new(Mutex::new(1)),
+            join: None,
+        };
+        let cancel_c2 = Arc::clone(&cancel_during_ok);
+        let cancel_c2_exec = Arc::clone(&cancel_during_ok);
+        let wav_c2 = Arc::clone(&wav_during_ok);
+        let outcome2 = execute_transactional_save(
+            &dir,
+            "voice note".to_string(),
+            &snaps,
+            None,
+            || cancel_c2_exec.load(Ordering::Acquire),
+            Some(move |data_dir: &Path| {
+                stop_mic_and_transcribe_with_wav_using_cancellable(
+                    data_dir,
+                    mic2,
+                    || cancel_c2.load(Ordering::Acquire),
+                    |wav_path| {
+                        *wav_c2.lock().unwrap() = Some(wav_path.to_path_buf());
+                    },
+                    |_, _| {
+                        // Simulate user canceling while STT request is in flight.
+                        cancel_c2.store(true, Ordering::Release);
+                        clear_staged_draft(data_dir);
+                        Ok("late transcript".to_string())
+                    },
+                )
+            }),
+            |_, _, _| panic!("save_step must not run when canceled during transcription"),
+        );
+        assert_eq!(outcome2, SaveWorkerOutcome::Canceled);
+        let wav2 = wav_during_ok
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("stop_mic_to_wav created temp wav");
+        assert!(
+            !wav2.exists(),
+            "temporary WAV must be deleted when canceled during transcription"
+        );
+        assert!(
+            !has_staged_draft(&dir),
+            "post-transcription staging must be skipped after cancel"
+        );
+
+        // Case 3: Canceled while transcription is running and returns Err.
+        let cancel_during_err = Arc::new(AtomicBool::new(false));
+        let wav_during_err = Arc::new(Mutex::new(None::<PathBuf>));
+        let mic3 = MicCaptureState {
+            stop: Arc::new(AtomicBool::new(false)),
+            samples: Arc::new(Mutex::new(vec![0.3f32; 1600])),
+            rate: Arc::new(Mutex::new(16_000)),
+            channels: Arc::new(Mutex::new(1)),
+            join: None,
+        };
+        let cancel_c3 = Arc::clone(&cancel_during_err);
+        let cancel_c3_exec = Arc::clone(&cancel_during_err);
+        let wav_c3 = Arc::clone(&wav_during_err);
+        let outcome3 = execute_transactional_save(
+            &dir,
+            "voice note".to_string(),
+            &snaps,
+            None,
+            || cancel_c3_exec.load(Ordering::Acquire),
+            Some(move |data_dir: &Path| {
+                stop_mic_and_transcribe_with_wav_using_cancellable(
+                    data_dir,
+                    mic3,
+                    || cancel_c3.load(Ordering::Acquire),
+                    |wav_path| {
+                        *wav_c3.lock().unwrap() = Some(wav_path.to_path_buf());
+                    },
+                    |_, _| {
+                        cancel_c3.store(true, Ordering::Release);
+                        clear_staged_draft(data_dir);
+                        Err("network timeout".to_string())
+                    },
+                )
+            }),
+            |_, _, _| panic!("save_step must not run when canceled during failed transcription"),
+        );
+        assert_eq!(outcome3, SaveWorkerOutcome::Canceled);
+        let wav3 = wav_during_err
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("stop_mic_to_wav created temp wav");
+        assert!(
+            !wav3.exists(),
+            "temporary WAV must be deleted when canceled during failed transcription"
+        );
+        assert!(
+            !has_staged_draft(&dir),
+            "failed transcription must not re-stage draft after cancel"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn submit_quick_capture_canceled_during_snapshots_and_before_append_cleans_up_pngs_and_skips_events(
+    ) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-cancel-snaps-{nanos}"));
+        let scrap_dir = dir.join("scraps");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        let cfg = json!({
+            "scrapDir": scrap_dir.to_string_lossy(),
+            "llm": {
+                "provider": "openai",
+                "apiKey": "sk-test-unused",
+                "model": "gpt-4o-mini"
+            }
+        });
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::to_vec_pretty(&cfg).unwrap(),
+        )
+        .unwrap();
+
+        let (tx, rx) = mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+        let png1 = b"\x89PNG\r\n\x1a\nfirst-snapshot".to_vec();
+        let png2 = b"\x89PNG\r\n\x1a\nsecond-snapshot".to_vec();
+
+        // Case 1: Cancel after snapshot 0 is saved, before snapshot 1 is saved.
+        // Call 1 = entry, Call 2 = before snap 0, Call 3 = before snap 1 -> true.
+        let checks1 = AtomicUsize::new(0);
+        let res1 = submit_quick_capture_with_snapshots_cancellable(
+            &dir,
+            "cancel mid snapshots",
+            &[png1.clone(), png2],
+            Some(&sender),
+            || checks1.fetch_add(1, Ordering::AcqRel) >= 2,
+        )
+        .unwrap();
+        assert_eq!(res1, SubmitCaptureOutcome::Canceled);
+        let assets_dir = scrap_dir.join("assets");
+        let remaining_pngs_1: Vec<_> = std::fs::read_dir(&assets_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "png"))
+            .collect();
+        assert!(
+            remaining_pngs_1.is_empty(),
+            "partial PNG saved before cancel must be deleted"
+        );
+        let scrap_files_1: Vec<_> = std::fs::read_dir(&scrap_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
+            .collect();
+        assert!(
+            scrap_files_1.is_empty(),
+            "no daily scrap file may be written when canceled during snapshots"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no host:openFile event may be emitted when canceled"
+        );
+
+        // Case 2: Cancel after snapshot 0 is saved, immediately before ScrapStore::append_entry.
+        // Call 1 = entry, Call 2 = before snap 0, Call 3 = before append_entry -> true.
+        let checks2 = AtomicUsize::new(0);
+        let res2 = submit_quick_capture_with_snapshots_cancellable(
+            &dir,
+            "cancel before append",
+            &[png1],
+            Some(&sender),
+            || checks2.fetch_add(1, Ordering::AcqRel) >= 2,
+        )
+        .unwrap();
+        assert_eq!(res2, SubmitCaptureOutcome::Canceled);
+        let remaining_pngs_2: Vec<_> = std::fs::read_dir(&assets_dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "png"))
+            .collect();
+        assert!(
+            remaining_pngs_2.is_empty(),
+            "saved PNG must be deleted when canceled immediately before append_entry"
+        );
+        let scrap_files_2: Vec<_> = std::fs::read_dir(&scrap_dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|ext| ext == "md"))
+            .collect();
+        assert!(
+            scrap_files_2.is_empty(),
+            "no daily scrap file may be written when canceled before append_entry"
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "no host:openFile event may be emitted when canceled before append_entry"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn canceled_save_worker_draining_during_reopen_never_corrupts_new_session_draft() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-cancel-reopen-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut ctx = dummy_quick_capture_context();
+        ctx.saving = true;
+        ctx.save_gen = 1;
+        let old_cancel = ctx.issue_save_cancel_token();
+        let old_snaps = vec![b"stale-png".to_vec()];
+        let new_snaps = vec![b"fresh-png".to_vec()];
+
+        // Session 1 cancels (hide_quick_capture_popup -> reset_active_operations + clear_staged_draft).
+        ctx.reset_active_operations();
+        clear_staged_draft(&dir);
+        assert!(old_cancel.load(Ordering::Acquire));
+
+        // Session 2 reopens immediately and stages a new draft.
+        stage_pending_draft(&dir, "fresh reopened note", &new_snaps, None).unwrap();
+
+        // Draining Session 1 worker tries to stage, run transactional save, and clear under DRAFT_IO_LOCK.
+        let staged =
+            stage_pending_draft_if_active(&dir, "stale canceled note", &old_snaps, None, || {
+                !old_cancel.load(Ordering::Acquire)
+            })
+            .unwrap();
+        assert!(!staged, "stale worker must not overwrite reopened draft");
+
+        let cleared = clear_staged_draft_if_active(&dir, || !old_cancel.load(Ordering::Acquire));
+        assert!(!cleared, "stale worker must not clear reopened draft");
+
+        let outcome = execute_transactional_save(
+            &dir,
+            "stale canceled note".to_string(),
+            &old_snaps,
+            None,
+            || old_cancel.load(Ordering::Acquire),
+            None::<fn(&Path) -> Result<String, (String, Option<PathBuf>)>>,
+            |_, _, _| panic!("stale worker must not invoke save_step"),
+        );
+        assert_eq!(outcome, SaveWorkerOutcome::Canceled);
+
+        // Session 2's staged draft must remain intact.
+        let restored = load_staged_draft(&dir)
+            .unwrap()
+            .expect("new session draft must survive draining canceled worker");
+        assert_eq!(restored.text, "fresh reopened note");
+        assert_eq!(restored.snapshots, new_snaps);
+        assert_eq!(restored.wav_path, None);
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

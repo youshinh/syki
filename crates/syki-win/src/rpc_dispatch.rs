@@ -3511,6 +3511,7 @@ impl CoreState {
                     b64,
                     mime,
                     config_json,
+                    Some(self.env.data_dir.clone()),
                     sender,
                     self.acquire_task_guard(),
                 );
@@ -3572,6 +3573,7 @@ impl CoreState {
                         mime,
                         b64,
                         vision_cfg,
+                        Some(self.env.data_dir.clone()),
                         sender,
                         self.acquire_task_guard(),
                     );
@@ -3797,7 +3799,8 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(true))
             }
             "cancelSpeechInstall" => {
-                speech::cancel_speech_install();
+                let req_id = param_str(&req.params, 0, "reqId");
+                speech::cancel_speech_install(req_id.as_deref());
                 RpcResponse::ok(&req.id, json!(true))
             }
             "removeSpeechPart" => {

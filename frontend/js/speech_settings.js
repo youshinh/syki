@@ -12,26 +12,16 @@
   const MODEL_CUSTOM_URL = 'custom-url';
   // key: the name in config.voice and in VoiceProfiles; sfx: the end of the element ids.
   const PROFILES = [{ key: 'realtime', sfx: '-rt' }, { key: 'batch', sfx: '-bt' }];
-  const SHARED_ADVANCED = ['language', 'threads', 'prompt', 'cloudFallback', 'diarize', 'enhance', 'timestamps'];
   const ADDONS = [
     { key: 'diarize', id: 'nemotron-3-diarization', controlId: 'cfg-speech-diarize' },
     { key: 'enhance', id: 're-use', controlId: 'cfg-speech-enhance' },
     { key: 'vad', id: 'silero-vad', controlIds: ['cfg-speech-diarize', 'cfg-speech-timestamps'] }
   ];
 
-  const REASON_CODE_KEYS = {
-    model_missing: 'speechReasonModelMissing',
-    runtime_missing: 'speechReasonRuntimeMissing',
-    custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
-    custom_url_empty: 'speechReasonCustomUrlEmpty',
-    custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',
-    custom_url_https_only: 'speechReasonCustomUrlHttpsOnly',
-    custom_url_missing_filename: 'speechReasonCustomUrlMissingFilename',
-    custom_url_invalid_host: 'speechReasonCustomUrlInvalidHost',
-    custom_url_unsafe_path: 'speechReasonCustomUrlUnsafePath',
-    custom_url_unsafe_filename: 'speechReasonCustomUrlUnsafeFilename',
-    custom_url_unsupported_archive: 'speechReasonCustomUrlUnsupportedArchive'
-  };
+  function resolvePreflightReasonCodeKeys() {
+    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
+    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
+  }
 
   const CATALOG_I18N_KEYS = {
     'speech-runtime-v0.10.1-win-x64': {
@@ -473,8 +463,9 @@
       }
       return translateOrFallback('speechReasonRuntimeMissing', null, local.reason || '');
     }
-    if (code && REASON_CODE_KEYS[code]) {
-      return translateOrFallback(REASON_CODE_KEYS[code], null, local.reason || '');
+    const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+    if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
+      return translateOrFallback(reasonCodeKeys[code], null, local.reason || '');
     }
     if (!code && !local.runtimeInstalled && local.modelInstalled && runtimeBytes > 0) {
       return translateOrFallback('speechReasonRuntimeMissingWithSize', { size: formatSize(runtimeBytes) }, local.reason || '');
@@ -504,8 +495,12 @@
     sel.value = known ? wanted : (status.defaultModel || '');
   }
 
+  function hasActiveInstall() {
+    return Object.values(installs).some(Boolean);
+  }
+
   // idSuffix: '' for the shared program row, '-rt' / '-bt' for a model row; prefix: 'runtime' | 'model'.
-  function renderRow(prefix, idSuffix, entry, downloading, supported) {
+  function renderRow(prefix, idSuffix, entry, downloading, supported, otherDownloading) {
     const statusEl = $('speech-' + prefix + '-status' + idSuffix);
     const installBtn = $('btn-speech-' + prefix + '-install' + idSuffix);
     const removeBtn = $('btn-speech-' + prefix + '-remove' + idSuffix);
@@ -521,6 +516,7 @@
       if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
     }
     setHidden(installBtn, downloading || installed || !entry || !supported);
+    if (installBtn) installBtn.disabled = !!otherDownloading;
     setHidden(removeBtn, downloading || !installed);
     setHidden(cancelBtn, !downloading);
     setHidden(progress, !downloading);
@@ -531,6 +527,7 @@
     const any = lastStatus.realtime || lastStatus.batch;
     if (!any) return;
     const supported = !!any.supported;
+    const anyDownloading = hasActiveInstall();
     setHidden($('speech-unsupported'), supported);
     // where the on-device engine does not exist (macOS), it cannot be chosen
     PROFILES.forEach((p) => {
@@ -538,7 +535,7 @@
       if (sel && sel.options) Array.from(sel.options).forEach((o) => { if (o.value === LOCAL_ENGINE) o.disabled = !supported; });
     });
 
-    renderRow('runtime', '', any.runtime, !!installs.runtime, supported);
+    renderRow('runtime', '', any.runtime, !!installs.runtime, supported, anyDownloading && !installs.runtime);
     setText('speech-storage-dir', any.storageDir || '');
 
     PROFILES.forEach((p) => {
@@ -552,7 +549,8 @@
       setHidden($('speech-custom-url' + p.sfx), !isUrl);
       setHidden($('speech-model-actions' + p.sfx), isPath);
       const entry = isPath ? null : (isUrl ? status.custom : findPart(status, modelId));
-      renderRow('model', p.sfx, entry, !!installs['model' + p.sfx], supported);
+      const modelDownloading = !!installs['model' + p.sfx];
+      renderRow('model', p.sfx, entry, modelDownloading, supported, anyDownloading && !modelDownloading);
       setText('speech-model-note' + p.sfx, entry && entry.part ? catalogNote(entry.part) : '');
       if (isUrl && !status.custom) setText('speech-model-status' + p.sfx, '');
 
@@ -582,9 +580,11 @@
           }
           if (quickBtn) quickBtn.textContent = t('speechDownloadEngine') || '音声認識エンジンをダウンロード';
           setHidden(quickBtn, !isMissingRuntime || !!installs.runtime);
+          if (quickBtn) quickBtn.disabled = anyDownloading && !installs.runtime;
         }
       } else {
         setHidden(quickBtn, true);
+        if (quickBtn) quickBtn.disabled = false;
         if (hintEl) {
           hintEl.style.color = '';
           hintEl.style.fontWeight = 'normal';
@@ -600,7 +600,8 @@
       setHidden($('speech-addon-row-' + ad.key), !isVisible || !supported);
       if (isVisible) {
         const entry = findAddon(any, ad.id);
-        renderRow('addon', '-' + ad.key, entry, !!installs['addon-' + ad.key], supported);
+        const addonDownloading = !!installs['addon-' + ad.key];
+        renderRow('addon', '-' + ad.key, entry, addonDownloading, supported, anyDownloading && !addonDownloading);
       }
     });
   }
@@ -611,7 +612,7 @@
 
   // slot: 'runtime', 'model-rt', 'model-bt', or 'addon-<key>'.
   function startInstall(slot) {
-    if (!hasBackend() || typeof backend.installSpeechPartAsync !== 'function' || installs[slot]) return;
+    if (!hasBackend() || typeof backend.installSpeechPartAsync !== 'function' || hasActiveInstall()) return;
     clearSlotFeedback(slot);
     delete pendingRemovals[slot];
     const isAddon = slot.startsWith('addon-');
@@ -970,7 +971,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES, SHARED_ADVANCED };
+  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

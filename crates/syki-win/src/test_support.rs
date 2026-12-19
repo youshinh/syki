@@ -1,6 +1,15 @@
 //! Shared crate-internal test fixtures and sidecar helpers.
 
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+/// Serializes crate tests that mutate process-global local AI sidecar singletons.
+pub(crate) fn sidecar_test_serial_lock() -> MutexGuard<'static, ()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 
 /// Builds a valid uncompressed (STORE) ZIP archive in memory from `(name, bytes)` pairs.
 pub(crate) fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {

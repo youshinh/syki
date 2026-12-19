@@ -243,12 +243,23 @@ impl NoteFileStore {
         }
     }
 
-    fn decode_prefix_bytes(raw: &[u8], truncated: bool) -> String {
+    /// Strictly detects encoding and decodes a possibly truncated prefix of raw
+    /// bytes (`UTF-8` with/without BOM, `UTF-16LE/BE` with BOM or BOM-less
+    /// `UTF-16LE` heuristic, strict `Shift_JIS`, strict `EUC-JP`).
+    ///
+    /// When `truncated` is `true`, strips UTF-8 BOMs, aligns UTF-16 byte pairs
+    /// and drops trailing unpaired high surrogates, trims up to 3 trailing
+    /// incomplete UTF-8 / legacy Japanese bytes, and returns `Err` for invalid
+    /// binary input without trimming a non-empty slice down to empty.
+    pub fn decode_prefix_bytes_strict(
+        raw: &[u8],
+        truncated: bool,
+    ) -> Result<(String, String), String> {
         if !truncated {
-            return Self::decode_bytes(raw).0;
+            return Self::decode_bytes_strict(raw);
         }
         if raw.is_empty() {
-            return String::new();
+            return Ok((String::new(), "UTF-8".to_string()));
         }
 
         // UTF-8 with BOM: trim incomplete trailing UTF-8 sequence (up to 3 bytes)
@@ -256,10 +267,10 @@ impl NoteFileStore {
         if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
             let body = &raw[3..];
             match std::str::from_utf8(body) {
-                Ok(s) => return s.to_string(),
+                Ok(s) => return Ok((s.to_string(), "UTF-8".to_string())),
                 Err(e) if e.error_len().is_none() && body.len() - e.valid_up_to() <= 3 => {
                     if let Ok(s) = std::str::from_utf8(&body[..e.valid_up_to()]) {
-                        return s.to_string();
+                        return Ok((s.to_string(), "UTF-8".to_string()));
                     }
                 }
                 Err(_) => {}
@@ -269,38 +280,49 @@ impl NoteFileStore {
         // Align UTF-16 byte pairs and drop trailing unpaired high surrogates.
         let base = align_truncated_utf16_prefix(raw);
         if base.starts_with(&[0xFF, 0xFE]) || base.starts_with(&[0xFE, 0xFF]) {
-            if let Ok((text, _)) = Self::decode_bytes_strict(base) {
-                return text;
-            }
-            return Self::decode_bytes(base).0;
+            return Self::decode_bytes_strict(base);
         }
         if base.len() >= 2 && base.len().is_multiple_of(2) && base.contains(&0x00) {
-            if let Ok((text, _)) = Self::decode_bytes_strict(base) {
-                return text;
+            if let Ok(decoded) = Self::decode_bytes_strict(base) {
+                return Ok(decoded);
             }
         }
 
         // BOM-less UTF-8: check before Shift_JIS/EUC-JP so a truncated multi-byte
         // UTF-8 character at the buffer boundary is not misdetected as Shift_JIS.
         match std::str::from_utf8(base) {
-            Ok(s) => return s.to_string(),
+            Ok(s) => return Ok((s.to_string(), "UTF-8".to_string())),
             Err(e) if e.error_len().is_none() && base.len() - e.valid_up_to() <= 3 => {
                 if let Ok(s) = std::str::from_utf8(&base[..e.valid_up_to()]) {
-                    return s.to_string();
+                    return Ok((s.to_string(), "UTF-8".to_string()));
                 }
             }
             Err(_) => {}
         }
 
-        // Shift_JIS / EUC-JP: trim up to 3 trailing bytes on truncation.
-        let max_trim = 3usize.min(base.len());
-        for trim in 0..=max_trim {
-            let candidate = &base[..base.len() - trim];
-            if let Ok((text, _)) = Self::decode_bytes_strict(candidate) {
-                return text;
+        // Shift_JIS / EUC-JP: trim up to 3 trailing bytes on truncation, without
+        // trimming a non-empty input down to an empty slice.
+        for trim in 0..=3 {
+            if base.len() > trim {
+                let candidate = &base[..base.len() - trim];
+                if let Ok(decoded) = Self::decode_bytes_strict(candidate) {
+                    return Ok(decoded);
+                }
             }
         }
 
+        Err("failed to decode input as UTF-8, UTF-16, Shift_JIS, or EUC-JP".to_string())
+    }
+
+    fn decode_prefix_bytes(raw: &[u8], truncated: bool) -> String {
+        if let Ok((text, _)) = Self::decode_prefix_bytes_strict(raw, truncated) {
+            return text;
+        }
+        let base = if truncated {
+            align_truncated_utf16_prefix(raw)
+        } else {
+            raw
+        };
         Self::decode_bytes(base).0
     }
 
@@ -1090,6 +1112,125 @@ mod tests {
                 cyrb53_utf16_sig(edge),
                 reference_cyrb53(edge),
                 "mismatch for edge case {edge:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn decode_prefix_bytes_strict_handles_encodings_truncation_and_errors() {
+        // Empty input
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(b"", false).unwrap(),
+            ("".to_string(), "UTF-8".to_string())
+        );
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(b"", true).unwrap(),
+            ("".to_string(), "UTF-8".to_string())
+        );
+
+        // UTF-8 with BOM (complete and truncated mid-character)
+        let utf8_bom = [b"\xEF\xBB\xBF".as_slice(), "あいう".as_bytes()].concat();
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&utf8_bom, false).unwrap(),
+            ("あいう".to_string(), "UTF-8".to_string())
+        );
+        // 3-byte BOM + "あ"(3) + first byte of "い" = 7 bytes
+        let (text, enc) = NoteFileStore::decode_prefix_bytes_strict(&utf8_bom[..7], true).unwrap();
+        assert_eq!(text, "あ");
+        assert!(!text.starts_with('\u{FEFF}'));
+        assert_eq!(enc, "UTF-8");
+
+        // BOM-less UTF-16LE (even cap, odd cap, and split surrogate pair)
+        let mut bomless_utf16le = Vec::new();
+        for u in "hello😀".encode_utf16() {
+            bomless_utf16le.extend_from_slice(&u.to_le_bytes());
+        }
+        // Even cap: "hel" (6 bytes)
+        let (text, enc) =
+            NoteFileStore::decode_prefix_bytes_strict(&bomless_utf16le[..6], true).unwrap();
+        assert_eq!(text, "hel");
+        assert!(!text.contains('\0'));
+        assert_eq!(enc, "UTF-16LE");
+        // Odd cap: 7 bytes -> aligns to 6 bytes ("hel")
+        let (text, enc) =
+            NoteFileStore::decode_prefix_bytes_strict(&bomless_utf16le[..7], true).unwrap();
+        assert_eq!(text, "hel");
+        assert!(!text.contains('\0'));
+        assert_eq!(enc, "UTF-16LE");
+        // Split surrogate pair: "hello" (10 bytes) + high surrogate (2 bytes) = 12 bytes
+        let (text, enc) =
+            NoteFileStore::decode_prefix_bytes_strict(&bomless_utf16le[..12], true).unwrap();
+        assert_eq!(text, "hello");
+        assert_eq!(enc, "UTF-16LE");
+        // Split surrogate pair at odd byte cap: 13 bytes
+        let (text, enc) =
+            NoteFileStore::decode_prefix_bytes_strict(&bomless_utf16le[..13], true).unwrap();
+        assert_eq!(text, "hello");
+        assert_eq!(enc, "UTF-16LE");
+
+        // UTF-16LE with BOM (odd cap & split surrogate pair)
+        let mut utf16le_bom = vec![0xFF, 0xFE];
+        for u in "AB😀".encode_utf16() {
+            utf16le_bom.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&utf16le_bom[..5], true).unwrap(),
+            ("A".to_string(), "UTF-16LE".to_string())
+        );
+        // BOM (2) + "AB" (4) + high surrogate (2) = 8 bytes
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&utf16le_bom[..8], true).unwrap(),
+            ("AB".to_string(), "UTF-16LE".to_string())
+        );
+        // Invalid unpaired low surrogate after UTF-16LE BOM must fail strictly
+        let bad_utf16le = [0xFFu8, 0xFE, 0x00, 0xDC, b'A', 0x00];
+        assert!(NoteFileStore::decode_prefix_bytes_strict(&bad_utf16le, true).is_err());
+
+        // UTF-16BE with BOM (odd cap & split surrogate pair)
+        let mut utf16be_bom = vec![0xFE, 0xFF];
+        for u in "AB😀".encode_utf16() {
+            utf16be_bom.extend_from_slice(&u.to_be_bytes());
+        }
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&utf16be_bom[..5], true).unwrap(),
+            ("A".to_string(), "UTF-16BE".to_string())
+        );
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&utf16be_bom[..8], true).unwrap(),
+            ("AB".to_string(), "UTF-16BE".to_string())
+        );
+        // Invalid unpaired low surrogate after UTF-16BE BOM must fail strictly
+        let bad_utf16be = [0xFEu8, 0xFF, 0xDC, 0x00, 0x00, b'A'];
+        assert!(NoteFileStore::decode_prefix_bytes_strict(&bad_utf16be, true).is_err());
+
+        // Shift_JIS truncated mid-character ("日本語" -> 6 bytes, cut at 5 bytes -> "日本")
+        let sjis = encode_test_bytes("日本語", "Shift_JIS");
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&sjis[..5], true).unwrap(),
+            ("日本".to_string(), "Shift_JIS".to_string())
+        );
+
+        // EUC-JP truncated mid-character ("日本語" -> 6 bytes, cut at 5 bytes -> "日本")
+        let euc = encode_test_bytes("日本語", "EUC-JP");
+        assert_eq!(
+            NoteFileStore::decode_prefix_bytes_strict(&euc[..5], true).unwrap(),
+            ("日本".to_string(), "EUC-JP".to_string())
+        );
+
+        // Invalid binary inputs (1..=4 bytes) must return Err, never trim to empty
+        for bad in [
+            &[0xFDu8][..],
+            &[0xFDu8, 0xFE][..],
+            &[0xFDu8, 0xFE, 0xFF][..],
+            &[0xFDu8, 0xFE, 0xFF, 0xFF][..],
+        ] {
+            assert!(
+                NoteFileStore::decode_prefix_bytes_strict(bad, false).is_err(),
+                "non-truncated invalid bytes {bad:02X?} must fail"
+            );
+            assert!(
+                NoteFileStore::decode_prefix_bytes_strict(bad, true).is_err(),
+                "truncated invalid bytes {bad:02X?} must fail"
             );
         }
     }

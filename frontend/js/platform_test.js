@@ -124,6 +124,70 @@ function loadPlatform(env) {
   assert.strictEqual(p.codeDigit({ code: 'KeyA' }), '');
 })();
 
+(function testGetMeasureCanvasCtx() {
+  // Absent Canvas constructors returns null without probing document
+  let createCalls = 0;
+  const noCanvasGlobal = {
+    document: {
+      createElement() { createCalls++; return null; }
+    }
+  };
+  const p = loadPlatform({});
+  assert.strictEqual(p.getMeasureCanvasCtx(noCanvasGlobal), null);
+  assert.strictEqual(createCalls, 0);
+
+  // HTMLCanvasElement + document.createElement('canvas') creates 1x1 canvas and caches per document
+  const fakeCtx = { measureText(s) { return { width: s.length * 8 }; } };
+  let createdCanvas = null;
+  let canvasCount = 0;
+  const docA = {
+    createElement(tag) {
+      if (tag !== 'canvas') return null;
+      canvasCount++;
+      createdCanvas = {
+        width: 0,
+        height: 0,
+        getContext(kind) { return kind === '2d' ? fakeCtx : null; }
+      };
+      return createdCanvas;
+    }
+  };
+  const browserGlobal = {
+    HTMLCanvasElement: function () {},
+    document: docA
+  };
+  assert.strictEqual(p.getMeasureCanvasCtx(browserGlobal), fakeCtx);
+  assert.strictEqual(createdCanvas.width, 1);
+  assert.strictEqual(createdCanvas.height, 1);
+  assert.strictEqual(canvasCount, 1);
+  assert.strictEqual(browserGlobal.__sykiMeasureCanvas.doc, docA);
+  assert.strictEqual(browserGlobal.__sykiMeasureCanvas.ctx, fakeCtx);
+  // Second call on same document uses cache
+  assert.strictEqual(p.getMeasureCanvasCtx(browserGlobal), fakeCtx);
+  assert.strictEqual(canvasCount, 1);
+
+  // Switching document invalidates cache
+  const fakeCtxB = { measureText(s) { return { width: s.length * 9 }; } };
+  browserGlobal.document = {
+    createElement() {
+      return { getContext() { return fakeCtxB; } };
+    }
+  };
+  assert.strictEqual(p.getMeasureCanvasCtx(browserGlobal), fakeCtxB);
+
+  // OffscreenCanvas fallback when document canvas is unavailable
+  const offCtx = { measureText(s) { return { width: s.length * 7 }; } };
+  const offGlobal = {
+    OffscreenCanvas: function (w, h) {
+      this.width = w;
+      this.height = h;
+      this.getContext = function (kind) { return kind === '2d' ? offCtx : null; };
+    }
+  };
+  assert.strictEqual(p.getMeasureCanvasCtx(offGlobal), offCtx);
+  assert.strictEqual(offGlobal.__sykiMeasureCanvas.ctx, offCtx);
+})();
+
 (function testNoFirstPartyNavigatorPlatformReads() {
   const files = ['platform.js', 'file_anchor.js', 'search_workbench.js', 'app.js'];
   for (const name of files) {

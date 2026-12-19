@@ -155,6 +155,7 @@ pub fn write_atomic_bytes_nosync(path: &std::path::Path, data: &[u8]) -> Result<
 
 /// Writes `data` to `path` atomically, creating missing parent directories on
 /// demand, and optionally calling `sync_all()` before the rename.
+#[cfg(feature = "full")]
 pub(crate) fn write_atomic_bytes_with_sync(
     path: &std::path::Path,
     data: &[u8],
@@ -180,6 +181,40 @@ mod tests {
     #[cfg(feature = "full")]
     use crate::storage::TextSignature;
 
+    fn assert_no_syki_tmp_leftovers(dir: &std::path::Path, msg: &str) {
+        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .map(|name| name.starts_with(".syki-tmp-"))
+                    .unwrap_or(false)
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "{msg}");
+    }
+
+    fn assert_blocked_dir_write_fails_cleanly<F>(
+        parent: &std::path::Path,
+        name: &str,
+        write_fn: F,
+        cleanup_msg: &str,
+    ) where
+        F: FnOnce(&std::path::Path) -> Result<(), StorageError>,
+    {
+        let blocked = parent.join(name);
+        std::fs::create_dir_all(&blocked).expect("blocking dir");
+        let err = write_fn(&blocked).expect_err("rename onto a directory must fail");
+        match err {
+            StorageError::Io(_) => {}
+            other => panic!("unexpected error: {other}"),
+        }
+        assert!(blocked.is_dir(), "blocking target must stay intact");
+        assert_no_syki_tmp_leftovers(parent, cleanup_msg);
+    }
+
     #[test]
     fn write_atomic_bytes_creates_missing_parents_and_round_trips() {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -203,18 +238,7 @@ mod tests {
         write_atomic_bytes(&target, b"{\"v\":2}").expect("second write");
         write_atomic_bytes(&target, b"{\"v\":3}").expect("third write");
         assert_eq!(std::fs::read(&target).expect("read"), b"{\"v\":3}");
-        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with(".syki-tmp-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(leftovers.is_empty(), "temp files must not survive");
+        assert_no_syki_tmp_leftovers(dir.path(), "temp files must not survive");
     }
 
     #[test]
@@ -223,29 +247,11 @@ mod tests {
         // permission-style error; the writer must give up after five retries
         // instead of corrupting the target.
         let dir = tempfile::tempdir().expect("temp dir");
-        let target = dir.path().join("blocked");
-        std::fs::create_dir_all(&target).expect("blocking dir");
-        let err =
-            write_atomic_bytes(&target, b"data").expect_err("rename onto a directory must fail");
-        match err {
-            StorageError::Io(_) => {}
-            other => panic!("unexpected error: {other}"),
-        }
-        assert!(target.is_dir(), "blocking target must stay intact");
-        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with(".syki-tmp-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(
-            leftovers.is_empty(),
-            "failed write must clean its temp file"
+        assert_blocked_dir_write_fails_cleanly(
+            dir.path(),
+            "blocked",
+            |target| write_atomic_bytes(target, b"data"),
+            "failed write must clean its temp file",
         );
     }
 
@@ -286,40 +292,14 @@ mod tests {
             .expect("second nosync write");
         assert_eq!(std::fs::read(&target).expect("read v2"), b"draft v2");
 
-        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(&parent)
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with(".syki-tmp-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(leftovers.is_empty(), "temp files must not survive");
+        assert_no_syki_tmp_leftovers(&parent, "temp files must not survive");
 
         // Retries transient rename failures (directory blocking target) and cleans up temp files.
-        let blocked = dir.path().join("blocked-nosync");
-        std::fs::create_dir_all(&blocked).expect("blocking dir");
-        let err = write_atomic_bytes_in_existing_dir(&blocked, b"data", false)
-            .expect_err("rename onto a directory must fail");
-        assert!(matches!(err, StorageError::Io(_)));
-        assert!(blocked.is_dir(), "blocking target must stay intact");
-        let blocked_leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with(".syki-tmp-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(
-            blocked_leftovers.is_empty(),
-            "failed nosync write must clean its temp file"
+        assert_blocked_dir_write_fails_cleanly(
+            dir.path(),
+            "blocked-nosync",
+            |blocked| write_atomic_bytes_in_existing_dir(blocked, b"data", false),
+            "failed nosync write must clean its temp file",
         );
     }
 
@@ -343,40 +323,14 @@ mod tests {
         assert_eq!(std::fs::read(&target).expect("read v3"), br#"{"pid":3}"#);
 
         let parent = target.parent().expect("parent dir");
-        let leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(parent)
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with(".syki-tmp-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(leftovers.is_empty(), "temp files must not survive");
+        assert_no_syki_tmp_leftovers(parent, "temp files must not survive");
 
         // Retries transient rename failures (directory blocking target) and cleans up temp files.
-        let blocked = dir.path().join("blocked-nosync-public");
-        std::fs::create_dir_all(&blocked).expect("blocking dir");
-        let err = write_atomic_bytes_nosync(&blocked, b"data")
-            .expect_err("rename onto a directory must fail");
-        assert!(matches!(err, StorageError::Io(_)));
-        assert!(blocked.is_dir(), "blocking target must stay intact");
-        let blocked_leftovers: Vec<std::path::PathBuf> = std::fs::read_dir(dir.path())
-            .expect("read dir")
-            .flatten()
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.file_name()
-                    .and_then(|name| name.to_str())
-                    .map(|name| name.starts_with(".syki-tmp-"))
-                    .unwrap_or(false)
-            })
-            .collect();
-        assert!(
-            blocked_leftovers.is_empty(),
-            "failed nosync write must clean its temp file"
+        assert_blocked_dir_write_fails_cleanly(
+            dir.path(),
+            "blocked-nosync-public",
+            |blocked| write_atomic_bytes_nosync(blocked, b"data"),
+            "failed nosync write must clean its temp file",
         );
     }
 }

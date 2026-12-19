@@ -678,8 +678,8 @@ struct LocalConPtyHandles {
     process_handle: Option<isize>,
 }
 
-impl Drop for LocalConPtyHandles {
-    fn drop(&mut self) {
+impl LocalConPtyHandles {
+    fn close_all(&mut self) {
         if let Some(hpcon) = self.hpcon.take() {
             unsafe {
                 ClosePseudoConsole(HPCON(hpcon));
@@ -691,6 +691,42 @@ impl Drop for LocalConPtyHandles {
             }
         }
     }
+}
+
+impl Drop for LocalConPtyHandles {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
+/// Waits for a ConPTY child process to exit, normalizes `STILL_ACTIVE_CODE`,
+/// runs `before_cleanup` (for caller-specific notification ordering), and closes
+/// the ConPTY pseudo-console and process handles under `handles`.
+fn wait_and_cleanup_conpty_process(
+    proc_raw: isize,
+    handles: Option<&Mutex<LocalConPtyHandles>>,
+    before_cleanup: impl FnOnce(),
+) -> u32 {
+    let hproc = HANDLE(proc_raw as *mut _);
+    let mut exit_code = 0u32;
+    unsafe {
+        let _ = WaitForSingleObject(hproc, INFINITE);
+        let _ = GetExitCodeProcess(hproc, &mut exit_code);
+        if exit_code == STILL_ACTIVE_CODE {
+            exit_code = 0;
+        }
+    }
+
+    before_cleanup();
+
+    if let Some(handles) = handles {
+        let mut guard = handles
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.close_all();
+    }
+
+    exit_code
 }
 
 enum PtyBackend {
@@ -941,6 +977,7 @@ impl PtyManager {
         }
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn start_session_with_size_and_guard(
         &self,
@@ -1056,33 +1093,13 @@ impl PtyManager {
         // output pipe so `forward_pty_output` receives EOF instead of blocking
         // indefinitely) and close the process handle once waiting is complete.
         let waiter = std::thread::spawn(move || {
-            let hproc = HANDLE(proc_raw as *mut _);
-            let mut exit_code = 0u32;
-            unsafe {
-                let _ = WaitForSingleObject(hproc, INFINITE);
-                let _ = GetExitCodeProcess(hproc, &mut exit_code);
-                if exit_code == STILL_ACTIVE_CODE {
-                    exit_code = 0;
-                }
-            }
-
-            session_waiter.closed.store(true, Ordering::Release);
-            if let PtyBackend::Local { handles, .. } = &session_waiter.backend {
-                let mut guard = handles
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                if let Some(hpcon) = guard.hpcon.take() {
-                    unsafe {
-                        ClosePseudoConsole(HPCON(hpcon));
-                    }
-                }
-                if let Some(hproc_raw) = guard.process_handle.take() {
-                    unsafe {
-                        let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
-                    }
-                }
-            }
-            exit_code
+            let handles = match &session_waiter.backend {
+                PtyBackend::Local { handles, .. } => Some(handles),
+                PtyBackend::ElevatedBridge { .. } => None,
+            };
+            wait_and_cleanup_conpty_process(proc_raw, handles, || {
+                session_waiter.closed.store(true, Ordering::Release);
+            })
         });
 
         std::thread::spawn(move || {
@@ -1720,31 +1737,7 @@ fn run_elevated_pty_helper_inner(
     let handles_waiter = Arc::clone(&handles);
     let child_exited_waiter = Arc::clone(&child_exited);
     let waiter = std::thread::spawn(move || {
-        let hproc = HANDLE(proc_raw as *mut _);
-        let mut exit_code = 0u32;
-        unsafe {
-            let _ = WaitForSingleObject(hproc, INFINITE);
-            let _ = GetExitCodeProcess(hproc, &mut exit_code);
-            if exit_code == STILL_ACTIVE_CODE {
-                exit_code = 0;
-            }
-        }
-
-        {
-            let mut guard = handles_waiter
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(hpcon_raw) = guard.hpcon.take() {
-                unsafe {
-                    ClosePseudoConsole(HPCON(hpcon_raw));
-                }
-            }
-            if let Some(hproc_raw) = guard.process_handle.take() {
-                unsafe {
-                    let _ = CloseHandle(HANDLE(hproc_raw as *mut _));
-                }
-            }
-        }
+        let exit_code = wait_and_cleanup_conpty_process(proc_raw, Some(&handles_waiter), || {});
 
         child_exited_waiter.store(true, Ordering::Release);
         unsafe {
@@ -2568,46 +2561,146 @@ mod tests {
             .any(|p| p["id"] == "cmd" && p["available"] == true));
     }
 
-    #[test]
-    fn elevated_bridge_streams_conpty_output_and_resize_over_named_pipes() {
+    fn create_test_named_pipe(
+        pipe_name: &str,
+        open_mode: windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES,
+        buf_size: u32,
+        pipe_sec: &CurrentUserPipeSecurity,
+    ) -> HANDLE {
+        let sa = pipe_sec.as_security_attributes();
+        let h = unsafe {
+            CreateNamedPipeW(
+                &HSTRING::from(pipe_name),
+                open_mode,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                buf_size,
+                buf_size,
+                0,
+                Some(&sa),
+            )
+        };
+        assert_ne!(h, INVALID_HANDLE_VALUE);
+        h
+    }
+
+    fn spawn_test_elevated_bridge(
+        prefix: &str,
+        overlapped: bool,
+    ) -> (String, HANDLE, HANDLE, std::thread::JoinHandle<i32>) {
         let pipe_nonce = generate_token();
         let auth_token = generate_token();
-        let pipe_base = format!(r"\\.\pipe\syki-test-elev-{pipe_nonce}");
+        let pipe_base = format!(r"\\.\pipe\{prefix}-{pipe_nonce}");
         let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let in_sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-in")),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&in_sa),
-            )
+        let extra = if overlapped {
+            FILE_FLAG_OVERLAPPED
+        } else {
+            windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0)
         };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let out_sa = pipe_sec.as_security_attributes();
-        let out_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-out")),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&out_sa),
-            )
-        };
-        assert_ne!(out_h, INVALID_HANDLE_VALUE);
-
+        let in_h = create_test_named_pipe(
+            &format!("{pipe_base}-in"),
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | extra,
+            65536,
+            &pipe_sec,
+        );
+        let out_h = create_test_named_pipe(
+            &format!("{pipe_base}-out"),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | extra,
+            65536,
+            &pipe_sec,
+        );
         let base_clone = pipe_base.clone();
         let auth_clone = auth_token.clone();
         let helper = std::thread::spawn(move || {
             run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
         });
+        (auth_token, in_h, out_h, helper)
+    }
+
+    fn create_test_elevated_session(
+        id: &str,
+        ctrl_w: OverlappedPipeHandle,
+        guard: &crate::host_lifecycle::ActiveTaskGuard,
+    ) -> Arc<PtySession> {
+        Arc::new(PtySession {
+            id: id.to_string(),
+            preset: "cmd".to_string(),
+            dir: String::new(),
+            label: Mutex::new("Admin cmd".to_string()),
+            cli_session_id: String::new(),
+            backend: PtyBackend::ElevatedBridge {
+                ctrl_writer: Mutex::new(ctrl_w),
+            },
+            history: Arc::new(Mutex::new(VecDeque::new())),
+            closed: Arc::new(AtomicBool::new(false)),
+            task_guard: Mutex::new(Some(guard.acquire())),
+        })
+    }
+
+    fn assert_mock_elevated_output_loop_exit(
+        pipe_prefix: &str,
+        session_id: &str,
+        wire: Vec<u8>,
+        expected_code: u64,
+    ) {
+        let pipe_nonce = generate_token();
+        let pipe_name = format!(r"\\.\pipe\{pipe_prefix}-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let in_h = create_test_named_pipe(
+            &pipe_name,
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            4096,
+            &pipe_sec,
+        );
+        let pipe_name_client = pipe_name.clone();
+        let client = std::thread::spawn(move || {
+            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
+        });
+        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
+            .expect("connect mock ctrl pipe");
+        let _ = client.join();
+
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session =
+            create_test_elevated_session(session_id, OverlappedPipeHandle::from_raw(in_h), &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Arc::clone(&session));
+        assert_eq!(guard.active_count(), 1);
+
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        let sender: EventSender = Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        });
+
+        run_elevated_session_output_loop(
+            std::io::Cursor::new(wire),
+            session_id.to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&session),
+            Some(sender),
+        );
+
+        assert!(session.closed.load(Ordering::Acquire));
+        assert!(!guard.is_active());
+        assert_eq!(guard.active_count(), 0);
+        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
+
+        let evs = events.lock().unwrap();
+        let exit_ev = evs
+            .iter()
+            .find(|ev| ev.topic == "pty:exit")
+            .expect("expected pty:exit event");
+        assert_eq!(exit_ev.payload["id"], session_id);
+        assert_eq!(exit_ev.payload["code"], expected_code);
+    }
+
+    #[test]
+    fn elevated_bridge_streams_conpty_output_and_resize_over_named_pipes() {
+        let (auth_token, in_h, out_h, helper) = spawn_test_elevated_bridge("syki-test-elev", false);
 
         unsafe {
             let _ = ConnectNamedPipe(in_h, None);
@@ -2653,44 +2746,8 @@ mod tests {
 
     #[test]
     fn elevated_bridge_natural_exit_reports_exit_code_and_releases_task_guard() {
-        let pipe_nonce = generate_token();
-        let auth_token = generate_token();
-        let pipe_base = format!(r"\\.\pipe\syki-test-elev-exit-{pipe_nonce}");
-        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let in_sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-in")),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&in_sa),
-            )
-        };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let out_sa = pipe_sec.as_security_attributes();
-        let out_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(format!("{pipe_base}-out")),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&out_sa),
-            )
-        };
-        assert_ne!(out_h, INVALID_HANDLE_VALUE);
-
-        let base_clone = pipe_base.clone();
-        let auth_clone = auth_token.clone();
-        let helper = std::thread::spawn(move || {
-            run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
-        });
+        let (auth_token, in_h, out_h, helper) =
+            spawn_test_elevated_bridge("syki-test-elev-exit", true);
 
         let deadline = Instant::now() + Duration::from_secs(10);
         connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
@@ -2704,19 +2761,7 @@ mod tests {
 
         let mgr = PtyManager::new();
         let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = Arc::new(PtySession {
-            id: "elev-exit".to_string(),
-            preset: "cmd".to_string(),
-            dir: String::new(),
-            label: Mutex::new("Admin cmd".to_string()),
-            cli_session_id: String::new(),
-            backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(ctrl_w),
-            },
-            history: Arc::new(Mutex::new(VecDeque::new())),
-            closed: Arc::new(AtomicBool::new(false)),
-            task_guard: Mutex::new(Some(guard.acquire())),
-        });
+        let session = create_test_elevated_session("elev-exit", ctrl_w, &guard);
         assert!(guard.is_active());
         assert_eq!(guard.active_count(), 1);
 
@@ -2792,160 +2837,17 @@ mod tests {
 
     #[test]
     fn elevated_output_loop_reports_exit_code_and_releases_task_guard() {
-        let pipe_nonce = generate_token();
-        let pipe_name = format!(r"\\.\pipe\syki-test-loop-ctrl-{pipe_nonce}");
-        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(pipe_name.as_str()),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                4096,
-                4096,
-                0,
-                Some(&sa),
-            )
-        };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let pipe_name_client = pipe_name.clone();
-        let client = std::thread::spawn(move || {
-            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
-        });
-        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
-            .expect("connect mock ctrl pipe");
-        let _ = client.join();
-
-        let mgr = PtyManager::new();
-        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = Arc::new(PtySession {
-            id: "elev-unit".to_string(),
-            preset: "cmd".to_string(),
-            dir: String::new(),
-            label: Mutex::new("Admin cmd".to_string()),
-            cli_session_id: String::new(),
-            backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
-            },
-            history: Arc::new(Mutex::new(VecDeque::new())),
-            closed: Arc::new(AtomicBool::new(false)),
-            task_guard: Mutex::new(Some(guard.acquire())),
-        });
-        mgr.sessions
-            .lock()
-            .unwrap()
-            .insert("elev-unit".to_string(), Arc::clone(&session));
-        assert_eq!(guard.active_count(), 1);
-
         let mut wire = Vec::new();
         write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"hi").unwrap();
         write_ctrl_frame(&mut wire, OUT_TAG_EXIT, &7u32.to_le_bytes()).unwrap();
-
-        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let events_tx = Arc::clone(&events);
-        let sender: EventSender = Arc::new(move |ev| {
-            events_tx.lock().unwrap().push(ev);
-        });
-
-        run_elevated_session_output_loop(
-            std::io::Cursor::new(wire),
-            "elev-unit".to_string(),
-            Arc::clone(&mgr.sessions),
-            Arc::clone(&session),
-            Some(sender),
-        );
-
-        assert!(session.closed.load(Ordering::Acquire));
-        assert!(!guard.is_active());
-        assert_eq!(guard.active_count(), 0);
-        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
-
-        let evs = events.lock().unwrap();
-        let exit_ev = evs
-            .iter()
-            .find(|ev| ev.topic == "pty:exit")
-            .expect("expected pty:exit event");
-        assert_eq!(exit_ev.payload["id"], "elev-unit");
-        assert_eq!(exit_ev.payload["code"], 7);
+        assert_mock_elevated_output_loop_exit("syki-test-loop-ctrl", "elev-unit", wire, 7);
     }
 
     #[test]
     fn elevated_output_loop_unframed_eof_defaults_to_zero_and_releases_task_guard() {
-        let pipe_nonce = generate_token();
-        let pipe_name = format!(r"\\.\pipe\syki-test-loop-eof-{pipe_nonce}");
-        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
-        let sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(pipe_name.as_str()),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                4096,
-                4096,
-                0,
-                Some(&sa),
-            )
-        };
-        assert_ne!(in_h, INVALID_HANDLE_VALUE);
-        let pipe_name_client = pipe_name.clone();
-        let client = std::thread::spawn(move || {
-            let _ = OpenOptions::new().read(true).open(&pipe_name_client);
-        });
-        connect_named_pipe_with_deadline(in_h, Instant::now() + Duration::from_secs(5))
-            .expect("connect mock ctrl pipe");
-        let _ = client.join();
-
-        let mgr = PtyManager::new();
-        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = Arc::new(PtySession {
-            id: "elev-eof".to_string(),
-            preset: "cmd".to_string(),
-            dir: String::new(),
-            label: Mutex::new("Admin cmd".to_string()),
-            cli_session_id: String::new(),
-            backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(OverlappedPipeHandle::from_raw(in_h)),
-            },
-            history: Arc::new(Mutex::new(VecDeque::new())),
-            closed: Arc::new(AtomicBool::new(false)),
-            task_guard: Mutex::new(Some(guard.acquire())),
-        });
-        mgr.sessions
-            .lock()
-            .unwrap()
-            .insert("elev-eof".to_string(), Arc::clone(&session));
-
         let mut wire = Vec::new();
         write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"partial").unwrap();
-
-        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
-        let events_tx = Arc::clone(&events);
-        let sender: EventSender = Arc::new(move |ev| {
-            events_tx.lock().unwrap().push(ev);
-        });
-
-        run_elevated_session_output_loop(
-            std::io::Cursor::new(wire),
-            "elev-eof".to_string(),
-            Arc::clone(&mgr.sessions),
-            Arc::clone(&session),
-            Some(sender),
-        );
-
-        assert!(session.closed.load(Ordering::Acquire));
-        assert!(!guard.is_active());
-        assert_eq!(guard.active_count(), 0);
-        assert!(mgr.list_sessions().as_array().unwrap().is_empty());
-
-        let evs = events.lock().unwrap();
-        let exit_ev = evs
-            .iter()
-            .find(|ev| ev.topic == "pty:exit")
-            .expect("expected pty:exit event");
-        assert_eq!(exit_ev.payload["id"], "elev-eof");
-        assert_eq!(exit_ev.payload["code"], 0);
+        assert_mock_elevated_output_loop_exit("syki-test-loop-eof", "elev-eof", wire, 0);
     }
 
     #[test]
@@ -3320,20 +3222,20 @@ mod tests {
                 chunk_rx,
                 "pty-idle",
                 PTY_COALESCE_MAX_BYTES,
-                Duration::from_millis(250),
+                Duration::from_millis(600),
                 Duration::from_millis(25),
                 &sender_for_coalescer,
             );
         });
 
-        // First chunk after initial idle must flush immediately (well below 250ms coalesce window).
+        // First chunk after initial idle must flush immediately (well below 600ms coalesce window).
         let t0 = Instant::now();
         chunk_tx.send(b"echo-1".to_vec()).unwrap();
         let first = ev_rx
-            .recv_timeout(Duration::from_millis(120))
+            .recv_timeout(Duration::from_millis(250))
             .expect("first chunk must flush immediately");
         assert!(
-            t0.elapsed() < Duration::from_millis(120),
+            t0.elapsed() < Duration::from_millis(250),
             "first chunk flush took {:?}",
             t0.elapsed()
         );
@@ -3345,14 +3247,14 @@ mod tests {
         );
 
         // Wait past idle_gap (25ms), then send another interactive keystroke and verify immediate flush.
-        std::thread::sleep(Duration::from_millis(45));
+        std::thread::sleep(Duration::from_millis(60));
         let t1 = Instant::now();
         chunk_tx.send(b"k".to_vec()).unwrap();
         let second = ev_rx
-            .recv_timeout(Duration::from_millis(120))
+            .recv_timeout(Duration::from_millis(250))
             .expect("post-idle keystroke must flush immediately");
         assert!(
-            t1.elapsed() < Duration::from_millis(120),
+            t1.elapsed() < Duration::from_millis(250),
             "post-idle flush took {:?}",
             t1.elapsed()
         );

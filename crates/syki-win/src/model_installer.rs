@@ -186,6 +186,27 @@ pub fn cleanup_runtime_if_unused(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Removes a managed local AI feature directory under `data_dir`, migrating any legacy
+/// `llama-server.exe` runtime into `<data_dir>/runtime` if another managed model still
+/// requires it, and cleaning up `<data_dir>/runtime` if no managed models remain.
+pub fn remove_managed_model_dir(
+    data_dir: &Path,
+    feature_subdir: &str,
+    model_file: &str,
+) -> Result<(), String> {
+    let dir = data_dir.join(feature_subdir);
+    if dir.exists() {
+        let model_path = dir.join(model_file);
+        if model_path.is_file() {
+            std::fs::remove_file(&model_path).map_err(|e| e.to_string())?;
+        }
+        preserve_legacy_runtime_if_needed(data_dir, &dir)?;
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    cleanup_runtime_if_unused(data_dir)?;
+    Ok(())
+}
+
 /// Shared atomic installation state for a single offline AI installer module.
 pub struct InstallState {
     in_progress: AtomicBool,
@@ -374,24 +395,6 @@ impl InstallContext {
         let target_dir = runtime_dir(data_dir);
         self.run_llama_runtime_step_in_dir_with_zip(
             &target_dir,
-            step,
-            &VerifiedZipStep {
-                url: LLAMA_RUNTIME_URL,
-                expected_sha256: LLAMA_RUNTIME_SHA256,
-                expected_size: LLAMA_RUNTIME_SIZE,
-                user_agent: step.user_agent,
-                patterns: LLAMA_RUNTIME_PATTERNS,
-            },
-        )
-    }
-
-    /// Downloads, extracts, and verifies the shared `llama-server.exe` runtime archive into
-    /// `self.dir()`, emitting progress, `"canceled"`, and `"error"` events on the `"runtime"` stage.
-    /// Returns `true` only when extraction succeeds and `llama-server.exe` is present.
-    #[cfg(test)]
-    #[allow(dead_code)]
-    pub fn run_llama_runtime_step(&self, step: &LlamaRuntimeStep<'_>) -> bool {
-        self.run_llama_runtime_step_with_zip(
             step,
             &VerifiedZipStep {
                 url: LLAMA_RUNTIME_URL,

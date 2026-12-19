@@ -117,6 +117,45 @@
     return 'auto';
   }
 
+  // Shared 1x1 Canvas 2D context for text width measurement (line_gutter.js, virtual_editor.js).
+  // Only probes canvas when a browser Canvas constructor is present so Node DOM mocks that
+  // ignore createElement tag names keep using their synchronous fallback.
+  function getMeasureCanvasCtx(targetGlobal) {
+    var g = targetGlobal || global;
+    if (!g || (typeof g.HTMLCanvasElement !== 'function' && typeof g.OffscreenCanvas !== 'function')) {
+      return null;
+    }
+    var shared = g.__sykiMeasureCanvas;
+    if (shared && shared.doc === g.document && shared.ctx) {
+      return shared.ctx;
+    }
+    var ctx = null;
+    try {
+      if (g.document && typeof g.document.createElement === 'function') {
+        var c = g.document.createElement('canvas');
+        if (c && typeof c.getContext === 'function') {
+          c.width = 1;
+          c.height = 1;
+          var candidate = c.getContext('2d');
+          if (candidate && typeof candidate.measureText === 'function') {
+            ctx = candidate;
+          }
+        }
+      }
+      if (!ctx && typeof g.OffscreenCanvas === 'function') {
+        var oc = new g.OffscreenCanvas(1, 1);
+        var offscreenCandidate = oc && typeof oc.getContext === 'function' ? oc.getContext('2d') : null;
+        if (offscreenCandidate && typeof offscreenCandidate.measureText === 'function') {
+          ctx = offscreenCandidate;
+        }
+      }
+    } catch (_) {
+      ctx = null;
+    }
+    g.__sykiMeasureCanvas = { doc: g.document, ctx: ctx };
+    return ctx;
+  }
+
   var api = {
     isMac: isMac,
     isWindows: isWindows,
@@ -130,7 +169,8 @@
     hasParentTraversal: hasParentTraversal,
     normalizePathKey: normalizePathKey,
     resolveVscodeFileLink: resolveVscodeFileLink,
-    normalizeFlowDirection: normalizeFlowDirection
+    normalizeFlowDirection: normalizeFlowDirection,
+    getMeasureCanvasCtx: getMeasureCanvasCtx
   };
 
   global.SykiPlatform = api;

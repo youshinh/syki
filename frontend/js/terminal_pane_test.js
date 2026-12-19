@@ -1,6 +1,37 @@
 // Unit tests for terminal_pane.js (pure helpers and session controller without DOM/PTY).
 const assert = require('assert');
+const { loadI18n } = require('../../tests/helpers/vm_harness.js');
 const TP = require('./terminal_pane.js');
+
+const TEST_I18N = loadI18n();
+function makeI18nT(lang) {
+  return (key, fallback, params) => {
+    let text = (TEST_I18N[lang] && TEST_I18N[lang][key]) || fallback || key;
+    if (params && typeof params === 'object') {
+      for (const [k, v] of Object.entries(params)) {
+        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
+      }
+    }
+    return text;
+  };
+}
+
+function getLauncherParts(root) {
+  const launcherEl = root.children.find((c) => c.className && c.className.includes('agent-launcher'));
+  const card = launcherEl.children[0];
+  const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
+  return {
+    launcherEl,
+    card,
+    cliRow: card.children.find((c) => c.className === 'agent-preset-grid'),
+    dirList: card.children.find((c) => c.className === 'agent-dir-list'),
+    errorBanner: card.children.find((c) => c.className && c.className.includes('agent-launcher-error')),
+    guideEl: card.children.find((c) => c.className && c.className.includes('agent-preset-guidance')),
+    histList: card.children.find((c) => c.className === 'agent-history-list'),
+    actions,
+    startBtn: actions ? actions.children.find((c) => c.className && c.className.includes('primary')) : null
+  };
+}
 
 let passed = 0;
 function check(name, fn) {
@@ -1727,23 +1758,9 @@ function makeMockEnv() {
 
   // Test: classifyStartupError maps approval cancel, missing CLI, UAC cancel, xterm load, backend unavailable, and generic errors in EN & JA
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-    const makeT = (lang) => (key, fallback, params) => {
-      let text = (I18N[lang] && I18N[lang][key]) || fallback || key;
-      if (params && typeof params === 'object') {
-        for (const [k, v] of Object.entries(params)) {
-          text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
-        }
-      }
-      return text;
-    };
-
+    const I18N = TEST_I18N;
     for (const lang of ['en', 'ja']) {
-      const tr = makeT(lang);
+      const tr = makeI18nT(lang);
       const c1 = TP.classifyStartupError(new Error('PTY denied by policy (Ask): requires explicit user approval'), 'cc', tr);
       assert.strictEqual(c1.code, 'approval_canceled');
       assert.strictEqual(c1.message, I18N[lang].agentErrApprovalCanceled);
@@ -1893,11 +1910,8 @@ function makeMockEnv() {
     const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
     await ctrl.openPane(env.root);
 
-    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-    const card = launcherEl.children[0];
-    const errorBanner = card.children.find((c) => c.className && c.className.includes('agent-launcher-error'));
+    const { launcherEl, errorBanner, histList } = getLauncherParts(env.root);
     const retryBtn = errorBanner.children[1].children[0];
-    const histList = card.children.find((c) => c.className === 'agent-history-list');
     const resumeBtn = histList.children[0].children[2];
 
     await resumeBtn.onclick();
@@ -1917,12 +1931,6 @@ function makeMockEnv() {
 
   // Test: preset availability badges render in EN and JA from ensureAvailablePresets()
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-
     for (const [lang, expectedBadge] of [['en', 'Not installed'], ['ja', '未インストール']]) {
       const env = makeMockEnv();
       const backend = {
@@ -1932,12 +1940,10 @@ function makeMockEnv() {
         doc: env.doc,
         win: env.win,
         backend,
-        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+        t: makeI18nT(lang)
       });
       await ctrl.openPane(env.root);
-      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-      const card = launcherEl.children[0];
-      const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+      const { cliRow } = getLauncherParts(env.root);
       const btns = cliRow.children;
 
       // cc and codex are unavailable; agy, shell, cmd are available
@@ -1977,12 +1983,8 @@ function makeMockEnv() {
       backend
     });
     await ctrl.openPane(env.root);
-    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-    const card = launcherEl.children[0];
-    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
+    const { cliRow, startBtn } = getLauncherParts(env.root);
     const btns = cliRow.children;
-    const startBtn = card.children.find((c) => c.className === 'agent-launcher-actions')
-      .children.find((c) => c.className && c.className.includes('primary'));
 
     assert.strictEqual(btns[0]._attrs['data-available'], 'false');
     assert.strictEqual(btns[1]._attrs['data-available'], 'true');
@@ -3171,11 +3173,6 @@ function makeMockEnv() {
         ptyPrepareWorktree: async (dir) => {
           worktreeCalled += 1;
           return JSON.stringify({ dir: dir + '/.worktrees/loop-1', isolated: true });
-        },
-        ptyStartWithOptions: async (_e, preset, dir) => {
-          const id = `${preset}-${spawned.length + 1}`;
-          spawned.push({ id, preset, dir });
-          return JSON.stringify({ id, preset, dir });
         }
       },
       ctrlOverrides: { verdictDebounceMs: undefined, idleTurnMs: undefined }
@@ -3238,12 +3235,6 @@ function makeMockEnv() {
 
   // Test: empty Working Folder list renders guided empty state in EN and JA
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-
     for (const [lang, expectedTitle, expectedHint] of [
       ['en', 'No suggested or recent folders yet.', 'Browse...'],
       ['ja', '候補フォルダや履歴はまだありません。', '参照...']
@@ -3258,12 +3249,10 @@ function makeMockEnv() {
         doc: env.doc,
         win: env.win,
         backend,
-        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+        t: makeI18nT(lang)
       });
       await ctrl.openPane(env.root);
-      const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-      const card = launcherEl.children[0];
-      const dirList = card.children.find((c) => c.className === 'agent-dir-list');
+      const { dirList } = getLauncherParts(env.root);
       assert.strictEqual(dirList.children.length, 1);
       assert.strictEqual(dirList.children[0].className, 'agent-dir-empty');
       const text = collectText(dirList);
@@ -3292,12 +3281,7 @@ function makeMockEnv() {
     const ctrl = TP.createController({ doc: env.doc, win: env.win, backend });
     await ctrl.openPane(env.root);
 
-    const launcherEl = env.root.children.find((c) => c.className && c.className.includes('agent-launcher'));
-    const card = launcherEl.children[0];
-    const cliRow = card.children.find((c) => c.className === 'agent-preset-grid');
-    const guideEl = card.children.find((c) => c.className && c.className.includes('agent-preset-guidance'));
-    const actions = card.children.find((c) => c.className === 'agent-launcher-actions');
-    const startBtn = actions.children.find((c) => c.className && c.className.includes('primary'));
+    const { cliRow, guideEl, startBtn } = getLauncherParts(env.root);
 
     // Auto-selects PowerShell ('shell') when all AI CLIs are uninstalled
     const psBtn = cliRow.children[3];
@@ -3373,12 +3357,7 @@ function makeMockEnv() {
 
   // Test: Japanese UI language translates CLI heading, folder reason tags, and loop badges
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-    const tJa = (k) => (I18N.ja && I18N.ja[k]) || k;
+    const tJa = makeI18nT('ja');
 
     const env = makeMockEnv();
     const backend = {
@@ -3836,12 +3815,6 @@ function makeMockEnv() {
 
   // Test: Copy button copies runnable install commands with EN/JA feedback and hides for non-command prose (agy)
   {
-    const fs = require('fs');
-    const path = require('path');
-    const vm = require('vm');
-    const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-    const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
-
     for (const [lang, expectedCopy, expectedCopied] of [
       ['en', 'Copy', 'Copied'],
       ['ja', 'コピー', 'コピーしました']
@@ -3858,7 +3831,7 @@ function makeMockEnv() {
         win: env.win,
         backend,
         copyTextToClipboard: async (text) => { copied.push(text); return true; },
-        t: (k) => (I18N[lang] && I18N[lang][k]) || k
+        t: makeI18nT(lang)
       });
       await ctrl.showLauncher(env.root);
 
@@ -4086,6 +4059,250 @@ function makeMockEnv() {
 
     passed++;
     console.log('PASS: rejected ptyPickFolder surfaces error in errorBanner with working Retry');
+  }
+
+  // Test: stopLoop(id, true/false) while startSession is pending prevents sendToSession and leaves loop stopped
+  {
+    for (const immediate of [true, false]) {
+      const env = makeMockEnv();
+      const writes = [];
+      let resolveStart = null;
+      const startStarted = new Promise((r) => {
+        env._onStartCalled = r;
+      });
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir, label) => {
+          env._onStartCalled();
+          return new Promise((resolve) => {
+            resolveStart = () => resolve(JSON.stringify({ id: `${preset}-pending-${immediate}`, preset, dir, label }));
+          });
+        },
+        ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      };
+      let seenLoopId = '';
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        startupReadyTimeoutMs: 5000,
+        submitDelayMs: 0,
+        onLoopStateChanged: (meta) => { if (!seenLoopId && meta && meta.id) seenLoopId = meta.id; }
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+
+      const loopPromise = ctrl.startLoop(
+        { title: `StopDuringStart-${immediate}`, criteria: ['ok'] },
+        { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+      );
+      await startStarted;
+      assert.ok(seenLoopId, 'loop ID must be registered before startSession resolves');
+
+      const stopped = ctrl.stopLoop(seenLoopId, immediate);
+      assert.strictEqual(stopped, true);
+
+      resolveStart();
+      const result = await loopPromise;
+      assert.strictEqual(result.phase, 'stopped', `phase must be stopped after stopLoop(..., ${immediate}) during startSession`);
+      assert.strictEqual(writes.length, 0, `no prompt may be sent after stopLoop(..., ${immediate}) during startSession`);
+      assert.strictEqual(ctrl.getSessionsMeta().length, 1, 'terminal tab must remain open after stopLoop');
+    }
+
+    passed++;
+    console.log('PASS: stopLoop(true/false) during startSession cancels prompt dispatch and keeps loop stopped');
+  }
+
+  // Test: stopLoop(id, true) while waitForSessionReady is pending wakes immediately without waiting for timeout and sends no prompt
+  {
+    const env = makeMockEnv();
+    const writes = [];
+    let startedSessionId = '';
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => {
+        startedSessionId = `${preset}-ready-stop`;
+        return JSON.stringify({ id: startedSessionId, preset, dir, label });
+      },
+      ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+      ptyResize: async () => {}
+    };
+    let seenLoopId = '';
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyTimeoutMs: 5000,
+      submitDelayMs: 10,
+      onLoopStateChanged: (meta) => { if (!seenLoopId && meta && meta.id) seenLoopId = meta.id; }
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const t0 = Date.now();
+    const loopPromise = ctrl.startLoop(
+      { title: 'StopDuringReady', criteria: ['ok'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+    );
+    // Wait a tick for startSession to finish and enter waitForSessionReady
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(startedSessionId, 'session should be started and awaiting readiness');
+    assert.ok(seenLoopId, 'loop ID should be available');
+
+    ctrl.stopLoop(seenLoopId, true);
+    const result = await loopPromise;
+    const elapsed = Date.now() - t0;
+
+    assert.ok(elapsed < 1000, `stopLoop during waitForSessionReady must wake immediately (took ${elapsed}ms)`);
+    assert.strictEqual(result.phase, 'stopped', 'loop must remain in stopped phase');
+    const promptWrites = writes.filter((w) => w.text !== '\x1b\x03');
+    assert.strictEqual(promptWrites.length, 0, 'no prompt may be sent when stopped during waitForSessionReady');
+
+    passed++;
+    console.log('PASS: stopLoop(true) during waitForSessionReady wakes immediately without sending a prompt');
+  }
+
+  // Test: early PTY exit during waitForSessionReady marks loop failed with exit code and allows retrying same heading
+  {
+    for (const lang of ['ja', 'en']) {
+      const env = makeMockEnv();
+      const writes = [];
+      let spawnSeq = 0;
+      const backend = {
+        ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+        ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+        ptyDetectGate: async () => 'npm test',
+        ptyStartWithOptions: async (_e, preset, dir, label) => {
+          spawnSeq += 1;
+          return JSON.stringify({ id: `${preset}-crash-${lang}-${spawnSeq}`, preset, dir, label });
+        },
+        ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+        ptyResize: async () => {}
+      };
+      const ctrl = TP.createController({
+        doc: env.doc,
+        win: env.win,
+        backend,
+        getLanguage: () => lang,
+        startupReadyTimeoutMs: 5000,
+        startupReadyDelayMs: 0,
+        submitDelayMs: 10
+      });
+      await ctrl.openPane(env.root, { skipLauncher: true });
+
+      const t0 = Date.now();
+      const firstPromise = ctrl.startLoop(
+        { title: 'CrashDuringReady', heading: '## [ ] CrashDuringReady', criteria: ['ok'] },
+        { notePath: '/note.md', workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      const crashedSessId = `cc-crash-${lang}-1`;
+      env.win.__onPtyExit(crashedSessId, 1, 'crash');
+      const firstLoop = await firstPromise;
+      const elapsed = Date.now() - t0;
+
+      assert.ok(elapsed < 1000, `early PTY exit must wake waitForSessionReady immediately (took ${elapsed}ms)`);
+      assert.strictEqual(firstLoop.phase, 'failed', 'early PTY exit must mark loop as failed');
+      assert.ok(firstLoop.statusText.includes('1'), `statusText must include exit code 1 (got: ${firstLoop.statusText})`);
+      assert.strictEqual(writes.length, 0, 'no prompt may be sent to crashed session');
+      assert.strictEqual(await ctrl.waitForSessionReady(crashedSessId), false, 'waitForSessionReady must resolve false for exited session');
+      assert.strictEqual(await ctrl.waitForSessionReady('nonexistent-session'), false, 'waitForSessionReady must resolve false for missing session');
+
+      // Starting a fresh loop for the same note and heading must succeed instead of returning the crashed loop
+      const retryPromise = ctrl.startLoop(
+        { title: 'CrashDuringReady', heading: '## [ ] CrashDuringReady', criteria: ['ok'] },
+        { notePath: '/note.md', workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+      );
+      await new Promise((r) => setTimeout(r, 20));
+      const retrySessId = `cc-crash-${lang}-2`;
+      env.win.__onPtyData(retrySessId, TP.encodeUtf8Base64('ready> '));
+      const retryLoop = await retryPromise;
+
+      assert.notStrictEqual(retryLoop.id, firstLoop.id, 'retry must create a fresh loop rather than returning the failed one');
+      assert.strictEqual(retryLoop.phase, 'maker', 'fresh loop must enter maker phase');
+      assert.ok(writes.some((w) => w.id === retrySessId), 'fresh loop must dispatch prompt to new session');
+    }
+
+    passed++;
+    console.log('PASS: early PTY exit during waitForSessionReady fails immediately with exit code and allows retry');
+  }
+
+  // Test: closing terminal session during waitForSessionReady invalidates transition token and exits cleanly
+  {
+    const env = makeMockEnv();
+    const writes = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({ id: `${preset}-close-ready`, preset, dir, label }),
+      ptyClose: async () => {},
+      ptyWrite: async (id, b64) => { writes.push({ id, text: Buffer.from(b64, 'base64').toString('utf8') }); },
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyTimeoutMs: 5000,
+      submitDelayMs: 10
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const t0 = Date.now();
+    const loopPromise = ctrl.startLoop(
+      { title: 'CloseDuringReady', criteria: ['ok'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    await ctrl.closeSession('cc-close-ready');
+    const result = await loopPromise;
+    const elapsed = Date.now() - t0;
+
+    assert.ok(elapsed < 1000, `closeSession during waitForSessionReady must wake immediately (took ${elapsed}ms)`);
+    assert.strictEqual(result.phase, 'stopped', 'closing session during readiness must leave loop stopped');
+    assert.strictEqual(writes.length, 0, 'no prompt may be sent to closed session');
+
+    passed++;
+    console.log('PASS: closeSession during waitForSessionReady wakes readiness and cancels prompt dispatch');
+  }
+
+  // Test: sendToSession returning false marks loop failed and notifies loop state listeners
+  {
+    const env = makeMockEnv();
+    const events = [];
+    const backend = {
+      ptyAvailablePresets: async () => JSON.stringify(['cc', 'codex']),
+      ptyPrepareWorktree: async (dir) => JSON.stringify({ dir, isolated: false }),
+      ptyDetectGate: async () => 'npm test',
+      ptyStartWithOptions: async (_e, preset, dir, label) => JSON.stringify({ id: `${preset}-send-fail`, preset, dir, label }),
+      // Omit ptyWrite so sendToSession returns false
+      ptyResize: async () => {}
+    };
+    const ctrl = TP.createController({
+      doc: env.doc,
+      win: env.win,
+      backend,
+      startupReadyTimeoutMs: 0,
+      submitDelayMs: 0,
+      onLoopStateChanged: (meta) => events.push({ phase: meta.phase, statusText: meta.statusText })
+    });
+    await ctrl.openPane(env.root, { skipLauncher: true });
+
+    const loop = await ctrl.startLoop(
+      { title: 'SendFailure', criteria: ['ok'] },
+      { workDir: '/repo', skipWorktree: true, maxRounds: 2, container: env.root }
+    );
+
+    assert.strictEqual(loop.phase, 'failed', 'loop must transition to failed when sendToSession returns false');
+    const last = events[events.length - 1];
+    assert.ok(last && last.phase === 'failed', 'onLoopStateChanged must be notified with failed phase');
+
+    passed++;
+    console.log('PASS: sendToSession failure transitions loop to failed and notifies listeners');
   }
 
   console.log('\n' + passed + ' passed, 0 failed');

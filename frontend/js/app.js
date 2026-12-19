@@ -788,6 +788,14 @@
       if (!bootInitializing) notifyTabOverflow();
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
+    if (!bootInitializing) {
+      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+        window.ChromeLayout.syncDividers('toolbar', document);
+      }
+      if (typeof scheduleHeaderOverflowRecompute === 'function') {
+        scheduleHeaderOverflowRecompute();
+      }
+    }
   }
 
   function applyTabDock() {
@@ -2260,17 +2268,56 @@
     return editor === editorSecondary ? cachedSecondaryScrollTop : cachedPrimaryScrollTop;
   }
 
+  function attachTabContentAccessor(tab, initialContent) {
+    if (!tab || typeof tab !== 'object') return tab;
+    const seed = initialContent !== undefined
+      ? (typeof initialContent === 'string' ? initialContent : (initialContent == null ? '' : String(initialContent)))
+      : (typeof tab._content === 'string' ? tab._content : (typeof tab.content === 'string' ? tab.content : ''));
+    Object.defineProperty(tab, '_content', {
+      value: seed,
+      writable: true,
+      enumerable: false,
+      configurable: true
+    });
+    Object.defineProperty(tab, 'content', {
+      enumerable: true,
+      configurable: true,
+      get() {
+        if (this._contentDirty) {
+          return syncTabContent(this);
+        }
+        return typeof this._content === 'string' ? this._content : '';
+      },
+      set(val) {
+        this._content = typeof val === 'string' ? val : (val == null ? '' : String(val));
+        this._contentDirty = false;
+        this._contentDirtyEditor = null;
+      }
+    });
+    return tab;
+  }
+
   function syncTabContent(tab, explicitEditor) {
     if (!tab) return '';
+    const hasBacking = Object.prototype.hasOwnProperty.call(tab, '_content');
     if (tab._contentDirty) {
       const ed = explicitEditor
         || tab._contentDirtyEditor
         || (tab.id === activeTabId ? editorEl : (isSplitMode && secondaryViewMode === 'editor' && tab.id === secondaryTabId ? editorSecondary : null));
-      if (ed) {
-        tab.content = ed.value;
-      }
       tab._contentDirty = false;
       tab._contentDirtyEditor = null;
+      if (ed) {
+        const raw = ed.value;
+        const val = typeof raw === 'string' ? raw : '';
+        if (hasBacking) {
+          tab._content = val;
+        } else {
+          tab.content = val;
+        }
+      }
+    }
+    if (hasBacking) {
+      return typeof tab._content === 'string' ? tab._content : '';
     }
     return typeof tab.content === 'string' ? tab.content : '';
   }
@@ -2590,8 +2637,6 @@
     if (!(end > start)) return;
     window.GhostDiff.flash(editor, start, end, { durationMs: config.ghost_diff_duration_ms || 4000 });
   }
-  // Sibling modules that put text into the note themselves (Quick Actions) mark it the same way.
-  window.flashGhostDiff = flashGhostDiff;
 
   // What really goes in when the waiting text \`anchor\` (found at \`at\` in \`text\`) is taken out for \`replacement\`. An ask under a line waits
   // with its own line breaks in front ("\n\n[AI Generating: x...]\n"). Taking it out for nothing (a failure, a cancel) also takes the
@@ -3226,6 +3271,9 @@
       encoding: encoding || 'UTF-8',
       cursorPos: initialContent.length
     };
+    if (typeof attachTabContentAccessor === 'function') {
+      attachTabContentAccessor(newTab, initialContent);
+    }
     // A tab opened from a file remembers what the file holds and its line ending (see rememberDiskText).
     if (path && content !== undefined) rememberDiskText(newTab, initialContent);
     if (newTab.path) trackRecentFile(newTab);
@@ -3847,18 +3895,18 @@
     return editorEl;
   }
 
-  window.refocusActiveEditor = function () {
+  function refocusActiveEditor() {
     const editor = getActiveEditor();
     if (editor && typeof editor.focus === 'function') {
       try { window.focus(); } catch (_) {}
       editor.focus();
     }
-  };
+  }
 
   let windowRestoreVerifyTimer = null;
 
   window.__onWindowRestored = function () {
-    window.refocusActiveEditor();
+    refocusActiveEditor();
     if (typeof verifyRestoredTabsAgainstDisk === 'function') {
       if (windowRestoreVerifyTimer !== null) {
         clearTimeout(windowRestoreVerifyTimer);
@@ -3872,7 +3920,7 @@
 
   window.__onNewTabRequested = function () {
     createTab();
-    window.refocusActiveEditor();
+    refocusActiveEditor();
   };
 
   // Get the tab corresponding to the currently active pane
@@ -5377,6 +5425,7 @@
   }
 
   let secondaryPaneBound = false;
+  let secondaryPaneSeq = 0;
   let startSecondaryPrint = null;
   let gutterResizeObserver = null;
 
@@ -5430,10 +5479,12 @@
   }
 
   // Open / Switch Split Editor (Right Pane)
-  async function openSplitEditor(tabId) {
+  async function openSplitEditor(tabId, opts) {
+    const seq = ++secondaryPaneSeq;
+    const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (!secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     let targetTabId = tabId;
     if (!targetTabId) {
       if (tabs.length > 1) {
@@ -5469,19 +5520,28 @@
     }
     applyViewMode();
 
-    activePane = 'secondary';
+    const targetActivePane = (o.activePane === 'primary' || o.activePane === 'secondary')
+      ? o.activePane
+      : 'secondary';
+    activePane = targetActivePane;
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
-    editorSecondary.focus();
+    if (targetActivePane === 'secondary') {
+      if (editorSecondary && typeof editorSecondary.focus === 'function') editorSecondary.focus();
+    } else if (editorEl && typeof editorEl.focus === 'function') {
+      editorEl.focus();
+    }
     saveSessionDebounced();
   }
 
   // Open Preview to the Side (Right Pane) with Smart Sync Scroll
-  async function openPreviewToSide(tabId) {
+  async function openPreviewToSide(tabId, opts) {
+    const seq = ++secondaryPaneSeq;
+    const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (!secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5507,15 +5567,29 @@
     exitPrimaryPreviewForSplit();
 
     await ensureRendererLibraries();
-    activePane = 'primary';
+    if (seq !== secondaryPaneSeq) return;
+    const targetActivePane = (o.activePane === 'primary' || o.activePane === 'secondary')
+      ? o.activePane
+      : 'primary';
+    activePane = targetActivePane;
     updateSecondaryPane();
     updatePaneFocusClasses();
     renderTabs();
-    editorEl.focus();
+    if (targetActivePane === 'primary') {
+      if (editorEl && typeof editorEl.focus === 'function') editorEl.focus();
+    } else {
+      if (typeof document !== 'undefined' && document.activeElement === editorEl && editorEl && typeof editorEl.blur === 'function') {
+        editorEl.blur();
+      }
+      if (secondaryPreviewPane && typeof secondaryPreviewPane.focus === 'function') {
+        secondaryPreviewPane.focus();
+      }
+    }
     saveSessionDebounced();
   }
 
   function closeSecondaryPane() {
+    secondaryPaneSeq++;
     if (secondaryTabId) {
       const secTab = getTab(secondaryTabId);
       if (secTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5604,10 +5678,11 @@
   }
 
   async function openAgentPane(opts) {
+    const seq = ++secondaryPaneSeq;
     const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (!secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5641,6 +5716,7 @@
     updateStatusBar();
 
     await ensureFeature('terminal');
+    if (seq !== secondaryPaneSeq) return;
     ensureAgentBridge();
     const ctrl = ensureAgentController();
     if (ctrl && secondaryAgentPane) {
@@ -5649,6 +5725,7 @@
         skipLauncher: !!o.skipLauncher,
         pendingPrompt: typeof o.pendingPrompt === 'string' ? o.pendingPrompt : ''
       });
+      if (seq !== secondaryPaneSeq) return;
     }
   }
 
@@ -11079,6 +11156,9 @@
       floatingToast.setAttribute('aria-hidden', 'true');
       floatingToast.style.bottom = '';
     }
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+    }
     if (statMessage && prevText && statMessage.textContent === prevText) {
       statMessage.textContent = '';
       statMessage.title = '';
@@ -11110,19 +11190,10 @@
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
-    if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
-      const r = statusOverflowMenu.getBoundingClientRect();
-      if (r && r.height > 0) {
-        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-        return;
-      }
-    }
-    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden')) {
-      const r = cliFilterBar.getBoundingClientRect();
-      if (r && r.height > 0 && (window.innerHeight - r.top) < 220) {
-        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-        return;
-      }
+    const layout = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (layout && typeof layout.recalculate === 'function') {
+      layout.recalculate();
+      return;
     }
     floatingToast.style.bottom = '';
   }
@@ -11243,6 +11314,10 @@
           floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
           floatingToast.setAttribute('aria-hidden', 'true');
+          floatingToast.style.bottom = '';
+          if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+            window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+          }
         }
       }
     }, duration || 2500);
@@ -12264,6 +12339,34 @@
     focusNote: () => { const ed = getActiveEditor(); if (ed) ed.focus(); }
   }) : null;
 
+  if (window.ChromeOverlay && window.ChromeOverlay.bottomLayout) {
+    const bl = window.ChromeOverlay.bottomLayout;
+    if (typeof bl.start === 'function') bl.start();
+    if (typeof bl.register === 'function') {
+      bl.register('floating-toast', {
+        priority: 40,
+        getEl: () => floatingToast,
+        isOpen: () => !!(floatingToast && !floatingToast.classList.contains('hidden'))
+      });
+      bl.register('inline-prompt-bar', {
+        priority: 10,
+        getEl: () => inlinePromptBar || document.getElementById('inline-prompt-bar'),
+        isOpen: () => {
+          const el = inlinePromptBar || document.getElementById('inline-prompt-bar');
+          return !!(el && !el.classList.contains('hidden') && el.classList.contains('panel-dock-bottom'));
+        }
+      });
+      bl.register('cli-filter-bar', {
+        priority: 10,
+        getEl: () => cliFilterBar || document.getElementById('cli-filter-bar'),
+        isOpen: () => {
+          const el = cliFilterBar || document.getElementById('cli-filter-bar');
+          return !!(el && !el.classList.contains('hidden'));
+        }
+      });
+    }
+  }
+
   // --- Zen Mode (Distraction-Free Focus): the permanent switch (Shift+F11). The text keeps its (wider) margins; the header and the
   // status bar stay away until the pointer waits at the top / bottom edge, focus goes into them (F6), a failure is reported or a
   // recording runs (js/chrome_overlay.js, css/chrome.css). An ordinary status message is not shown (it stays in the live region). ---
@@ -12592,6 +12695,12 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.recalculate === 'function') {
+      bl.recalculate();
+    } else if (typeof syncFloatingToastOffset === 'function') {
+      syncFloatingToastOffset();
+    }
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -13538,6 +13647,9 @@
     if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
     if (inlinePromptDiagramScope) inlinePromptDiagramScope.classList.add('hidden');
     if (inlinePromptBar) inlinePromptBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+    }
     currentInlinePromptContext = null;
     syncInlineDiagramToggleUi();
     if (inlinePromptBarA11y) {
@@ -14157,13 +14269,11 @@
     if (!curTab || !editor) return;
 
     let targetText = '';
-    let isExplicitSelection = false;
     let start = editor.selectionStart;
     let end = editor.selectionEnd;
 
     if (end > start) {
       targetText = editor.value.substring(start, end).trim();
-      isExplicitSelection = true;
     } else {
       const text = editor.value;
       const prevNewline = text.lastIndexOf('\n', start - 1);
@@ -14877,6 +14987,9 @@
     }
     if (barVoice) barVoice.cancel('cmd');
     if (cliFilterBar) cliFilterBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+    }
     if (cliFilterPreview) {
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
@@ -15306,6 +15419,9 @@ ${res.output || '(no output)'}
 
       resetCliFilterUI();
       if (cliFilterBar) cliFilterBar.classList.add('hidden');
+      if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+        window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+      }
     } catch (e) {
       const openErrorInNewTab = !config.cli || config.cli.openErrorInNewTab !== false;
 
@@ -20401,9 +20517,11 @@ OUTPUT FORMAT:
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
+    const isTabsTop = !!(document.body && document.body.classList.contains('tabs-top'));
     const overflowed = [];
     overflowedRaw.forEach((srcBtn) => {
-      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      const forcedVisible = isTabsTop && srcBtn && (srcBtn.id === 'btn-new-file' || srcBtn.id === 'btn-open-file');
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || (srcBtn.classList.contains('layout-hidden') && !forcedVisible)) return;
       if (seenIds.has(srcBtn.id)) return;
       seenIds.add(srcBtn.id);
       overflowed.push(srcBtn);
@@ -20481,7 +20599,7 @@ OUTPUT FORMAT:
       : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length && !layoutHidden.length) {
+      if (!overflowed.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();
@@ -20950,22 +21068,53 @@ OUTPUT FORMAT:
 
   let statusOverflowController = null;
   if (statOverflowBtn && statusOverflowMenu) {
+    const closeStatusOverflow = () => {
+      if (statusOverflowController) {
+        statusOverflowController.close({ focus: false });
+      } else if (!statusOverflowMenu.classList.contains('hidden')) {
+        statusOverflowMenu.classList.add('hidden');
+        statOverflowBtn.setAttribute('aria-expanded', 'false');
+        syncFloatingToastOffset();
+      }
+    };
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.register === 'function') {
+      bl.register('status-overflow-menu', {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => statusOverflowMenu,
+        isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
+        close: closeStatusOverflow,
+        baseBottom: (liveBottom) => {
+          const r = statOverflowBtn.getBoundingClientRect();
+          const minBottom = (liveBottom || 0) + 6;
+          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+        }
+      });
+    }
     const positionStatusOverflow = () => {
       if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
         statusOverflowController.close({ focus: false });
         return;
       }
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statOverflowBtn.getBoundingClientRect();
       statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      statusOverflowMenu.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+      statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
       syncFloatingToastOffset();
     };
     if (window.A11y && typeof window.A11y.bindPopover === 'function') {
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
-        onOpen: () => renderStatusOverflowMenu(),
-        onClose: () => syncFloatingToastOffset(),
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
+          renderStatusOverflowMenu();
+        },
+        onClose: () => {
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
+        },
         position: positionStatusOverflow
       });
     } else {
@@ -20973,6 +21122,7 @@ OUTPUT FORMAT:
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
         if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
           renderStatusOverflowMenu();
           positionStatusOverflow();
           statusOverflowMenu.classList.remove('hidden');
@@ -20981,7 +21131,8 @@ OUTPUT FORMAT:
         } else {
           statusOverflowMenu.classList.add('hidden');
           statOverflowBtn.setAttribute('aria-expanded', 'false');
-          syncFloatingToastOffset();
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
         }
       };
     }
@@ -24716,7 +24867,6 @@ OUTPUT FORMAT:
 
     // Snapshot comparison for differential / dirty updates
     const prev = openedConfigSnapshot || {};
-    const prevScraps = prev.scraps || {};
     const prevShortcuts = prev.shortcuts || {};
     const prevGeneral = prev.general || {};
     const prevAppearanceSignature = window.Appearance ? window.Appearance.signature(window.Appearance.normalize(prev.appearance, prevGeneral.theme)) : '';
@@ -25413,20 +25563,7 @@ OUTPUT FORMAT:
           return false;
         }
         const prevSig = tab.diskSig || '';
-        tab.content = res.content;
-        tab.needsDiskHydration = false;
-        tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
-        rememberDiskText(tab, res.content, res.content);
-        if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
-        if (activeTabId === tab.id && editorEl) {
-          editorEl.value = res.content;
-          editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
-          cachedLineCount = 0;
-          updateLineNumbers();
-          updateStatusBar();
-          if (isPreviewMode) renderPreview();
-        }
-        if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
+        applyHydratedDiskContent(tab, res.content);
         return !!(prevSig && tab.diskSig && prevSig !== tab.diskSig);
       } catch (_) {
         return false;
@@ -25469,6 +25606,9 @@ OUTPUT FORMAT:
         encoding: (typeof r.encoding === 'string' && r.encoding) || 'UTF-8',
         cursorPos: cursorPos
       };
+      if (typeof attachTabContentAccessor === 'function') {
+        attachTabContentAccessor(tab, content);
+      }
       if (needsDiskHydration) tab.needsDiskHydration = true;
       if (Number.isInteger(r.contentRev) && r.contentRev >= 0) tab.contentRev = r.contentRev;
       if (typeof r.diskSig === 'string') tab.diskSig = r.diskSig;
@@ -25503,15 +25643,21 @@ OUTPUT FORMAT:
         const secTabId = (sessionData.secondaryTabId != null && tabs.some(t => t.id === asId(sessionData.secondaryTabId)))
           ? asId(sessionData.secondaryTabId)
           : (tabs.find(t => t.id !== targetTabId)?.id || targetTabId);
-
-        if (sessionData.secondaryViewMode === 'preview') {
-          openPreviewToSide(secTabId);
-        } else {
-          openSplitEditor(secTabId);
-        }
-        if (sessionData.activePane === 'secondary') {
-          activePane = 'secondary';
+        const restoreActivePane = sessionData.activePane === 'secondary' ? 'secondary' : 'primary';
+        const openerPromise = sessionData.secondaryViewMode === 'preview'
+          ? openPreviewToSide(secTabId, { activePane: restoreActivePane })
+          : openSplitEditor(secTabId, { activePane: restoreActivePane });
+        const restoreSeq = typeof secondaryPaneSeq === 'number' ? secondaryPaneSeq : null;
+        const applyRestoredPaneFocus = () => {
+          if (restoreSeq !== null && secondaryPaneSeq !== restoreSeq) return;
+          if (!isSplitMode) return;
+          activePane = restoreActivePane;
           updatePaneFocusClasses();
+        };
+        if (openerPromise && typeof openerPromise.then === 'function') {
+          openerPromise.then(applyRestoredPaneFocus).catch(() => {});
+        } else {
+          applyRestoredPaneFocus();
         }
       } else {
         if (isSplitMode) {
@@ -26086,6 +26232,7 @@ OUTPUT FORMAT:
     } catch (_) {}
     const focusEditorAtEnd = (onlyIfIdle) => {
       if (!editorEl || isPreviewMode) return;
+      if (onlyIfIdle && isSplitMode && activePane === 'secondary') return;
       if (onlyIfIdle && document.activeElement && document.activeElement !== document.body && document.activeElement !== editorEl) {
         return;
       }
@@ -26255,7 +26402,9 @@ OUTPUT FORMAT:
                 restoreSessionFromData(sessionData);
                 seedAcknowledgedBuffersFromBackend(sessionData);
                 lastRestoredSessionRaw = backendSessionStr;
-                focusEditorAtEnd(true);
+                if (!(sessionData.isSplitMode && sessionData.activePane === 'secondary')) {
+                  focusEditorAtEnd(true);
+                }
               }
             }
           }
@@ -26348,6 +26497,8 @@ OUTPUT FORMAT:
 
   // Non-modal Inline Voice Setup / Warning Banner
   let voiceBannerKind = '';
+  let voiceBannerPendingKind = '';
+  let voiceBannerSeq = 0;
   let voiceBannerWired = false;
   let voiceBannerA11y = null;
   let voiceRecoveryBarA11y = null;
@@ -26390,14 +26541,8 @@ OUTPUT FORMAT:
     };
   }
 
-  function showVoiceBanner(opts) {
+  function renderVoiceBanner(opts) {
     const banner = document.getElementById('voice-inline-banner');
-    if (!banner) {
-      ensureModalHydrated('voice-inline-banner', 'partials/voice-inline-banner.html', null, { container: 'workspace' })
-        .then(() => { if (document.getElementById('voice-inline-banner')) showVoiceBanner(opts); })
-        .catch(() => {});
-      return;
-    }
     const textEl = document.getElementById('voice-inline-banner-text');
     const metaEl = document.getElementById('voice-inline-banner-meta');
     const btnCheckAudio = document.getElementById('btn-voice-banner-check-audio');
@@ -26408,6 +26553,7 @@ OUTPUT FORMAT:
     ensureVoiceBannerWired();
     const o = opts || {};
     voiceBannerKind = o.kind || 'setup';
+    voiceBannerPendingKind = '';
     const isErr = voiceBannerKind === 'meeting-error';
     const wasHidden = banner.classList.contains('hidden');
     if (wasHidden && voiceBannerA11y) voiceBannerA11y.rememberOpener();
@@ -26430,12 +26576,39 @@ OUTPUT FORMAT:
     }
   }
 
+  function showVoiceBanner(opts) {
+    const o = opts || {};
+    const nextKind = o.kind || 'setup';
+    const seq = ++voiceBannerSeq;
+    const banner = document.getElementById('voice-inline-banner');
+    if (!banner) {
+      voiceBannerPendingKind = nextKind;
+      ensureModalHydrated('voice-inline-banner', 'partials/voice-inline-banner.html', null, { container: 'workspace' })
+        .then(() => {
+          if (seq !== voiceBannerSeq) return;
+          if (!document.getElementById('voice-inline-banner')) {
+            voiceBannerPendingKind = '';
+            return;
+          }
+          renderVoiceBanner(o);
+        })
+        .catch(() => {
+          if (seq === voiceBannerSeq) voiceBannerPendingKind = '';
+        });
+      return;
+    }
+    renderVoiceBanner(o);
+  }
+
   function hideVoiceBanner(expectedKind) {
-    if (expectedKind && voiceBannerKind && voiceBannerKind !== expectedKind) return;
+    const activeKind = voiceBannerKind || voiceBannerPendingKind;
+    if (expectedKind && (!activeKind || activeKind !== expectedKind)) return;
+    voiceBannerSeq++;
     const banner = document.getElementById('voice-inline-banner');
     const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
     voiceBannerKind = '';
+    voiceBannerPendingKind = '';
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
   }
 
@@ -27273,22 +27446,8 @@ OUTPUT FORMAT:
     const diskSig = (typeof res.sig === 'string' && res.sig) ? res.sig : window.DiskSync.sum(res.content);
     if (tab.needsDiskHydration && !tab.isDirty) {
       const prevSig = tab.diskSig || '';
-      const newSig = diskSig;
-      tab.content = res.content;
-      tab.needsDiskHydration = false;
-      tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), res.content.length);
-      rememberDiskText(tab, res.content, res.content);
-      if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
-      if (activeTabId === tab.id && editorEl) {
-        editorEl.value = res.content;
-        editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
-        cachedLineCount = 0;
-        updateLineNumbers();
-        updateStatusBar();
-        if (isPreviewMode) renderPreview();
-      }
-      if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
-      return (prevSig && prevSig !== newSig) ? 'refreshed' : '';
+      applyHydratedDiskContent(tab, res.content);
+      return (prevSig && prevSig !== diskSig) ? 'refreshed' : '';
     }
     const plan = window.DiskSync.planExternalChange({
       tabSig: tab.diskSig,
@@ -27307,6 +27466,23 @@ OUTPUT FORMAT:
       return 'conflict';
     }
     return '';
+  }
+
+  function applyHydratedDiskContent(tab, content) {
+    tab.content = content;
+    tab.needsDiskHydration = false;
+    tab.cursorPos = Math.min(Math.max(0, Number.isFinite(tab.cursorPos) ? tab.cursorPos : 0), content.length);
+    rememberDiskText(tab, content, content);
+    if (tabUndoHistory) tabUndoHistory.syncBaseline(tab.id, tab.content);
+    if (activeTabId === tab.id && editorEl) {
+      editorEl.value = content;
+      editorEl.selectionStart = editorEl.selectionEnd = tab.cursorPos;
+      cachedLineCount = 0;
+      updateLineNumbers();
+      updateStatusBar();
+      if (isPreviewMode) renderPreview();
+    }
+    if (isSplitMode && secondaryTabId === tab.id) updateSecondaryPane();
   }
 
   // slot_agent.js's file watcher callback read a changed file: a note that shows it follows it (see reconcileWithDisk). The app's
@@ -28036,7 +28212,8 @@ OUTPUT FORMAT:
         if (
           baseLower === 'syki-decision://local' ||
           baseLower.startsWith('syki-decision://') ||
-          modelLower.startsWith('syki-decision')
+          modelLower === 'syki-decision' ||
+          modelLower.startsWith('syki-decision-')
         ) {
           provider = 'syki-decision';
         } else if (baseLower.includes('11434') || baseLower.includes('ollama')) {
@@ -28057,7 +28234,8 @@ OUTPUT FORMAT:
       }
 
       if (!baseUrl) {
-        if (provider.toLowerCase() === 'syki-decision') {
+        const providerLower = provider.toLowerCase();
+        if (providerLower === 'syki-decision' || providerLower.startsWith('syki-decision-')) {
           baseUrl = 'syki-decision://local';
         } else if (modelLower.startsWith('jev-') && fallbackCfg && String(fallbackCfg.baseUrl || '').trim()) {
           baseUrl = String(fallbackCfg.baseUrl).trim().replace(/\/+$/, '');
