@@ -386,8 +386,6 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
 
   .accent-swatch:focus-visible,
   :where(button, [role="button"], summary, a, input, textarea, select, [tabindex]):focus-visible,
-  #editor:focus-visible,
-  #editor-secondary:focus-visible,
   #inline-prompt-input:focus-visible,
   #cli-filter-input:focus-visible,
   .quick-pick-input:focus-visible,
@@ -396,6 +394,12 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   #settings-modal .form-group textarea:focus-visible,
   #settings-modal .form-select:focus-visible {
     outline-color: Highlight;
+  }
+
+  #editor-pane:focus-within,
+  #secondary-editor-pane:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 
   /* The row you are on (the palette, the notes search, the All tabs list, the menus) was a tint. */

@@ -1036,6 +1036,21 @@
   const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
     ? window.VirtualEditor.mount(document.getElementById('editor'))
     : document.getElementById('editor');
+  function resolveEditorHost(node) {
+    if (!node) return null;
+    if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
+      const resolved = window.VirtualEditor.resolveEditorElement(node);
+      if (resolved) return resolved;
+    }
+    if (node === editorEl || (editorEl && typeof editorEl.contains === 'function' && editorEl.contains(node))) return editorEl;
+    if (editorSecondary && (node === editorSecondary || (typeof editorSecondary.contains === 'function' && editorSecondary.contains(node)))) return editorSecondary;
+    return null;
+  }
+  function isEditorFocused(ed) {
+    if (!ed || typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    return active === ed || resolveEditorHost(active) === ed;
+  }
   const cursorAuraEl = document.getElementById('cursor-aura');
   const ghostOverlayEl = document.getElementById('ghost-overlay');
   const lineNumbersEl = document.getElementById('line-numbers');
@@ -2607,7 +2622,11 @@
       editor.selectionStart = editor.selectionEnd = s;
     }
     editor.scrollTop = snap.scrollTop;
-    if (snap.activeEl && snap.activeEl !== editor && typeof snap.activeEl.focus === 'function') {
+    const snapHost = (snap.activeEl && typeof window !== 'undefined' && window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function')
+      ? window.VirtualEditor.resolveEditorElement(snap.activeEl)
+      : null;
+    const snapInEditor = !!(snap.activeEl && (snap.activeEl === editor || snapHost === editor || (typeof editor.contains === 'function' && editor.contains(snap.activeEl))));
+    if (snap.activeEl && !snapInEditor && typeof snap.activeEl.focus === 'function') {
       try {
         snap.activeEl.focus();
       } catch (err) {
@@ -5570,7 +5589,7 @@
     if (targetActivePane === 'primary') {
       if (editorEl && typeof editorEl.focus === 'function') editorEl.focus();
     } else {
-      if (typeof document !== 'undefined' && document.activeElement === editorEl && editorEl && typeof editorEl.blur === 'function') {
+      if (typeof document !== 'undefined' && isEditorFocused(editorEl) && editorEl && typeof editorEl.blur === 'function') {
         editorEl.blur();
       }
       if (secondaryPreviewPane && typeof secondaryPreviewPane.focus === 'function') {
@@ -17066,7 +17085,7 @@ OUTPUT FORMAT:
     if (isPreviewMode || !editor || !cursorAuraEl) return;
 
     // Only activate if active editor is focused or window has focus
-    if (document.activeElement !== editor && !document.hasFocus()) return;
+    if (!isEditorFocused(editor) && !document.hasFocus()) return;
 
     // Ensure cursorAuraEl is appended to the editor pane (above line-numbers and text)
     const targetPane = (isSplitMode && editor === editorSecondary) ? secondaryEditorPane : editorPane;
@@ -17126,7 +17145,8 @@ OUTPUT FORMAT:
   // Call it before focus moves into the search box.
   function getSearchSeed(allowWord) {
     const active = document.activeElement;
-    const inEditor = active === editorEl || (!!editorSecondary && active === editorSecondary);
+    const resolvedActive = resolveEditorHost(active);
+    const inEditor = resolvedActive === editorEl || (!!editorSecondary && resolvedActive === editorSecondary);
     if (!inEditor && window.getSelection) {
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed && sel.anchorNode) {
@@ -17139,7 +17159,7 @@ OUTPUT FORMAT:
         }
       }
     }
-    const editor = inEditor ? active : getActiveEditor();
+    const editor = inEditor ? resolvedActive : getActiveEditor();
     // A hidden editor (the preview covers it) keeps a stale selection and caret: they are not what the user sees.
     if (!editor || editor.getClientRects().length === 0) return '';
     return window.ScrapQuote.searchSeed(editor.value, editor.selectionStart, editor.selectionEnd, allowWord);
@@ -17779,7 +17799,7 @@ OUTPUT FORMAT:
     const prevFocus = document.activeElement;
     replaceRangeWithUndo(editor, m.start, m.end, repVal);
     clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
-    if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+    if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
     if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
     if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
     scheduleUpdateStatusBar();
@@ -17845,7 +17865,7 @@ OUTPUT FORMAT:
         const prevFocus = document.activeElement;
         replaceRangeWithUndo(editor, span.from, span.oldEnd, replaced.substring(span.from, span.newEnd));
         clearTimeout(autocompleteTimer);
-        if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+        if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
       }
       if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
       if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
@@ -18591,8 +18611,9 @@ OUTPUT FORMAT:
   // Global Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
     const isCtrl = e.ctrlKey || e.metaKey;
+    const targetEditor = resolveEditorHost(e.target);
     if (!isCtrl && !e.altKey && e.key && e.key.length === 1 &&
-        (e.target === editorEl || (editorSecondary && e.target === editorSecondary)) &&
+        (targetEditor === editorEl || (editorSecondary && targetEditor === editorSecondary)) &&
         !hasUnmodifiedCharShortcut()) {
       return;
     }
@@ -18683,17 +18704,19 @@ OUTPUT FORMAT:
     // Only from an editor: pressed in the find box (or anywhere else) no editor paste event follows, the flag would stay up for the
     // whole window and turn the next plain Ctrl+V into a special paste.
     if (isModStrict && e.shiftKey && !e.altKey && (e.key === 'v' || e.key === 'V') &&
-        (e.target === editorEl || (editorSecondary && e.target === editorSecondary))) {
+        (targetEditor === editorEl || (editorSecondary && targetEditor === editorSecondary))) {
       specialPasteArmedAt = Date.now();
     }
 
     // Direct clipboard & editing fallback for macOS webview if needed
     const activeEl = document.activeElement;
+    const activeEditor = resolveEditorHost(activeEl);
     const isEditable = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT' || activeEl.isContentEditable);
 
     if (isModStrict && (e.key === 'a' || e.key === 'A') && isEditable) {
-      if (typeof activeEl.select === 'function') {
-        activeEl.select();
+      const selectTarget = activeEditor || activeEl;
+      if (typeof selectTarget.select === 'function') {
+        selectTarget.select();
         e.preventDefault();
         return;
       }
@@ -18714,41 +18737,41 @@ OUTPUT FORMAT:
     }
 
     // Line Operations (active only when editor is focused)
-    const isEditorActive = (activeEl === editorEl || activeEl === editorSecondary);
+    const isEditorActive = !!(activeEditor && (activeEditor === editorEl || activeEditor === editorSecondary));
     if (isEditorActive) {
       if (matchShortcut(e, config.shortcuts && config.shortcuts.moveLineUp)) {
         e.preventDefault();
-        executeMoveLine(activeEl, 'up');
+        executeMoveLine(activeEditor, 'up');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.moveLineDown)) {
         e.preventDefault();
-        executeMoveLine(activeEl, 'down');
+        executeMoveLine(activeEditor, 'down');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.duplicateLineUp)) {
         e.preventDefault();
-        executeDuplicateLine(activeEl, 'up');
+        executeDuplicateLine(activeEditor, 'up');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.duplicateLineDown)) {
         e.preventDefault();
-        executeDuplicateLine(activeEl, 'down');
+        executeDuplicateLine(activeEditor, 'down');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.deleteLine)) {
         e.preventDefault();
-        executeDeleteLine(activeEl);
+        executeDeleteLine(activeEditor);
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.insertLineBelow)) {
         e.preventDefault();
-        executeInsertLine(activeEl, 'below');
+        executeInsertLine(activeEditor, 'below');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.insertLineAbove)) {
         e.preventDefault();
-        executeInsertLine(activeEl, 'above');
+        executeInsertLine(activeEditor, 'above');
         return;
       }
       // Result blocks: next / previous / copy / delete / confirm (all unassigned until the user gives them a key).
@@ -18763,7 +18786,7 @@ OUTPUT FORMAT:
       if (matchShortcut(e, config.shortcuts && config.shortcuts.commentToggle)) {
         if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
-        if (!e.repeat) executeToggleComment(activeEl);
+        if (!e.repeat) executeToggleComment(activeEditor);
         return;
       }
 
@@ -18775,7 +18798,7 @@ OUTPUT FORMAT:
             const act = MARKDOWN_FORMAT_ACTIONS[i];
             if (matchShortcut(e, sc[act])) {
               e.preventDefault();
-              if (!e.repeat) executeMarkdownFormat(activeEl, act);
+              if (!e.repeat) executeMarkdownFormat(activeEditor, act);
               return;
             }
           }
@@ -25644,8 +25667,9 @@ OUTPUT FORMAT:
   // itself (a drag anywhere else - the tab bar, the header - falls through to the old
   // "open as a new tab" behavior).
   function editorUnderPointer(e) {
-    if (e.target === editorEl) return editorEl;
-    if (editorSecondary && e.target === editorSecondary) return editorSecondary;
+    const resolved = resolveEditorHost(e.target);
+    if (resolved === editorEl) return editorEl;
+    if (editorSecondary && resolved === editorSecondary) return editorSecondary;
     return null;
   }
 
@@ -26149,7 +26173,7 @@ OUTPUT FORMAT:
     const focusEditorAtEnd = (onlyIfIdle) => {
       if (!editorEl || isPreviewMode) return;
       if (onlyIfIdle && isSplitMode && activePane === 'secondary') return;
-      if (onlyIfIdle && document.activeElement && document.activeElement !== document.body && document.activeElement !== editorEl) {
+      if (onlyIfIdle && document.activeElement && document.activeElement !== document.body && !isEditorFocused(editorEl)) {
         return;
       }
       const endPos = editorEl.value.length;

@@ -1827,6 +1827,12 @@ body[data-view="pair"] .secondary-editor-pane {
   outline: none;
 }
 
+#editor-pane:focus-within,
+#secondary-editor-pane:focus-within {
+  outline: 2px solid var(--accent-color);
+  outline-offset: -2px;
+}
+
 #editor::placeholder,
 #editor-secondary::placeholder {
   color: var(--text-placeholder);

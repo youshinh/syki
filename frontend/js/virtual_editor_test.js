@@ -42,6 +42,9 @@ class FakeElement {
     this.clientHeight = 448; // 20 lines at 22.4px lineHeight
     this._veScrollTop = 0;
     this.value = '';
+    this.selectionStart = 0;
+    this.selectionEnd = 0;
+    this.selectionDirection = 'none';
     this.disabled = false;
     this.readOnly = false;
     this.classList = {
@@ -50,6 +53,14 @@ class FakeElement {
       remove: (c) => this.classList._set.delete(c),
       contains: (c) => this.classList._set.has(c)
     };
+  }
+  setSelectionRange(start, end, dir) {
+    const len = String(this.value || '').length;
+    const s = Math.max(0, Math.min(len, Math.floor(Number(start) || 0)));
+    const e = Math.max(s, Math.min(len, Math.floor(Number(end) || 0)));
+    this.selectionStart = s;
+    this.selectionEnd = e;
+    this.selectionDirection = (dir === 'forward' || dir === 'backward') ? dir : 'none';
   }
   get parentElement() { return this.parentNode; }
   get nextSibling() {
@@ -126,7 +137,7 @@ class FakeElement {
   closest(sel) {
     let cur = this;
     while (cur) {
-      if (sel === '.syki-ve' && cur.className.includes('syki-ve')) return cur;
+      if (sel === '.syki-ve' && String(cur.className || '').split(/\s+/).includes('syki-ve')) return cur;
       cur = cur.parentNode;
     }
     return null;
@@ -295,9 +306,12 @@ function createFakeEnv(opts) {
   const ed = VirtualEditor.mount(env.ta);
   assert.ok(ed && ed.__sykiVirtualEditor, 'VirtualEditor.mount should return mounted host');
   assert.equal(ed.id, 'editor');
-  assert.equal(ed.getAttribute('role'), 'textbox');
-  assert.equal(ed.getAttribute('aria-multiline'), 'true');
-  assert.equal(ed.getAttribute('aria-describedby'), 'stat-editor-exit-hint');
+  assert.equal(ed.getAttribute('role'), null, 'Host div must not expose duplicate textbox role');
+  assert.equal(ed.getAttribute('aria-multiline'), null, 'Host div must not duplicate aria-multiline');
+  assert.equal(ed.getAttribute('aria-describedby'), null, 'aria-describedby must live on light-DOM inputEl, not host');
+  assert.equal(ed.__sykiVirtualEditor.inputEl.getAttribute('aria-multiline'), 'true');
+  assert.equal(ed.__sykiVirtualEditor.inputEl.getAttribute('aria-describedby'), 'stat-editor-exit-hint');
+  assert.ok(ed.children.includes(ed.__sykiVirtualEditor.inputEl), 'inputEl must be mounted in light DOM inside host');
   env.flushRaf();
 
   const note3000 = Array.from({ length: 3000 }, (_, i) => `Row ${i}: markdown content`).join('\n');
@@ -383,6 +397,15 @@ function createFakeEnv(opts) {
   assert.equal(ed.selectionStart, pos);
 }
 
+// Helper to simulate native browser text insertion into the mirrored light-DOM <textarea>
+function insertIntoInputEl(inputEl, text) {
+  const s = typeof inputEl.selectionStart === 'number' ? inputEl.selectionStart : inputEl.value.length;
+  const e = typeof inputEl.selectionEnd === 'number' ? inputEl.selectionEnd : s;
+  inputEl.value = inputEl.value.slice(0, s) + text + inputEl.value.slice(e);
+  const pos = s + text.length;
+  inputEl.setSelectionRange(pos, pos, 'none');
+}
+
 // 5. Japanese IME composition lifecycle
 {
   const env = createFakeEnv();
@@ -401,25 +424,27 @@ function createFakeEnv(opts) {
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
   assert.equal(compStartSeen, true);
 
-  inputEl.value = 'にほんご';
+  inputEl.value = 'Hello にほんご';
   inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
   env.flushRaf();
   assert.equal(ed.__sykiVirtualEditor._compText, 'にほんご');
 
-  inputEl.value = '日本語';
+  inputEl.value = 'Hello 日本語';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
   assert.equal(compEndData, '日本語');
   assert.equal(ed.value, 'Hello 日本語');
   assert.equal(ed.selectionStart, 9);
-  assert.equal(inputEl.value, '', 'Hidden input sink must stay empty after compositionend');
+  assert.equal(inputEl.value, 'Hello 日本語', 'Light-DOM inputEl must mirror committed text after compositionend');
+  assert.equal(inputEl.selectionStart, 9);
 
   // 5a. WebView2/Blink: no trailing input after compositionend -> subsequent printable input must not be dropped
-  inputEl.value = 'a';
+  insertIntoInputEl(inputEl, 'a');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
-  inputEl.value = 'b';
+  insertIntoInputEl(inputEl, 'b');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'b' }));
   assert.equal(ed.value, 'Hello 日本語ab');
   assert.equal(ed.selectionStart, 11);
+  assert.equal(inputEl.value, 'Hello 日本語ab');
 }
 
 // 5b. Canceled IME composition (empty data) followed by printable input
@@ -433,14 +458,15 @@ function createFakeEnv(opts) {
   const inputEl = ed.__sykiVirtualEditor.inputEl;
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = 'にほんご';
+  inputEl.value = 'Hello にほんご';
   inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
-  inputEl.value = '';
+  inputEl.value = 'Hello ';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
   assert.equal(ed.__sykiVirtualEditor._compDedupActive, false, 'Empty compositionend must not arm dedup guard');
   assert.equal(ed.value, 'Hello ');
+  assert.equal(inputEl.value, 'Hello ');
 
-  inputEl.value = 'a';
+  insertIntoInputEl(inputEl, 'a');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
   assert.equal(ed.value, 'Hello a');
   assert.equal(ed.selectionStart, 7);
@@ -457,30 +483,30 @@ function createFakeEnv(opts) {
   const inputEl = ed.__sykiVirtualEditor.inputEl;
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = '日本語';
+  inputEl.value = 'Hello 日本語';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
   assert.equal(ed.value, 'Hello 日本語');
 
   // Immediate same-turn trailing insertFromComposition must be suppressed
-  inputEl.value = '日本語';
+  inputEl.value = 'Hello 日本語';
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertFromComposition', data: '日本語' }));
   assert.equal(ed.value, 'Hello 日本語', 'Trailing insertFromComposition must not duplicate committed text');
-  assert.equal(inputEl.value, '');
+  assert.equal(inputEl.value, 'Hello 日本語');
 
   // Follow-up printable input inserts normally
-  inputEl.value = 'a';
+  insertIntoInputEl(inputEl, 'a');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
   assert.equal(ed.value, 'Hello 日本語a');
   assert.equal(ed.selectionStart, 10);
 
   // Same-turn duplicate input without inputType matching lastCommitted is also suppressed
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = '仮名';
+  inputEl.value = 'Hello 日本語a仮名';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '仮名' }));
-  inputEl.value = '仮名';
+  inputEl.value = 'Hello 日本語a仮名仮名';
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true }));
   assert.equal(ed.value, 'Hello 日本語a仮名', 'Trailing untyped duplicate input must not duplicate committed text');
-  inputEl.value = 'z';
+  insertIntoInputEl(inputEl, 'z');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' }));
   assert.equal(ed.value, 'Hello 日本語a仮名z');
 }
@@ -498,29 +524,29 @@ function createFakeEnv(opts) {
 
   // Enter between compositionend and printable input
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = '日本語';
+  inputEl.value = 'Hello 日本語';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
   assert.equal(ve._compDedupActive, true);
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Enter' }));
   assert.equal(ve._compDedupActive, false, 'Non-composing Enter keydown must clear dedup guard');
-  inputEl.value = 'a';
+  insertIntoInputEl(inputEl, 'a');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
   assert.equal(ed.value, 'Hello 日本語\na');
 
   // Backspace between compositionend and printable input
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = 'テスト';
+  inputEl.value = 'Hello 日本語\naテスト';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'テスト' }));
   assert.equal(ve._compDedupActive, true);
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace' }));
   assert.equal(ve._compDedupActive, false, 'Non-composing Backspace keydown must clear dedup guard');
-  inputEl.value = 'x';
+  insertIntoInputEl(inputEl, 'x');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'x' }));
   assert.equal(ed.value, 'Hello 日本語\naテスx');
 
   // Blur clears dedup guard immediately
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = 'あ';
+  inputEl.value = 'Hello 日本語\naテスxあ';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
   assert.equal(ve._compDedupActive, true);
   inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
@@ -539,14 +565,14 @@ function createFakeEnv(opts) {
   const inputEl = ve.inputEl;
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = '日本語';
+  inputEl.value = 'Hello 日本語';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
   assert.equal(ve._compDedupActive, true, 'Guard is armed synchronously on non-empty compositionend');
 
   queueMicrotask(() => {
     assert.equal(ve._compDedupActive, false, 'Guard must auto-clear in microtask after current turn');
     assert.equal(ve._compDedupText, '');
-    inputEl.value = '!';
+    insertIntoInputEl(inputEl, '!');
     inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
     assert.equal(ed.value, 'Hello 日本語!');
   });
@@ -572,7 +598,7 @@ function createFakeEnv(opts) {
     data: '日本語'
   }));
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
-  inputEl.value = 'a';
+  insertIntoInputEl(inputEl, 'a');
   inputEl.dispatchEvent(new FakeEvent('input', {
     bubbles: true,
     isComposing: false,
@@ -581,7 +607,7 @@ function createFakeEnv(opts) {
   }));
 
   assert.equal(ed.value, '日本語a', 'Direct ASCII input immediately after WebView2 IME commit must not be dropped');
-  assert.equal(inputEl.value, '', 'Hidden inputEl sink must be empty after direct input');
+  assert.equal(inputEl.value, '日本語a', 'Light-DOM inputEl must mirror updated text after direct input');
 }
 
 // 5g. Escape cancel: hello + compositionstart + empty compositionend + direct '!'
@@ -595,13 +621,13 @@ function createFakeEnv(opts) {
   const inputEl = ed.__sykiVirtualEditor.inputEl;
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = '';
+  inputEl.value = 'hello';
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
-  inputEl.value = '!';
+  insertIntoInputEl(inputEl, '!');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, data: '!' }));
 
   assert.equal(ed.value, 'hello!', 'Direct input after empty compositionend cancel must insert cleanly');
-  assert.equal(inputEl.value, '');
+  assert.equal(inputEl.value, 'hello!');
 }
 
 // 5h. Blur mid-composition (element blur, window blur, and host.value setter) resets state and restores caret
@@ -629,35 +655,35 @@ function createFakeEnv(opts) {
   inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
   assert.equal(ve._isComposing, false, 'blur must reset _isComposing');
   assert.equal(ve._compText, '', 'blur must reset _compText');
-  assert.equal(inputEl.value, '', 'blur must clear hidden inputEl.value');
+  assert.equal(inputEl.value, '', 'blur must resync inputEl.value to empty buffer');
 
   // Refocus recovers caret visibility and direct typing works
   ed.focus();
   env.flushRaf();
   assert.equal(ve.caretEl.style.display, '', 'Caret visibility must recover on refocus after mid-composition blur');
-  inputEl.value = 'x';
+  insertIntoInputEl(inputEl, 'x');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertText', data: 'x' }));
   assert.equal(ed.value, 'x');
 
   // Programmatic host.value setter mid-composition resets composition state
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = 'い';
+  inputEl.value = 'xい';
   inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'い' }));
   assert.equal(ve._isComposing, true);
   ed.value = 'replaced';
   assert.equal(ve._isComposing, false, 'host.value setter must reset _isComposing');
   assert.equal(ve._compText, '', 'host.value setter must reset _compText');
-  assert.equal(inputEl.value, '', 'host.value setter must clear hidden inputEl.value');
+  assert.equal(inputEl.value, 'replaced', 'host.value setter must resync inputEl.value to new buffer');
   assert.equal(ed.value, 'replaced');
 
   // Window blur mid-composition also resets composition state
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
-  inputEl.value = 'う';
+  inputEl.value = 'replacedう';
   inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'う' }));
   ve._onWindowBlur();
   assert.equal(ve._isComposing, false, 'window blur must reset _isComposing');
   assert.equal(ve._compText, '', 'window blur must reset _compText');
-  assert.equal(inputEl.value, '', 'window blur must clear hidden inputEl.value');
+  assert.equal(inputEl.value, 'replaced', 'window blur must resync inputEl.value to buffer');
 }
 
 // 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
@@ -816,20 +842,17 @@ function createFakeEnv(opts) {
   assert.equal(blurred, true);
 }
 
-// 7. Shadow DOM delegatesFocus + slot mounting & LayoutUnit spacer rounding
+// 7. Light-DOM mounting (no Shadow DOM) & LayoutUnit spacer rounding
 {
   const env = createFakeEnv();
   const origCreate = env.doc.createElement.bind(env.doc);
-  let shadowOpts = null;
-  let shadowRoot = null;
+  let attachShadowCalled = false;
   env.doc.createElement = function (tag) {
     const el = origCreate(tag);
     if (String(tag).toLowerCase() === 'div') {
-      el.attachShadow = function (opts) {
-        shadowOpts = opts;
-        shadowRoot = origCreate('shadow-root');
-        el.shadowRoot = shadowRoot;
-        return shadowRoot;
+      el.attachShadow = function () {
+        attachShadowCalled = true;
+        throw new Error('attachShadow must not be called');
       };
     }
     return el;
@@ -847,10 +870,10 @@ function createFakeEnv(opts) {
   try {
     const ed = VirtualEditor.mount(env.ta);
     env.flushRaf();
-    assert.deepEqual(shadowOpts, { mode: 'open', delegatesFocus: true });
-    assert.equal(ed.getAttribute('tabindex'), null, 'host omits tabindex=-1 when delegatesFocus Shadow DOM is active');
-    assert.ok(shadowRoot.children.includes(ed.__sykiVirtualEditor.inputEl), 'hidden inputEl is mounted inside shadowRoot');
-    assert.ok(shadowRoot.children.some((c) => c.tagName === 'SLOT'), 'shadowRoot projects light DOM children via <slot>');
+    assert.equal(attachShadowCalled, false, 'VirtualEditor must not attach a ShadowRoot');
+    assert.equal(ed.__sykiVirtualEditor._shadowRoot, null, '_shadowRoot must be null in light-DOM mode');
+    assert.equal(ed.getAttribute('tabindex'), null, 'host omits tabindex so only native textarea is focusable');
+    assert.ok(ed.children.includes(ed.__sykiVirtualEditor.inputEl), 'native inputEl is mounted directly in light DOM');
     assert.equal(receivedMaxChars, 150000, 'LineGutter.rowsFor receives 150000 maxChars limit');
 
     // Verify 200 lines at Blink 1/64px quantized line-height (22.390625px) uses exact float spacer & Math.round scrollHeight
@@ -859,8 +882,6 @@ function createFakeEnv(opts) {
     const expectedH = 200 * (Math.floor(22.4 * 64) / 64); // 4478.125
     assert.equal(ed.__sykiVirtualEditor.spacerEl.style.height, expectedH + 'px');
     assert.equal(ed.scrollHeight, Math.round(expectedH + 32)); // + 16px padTop + 16px padBottom
-    const shadowStyle = shadowRoot.children.find((c) => c.tagName === 'STYLE');
-    assert.ok(shadowStyle && shadowStyle.textContent.includes('contain:layout style size'), 'Shadow input style must include CSS layout containment');
   } finally {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
@@ -1722,4 +1743,145 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'setSearchMatches([], -1) clears all match highlights');
 }
 
-console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer)');
+// 23. Light-DOM ARIA links: label[for] -> aria-labelledby, host.setAttribute/removeAttribute forwarding, and A11y.ensureEditorDescribedBy
+{
+  const env = createFakeEnv();
+  const label = env.doc.createElement('label');
+  label.setAttribute('for', 'editor');
+  label.textContent = 'Markdown editor';
+  env.wrapper.appendChild(label);
+  env.doc.querySelector = (sel) => (sel === 'label[for="editor"]' ? label : null);
+  env.doc.getElementById = (id) => (id === 'editor' ? ed : null);
+
+  const ed = VirtualEditor.mount(env.ta);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  assert.equal(ed.getAttribute('role'), null, 'Host must not have role="textbox"');
+  assert.equal(ed.getAttribute('aria-multiline'), null, 'Host must not have aria-multiline');
+  assert.equal(label.id, 'editor-label', 'Label without ID receives stable <id>-label');
+  assert.equal(inputEl.getAttribute('aria-labelledby'), 'editor-label', 'inputEl links to label via aria-labelledby');
+  assert.equal(inputEl.getAttribute('aria-label'), null, 'inputEl does not freeze a static aria-label snapshot when linked via aria-labelledby');
+  assert.equal(inputEl.getAttribute('aria-describedby'), 'stat-editor-exit-hint');
+
+  // Dynamic i18n label update stays live via aria-labelledby without remounting
+  label.textContent = 'Markdown エディタ';
+  assert.equal(inputEl.getAttribute('aria-labelledby'), 'editor-label');
+  assert.equal(label.textContent, 'Markdown エディタ');
+
+  // host.setAttribute / removeAttribute forward ARIA attributes directly to inputEl
+  ed.setAttribute('aria-describedby', 'stat-editor-exit-hint extra-hint');
+  assert.equal(inputEl.getAttribute('aria-describedby'), 'stat-editor-exit-hint extra-hint');
+  assert.equal(ed.getAttribute('aria-describedby'), null, 'host.setAttribute must not duplicate aria-describedby on host');
+  ed.removeAttribute('aria-describedby');
+  assert.equal(inputEl.getAttribute('aria-describedby'), null);
+
+  // A11y.syncEditorExitHint (via ensureEditorDescribedBy) targets light-DOM inputEl
+  const A11y = require('./a11y.js');
+  A11y.syncEditorExitHint(env.doc, 'F6');
+  assert.equal(inputEl.getAttribute('aria-describedby'), 'stat-editor-exit-hint');
+  assert.equal(ed.getAttribute('aria-describedby'), null);
+}
+
+// 24. Initial disabled & readOnly state propagation at mount and dynamic facade setters without host ARIA duplication
+{
+  const env = createFakeEnv();
+  env.ta.disabled = true;
+  env.ta.readOnly = true;
+  const ed = VirtualEditor.mount(env.ta);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  assert.equal(ed.disabled, true);
+  assert.equal(ed.readOnly, true);
+  assert.equal(inputEl.disabled, true, 'Initial disabled must propagate to inputEl at mount');
+  assert.equal(inputEl.readOnly, true, 'Initial readOnly must propagate to inputEl at mount');
+  assert.equal(ed.getAttribute('aria-disabled'), null, 'Non-textbox host must not duplicate aria-disabled');
+  assert.equal(ed.getAttribute('aria-readonly'), null, 'Non-textbox host must not duplicate aria-readonly');
+
+  ed.disabled = false;
+  ed.readOnly = false;
+  assert.equal(inputEl.disabled, false);
+  assert.equal(inputEl.readOnly, false);
+  assert.equal(ed.getAttribute('aria-disabled'), null);
+  assert.equal(ed.getAttribute('aria-readonly'), null);
+
+  ed.disabled = true;
+  assert.equal(inputEl.disabled, true);
+  assert.equal(ed.getAttribute('aria-disabled'), null);
+}
+
+// 25. Windowed text & selection mirroring (<=32KB full buffer, >32KB caret-centered 40-line window, diffing edits)
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Small document (<= 32KB): full buffer & selection synced across setters, focus, applyTransaction
+  ed.value = 'alpha\nbeta\ngamma';
+  assert.equal(inputEl.value, 'alpha\nbeta\ngamma');
+  assert.equal(inputEl.selectionStart, 16);
+  assert.equal(inputEl.selectionEnd, 16);
+
+  ed.setSelectionRange(6, 10, 'backward');
+  assert.equal(inputEl.selectionStart, 6);
+  assert.equal(inputEl.selectionEnd, 10);
+  assert.equal(inputEl.selectionDirection, 'backward');
+
+  ed.selectionStart = 2;
+  assert.equal(inputEl.selectionStart, 2);
+  ed.selectionEnd = 5;
+  assert.equal(inputEl.selectionEnd, 5);
+  ed.selectionDirection = 'forward';
+  assert.equal(inputEl.selectionDirection, 'forward');
+
+  // Diff edit on repeated characters respects caret position
+  ed.value = 'aaa';
+  ed.setSelectionRange(1, 1);
+  insertIntoInputEl(inputEl, 'a');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
+  assert.equal(ed.value, 'aaaa');
+  assert.equal(ed.selectionStart, 2);
+  assert.equal(inputEl.selectionStart, 2);
+
+  // Backspace via native input event diffs accurately
+  inputEl.value = 'aaa';
+  inputEl.setSelectionRange(1, 1);
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(ed.value, 'aaa');
+  assert.equal(ed.selectionStart, 1);
+
+  // Large document (> 32KB): mirrors bounded caret-centered line window
+  const lines = Array.from({ length: 3000 }, (_, i) => `Line ${String(i).padStart(4, '0')}: payload text here`);
+  const bigDoc = lines.join('\n');
+  assert.ok(bigDoc.length > VirtualEditor.MIRROR_FULL_MAX_CHARS, 'Document must exceed full-mirror threshold');
+  ed.value = bigDoc;
+
+  const midOffset = ve.buffer.lineColToOffset(1500, 5);
+  ed.setSelectionRange(midOffset, midOffset + 4, 'forward');
+  ed.focus();
+  assert.ok(inputEl.value.length < bigDoc.length, 'Large doc must mirror a bounded window instead of full buffer');
+  assert.ok(inputEl.value.includes('Line 1500:'), 'Window must include active caret line');
+  assert.ok(!inputEl.value.includes('Line 0000:'), 'Window must exclude distant lines');
+  assert.equal(inputEl.value.slice(inputEl.selectionStart, inputEl.selectionEnd), '1500', 'Local selection must align with active document selection');
+  assert.equal(inputEl.selectionDirection, 'forward');
+
+  // Editing inside the windowed mirror updates the exact document offset
+  insertIntoInputEl(inputEl, 'XXXX');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'XXXX' }));
+  assert.equal(ve.buffer.getLine(1500), 'Line XXXX: payload text here', 'Windowed input diff must apply at exact global document offset');
+}
+
+// 26. Focus-identity resolution via VirtualEditor.resolveEditorElement
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const inputEl = ed.__sykiVirtualEditor.inputEl;
+
+  ed.focus();
+  assert.equal(env.doc.activeElement, inputEl, 'Light-DOM inputEl holds document.activeElement');
+  assert.equal(VirtualEditor.resolveEditorElement(env.doc.activeElement), ed, 'resolveEditorElement maps inputEl to host');
+  assert.equal(VirtualEditor.resolveEditorElement(ed), ed, 'resolveEditorElement maps host to itself');
+  assert.equal(VirtualEditor.resolveEditorElement(env.wrapper), null, 'resolveEditorElement returns null for non-editor elements');
+}
+
+console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
