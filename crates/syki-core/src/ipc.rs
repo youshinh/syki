@@ -702,6 +702,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    #[cfg(feature = "full")]
     #[test]
     fn named_pipe_server_handles_authenticated_requests_and_rejects_bad_tokens() {
         let (dir, env) = temp_env("roundtrip");

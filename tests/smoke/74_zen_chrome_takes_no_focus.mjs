@@ -72,7 +72,7 @@ export default {
     assert.ok(await s.ev(opacity('header')) < 0.05, '...and its bar shows, only that one');
     assert.equal(await s.ev(`document.body.classList.contains('zen-mode')`), true, 'still Zen mode');
     await s.key('Escape');
-    await s.waitFor(`document.activeElement.id === 'editor'`);
+    await s.waitFor(`(function () { var a = document.activeElement; var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null; return ((r && r.id) || (a && a.id)) === 'editor'; })()`);
     await s.waitFor(`${opacity('status-bar')} < 0.05`);
     assert.equal(await s.ev(`document.body.classList.contains('zen-mode')`), true, 'the first Esc takes the focus out of the bar and does not leave Zen mode');
     const forward = await walkReachesChrome(s, 40, false);

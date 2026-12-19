@@ -2572,6 +2572,343 @@ function rescueAnchor(id) {
     }
   }
 
+  // 19. Typed STT outcome recovery: empty text no-speech rescue, meeting:fault degraded/stopped recovery,
+  //     keepVoiceCache contract guard, BarVoice empty-text recovery, and CJK spacing in BarVoice.insertText.
+  {
+    // 19a. Empty text with empty err is treated as recoverable no-speech instead of erasing the anchor.
+    {
+      global.localStorage._reset();
+      const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+      const messages = [];
+      const prevDoc = global.document;
+      const bodyChildren = [];
+      function makeMockEl(tag) {
+        return {
+          tagName: String(tag || 'DIV').toUpperCase(),
+          id: '',
+          className: '',
+          textContent: '',
+          attributes: {},
+          children: [],
+          parentNode: null,
+          setAttribute(k, v) { this.attributes[k] = String(v); },
+          addEventListener() {},
+          appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
+          removeChild(child) {
+            const idx = this.children.indexOf(child);
+            if (idx >= 0) this.children.splice(idx, 1);
+            child.parentNode = null;
+            return child;
+          },
+          querySelector() { return null; }
+        };
+      }
+      global.document = {
+        head: { appendChild() {} },
+        body: {
+          children: bodyChildren,
+          appendChild(child) { child.parentNode = this; bodyChildren.push(child); return child; },
+          removeChild(child) {
+            const idx = bodyChildren.indexOf(child);
+            if (idx >= 0) bodyChildren.splice(idx, 1);
+            child.parentNode = null;
+            return child;
+          }
+        },
+        createElement: makeMockEl,
+        getElementById: () => null
+      };
+      try {
+        global.SykiBridge = {
+          t: (key) => 'T:' + key,
+          showMessage: (text, ms) => messages.push([text, ms]),
+          isEditorVisible: () => true,
+          getActiveEditor: () => editor,
+          getTabIdForEditor: () => 'tab-nospeech',
+          getNoteDir: () => Promise.resolve('C:/notes'),
+          insertTextWithUndo: (text) => { editor.value += text; },
+          replaceAnchor: (_tabId, from, to) => {
+            if (!editor.value.includes(from)) return false;
+            editor.value = editor.value.replace(from, to);
+            return true;
+          },
+          getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'k-test', timeout: 30, refine: { enabled: false } } })
+        };
+        const sent = [];
+        global.SykiBlob = { blobToBase64: () => Promise.resolve('NOSPEECH_AUDIO') };
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          transcribeAudioAsync: (reqId) => { sent.push(reqId); return Promise.resolve(); },
+          keepVoiceCache: () => Promise.resolve(true) // invalid legacy boolean response
+        };
+        setNavigator({
+          mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }
+        });
+        class NoSpeechRecorder {
+          constructor() { this.state = 'inactive'; }
+          start() { this.state = 'recording'; }
+          stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+        }
+        global.MediaRecorder = NoSpeechRecorder;
+        global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+
+        await VI.start();
+        global.VoiceInput.toggle();
+        await tick();
+        const reqId = sent[0];
+        const id = VI.idFromReqId(reqId);
+        const cachePath = 'C:/data/voice-cache/voice-nospeech.wav';
+
+        const readCachePath = (entryId) => {
+          const raw = global.localStorage.getItem('syki_voice_cache_v1');
+          const map = raw ? JSON.parse(raw) : {};
+          return map[entryId] || '';
+        };
+
+        // Empty text + empty err with cachePath -> must keep rescue anchor & open rescue pill
+        global.__onVoiceResult(reqId, '', '', cachePath, '');
+        const rescueAnchor = VI.buildRescueAnchor(id);
+        assert.ok(editor.value.includes(rescueAnchor), 'empty text + empty err must place rescue anchor instead of erasing');
+        assert.ok(bodyChildren.some((el) => el.id === 'voice-rescue-pill'), 'no-speech outcome must open rescue pill');
+        assert.strictEqual(readCachePath(id), cachePath, 'cachePath must remain tracked after no-speech');
+
+        // 19b. keepVoiceCache returning boolean true must NOT clear cache tracking or erase rescue anchor.
+        const keepPos = editor.value.indexOf('[音声保存]') + 2;
+        editor.selectionStart = keepPos;
+        editor.selectionEnd = keepPos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor, {}), true);
+        await tick();
+        assert.strictEqual(readCachePath(id), cachePath, 'cache tracking must NOT clear when keepVoiceCache returns boolean true');
+        assert.ok(editor.value.includes(rescueAnchor), 'rescue anchor must remain when keepVoiceCache returns invalid payload');
+        assert.strictEqual(messages.at(-1)[0], 'T:voiceKeepFailed');
+
+        // Now backend returns valid { relPath, fileUrl } -> replaces anchor and clears cache tracking.
+        global.backend.keepVoiceCache = (cp, noteDir) => {
+          assert.strictEqual(cp, cachePath);
+          assert.strictEqual(noteDir, 'C:/notes');
+          return Promise.resolve({ relPath: './assets/voice-nospeech.wav', fileUrl: 'file:///C:/notes/assets/voice-nospeech.wav' });
+        };
+        const keepPos2 = editor.value.indexOf('[音声保存]') + 2;
+        editor.selectionStart = keepPos2;
+        editor.selectionEnd = keepPos2;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor, {}), true);
+        await tick();
+        assert.strictEqual(editor.value, '[audio](./assets/voice-nospeech.wav)', 'valid keepVoiceCache replaces rescue anchor with audio link');
+        assert.strictEqual(readCachePath(id), '', 'cache tracking clears after valid keepVoiceCache response');
+      } finally {
+        global.document = prevDoc;
+      }
+    }
+
+    // 19c. meeting:fault degraded warns and continues; stopped halts timer and allows split/stop recovery.
+    {
+      const prevSetInterval = global.setInterval;
+      const prevClearInterval = global.clearInterval;
+      const intervals = [];
+      let nextIv = 1;
+      global.setInterval = (fn, ms) => {
+        const entry = { id: nextIv++, fn, ms, cleared: false };
+        intervals.push(entry);
+        return entry.id;
+      };
+      global.clearInterval = (id) => {
+        const entry = intervals.find((x) => x.id === id);
+        if (entry) entry.cleared = true;
+      };
+      try {
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        const messages = [];
+        const splitCalls = [];
+        global.SykiBridge = {
+          t: (key) => 'T:' + key,
+          showMessage: (text, ms) => messages.push([text, ms]),
+          isEditorVisible: () => true,
+          getActiveEditor: () => editor,
+          getTabIdForEditor: () => 'tab-fault',
+          insertTextWithUndo: (text) => { editor.value += text; },
+          replaceAnchor: (_tabId, from, to) => {
+            if (!editor.value.includes(from)) return false;
+            editor.value = editor.value.replace(from, to);
+            return true;
+          },
+          getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'k-test', timeout: 30, refine: { enabled: false } } })
+        };
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          startMeetingRecording: () => Promise.resolve(JSON.stringify({ loopback: true, microphone: true })),
+          splitMeetingRecordingAsync: (reqId, cfg) => { splitCalls.push([reqId, cfg]); return Promise.resolve(); },
+          stopMeetingRecordingAsync: () => Promise.resolve()
+        };
+
+        await VI.start();
+        assert.strictEqual(global.VoiceInput.isRecording(), true);
+        const timerBefore = intervals[intervals.length - 1];
+        assert.ok(timerBefore && !timerBefore.cleared, 'recording indicator timer started');
+
+        // Degraded fault: warns and continues recording with timer still running.
+        global.__onMeetingFault({
+          stream: 'microphone',
+          hresult: '0x88890004',
+          error: 'device invalidated',
+          loopbackLive: true,
+          microphoneLive: false,
+          degraded: true,
+          stopped: false,
+          hasBufferedAudio: true
+        });
+        assert.strictEqual(messages.at(-1)[0], 'T:voiceMeetingFaultDegraded');
+        assert.strictEqual(global.VoiceInput.isRecording(), true, 'degraded fault keeps recording active');
+        assert.strictEqual(timerBefore.cleared, false, 'degraded fault keeps timer running');
+
+        // Stopped fault: halts timer while keeping recording recoverable via split or stop.
+        global.__onMeetingFault({
+          stream: 'loopback',
+          hresult: '0x88890004',
+          error: 'all devices disconnected',
+          loopbackLive: false,
+          microphoneLive: false,
+          degraded: false,
+          stopped: true,
+          hasBufferedAudio: true
+        });
+        assert.strictEqual(messages.at(-1)[0], 'T:voiceMeetingFaultStopped');
+        assert.strictEqual(timerBefore.cleared, true, 'stopped fault halts the recording timer');
+        assert.strictEqual(global.VoiceInput.isRecording(), true, 'stopped fault keeps stop/split recovery available');
+
+        // Split drains buffered snapshot and ends faulted recording without leaving a phantom recording anchor.
+        global.VoiceInput.splitAndContinue();
+        assert.strictEqual(splitCalls.length, 1, 'splitMeetingRecordingAsync invoked to drain faulted snapshot');
+        assert.strictEqual(global.VoiceInput.isRecording(), false, 'draining faulted recording via split transitions to idle');
+        const splitId = VI.idFromReqId(splitCalls[0][0]);
+        assert.strictEqual(editor.value, VI.buildTranscribingAnchor(splitId), 'faulted split replaces anchor with transcribing marker only');
+        global.__onVoiceResult(splitCalls[0][0], 'recovered meeting audio', '', '', '');
+        assert.strictEqual(editor.value, 'recovered meeting audio', 'faulted split transcript replaces transcribing marker');
+      } finally {
+        global.setInterval = prevSetInterval;
+        global.clearInterval = prevClearInterval;
+      }
+    }
+
+    // 19d. BarVoice retains { recovery: true } on empty text and inserts CJK/full-width text without extra ASCII spaces.
+    {
+      const BarVoice = require('./bar_voice.js');
+      const makeEl = (tag) => {
+        const classes = new Set();
+        return {
+          tagName: String(tag || 'div').toUpperCase(),
+          type: '',
+          className: '',
+          textContent: '',
+          innerHTML: '',
+          title: '',
+          disabled: false,
+          value: '',
+          selectionStart: 0,
+          selectionEnd: 0,
+          attributes: {},
+          children: [],
+          parentNode: null,
+          get firstChild() { return this.children[0] || null; },
+          setAttribute(k, v) { this.attributes[k] = String(v); },
+          getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
+          removeAttribute(k) { delete this.attributes[k]; },
+          addEventListener() {},
+          appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+          removeChild(c) {
+            const idx = this.children.indexOf(c);
+            if (idx >= 0) this.children.splice(idx, 1);
+            c.parentNode = null;
+            return c;
+          },
+          insertBefore(c) { c.parentNode = this; this.children.push(c); return c; },
+          setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
+          dispatchEvent() {},
+          focus() {},
+          classList: {
+            add(c) { classes.add(c); },
+            remove(c) { classes.delete(c); },
+            toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
+            contains(c) { return classes.has(c); }
+          }
+        };
+      };
+      const barWrap = makeEl('div');
+      const barRow = makeEl('div');
+      barRow.parentNode = barWrap;
+      const inputEl = makeEl('input');
+      const mockDoc = {
+        activeElement: inputEl,
+        createElement: makeEl
+      };
+      class FakeMediaRecorder {
+        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+        start() { this.state = 'recording'; }
+        stop() {
+          this.state = 'inactive';
+          if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+          if (this.onstop) this.onstop();
+        }
+      }
+      let sentReqId = '';
+      const bv = BarVoice.create({
+        document: mockDoc,
+        window: { Event: function (t) { this.type = t; } },
+        navigator: {
+          mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }
+        },
+        VoiceInput: global.VoiceInput,
+        MediaRecorder: FakeMediaRecorder,
+        Blob: function (p, o) { this.p = p; this.type = o && o.type; },
+        blobToBase64: () => Promise.resolve('BAR_AUDIO'),
+        t: (k) => 'T:' + k,
+        getConfig: () => ({ voice: { apiKey: 'k-test', engine: 'gemini' } }),
+        getBackend: () => ({
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          transcribeAudioAsync: (reqId) => { sentReqId = reqId; return Promise.resolve(); }
+        }),
+        openVoiceSettings: () => {},
+        setTimeout: () => 1,
+        clearTimeout: () => {},
+        setInterval: () => 1,
+        clearInterval: () => {}
+      });
+      bv.attach('ask', { input: inputEl, row: barRow, send: makeEl('button') });
+      const statusEl = barWrap.children[0];
+      await bv.start('ask');
+      bv.toggle('ask'); // stop -> dispatch
+      await tick();
+      assert.ok(sentReqId.startsWith('bar_'), 'BarVoice dispatched transcription');
+
+      // Empty text result -> must render recovery controls (Retry + Voice Settings).
+      assert.strictEqual(bv.handleResult(sentReqId, '', ''), true);
+      const actionWrap = statusEl.children.find((c) => c.className === 'bar-voice-status-actions');
+      assert.ok(actionWrap, 'BarVoice must retain recovery controls on empty text');
+      assert.ok(actionWrap.children.some((b) => b.textContent === 'T:voiceRescueRetry'), 'Retry button shown on empty text');
+      assert.ok(actionWrap.children.some((b) => b.textContent === 'T:voiceOpenSettings'), 'Voice Settings button shown on empty text');
+
+      // CJK / full-width boundary spacing in insertText
+      inputEl.value = '日本語';
+      inputEl.selectionStart = 3;
+      inputEl.selectionEnd = 3;
+      bv.insertText(inputEl, 'テスト');
+      assert.strictEqual(inputEl.value, '日本語テスト', 'no ASCII space inserted between CJK characters');
+
+      inputEl.value = 'メモ：';
+      inputEl.selectionStart = 3;
+      inputEl.selectionEnd = 3;
+      bv.insertText(inputEl, '確認');
+      assert.strictEqual(inputEl.value, 'メモ：確認', 'no ASCII space inserted after full-width punctuation');
+
+      inputEl.value = 'hello';
+      inputEl.selectionStart = 5;
+      inputEl.selectionEnd = 5;
+      bv.insertText(inputEl, 'world');
+      assert.strictEqual(inputEl.value, 'hello world', 'ASCII space still inserted between Latin words');
+    }
+
+    console.log('PASS: No-speech rescue, meeting:fault recovery, keepVoiceCache guard, BarVoice recovery, and CJK spacing all pass.');
+  }
+
   restore();
 })().then(() => {
   console.log('voice_input_test.js: all assertions passed');

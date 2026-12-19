@@ -788,6 +788,14 @@
       if (!bootInitializing) notifyTabOverflow();
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
+    if (!bootInitializing) {
+      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+        window.ChromeLayout.syncDividers('toolbar', document);
+      }
+      if (typeof scheduleHeaderOverflowRecompute === 'function') {
+        scheduleHeaderOverflowRecompute();
+      }
+    }
   }
 
   function applyTabDock() {
@@ -1036,6 +1044,21 @@
   const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
     ? window.VirtualEditor.mount(document.getElementById('editor'))
     : document.getElementById('editor');
+  function resolveEditorHost(node) {
+    if (!node) return null;
+    if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
+      const resolved = window.VirtualEditor.resolveEditorElement(node);
+      if (resolved) return resolved;
+    }
+    if (node === editorEl || (editorEl && typeof editorEl.contains === 'function' && editorEl.contains(node))) return editorEl;
+    if (editorSecondary && (node === editorSecondary || (typeof editorSecondary.contains === 'function' && editorSecondary.contains(node)))) return editorSecondary;
+    return null;
+  }
+  function isEditorFocused(ed) {
+    if (!ed || typeof document === 'undefined') return false;
+    const active = document.activeElement;
+    return active === ed || resolveEditorHost(active) === ed;
+  }
   const cursorAuraEl = document.getElementById('cursor-aura');
   const ghostOverlayEl = document.getElementById('ghost-overlay');
   const lineNumbersEl = document.getElementById('line-numbers');
@@ -1051,7 +1074,6 @@
   let btnSecondaryOverflow = null;
   const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
   let btnSecondaryClose = null;
-  let secondaryPreviewBadge = null;
   let secondaryEditorPane = null;
   let secondaryLineNumbers = null;
   let editorSecondary = null;
@@ -2607,7 +2629,11 @@
       editor.selectionStart = editor.selectionEnd = s;
     }
     editor.scrollTop = snap.scrollTop;
-    if (snap.activeEl && snap.activeEl !== editor && typeof snap.activeEl.focus === 'function') {
+    const snapHost = (snap.activeEl && typeof window !== 'undefined' && window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function')
+      ? window.VirtualEditor.resolveEditorElement(snap.activeEl)
+      : null;
+    const snapInEditor = !!(snap.activeEl && (snap.activeEl === editor || snapHost === editor || (typeof editor.contains === 'function' && editor.contains(snap.activeEl))));
+    if (snap.activeEl && !snapInEditor && typeof snap.activeEl.focus === 'function') {
       try {
         snap.activeEl.focus();
       } catch (err) {
@@ -5334,12 +5360,29 @@
   // divider's width is a custom property of the stylesheet (--split-w: the gutter, the grip, the thin line, a narrow window's smaller one), so
   // the pages stay equal whatever the divider looks like, and a window that is resized needs no script. The divider says the same to a
   // screen reader as aria-valuenow (a percent).
+  function isSplitStacked() {
+    if (!isSplitMode || !workspaceEl) return false;
+    if (window.getComputedStyle) {
+      const dir = window.getComputedStyle(workspaceEl).flexDirection;
+      if (dir === 'column' || dir === 'column-reverse') return true;
+      if (dir === 'row' || dir === 'row-reverse') return false;
+    }
+    const vw = window.innerWidth || (document.documentElement && document.documentElement.clientWidth) || 0;
+    return vw > 0 && vw <= 480;
+  }
+
+  function syncSplitOrientation() {
+    if (!paneResizer || typeof paneResizer.setAttribute !== 'function') return;
+    paneResizer.setAttribute('aria-orientation', isSplitStacked() ? 'horizontal' : 'vertical');
+  }
+
   function applySplitRatio() {
     if (!isSplitMode) return;
     const VL = window.ViewLayout;
     editorPane.style.flex = VL ? `0 0 ${VL.basisOf(splitRatio, '--split-w')}` : `0 0 ${(splitRatio * 100).toFixed(2)}%`;
     if (secondaryPane) secondaryPane.style.flex = `1 1 0`;
     if (VL && paneResizer && typeof paneResizer.setAttribute === 'function') paneResizer.setAttribute('aria-valuenow', String(VL.percentOf(splitRatio)));
+    syncSplitOrientation();
     invalidateCharPixelMirrors();
     if (typeof syncSecondaryPaneCompact === 'function') syncSecondaryPaneCompact();
   }
@@ -5352,32 +5395,38 @@
     const VL = window.ViewLayout;
 
     let isResizing = false;
-    let startX = 0;
-    let startLeftWidth = 0;
+    let startPos = 0;
+    let startPaneSize = 0;
 
     paneResizer.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
+      const stacked = isSplitStacked();
       isResizing = true;
-      startX = e.clientX;
-      startLeftWidth = editorPane.getBoundingClientRect().width;
+      startPos = stacked ? e.clientY : e.clientX;
+      startPaneSize = stacked ? editorPane.getBoundingClientRect().height : editorPane.getBoundingClientRect().width;
 
       paneResizer.classList.add('resizing');
-      document.body.style.cursor = 'col-resize';
+      document.body.style.cursor = stacked ? 'row-resize' : 'col-resize';
       document.body.style.userSelect = 'none';
       try { paneResizer.setPointerCapture(e.pointerId); } catch (_) {}
 
       const onPointerMove = (moveEv) => {
         if (!isResizing) return;
         const wsStyle = window.getComputedStyle ? window.getComputedStyle(workspaceEl) : null;
-        const padRight = wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0;
-        const totalWidth = workspaceEl.getBoundingClientRect().width - padRight;
-        if (totalWidth <= 0) return;
+        const wsRect = workspaceEl.getBoundingClientRect();
+        const pad = stacked
+          ? (wsStyle ? ((parseFloat(wsStyle.paddingTop) || 0) + (parseFloat(wsStyle.paddingBottom) || 0)) : 0)
+          : (wsStyle ? (parseFloat(wsStyle.paddingRight) || 0) : 0);
+        const totalSize = (stacked ? wsRect.height : wsRect.width) - pad;
+        if (totalSize <= 0) return;
 
         // the room to share is the window minus the divider (24px in a pair of pages), clamped to 15..85%
-        const dividerWidth = paneResizer.getBoundingClientRect().width;
+        const resizerRect = paneResizer.getBoundingClientRect();
+        const dividerSize = stacked ? resizerRect.height : resizerRect.width;
+        const delta = (stacked ? moveEv.clientY : moveEv.clientX) - startPos;
         const ratio = VL
-          ? VL.ratioAfterDrag(startLeftWidth, moveEv.clientX - startX, totalWidth, dividerWidth)
-          : Math.max(0.15, Math.min(0.85, (startLeftWidth + (moveEv.clientX - startX)) / totalWidth));
+          ? VL.ratioAfterDrag(startPaneSize, delta, totalSize, dividerSize)
+          : Math.max(0.15, Math.min(0.85, (startPaneSize + delta) / totalSize));
         if (ratio === null) return;
         splitRatio = ratio;
         applySplitRatio();
@@ -5407,7 +5456,7 @@
 
     paneResizer.addEventListener('keydown', (e) => {
       if (!VL || e.isComposing || e.ctrlKey || e.altKey || e.metaKey) return;
-      const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey);
+      const next = VL.ratioAfterKey(splitRatio, e.key, e.shiftKey, isSplitStacked());
       if (next === null) return;
       e.preventDefault();
       e.stopPropagation();
@@ -5435,7 +5484,6 @@
     btnSecondaryPrint = document.getElementById('btn-secondary-print');
     btnSecondaryOverflow = document.getElementById('btn-secondary-overflow');
     btnSecondaryClose = document.getElementById('btn-secondary-close');
-    secondaryPreviewBadge = document.getElementById('secondary-preview-badge');
     secondaryEditorPane = document.getElementById('secondary-editor-pane');
     secondaryLineNumbers = document.getElementById('secondary-line-numbers');
     const rawSec = document.getElementById('editor-secondary');
@@ -5570,7 +5618,7 @@
     if (targetActivePane === 'primary') {
       if (editorEl && typeof editorEl.focus === 'function') editorEl.focus();
     } else {
-      if (typeof document !== 'undefined' && document.activeElement === editorEl && editorEl && typeof editorEl.blur === 'function') {
+      if (typeof document !== 'undefined' && isEditorFocused(editorEl) && editorEl && typeof editorEl.blur === 'function') {
         editorEl.blur();
       }
       if (secondaryPreviewPane && typeof secondaryPreviewPane.focus === 'function') {
@@ -5975,7 +6023,6 @@
       if (secondaryEditorPane) secondaryEditorPane.classList.add('hidden');
       if (secondaryPreviewPane) secondaryPreviewPane.classList.add('hidden');
       if (secondaryAgentPane) secondaryAgentPane.classList.remove('hidden');
-      if (secondaryPreviewBadge) secondaryPreviewBadge.hidden = true;
       if (btnSecondaryPrint) btnSecondaryPrint.hidden = true;
       if (btnSecondarySync) btnSecondarySync.style.display = 'none';
       if (btnSecondaryMode) btnSecondaryMode.classList.remove('active');
@@ -6003,7 +6050,6 @@
     if (secondaryViewMode === 'preview') {
       secondaryEditorPane.classList.add('hidden');
       secondaryPreviewPane.classList.remove('hidden');
-      if (secondaryPreviewBadge) secondaryPreviewBadge.hidden = false;
       if (btnSecondaryMode) {
         btnSecondaryMode.classList.add('active');
         btnSecondaryMode.title = t('edit');
@@ -6016,7 +6062,6 @@
     } else {
       secondaryPreviewPane.classList.add('hidden');
       secondaryEditorPane.classList.remove('hidden');
-      if (secondaryPreviewBadge) secondaryPreviewBadge.hidden = true;
       if (btnSecondaryMode) {
         btnSecondaryMode.classList.remove('active');
         btnSecondaryMode.title = t('preview');
@@ -11148,6 +11193,9 @@
       floatingToast.setAttribute('aria-hidden', 'true');
       floatingToast.style.bottom = '';
     }
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+    }
     if (statMessage && prevText && statMessage.textContent === prevText) {
       statMessage.textContent = '';
       statMessage.title = '';
@@ -11179,19 +11227,10 @@
 
   function syncFloatingToastOffset() {
     if (!floatingToast) return;
-    if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
-      const r = statusOverflowMenu.getBoundingClientRect();
-      if (r && r.height > 0) {
-        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-        return;
-      }
-    }
-    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden')) {
-      const r = cliFilterBar.getBoundingClientRect();
-      if (r && r.height > 0 && (window.innerHeight - r.top) < 220) {
-        floatingToast.style.bottom = `${Math.round(window.innerHeight - r.top + 10)}px`;
-        return;
-      }
+    const layout = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (layout && typeof layout.recalculate === 'function') {
+      layout.recalculate();
+      return;
     }
     floatingToast.style.bottom = '';
   }
@@ -11312,6 +11351,10 @@
           floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
           floatingToast.classList.add('hidden');
           floatingToast.setAttribute('aria-hidden', 'true');
+          floatingToast.style.bottom = '';
+          if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+            window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+          }
         }
       }
     }, duration || 2500);
@@ -12333,6 +12376,34 @@
     focusNote: () => { const ed = getActiveEditor(); if (ed) ed.focus(); }
   }) : null;
 
+  if (window.ChromeOverlay && window.ChromeOverlay.bottomLayout) {
+    const bl = window.ChromeOverlay.bottomLayout;
+    if (typeof bl.start === 'function') bl.start();
+    if (typeof bl.register === 'function') {
+      bl.register('floating-toast', {
+        priority: 40,
+        getEl: () => floatingToast,
+        isOpen: () => !!(floatingToast && !floatingToast.classList.contains('hidden'))
+      });
+      bl.register('inline-prompt-bar', {
+        priority: 10,
+        getEl: () => inlinePromptBar || document.getElementById('inline-prompt-bar'),
+        isOpen: () => {
+          const el = inlinePromptBar || document.getElementById('inline-prompt-bar');
+          return !!(el && !el.classList.contains('hidden') && el.classList.contains('panel-dock-bottom'));
+        }
+      });
+      bl.register('cli-filter-bar', {
+        priority: 10,
+        getEl: () => cliFilterBar || document.getElementById('cli-filter-bar'),
+        isOpen: () => {
+          const el = cliFilterBar || document.getElementById('cli-filter-bar');
+          return !!(el && !el.classList.contains('hidden'));
+        }
+      });
+    }
+  }
+
   // --- Zen Mode (Distraction-Free Focus): the permanent switch (Shift+F11). The text keeps its (wider) margins; the header and the
   // status bar stay away until the pointer waits at the top / bottom edge, focus goes into them (F6), a failure is reported or a
   // recording runs (js/chrome_overlay.js, css/chrome.css). An ordinary status message is not shown (it stays in the live region). ---
@@ -12661,6 +12732,12 @@
       console.warn('Failed to compute the target position for a panel bar:', err);
     }
     bar.classList.toggle('panel-dock-bottom', bottom);
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.recalculate === 'function') {
+      bl.recalculate();
+    } else if (typeof syncFloatingToastOffset === 'function') {
+      syncFloatingToastOffset();
+    }
   }
 
   // Ctrl+L / Ctrl+K: when focus leaves the bar (a click in the note, Tab away) it closes after a 0.4 s grace and a 0.2 s
@@ -13607,6 +13684,9 @@
     if (inlinePromptDiagramSetup) inlinePromptDiagramSetup.classList.add('hidden');
     if (inlinePromptDiagramScope) inlinePromptDiagramScope.classList.add('hidden');
     if (inlinePromptBar) inlinePromptBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+    }
     currentInlinePromptContext = null;
     syncInlineDiagramToggleUi();
     if (inlinePromptBarA11y) {
@@ -14944,6 +15024,9 @@
     }
     if (barVoice) barVoice.cancel('cmd');
     if (cliFilterBar) cliFilterBar.classList.add('hidden');
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+    }
     if (cliFilterPreview) {
       cliFilterPreview.classList.add('hidden');
       cliFilterPreview.textContent = '';
@@ -15373,6 +15456,9 @@ ${res.output || '(no output)'}
 
       resetCliFilterUI();
       if (cliFilterBar) cliFilterBar.classList.add('hidden');
+      if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+        window.ChromeOverlay.bottomLayout.notifyClose('cli-filter-bar');
+      }
     } catch (e) {
       const openErrorInNewTab = !config.cli || config.cli.openErrorInNewTab !== false;
 
@@ -17066,7 +17152,7 @@ OUTPUT FORMAT:
     if (isPreviewMode || !editor || !cursorAuraEl) return;
 
     // Only activate if active editor is focused or window has focus
-    if (document.activeElement !== editor && !document.hasFocus()) return;
+    if (!isEditorFocused(editor) && !document.hasFocus()) return;
 
     // Ensure cursorAuraEl is appended to the editor pane (above line-numbers and text)
     const targetPane = (isSplitMode && editor === editorSecondary) ? secondaryEditorPane : editorPane;
@@ -17126,7 +17212,8 @@ OUTPUT FORMAT:
   // Call it before focus moves into the search box.
   function getSearchSeed(allowWord) {
     const active = document.activeElement;
-    const inEditor = active === editorEl || (!!editorSecondary && active === editorSecondary);
+    const resolvedActive = resolveEditorHost(active);
+    const inEditor = resolvedActive === editorEl || (!!editorSecondary && resolvedActive === editorSecondary);
     if (!inEditor && window.getSelection) {
       const sel = window.getSelection();
       if (sel && !sel.isCollapsed && sel.anchorNode) {
@@ -17139,7 +17226,7 @@ OUTPUT FORMAT:
         }
       }
     }
-    const editor = inEditor ? active : getActiveEditor();
+    const editor = inEditor ? resolvedActive : getActiveEditor();
     // A hidden editor (the preview covers it) keeps a stale selection and caret: they are not what the user sees.
     if (!editor || editor.getClientRects().length === 0) return '';
     return window.ScrapQuote.searchSeed(editor.value, editor.selectionStart, editor.selectionEnd, allowWord);
@@ -17779,7 +17866,7 @@ OUTPUT FORMAT:
     const prevFocus = document.activeElement;
     replaceRangeWithUndo(editor, m.start, m.end, repVal);
     clearTimeout(autocompleteTimer); // the edit's input event asked for a ghost suggestion; a replacement is not typing
-    if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+    if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
     if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
     if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
     scheduleUpdateStatusBar();
@@ -17845,7 +17932,7 @@ OUTPUT FORMAT:
         const prevFocus = document.activeElement;
         replaceRangeWithUndo(editor, span.from, span.oldEnd, replaced.substring(span.from, span.newEnd));
         clearTimeout(autocompleteTimer);
-        if (prevFocus && prevFocus !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
+        if (prevFocus && prevFocus !== editor && resolveEditorHost(prevFocus) !== editor && typeof prevFocus.focus === 'function') prevFocus.focus();
       }
       if (target.tab) { target.tab.content = editor.value; target.tab.isDirty = true; renderTabs(); }
       if (editor === editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
@@ -18591,8 +18678,9 @@ OUTPUT FORMAT:
   // Global Keyboard Shortcuts
   window.addEventListener('keydown', (e) => {
     const isCtrl = e.ctrlKey || e.metaKey;
+    const targetEditor = resolveEditorHost(e.target);
     if (!isCtrl && !e.altKey && e.key && e.key.length === 1 &&
-        (e.target === editorEl || (editorSecondary && e.target === editorSecondary)) &&
+        (targetEditor === editorEl || (editorSecondary && targetEditor === editorSecondary)) &&
         !hasUnmodifiedCharShortcut()) {
       return;
     }
@@ -18683,17 +18771,19 @@ OUTPUT FORMAT:
     // Only from an editor: pressed in the find box (or anywhere else) no editor paste event follows, the flag would stay up for the
     // whole window and turn the next plain Ctrl+V into a special paste.
     if (isModStrict && e.shiftKey && !e.altKey && (e.key === 'v' || e.key === 'V') &&
-        (e.target === editorEl || (editorSecondary && e.target === editorSecondary))) {
+        (targetEditor === editorEl || (editorSecondary && targetEditor === editorSecondary))) {
       specialPasteArmedAt = Date.now();
     }
 
     // Direct clipboard & editing fallback for macOS webview if needed
     const activeEl = document.activeElement;
+    const activeEditor = resolveEditorHost(activeEl);
     const isEditable = activeEl && (activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'INPUT' || activeEl.isContentEditable);
 
     if (isModStrict && (e.key === 'a' || e.key === 'A') && isEditable) {
-      if (typeof activeEl.select === 'function') {
-        activeEl.select();
+      const selectTarget = activeEditor || activeEl;
+      if (typeof selectTarget.select === 'function') {
+        selectTarget.select();
         e.preventDefault();
         return;
       }
@@ -18714,41 +18804,41 @@ OUTPUT FORMAT:
     }
 
     // Line Operations (active only when editor is focused)
-    const isEditorActive = (activeEl === editorEl || activeEl === editorSecondary);
+    const isEditorActive = !!(activeEditor && (activeEditor === editorEl || activeEditor === editorSecondary));
     if (isEditorActive) {
       if (matchShortcut(e, config.shortcuts && config.shortcuts.moveLineUp)) {
         e.preventDefault();
-        executeMoveLine(activeEl, 'up');
+        executeMoveLine(activeEditor, 'up');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.moveLineDown)) {
         e.preventDefault();
-        executeMoveLine(activeEl, 'down');
+        executeMoveLine(activeEditor, 'down');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.duplicateLineUp)) {
         e.preventDefault();
-        executeDuplicateLine(activeEl, 'up');
+        executeDuplicateLine(activeEditor, 'up');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.duplicateLineDown)) {
         e.preventDefault();
-        executeDuplicateLine(activeEl, 'down');
+        executeDuplicateLine(activeEditor, 'down');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.deleteLine)) {
         e.preventDefault();
-        executeDeleteLine(activeEl);
+        executeDeleteLine(activeEditor);
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.insertLineBelow)) {
         e.preventDefault();
-        executeInsertLine(activeEl, 'below');
+        executeInsertLine(activeEditor, 'below');
         return;
       }
       if (matchShortcut(e, config.shortcuts && config.shortcuts.insertLineAbove)) {
         e.preventDefault();
-        executeInsertLine(activeEl, 'above');
+        executeInsertLine(activeEditor, 'above');
         return;
       }
       // Result blocks: next / previous / copy / delete / confirm (all unassigned until the user gives them a key).
@@ -18763,7 +18853,7 @@ OUTPUT FORMAT:
       if (matchShortcut(e, config.shortcuts && config.shortcuts.commentToggle)) {
         if (e.isComposing || e.keyCode === 229) return;
         e.preventDefault();
-        if (!e.repeat) executeToggleComment(activeEl);
+        if (!e.repeat) executeToggleComment(activeEditor);
         return;
       }
 
@@ -18775,7 +18865,7 @@ OUTPUT FORMAT:
             const act = MARKDOWN_FORMAT_ACTIONS[i];
             if (matchShortcut(e, sc[act])) {
               e.preventDefault();
-              if (!e.repeat) executeMarkdownFormat(activeEl, act);
+              if (!e.repeat) executeMarkdownFormat(activeEditor, act);
               return;
             }
           }
@@ -20468,9 +20558,11 @@ OUTPUT FORMAT:
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
+    const isTabsTop = !!(document.body && document.body.classList.contains('tabs-top'));
     const overflowed = [];
     overflowedRaw.forEach((srcBtn) => {
-      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || srcBtn.classList.contains('layout-hidden')) return;
+      const forcedVisible = isTabsTop && srcBtn && (srcBtn.id === 'btn-new-file' || srcBtn.id === 'btn-open-file');
+      if (!srcBtn || !srcBtn.id || srcBtn.classList.contains('hidden') || (srcBtn.classList.contains('layout-hidden') && !forcedVisible)) return;
       if (seenIds.has(srcBtn.id)) return;
       seenIds.add(srcBtn.id);
       overflowed.push(srcBtn);
@@ -20548,7 +20640,7 @@ OUTPUT FORMAT:
       : [];
     syncHeaderOverflowUpdateBadge();
     if (isHeaderOverflowOpen()) {
-      if (!overflowed.length && !layoutHidden.length) {
+      if (!overflowed.length) {
         closeHeaderOverflowMenu(false);
       } else {
         populateHeaderOverflowMenu();
@@ -20632,10 +20724,6 @@ OUTPUT FORMAT:
     'btn-secondary-print',
     'btn-secondary-agent',
     'btn-pty-loop-stop',
-    'btn-pty-link-to-left',
-    'btn-pty-done-next',
-    'btn-pty-sleep',
-    'btn-pty-relay',
     'btn-pty-mermaid-preview',
     'btn-pty-copy-to-left',
     'btn-pty-summarize-to-left'
@@ -20784,7 +20872,47 @@ OUTPUT FORMAT:
     }
   }
   bindSecondaryOverflowAndResize();
-  window.addEventListener('resize', () => syncSecondaryPaneCompact(), { passive: true });
+
+  let lastStatusBarInsetPx = null;
+  function syncStatusBarInset(explicitHeight) {
+    const root = document.documentElement;
+    const sb = document.getElementById('status-bar');
+    if (!root || !root.style || !sb) return;
+    const vw = window.innerWidth || root.clientWidth || 0;
+    let nextPx = null;
+    if (vw > 0 && vw <= 520) {
+      const h = (typeof explicitHeight === 'number' && Number.isFinite(explicitHeight))
+        ? Math.ceil(explicitHeight)
+        : Math.ceil(typeof sb.getBoundingClientRect === 'function' ? sb.getBoundingClientRect().height : (sb.offsetHeight || 0));
+      if (h > 32) nextPx = h;
+    }
+    if (nextPx === lastStatusBarInsetPx) return;
+    lastStatusBarInsetPx = nextPx;
+    if (nextPx !== null) {
+      root.style.setProperty('--ov-inset-bottom', `${nextPx}px`);
+    } else {
+      root.style.removeProperty('--ov-inset-bottom');
+    }
+  }
+  const statusBarForInset = document.getElementById('status-bar');
+  if (statusBarForInset && typeof ResizeObserver === 'function') {
+    const statusBarResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries && entries[0];
+      const box = entry && entry.borderBoxSize && entry.borderBoxSize[0];
+      const h = box && typeof box.blockSize === 'number'
+        ? box.blockSize
+        : (entry && entry.contentRect ? entry.contentRect.height : undefined);
+      syncStatusBarInset(h);
+    });
+    statusBarResizeObserver.observe(statusBarForInset);
+  }
+  syncStatusBarInset();
+
+  window.addEventListener('resize', () => {
+    syncSecondaryPaneCompact();
+    if (isSplitMode) syncSplitOrientation();
+    syncStatusBarInset();
+  }, { passive: true });
 
   function renderStatusOverflowMenu() {
     if (!statusOverflowMenu) return;
@@ -21017,22 +21145,53 @@ OUTPUT FORMAT:
 
   let statusOverflowController = null;
   if (statOverflowBtn && statusOverflowMenu) {
+    const closeStatusOverflow = () => {
+      if (statusOverflowController) {
+        statusOverflowController.close({ focus: false });
+      } else if (!statusOverflowMenu.classList.contains('hidden')) {
+        statusOverflowMenu.classList.add('hidden');
+        statOverflowBtn.setAttribute('aria-expanded', 'false');
+        syncFloatingToastOffset();
+      }
+    };
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (bl && typeof bl.register === 'function') {
+      bl.register('status-overflow-menu', {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => statusOverflowMenu,
+        isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
+        close: closeStatusOverflow,
+        baseBottom: (liveBottom) => {
+          const r = statOverflowBtn.getBoundingClientRect();
+          const minBottom = (liveBottom || 0) + 6;
+          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+        }
+      });
+    }
     const positionStatusOverflow = () => {
       if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
         statusOverflowController.close({ focus: false });
         return;
       }
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statOverflowBtn.getBoundingClientRect();
       statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      statusOverflowMenu.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+      statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
       syncFloatingToastOffset();
     };
     if (window.A11y && typeof window.A11y.bindPopover === 'function') {
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
-        onOpen: () => renderStatusOverflowMenu(),
-        onClose: () => syncFloatingToastOffset(),
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
+          renderStatusOverflowMenu();
+        },
+        onClose: () => {
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
+        },
         position: positionStatusOverflow
       });
     } else {
@@ -21040,6 +21199,7 @@ OUTPUT FORMAT:
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
         if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
           renderStatusOverflowMenu();
           positionStatusOverflow();
           statusOverflowMenu.classList.remove('hidden');
@@ -21048,7 +21208,8 @@ OUTPUT FORMAT:
         } else {
           statusOverflowMenu.classList.add('hidden');
           statOverflowBtn.setAttribute('aria-expanded', 'false');
-          syncFloatingToastOffset();
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+          else syncFloatingToastOffset();
         }
       };
     }
@@ -25644,8 +25805,9 @@ OUTPUT FORMAT:
   // itself (a drag anywhere else - the tab bar, the header - falls through to the old
   // "open as a new tab" behavior).
   function editorUnderPointer(e) {
-    if (e.target === editorEl) return editorEl;
-    if (editorSecondary && e.target === editorSecondary) return editorSecondary;
+    const resolved = resolveEditorHost(e.target);
+    if (resolved === editorEl) return editorEl;
+    if (editorSecondary && resolved === editorSecondary) return editorSecondary;
     return null;
   }
 
@@ -26149,7 +26311,7 @@ OUTPUT FORMAT:
     const focusEditorAtEnd = (onlyIfIdle) => {
       if (!editorEl || isPreviewMode) return;
       if (onlyIfIdle && isSplitMode && activePane === 'secondary') return;
-      if (onlyIfIdle && document.activeElement && document.activeElement !== document.body && document.activeElement !== editorEl) {
+      if (onlyIfIdle && document.activeElement && document.activeElement !== document.body && !isEditorFocused(editorEl)) {
         return;
       }
       const endPos = editorEl.value.length;

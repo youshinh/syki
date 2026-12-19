@@ -23,7 +23,7 @@ export const waitShown = (s, id, opts) => s.waitFor(`(function () { var e = docu
 
 export const waitHidden = (s, id, opts) => s.waitFor(`(function () { var e = document.getElementById(${q(id)}); return !e || e.classList.contains('hidden'); })()`, opts);
 
-export const waitFocus = (s, id, opts) => s.waitFor(`!!document.activeElement && document.activeElement.id === ${q(id)}`, opts);
+export const waitFocus = (s, id, opts) => s.waitFor(`(function () { var a = document.activeElement; if (!a) return false; if (a.id === ${q(id)}) return true; var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null; return !!(r && r.id === ${q(id)}); })()`, opts);
 
 export const textOf = (s, id) => s.ev(`(function () { var e = document.getElementById(${q(id)}); return e ? e.textContent : null; })()`);
 

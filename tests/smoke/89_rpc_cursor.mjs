@@ -12,7 +12,9 @@ const LONG = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join('\n');
 
 const live = (s) => s.ev(`(function () {
   var e = document.getElementById('editor');
-  return { start: e.selectionStart, end: e.selectionEnd, focus: document.activeElement ? (document.activeElement.id || document.activeElement.tagName) : '', scrollTop: e.scrollTop };
+  var a = document.activeElement;
+  var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null;
+  return { start: e.selectionStart, end: e.selectionEnd, focus: (r && r.id) || (a ? (a.id || a.tagName) : ''), scrollTop: e.scrollTop };
 })()`);
 
 const activeId = (s) => s.ev('window.__explore.state().activeTabId');
@@ -115,7 +117,7 @@ export default {
     t.step('focus:true takes the focus into the editor');
     r = await rpc(s, `setCursor(${JSON.stringify(A)}, 6, 10, { focus: true })`);
     assert.deepEqual([r.ok.start, r.ok.end], [6, 10]);
-    await s.waitFor("document.activeElement && document.activeElement.id === 'editor'");
+    await s.waitFor("((window.VirtualEditor ? window.VirtualEditor.resolveEditorElement(document.activeElement) : document.activeElement) || {}).id === 'editor'");
     l = await live(s);
     assert.deepEqual([l.start, l.end], [6, 10]);
 
@@ -161,7 +163,7 @@ export default {
     r = await rpc(s, `setCursor(${JSON.stringify(B)}, 2, 6, { focus: true })`);
     assert.deepEqual([r.ok.start, r.ok.end], [2, 6]);
     assert.equal(await activeId(s), B, 'the tab was brought forward');
-    await s.waitFor("document.activeElement && document.activeElement.id === 'editor'");
+    await s.waitFor("((window.VirtualEditor ? window.VirtualEditor.resolveEditorElement(document.activeElement) : document.activeElement) || {}).id === 'editor'");
     l = await live(s);
     assert.deepEqual([l.start, l.end], [2, 6]);
   }

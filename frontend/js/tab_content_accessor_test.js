@@ -32,6 +32,7 @@ const CORE_FN_SOURCES = extractFunctionSources(APP_SRC, [
   'function normalizeSessionTabs(',
   'function afterRpcTabEdit(',
   'function writeTabText(',
+  'function applyHydratedDiskContent(',
   'function reconcileWithDisk(',
 ]);
 
@@ -200,6 +201,7 @@ function createHarness(opts = {}) {
     tabs: [],
     activeTabId: null,
     secondaryTabId: null,
+    secondaryPaneSeq: 0,
     tabCounter: 1,
     isSplitMode: false,
     secondaryViewMode: 'editor',

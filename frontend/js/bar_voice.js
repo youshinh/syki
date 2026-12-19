@@ -532,7 +532,7 @@
       if (err) { finish(a.id, t('barVoiceFailed', { error: formatFailure(err, a.cfg) }), 'error', { recovery: true }); return true; }
       const bar = bars[a.id];
       const said = String(text || '').trim();
-      if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error'); return true; }
+      if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
       if (a.timer) { clearT(a.timer); a.timer = null; }
       if (bar) bar.lastPayload = null;
       if (bar && bar.input) insertText(bar.input, said);
@@ -554,8 +554,17 @@
       if (!hasFocus || (start === 0 && end === 0 && v.length > 0)) { start = v.length; end = v.length; } // not being typed in: after the text
       const before = v.slice(0, start);
       const after = v.slice(end);
-      const lead = before && !/\s$/.test(before) ? ' ' : '';
-      const tail = after && !/^\s/.test(after) ? ' ' : '';
+      const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303F\u3040-\u309F\u30A0-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+      function needsSpaceBetween(left, right) {
+        if (!left || !right) return false;
+        const a = left[left.length - 1];
+        const b = right[0];
+        if (/\s/.test(a) || /\s/.test(b)) return false;
+        if (CJK_OR_FULLWIDTH_RE.test(a) || CJK_OR_FULLWIDTH_RE.test(b)) return false;
+        return true;
+      }
+      const lead = needsSpaceBetween(before, said) ? ' ' : '';
+      const tail = needsSpaceBetween(said, after) ? ' ' : '';
       input.value = before + lead + said + tail + after;
       const caret = (before + lead + said).length;
       try { input.setSelectionRange(caret, caret); } catch (e) { /* ignore */ }
