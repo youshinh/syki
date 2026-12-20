@@ -5908,6 +5908,9 @@
 
     const body = document.createElement('div');
     body.className = 'agent-mermaid-body markdown-body' + (blocks.length > 1 ? ' multi' : '');
+    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+      window.A11y.makeScrollableRegion(body, t('agentMermaidBodyLabel', 'Mermaid diagram preview'));
+    }
     overlay.appendChild(body);
     secondaryAgentPane.appendChild(overlay);
 
@@ -5997,6 +6000,9 @@
         head.appendChild(oneInsert);
         const svgWrap = document.createElement('div');
         svgWrap.className = 'agent-mermaid-card-svg';
+        if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+          window.A11y.makeScrollableRegion(svgWrap, t('agentMermaidCardRegionLabel', { index: i + 1 }));
+        }
         card.appendChild(head);
         card.appendChild(svgWrap);
         body.appendChild(card);
@@ -9435,6 +9441,9 @@
 
     const body = document.createElement('div');
     body.className = 'modal-body ai-activity-modal-body';
+    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+      window.A11y.makeScrollableRegion(body, t('aiHistoryLogRegionLabel', 'AI activity log entries'));
+    }
 
     const renderList = (items) => {
       body.innerHTML = '';

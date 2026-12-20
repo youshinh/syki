@@ -1115,6 +1115,18 @@
     return '';
   }
 
+  function makeScrollableRegion(el, label) {
+    if (!el || typeof el.setAttribute !== 'function') return el;
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('role', 'region');
+    el.setAttribute('data-a11y-scroll-region', '1');
+    if (label != null) {
+      const text = String(label).trim();
+      if (text) el.setAttribute('aria-label', text);
+    }
+    return el;
+  }
+
   // Shared preview accessibility helper for both #preview-pane and #secondary-preview-pane.
   // Applies static tabindex="0" to scrollable code blocks and .mermaid-card-body containers
   // without synchronous layout reads, removes duplicate tabindex on pre.mermaid-card, and
@@ -1218,6 +1230,7 @@
     buildHtmlPreviewTitle: buildHtmlPreviewTitle,
     enhancePreviewRoot: enhancePreviewRoot,
     refreshPreviewAccessibility: refreshPreviewAccessibility,
+    makeScrollableRegion: makeScrollableRegion,
     nextTrapIndex: nextTrapIndex,
     neighbourIndex: neighbourIndex,
     trapTab: trapTab,
