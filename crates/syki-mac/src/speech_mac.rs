@@ -44,7 +44,6 @@ use syki_core::speech::voice_cache::{
     resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
     save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
 };
-use syki_core::storage::atomic::write_atomic_bytes;
 
 static INSTALL_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 static INSTALL_CANCEL: AtomicBool = AtomicBool::new(false);
@@ -1404,12 +1403,12 @@ fn transcribe_cloud_via_curl(
 
     let (url, body) = if use_interactions {
         (
-            build_interactions_url(&base),
+            build_interactions_url(base),
             build_interactions_transcription_body(&model, clean_b64, mime_clean, cfg),
         )
     } else {
         (
-            build_generate_content_url(&base, &model),
+            build_generate_content_url(base, &model),
             build_generate_content_transcription_body(&model, clean_b64, mime_clean, cfg),
         )
     };

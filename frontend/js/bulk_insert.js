@@ -132,7 +132,6 @@
 
     const doc = editor.ownerDocument || o.doc || global.document;
     const isFocused = !!(doc && typeof doc.execCommand === 'function' && doc.activeElement === editor);
-    const expected = (useHtml && hasVal) ? before.slice(0, s) + text + before.slice(e) : null;
 
     editor.__sykiBulkInsertAtomic = true;
     editor.__sykiBulkInsertSelBefore = selBefore;
@@ -165,8 +164,6 @@
           if (ok) {
             if (!hasVal) {
               usedExec = true;
-            } else if (useHtml) {
-              if (editor.value === expected) usedExec = true;
             } else if (verifyTextExecFidelity(before, editor.value, len, s, e, text)) {
               usedExec = true;
             }
@@ -178,7 +175,7 @@
         if (hasSetRangeText && (!hasVal || editor.value === before)) {
           editor.setRangeText(text, s, e, 'end');
         } else if (hasVal) {
-          editor.value = expected !== null ? expected : (before.slice(0, s) + text + before.slice(e));
+          editor.value = before.slice(0, s) + text + before.slice(e);
         }
       }
 
