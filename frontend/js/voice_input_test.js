@@ -2731,7 +2731,7 @@ function rescueAnchor(id) {
         const splitCalls = [];
         global.SykiBridge = {
           t: (key) => 'T:' + key,
-          showMessage: (text, ms) => messages.push([text, ms]),
+          showMessage: (text, ms, opts) => messages.push([text, ms, opts]),
           isEditorVisible: () => true,
           getActiveEditor: () => editor,
           getTabIdForEditor: () => 'tab-fault',
@@ -2767,6 +2767,7 @@ function rescueAnchor(id) {
           hasBufferedAudio: true
         });
         assert.strictEqual(messages.at(-1)[0], 'T:voiceMeetingFaultDegraded');
+        assert.strictEqual(messages.at(-1)[2] && messages.at(-1)[2].important, true, 'fallback degraded fault toast sets important: true');
         assert.strictEqual(global.VoiceInput.isRecording(), true, 'degraded fault keeps recording active');
         assert.strictEqual(timerBefore.cleared, false, 'degraded fault keeps timer running');
 
@@ -2782,6 +2783,7 @@ function rescueAnchor(id) {
           hasBufferedAudio: true
         });
         assert.strictEqual(messages.at(-1)[0], 'T:voiceMeetingFaultStopped');
+        assert.strictEqual(messages.at(-1)[2] && messages.at(-1)[2].important, true, 'fallback stopped fault toast sets important: true');
         assert.strictEqual(timerBefore.cleared, true, 'stopped fault halts the recording timer');
         assert.strictEqual(global.VoiceInput.isRecording(), true, 'stopped fault keeps stop/split recovery available');
 
@@ -3616,6 +3618,121 @@ function rescueAnchor(id) {
       global.VoiceProfiles = prevVP;
     }
     console.log('PASS: isMeetingCachePath, post-restart meeting retry, consecutive partial failures, user-edited partial text, and cache cleanup all pass.');
+  }
+
+  // 23. __onMeetingFault routes to single surface: visible #stat-recording .rec-warn (no toast), else important toast fallback when hidden or missing .rec-warn.
+  {
+    const makeHost = (includeWarn) => {
+      const parts = {};
+      const part = (sel) => {
+        if (!includeWarn && sel === '.rec-warn') return null;
+        return parts[sel] || (parts[sel] = {
+          textContent: '', title: '', attrs: {}, listeners: {},
+          setAttribute(k, v) { this.attrs[k] = v; },
+          addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+        });
+      };
+      const host = {
+        hidden: false,
+        classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
+        classList: {
+          add: (c) => host.classes.add(c),
+          remove: (c) => host.classes.delete(c),
+          toggle: (c, f) => { if (f) host.classes.add(c); else host.classes.delete(c); },
+          contains: (c) => host.classes.has(c)
+        },
+        setAttribute: (k, v) => { host.attrs[k] = v; },
+        addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
+        querySelector: (sel) => part(sel),
+        part
+      };
+      return host;
+    };
+
+    const realGet = global.document.getElementById;
+    try {
+      // 21a. Visible #stat-recording with .rec-warn -> updates inline warning, emits zero toasts.
+      const visibleHost = makeHost(true);
+      global.document.getElementById = (id) => (id === 'stat-recording' ? visibleHost : null);
+      const visibleMsgs = [];
+      makeBridge({
+        getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+        showMessage: (text, ms, opts) => visibleMsgs.push({ text, ms, opts })
+      });
+      global.backend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+        startMeetingRecording: () => Promise.resolve(JSON.stringify({ loopback: true, microphone: true })),
+        abortMeetingRecording: () => {}
+      };
+
+      await VI.start();
+      assert.strictEqual(visibleHost.classes.has('hidden'), false, '#stat-recording is visible during meeting recording');
+      visibleMsgs.length = 0;
+
+      global.__onMeetingFault({ stream: 'microphone', error: 'mic unplugged', degraded: true, stopped: false, microphoneLive: false });
+      assert.strictEqual(visibleHost.part('.rec-warn').textContent, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(visibleHost.classes.has('is-warning'), true);
+      assert.strictEqual(visibleHost.title, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(visibleMsgs.length, 0, 'visible #stat-recording suppresses degraded fault toast');
+
+      global.__onMeetingFault({ stream: 'loopback', error: 'all devices lost', degraded: false, stopped: true });
+      assert.strictEqual(visibleHost.part('.rec-warn').textContent, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(visibleHost.classes.has('is-warning'), true);
+      assert.strictEqual(visibleHost.title, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(visibleMsgs.length, 0, 'visible #stat-recording suppresses stopped fault toast');
+      global.VoiceInput.abort();
+
+      // 21b. Hidden #stat-recording (.hidden class or hidden property) -> falls back to important toast.
+      const hiddenHost = makeHost(true);
+      global.document.getElementById = (id) => (id === 'stat-recording' ? hiddenHost : null);
+      const hiddenMsgs = [];
+      makeBridge({
+        getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+        showMessage: (text, ms, opts) => hiddenMsgs.push({ text, ms, opts })
+      });
+
+      await VI.start();
+      hiddenMsgs.length = 0;
+      hiddenHost.classes.add('hidden');
+      global.__onMeetingFault({ stream: 'microphone', error: 'mic lost', degraded: true, stopped: false });
+      assert.strictEqual(hiddenMsgs.length, 1, 'hidden (.hidden) #stat-recording falls back to degraded fault toast');
+      assert.strictEqual(hiddenMsgs[0].text, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(hiddenMsgs[0].opts && hiddenMsgs[0].opts.important, true, 'hidden-host degraded toast sets important: true');
+      assert.strictEqual(hiddenHost.part('.rec-warn').textContent, '', 'hidden host .rec-warn is not mutated');
+
+      hiddenHost.classes.delete('hidden');
+      hiddenHost.hidden = true;
+      global.__onMeetingFault({ stream: 'loopback', error: 'devices lost', degraded: false, stopped: true });
+      assert.strictEqual(hiddenMsgs.length, 2, 'hidden (hidden=true) #stat-recording falls back to stopped fault toast');
+      assert.strictEqual(hiddenMsgs[1].text, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(hiddenMsgs[1].opts && hiddenMsgs[1].opts.important, true, 'hidden-host stopped toast sets important: true');
+      global.VoiceInput.abort();
+
+      // 21c. #stat-recording without .rec-warn -> falls back to important toast.
+      const noWarnHost = makeHost(false);
+      global.document.getElementById = (id) => (id === 'stat-recording' ? noWarnHost : null);
+      const noWarnMsgs = [];
+      makeBridge({
+        getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+        showMessage: (text, ms, opts) => noWarnMsgs.push({ text, ms, opts })
+      });
+
+      await VI.start();
+      noWarnMsgs.length = 0;
+      global.__onMeetingFault({ stream: 'microphone', error: 'mic lost', degraded: true, stopped: false });
+      assert.strictEqual(noWarnMsgs.length, 1, '#stat-recording lacking .rec-warn falls back to degraded fault toast');
+      assert.strictEqual(noWarnMsgs[0].text, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(noWarnMsgs[0].opts && noWarnMsgs[0].opts.important, true, 'no-.rec-warn degraded toast sets important: true');
+
+      global.__onMeetingFault({ stream: 'loopback', error: 'devices lost', degraded: false, stopped: true });
+      assert.strictEqual(noWarnMsgs.length, 2, '#stat-recording lacking .rec-warn falls back to stopped fault toast');
+      assert.strictEqual(noWarnMsgs[1].text, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(noWarnMsgs[1].opts && noWarnMsgs[1].opts.important, true, 'no-.rec-warn stopped toast sets important: true');
+      global.VoiceInput.abort();
+    } finally {
+      global.document.getElementById = realGet;
+    }
+    console.log('PASS: __onMeetingFault routes to single surface (#stat-recording .rec-warn or important toast fallback).');
   }
 
   restore();

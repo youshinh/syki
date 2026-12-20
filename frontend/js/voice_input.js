@@ -419,6 +419,7 @@
   // What went wrong with a recording or its text. In Zen mode an ordinary message is not shown, but these are failures: the status bar is
   // called back for them (showMessage's { important: true }; chrome_overlay.js). Guidance such as "put the cursor in a note first" is not.
   const FAILURE_KEYS = ['voiceBarBusy', 'voiceMicBlocked', 'voiceMicNotFound', 'voiceMicBusy', 'voiceMicDenied', 'voiceMeetingFailed', 'voiceMeetingNoMic',
+    'voiceMeetingFaultStopped', 'voiceMeetingFaultDegraded',
     'voiceTranscribeUnavailable', 'voiceTranscribeTimeout', 'voiceTranscribeFailed', 'voiceEditFailed', 'voiceRefineFailed', 'voiceCacheMissing', 'voiceKeepFailed', 'voiceDiscardFailed'];
 
   function toast(bridge, key, params, durationMs, extraOpts) {
@@ -1787,6 +1788,21 @@
     if (recording) stop(); else start(opts);
   }
 
+  function surfaceMeetingFaultInline(warnMsg) {
+    if (!indicatorHost) return false;
+    const isHidden = !!indicatorHost.hidden ||
+      !!(indicatorHost.classList && typeof indicatorHost.classList.contains === 'function' && indicatorHost.classList.contains('hidden'));
+    if (isHidden) return false;
+    const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
+    if (!warnEl) return false;
+    warnEl.textContent = warnMsg;
+    if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
+      indicatorHost.classList.add('is-warning');
+    }
+    indicatorHost.title = warnMsg;
+    return true;
+  }
+
   global.__onMeetingFault = function (payload) {
     if (!payload || !recording || !meetingMode) return;
     const bridge = global.SykiBridge;
@@ -1799,30 +1815,18 @@
       meetingFaulted = true;
       if (indicatorTimer) { global.clearInterval(indicatorTimer); indicatorTimer = null; }
       const warnMsg = tr(bridge, 'voiceMeetingFaultStopped', { error: detail });
-      if (indicatorHost) {
-        const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
-        if (warnEl) warnEl.textContent = warnMsg;
-        if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
-          indicatorHost.classList.add('is-warning');
-        }
-        indicatorHost.title = warnMsg;
+      if (!surfaceMeetingFaultInline(warnMsg)) {
+        toast(bridge, 'voiceMeetingFaultStopped', { error: detail }, ERROR_TOAST_MS * 2);
       }
-      toast(bridge, 'voiceMeetingFaultStopped', { error: detail }, ERROR_TOAST_MS * 2);
       notifyState();
       return;
     }
 
     if (degraded) {
       const warnMsg = tr(bridge, 'voiceMeetingFaultDegraded', { error: detail });
-      if (indicatorHost) {
-        const warnEl = indicatorHost.querySelector && indicatorHost.querySelector('.rec-warn');
-        if (warnEl) warnEl.textContent = warnMsg;
-        if (indicatorHost.classList && typeof indicatorHost.classList.add === 'function') {
-          indicatorHost.classList.add('is-warning');
-        }
-        indicatorHost.title = warnMsg;
+      if (!surfaceMeetingFaultInline(warnMsg)) {
+        toast(bridge, 'voiceMeetingFaultDegraded', { error: detail }, ERROR_TOAST_MS * 2);
       }
-      toast(bridge, 'voiceMeetingFaultDegraded', { error: detail }, ERROR_TOAST_MS * 2);
     }
   };
 
