@@ -796,13 +796,19 @@
         if (deps.refreshPluginsHub) deps.refreshPluginsHub();
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
-      setTimeout(() => {
+      const focusInitialTab = () => {
+        if (settingsModal && settingsModal.classList && settingsModal.classList.contains('hidden')) return;
         const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
           (b) => b && b.classList && b.classList.contains('active')
         );
         const target = shown || tabBtnGeneral;
-        if (target) target.focus();
-      }, 50);
+        if (target && typeof target.focus === 'function') target.focus();
+      };
+      if (typeof queueMicrotask === 'function') {
+        queueMicrotask(focusInitialTab);
+      } else {
+        Promise.resolve().then(focusInitialTab);
+      }
     }
 
     function close() {
