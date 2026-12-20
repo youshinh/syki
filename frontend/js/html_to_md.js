@@ -657,11 +657,17 @@
   function hasStructure(html) {
     if (!html) return false;
     const s = String(html);
-    const cells = (s.match(/<t[dh](?=[\s>/])/gi) || []).length;
+    let hasTwoCells = null;
     const re = new RegExp(STRUCTURE_SRC, 'gi');
     let m;
     while ((m = re.exec(s))) {
-      if (m[1].toLowerCase() === 'table' && cells <= 1) continue;
+      if (m[1].toLowerCase() === 'table') {
+        if (hasTwoCells === null) {
+          const cellRe = /<t[dh](?=[\s>/])/gi;
+          hasTwoCells = cellRe.exec(s) !== null && cellRe.exec(s) !== null;
+        }
+        if (!hasTwoCells) continue;
+      }
       return true;
     }
     return false;
