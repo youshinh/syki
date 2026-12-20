@@ -407,6 +407,83 @@ steps:
     /(?:id-token|attestations):\s*write/,
     'commit-perf-history must not grant id-token or attestations write permissions'
   );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /^    if:[^\r\n]*secrets\./m,
+    'commit-perf-history must not reference secrets.* in job-level if:'
+  );
+  const perfPreflightIdx = commitPerfBlock.indexOf('id: check-app-creds');
+  const perfTokenIdx = commitPerfBlock.indexOf('actions/create-github-app-token@');
+  assert.ok(perfPreflightIdx !== -1, 'commit-perf-history must define id: check-app-creds step');
+  assert.ok(
+    perfTokenIdx !== -1 && perfPreflightIdx < perfTokenIdx,
+    'commit-perf-history must run check-app-creds before actions/create-github-app-token'
+  );
+  const perfPreflightMatch =
+    /^      - name: .+\r?\n        id: check-app-creds\r?\n([\s\S]*?)(?=\r?\n      - name:)/m.exec(
+      commitPerfBlock
+    );
+  assert.ok(perfPreflightMatch, 'commit-perf-history must define a check-app-creds preflight step');
+  const perfPreflightBlock = perfPreflightMatch[1];
+  assert.match(
+    perfPreflightBlock,
+    /shell:\s*bash\b/,
+    'commit-perf-history check-app-creds must use bash'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /BOT_APP_ID:\s*\$\{\{\s*vars\.BOT_APP_ID \|\| secrets\.BOT_APP_ID\s*\}\}/,
+    'commit-perf-history check-app-creds must pass BOT_APP_ID via env'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /BOT_APP_PRIVATE_KEY:\s*\$\{\{\s*secrets\.BOT_APP_PRIVATE_KEY\s*\}\}/,
+    'commit-perf-history check-app-creds must pass BOT_APP_PRIVATE_KEY via env'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /configured=true.*GITHUB_OUTPUT/,
+    'commit-perf-history check-app-creds must write configured=true to GITHUB_OUTPUT'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /configured=false.*GITHUB_OUTPUT/,
+    'commit-perf-history check-app-creds must write configured=false to GITHUB_OUTPUT'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /::warning::[^\r\n]*BOT_APP_ID[^\r\n]*BOT_APP_PRIVATE_KEY/,
+    'commit-perf-history check-app-creds must emit a ::warning:: naming BOT_APP_ID and BOT_APP_PRIVATE_KEY'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /GITHUB_STEP_SUMMARY/,
+    'commit-perf-history check-app-creds must write a setup notice to GITHUB_STEP_SUMMARY'
+  );
+  assert.doesNotMatch(
+    perfPreflightBlock,
+    /echo[^\r\n]*\$\{?(?:BOT_APP_ID|BOT_APP_PRIVATE_KEY|bot_app_id|bot_app_private_key)\b/,
+    'commit-perf-history check-app-creds must never echo credential values'
+  );
+  for (const gatedStep of [
+    'Generate GitHub App Token',
+    'Checkout',
+    'Setup Node.js',
+    'Download Perf Artifacts',
+    'Record Perf History via PR',
+  ]) {
+    const escaped = gatedStep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stepMatch = new RegExp(
+      `^      - name: ${escaped}\\r?\\n([\\s\\S]*?)(?=\\r?\\n      - name:|(?![\\s\\S]))`,
+      'm'
+    ).exec(commitPerfBlock);
+    assert.ok(stepMatch, `commit-perf-history must define step '${gatedStep}'`);
+    assert.match(
+      stepMatch[1],
+      /^        if:\s*steps\.check-app-creds\.outputs\.configured == 'true'$/m,
+      `commit-perf-history step '${gatedStep}' must be gated on steps.check-app-creds.outputs.configured == 'true'`
+    );
+  }
   assert.match(
     commitPerfBlock,
     /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
@@ -599,6 +676,82 @@ steps:
     /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+pull-requests:\s*write/,
     'commit-autotune must grant pull-requests: write'
   );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /^    if:[^\r\n]*secrets\./m,
+    'commit-autotune must not reference secrets.* in job-level if:'
+  );
+  const autotunePreflightIdx = commitAutotuneBlock.indexOf('id: check-app-creds');
+  const autotuneTokenIdx = commitAutotuneBlock.indexOf('actions/create-github-app-token@');
+  assert.ok(autotunePreflightIdx !== -1, 'commit-autotune must define id: check-app-creds step');
+  assert.ok(
+    autotuneTokenIdx !== -1 && autotunePreflightIdx < autotuneTokenIdx,
+    'commit-autotune must run check-app-creds before actions/create-github-app-token'
+  );
+  const autotunePreflightMatch =
+    /^      - name: .+\r?\n        id: check-app-creds\r?\n([\s\S]*?)(?=\r?\n      - name:)/m.exec(
+      commitAutotuneBlock
+    );
+  assert.ok(autotunePreflightMatch, 'commit-autotune must define a check-app-creds preflight step');
+  const autotunePreflightBlock = autotunePreflightMatch[1];
+  assert.match(
+    autotunePreflightBlock,
+    /shell:\s*bash\b/,
+    'commit-autotune check-app-creds must use bash'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /BOT_APP_ID:\s*\$\{\{\s*vars\.BOT_APP_ID \|\| secrets\.BOT_APP_ID\s*\}\}/,
+    'commit-autotune check-app-creds must pass BOT_APP_ID via env'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /BOT_APP_PRIVATE_KEY:\s*\$\{\{\s*secrets\.BOT_APP_PRIVATE_KEY\s*\}\}/,
+    'commit-autotune check-app-creds must pass BOT_APP_PRIVATE_KEY via env'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /configured=true.*GITHUB_OUTPUT/,
+    'commit-autotune check-app-creds must write configured=true to GITHUB_OUTPUT'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /configured=false.*GITHUB_OUTPUT/,
+    'commit-autotune check-app-creds must write configured=false to GITHUB_OUTPUT'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /::warning::[^\r\n]*BOT_APP_ID[^\r\n]*BOT_APP_PRIVATE_KEY/,
+    'commit-autotune check-app-creds must emit a ::warning:: naming BOT_APP_ID and BOT_APP_PRIVATE_KEY'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /GITHUB_STEP_SUMMARY/,
+    'commit-autotune check-app-creds must write a setup notice to GITHUB_STEP_SUMMARY'
+  );
+  assert.doesNotMatch(
+    autotunePreflightBlock,
+    /echo[^\r\n]*\$\{?(?:BOT_APP_ID|BOT_APP_PRIVATE_KEY|bot_app_id|bot_app_private_key)\b/,
+    'commit-autotune check-app-creds must never echo credential values'
+  );
+  for (const gatedStep of [
+    'Generate GitHub App Token',
+    'Checkout',
+    'Download Adopted Params Artifact',
+    'Open or Update Autotune PR',
+  ]) {
+    const escaped = gatedStep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stepMatch = new RegExp(
+      `^      - name: ${escaped}\\r?\\n([\\s\\S]*?)(?=\\r?\\n      - name:|(?![\\s\\S]))`,
+      'm'
+    ).exec(commitAutotuneBlock);
+    assert.ok(stepMatch, `commit-autotune must define step '${gatedStep}'`);
+    assert.match(
+      stepMatch[1],
+      /^        if:\s*steps\.check-app-creds\.outputs\.configured == 'true'$/m,
+      `commit-autotune step '${gatedStep}' must be gated on steps.check-app-creds.outputs.configured == 'true'`
+    );
+  }
   assert.match(
     commitAutotuneBlock,
     /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,

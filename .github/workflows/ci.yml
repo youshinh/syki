@@ -529,8 +529,32 @@ jobs:
       pull-requests: write
 
     steps:
+      - name: Check GitHub App Credentials
+        id: check-app-creds
+        shell: bash
+        env:
+          BOT_APP_ID: ${{ vars.BOT_APP_ID || secrets.BOT_APP_ID }}
+          BOT_APP_PRIVATE_KEY: ${{ secrets.BOT_APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          bot_app_id="${BOT_APP_ID:-}"
+          bot_app_private_key="${BOT_APP_PRIVATE_KEY:-}"
+          if [[ -n "${bot_app_id//[[:space:]]/}" && -n "${bot_app_private_key//[[:space:]]/}" ]]; then
+            echo "configured=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "configured=false" >> "${GITHUB_OUTPUT}"
+            echo "::warning::Skipping commit-perf-history: GitHub App credentials (BOT_APP_ID and BOT_APP_PRIVATE_KEY) are not configured. Configure repository variable or secret BOT_APP_ID and secret BOT_APP_PRIVATE_KEY to enable automated perf history PRs."
+            {
+              echo '### Perf History PR Skipped'
+              echo ''
+              echo 'Automated perf history PR delivery was skipped because GitHub App credentials are not fully configured.'
+              echo 'Configure both `BOT_APP_ID` (repository variable or secret) and `BOT_APP_PRIVATE_KEY` (repository secret) to enable `commit-perf-history`.'
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
       - name: Generate GitHub App Token
         id: app-token
+        if: steps.check-app-creds.outputs.configured == 'true'
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
         with:
           app-id: ${{ vars.BOT_APP_ID || secrets.BOT_APP_ID }}
@@ -539,23 +563,27 @@ jobs:
           permission-pull-requests: write
 
       - name: Checkout
+        if: steps.check-app-creds.outputs.configured == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           token: ${{ steps.app-token.outputs.token }}
 
       - name: Setup Node.js
+        if: steps.check-app-creds.outputs.configured == 'true'
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
 
       - name: Download Perf Artifacts
+        if: steps.check-app-creds.outputs.configured == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ needs.perf-and-cli-gates.outputs.perf_history_artifact }}
           path: perf-artifacts
 
       - name: Record Perf History via PR
+        if: steps.check-app-creds.outputs.configured == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ steps.app-token.outputs.token }}
