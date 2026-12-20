@@ -781,7 +781,20 @@
 
       if (deps.syncPiiMaskSettingsUi) deps.syncPiiMaskSettingsUi();
 
+      const findActiveTabTarget = () => {
+        const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
+          (b) => b && b.classList && b.classList.contains('active')
+        );
+        return shown || tabBtnGeneral || null;
+      };
+
       if (settingsModal) {
+        if (win && win.A11y && typeof win.A11y.registerDialog === 'function') {
+          win.A11y.registerDialog(settingsModal, {
+            doc,
+            initialFocus: findActiveTabTarget,
+          });
+        }
         settingsModal.classList.remove('hidden');
         wireModalDirtyListeners(settingsModal);
         captureBaselineFromContainer(settingsModal, true);
@@ -807,10 +820,7 @@
         if (activeNow && typeof settingsModal.contains === 'function' && settingsModal.contains(activeNow)) {
           return;
         }
-        const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
-          (b) => b && b.classList && b.classList.contains('active')
-        );
-        const target = shown || tabBtnGeneral;
+        const target = findActiveTabTarget();
         if (target) target.focus();
       }, 50);
     }

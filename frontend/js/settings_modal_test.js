@@ -1266,5 +1266,39 @@ function makeAutoDocHarness(config, extra = {}) {
     modal.close();
   }
 
-  console.log('settings_modal_test: 22 passed');
+  // 23. open() registers settingsModal with A11y.registerDialog before showing so A11y focuses the active tab (not #cfg-show-advanced)
+  {
+    const els = makeTabElements();
+    let registered = null;
+    let wasHiddenAtRegister = null;
+    const mockDoc = { getElementById: () => null, activeElement: null };
+    const mockWin = {
+      A11y: {
+        registerDialog(backdrop, opts) {
+          registered = { backdrop, opts };
+          wasHiddenAtRegister = backdrop.classList.contains('hidden');
+        },
+      },
+    };
+    const modal = SykiSettingsModal.create({
+      document: mockDoc,
+      window: mockWin,
+      getConfig: () => ({ general: {}, text: {} }),
+      getElements: () => els,
+    });
+
+    modal.open();
+    assert.ok(registered, 'open() must call A11y.registerDialog on settingsModal');
+    assert.strictEqual(registered.backdrop, els.settingsModal);
+    assert.strictEqual(registered.opts.doc, mockDoc);
+    assert.strictEqual(wasHiddenAtRegister, true, 'registerDialog must run before settingsModal.classList.remove("hidden")');
+    assert.strictEqual(typeof registered.opts.initialFocus, 'function', 'initialFocus must be a dynamic resolver');
+    assert.strictEqual(registered.opts.initialFocus(), els.tabBtnGeneral, 'initialFocus resolves tabBtnGeneral by default');
+
+    modal.switchTab('model');
+    assert.strictEqual(registered.opts.initialFocus(), els.tabBtnModel, 'initialFocus resolves tabBtnModel when opened on model tab');
+    modal.close();
+  }
+
+  console.log('settings_modal_test: 23 passed');
 })();
