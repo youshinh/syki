@@ -3,7 +3,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{FromRawHandle, IntoRawHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,8 +20,8 @@ use syki_core::rpc::RpcEvent;
 use windows::core::{w, HSTRING, PWSTR};
 use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_HANDLE_EOF, ERROR_IO_PENDING,
-    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-    WIN32_ERROR,
+    ERROR_PIPE_CONNECTED, ERROR_PIPE_NOT_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_EVENT,
+    WAIT_OBJECT_0, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
     ReadFile, WriteFile, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_INBOUND,
@@ -35,9 +36,10 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST,
-    PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    InitializeProcThreadAttributeList, SetEvent, TerminateProcess, UpdateProcThreadAttribute,
+    WaitForMultipleObjects, WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -384,24 +386,36 @@ fn verify_elevated_pipe_client_pids(in_h: HANDLE, out_h: HANDLE) -> Result<(), S
     Ok(())
 }
 
-struct OwnedEvent(HANDLE);
+struct OwnedEvent {
+    handle: isize,
+}
 
 impl OwnedEvent {
     fn new_manual_reset() -> std::io::Result<Self> {
         let handle = unsafe { CreateEventW(None, true, false, None) }
             .map_err(|e| std::io::Error::from_raw_os_error(e.code().0))?;
-        Ok(Self(handle))
+        Ok(Self {
+            handle: handle.0 as isize,
+        })
     }
 
     fn handle(&self) -> HANDLE {
-        self.0
+        HANDLE(self.handle as *mut _)
+    }
+
+    fn signal(&self) {
+        let _ = unsafe { SetEvent(self.handle()) };
+    }
+
+    fn is_signaled(&self) -> bool {
+        unsafe { WaitForSingleObject(self.handle(), 0) == WAIT_OBJECT_0 }
     }
 }
 
 impl Drop for OwnedEvent {
     fn drop(&mut self) {
         unsafe {
-            let _ = CloseHandle(self.0);
+            let _ = CloseHandle(self.handle());
         }
     }
 }
@@ -514,6 +528,85 @@ impl OverlappedPipeHandle {
                 Err(std::io::Error::from_raw_os_error(final_err.0 as i32))
             }
         }
+    }
+
+    fn read_cancellable(&self, buf: &mut [u8], stop_event: &OwnedEvent) -> std::io::Result<usize> {
+        if buf.is_empty() || stop_event.is_signaled() {
+            return Ok(0);
+        }
+        let io_event = OwnedEvent::new_manual_reset()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: io_event.handle(),
+            ..Default::default()
+        };
+        let to_read = buf.len().min(u32::MAX as usize);
+        let mut transferred = 0u32;
+        let res = unsafe {
+            ReadFile(
+                self.raw(),
+                Some(&mut buf[..to_read]),
+                None,
+                Some(&mut overlapped),
+            )
+        };
+        match res {
+            Ok(()) => {
+                unsafe { GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true) }
+                    .map_err(|_| std::io::Error::last_os_error())?;
+                Ok(transferred as usize)
+            }
+            Err(_) => {
+                let err = unsafe { GetLastError() };
+                if err == ERROR_IO_PENDING {
+                    let wait_handles = [stop_event.handle(), io_event.handle()];
+                    let wait_status =
+                        unsafe { WaitForMultipleObjects(&wait_handles, false, INFINITE) };
+                    let io_ready = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
+                    if wait_status == io_ready {
+                        if unsafe {
+                            GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true)
+                        }
+                        .is_ok()
+                        {
+                            return Ok(transferred as usize);
+                        }
+                        let final_err = unsafe { GetLastError() };
+                        if is_pipe_eof(final_err) {
+                            return Ok(0);
+                        }
+                        return Err(std::io::Error::from_raw_os_error(final_err.0 as i32));
+                    }
+                    // Cancel pending overlapped read and drain completion before `overlapped`
+                    // and `buf` leave scope.
+                    let _ = unsafe { CancelIoEx(self.raw(), Some(&overlapped)) };
+                    let _ = unsafe {
+                        GetOverlappedResult(self.raw(), &overlapped, &mut transferred, true)
+                    };
+                    return Ok(0);
+                }
+                if is_pipe_eof(err) {
+                    return Ok(0);
+                }
+                Err(std::io::Error::from_raw_os_error(err.0 as i32))
+            }
+        }
+    }
+}
+
+struct CancellablePipeReader<'a> {
+    pipe: &'a OverlappedPipeHandle,
+    stop_event: &'a OwnedEvent,
+}
+
+impl<'a> CancellablePipeReader<'a> {
+    fn new(pipe: &'a OverlappedPipeHandle, stop_event: &'a OwnedEvent) -> Self {
+        Self { pipe, stop_event }
+    }
+}
+
+impl Read for CancellablePipeReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.pipe.read_cancellable(buf, self.stop_event)
     }
 }
 
@@ -648,10 +741,37 @@ impl<R: Read> Read for FramedElevatedOutputReader<R> {
     }
 }
 
+fn finalize_session_exit(
+    id: &str,
+    exit_code: u32,
+    sessions: &Mutex<HashMap<String, Arc<PtySession>>>,
+    recent_sessions: &Mutex<Vec<RecentSessionEntry>>,
+    recent_sessions_path: Option<&Path>,
+    session: &Arc<PtySession>,
+    sender: Option<EventSender>,
+) {
+    if remove_session_if_current(sessions, id, session) {
+        upsert_recent_session_in_store(
+            recent_sessions,
+            recent_sessions_path,
+            session.to_recent_entry("closed"),
+        );
+    }
+
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "pty:exit".to_string(),
+            payload: json!({ "id": id, "code": exit_code, "error": "" }),
+        });
+    }
+}
+
 fn run_elevated_session_output_loop<R: Read>(
     reader: R,
     id: String,
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    recent_sessions: Arc<Mutex<Vec<RecentSessionEntry>>>,
+    recent_sessions_path: Option<PathBuf>,
     session: Arc<PtySession>,
     sender: Option<EventSender>,
 ) {
@@ -664,13 +784,15 @@ fn run_elevated_session_output_loop<R: Read>(
     );
     let exit_code = framed.exit_code().unwrap_or(0);
     session.close_handles();
-    remove_session_if_current(&sessions, &id, &session);
-    if let Some(tx) = sender {
-        tx(RpcEvent {
-            topic: "pty:exit".to_string(),
-            payload: json!({ "id": id, "code": exit_code, "error": "" }),
-        });
-    }
+    finalize_session_exit(
+        &id,
+        exit_code,
+        &sessions,
+        &recent_sessions,
+        recent_sessions_path.as_deref(),
+        &session,
+        sender,
+    );
 }
 
 struct LocalConPtyHandles {
@@ -735,7 +857,7 @@ enum PtyBackend {
         writer: Mutex<File>,
     },
     ElevatedBridge {
-        ctrl_writer: Mutex<OverlappedPipeHandle>,
+        ctrl_writer: Mutex<Option<OverlappedPipeHandle>>,
     },
 }
 
@@ -868,8 +990,12 @@ impl PtySession {
                     }
                 }
                 PtyBackend::ElevatedBridge { ctrl_writer } => {
-                    if let Ok(mut w) = ctrl_writer.lock() {
-                        let _ = write_ctrl_frame(&mut *w, CTRL_TAG_CLOSE, &[]);
+                    let mut guard = ctrl_writer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(mut w) = guard.take() {
+                        let _ = write_ctrl_frame(&mut w, CTRL_TAG_CLOSE, &[]);
+                        drop(w);
                     }
                 }
             }
@@ -1115,20 +1241,15 @@ impl PtyManager {
             session_bg.close_handles();
             let exit_code = waiter.join().unwrap_or(0);
 
-            if remove_session_if_current(&sessions_bg, &id_bg, &session_bg) {
-                upsert_recent_session_in_store(
-                    &recent_bg,
-                    recent_path_bg.as_deref(),
-                    session_bg.to_recent_entry("closed"),
-                );
-            }
-
-            if let Some(tx) = sender {
-                tx(RpcEvent {
-                    topic: "pty:exit".to_string(),
-                    payload: json!({ "id": id_bg, "code": exit_code, "error": "" }),
-                });
-            }
+            finalize_session_exit(
+                &id_bg,
+                exit_code,
+                &sessions_bg,
+                &recent_bg,
+                recent_path_bg.as_deref(),
+                &session_bg,
+                sender,
+            );
         });
 
         Ok(json!({
@@ -1159,8 +1280,11 @@ impl PtyManager {
                     .map_err(|e| format!("ptyWrite failed: {e}"))
             }
             PtyBackend::ElevatedBridge { ctrl_writer } => {
-                let mut w = ctrl_writer.lock().expect("pty ctrl writer mutex");
-                write_ctrl_frame(&mut *w, CTRL_TAG_STDIN, data)
+                let mut guard = ctrl_writer.lock().expect("pty ctrl writer mutex");
+                let Some(w) = guard.as_mut() else {
+                    return Err(format!("pty session is closed: {id}"));
+                };
+                write_ctrl_frame(w, CTRL_TAG_STDIN, data)
                     .map_err(|e| format!("ptyWrite(elevated) failed: {e}"))
             }
         }
@@ -1195,8 +1319,11 @@ impl PtyManager {
                 let mut payload = [0u8; 4];
                 payload[0..2].copy_from_slice(&c.to_le_bytes());
                 payload[2..4].copy_from_slice(&r.to_le_bytes());
-                let mut w = ctrl_writer.lock().expect("pty ctrl writer mutex");
-                write_ctrl_frame(&mut *w, CTRL_TAG_RESIZE, &payload)
+                let mut guard = ctrl_writer.lock().expect("pty ctrl writer mutex");
+                let Some(w) = guard.as_mut() else {
+                    return Err(format!("pty session is closed: {id}"));
+                };
+                write_ctrl_frame(w, CTRL_TAG_RESIZE, &payload)
                     .map_err(|e| format!("ptyResize(elevated) failed: {e}"))
             }
         }
@@ -1402,7 +1529,7 @@ impl PtyManager {
             label: Mutex::new(lbl.clone()),
             cli_session_id: cli_session_id.trim().to_string(),
             backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(ctrl_writer),
+                ctrl_writer: Mutex::new(Some(ctrl_writer)),
             },
             history: Arc::clone(&history),
             closed: Arc::clone(&closed),
@@ -1429,13 +1556,10 @@ impl PtyManager {
                 reader,
                 id_bg,
                 sessions_bg,
-                Arc::clone(&session_bg),
+                recent_bg,
+                recent_path_bg,
+                session_bg,
                 sender,
-            );
-            upsert_recent_session_in_store(
-                &recent_bg,
-                recent_path_bg.as_deref(),
-                session_bg.to_recent_entry("closed"),
             );
         });
 
@@ -1700,12 +1824,15 @@ fn run_elevated_pty_helper_inner(
     rows: u16,
     auth_token: &str,
 ) -> i32 {
-    let Ok(mut ctrl_reader) = OpenOptions::new()
+    let Ok(ctrl_file) = OpenOptions::new()
         .read(true)
+        .custom_flags(FILE_FLAG_OVERLAPPED.0)
         .open(format!("{pipe_base}-in"))
     else {
         return 2;
     };
+    let mut ctrl_reader =
+        OverlappedPipeHandle::from_raw(HANDLE(ctrl_file.into_raw_handle() as *mut _));
     let Ok(mut data_writer) = OpenOptions::new()
         .write(true)
         .open(format!("{pipe_base}-out"))
@@ -1726,26 +1853,31 @@ fn run_elevated_pty_helper_inner(
         return 4;
     };
 
+    let Ok(stop_event) = OwnedEvent::new_manual_reset() else {
+        unsafe {
+            let _ = TerminateProcess(proc_handle, 1);
+            ClosePseudoConsole(hpcon);
+            let _ = CloseHandle(proc_handle);
+        }
+        return 7;
+    };
+    let stop_event = Arc::new(stop_event);
+
     let handles = Arc::new(Mutex::new(LocalConPtyHandles {
         hpcon: Some(hpcon.0),
         process_handle: Some(proc_handle.0 as isize),
     }));
-    let child_exited = Arc::new(AtomicBool::new(false));
     let proc_raw = proc_handle.0 as isize;
-    let ctrl_reader_raw = ctrl_reader.as_raw_handle() as isize;
 
     let handles_waiter = Arc::clone(&handles);
-    let child_exited_waiter = Arc::clone(&child_exited);
+    let stop_event_waiter = Arc::clone(&stop_event);
     let waiter = std::thread::spawn(move || {
         let exit_code = wait_and_cleanup_conpty_process(proc_raw, Some(&handles_waiter), || {});
-
-        child_exited_waiter.store(true, Ordering::Release);
-        unsafe {
-            let _ = CancelIoEx(HANDLE(ctrl_reader_raw as *mut _), None);
-        }
+        stop_event_waiter.signal();
         exit_code
     });
 
+    let stop_event_pump = Arc::clone(&stop_event);
     let pump = std::thread::spawn(move || -> Option<File> {
         let mut buf = [0u8; 4096];
         loop {
@@ -1753,6 +1885,7 @@ fn run_elevated_pty_helper_inner(
                 Ok(0) | Err(_) => return Some(data_writer),
                 Ok(n) => {
                     if write_ctrl_frame(&mut data_writer, OUT_TAG_DATA, &buf[..n]).is_err() {
+                        stop_event_pump.signal();
                         return None;
                     }
                 }
@@ -1760,8 +1893,9 @@ fn run_elevated_pty_helper_inner(
         }
     });
 
-    while !child_exited.load(Ordering::Acquire) {
-        let Ok(Some((tag, payload))) = read_ctrl_frame(&mut ctrl_reader) else {
+    let mut cancellable_ctrl = CancellablePipeReader::new(&ctrl_reader, &stop_event);
+    while !stop_event.is_signaled() {
+        let Ok(Some((tag, payload))) = read_ctrl_frame(&mut cancellable_ctrl) else {
             break;
         };
         match tag {
@@ -2629,7 +2763,7 @@ mod tests {
             label: Mutex::new("Admin cmd".to_string()),
             cli_session_id: String::new(),
             backend: PtyBackend::ElevatedBridge {
-                ctrl_writer: Mutex::new(ctrl_w),
+                ctrl_writer: Mutex::new(Some(ctrl_w)),
             },
             history: Arc::new(Mutex::new(VecDeque::new())),
             closed: Arc::new(AtomicBool::new(false)),
@@ -2680,6 +2814,8 @@ mod tests {
             std::io::Cursor::new(wire),
             session_id.to_string(),
             Arc::clone(&mgr.sessions),
+            Arc::clone(&mgr.recent_sessions),
+            mgr.recent_sessions_path.clone(),
             Arc::clone(&session),
             Some(sender),
         );
@@ -2775,12 +2911,16 @@ mod tests {
             let _ = ev_tx.send(ev);
         });
         let sessions_bg = Arc::clone(&mgr.sessions);
+        let recent_bg = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg = mgr.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let bg = std::thread::spawn(move || {
             run_elevated_session_output_loop(
                 data_r,
                 "elev-exit".to_string(),
                 sessions_bg,
+                recent_bg,
+                recent_path_bg,
                 session_bg,
                 Some(sender),
             );
@@ -2848,6 +2988,464 @@ mod tests {
         let mut wire = Vec::new();
         write_ctrl_frame(&mut wire, OUT_TAG_DATA, b"partial").unwrap();
         assert_mock_elevated_output_loop_exit("syki-test-loop-eof", "elev-eof", wire, 0);
+    }
+
+    fn connect_test_elevated_bridge(
+        prefix: &str,
+    ) -> (
+        OverlappedPipeHandle,
+        OverlappedPipeHandle,
+        std::thread::JoinHandle<i32>,
+    ) {
+        let (auth_token, in_h, out_h, helper) = spawn_test_elevated_bridge(prefix, true);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
+        connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
+
+        let mut ctrl_w = OverlappedPipeHandle::from_raw(in_h);
+        let mut data_r = OverlappedPipeHandle::from_raw(out_h);
+        verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
+        write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
+        (ctrl_w, data_r, helper)
+    }
+
+    fn assert_elevated_ctrl_writer_severed(session: &PtySession) {
+        match &session.backend {
+            PtyBackend::ElevatedBridge { ctrl_writer } => {
+                assert!(
+                    ctrl_writer.lock().unwrap().is_none(),
+                    "expected elevated ctrl_writer to be severed immediately"
+                );
+            }
+            PtyBackend::Local { .. } => panic!("expected ElevatedBridge backend"),
+        }
+    }
+
+    #[test]
+    fn cancellable_overlapped_pipe_read_unblocks_on_pre_signaled_and_in_flight_stop_event() {
+        let pipe_nonce = generate_token();
+        let pipe_name = format!(r"\\.\pipe\syki-test-cancel-{pipe_nonce}");
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let server_h = create_test_named_pipe(
+            &pipe_name,
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            4096,
+            &pipe_sec,
+        );
+
+        let client_name = pipe_name.clone();
+        let connector = std::thread::spawn(move || {
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_OVERLAPPED.0)
+                .open(&client_name)
+                .expect("open overlapped client pipe");
+            OverlappedPipeHandle::from_raw(HANDLE(file.into_raw_handle() as *mut _))
+        });
+
+        connect_named_pipe_with_deadline(server_h, Instant::now() + Duration::from_secs(5))
+            .expect("connect cancel test pipe");
+        let _server = OverlappedPipeHandle::from_raw(server_h);
+        let client = connector.join().expect("client open thread");
+
+        // Pre-signaled stop event must return immediately without blocking.
+        let pre_stop = OwnedEvent::new_manual_reset().expect("create pre_stop event");
+        pre_stop.signal();
+        let mut pre_reader = CancellablePipeReader::new(&client, &pre_stop);
+        let t0 = Instant::now();
+        assert_eq!(read_ctrl_frame(&mut pre_reader).unwrap(), None);
+        assert!(
+            t0.elapsed() < Duration::from_secs(1),
+            "pre-signaled stop event blocked for {:?}",
+            t0.elapsed()
+        );
+
+        // In-flight stop event must cancel pending ReadFile immediately via WaitForMultipleObjects.
+        let inflight_stop =
+            Arc::new(OwnedEvent::new_manual_reset().expect("create inflight_stop event"));
+        let stop_bg = Arc::clone(&inflight_stop);
+        let signaler = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            stop_bg.signal();
+        });
+        let mut inflight_reader = CancellablePipeReader::new(&client, &inflight_stop);
+        let t1 = Instant::now();
+        assert_eq!(read_ctrl_frame(&mut inflight_reader).unwrap(), None);
+        assert!(
+            t1.elapsed() < Duration::from_secs(2),
+            "in-flight stop cancellation took {:?}",
+            t1.elapsed()
+        );
+        signaler.join().expect("signaler thread");
+    }
+
+    #[test]
+    fn elevated_bridge_immediate_exit_flushes_output_and_never_hangs() {
+        for expected_code in [3u32, 4u32, 5u32] {
+            let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-imm");
+            let mgr = PtyManager::new();
+            let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+            let session_id = format!("elev-imm-{expected_code}");
+            let session = create_test_elevated_session(&session_id, ctrl_w, &guard);
+            mgr.sessions
+                .lock()
+                .unwrap()
+                .insert(session_id.clone(), Arc::clone(&session));
+            mgr.record_recent_session(session.to_recent_entry("dormant"));
+
+            let (ev_tx, ev_rx) = mpsc::channel::<RpcEvent>();
+            let sender: EventSender = Arc::new(move |ev| {
+                let _ = ev_tx.send(ev);
+            });
+            let sessions_bg = Arc::clone(&mgr.sessions);
+            let recent_bg = Arc::clone(&mgr.recent_sessions);
+            let recent_path_bg = mgr.recent_sessions_path.clone();
+            let session_bg = Arc::clone(&session);
+            let id_bg = session_id.clone();
+            let bg = std::thread::spawn(move || {
+                run_elevated_session_output_loop(
+                    data_r,
+                    id_bg,
+                    sessions_bg,
+                    recent_bg,
+                    recent_path_bg,
+                    session_bg,
+                    Some(sender),
+                );
+            });
+
+            let marker = format!("SYKI_IMM_OUT_{expected_code}");
+            mgr.write(
+                &session_id,
+                &format!("echo {marker} && exit {expected_code}\r\n"),
+            )
+            .expect("write immediate exit command");
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut combined = String::new();
+            let mut exit_code: Option<u64> = None;
+            while Instant::now() < deadline {
+                if let Ok(ev) = ev_rx.recv_timeout(Duration::from_millis(100)) {
+                    if ev.topic == "pty:data" {
+                        if let Some(b64) = ev.payload["b64"].as_str() {
+                            if let Ok(bytes) = STANDARD.decode(b64.as_bytes()) {
+                                combined.push_str(&String::from_utf8_lossy(&bytes));
+                            }
+                        }
+                    } else if ev.topic == "pty:exit"
+                        && ev.payload["id"].as_str() == Some(session_id.as_str())
+                    {
+                        exit_code = ev.payload["code"].as_u64();
+                        break;
+                    }
+                }
+            }
+
+            assert!(
+                combined.contains(&marker),
+                "expected buffered output marker {marker} before pty:exit, got: {combined}"
+            );
+            assert_eq!(exit_code, Some(expected_code as u64));
+            bg.join().expect("output loop thread panicked");
+            assert_eq!(helper.join().expect("helper thread panicked"), 0);
+            assert!(!guard.is_active());
+        }
+    }
+
+    #[test]
+    fn elevated_session_natural_exit_persists_closed_before_exit_event() {
+        let data_dir = std::env::temp_dir().join(format!("syki-elev-nat-{}", generate_token()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-nat");
+        let mgr = Arc::new(PtyManager::with_data_dir(&data_dir));
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = create_test_elevated_session("elev-nat", ctrl_w, &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-nat".to_string(), Arc::clone(&session));
+        mgr.record_recent_session(session.to_recent_entry("dormant"));
+
+        let observed_status_on_exit: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let observed_disk_on_exit: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        let mgr_cb = Arc::clone(&mgr);
+        let dir_cb = data_dir.clone();
+        let status_cb = Arc::clone(&observed_status_on_exit);
+        let disk_cb = Arc::clone(&observed_disk_on_exit);
+        let (ev_tx, ev_rx) = mpsc::channel::<RpcEvent>();
+        let sender: EventSender = Arc::new(move |ev| {
+            if ev.topic == "pty:exit" && ev.payload["id"].as_str() == Some("elev-nat") {
+                let mem_status = mgr_cb
+                    .recent_sessions()
+                    .into_iter()
+                    .find(|e| e.id == "elev-nat")
+                    .map(|e| e.status);
+                *status_cb.lock().unwrap() = mem_status;
+                let disk_status = load_recent_sessions_file(&dir_cb.join(RECENT_SESSIONS_FILE))
+                    .into_iter()
+                    .find(|e| e.id == "elev-nat")
+                    .map(|e| e.status);
+                *disk_cb.lock().unwrap() = disk_status;
+            }
+            let _ = ev_tx.send(ev);
+        });
+
+        let sessions_bg = Arc::clone(&mgr.sessions);
+        let recent_bg = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg = mgr.recent_sessions_path.clone();
+        let session_bg = Arc::clone(&session);
+        let bg = std::thread::spawn(move || {
+            run_elevated_session_output_loop(
+                data_r,
+                "elev-nat".to_string(),
+                sessions_bg,
+                recent_bg,
+                recent_path_bg,
+                session_bg,
+                Some(sender),
+            );
+        });
+
+        mgr.write("elev-nat", "exit 9\r\n")
+            .expect("write exit 9 to elevated shell");
+        wait_for_pty_exit(&ev_rx, "elev-nat", Duration::from_secs(10));
+
+        assert_eq!(
+            observed_status_on_exit.lock().unwrap().as_deref(),
+            Some("closed"),
+            "recent_sessions() must already reflect closed when pty:exit is delivered"
+        );
+        assert_eq!(
+            observed_disk_on_exit.lock().unwrap().as_deref(),
+            Some("closed"),
+            "persisted recent sessions file must already reflect closed when pty:exit is delivered"
+        );
+
+        bg.join().expect("output loop thread");
+        assert_eq!(helper.join().expect("helper thread"), 0);
+        assert!(!guard.is_active());
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn elevated_session_sleep_severs_control_pipe_and_preserves_dormant_status() {
+        let data_dir = std::env::temp_dir().join(format!("syki-elev-sleep-{}", generate_token()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-sleep");
+        let mgr = PtyManager::with_data_dir(&data_dir);
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = create_test_elevated_session("elev-sleep", ctrl_w, &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-sleep".to_string(), Arc::clone(&session));
+        mgr.record_recent_session(session.to_recent_entry("dormant"));
+        assert!(guard.is_active());
+
+        let sessions_bg = Arc::clone(&mgr.sessions);
+        let recent_bg = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg = mgr.recent_sessions_path.clone();
+        let session_bg = Arc::clone(&session);
+        let bg = std::thread::spawn(move || {
+            run_elevated_session_output_loop(
+                data_r,
+                "elev-sleep".to_string(),
+                sessions_bg,
+                recent_bg,
+                recent_path_bg,
+                session_bg,
+                None,
+            );
+        });
+
+        assert!(mgr.sleep("elev-sleep"));
+        assert!(
+            !guard.is_active(),
+            "ActiveTaskGuard must release immediately on sleep()"
+        );
+        assert_elevated_ctrl_writer_severed(&session);
+        assert!(mgr.write("elev-sleep", "echo nope\r\n").is_err());
+
+        bg.join().expect("output loop thread panicked");
+        assert_eq!(helper.join().expect("helper thread panicked"), 0);
+
+        let mem_entry = mgr
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-sleep")
+            .expect("slept session must remain in recent_sessions");
+        assert_eq!(mem_entry.status, "dormant");
+
+        let reloaded = PtyManager::with_data_dir(&data_dir);
+        let disk_entry = reloaded
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-sleep")
+            .expect("slept session must persist on disk");
+        assert_eq!(disk_entry.status, "dormant");
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn elevated_session_close_all_preserves_dormant_status_and_releases_task_guard() {
+        let data_dir = std::env::temp_dir().join(format!("syki-elev-shut-{}", generate_token()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-shut");
+        let mgr = PtyManager::with_data_dir(&data_dir);
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = create_test_elevated_session("elev-shut", ctrl_w, &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-shut".to_string(), Arc::clone(&session));
+        mgr.record_recent_session(session.to_recent_entry("dormant"));
+        assert!(guard.is_active());
+
+        let sessions_bg = Arc::clone(&mgr.sessions);
+        let recent_bg = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg = mgr.recent_sessions_path.clone();
+        let session_bg = Arc::clone(&session);
+        let bg = std::thread::spawn(move || {
+            run_elevated_session_output_loop(
+                data_r,
+                "elev-shut".to_string(),
+                sessions_bg,
+                recent_bg,
+                recent_path_bg,
+                session_bg,
+                None,
+            );
+        });
+
+        mgr.close_all();
+        assert!(
+            !guard.is_active(),
+            "ActiveTaskGuard must release immediately on close_all()"
+        );
+        assert_elevated_ctrl_writer_severed(&session);
+
+        bg.join().expect("output loop thread panicked");
+        assert_eq!(helper.join().expect("helper thread panicked"), 0);
+
+        let mem_entry = mgr
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-shut")
+            .expect("shutdown session must remain in recent_sessions");
+        assert_eq!(mem_entry.status, "dormant");
+
+        let reloaded = PtyManager::with_data_dir(&data_dir);
+        let disk_entry = reloaded
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-shut")
+            .expect("shutdown session must persist on disk");
+        assert_eq!(disk_entry.status, "dormant");
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn elevated_session_replacement_preserves_new_session_and_status() {
+        let data_dir = std::env::temp_dir().join(format!("syki-elev-repl-{}", generate_token()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let (ctrl_w1, data_r1, helper1) = connect_test_elevated_bridge("syki-test-elev-repl1");
+        let (ctrl_w2, data_r2, helper2) = connect_test_elevated_bridge("syki-test-elev-repl2");
+
+        let mgr = PtyManager::with_data_dir(&data_dir);
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+
+        let first = create_test_elevated_session("elev-shared", ctrl_w1, &guard);
+        *first.label.lock().unwrap() = "First Admin".to_string();
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-shared".to_string(), Arc::clone(&first));
+        mgr.record_recent_session(first.to_recent_entry("dormant"));
+
+        let sessions_bg1 = Arc::clone(&mgr.sessions);
+        let recent_bg1 = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg1 = mgr.recent_sessions_path.clone();
+        let first_bg = Arc::clone(&first);
+        let bg1 = std::thread::spawn(move || {
+            run_elevated_session_output_loop(
+                data_r1,
+                "elev-shared".to_string(),
+                sessions_bg1,
+                recent_bg1,
+                recent_path_bg1,
+                first_bg,
+                None,
+            );
+        });
+
+        // Replace with a resumed elevated session under the same ID while first is still closing.
+        let second = create_test_elevated_session("elev-shared", ctrl_w2, &guard);
+        *second.label.lock().unwrap() = "Resumed Admin".to_string();
+        let replaced = mgr
+            .sessions
+            .lock()
+            .unwrap()
+            .insert("elev-shared".to_string(), Arc::clone(&second));
+        if let Some(old_session) = replaced {
+            old_session.close_handles();
+        }
+        mgr.record_recent_session(second.to_recent_entry("dormant"));
+
+        let sessions_bg2 = Arc::clone(&mgr.sessions);
+        let recent_bg2 = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg2 = mgr.recent_sessions_path.clone();
+        let second_bg = Arc::clone(&second);
+        let bg2 = std::thread::spawn(move || {
+            run_elevated_session_output_loop(
+                data_r2,
+                "elev-shared".to_string(),
+                sessions_bg2,
+                recent_bg2,
+                recent_path_bg2,
+                second_bg,
+                None,
+            );
+        });
+
+        // Wait for the older session to finish teardown completely.
+        bg1.join().expect("first output loop thread");
+        assert_eq!(helper1.join().expect("first helper thread"), 0);
+        assert_elevated_ctrl_writer_severed(&first);
+
+        // Replacement session must still be active, registered, and its stored status untouched.
+        assert_eq!(guard.active_count(), 1);
+        let current = mgr
+            .sessions
+            .lock()
+            .unwrap()
+            .get("elev-shared")
+            .cloned()
+            .expect("replacement session must remain registered");
+        assert!(Arc::ptr_eq(&current, &second));
+
+        let stored = mgr
+            .recent_sessions
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| e.id == "elev-shared")
+            .cloned()
+            .expect("stored recent session entry must exist");
+        assert_eq!(stored.status, "dormant");
+        assert_eq!(stored.label, "Resumed Admin");
+
+        // Cleanly close replacement session and verify full teardown.
+        assert!(mgr.close("elev-shared"));
+        bg2.join().expect("second output loop thread");
+        assert_eq!(helper2.join().expect("second helper thread"), 0);
+        assert!(!guard.is_active());
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]
