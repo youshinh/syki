@@ -737,7 +737,7 @@
     const changed = A.apply(document, appearance);
     renderHighContrastStatus(appearance && appearance.highContrast === true);
     // Auto-hide of the header and the status bar (js/chrome_overlay.js): while it is off the overlay listens to nothing at all.
-    const overlay = window.ChromeOverlay && window.ChromeOverlay.current;
+    const overlay = (typeof getChromeOverlay === 'function' ? getChromeOverlay() : null) || (window.ChromeOverlay && window.ChromeOverlay.current);
     if (overlay) overlay.configure({ autoHide: !appearance || appearance.autoHide !== false });
     if (typeof invalidateCharPixelMirrors === 'function') invalidateCharPixelMirrors();
     if (changed.font) {
@@ -1502,6 +1502,8 @@
   function onDeferredBootScriptsLoaded() {
     if (deferredBootPostInitDone) return;
     deferredBootPostInitDone = true;
+    initChromeOverlay();
+    initBottomLayout();
     initImmersiveExit();
     makeAskBarFade();
     makeCliBarFade();
@@ -7352,7 +7354,8 @@
     if (e.data && e.data.type === 'previewScroll') {
       // The page scrolls inside its iframe, where no scroll event reaches this document: that is the person reading it (not the
       // echo of the editor's own scroll), so the bars go away.
-      if (!isSyncingPreviewScroll && chromeOverlay) chromeOverlay.scrolled();
+      const overlay = typeof getChromeOverlay === 'function' ? getChromeOverlay() : (typeof chromeOverlay !== 'undefined' ? chromeOverlay : null);
+      if (!isSyncingPreviewScroll && overlay) overlay.scrolled();
       if (!shouldSyncScroll() || isSyncingPreviewScroll) return;
       const activeSecondaryFrame = secondaryPreviewPane ? secondaryPreviewPane.querySelector('.html-preview-frame') : null;
       if (!activeSecondaryFrame || !activeSecondaryFrame.contentWindow || e.source !== activeSecondaryFrame.contentWindow) return;
@@ -12566,25 +12569,43 @@
   // status bar has something to say (a message, a running AI request, a recording, its popover open). Not listening to anything
   // until configure(): applyAppearance (Settings > Appearance > "Hide the header and status bar while writing") owns that switch, and
   // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
-  const chromeOverlay = window.ChromeOverlay && window.ChromeOverlay.create ? window.ChromeOverlay.create({
-    isEditor: (node) => node === editorEl || (!!editorEl && typeof editorEl.contains === 'function' && editorEl.contains(node)) || (!!editorSecondary && (node === editorSecondary || (typeof editorSecondary.contains === 'function' && editorSecondary.contains(node)))),
-    scrollers: () => [
-      editorEl,
-      editorSecondary,
-      previewPane,
-      secondaryPreviewPane,
-      previewPane && previewPane.querySelector('.tp-scroll'),
-      secondaryPreviewPane && secondaryPreviewPane.querySelector('.tp-scroll')
-    ],
-    // F6 stops at the strips of the index tabs on the way from the header to the status bar (the right one only while it is there), and at the
-    // divider between two pages (the editors keep Tab for indenting, so Tab never reaches it; it takes the stop only while there are two pages)
-    strips: () => ['tab-index-left', 'tab-index-right', 'pane-resizer'].map((id) => document.getElementById(id)).filter((el) => el && !el.hidden),
-    toast: () => (isInteractiveToastOpen() ? floatingToast : null),
-    focusNote: () => { const ed = getActiveEditor(); if (ed) ed.focus(); }
-  }) : null;
+  let chromeOverlay = null;
+  function initChromeOverlay() {
+    if (chromeOverlay) return chromeOverlay;
+    if (typeof window === 'undefined' || !window.ChromeOverlay || typeof window.ChromeOverlay.create !== 'function') {
+      return null;
+    }
+    chromeOverlay = window.ChromeOverlay.create({
+      isEditor: (node) => node === editorEl || (!!editorEl && typeof editorEl.contains === 'function' && editorEl.contains(node)) || (!!editorSecondary && (node === editorSecondary || (typeof editorSecondary.contains === 'function' && editorSecondary.contains(node)))),
+      scrollers: () => [
+        editorEl,
+        editorSecondary,
+        previewPane,
+        secondaryPreviewPane,
+        previewPane && previewPane.querySelector('.tp-scroll'),
+        secondaryPreviewPane && secondaryPreviewPane.querySelector('.tp-scroll')
+      ],
+      // F6 stops at the strips of the index tabs on the way from the header to the status bar (the right one only while it is there), and at the
+      // divider between two pages (the editors keep Tab for indenting, so Tab never reaches it; it takes the stop only while there are two pages)
+      strips: () => ['tab-index-left', 'tab-index-right', 'pane-resizer'].map((id) => document.getElementById(id)).filter((el) => el && !el.hidden),
+      toast: () => (isInteractiveToastOpen() ? floatingToast : null),
+      focusNote: () => { const ed = getActiveEditor(); if (ed) ed.focus(); }
+    });
+    chromeOverlay.configure({ autoHide: !config || !config.appearance || config.appearance.autoHide !== false });
+    chromeOverlay.setZen(!!(document && document.body && document.body.classList.contains('zen-mode')));
+    return chromeOverlay;
+  }
+  function getChromeOverlay() {
+    return chromeOverlay || initChromeOverlay();
+  }
+  initChromeOverlay();
 
-  if (window.ChromeOverlay && window.ChromeOverlay.bottomLayout) {
-    const bl = window.ChromeOverlay.bottomLayout;
+  let bottomLayoutInitialized = false;
+  function initBottomLayout() {
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+    if (!bl) return null;
+    if (bottomLayoutInitialized) return bl;
+    bottomLayoutInitialized = true;
     if (typeof bl.start === 'function') bl.start();
     if (typeof bl.register === 'function') {
       bl.register('floating-toast', {
@@ -12608,15 +12629,46 @@
           return !!(el && !el.classList.contains('hidden'));
         }
       });
+      if (statOverflowBtn && statusOverflowMenu) {
+        bl.register('status-overflow-menu', {
+          priority: 20,
+          group: 'right-popover',
+          getEl: () => statusOverflowMenu,
+          isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
+          close: closeStatusOverflow,
+          baseBottom: (liveBottom) => {
+            const r = statOverflowBtn.getBoundingClientRect();
+            const minBottom = (liveBottom || 0) + 6;
+            return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+          }
+        });
+      }
     }
+    if (typeof bl.recalculate === 'function') bl.recalculate();
+    return bl;
   }
+  function getBottomLayout() {
+    if (typeof window === 'undefined' || !window.ChromeOverlay || !window.ChromeOverlay.bottomLayout) {
+      return null;
+    }
+    return bottomLayoutInitialized ? window.ChromeOverlay.bottomLayout : initBottomLayout();
+  }
+  initBottomLayout();
 
   // --- Zen Mode (Distraction-Free Focus): the permanent switch (Shift+F11). The text keeps its (wider) margins; the header and the
   // status bar stay away until the pointer waits at the top / bottom edge, focus goes into them (F6), a failure is reported or a
   // recording runs (js/chrome_overlay.js, css/chrome.css). An ordinary status message is not shown (it stays in the live region). ---
   function toggleZenMode() {
     const isZen = document.body.classList.toggle('zen-mode');
-    if (chromeOverlay) chromeOverlay.setZen(isZen);
+    const overlay = getChromeOverlay();
+    if (overlay) {
+      overlay.setZen(isZen);
+    } else if (typeof ensureDeferredBootScripts === 'function') {
+      ensureDeferredBootScripts().then(() => {
+        const loadedOverlay = getChromeOverlay();
+        if (loadedOverlay) loadedOverlay.setZen(document.body.classList.contains('zen-mode'));
+      }).catch(() => {});
+    }
     // The text's margin changed (css/chrome.css, body.zen-mode): the hidden copies that measure where a character is must measure again
     invalidateCharPixelMirrors();
     if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
@@ -18993,11 +19045,21 @@ OUTPUT FORMAT:
         }
         return;
       }
-      if (chromeOverlay) {
-        const focusChromeMatch = matchFocusChromeShortcut(e);
-        if (focusChromeMatch && !isDialogOpen()) {
+      const focusChromeMatch = matchFocusChromeShortcut(e);
+      if (focusChromeMatch && !isDialogOpen()) {
+        const overlay = typeof getChromeOverlay === 'function' ? getChromeOverlay() : (typeof chromeOverlay !== 'undefined' ? chromeOverlay : null);
+        if (overlay) {
           e.preventDefault();
-          chromeOverlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
+          overlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
+          return;
+        }
+        if (typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+          e.preventDefault();
+          const dir = focusChromeMatch.backwards ? -1 : 1;
+          ensureDeferredBootScripts().then(() => {
+            const loadedOverlay = getChromeOverlay();
+            if (loadedOverlay && !isDialogOpen()) loadedOverlay.focusBar(dir);
+          }).catch(() => {});
           return;
         }
       }
@@ -19197,7 +19259,8 @@ OUTPUT FORMAT:
         dismissFloatingToast({ restoreFocus: true });
         return;
       }
-      if (chromeOverlay && chromeOverlay.leaveBar()) {
+      const escOverlay = getChromeOverlay();
+      if (escOverlay && escOverlay.leaveBar()) {
         return; // the focus was in the header or the status bar (F6, Tab): Esc takes it back to the note
       }
       if (document.body.classList.contains('zen-mode')) {
@@ -19218,11 +19281,21 @@ OUTPUT FORMAT:
     // F6 / Shift+F6 by default (and as a fallback if focusChrome is cleared, so the editors never become a keyboard trap):
     // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
     // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
-    if (chromeOverlay) {
-      const focusChromeMatch = matchFocusChromeShortcut(e);
-      if (focusChromeMatch && !isDialogOpen()) {
+    const focusChromeMatch = matchFocusChromeShortcut(e);
+    if (focusChromeMatch && !isDialogOpen()) {
+      const overlay = typeof getChromeOverlay === 'function' ? getChromeOverlay() : (typeof chromeOverlay !== 'undefined' ? chromeOverlay : null);
+      if (overlay) {
         e.preventDefault();
-        chromeOverlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
+        overlay.focusBar(focusChromeMatch.backwards ? -1 : 1);
+        return;
+      }
+      if (typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+        e.preventDefault();
+        const dir = focusChromeMatch.backwards ? -1 : 1;
+        ensureDeferredBootScripts().then(() => {
+          const loadedOverlay = getChromeOverlay();
+          if (loadedOverlay && !isDialogOpen()) loadedOverlay.focusBar(dir);
+        }).catch(() => {});
         return;
       }
     }
@@ -21388,54 +21461,56 @@ OUTPUT FORMAT:
   }
 
   let statusOverflowController = null;
-  if (statOverflowBtn && statusOverflowMenu) {
-    const closeStatusOverflow = () => {
-      if (statusOverflowController) {
-        statusOverflowController.close({ focus: false });
-      } else if (!statusOverflowMenu.classList.contains('hidden')) {
-        statusOverflowMenu.classList.add('hidden');
-        statOverflowBtn.setAttribute('aria-expanded', 'false');
-        syncFloatingToastOffset();
-      }
-    };
-    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
-    if (bl && typeof bl.register === 'function') {
-      bl.register('status-overflow-menu', {
-        priority: 20,
-        group: 'right-popover',
-        getEl: () => statusOverflowMenu,
-        isOpen: () => !statusOverflowMenu.classList.contains('hidden'),
-        close: closeStatusOverflow,
-        baseBottom: (liveBottom) => {
-          const r = statOverflowBtn.getBoundingClientRect();
-          const minBottom = (liveBottom || 0) + 6;
-          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
-        }
-      });
+  function closeStatusOverflow() {
+    if (statusOverflowController) {
+      statusOverflowController.close({ focus: false });
+    } else if (statusOverflowMenu && !statusOverflowMenu.classList.contains('hidden')) {
+      statusOverflowMenu.classList.add('hidden');
+      if (statOverflowBtn) statOverflowBtn.setAttribute('aria-expanded', 'false');
+      syncFloatingToastOffset();
     }
+  }
+  if (statOverflowBtn && statusOverflowMenu) {
     const positionStatusOverflow = () => {
       if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
         statusOverflowController.close({ focus: false });
         return;
       }
-      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
+      const liveBl = getBottomLayout();
+      const liveBottom = liveBl && typeof liveBl.getBottomInset === 'function' ? liveBl.getBottomInset() : 0;
       const r = statOverflowBtn.getBoundingClientRect();
       statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
       statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
       syncFloatingToastOffset();
+    };
+    const notifyStatusOverflowOpen = () => {
+      const liveBl = getBottomLayout();
+      if (liveBl && typeof liveBl.notifyOpen === 'function') {
+        liveBl.notifyOpen('status-overflow-menu');
+      } else if (typeof ensureDeferredBootScripts === 'function') {
+        ensureDeferredBootScripts().then(() => {
+          const loadedBl = getBottomLayout();
+          if (loadedBl && !statusOverflowMenu.classList.contains('hidden')) {
+            if (typeof loadedBl.notifyOpen === 'function') loadedBl.notifyOpen('status-overflow-menu');
+            positionStatusOverflow();
+          }
+        }).catch(() => {});
+      }
+    };
+    const notifyStatusOverflowClose = () => {
+      const liveBl = getBottomLayout();
+      if (liveBl && typeof liveBl.notifyClose === 'function') liveBl.notifyClose('status-overflow-menu');
+      else syncFloatingToastOffset();
     };
     if (window.A11y && typeof window.A11y.bindPopover === 'function') {
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
         onOpen: () => {
-          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
+          notifyStatusOverflowOpen();
           renderStatusOverflowMenu();
         },
-        onClose: () => {
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
-          else syncFloatingToastOffset();
-        },
+        onClose: notifyStatusOverflowClose,
         position: positionStatusOverflow
       });
     } else {
@@ -21443,7 +21518,7 @@ OUTPUT FORMAT:
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
         if (willOpen) {
-          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('status-overflow-menu');
+          notifyStatusOverflowOpen();
           renderStatusOverflowMenu();
           positionStatusOverflow();
           statusOverflowMenu.classList.remove('hidden');
@@ -21452,8 +21527,7 @@ OUTPUT FORMAT:
         } else {
           statusOverflowMenu.classList.add('hidden');
           statOverflowBtn.setAttribute('aria-expanded', 'false');
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
-          else syncFloatingToastOffset();
+          notifyStatusOverflowClose();
         }
       };
     }
