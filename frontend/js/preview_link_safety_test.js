@@ -196,14 +196,99 @@ function buildHarness(options = {}) {
     }
   }
 
-  // 5. External HTTP/HTTPS/VSCode links still open via openExternal
+  // 5. External HTTP/HTTPS/mailto/VSCode links still open via openExternal
   {
     const h = buildHarness();
-    for (const url of ['https://example.com', 'http://example.com/a', 'vscode://file/C:/notes/a.md:1']) {
+    for (const url of ['https://example.com', 'http://example.com/a', 'mailto:user@example.com', 'vscode://file/C:/notes/a.md:1']) {
       h.calls.length = 0;
       await h.clickLink(url, 'preview-pane');
       assert.deepStrictEqual(h.calls, [{ fn: 'openExternal', args: [url] }]);
     }
+  }
+
+  // 5b. Failed readFileByPath must NEVER fall back to openExternal for local paths,
+  // must block macOS/Windows executables and leading-dash flags from openPath,
+  // and may route safe local non-executable files through openPath.
+  {
+    const listeners = new Map();
+    const calls = [];
+    const previewPane = {
+      id: 'preview-pane',
+      addEventListener(type, fn) { listeners.set(type, fn); }
+    };
+    const secondaryPreviewPane = {
+      id: 'secondary-preview-pane',
+      addEventListener() {}
+    };
+    const ctx = vm.createContext({
+      window: {
+        FileAnchor: global.FileAnchor,
+        backend: {
+          readFileByPath: async (p) => {
+            calls.push({ fn: 'readFileByPath', args: [p] });
+            throw new Error('cannot read directory or binary');
+          },
+          openExternal: (url) => {
+            calls.push({ fn: 'openExternal', args: [url] });
+          },
+          openPath: (p, dir) => {
+            calls.push({ fn: 'openPath', args: [p, dir] });
+          }
+        },
+        open: (url) => {
+          calls.push({ fn: 'window.open', args: [url] });
+        }
+      },
+      previewPane,
+      secondaryPreviewPane,
+      getActiveTab: () => ({ path: '/Users/alice/notes/index.md' }),
+      createTab: () => {},
+      console: { warn() {} }
+    });
+    vm.runInContext(handlerBlock, ctx, { filename: 'app.js (preview fallback safety)' });
+
+    const handler = listeners.get('click');
+    async function clickPreview(href) {
+      calls.length = 0;
+      const linkEl = { href, getAttribute: (n) => (n === 'href' ? href : null) };
+      await handler({
+        preventDefault() {},
+        target: { closest: (sel) => (sel === 'a' ? linkEl : null) }
+      });
+    }
+
+    for (const blockedHref of [
+      '/System/Applications/Calculator.app',
+      '/System/Applications/Calculator.app/',
+      './inert-marker.command',
+      './inert-marker.sh',
+      './inert-marker.scpt',
+      './inert-marker.pkg',
+      './inert-marker.dmg',
+      './auto.workflow',
+      '-a',
+      '--args'
+    ]) {
+      await clickPreview(blockedHref);
+      assert.strictEqual(
+        calls.some((c) => c.fn === 'openExternal'),
+        false,
+        `preview fallback must NEVER call openExternal for ${blockedHref}, got: ${JSON.stringify(calls)}`
+      );
+      assert.strictEqual(
+        calls.some((c) => c.fn === 'openPath'),
+        false,
+        `preview fallback must NEVER call openPath for ${blockedHref}, got: ${JSON.stringify(calls)}`
+      );
+    }
+
+    // Safe non-executable local file routes to openPath (not openExternal) when readFileByPath fails
+    await clickPreview('./report.pdf');
+    assert.strictEqual(calls.some((c) => c.fn === 'openExternal'), false);
+    assert.deepStrictEqual(
+      calls.filter((c) => c.fn === 'openPath'),
+      [{ fn: 'openPath', args: ['/Users/alice/notes/./report.pdf', '/Users/alice/notes'] }]
+    );
   }
 
   // Helper to extract a top-level function declaration from app.js by brace matching

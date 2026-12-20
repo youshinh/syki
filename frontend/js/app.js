@@ -6962,10 +6962,18 @@
     if (p.indexOf('\0') !== -1) return true;
     const trimmed = p.trim();
     if (!trimmed) return true;
+    if (trimmed.startsWith('-')) return true;
     if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed)) return true;
     const rest = /^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2) : trimmed;
     if (rest.indexOf(':') !== -1) return true;
     return false;
+  }
+
+  function isBlockedPreviewExecutablePath(p) {
+    if (window.FileAnchor && typeof window.FileAnchor.isBlockedExecutablePath === 'function') {
+      return window.FileAnchor.isBlockedExecutablePath(p);
+    }
+    return true;
   }
 
   // Intercept all in-preview link clicks to prevent in-webview navigation
@@ -6986,7 +6994,7 @@
           }
           return;
         }
-        if (/^(https?:|vscode:)\/\//i.test(trimmedHref)) {
+        if (/^(?:(?:https?|vscode):\/\/|mailto:)/i.test(trimmedHref)) {
           if (window.backend && window.backend.openExternal) {
             window.backend.openExternal(trimmedHref);
           } else {
@@ -6996,7 +7004,7 @@
         }
 
         // Local or relative file link: parse file:// URLs with the same rules as file_anchor.js
-        // and reject UNC/device/NUL/ADS paths before touching readFileByPath or openExternal.
+        // and reject UNC/device/NUL/ADS/leading-dash paths before touching readFileByPath or openPath.
         let targetPath = trimmedHref;
         if (/^file:\/\/[\\/]{2}/i.test(targetPath)) {
           return;
@@ -7021,11 +7029,12 @@
             ? (getTab(secondaryTabId) || getActiveTab())
             : getTab(activeTabId))
           : getActiveTab();
-        if (curTab && curTab.path && !targetPath.includes(':') && !targetPath.startsWith('/') && !targetPath.startsWith('\\')) {
+        let noteDir = '';
+        if (curTab && curTab.path) {
           const sep = curTab.path.includes('\\') ? '\\' : '/';
-          const dir = curTab.path.substring(0, curTab.path.lastIndexOf(sep));
-          if (dir) {
-            targetPath = dir + sep + targetPath.replace(/[\\/]/g, sep);
+          noteDir = curTab.path.substring(0, curTab.path.lastIndexOf(sep));
+          if (noteDir && !targetPath.includes(':') && !targetPath.startsWith('/') && !targetPath.startsWith('\\')) {
+            targetPath = noteDir + sep + targetPath.replace(/[\\/]/g, sep);
           }
         }
         if (isUnsafePreviewLocalPath(targetPath)) {
@@ -7043,9 +7052,9 @@
             console.warn('Failed to open local link in syki:', err);
           }
         }
-        // Fallback for missing backend or file error
-        if (window.backend && window.backend.openExternal) {
-          window.backend.openExternal(rawHref);
+        // Route safe local non-executable files through openPath instead of openExternal.
+        if (window.backend && typeof window.backend.openPath === 'function' && !isBlockedPreviewExecutablePath(targetPath)) {
+          window.backend.openPath(targetPath, noteDir);
         }
       }
     });
