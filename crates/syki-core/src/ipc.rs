@@ -6,10 +6,6 @@
 #[cfg(windows)]
 use std::fs::OpenOptions;
 #[cfg(all(windows, feature = "full"))]
-use std::io::Read;
-#[cfg(windows)]
-use std::io::{BufRead, BufReader, Write};
-#[cfg(all(windows, feature = "full"))]
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 #[cfg(all(windows, feature = "full"))]
@@ -61,8 +57,12 @@ use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
 use crate::rpc::RuntimeEnv;
-#[cfg(all(windows, feature = "full"))]
-use crate::storage::atomic::write_atomic_bytes_nosync;
+
+#[path = "ipc_common.rs"]
+mod common;
+
+#[cfg(feature = "full")]
+pub use common::save_ipc_session;
 
 #[cfg(unix)]
 #[path = "ipc_unix.rs"]
@@ -71,7 +71,7 @@ mod unix;
 #[cfg(unix)]
 pub use unix::{allow_set_foreground_for_pid, is_pipe_available, pipe_name_for, send_ipc_request};
 #[cfg(all(unix, feature = "full"))]
-pub use unix::{generate_token, save_ipc_session, IpcPipeServer};
+pub use unix::{generate_token, IpcPipeServer};
 
 /// Non-blocking `WaitNamedPipeW` timeout (`NMPWAIT_NOWAIT = 1`).
 /// Do NOT pass `0` (`NMPWAIT_USE_DEFAULT_WAIT`), which waits up to the pipe's default timeout (50 ms).
@@ -147,22 +147,7 @@ impl IpcReply {
 /// Computes the instance-scoped Windows Named Pipe path.
 #[cfg(windows)]
 pub fn pipe_name_for(env: &RuntimeEnv) -> String {
-    let clean: String = env
-        .instance_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let suffix = if clean.is_empty() {
-        "primary"
-    } else {
-        clean.as_str()
-    };
+    let suffix = common::sanitize_instance_id(&env.instance_id);
     format!(r"\\.\pipe\syki-{suffix}")
 }
 
@@ -178,12 +163,7 @@ pub fn generate_token() -> String {
     if status.is_err() {
         panic!("BCryptGenRandom failed: {:?}", status);
     }
-    let mut hex = String::with_capacity(64);
-    for b in buf.iter() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
+    common::encode_token_hex(&buf)
 }
 
 #[cfg(all(windows, feature = "full"))]
@@ -260,13 +240,6 @@ impl Drop for CurrentUserPipeSecurity {
 #[cfg(all(windows, feature = "full"))]
 unsafe impl Send for CurrentUserPipeSecurity {}
 
-#[cfg(all(windows, feature = "full"))]
-pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(session)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_atomic_bytes_nosync(path, &bytes).map_err(std::io::Error::other)
-}
-
 pub fn load_ipc_session(path: &Path) -> std::io::Result<IpcSession> {
     let raw = std::fs::read(path)?;
     serde_json::from_slice(&raw)
@@ -339,23 +312,8 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
             }
         }
     }
-    let mut stream = file.ok_or_else(|| format!("pipe unavailable: {pipe_name}"))?;
-    let mut payload = serde_json::to_string(env).map_err(|e| e.to_string())?;
-    payload.push('\n');
-    stream
-        .write_all(payload.as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|e| format!("ipc write failed: {e}"))?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("ipc read failed: {e}"))?;
-    if line.trim().is_empty() {
-        return Err("ipc server closed connection without reply".to_string());
-    }
-    serde_json::from_str::<IpcReply>(line.trim()).map_err(|e| format!("invalid ipc reply: {e}"))
+    let stream = file.ok_or_else(|| format!("pipe unavailable: {pipe_name}"))?;
+    common::exchange_ipc_line(stream, env)
 }
 
 #[cfg(all(windows, feature = "full"))]
@@ -498,31 +456,7 @@ impl IpcPipeServer {
                 std::thread::spawn(move || {
                     let h = HANDLE(raw_usize as *mut _);
                     let mut file = unsafe { std::fs::File::from_raw_handle(h.0 as *mut _) };
-                    let mut limited = (&mut file).take(MAX_IPC_LINE_BYTES as u64);
-                    let mut reader = BufReader::new(&mut limited);
-                    let mut line = String::new();
-                    let reply = match reader.read_line(&mut line) {
-                        Ok(0) => None,
-                        Ok(_) => match serde_json::from_str::<IpcEnvelope>(line.trim()) {
-                            Ok(req) => {
-                                if req.auth != *token_bg {
-                                    Some(IpcReply::err(req.id, "unauthorized: invalid ipc token"))
-                                } else {
-                                    Some(handler_bg(req))
-                                }
-                            }
-                            Err(e) => Some(IpcReply::err("", format!("invalid ipc json: {e}"))),
-                        },
-                        Err(e) => Some(IpcReply::err("", format!("ipc read error: {e}"))),
-                    };
-
-                    if let Some(resp) = reply {
-                        if let Ok(mut json_line) = serde_json::to_string(&resp) {
-                            json_line.push('\n');
-                            let _ = file.write_all(json_line.as_bytes());
-                            let _ = file.flush();
-                        }
-                    }
+                    common::handle_ipc_connection(&mut file, &token_bg, |req| handler_bg(req));
                     unsafe {
                         let _ = FlushFileBuffers(h);
                         let _ = DisconnectNamedPipe(h);
@@ -630,14 +564,15 @@ pub fn build_plugin_rpc_envelope(
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[cfg(feature = "full")]
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[cfg(feature = "full")]
-    fn temp_env(label: &str) -> (PathBuf, RuntimeEnv) {
+    pub(super) fn temp_env(label: &str) -> (PathBuf, RuntimeEnv) {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -646,18 +581,29 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
         let env = RuntimeEnv {
             data_dir: dir.clone(),
-            instance_id: format!("test-{label}-{nanos}"),
+            instance_id: format!("t-{label}-{}", nanos % 1_000_000_000),
         };
         (dir, env)
     }
 
     #[test]
-    fn pipe_name_sanitizes_instance_id() {
-        let env = RuntimeEnv {
-            data_dir: PathBuf::from("."),
-            instance_id: "my/inst:01".to_string(),
-        };
-        assert_eq!(pipe_name_for(&env), r"\\.\pipe\syki-my_inst_01");
+    fn sanitize_instance_id_replaces_unsafe_chars_and_falls_back_to_primary() {
+        assert_eq!(common::sanitize_instance_id("my/inst:01"), "my_inst_01");
+        assert_eq!(common::sanitize_instance_id("ok-id_42"), "ok-id_42");
+        assert_eq!(common::sanitize_instance_id(""), "primary");
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn encode_token_hex_formats_lowercase_64_char_hex() {
+        let mut buf = [0u8; 32];
+        buf[0] = 0x0a;
+        buf[1] = 0xff;
+        buf[31] = 0x10;
+        let hex = common::encode_token_hex(&buf);
+        assert_eq!(hex.len(), 64);
+        assert!(hex.starts_with("0aff"));
+        assert!(hex.ends_with("10"));
     }
 
     #[cfg(feature = "full")]
@@ -702,7 +648,7 @@ mod tests {
 
     #[cfg(feature = "full")]
     #[test]
-    fn named_pipe_server_handles_authenticated_requests_and_rejects_bad_tokens() {
+    fn ipc_server_handles_authenticated_requests_and_rejects_bad_tokens() {
         let (dir, env) = temp_env("roundtrip");
         let mut server = IpcPipeServer::start(&env, |req| {
             if req.action == "activate" {
@@ -711,13 +657,15 @@ mod tests {
                 IpcReply::ok(req.id, json!({ "method": req.method, "echo": req.params }))
             }
         })
-        .expect("start pipe server");
+        .expect("start ipc server");
 
-        // Give the background thread a moment to create the pipe instance.
+        // Give the background thread a moment to create the pipe instance on Windows.
+        #[cfg(windows)]
         std::thread::sleep(Duration::from_millis(40));
 
         let session = load_ipc_session(&session_file_path(&env)).expect("load session");
         assert_eq!(session.pipe_name, server.pipe_name());
+        assert!(is_pipe_available(&session.pipe_name));
 
         let ok_req = make_auth_envelope(&session, "activate", "", json!({}));
         let ok_reply = send_ipc_request(&session.pipe_name, &ok_req).expect("send ok");
@@ -732,6 +680,8 @@ mod tests {
 
         server.stop();
         assert!(!session_file_path(&env).exists());
+        #[cfg(unix)]
+        assert!(!Path::new(&session.pipe_name).exists());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -766,6 +716,26 @@ mod tests {
 
         let visible_env = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_RUN, json!({}), false);
         assert!(!visible_env.headless);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    #[cfg(feature = "full")]
+    use super::tests::temp_env;
+    use super::*;
+    use serde_json::json;
+    #[cfg(feature = "full")]
+    use std::io::{BufRead, BufReader, Write};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn pipe_name_sanitizes_instance_id() {
+        let env = RuntimeEnv {
+            data_dir: PathBuf::from("."),
+            instance_id: "my/inst:01".to_string(),
+        };
+        assert_eq!(pipe_name_for(&env), r"\\.\pipe\syki-my_inst_01");
     }
 
     #[test]
