@@ -11245,16 +11245,31 @@
   // for as long as it is on screen. It is written out ({ important: true }) at each place, not named: several tests run these functions on
   // their own with a few names handed in, and a new name would be one more thing for each of them to supply.
   const NARROW_CHROME_BREAKPOINT = 900;
+  const TOAST_COALESCE_MS = 1500;
   let toastSeq = 0;
+  let floatingToastSeq = 0;
   let interactiveToastActive = false;
+  let importantToastActive = false;
   let interactiveToastOpener = null;
   let interactiveToastStatLiveBackup = null;
   let interactiveToastText = '';
+  let importantToastText = '';
   let interactiveToastTag = '';
   let floatingToastListenersBound = false;
+  let lastNonInteractiveToast = null;
 
   function isInteractiveToastOpen() {
     return !!(floatingToast && interactiveToastActive && !floatingToast.classList.contains('hidden'));
+  }
+
+  function isImportantToastOpen() {
+    return !!(floatingToast && importantToastActive && !floatingToast.classList.contains('hidden'));
+  }
+
+  function notifyFloatingToastClosed() {
+    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
+    }
   }
 
   function isFocusInsideFloatingToast() {
@@ -11366,11 +11381,15 @@
   function dismissFloatingToast(opts) {
     const opener = interactiveToastOpener;
     const hadFocus = isFocusInsideFloatingToast();
-    const prevText = interactiveToastText;
+    const prevText = interactiveToastText || importantToastText;
+    ++floatingToastSeq;
     interactiveToastActive = false;
+    importantToastActive = false;
     interactiveToastOpener = null;
     interactiveToastText = '';
+    importantToastText = '';
     interactiveToastTag = '';
+    lastNonInteractiveToast = null;
 
     if (floatingToast) {
       floatingToast.textContent = '';
@@ -11379,9 +11398,7 @@
       floatingToast.setAttribute('aria-hidden', 'true');
       floatingToast.style.bottom = '';
     }
-    if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-      window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
-    }
+    notifyFloatingToastClosed();
     if (statMessage) {
       statMessage.removeAttribute('data-toast-active');
       if (prevText && statMessage.textContent === prevText) {
@@ -11430,8 +11447,43 @@
     floatingToast.style.bottom = '';
   }
 
+  function scheduleToastExpiry(seq, fSeq, text, duration) {
+    setTimeout(() => {
+      if (fSeq !== 0 && fSeq === floatingToastSeq) {
+        importantToastActive = false;
+        importantToastText = '';
+        if (floatingToast && !interactiveToastActive) {
+          const wasVisible = !floatingToast.classList.contains('hidden');
+          floatingToast.textContent = '';
+          floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
+          floatingToast.classList.add('hidden');
+          floatingToast.setAttribute('aria-hidden', 'true');
+          floatingToast.style.bottom = '';
+          if (wasVisible) notifyFloatingToastClosed();
+        }
+        if (statMessage && !interactiveToastActive) {
+          statMessage.removeAttribute('data-toast-active');
+        }
+        if (lastNonInteractiveToast && lastNonInteractiveToast.fSeq === fSeq) {
+          lastNonInteractiveToast = null;
+        }
+      }
+      if (seq === toastSeq && statMessage.textContent === text) {
+        statMessage.textContent = '';
+        statMessage.title = '';
+        statMessage.removeAttribute('data-quiet');
+        statMessage.removeAttribute('data-important');
+        if (!isInteractiveToastOpen() && !isImportantToastOpen()) {
+          statMessage.removeAttribute('data-toast-active');
+        }
+        if (lastNonInteractiveToast && lastNonInteractiveToast.seq === seq) {
+          lastNonInteractiveToast = null;
+        }
+      }
+    }, duration || 2500);
+  }
+
   function showMessage(msg, duration, opts) {
-    const seq = ++toastSeq;
     const text = String(msg == null ? '' : msg);
     const trimmed = text.trim();
     const isImportant = !!(opts && opts.important);
@@ -11446,11 +11498,40 @@
     }
     const hasActions = actions.length > 0;
     const isInteractive = !!(floatingToast && hasActions && trimmed.length > 0);
-    const keepActiveInteractiveToast = !isInteractive && !isImportant && isInteractiveToastOpen();
+    const keepActiveProtectedToast = !isInteractive && !isImportant && (isInteractiveToastOpen() || isImportantToastOpen());
+
+    const isZen = document.body && document.body.classList.contains('zen-mode');
+    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
+    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen)));
+    const ownsFloatingToast = !!(floatingToast && !keepActiveProtectedToast && shouldFloat);
+    const now = Date.now();
+
+    if (!isInteractive && trimmed.length > 0 && lastNonInteractiveToast &&
+        lastNonInteractiveToast.text === text &&
+        lastNonInteractiveToast.isImportant === isImportant &&
+        lastNonInteractiveToast.isQuiet === isQuiet &&
+        lastNonInteractiveToast.ownsFloatingToast === ownsFloatingToast &&
+        (now - lastNonInteractiveToast.at) < TOAST_COALESCE_MS &&
+        statMessage && statMessage.textContent === text &&
+        (!ownsFloatingToast || (!floatingToast.classList.contains('hidden') && !interactiveToastActive && floatingToast.textContent === text))) {
+      const seq = ++toastSeq;
+      const fSeq = ownsFloatingToast ? ++floatingToastSeq : 0;
+      lastNonInteractiveToast.at = now;
+      lastNonInteractiveToast.seq = seq;
+      lastNonInteractiveToast.fSeq = fSeq;
+      scheduleToastExpiry(seq, fSeq, text, duration);
+      return;
+    }
+
+    const seq = ++toastSeq;
+    let fSeq = 0;
 
     if (isInteractive) {
       pauseStatMessageLive();
-    } else if (!keepActiveInteractiveToast && interactiveToastActive) {
+      importantToastActive = false;
+      importantToastText = '';
+      lastNonInteractiveToast = null;
+    } else if (!keepActiveProtectedToast && interactiveToastActive) {
       const opener = interactiveToastOpener;
       const hadFocus = isFocusInsideFloatingToast();
       interactiveToastActive = false;
@@ -11461,10 +11542,7 @@
       if (hadFocus) restoreToastFocus(opener);
     }
 
-    const isZen = document.body && document.body.classList.contains('zen-mode');
-    const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen)));
-    const toastActive = keepActiveInteractiveToast || shouldFloat;
+    const toastActive = keepActiveProtectedToast || shouldFloat;
 
     // The marks first, the text last: the status bar watches the text (css/chrome.css and js/chrome_overlay.js read both).
     if (isQuiet) statMessage.setAttribute('data-quiet', ''); else statMessage.removeAttribute('data-quiet');
@@ -11473,12 +11551,13 @@
     statMessage.textContent = text;
     statMessage.title = text;
 
-    if (floatingToast && !keepActiveInteractiveToast) {
+    if (floatingToast && !keepActiveProtectedToast) {
       if (shouldFloat) {
         floatingToast.textContent = '';
         floatingToast.classList.toggle('floating-toast-important', isImportant);
         floatingToast.classList.toggle('floating-toast-interactive', isInteractive);
         if (isInteractive) {
+          ++floatingToastSeq;
           ensureFloatingToastListeners();
           rememberToastOpener();
           interactiveToastActive = true;
@@ -11525,17 +11604,25 @@
             window.A11y.announce(trimmed, isImportant ? 'assertive' : 'polite');
           }
         } else {
+          fSeq = ++floatingToastSeq;
+          importantToastActive = isImportant;
+          importantToastText = isImportant ? text : '';
           floatingToast.textContent = text;
           floatingToast.setAttribute('aria-hidden', 'true');
         }
         floatingToast.classList.remove('hidden');
         syncFloatingToastOffset();
       } else {
+        const wasVisible = !floatingToast.classList.contains('hidden');
+        ++floatingToastSeq;
+        importantToastActive = false;
+        importantToastText = '';
         floatingToast.textContent = '';
         floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
         floatingToast.classList.add('hidden');
         floatingToast.setAttribute('aria-hidden', 'true');
         floatingToast.style.bottom = '';
+        if (wasVisible) notifyFloatingToastClosed();
       }
     }
 
@@ -11543,27 +11630,11 @@
       return;
     }
 
-    setTimeout(() => {
-      if (seq === toastSeq && statMessage.textContent === text) {
-        statMessage.textContent = '';
-        statMessage.title = '';
-        statMessage.removeAttribute('data-quiet');
-        statMessage.removeAttribute('data-important');
-        if (!interactiveToastActive) {
-          statMessage.removeAttribute('data-toast-active');
-        }
-        if (floatingToast && !interactiveToastActive) {
-          floatingToast.textContent = '';
-          floatingToast.classList.remove('floating-toast-important', 'floating-toast-interactive');
-          floatingToast.classList.add('hidden');
-          floatingToast.setAttribute('aria-hidden', 'true');
-          floatingToast.style.bottom = '';
-          if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-            window.ChromeOverlay.bottomLayout.notifyClose('floating-toast');
-          }
-        }
-      }
-    }, duration || 2500);
+    lastNonInteractiveToast = trimmed.length > 0
+      ? { text, isImportant, isQuiet, ownsFloatingToast, at: now, seq, fSeq }
+      : null;
+
+    scheduleToastExpiry(seq, fSeq, text, duration);
   }
   // Exposed so helper modules can surface their own status toasts
   // (e.g. "no slot found" / "already running") through the same status-bar message
@@ -20131,11 +20202,15 @@ OUTPUT FORMAT:
     if (btnStatClearMsg) {
       btnStatClearMsg.onclick = () => {
         hideAllContextMenus();
+        dismissFloatingToast({ restoreFocus: false });
+        ++toastSeq;
+        lastNonInteractiveToast = null;
         if (statMessage) {
           statMessage.textContent = '';
           statMessage.title = '';
           statMessage.removeAttribute('data-quiet');
           statMessage.removeAttribute('data-important');
+          statMessage.removeAttribute('data-toast-active');
         }
       };
     }
