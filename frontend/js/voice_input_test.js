@@ -980,6 +980,7 @@ function rescueAnchor(id) {
           insertTextWithUndo: (text) => { editor.value += text; },
           replaceAnchor: (tabId, from, to) => {
             partialLog.push([tabId, from, to]);
+            if (!editor.value.includes(from)) return false;
             editor.value = editor.value.split(from).join(to);
             return true;
           },
@@ -1002,7 +1003,7 @@ function rescueAnchor(id) {
         global.VoiceInput.toggle();
         const partialStop = calls.filter((c) => c[0] === 'stop')[2];
         const partialId = VI.idFromReqId(partialStop[1]);
-        const cachePath = 'C:/cache/meeting/2026-11-19-195000_' + partialId + '_002.wav';
+        const cachePath = 'voice_cache/meeting-20261119-195000.wav';
         global.__onVoiceResult(partialStop[1], '区間1の結果', '文字起こしに失敗しました（2/3 つ目の区間）', cachePath, '');
 
         const expectedRescue = VI.buildRescueAnchor(partialId);
@@ -1020,8 +1021,10 @@ function rescueAnchor(id) {
         assert.strictEqual(retryCalls[0][2].refine, undefined, 'meeting retry skips second stage refine');
         assert.strictEqual(retryCalls[0][2].apiStyle, 'openai', 'meeting retry uses batch profile settings');
 
-        global.__onVoiceResult(retryCalls[0][0], '区間2と3の結果', '', '', '');
-        assert.strictEqual(editor.value, '区間1の結果\n\n区間2と3の結果', 'remaining segments replace the retry marker after partial text');
+        global.__onVoiceResult(retryCalls[0][0], '区間1の結果\n区間2と3の結果', '', '', '');
+        assert.strictEqual(editor.value, '区間1の結果\n区間2と3の結果', 'full-file retry replaces prior partial text and waiting marker without duplication');
+        const savedAfterSuccess = JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}');
+        assert.strictEqual(savedAfterSuccess[partialId], undefined, 'rescue cache entry is cleared on final success');
       } finally {
         global.SykiBridge = prevBridge;
         global.VoiceProfiles = prevVP;
@@ -2668,7 +2671,8 @@ function rescueAnchor(id) {
         const readCachePath = (entryId) => {
           const raw = global.localStorage.getItem('syki_voice_cache_v1');
           const map = raw ? JSON.parse(raw) : {};
-          return map[entryId] || '';
+          const entry = map[entryId];
+          return (typeof entry === 'string' ? entry : (entry && entry.path)) || '';
         };
 
         // Empty text + empty err with cachePath -> must keep rescue anchor & open rescue pill
@@ -2727,7 +2731,7 @@ function rescueAnchor(id) {
         const splitCalls = [];
         global.SykiBridge = {
           t: (key) => 'T:' + key,
-          showMessage: (text, ms) => messages.push([text, ms]),
+          showMessage: (text, ms, opts) => messages.push([text, ms, opts]),
           isEditorVisible: () => true,
           getActiveEditor: () => editor,
           getTabIdForEditor: () => 'tab-fault',
@@ -2763,6 +2767,7 @@ function rescueAnchor(id) {
           hasBufferedAudio: true
         });
         assert.strictEqual(messages.at(-1)[0], 'T:voiceMeetingFaultDegraded');
+        assert.strictEqual(messages.at(-1)[2] && messages.at(-1)[2].important, true, 'fallback degraded fault toast sets important: true');
         assert.strictEqual(global.VoiceInput.isRecording(), true, 'degraded fault keeps recording active');
         assert.strictEqual(timerBefore.cleared, false, 'degraded fault keeps timer running');
 
@@ -2778,6 +2783,7 @@ function rescueAnchor(id) {
           hasBufferedAudio: true
         });
         assert.strictEqual(messages.at(-1)[0], 'T:voiceMeetingFaultStopped');
+        assert.strictEqual(messages.at(-1)[2] && messages.at(-1)[2].important, true, 'fallback stopped fault toast sets important: true');
         assert.strictEqual(timerBefore.cleared, true, 'stopped fault halts the recording timer');
         assert.strictEqual(global.VoiceInput.isRecording(), true, 'stopped fault keeps stop/split recovery available');
 
@@ -3546,6 +3552,359 @@ function rescueAnchor(id) {
     }
 
     console.log('PASS: Unified voice error formatting, noSpeech localization, redaction, truncation, and BarVoice delegation all pass.');
+  }
+
+  // 22. isMeetingCachePath, post-restart meeting retry, consecutive partial failures, user-edited partial text, and cache cleanup.
+  {
+    assert.strictEqual(VI.isMeetingCachePath('voice_cache/meeting-20261119-195000.wav'), true, 'flat meeting-*.wav is detected');
+    assert.strictEqual(VI.isMeetingCachePath('C:\\Users\\u\\syki\\voice_cache\\meeting-seg-20261119-195000-123.wav'), true, 'flat meeting-seg-*.wav is detected');
+    assert.strictEqual(VI.isMeetingCachePath('meeting/foo_002.wav'), true, 'legacy nested meeting/*_002.wav stays compatible');
+    assert.strictEqual(VI.isMeetingCachePath('voice_cache/voice-20261119-195000.wav'), false, 'non-meeting dictation wav is rejected');
+    assert.strictEqual(VI.isMeetingCachePath('C:\\Users\\u\\syki\\voice_cache\\20261119-195000.webm'), false, 'non-meeting dictation webm is rejected');
+    assert.strictEqual(VI.isMeetingCachePath('voice_cache/my-meeting-20261119.wav'), false, 'prefixed non-meeting filename is rejected');
+    assert.strictEqual(VI.isMeetingCachePath(null), false, 'non-string path is rejected');
+
+    const prevBridge = global.SykiBridge;
+    const prevBackend = global.backend;
+    const prevVP = global.VoiceProfiles;
+    const prevVoiceInput = global.VoiceInput;
+    const prevOnVoiceResult = global.__onVoiceResult;
+    const prevOnMeetingFault = global.__onMeetingFault;
+    const voiceInputPath = require.resolve('./voice_input.js');
+    const prevCacheModule = require.cache[voiceInputPath];
+
+    global.VoiceProfiles = require('./voice_profiles.js');
+    global.localStorage._reset();
+
+    const makeMeetingRescueBridge = (editor, replaceLog) => ({
+      t: (key) => 'T:' + key,
+      showMessage: () => {},
+      isEditorVisible: () => true,
+      getActiveEditor: () => editor,
+      getTabIdForEditor: () => 'tab-r',
+      getTabText: (tabId) => (tabId === 'tab-r' ? editor.value : null),
+      getNoteDir: () => Promise.resolve('C:/notes'),
+      insertTextWithUndo: (text) => { editor.value += text; },
+      replaceAnchor: (tabId, from, to) => {
+        if (replaceLog) replaceLog.push([tabId, from, to]);
+        if (!editor.value.includes(from)) return false;
+        editor.value = editor.value.split(from).join(to);
+        return true;
+      },
+      getConfig: () => ({
+        voice: {
+          includeSystemAudio: true,
+          refine: { enabled: true },
+          realtime: { engine: 'gemini', model: 'gemini-3.5-transcribe' },
+          batch: { engine: 'gemini', model: 'qwen3-omni', apiStyle: 'openai' }
+        }
+      })
+    });
+
+    const reloadVoiceInput = () => {
+      delete require.cache[voiceInputPath];
+      return require('./voice_input.js');
+    };
+
+    try {
+      // 21a. Post-restart retry (empty in-memory jobs map) for meeting-*.wav (structured entry) and meeting-seg-*.wav (legacy string entry).
+      {
+        const freshVI = reloadVoiceInput();
+        const retryCalls = [];
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        global.SykiBridge = makeMeetingRescueBridge(editor);
+        global.backend = {
+          retryVoiceCacheAsync: (reqId, path, json) => {
+            retryCalls.push([reqId, path, JSON.parse(json)]);
+            return Promise.resolve();
+          }
+        };
+
+        const id1 = 'mr01';
+        const path1 = 'voice_cache/meeting-20261119-195000.wav';
+        const anchor1 = freshVI.buildRescueAnchor(id1);
+        editor.value = '区間1の結果\n\n' + anchor1;
+        global.localStorage.setItem('syki_voice_cache_v1', JSON.stringify({
+          [id1]: { path: path1, partial: '区間1の結果', meeting: true }
+        }));
+
+        const click1 = editor.value.indexOf('[再試行(id:' + id1 + ')]') + 2;
+        editor.selectionStart = click1;
+        editor.selectionEnd = click1;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true, 'post-restart meeting-*.wav click triggers retry');
+        assert.strictEqual(retryCalls.length, 1);
+        assert.strictEqual(retryCalls[0][1], path1);
+        assert.strictEqual(retryCalls[0][2].timeout, 300, 'post-restart meeting-*.wav retry uses 300s timeout');
+        assert.strictEqual(retryCalls[0][2].apiStyle, 'openai', 'post-restart meeting-*.wav retry uses batch profile');
+        assert.strictEqual(retryCalls[0][2].refine, undefined, 'post-restart meeting-*.wav retry omits refine');
+
+        global.__onVoiceResult(retryCalls[0][0], '区間1の結果\n区間2の結果', '', '', '');
+        assert.strictEqual(editor.value, '区間1の結果\n区間2の結果', 'post-restart full-file retry replaces partial span without duplicating chunk 1');
+        assert.strictEqual(JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}')[id1], undefined, 'cache cleared after post-restart success');
+
+        // Legacy string-only cache entry for meeting-seg-*.wav after restart
+        const id2 = 'ms02';
+        const path2 = 'C:\\Users\\u\\syki\\voice_cache\\meeting-seg-20261119-195000-123.wav';
+        const anchor2 = freshVI.buildRescueAnchor(id2);
+        editor.value = anchor2;
+        global.localStorage.setItem('syki_voice_cache_v1', JSON.stringify({ [id2]: path2 }));
+
+        const click2 = editor.value.indexOf('[再試行(id:' + id2 + ')]') + 2;
+        editor.selectionStart = click2;
+        editor.selectionEnd = click2;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true, 'post-restart legacy string meeting-seg-*.wav click triggers retry');
+        assert.strictEqual(retryCalls.length, 2);
+        assert.strictEqual(retryCalls[1][1], path2);
+        assert.strictEqual(retryCalls[1][2].timeout, 300, 'post-restart meeting-seg-*.wav retry uses 300s timeout');
+        assert.strictEqual(retryCalls[1][2].apiStyle, 'openai', 'post-restart meeting-seg-*.wav retry uses batch profile');
+        assert.strictEqual(retryCalls[1][2].refine, undefined, 'post-restart meeting-seg-*.wav retry omits refine');
+
+        global.__onVoiceResult(retryCalls[1][0], 'セグメント結果', '', '', '');
+        assert.strictEqual(editor.value, 'セグメント結果');
+      }
+
+      // 21b. Second consecutive partial failure updates partial span cleanly without duplicating chunk 1.
+      {
+        const freshVI = reloadVoiceInput();
+        const retryCalls = [];
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        global.SykiBridge = makeMeetingRescueBridge(editor);
+        global.backend = {
+          startMeetingRecording: () => Promise.resolve(JSON.stringify({ microphone: true, system: true })),
+          stopMeetingRecordingAsync: (reqId) => { retryCalls.push(['stop', reqId]); return Promise.resolve(); },
+          retryVoiceCacheAsync: (reqId, path, json) => {
+            retryCalls.push(['retry', reqId, path, JSON.parse(json)]);
+            return Promise.resolve();
+          }
+        };
+
+        await freshVI.start();
+        global.VoiceInput.toggle();
+        const reqId = retryCalls[0][1];
+        const id = freshVI.idFromReqId(reqId);
+        const path = 'voice_cache/meeting-20261119-195100.wav';
+        const rescue = freshVI.buildRescueAnchor(id);
+
+        // First partial failure
+        global.__onVoiceResult(reqId, '区間1の結果', 'chunk 2 failed', path, '');
+        assert.strictEqual(editor.value, '区間1の結果\n\n' + rescue);
+
+        // Click Retry -> second consecutive partial failure
+        let clickPos = editor.value.indexOf('[再試行(id:' + id + ')]') + 2;
+        editor.selectionStart = clickPos;
+        editor.selectionEnd = clickPos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+        global.__onVoiceResult(retryCalls[1][1], '区間1の結果\n区間2の結果', 'chunk 3 failed', path, '');
+        assert.strictEqual(editor.value, '区間1の結果\n区間2の結果\n\n' + rescue, 'second partial failure updates partial span without duplicating chunk 1');
+        const midCache = JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}')[id];
+        assert.strictEqual(midCache && midCache.partial, '区間1の結果\n区間2の結果', 'stored partial is updated on consecutive partial failure');
+
+        // Click Retry -> final success
+        clickPos = editor.value.indexOf('[再試行(id:' + id + ')]') + 2;
+        editor.selectionStart = clickPos;
+        editor.selectionEnd = clickPos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+        global.__onVoiceResult(retryCalls[2][1], '区間1の結果\n区間2の結果\n区間3の結果', '', '', '');
+        assert.strictEqual(editor.value, '区間1の結果\n区間2の結果\n区間3の結果', 'final success replaces updated partial span cleanly');
+      }
+
+      // 21c. User edits partial text before retrying -> edited text is preserved, only waiting marker is replaced.
+      {
+        const freshVI = reloadVoiceInput();
+        const retryCalls = [];
+        const replaceLog = [];
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        global.SykiBridge = makeMeetingRescueBridge(editor, replaceLog);
+        global.backend = {
+          retryVoiceCacheAsync: (reqId, path, json) => {
+            retryCalls.push([reqId, path, JSON.parse(json)]);
+            return Promise.resolve();
+          }
+        };
+
+        const id = 'ed03';
+        const path = 'voice_cache/meeting-20261119-195200.wav';
+        const rescue = freshVI.buildRescueAnchor(id);
+        global.localStorage.setItem('syki_voice_cache_v1', JSON.stringify({
+          [id]: { path: path, partial: '区間1の結果', meeting: true }
+        }));
+        // User manually edited '区間1の結果' to '区間1の結果（ユーザー編集）'
+        editor.value = '区間1の結果（ユーザー編集）\n\n' + rescue;
+
+        const clickPos = editor.value.indexOf('[再試行(id:' + id + ')]') + 2;
+        editor.selectionStart = clickPos;
+        editor.selectionEnd = clickPos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+
+        const waiting = freshVI.buildTranscribingAnchor(id);
+        replaceLog.length = 0;
+        global.__onVoiceResult(retryCalls[0][0], '区間1の結果\n区間2の結果', '', '', '');
+        assert.strictEqual(editor.value, '区間1の結果（ユーザー編集）\n\n区間1の結果\n区間2の結果', 'user-edited partial text is preserved and only waiting marker is replaced');
+        assert.strictEqual(replaceLog.length, 1, 'replaceAnchor is called once with waitingAnchor only (no missing-span append)');
+        assert.strictEqual(replaceLog[0][1], waiting);
+      }
+
+      // 21d. Keep and Discard clear structured cache entries (including partial and meeting metadata).
+      {
+        const freshVI = reloadVoiceInput();
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        global.SykiBridge = makeMeetingRescueBridge(editor);
+        global.backend = {
+          keepVoiceCache: () => Promise.resolve({ relPath: './assets/meeting.wav' }),
+          discardVoiceCache: () => Promise.resolve()
+        };
+
+        const idKeep = 'kp04';
+        const anchorKeep = freshVI.buildRescueAnchor(idKeep);
+        editor.value = '区間1の結果\n\n' + anchorKeep;
+        global.localStorage.setItem('syki_voice_cache_v1', JSON.stringify({
+          [idKeep]: { path: 'voice_cache/meeting-20261119-195300.wav', partial: '区間1の結果', meeting: true }
+        }));
+        let pos = editor.value.indexOf('[音声保存]') + 2;
+        editor.selectionStart = pos;
+        editor.selectionEnd = pos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}')[idKeep], undefined, 'Keep clears structured cache entry');
+
+        const idDisc = 'ds05';
+        const anchorDisc = freshVI.buildRescueAnchor(idDisc);
+        editor.value = '区間1の結果\n\n' + anchorDisc;
+        global.localStorage.setItem('syki_voice_cache_v1', JSON.stringify({
+          [idDisc]: { path: 'voice_cache/meeting-20261119-195400.wav', partial: '区間1の結果', meeting: true }
+        }));
+        pos = editor.value.indexOf('[破棄]') + 1;
+        editor.selectionStart = pos;
+        editor.selectionEnd = pos;
+        assert.strictEqual(global.VoiceInput.handleEditorClick(editor), true);
+        await new Promise((r) => setTimeout(r, 10));
+        assert.strictEqual(JSON.parse(global.localStorage.getItem('syki_voice_cache_v1') || '{}')[idDisc], undefined, 'Discard clears structured cache entry');
+      }
+    } finally {
+      require.cache[voiceInputPath] = prevCacheModule;
+      global.VoiceInput = prevVoiceInput;
+      global.__onVoiceResult = prevOnVoiceResult;
+      global.__onMeetingFault = prevOnMeetingFault;
+      global.SykiBridge = prevBridge;
+      global.backend = prevBackend;
+      global.VoiceProfiles = prevVP;
+    }
+    console.log('PASS: isMeetingCachePath, post-restart meeting retry, consecutive partial failures, user-edited partial text, and cache cleanup all pass.');
+  }
+
+  // 23. __onMeetingFault routes to single surface: visible #stat-recording .rec-warn (no toast), else important toast fallback when hidden or missing .rec-warn.
+  {
+    const makeHost = (includeWarn) => {
+      const parts = {};
+      const part = (sel) => {
+        if (!includeWarn && sel === '.rec-warn') return null;
+        return parts[sel] || (parts[sel] = {
+          textContent: '', title: '', attrs: {}, listeners: {},
+          setAttribute(k, v) { this.attrs[k] = v; },
+          addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+        });
+      };
+      const host = {
+        hidden: false,
+        classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
+        classList: {
+          add: (c) => host.classes.add(c),
+          remove: (c) => host.classes.delete(c),
+          toggle: (c, f) => { if (f) host.classes.add(c); else host.classes.delete(c); },
+          contains: (c) => host.classes.has(c)
+        },
+        setAttribute: (k, v) => { host.attrs[k] = v; },
+        addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
+        querySelector: (sel) => part(sel),
+        part
+      };
+      return host;
+    };
+
+    const realGet = global.document.getElementById;
+    try {
+      // 21a. Visible #stat-recording with .rec-warn -> updates inline warning, emits zero toasts.
+      const visibleHost = makeHost(true);
+      global.document.getElementById = (id) => (id === 'stat-recording' ? visibleHost : null);
+      const visibleMsgs = [];
+      makeBridge({
+        getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+        showMessage: (text, ms, opts) => visibleMsgs.push({ text, ms, opts })
+      });
+      global.backend = {
+        getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+        startMeetingRecording: () => Promise.resolve(JSON.stringify({ loopback: true, microphone: true })),
+        abortMeetingRecording: () => {}
+      };
+
+      await VI.start();
+      assert.strictEqual(visibleHost.classes.has('hidden'), false, '#stat-recording is visible during meeting recording');
+      visibleMsgs.length = 0;
+
+      global.__onMeetingFault({ stream: 'microphone', error: 'mic unplugged', degraded: true, stopped: false, microphoneLive: false });
+      assert.strictEqual(visibleHost.part('.rec-warn').textContent, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(visibleHost.classes.has('is-warning'), true);
+      assert.strictEqual(visibleHost.title, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(visibleMsgs.length, 0, 'visible #stat-recording suppresses degraded fault toast');
+
+      global.__onMeetingFault({ stream: 'loopback', error: 'all devices lost', degraded: false, stopped: true });
+      assert.strictEqual(visibleHost.part('.rec-warn').textContent, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(visibleHost.classes.has('is-warning'), true);
+      assert.strictEqual(visibleHost.title, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(visibleMsgs.length, 0, 'visible #stat-recording suppresses stopped fault toast');
+      global.VoiceInput.abort();
+
+      // 21b. Hidden #stat-recording (.hidden class or hidden property) -> falls back to important toast.
+      const hiddenHost = makeHost(true);
+      global.document.getElementById = (id) => (id === 'stat-recording' ? hiddenHost : null);
+      const hiddenMsgs = [];
+      makeBridge({
+        getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+        showMessage: (text, ms, opts) => hiddenMsgs.push({ text, ms, opts })
+      });
+
+      await VI.start();
+      hiddenMsgs.length = 0;
+      hiddenHost.classes.add('hidden');
+      global.__onMeetingFault({ stream: 'microphone', error: 'mic lost', degraded: true, stopped: false });
+      assert.strictEqual(hiddenMsgs.length, 1, 'hidden (.hidden) #stat-recording falls back to degraded fault toast');
+      assert.strictEqual(hiddenMsgs[0].text, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(hiddenMsgs[0].opts && hiddenMsgs[0].opts.important, true, 'hidden-host degraded toast sets important: true');
+      assert.strictEqual(hiddenHost.part('.rec-warn').textContent, '', 'hidden host .rec-warn is not mutated');
+
+      hiddenHost.classes.delete('hidden');
+      hiddenHost.hidden = true;
+      global.__onMeetingFault({ stream: 'loopback', error: 'devices lost', degraded: false, stopped: true });
+      assert.strictEqual(hiddenMsgs.length, 2, 'hidden (hidden=true) #stat-recording falls back to stopped fault toast');
+      assert.strictEqual(hiddenMsgs[1].text, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(hiddenMsgs[1].opts && hiddenMsgs[1].opts.important, true, 'hidden-host stopped toast sets important: true');
+      global.VoiceInput.abort();
+
+      // 21c. #stat-recording without .rec-warn -> falls back to important toast.
+      const noWarnHost = makeHost(false);
+      global.document.getElementById = (id) => (id === 'stat-recording' ? noWarnHost : null);
+      const noWarnMsgs = [];
+      makeBridge({
+        getConfig: () => ({ voice: { includeSystemAudio: true, apiKey: 'AIza-key' } }),
+        showMessage: (text, ms, opts) => noWarnMsgs.push({ text, ms, opts })
+      });
+
+      await VI.start();
+      noWarnMsgs.length = 0;
+      global.__onMeetingFault({ stream: 'microphone', error: 'mic lost', degraded: true, stopped: false });
+      assert.strictEqual(noWarnMsgs.length, 1, '#stat-recording lacking .rec-warn falls back to degraded fault toast');
+      assert.strictEqual(noWarnMsgs[0].text, 'T:voiceMeetingFaultDegraded');
+      assert.strictEqual(noWarnMsgs[0].opts && noWarnMsgs[0].opts.important, true, 'no-.rec-warn degraded toast sets important: true');
+
+      global.__onMeetingFault({ stream: 'loopback', error: 'devices lost', degraded: false, stopped: true });
+      assert.strictEqual(noWarnMsgs.length, 2, '#stat-recording lacking .rec-warn falls back to stopped fault toast');
+      assert.strictEqual(noWarnMsgs[1].text, 'T:voiceMeetingFaultStopped');
+      assert.strictEqual(noWarnMsgs[1].opts && noWarnMsgs[1].opts.important, true, 'no-.rec-warn stopped toast sets important: true');
+      global.VoiceInput.abort();
+    } finally {
+      global.document.getElementById = realGet;
+    }
+    console.log('PASS: __onMeetingFault routes to single surface (#stat-recording .rec-warn or important toast fallback).');
   }
 
   restore();

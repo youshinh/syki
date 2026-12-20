@@ -117,6 +117,45 @@
     return 'auto';
   }
 
+  // Detects Mermaid flowchart/graph direction ('TD' | 'LR' | 'RL' | 'BT' | null),
+  // skipping YAML frontmatter and %% comment lines.
+  function detectFlowDirection(src) {
+    var lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
+    var inFm = false;
+    for (var i = 0; i < lines.length; i++) {
+      var tr = lines[i].trim();
+      if (!tr) continue;
+      if (i === 0 && tr === '---') { inFm = true; continue; }
+      if (inFm) { if (tr === '---') inFm = false; continue; }
+      if (tr.indexOf('%%') === 0) continue;
+      var m = /^(?:flowchart|graph)\s+(TB|TD|BT|RL|LR)\b/i.exec(tr);
+      if (m) {
+        var d = m[1].toUpperCase();
+        return (d === 'TB' || d === 'TD') ? 'TD' : d;
+      }
+      if (/^(?:flowchart|graph)\s*$/i.test(tr)) return 'TD';
+      return null;
+    }
+    return null;
+  }
+
+  // Looks up ChromeOverlay.bottomLayout on the given window/global (returns null when unavailable).
+  function getBottomLayout(targetGlobal) {
+    var g = targetGlobal || global;
+    var ov = (g && g.ChromeOverlay) || (g && g.window && g.window.ChromeOverlay) || (global && global.ChromeOverlay);
+    return ov && ov.bottomLayout ? ov.bottomLayout : null;
+  }
+
+  // Looks up VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS (with CommonJS fallback for standalone Node tests).
+  function resolvePreflightReasonCodeKeys(targetGlobal) {
+    var g = targetGlobal || global;
+    var vp = (g && g.VoiceProfiles) || (global && global.VoiceProfiles) || null;
+    if (!vp && typeof require === 'function') {
+      try { vp = require('./voice_profiles.js'); } catch (_) { vp = null; }
+    }
+    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
+  }
+
   // Shared 1x1 Canvas 2D context for text width measurement (line_gutter.js, virtual_editor.js).
   // Only probes canvas when a browser Canvas constructor is present so Node DOM mocks that
   // ignore createElement tag names keep using their synchronous fallback.
@@ -170,6 +209,9 @@
     normalizePathKey: normalizePathKey,
     resolveVscodeFileLink: resolveVscodeFileLink,
     normalizeFlowDirection: normalizeFlowDirection,
+    detectFlowDirection: detectFlowDirection,
+    getBottomLayout: getBottomLayout,
+    resolvePreflightReasonCodeKeys: resolvePreflightReasonCodeKeys,
     getMeasureCanvasCtx: getMeasureCanvasCtx
   };
 

@@ -771,6 +771,59 @@ async function runDomTests() {
       assert.strictEqual(saveCalls.length, 0, 'saveImageDrawing must never be called while loadStatus is failed');
     }
 
+    // 12b. Rejected loadImageDrawing during active editing shows only inline error (no toast), while outside editing shows toast
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\edit_failed_load.png';
+      localImg.dataset.noteDir = 'C:\\notes\\a';
+      root.appendChild(localImg);
+
+      let rejectLoad;
+      const toasts = [];
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => new Promise((_res, rej) => { rejectLoad = rej; }),
+        saveImageDrawing: () => Promise.resolve(true),
+        showToast: (msg) => toasts.push(msg)
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
+      btnDraw.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), true, 'entered edit mode before load settled');
+
+      // Initial load rejects while editing -> inline alert only, no toast
+      rejectLoad(new Error('disk offline'));
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 0, 'load failure during editing must not emit a duplicate toast');
+      const errorEl = wrap.querySelector('.img-draw-error');
+      assert.ok(errorEl && errorEl.hidden === false, 'inline error strip must be visible on load failure during editing');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-text').textContent, 'Load failed');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-reason').textContent, 'disk offline');
+
+      // Retry while still editing -> still inline alert only, no toast
+      const retryBtn = wrap.querySelector('.img-draw-retry-btn');
+      retryBtn.click();
+      rejectLoad(new Error('still offline'));
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 0, 'retry load failure during editing must not emit a duplicate toast');
+      assert.strictEqual(errorEl.hidden, false, 'inline error strip stays visible on retry load failure');
+      assert.strictEqual(wrap.querySelector('.img-draw-error-reason').textContent, 'still offline');
+
+      // Start retry, exit edit mode before rejection -> outside editing falls back to toast
+      retryBtn.click();
+      const actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      const btnDone = actBtns[actBtns.length - 1];
+      btnDone.click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), false);
+      rejectLoad(new Error('closed toolbar failure'));
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 1, 'load failure outside editing must fall back to toast');
+      assert.strictEqual(toasts[0], 'Load failed: closed toolbar failure');
+    }
+
     // 13. Delayed load with concurrent strokes defers save, merges loaded shapes ahead of local strokes, preserves undo, and saves merged result
     {
       const root = new FakeEl('div');

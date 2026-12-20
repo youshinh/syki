@@ -7,6 +7,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const LOCAL_ENGINE = 'whisper-local';
   const MODEL_CUSTOM_PATH = 'custom-path';
   const MODEL_CUSTOM_URL = 'custom-url';
@@ -17,11 +19,6 @@
     { key: 'enhance', id: 're-use', controlId: 'cfg-speech-enhance' },
     { key: 'vad', id: 'silero-vad', controlIds: ['cfg-speech-diarize', 'cfg-speech-timestamps'] }
   ];
-
-  function resolvePreflightReasonCodeKeys() {
-    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
-    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
-  }
 
   const CATALOG_I18N_KEYS = {
     'speech-runtime-v0.20.0-win-x64': {
@@ -404,9 +401,10 @@
   function showSlotError(slot, err, onRetry) {
     const formatted = formatBackendError(err);
     const el = $(feedbackIdFor(slot));
+    let rendered = false;
     if (el && global.ModelLifecycle && typeof global.ModelLifecycle.renderInlineError === 'function') {
       const controls = slotControls(slot);
-      global.ModelLifecycle.renderInlineError(el, {
+      rendered = Boolean(global.ModelLifecycle.renderInlineError(el, {
         message: formatted.message,
         detail: formatted.detail,
         onRetry: onRetry,
@@ -417,9 +415,9 @@
         },
         t: t,
         doc: doc
-      });
+      }));
     }
-    return formatted;
+    return Object.assign({}, formatted, { rendered });
   }
 
   function refresh() {
@@ -445,7 +443,9 @@
         if (statusErrors[p.key]) {
           const slot = 'model' + p.sfx;
           const formatted = showSlotError(slot, statusErrors[p.key], () => refresh());
-          setText(hintIdFor(slot), t('modelStatusFailed', { err: formatted.message }));
+          if (!formatted.rendered) {
+            setText(hintIdFor(slot), t('modelStatusFailed', { err: formatted.message }));
+          }
         }
       });
     });
@@ -528,7 +528,9 @@
       }
       return translateOrFallback('speechReasonRuntimeOutdated', null, local.reason || '');
     }
-    const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+    const reasonCodeKeys = _platform && typeof _platform.resolvePreflightReasonCodeKeys === 'function'
+      ? _platform.resolvePreflightReasonCodeKeys(global)
+      : {};
     if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
       return translateOrFallback(reasonCodeKeys[code], null, local.reason || '');
     }
@@ -751,21 +753,18 @@
     const errInput = (state === 'error' && code && typeof message !== 'object')
       ? { code: code, message: message || '' }
       : message;
-    const formatted = state === 'error' ? formatBackendError(errInput) : null;
-    const errText = state === 'error'
-      ? t('speechInstallFailed', { error: formatted ? formatted.message : (message || '') })
-      : (state === 'canceled' ? t('speechCanceled') : '');
-    if (errText) setText(hintIdFor(slot), errText);
-    if (state === 'error') {
-      showSlotError(slot, errInput, () => startInstall(slot));
-    } else {
+    if (state !== 'error') {
       clearSlotFeedback(slot);
     }
     refresh().then(() => {
-      // Re-apply install error/cancel message after render() so refresh() doesn't hide it.
-      if (errText) setText(hintIdFor(slot), errText);
+      // Apply install error/cancel state once after render() so refresh() doesn't hide or duplicate it.
       if (state === 'error') {
-        showSlotError(slot, errInput, () => startInstall(slot));
+        const formatted = showSlotError(slot, errInput, () => startInstall(slot));
+        if (!formatted.rendered) {
+          setText(hintIdFor(slot), t('speechInstallFailed', { error: formatted ? formatted.message : (message || '') }));
+        }
+      } else if (state === 'canceled') {
+        setText(hintIdFor(slot), t('speechCanceled'));
       }
       // Auto-install runtime if a model finished installing successfully but runtime is still missing or outdated
       if (state !== 'error' && state !== 'canceled' && slot.startsWith('model')) {
@@ -803,7 +802,9 @@
       .then(() => backend.cancelSpeechInstall(reqId))
       .catch((e) => {
         const formatted = showSlotError(slot, e);
-        setText(hintIdFor(slot), formatted.message);
+        if (!formatted.rendered) {
+          setText(hintIdFor(slot), formatted.message);
+        }
       });
   }
 
@@ -875,7 +876,9 @@
       await refresh();
       if (removeErr) {
         const formatted = showSlotError(slot, removeErr, () => executeRemovePart(slot));
-        setText(hintIdFor(slot), t('modelRemoveFailed', { err: formatted.message }));
+        if (!formatted.rendered) {
+          setText(hintIdFor(slot), t('modelRemoveFailed', { err: formatted.message }));
+        }
       } else {
         clearSlotFeedback(slot);
         if (slot === 'runtime') setText(hintIdFor('runtime'), '');

@@ -26,23 +26,7 @@
   }
 
   function detectFlowDirection(src) {
-    const lines = String(src || '').replace(/\r\n?/g, '\n').split('\n');
-    let inFm = false;
-    for (let i = 0; i < lines.length; i++) {
-      const tr = lines[i].trim();
-      if (!tr) continue;
-      if (i === 0 && tr === '---') { inFm = true; continue; }
-      if (inFm) { if (tr === '---') inFm = false; continue; }
-      if (tr.startsWith('%%')) continue;
-      const m = /^(?:flowchart|graph)\s+(TB|TD|BT|RL|LR)\b/i.exec(tr);
-      if (m) {
-        const d = m[1].toUpperCase();
-        return (d === 'TB' || d === 'TD') ? 'TD' : d;
-      }
-      if (/^(?:flowchart|graph)\s*$/i.test(tr)) return 'TD';
-      return null;
-    }
-    return null;
+    return _platform && typeof _platform.detectFlowDirection === 'function' ? _platform.detectFlowDirection(src) : null;
   }
 
   function applyFlowDirection(src, direction) {

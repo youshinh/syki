@@ -487,8 +487,8 @@
     // CLI Filter Bar
     cliFilterBadge: "CLI",
     aiCliFilterBadge: "AI CLI",
-    cliFilterPlaceholder: "Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)... (Enter to Run, Esc to Cancel)",
-    aiCliFilterPlaceholder: "Enter natural language request (e.g. ping 128.0.0.1 to 10 and summarize)... (Enter to Generate)",
+    cliFilterPlaceholder: "Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)...",
+    aiCliFilterPlaceholder: "Enter natural language request (e.g. ping 128.0.0.1 to 10 and summarize)...",
     btnRunCli: "Run",
     btnGenCli: "Generate",
     cliRunning: "Executing CLI command: {cmd}...",
@@ -557,7 +557,7 @@
     btnRunAI: "Run",
 
     // Ask Bar (Ctrl+L)
-    askKeysHint: "Enter to run, Alt+M to switch mode, Esc to close",
+    askKeysHint: "Alt+M to switch mode",
     inlinePromptBadgeHint: "Click or press Alt+M to switch between Ask and Rewrite mode",
     askPresetChat: "Chat reply (Slack/Teams: concise, conversational, fast)",
     askPresetEmail: "Business email (polite, formal structure)",
@@ -573,7 +573,7 @@
 
     // Rewrite Bar (Ctrl+K): replaces the selection/line in place, unlike Ctrl+L which inserts below
     rewritePlaceholder: "How to rewrite it (leave blank to just polish)...",
-    rewriteKeysHint: "Enter to replace, Alt+M to switch mode, Esc to close",
+    rewriteKeysHint: "Alt+M to switch mode",
     rewriteDefaultInstruction: "Rewrite this naturally, without changing its meaning.",
     rewriteInProgress: "Rewriting...",
     rewriteSuccess: "Text rewritten by AI (original archived to history)",
@@ -1232,7 +1232,7 @@
     closeWindowAction: "Close",
 
     // Command Palette
-    cmdPalettePlaceholder: "Type a command or search notes... (Esc to close)",
+    cmdPalettePlaceholder: "Type a command or search notes...",
     cmdPaletteNewTab: "New Note / Tab",
     cmdPaletteNewTabDesc: "Zero-Taxonomy blank slate ({sc})",
     cmdPaletteOpenFile: "Open File",
@@ -1304,7 +1304,7 @@
 
     // Scraps & Background Git Sync
     searchScrapsTitle: "Search All Scraps (Ctrl+Shift+F)",
-    scrapsSearchPlaceholder: "Search daily scraps in milliseconds... (Ctrl+Shift+F, Esc to close)",
+    scrapsSearchPlaceholder: "Search daily scraps in milliseconds...",
     scrapsSearchEmpty: "Type a keyword to search your daily scraps (the notes saved by date)...",
     scrapsSearchSearching: "Searching scraps...",
     scrapsSearchError: "Search failed: {message}",
@@ -1312,7 +1312,7 @@
     scrapsSearchNoResults: "No matching lines in your daily scraps",
     scrapsSearchRankedNote: "No line holds all of it. These notes hold your words, best match first.",
     scrapsSearchPartialNote: "No note holds all of your words. These hold some of them, best match first.",
-    scrapsSearchHint: "Enter: open the note · Shift+Enter: insert the line at the cursor · Esc: close",
+    scrapsSearchHint: "Enter: open the note · Shift+Enter: insert the line at the cursor",
     scrapsSearchNoEditor: "The preview is covering the editor. Switch to the editor to insert a line.",
     // Meaning search and Deep search in the daily notes search (only when Settings > Semantic search is on; docs/design/deep-search-2026-10.md)
     scrapsModeLabel: "Kind of search",
@@ -1321,7 +1321,7 @@
     scrapsModeExactTitle: "Find the words you typed",
     scrapsModeMeaningTitle: "Find notes close in meaning, even when they use other words",
     scrapsSearchPlaceholderMeaning: "Describe what you are looking for in your own words...",
-    scrapsSearchHintMeaning: "Enter: open the note · Shift+Enter: insert the line at the cursor · {mod}+Enter: deep search · Esc: close",
+    scrapsSearchHintMeaning: "Enter: open the note · Shift+Enter: insert the line at the cursor · {mod}+Enter: deep search",
     scrapsSearchBusy: "Searching by meaning...",
     scrapsSearchMeaningFailed: "Meaning search did not work: {message}",
     scrapsSearchMeaningUnavailable: "Meaning search is not available.",
@@ -1712,7 +1712,6 @@
     allTabsUnsaved: "Unsaved changes",
     tabIndexLeftAria: "Tabs of the left page",
     tabIndexRightAria: "Tabs of the right page",
-    allTabsHint: "↑↓: move · Enter: switch · Esc: close",
     cmdPaletteAllTabs: "Show all tabs",
     cmdPaletteAllTabsDesc: "List every open tab and jump to one",
     cmdPaletteSearchNotes: "Search daily notes",
@@ -1721,7 +1720,7 @@
     cmdPalettePreviewSideDesc: "Show the rendered note next to the editor ({sc})",
     cmdPaletteGotoHeading: "Go to heading...",
     cmdPaletteGotoHeadingDesc: "Jump to a Markdown heading in the active note ({sc})",
-    cmdPaletteHeadingsPlaceholder: "Filter headings... (Esc to close)",
+    cmdPaletteHeadingsPlaceholder: "Filter headings...",
     badgeHeadings: "Headings",
     dialogClose: "Close",
     editorExitHint: "Tab: indent · {key}: exit editor",
