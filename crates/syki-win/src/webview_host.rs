@@ -3017,8 +3017,7 @@ fn build_preload_script_with_seed(
             "nativeImeSwitch": true,
             "tray": true,
             "globalHotkey": true,
-            "aiOcr": true,
-            "winrtOcr": false
+            "aiOcr": true
         },
         "ext": ext_flags,
         "perf": perf_params

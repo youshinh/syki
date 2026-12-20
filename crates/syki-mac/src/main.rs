@@ -83,7 +83,7 @@ mod mac {
       if (agentReveal.textContent !== next) agentReveal.textContent = next;
     }
 
-    for (const id of ['sendto-section', 'sendto-card', 'filetypes-card']) {
+    for (const id of ['sendto-section', 'sendto-card']) {
       const el = document.getElementById(id);
       if (el && !el.classList.contains('hidden')) {
         el.classList.add('hidden');
@@ -221,7 +221,7 @@ mod mac {
       if (tabReveal) assert(tabReveal.textContent.includes('Finder'), 'tab reveal label should mention Finder, got: ' + tabReveal.textContent);
       const agentReveal = document.querySelector('#agent-ctx-reveal-explorer .menu-label');
       if (agentReveal) assert(agentReveal.textContent.includes('Finder'), 'agent reveal label should mention Finder, got: ' + agentReveal.textContent);
-      for (const id of ['sendto-section', 'sendto-card', 'filetypes-card']) {
+      for (const id of ['sendto-section', 'sendto-card']) {
         const el = document.getElementById(id);
         if (el) assert(el.classList.contains('hidden'), id + ' should be hidden on macOS');
       }
@@ -596,7 +596,6 @@ mod mac {
                 "tray": false,
                 "globalHotkey": false,
                 "aiOcr": false,
-                "winrtOcr": false,
             })),
             "uiReady" => Ok(json!(true)),
             "trimMemory" => Ok(json!(true)),
@@ -835,7 +834,6 @@ mod mac {
 
             "meetingRecordingSupported" => Ok(json!(false)),
             "isSendToShortcutInstalled" => Ok(json!(false)),
-            "fileTypesStatus" => Ok(json!({ "registered": false })),
             "getGhostStatus" | "getDecisionStatus" | "getLiteStatus" | "getPiiModelStatus" => {
                 Ok(json!({ "installed": false, "available": false }))
             }
