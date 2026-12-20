@@ -6,16 +6,22 @@
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
+
+const PTY_CLOSE_ALL_GRACE: Duration = Duration::from_millis(200);
+const PTY_CLOSE_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const PTY_SIGKILL_REAP_GRACE: Duration = Duration::from_millis(50);
 
 #[derive(Clone)]
 struct PtySession {
     label: String,
     master_fd: i32,
+    master_fd_closed: Arc<AtomicBool>,
     child_pid: i32,
     writer: Arc<Mutex<()>>,
 }
@@ -212,9 +218,11 @@ impl PtyManager {
             libc::close(slave_fd);
         }
 
+        let master_fd_closed = Arc::new(AtomicBool::new(false));
         let session = PtySession {
             label: label.trim().to_string(),
             master_fd,
+            master_fd_closed: Arc::clone(&master_fd_closed),
             child_pid: pid,
             writer: Arc::new(Mutex::new(())),
         };
@@ -266,9 +274,7 @@ impl PtyManager {
                 }
             }
 
-            unsafe {
-                libc::close(master_fd);
-            }
+            close_master_fd_once(master_fd, &master_fd_closed);
 
             let id_json = serde_json::to_string(&id_for_reader).unwrap_or_default();
             emit_js(format!(
@@ -363,12 +369,96 @@ impl PtyManager {
     pub fn close(&self, id: &str) {
         let removed = self.sessions.lock().ok().and_then(|mut map| map.remove(id));
         if let Some(s) = removed {
-            unsafe {
-                libc::kill(s.child_pid, libc::SIGHUP);
-                libc::kill(s.child_pid, libc::SIGTERM);
+            signal_process_group(s.child_pid, libc::SIGHUP);
+            signal_process_group(s.child_pid, libc::SIGTERM);
+            close_master_fd_once(s.master_fd, &s.master_fd_closed);
+        }
+    }
+
+    pub fn close_all(&self) {
+        let sessions: Vec<PtySession> = match self.sessions.lock() {
+            Ok(mut map) => map.drain().map(|(_, s)| s).collect(),
+            Err(poisoned) => poisoned.into_inner().drain().map(|(_, s)| s).collect(),
+        };
+        if sessions.is_empty() {
+            return;
+        }
+
+        for s in &sessions {
+            signal_process_group(s.child_pid, libc::SIGHUP);
+            signal_process_group(s.child_pid, libc::SIGTERM);
+            close_master_fd_once(s.master_fd, &s.master_fd_closed);
+        }
+
+        let grace_deadline = Instant::now() + PTY_CLOSE_ALL_GRACE;
+        loop {
+            if !sessions.iter().any(|s| is_process_group_alive(s.child_pid)) {
+                return;
+            }
+            if Instant::now() >= grace_deadline {
+                break;
+            }
+            thread::sleep(PTY_CLOSE_POLL_INTERVAL);
+        }
+
+        let mut escalated = false;
+        for s in &sessions {
+            if is_process_group_alive(s.child_pid) {
+                signal_process_group(s.child_pid, libc::SIGKILL);
+                escalated = true;
+            }
+        }
+
+        if escalated {
+            let reap_deadline = Instant::now() + PTY_SIGKILL_REAP_GRACE;
+            while Instant::now() < reap_deadline {
+                if !sessions.iter().any(|s| is_process_group_alive(s.child_pid)) {
+                    break;
+                }
+                thread::sleep(PTY_CLOSE_POLL_INTERVAL);
             }
         }
     }
+}
+
+impl Drop for PtyManager {
+    fn drop(&mut self) {
+        self.close_all();
+    }
+}
+
+fn close_master_fd_once(fd: i32, closed: &AtomicBool) {
+    if fd >= 0 && !closed.swap(true, Ordering::AcqRel) {
+        unsafe {
+            libc::close(fd);
+        }
+    }
+}
+
+fn signal_process_group(pid: i32, sig: libc::c_int) {
+    if pid <= 0 {
+        return;
+    }
+    unsafe {
+        libc::kill(-pid, sig);
+        libc::kill(pid, sig);
+    }
+}
+
+fn is_process_group_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let mut status: libc::c_int = 0;
+    let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+    if waited == 0 {
+        return true;
+    }
+    let rc = unsafe { libc::kill(-pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 fn build_path_env() -> String {
@@ -538,4 +628,140 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spawn_sh_session(mgr: &PtyManager, id: &str, script: &str) -> (i32, i32) {
+        let mut master_fd: libc::c_int = -1;
+        let mut slave_fd: libc::c_int = -1;
+        let mut ws = libc::winsize {
+            ws_row: 24,
+            ws_col: 80,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        let open_rc = unsafe {
+            libc::openpty(
+                &mut master_fd,
+                &mut slave_fd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut ws,
+            )
+        };
+        assert_eq!(open_rc, 0, "openpty failed");
+
+        let sh_c = CString::new("/bin/sh").unwrap();
+        let flag_c = CString::new("-c").unwrap();
+        let script_c = CString::new(script).unwrap();
+        let argv = [
+            sh_c.as_ptr(),
+            flag_c.as_ptr(),
+            script_c.as_ptr(),
+            std::ptr::null(),
+        ];
+
+        let pid = unsafe { libc::fork() };
+        assert!(pid >= 0, "fork failed");
+        if pid == 0 {
+            unsafe {
+                libc::close(master_fd);
+                libc::setsid();
+                libc::ioctl(slave_fd, libc::TIOCSCTTY as _, 0);
+                libc::dup2(slave_fd, libc::STDIN_FILENO);
+                libc::dup2(slave_fd, libc::STDOUT_FILENO);
+                libc::dup2(slave_fd, libc::STDERR_FILENO);
+                if slave_fd > 2 {
+                    libc::close(slave_fd);
+                }
+                libc::execvp(sh_c.as_ptr(), argv.as_ptr());
+                libc::_exit(127);
+            }
+        }
+
+        unsafe {
+            libc::close(slave_fd);
+        }
+
+        let session = PtySession {
+            label: id.to_string(),
+            master_fd,
+            master_fd_closed: Arc::new(AtomicBool::new(false)),
+            child_pid: pid,
+            writer: Arc::new(Mutex::new(())),
+        };
+        mgr.sessions.lock().unwrap().insert(id.to_string(), session);
+        (pid, master_fd)
+    }
+
+    fn wait_for_ready_marker(master_fd: i32) {
+        let mut buf = [0u8; 64];
+        let mut collected = String::new();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            let n =
+                unsafe { libc::read(master_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
+            if n > 0 {
+                collected.push_str(&String::from_utf8_lossy(&buf[..n as usize]));
+                if collected.contains("READY") {
+                    return;
+                }
+            } else {
+                break;
+            }
+        }
+        panic!("timed out waiting for READY marker from test PTY child");
+    }
+
+    #[test]
+    fn close_all_terminates_process_group_and_is_idempotent() {
+        let mgr = PtyManager::new();
+        let (pid, master_fd) = spawn_sh_session(&mgr, "t1", "echo READY; sleep 30 & wait");
+        wait_for_ready_marker(master_fd);
+        assert!(is_process_group_alive(pid));
+
+        mgr.close_all();
+        assert!(mgr.sessions.lock().unwrap().is_empty());
+        assert!(!is_process_group_alive(pid));
+
+        // Second call is an immediate no-op.
+        let t0 = Instant::now();
+        mgr.close_all();
+        assert!(t0.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn close_all_escalates_to_sigkill_for_stubborn_child() {
+        let mgr = PtyManager::new();
+        let (pid, master_fd) =
+            spawn_sh_session(&mgr, "stubborn", "trap '' HUP TERM; echo READY; sleep 30");
+        wait_for_ready_marker(master_fd);
+        assert!(is_process_group_alive(pid));
+
+        let t0 = Instant::now();
+        mgr.close_all();
+        let elapsed = t0.elapsed();
+
+        assert!(mgr.sessions.lock().unwrap().is_empty());
+        assert!(!is_process_group_alive(pid));
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "close_all took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn drop_terminates_active_pty_sessions() {
+        let pid = {
+            let mgr = PtyManager::new();
+            let (pid, master_fd) = spawn_sh_session(&mgr, "drop-test", "echo READY; sleep 30");
+            wait_for_ready_marker(master_fd);
+            assert!(is_process_group_alive(pid));
+            pid
+        };
+        assert!(!is_process_group_alive(pid));
+    }
 }

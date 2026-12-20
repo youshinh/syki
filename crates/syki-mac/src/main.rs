@@ -12,17 +12,24 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod pty_mac;
+#[cfg(any(target_os = "macos", test))]
+mod shutdown;
 #[cfg(target_os = "macos")]
 mod speech_mac;
 
 #[cfg(target_os = "macos")]
 mod mac {
     use crate::pty_mac;
+    use crate::shutdown::{
+        is_close_ack_value, is_session_rpc_method, CloseDecision, CloseHandshake, SessionLane,
+        CLOSE_HANDSHAKE_TIMEOUT_MS, FLUSH_SESSION_CLOSE_JS, SESSION_DRAIN_TIMEOUT_MS,
+    };
     use crate::speech_mac;
     use std::borrow::Cow;
     use std::path::{Component, Path, PathBuf};
     use std::process::Command;
     use std::sync::{Arc, Mutex};
+    use std::time::Duration;
 
     use serde_json::{json, Value};
     use syki_core::rpc::{RpcRequest, RpcResponse, RuntimeEnv};
@@ -252,6 +259,7 @@ mod mac {
     enum UserEvent {
         EvalJs(String),
         WindowAction(WindowAction),
+        FinalizeClose,
     }
 
     enum WindowAction {
@@ -265,6 +273,7 @@ mod mac {
         env: RuntimeEnv,
         config: JsonConfigStore,
         session: SessionStore,
+        session_lane: SessionLane,
         pty: pty_mac::PtyManager,
         proxy: Option<EventLoopProxy<UserEvent>>,
     }
@@ -278,6 +287,7 @@ mod mac {
                 env,
                 config,
                 session,
+                session_lane: SessionLane::new(),
                 pty: pty_mac::PtyManager::new(),
                 proxy,
             }
@@ -1117,6 +1127,43 @@ mod mac {
             .ok()
     }
 
+    fn finalize_shutdown(state: &MacCoreState, control_flow: &mut ControlFlow) {
+        let _ = state
+            .session_lane
+            .drain_and_shutdown(Duration::from_millis(SESSION_DRAIN_TIMEOUT_MS));
+        state.pty.close_all();
+        *control_flow = ControlFlow::Exit;
+    }
+
+    fn begin_graceful_close(
+        handshake: &CloseHandshake,
+        webview: &wry::WebView,
+        state: &MacCoreState,
+        control_flow: &mut ControlFlow,
+    ) {
+        match handshake.begin(true) {
+            CloseDecision::AlreadyClosing => {}
+            CloseDecision::CompleteNow => finalize_shutdown(state, control_flow),
+            CloseDecision::StartFlush => {
+                if webview.evaluate_script(FLUSH_SESSION_CLOSE_JS).is_err() {
+                    if handshake.complete() {
+                        finalize_shutdown(state, control_flow);
+                    }
+                    return;
+                }
+                if let Some(proxy) = state.proxy.clone() {
+                    let timeout = handshake.timeout();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(timeout);
+                        let _ = proxy.send_event(UserEvent::FinalizeClose);
+                    });
+                } else if handshake.complete() {
+                    finalize_shutdown(state, control_flow);
+                }
+            }
+        }
+    }
+
     pub fn run() {
         let start_instant = std::time::Instant::now();
         let e2e_mode = std::env::var("SYKI_E2E_TEST").as_deref() == Ok("1");
@@ -1144,7 +1191,9 @@ mod mac {
         let frontend_for_proto = frontend_dir.clone();
         let e2e_exit_code = Arc::new(Mutex::new(None::<i32>));
         let e2e_exit_for_ipc = Arc::clone(&e2e_exit_code);
-        let proxy_for_e2e = state.proxy.clone();
+        let proxy_for_ipc = state.proxy.clone();
+        let close_handshake = Arc::new(CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS));
+        let close_handshake_for_ipc = Arc::clone(&close_handshake);
 
         let mut builder = WebViewBuilder::new()
             .with_custom_protocol("syki".to_string(), move |_webview_id, request| {
@@ -1186,23 +1235,34 @@ mod mac {
                     if let Ok(mut code) = e2e_exit_for_ipc.lock() {
                         *code = Some(if ok { 0 } else { 1 });
                     }
-                    if let Some(p) = &proxy_for_e2e {
+                    if let Some(p) = &proxy_for_ipc {
                         let _ = p.send_event(UserEvent::WindowAction(WindowAction::Close));
                     }
                     return;
                 }
-                // Ignore internal close ack messages
                 if val.get("__host_close_ack").is_some() {
+                    if is_close_ack_value(&val) && close_handshake_for_ipc.is_closing() {
+                        if let Some(p) = &proxy_for_ipc {
+                            let _ = p.send_event(UserEvent::FinalizeClose);
+                        }
+                    }
                     return;
                 }
                 let Ok(rpc_req) = serde_json::from_value::<RpcRequest>(val) else {
                     return;
                 };
                 let state = Arc::clone(&state_for_ipc);
-                std::thread::spawn(move || {
-                    let resp = handle_rpc(&state, rpc_req);
-                    state.send_response(resp);
-                });
+                if is_session_rpc_method(&rpc_req.method) {
+                    let _ = state_for_ipc.session_lane.enqueue(move || {
+                        let resp = handle_rpc(&state, rpc_req);
+                        state.send_response(resp);
+                    });
+                } else {
+                    std::thread::spawn(move || {
+                        let resp = handle_rpc(&state, rpc_req);
+                        state.send_response(resp);
+                    });
+                }
             })
             .with_devtools(true)
             .with_url("syki://localhost/index.html")
@@ -1217,6 +1277,11 @@ mod mac {
             match event {
                 Event::UserEvent(UserEvent::EvalJs(js)) => {
                     let _ = webview.evaluate_script(&js);
+                }
+                Event::UserEvent(UserEvent::FinalizeClose) => {
+                    if close_handshake.complete() {
+                        finalize_shutdown(&state, control_flow);
+                    }
                 }
                 Event::UserEvent(UserEvent::WindowAction(action)) => match action {
                     WindowAction::Minimize => window.set_minimized(true),
@@ -1234,14 +1299,14 @@ mod mac {
                                 std::process::exit(exit_code);
                             }
                         }
-                        *control_flow = ControlFlow::Exit;
+                        begin_graceful_close(&close_handshake, &webview, &state, control_flow);
                     }
                 },
                 Event::WindowEvent {
                     event: WindowEvent::CloseRequested,
                     ..
                 } => {
-                    *control_flow = ControlFlow::Exit;
+                    begin_graceful_close(&close_handshake, &webview, &state, control_flow);
                 }
                 _ => {}
             }
@@ -1451,6 +1516,53 @@ mod mac {
             );
             let unknown = call(&state, "totallyUnknownMethod", json!([]));
             assert!(!unknown.ok);
+        }
+
+        #[test]
+        fn session_lane_commits_ordered_session_deltas_before_shutdown() {
+            let tmp = TempDirGuard::new("session-lane-drain");
+            let state = Arc::new(make_state(tmp.path()));
+
+            let delta_1 = json!({
+                "manifest": {
+                    "version": 2,
+                    "activeTabId": "tab-1",
+                    "tabs": [{ "id": "tab-1", "title": "draft.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }]
+                },
+                "buffers": { "tab-1": "first draft" },
+                "bufferRevs": { "tab-1": 1 },
+                "removeBuffers": []
+            });
+            let delta_2 = json!({
+                "manifest": {
+                    "version": 2,
+                    "activeTabId": "tab-1",
+                    "tabs": [{ "id": "tab-1", "title": "draft.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 2 }]
+                },
+                "buffers": { "tab-1": "final edit before close" },
+                "bufferRevs": { "tab-1": 2 },
+                "removeBuffers": []
+            });
+
+            let s1 = Arc::clone(&state);
+            assert!(state.session_lane.enqueue(move || {
+                let resp = call(&s1, "saveSessionDelta", json!([delta_1.to_string()]));
+                assert!(resp.ok);
+            }));
+
+            let s2 = Arc::clone(&state);
+            assert!(state.session_lane.enqueue(move || {
+                let resp = call(&s2, "saveSessionDeltaSync", json!([delta_2.to_string()]));
+                assert!(resp.ok);
+            }));
+
+            assert!(state
+                .session_lane
+                .drain_and_shutdown(Duration::from_millis(SESSION_DRAIN_TIMEOUT_MS)));
+
+            let session_raw = call(&state, "getSession", json!([])).result.unwrap();
+            let session_val: Value = serde_json::from_str(session_raw.as_str().unwrap()).unwrap();
+            assert_eq!(session_val["tabs"][0]["content"], "final edit before close");
         }
     }
 }
