@@ -493,14 +493,29 @@
     function phase(id) { return active && (!id || active.id === id) ? active.phase : 'idle'; }
 
     // The answer of the backend (window.__onVoiceResult calls this first). true = it was a bar's request (even one that is thrown away).
-    function handleResult(reqId, text, err, noSpeech) {
+    function handleResult(reqId, text, err, meta) {
       if (typeof reqId !== 'string' || reqId.indexOf('bar_') !== 0) return false;
       const a = active;
       if (!a || a.reqId !== reqId || a.discard) return true; // cancelled, or an old one: ignored
-      if (noSpeech === true) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
-      if (err) { finish(a.id, t('barVoiceFailed', { error: formatFailure(err, a.cfg) }), 'error', { recovery: true }); return true; }
-      const bar = bars[a.id];
+      const m = (meta && typeof meta === 'object') ? meta : {};
+      const errorCode = String(m.errorCode || '').trim();
       const said = String(text || '').trim();
+      const isNoSpeech = meta === true || m.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH';
+      if (isNoSpeech && !said) {
+        const goText = deps.GoText || win.GoText || global.GoText;
+        const hasCodedNoSpeech = !!(errorCode && goText && goText.CODE_KEYS && goText.CODE_KEYS[errorCode]);
+        const noSpeechMsg = hasCodedNoSpeech
+          ? formatFailure({ code: errorCode, message: '' }, a.cfg)
+          : t('barVoiceNoSpeech');
+        finish(a.id, noSpeechMsg, 'error', { recovery: true });
+        return true;
+      }
+      if (err || errorCode) {
+        const failureInput = errorCode ? { code: errorCode, message: err || '' } : err;
+        finish(a.id, t('barVoiceFailed', { error: formatFailure(failureInput, a.cfg) }), 'error', { recovery: true });
+        return true;
+      }
+      const bar = bars[a.id];
       if (!said) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
       if (a.timer) { clearT(a.timer); a.timer = null; }
       if (bar) bar.lastPayload = null;

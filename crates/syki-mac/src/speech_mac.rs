@@ -833,17 +833,17 @@ pub fn build_voice_result_payload(
     cache_path: &str,
     refine_err: &str,
 ) -> Value {
-    let mut payload = json!({
-        "reqId": req_id,
-        "text": text,
-        "error": error,
-        "cachePath": cache_path,
-        "refineErr": refine_err,
-    });
-    if is_no_speech_error(error) {
-        payload["noSpeech"] = json!(true);
-    }
-    payload
+    syki_core::voice_error::build_voice_result_payload(
+        req_id,
+        text,
+        error,
+        None,
+        is_no_speech_error(error),
+        cache_path,
+        refine_err,
+        None,
+        None,
+    )
 }
 
 /// Extracts a canonical lowercase host (preserving non-default ports) from a `base_url`,
@@ -1485,14 +1485,18 @@ fn transcribe_cloud_via_curl(
         let stderr = String::from_utf8_lossy(&out.stderr);
         return Err(format!(
             "Gemini接続エラー: {}",
-            redact_curl_error(stderr.trim(), &api_key)
+            syki_core::voice_error::redact_secrets(&redact_curl_error(stderr.trim(), &api_key))
         ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let val: Value =
         serde_json::from_str(&text).map_err(|e| format!("Gemini応答解析エラー: {e}"))?;
     if let Some(err_msg) = val.pointer("/error/message").and_then(Value::as_str) {
-        return Err(format!("Gemini APIエラー: {err_msg}"));
+        let redacted = syki_core::voice_error::redact_secrets(err_msg);
+        if let Some(code) = val.pointer("/error/code").and_then(Value::as_u64) {
+            return Err(format!("Gemini APIエラー ({code}): {redacted}"));
+        }
+        return Err(format!("Gemini APIエラー: {redacted}"));
     }
 
     if use_interactions {
@@ -1723,6 +1727,53 @@ mod tests {
         discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn build_voice_result_payload_emits_structured_codes_and_redacts() {
+        let ns = build_voice_result_payload("mac-1", "", "話し声が検出されませんでした", "", "");
+        assert_eq!(ns["errorCode"], syki_core::voice_error::SPEECH_NO_SPEECH);
+        assert_eq!(ns["noSpeech"], json!(true));
+
+        let auth = build_voice_result_payload(
+            "mac-2",
+            "",
+            "Gemini APIエラー (401): bad key AIzaSyAbCdEfGhIjKlMnOpQrStUv1234\nmore",
+            "/tmp/mac.wav",
+            "",
+        );
+        assert_eq!(auth["errorCode"], syki_core::voice_error::SPEECH_CLOUD_AUTH);
+        let err = auth["error"].as_str().unwrap();
+        assert!(!err.contains('\n'));
+        assert!(!err.contains("AIzaSyAbCdEfGhIjKlMnOpQrStUv1234"));
+
+        let rate = build_voice_result_payload(
+            "mac-3",
+            "",
+            "Gemini APIエラー (429): RESOURCE_EXHAUSTED",
+            "",
+            "",
+        );
+        assert_eq!(
+            rate["errorCode"],
+            syki_core::voice_error::SPEECH_CLOUD_RATE_LIMIT
+        );
+
+        let transport = build_voice_result_payload(
+            "mac-4",
+            "",
+            "Gemini接続エラー: curl failed Bearer tok_1234567890",
+            "",
+            "",
+        );
+        assert_eq!(
+            transport["errorCode"],
+            syki_core::voice_error::SPEECH_CLOUD_TRANSPORT
+        );
+        assert!(!transport["error"]
+            .as_str()
+            .unwrap()
+            .contains("tok_1234567890"));
     }
 
     #[test]

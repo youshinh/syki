@@ -446,15 +446,15 @@ async function run() {
     ctxWin.backend.__dispose();
   }
 
-  // 12. voice:result forwards p.noSpeech as 6th argument to __onVoiceResult while staying backward-compatible
+  // 12. voice:result forwards noSpeech, errorCode, and refineErrorCode via structured meta argument
   {
     const wv = makeMockWebView();
-    const received = [];
+    const voiceCalls = [];
     const backend = createPostMessageBackendProxy({
       webview: wv,
       targetWindow: {
-        __onVoiceResult(reqId, text, err, cachePath, refineErr, noSpeech) {
-          received.push({ reqId, text, err, cachePath, refineErr, noSpeech });
+        __onVoiceResult(reqId, text, err, cachePath, refineErr, meta) {
+          voiceCalls.push({ reqId, text, err, cachePath, refineErr, meta });
         }
       }
     });
@@ -462,12 +462,24 @@ async function run() {
     wv.emit({
       topic: 'voice:result',
       payload: {
-        reqId: 'voice_ns01',
+        reqId: 'voice_ns',
         text: '',
         error: '話し声が検出されませんでした',
+        errorCode: 'SPEECH_NO_SPEECH',
+        noSpeech: true,
         cachePath: '',
-        refineErr: '',
-        noSpeech: true
+        refineErr: ''
+      }
+    });
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ref',
+        text: 'hello',
+        error: '',
+        cachePath: '',
+        refineErr: 'timed out',
+        refineErrorCode: 'SPEECH_REFINE_TIMEOUT'
       }
     });
     wv.emit({
@@ -481,14 +493,22 @@ async function run() {
       }
     });
 
-    assert.deepStrictEqual(received, [
+    assert.deepStrictEqual(voiceCalls, [
       {
-        reqId: 'voice_ns01',
+        reqId: 'voice_ns',
         text: '',
         err: '話し声が検出されませんでした',
         cachePath: '',
         refineErr: '',
-        noSpeech: true
+        meta: { noSpeech: true, errorCode: 'SPEECH_NO_SPEECH', refineErrorCode: '' }
+      },
+      {
+        reqId: 'voice_ref',
+        text: 'hello',
+        err: '',
+        cachePath: '',
+        refineErr: 'timed out',
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: 'SPEECH_REFINE_TIMEOUT' }
       },
       {
         reqId: 'voice_ok02',
@@ -496,7 +516,7 @@ async function run() {
         err: '',
         cachePath: '',
         refineErr: '',
-        noSpeech: undefined
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: '' }
       }
     ]);
     backend.__dispose();

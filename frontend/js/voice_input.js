@@ -1804,7 +1804,10 @@
   global.__onMeetingFault = function (payload) {
     if (!payload || !recording || !meetingMode) return;
     const bridge = global.SykiBridge;
-    const detail = formatVoiceError(payload.error || payload.stream || payload.hresult || '', { bridge: bridge });
+    const rawDetail = String(payload.error || payload.stream || payload.hresult || '');
+    const errorCode = String(payload.errorCode || '').trim();
+    const faultInput = errorCode ? { code: errorCode, message: rawDetail } : rawDetail;
+    const detail = formatVoiceError(faultInput, { bridge: bridge });
     const stopped = !!payload.stopped;
     const degraded = !!payload.degraded;
     if (payload.microphoneLive === false) meetingNoMic = true;
@@ -1831,13 +1834,16 @@
   // ---- __onVoiceResult callback + rescue click handling ----------------------------------------
 
   // refineErr: the reason the second stage failed ("" = it worked or was not asked for). text is then the
-  // transcript as spoken.
-  global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr, noSpeech) {
+  // transcript as spoken. meta: optional structured metadata { noSpeech, errorCode, refineErrorCode } or boolean noSpeech.
+  global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr, meta) {
     // The answer to a bar's voice button goes into that bar's box, not into the note (js/bar_voice.js).
-    if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err, noSpeech)) return;
+    if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err, meta)) return;
     const id = idFromReqId(reqId);
     if (!id) return;
     const bridge = global.SykiBridge;
+    const m = (meta && typeof meta === 'object') ? meta : {};
+    const errorCode = String(m.errorCode || '').trim();
+    const refineErrorCode = String(m.refineErrorCode || '').trim();
     const entry = watchdogs.get(id);
     const audio = audioBackups.get(id);
     const tabId = pending.has(id) ? pending.get(id) : (entry ? entry.tabId : null);
@@ -1849,12 +1855,20 @@
     const prevCache = getCacheEntry(id);
     const prevPartial = (prevCache && prevCache.partial) || '';
     const original = markerReplacement(id);
-    const editFailed = !!(refineErr && original);
+    const refineInput = refineErrorCode ? { code: refineErrorCode, message: refineErr || '' } : refineErr;
+    const formattedRefineErr = (refineErr || refineErrorCode) ? formatVoiceError(refineInput, { bridge: bridge }) : '';
+    const editFailed = !!(formattedRefineErr && original);
     const trimmedText = String(text || '').trim();
-    const errCode = err ? resolveVoiceErrorCode(err, { bridge: bridge }) : '';
-    const isNoSpeech = noSpeech === true || errCode === 'SPEECH_NO_SPEECH' || (!err && !editFailed && !trimmedText);
-    const formattedErr = err ? formatVoiceError(err, { bridge: bridge }) : '';
-    const effectiveErr = isNoSpeech ? tr(bridge, 'voiceNoSpeech') : formattedErr;
+    const inferredCode = (!errorCode && err) ? resolveVoiceErrorCode(err, { bridge: bridge }) : '';
+    const explicitNoSpeech = meta === true || m.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH' || inferredCode === 'SPEECH_NO_SPEECH';
+    const isNoSpeech = !editFailed && !trimmedText && (explicitNoSpeech || (!err && !errorCode));
+    const goText = resolveGoText();
+    const hasCodedNoSpeech = !!(isNoSpeech && errorCode && goText && goText.CODE_KEYS && goText.CODE_KEYS[errorCode]);
+    const noSpeechKey = hasCodedNoSpeech ? goText.CODE_KEYS[errorCode] : 'voiceNoSpeech';
+    const errInput = errorCode ? { code: errorCode, message: err || '' } : err;
+    const effectiveErr = isNoSpeech
+      ? (hasCodedNoSpeech ? formatVoiceError({ code: errorCode, message: '' }, { bridge: bridge }) : tr(bridge, 'voiceNoSpeech'))
+      : ((err || errorCode) ? formatVoiceError(errInput, { bridge: bridge }) : '');
     if (effectiveErr) {
       const partial = trimmedText;
       const isMeeting = !!((failedJob && failedJob.meeting) || (prevCache && prevCache.meeting) || isMeetingCachePath(cachePath));
@@ -1873,7 +1887,7 @@
         clearCacheEntry(id);
         hideRescuePill(id);
         if (isNoSpeech) {
-          toast(bridge, 'voiceNoSpeech', null, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
+          toast(bridge, noSpeechKey, null, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
         } else {
           toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
         }
@@ -1911,7 +1925,7 @@
       const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
       if (!shown) {
         if (isNoSpeech) {
-          toast(bridge, 'voiceNoSpeech', null, isMeeting ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+          toast(bridge, noSpeechKey, null, isMeeting ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
         } else {
           toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, isMeeting ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
         }
@@ -1931,10 +1945,7 @@
       dropInflight(id);
       clearCacheEntry(id);
       hideRescuePill(id);
-      if (refineErr) {
-        const formattedRefineErr = formatVoiceError(refineErr, { bridge: bridge });
-        toast(bridge, editFailed ? 'voiceEditFailed' : 'voiceRefineFailed', { error: formattedRefineErr }, ERROR_TOAST_MS);
-      }
+      if (formattedRefineErr) toast(bridge, editFailed ? 'voiceEditFailed' : 'voiceRefineFailed', { error: formattedRefineErr }, ERROR_TOAST_MS);
     }
   };
 

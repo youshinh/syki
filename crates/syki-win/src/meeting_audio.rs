@@ -681,13 +681,9 @@ fn emit_voice_result(
     if let Some(tx) = sender {
         tx(RpcEvent {
             topic: "voice:result".to_string(),
-            payload: json!({
-                "reqId": req_id,
-                "text": text,
-                "error": error,
-                "cachePath": cache_path,
-                "refineErr": ""
-            }),
+            payload: syki_core::voice_error::build_voice_result_payload(
+                req_id, text, error, None, false, cache_path, "", None, None,
+            ),
         });
     }
 }
@@ -703,16 +699,15 @@ fn emit_meeting_fault(
     if let Some(tx) = sender {
         tx(RpcEvent {
             topic: "meeting:fault".to_string(),
-            payload: json!({
-                "stream": fault.stream.as_str(),
-                "hresult": fault.hresult_hex(),
-                "error": fault.error,
-                "loopbackLive": loopback_live,
-                "microphoneLive": microphone_live,
-                "degraded": !stopped && (loopback_live || microphone_live),
-                "stopped": stopped,
-                "hasBufferedAudio": has_buffered_audio
-            }),
+            payload: syki_core::voice_error::build_meeting_fault_payload(
+                fault.stream.as_str(),
+                fault.hresult_hex().as_deref(),
+                &fault.error,
+                loopback_live,
+                microphone_live,
+                stopped,
+                has_buffered_audio,
+            ),
         });
     }
 }
@@ -1605,6 +1600,7 @@ mod tests {
                 "reqId": "req-42",
                 "text": "hello world",
                 "error": "some error",
+                "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "/tmp/meeting.wav",
                 "refineErr": ""
             })
@@ -1635,6 +1631,7 @@ mod tests {
                 "reqId": "req-stop",
                 "text": "",
                 "error": "no active meeting recording",
+                "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "",
                 "refineErr": ""
             })
@@ -1665,6 +1662,7 @@ mod tests {
                 "reqId": "req-split",
                 "text": "",
                 "error": "no active meeting recording",
+                "errorCode": "SPEECH_IO_FAILED",
                 "cachePath": "",
                 "refineErr": ""
             })
@@ -2844,5 +2842,46 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn emit_meeting_fault_includes_structured_error_code_and_redacts_secrets() {
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        let degraded_fault = StreamFault {
+            stream: StreamRole::Microphone,
+            hresult: Some(0x8889_0004_u32 as i32),
+            error: "device invalidated\nBearer secret_tok_12345".to_string(),
+        };
+        emit_meeting_fault(Some(&sender), &degraded_fault, true, false, false, true);
+        let ev1 = rx.recv_timeout(Duration::from_secs(5)).expect("ev1");
+        assert_eq!(ev1.topic, "meeting:fault");
+        assert_eq!(
+            ev1.payload["errorCode"],
+            syki_core::voice_error::MEETING_STREAM_DEGRADED
+        );
+        let err1 = ev1.payload["error"].as_str().unwrap();
+        assert!(!err1.contains('\n'));
+        assert!(!err1.contains("secret_tok_12345"));
+
+        let stopped_fault = StreamFault {
+            stream: StreamRole::Loopback,
+            hresult: Some(0x8889_0004_u32 as i32),
+            error: "all streams lost?key=AIzaSyAbCdEfGhIjKlMnOpQrStUv1234".to_string(),
+        };
+        emit_meeting_fault(Some(&sender), &stopped_fault, false, false, true, true);
+        let ev2 = rx.recv_timeout(Duration::from_secs(5)).expect("ev2");
+        assert_eq!(ev2.topic, "meeting:fault");
+        assert_eq!(
+            ev2.payload["errorCode"],
+            syki_core::voice_error::MEETING_STREAM_STOPPED
+        );
+        assert!(!ev2.payload["error"]
+            .as_str()
+            .unwrap()
+            .contains("AIzaSyAbCdEfGhIjKlMnOpQrStUv1234"));
     }
 }

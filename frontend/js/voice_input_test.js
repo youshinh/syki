@@ -2959,13 +2959,13 @@ function rescueAnchor(id) {
     console.log('PASS: startMeetingRecording failure routes to single surface (banner or important toast fallback).');
   }
 
-  // 21. Unified voice error formatting: noSpeech / SPEECH_NO_SPEECH localization, secret redaction,
-  //     single-line <= 300 char truncation across __onVoiceResult, __onMeetingFault, startMeeting,
-  //     handleRescueAction keep/discard, fallback without globals, and BarVoice delegation.
+  // 21. Structured voice and meeting error codes localize in EN/JA without CJK leakage and redact secrets.
   {
     const fs = require('node:fs');
     const path = require('node:path');
     const vm = require('node:vm');
+    const GoText = require('./go_text.js');
+    const LlmError = require('./llm_error.js');
     const i18nCtx = {};
     vm.createContext(i18nCtx);
     vm.runInContext(
@@ -2975,6 +2975,178 @@ function rescueAnchor(id) {
       i18nCtx
     );
     const I18N = i18nCtx.I18N;
+    const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/;
+    const prevGoText = global.GoText;
+    const prevLlmError = global.LlmError;
+    const prevDoc = global.document;
+    global.GoText = GoText;
+    global.LlmError = LlmError;
+    global.document = null;
+
+    const makeLangBridge = (lang) => {
+      const toasts = [];
+      const pills = [];
+      const editor = { value: '', selectionStart: 0, selectionEnd: 0, focus() {} };
+      const t = (key, params) => {
+        let s = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
+        if (params) {
+          for (const k of Object.keys(params)) {
+            s = s.split('{' + k + '}').join(String(params[k]));
+          }
+        }
+        return s;
+      };
+      const bridge = {
+        getActiveTabId: () => 'tab-i18n',
+        getActiveEditor: () => editor,
+        getConfig: () => ({
+          general: { language: lang },
+          voice: { apiKey: 'AIzaSyCfgSecret12345678901234', includeSystemAudio: true, refine: { enabled: false } }
+        }),
+        t,
+        showMessage: (msg) => toasts.push(String(msg)),
+        showVoiceRescuePill: (_id, _tab, _anchor, msg) => { pills.push(String(msg)); return true; },
+        hideVoiceRescuePill: () => {},
+        insertAtCaret: (txt) => { editor.value += txt; },
+        insertTextWithUndo: (txt) => { editor.value += txt; },
+        replaceAnchor: (_tab, anchor, next) => {
+          editor.value = editor.value.includes(anchor) ? editor.value.replace(anchor, next) : next;
+          return true;
+        }
+      };
+      global.SykiBridge = bridge;
+      return { bridge, toasts, pills, editor };
+    };
+
+    try {
+      // 21a. No-speech with raw Japanese error + errorCode: SPEECH_NO_SPEECH + noSpeech: true renders localized EN and JA.
+      for (const lang of ['en', 'ja']) {
+        const { toasts } = makeLangBridge(lang);
+        global.__onVoiceResult(
+          'voice_ns' + lang,
+          '',
+          '話し声が検出されませんでした',
+          '',
+          '',
+          { noSpeech: true, errorCode: 'SPEECH_NO_SPEECH', refineErrorCode: '' }
+        );
+        const msg = toasts.at(-1) || '';
+        assert.ok(msg.includes(I18N[lang].errCodeSpeechNoSpeech), lang + ' no-speech should resolve from errorCode, got: ' + msg);
+        if (lang === 'en') {
+          assert.ok(!CJK_RE.test(msg), 'English no-speech message must not contain Japanese: ' + msg);
+        }
+      }
+
+      // 21b. Cloud auth / rate-limit / transport codes render localized copy without raw backend prefixes.
+      for (const [code, key] of [
+        ['SPEECH_CLOUD_AUTH', 'errCodeSpeechCloudAuth'],
+        ['SPEECH_CLOUD_RATE_LIMIT', 'errCodeSpeechCloudRateLimit'],
+        ['SPEECH_CLOUD_TRANSPORT', 'errCodeSpeechCloudTransport']
+      ]) {
+        const { toasts: enToasts } = makeLangBridge('en');
+        global.__onVoiceResult(
+          'voice_' + code + 'en',
+          '',
+          'Gemini APIエラー (401): key=AIzaSyRawSecret12345678901234',
+          '/tmp/c.wav',
+          '',
+          { noSpeech: false, errorCode: code, refineErrorCode: '' }
+        );
+        const enMsg = enToasts.at(-1) || '';
+        assert.ok(enMsg.includes(I18N.en[key]), 'EN should use ' + key + ', got: ' + enMsg);
+        assert.ok(!CJK_RE.test(enMsg), 'EN message must not contain Japanese: ' + enMsg);
+        assert.ok(!enMsg.includes('AIzaSyRawSecret'), 'EN message must not leak secret');
+
+        const { toasts: jaToasts } = makeLangBridge('ja');
+        global.__onVoiceResult(
+          'voice_' + code + 'ja',
+          '',
+          'Gemini APIエラー (401): key=AIzaSyRawSecret12345678901234',
+          '/tmp/c.wav',
+          '',
+          { noSpeech: false, errorCode: code, refineErrorCode: '' }
+        );
+        assert.ok((jaToasts.at(-1) || '').includes(I18N.ja[key]), 'JA should use ' + key);
+      }
+
+      // 21c. Refine failure with refineErrorCode localizes without raw Japanese text in EN.
+      {
+        const { toasts } = makeLangBridge('en');
+        global.__onVoiceResult(
+          'voice_refen',
+          'transcribed text',
+          '',
+          '',
+          '推敲が5秒以内に終わりませんでした (Bearer tok_secret_987654)',
+          { noSpeech: false, errorCode: '', refineErrorCode: 'SPEECH_REFINE_TIMEOUT' }
+        );
+        const msg = toasts.at(-1) || '';
+        assert.ok(msg.includes(I18N.en.errCodeSpeechRefineTimeout), 'EN refine timeout should localize: ' + msg);
+        assert.ok(!CJK_RE.test(msg), 'EN refine timeout must not contain Japanese: ' + msg);
+        assert.ok(!msg.includes('tok_secret_987654'), 'EN refine timeout must not leak Bearer token');
+      }
+
+      // 21d. Uncoded fallback error is redacted and compacted to a single line <= 300 chars.
+      {
+        const { toasts } = makeLangBridge('en');
+        const longLeaky = 'raw fail\nhttps://host/v1?key=secret999\nBearer mytoken123456789\nsk-proj1234567890abcdef\n' + 'x'.repeat(400);
+        global.__onVoiceResult('voice_rawredact', '', longLeaky, '/tmp/c.wav', '', {});
+        const msg = toasts.at(-1) || '';
+        assert.ok(!msg.includes('\n'), 'fallback error must be single-line');
+        assert.ok(!msg.includes('secret999'), 'query key must be redacted');
+        assert.ok(!msg.includes('mytoken123456789'), 'bearer token must be redacted');
+        assert.ok(!msg.includes('sk-proj1234567890abcdef'), 'sk key must be redacted');
+        assert.ok(msg.length <= 340, 'fallback error must be bounded by oneLine(300)');
+      }
+
+      // 21e. __onMeetingFault resolves MEETING_STREAM_DEGRADED / MEETING_STREAM_STOPPED in EN and redacts secrets.
+      {
+        global.document = prevDoc;
+        const { toasts } = makeLangBridge('en');
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          startMeetingRecording: () => Promise.resolve(JSON.stringify({ loopback: true, microphone: true })),
+          abortMeetingRecording: () => {}
+        };
+        await VI.start();
+        global.__onMeetingFault({
+          stream: 'microphone',
+          hresult: '0x88890004',
+          error: 'raw error\nBearer secret_tok_999999',
+          errorCode: 'MEETING_STREAM_DEGRADED',
+          loopbackLive: true,
+          microphoneLive: false,
+          degraded: true,
+          stopped: false,
+          hasBufferedAudio: true
+        });
+        assert.ok((toasts.at(-1) || '').includes(I18N.en.errCodeMeetingStreamDegraded));
+        assert.ok(!(toasts.at(-1) || '').includes('secret_tok_999999'));
+
+        global.__onMeetingFault({
+          stream: 'loopback',
+          hresult: '0x88890004',
+          error: 'raw stopped',
+          errorCode: 'MEETING_STREAM_STOPPED',
+          loopbackLive: false,
+          microphoneLive: false,
+          degraded: false,
+          stopped: true,
+          hasBufferedAudio: true
+        });
+        assert.ok((toasts.at(-1) || '').includes(I18N.en.errCodeMeetingStreamStopped));
+        global.VoiceInput.abort();
+      }
+      console.log('PASS: structured voice and meeting error codes localize in EN/JA and redact secrets.');
+    } finally {
+      global.GoText = prevGoText;
+      global.LlmError = prevLlmError;
+      global.document = prevDoc;
+    }
+
+    // 22. Unified voice error formatting: noSpeech / SPEECH_NO_SPEECH localization, secret redaction,
+    //     single-line <= 300 char truncation across __onVoiceResult, __onMeetingFault, startMeeting,
+    //     handleRescueAction keep/discard, fallback without globals, and BarVoice delegation.
     const makeTr = (lang) => (key, params) => {
       let s = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
       if (params && typeof s === 'string') {
