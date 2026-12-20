@@ -7,6 +7,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const LOCAL_ENGINE = 'whisper-local';
   const MODEL_CUSTOM_PATH = 'custom-path';
   const MODEL_CUSTOM_URL = 'custom-url';
@@ -18,15 +20,14 @@
     { key: 'vad', id: 'silero-vad', controlIds: ['cfg-speech-diarize', 'cfg-speech-timestamps'] }
   ];
 
-  function resolvePreflightReasonCodeKeys() {
-    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
-    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
-  }
-
   const CATALOG_I18N_KEYS = {
     'speech-runtime-v0.20.0-win-x64': {
       title: 'speechCatalogRuntimeSpeechTitle',
       note: 'speechCatalogRuntimeSpeechNote'
+    },
+    'speech-runtime-macos-arm64': {
+      title: 'speechCatalogRuntimeSpeechMacTitle',
+      note: 'speechCatalogRuntimeSpeechMacNote'
     },
     'speech-runtime-v0.10.1-win-x64': {
       title: 'speechCatalogRuntimeSpeechTitle',
@@ -155,10 +156,43 @@
   let refreshTimer = null;
   let bound = false;
   let loaded = false;
+  const UI_WHISPER_KEYS = new Set([
+    'model', 'modelPath', 'customUrl', 'customSha256', 'language',
+    'threads', 'prompt', 'cloudFallback', 'diarize', 'enhance', 'timestamps'
+  ]);
+  const OBSOLETE_WHISPER_KEYS = new Set(['streaming']);
+
+  function clonePlain(val) {
+    if (val === null || typeof val !== 'object') return val;
+    try { return JSON.parse(JSON.stringify(val)); } catch (_) { return val; }
+  }
+
+  function extractExtraWhisper(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach((k) => {
+      if (UI_WHISPER_KEYS.has(k) || OBSOLETE_WHISPER_KEYS.has(k)) return;
+      if (raw[k] !== undefined) out[k] = clonePlain(raw[k]);
+    });
+    return out;
+  }
+
+  function rawWhisperOfConfig(voice, key) {
+    const VP = global.VoiceProfiles;
+    if (VP && typeof VP.resolve === 'function') {
+      const r = VP.resolve(voice, key);
+      return (r && r.whisper && typeof r.whisper === 'object' && !Array.isArray(r.whisper)) ? r.whisper : {};
+    }
+    const prof = voice && voice[key] && typeof voice[key] === 'object' ? voice[key] : null;
+    if (prof && prof.whisper && typeof prof.whisper === 'object' && !Array.isArray(prof.whisper)) return prof.whisper;
+    return (voice && voice.whisper && typeof voice.whisper === 'object' && !Array.isArray(voice.whisper)) ? voice.whisper : {};
+  }
+
   // The saved model id of each profile, used until its <select> has been filled from the backend's catalog (and kept when there is no
   // backend at all, so saving never wipes it).
   const savedModel = { realtime: '', batch: '' };
   const savedThreads = { realtime: 0, batch: 0 };
+  const savedExtraWhisper = { realtime: {}, batch: {} };
   const installs = { runtime: null, 'model-rt': null, 'model-bt': null };
   const pendingRemovals = {};
 
@@ -232,6 +266,7 @@
       set('cfg-speech-model-sha' + p.sfx, w.customSha256);
       savedModel[p.key] = w.model;
       savedThreads[p.key] = w.threads;
+      savedExtraWhisper[p.key] = extractExtraWhisper(rawWhisperOfConfig(voice, p.key));
       const sel = $('cfg-speech-model' + p.sfx);
       if (sel && sel.options && sel.options.length > 0) {
         const known = Array.from(sel.options).some((o) => o.value === w.model);
@@ -282,8 +317,8 @@
       const oldWhisper = (old.whisper && typeof old.whisper === 'object' && !Array.isArray(old.whisper))
         ? old.whisper
         : ((config.voice.whisper && typeof config.voice.whisper === 'object' && !Array.isArray(config.voice.whisper)) ? config.voice.whisper : {});
-      const mergedWhisper = Object.assign({}, oldWhisper, ui.whisper);
-      delete mergedWhisper.streaming;
+      const mergedWhisper = Object.assign({}, clonePlain(savedExtraWhisper[p.key]), oldWhisper, ui.whisper);
+      OBSOLETE_WHISPER_KEYS.forEach((k) => { delete mergedWhisper[k]; });
       next[p.key] = Object.assign({}, old, { engine: ui.engine, whisper: mergedWhisper });
     });
     const VP = global.VoiceProfiles;
@@ -366,9 +401,10 @@
   function showSlotError(slot, err, onRetry) {
     const formatted = formatBackendError(err);
     const el = $(feedbackIdFor(slot));
+    let rendered = false;
     if (el && global.ModelLifecycle && typeof global.ModelLifecycle.renderInlineError === 'function') {
       const controls = slotControls(slot);
-      global.ModelLifecycle.renderInlineError(el, {
+      rendered = Boolean(global.ModelLifecycle.renderInlineError(el, {
         message: formatted.message,
         detail: formatted.detail,
         onRetry: onRetry,
@@ -379,9 +415,9 @@
         },
         t: t,
         doc: doc
-      });
+      }));
     }
-    return formatted;
+    return Object.assign({}, formatted, { rendered });
   }
 
   function refresh() {
@@ -407,7 +443,9 @@
         if (statusErrors[p.key]) {
           const slot = 'model' + p.sfx;
           const formatted = showSlotError(slot, statusErrors[p.key], () => refresh());
-          setText(hintIdFor(slot), t('modelStatusFailed', { err: formatted.message }));
+          if (!formatted.rendered) {
+            setText(hintIdFor(slot), t('modelStatusFailed', { err: formatted.message }));
+          }
         }
       });
     });
@@ -490,7 +528,9 @@
       }
       return translateOrFallback('speechReasonRuntimeOutdated', null, local.reason || '');
     }
-    const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+    const reasonCodeKeys = _platform && typeof _platform.resolvePreflightReasonCodeKeys === 'function'
+      ? _platform.resolvePreflightReasonCodeKeys(global)
+      : {};
     if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
       return translateOrFallback(reasonCodeKeys[code], null, local.reason || '');
     }
@@ -713,21 +753,18 @@
     const errInput = (state === 'error' && code && typeof message !== 'object')
       ? { code: code, message: message || '' }
       : message;
-    const formatted = state === 'error' ? formatBackendError(errInput) : null;
-    const errText = state === 'error'
-      ? t('speechInstallFailed', { error: formatted ? formatted.message : (message || '') })
-      : (state === 'canceled' ? t('speechCanceled') : '');
-    if (errText) setText(hintIdFor(slot), errText);
-    if (state === 'error') {
-      showSlotError(slot, errInput, () => startInstall(slot));
-    } else {
+    if (state !== 'error') {
       clearSlotFeedback(slot);
     }
     refresh().then(() => {
-      // Re-apply install error/cancel message after render() so refresh() doesn't hide it.
-      if (errText) setText(hintIdFor(slot), errText);
+      // Apply install error/cancel state once after render() so refresh() doesn't hide or duplicate it.
       if (state === 'error') {
-        showSlotError(slot, errInput, () => startInstall(slot));
+        const formatted = showSlotError(slot, errInput, () => startInstall(slot));
+        if (!formatted.rendered) {
+          setText(hintIdFor(slot), t('speechInstallFailed', { error: formatted ? formatted.message : (message || '') }));
+        }
+      } else if (state === 'canceled') {
+        setText(hintIdFor(slot), t('speechCanceled'));
       }
       // Auto-install runtime if a model finished installing successfully but runtime is still missing or outdated
       if (state !== 'error' && state !== 'canceled' && slot.startsWith('model')) {
@@ -765,7 +802,9 @@
       .then(() => backend.cancelSpeechInstall(reqId))
       .catch((e) => {
         const formatted = showSlotError(slot, e);
-        setText(hintIdFor(slot), formatted.message);
+        if (!formatted.rendered) {
+          setText(hintIdFor(slot), formatted.message);
+        }
       });
   }
 
@@ -837,7 +876,9 @@
       await refresh();
       if (removeErr) {
         const formatted = showSlotError(slot, removeErr, () => executeRemovePart(slot));
-        setText(hintIdFor(slot), t('modelRemoveFailed', { err: formatted.message }));
+        if (!formatted.rendered) {
+          setText(hintIdFor(slot), t('modelRemoveFailed', { err: formatted.message }));
+        }
       } else {
         clearSlotFeedback(slot);
         if (slot === 'runtime') setText(hintIdFor('runtime'), '');
@@ -1011,7 +1052,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, catalogTitle, catalogNote, PROFILES };
+  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, catalogTitle, catalogNote, PROFILES, CATALOG_I18N_KEYS };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

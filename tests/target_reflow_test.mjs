@@ -127,7 +127,7 @@ assert.match(
 );
 assert.match(
   cleanChrome,
-  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-top\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
+  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
   'chrome.css must offset .find-replace-bar below .preview-print-btn and .preview-badge'
 );
 
@@ -167,7 +167,7 @@ assert.match(
 assert.match(
   cleanStyle,
   /#header-actions\s+\.header-more-btn\s*\{[^}]*display:\s*none/s,
-  'style.css must hide #btn-header-more on desktop viewports > 900px'
+  'style.css must hide #btn-header-overflow on desktop viewports > 900px'
 );
 assert.match(
   cleanStyle,
@@ -471,6 +471,34 @@ assert.match(
   cleanStyle,
   /\.floating-toast-action\s*\{[^}]*min-width:\s*var\(--target-min,\s*24px\)[^}]*min-height:\s*var\(--target-min,\s*24px\)/s,
   'style.css must set min-width and min-height to var(--target-min, 24px) on .floating-toast-action'
+);
+
+// 19. PII confirm modal short-viewport pane collapse prevention (scrolling body with non-shrinking panes)
+assert.ok(
+  !/#pii-confirm-modal\s+\.modal-card\s*\{[^}]*max-height\s*:/s.test(cleanModals),
+  'modals.css #pii-confirm-modal .modal-card must not override the shared .modal-card max-height: calc(100dvh - 32px)'
+);
+assert.match(
+  cleanModals,
+  /\.pii-confirm-body\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0/s,
+  'modals.css must set flex-shrink: 0 on .pii-confirm-body > * so sibling elements never shrink or clip'
+);
+assert.match(
+  cleanModals,
+  /\.pii-confirm-list\s*\{[^}]*flex-shrink:\s*0[^}]*max-height:\s*180px[^}]*overflow-y:\s*auto/s,
+  'modals.css .pii-confirm-list must set flex-shrink: 0 while preserving max-height: 180px and overflow-y: auto'
+);
+assert.match(
+  cleanModals,
+  /\.pii-confirm-preview\s*\{[^}]*flex-shrink:\s*0[^}]*max-height:\s*160px[^}]*overflow-y:\s*auto/s,
+  'modals.css .pii-confirm-preview must set flex-shrink: 0 while preserving max-height: 160px and overflow-y: auto'
+);
+
+// 20. Status overflow popover width bounds on narrow viewports (<= 520px and < 256px)
+assert.match(
+  cleanStyle,
+  /\.status-overflow-popover\s*\{[^}]*min-width:\s*min\(240px,\s*calc\(100vw\s*-\s*16px\)\)[^}]*max-width:\s*min\(320px,\s*calc\(100vw\s*-\s*16px\)\)/s,
+  'style.css .status-overflow-popover must bound min-width to min(240px, calc(100vw - 16px)) and max-width to min(320px, calc(100vw - 16px))'
 );
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

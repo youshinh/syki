@@ -281,7 +281,8 @@ body[data-print-pane="secondary"] #workspace #secondary-pane #secondary-preview-
 }
 
 :is(#preview-pane, #secondary-preview-pane) .tp-resizer,
-:is(#preview-pane, #secondary-preview-pane) .tp-more-bar {
+:is(#preview-pane, #secondary-preview-pane) .tp-more-bar,
+:is(#preview-pane, #secondary-preview-pane) .preview-large-notice {
   display: none !important;
 }
 

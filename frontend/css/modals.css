@@ -514,7 +514,6 @@ body.high-contrast .ai-cloud-chip {
     --modal-pad-y: 18px;
   }
   #settings-modal .modal-header {
-    padding: var(--modal-header-pad-y) calc(var(--modal-pad-x) - var(--modal-close-inset)) var(--modal-header-pad-y) var(--modal-pad-x);
     gap: 8px;
   }
   #settings-modal .settings-search-bar {
@@ -794,7 +793,7 @@ body.high-contrast .ai-cloud-chip {
   #settings-modal .modal-header {
     height: auto;
     min-height: 36px;
-    padding: 4px calc(var(--modal-pad-x) - var(--modal-close-inset)) 4px var(--modal-pad-x);
+    padding: 4px var(--modal-pad-x);
   }
 
   #settings-modal .settings-search-bar {
@@ -1260,11 +1259,14 @@ body.high-contrast .ai-cloud-chip {
 #pii-confirm-modal .modal-card {
   max-width: 560px;
   width: 92vw;
-  max-height: 85vh;
 }
 
 .pii-confirm-body {
   gap: 10px;
+}
+
+.pii-confirm-body > * {
+  flex-shrink: 0;
 }
 
 .pii-confirm-destination {
@@ -1282,6 +1284,7 @@ body.high-contrast .ai-cloud-chip {
 }
 
 .pii-confirm-list {
+  flex-shrink: 0;
   max-height: 180px;
   overflow-y: auto;
   border: 1px solid var(--border-color);
@@ -1311,6 +1314,7 @@ body.high-contrast .ai-cloud-chip {
 }
 
 .pii-confirm-preview {
+  flex-shrink: 0;
   max-height: 160px;
   overflow-y: auto;
   margin: 0;
@@ -1393,7 +1397,7 @@ body.high-contrast .ai-cloud-chip {
 }
 
 .terminal-approve-card {
-  max-width: 420px;
+  max-width: min(420px, 90vw);
 }
 
 .terminal-approve-message {

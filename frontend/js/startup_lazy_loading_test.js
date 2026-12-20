@@ -34,6 +34,7 @@ const CORE_SCRIPTS = [
   'js/tab_overflow.js',
   'js/view_layout.js',
   'js/immersive_exit.js',
+  'js/text_wrap.js',
   'js/line_gutter.js',
   'js/appearance.js',
   'js/note_title.js',
@@ -200,6 +201,7 @@ assert.ok(!/setTimeout\(\(\)\s*=>\s*\{\s*ensureDeferredMenusHydrated\(\);/.test(
 
 // 7. VirtualEditor and LineGutter share a single lazily created 1x1 2D measurement canvas via SykiPlatform
 const platformJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'platform.js'), 'utf8');
+const textWrapJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'text_wrap.js'), 'utf8');
 const veJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'virtual_editor.js'), 'utf8');
 const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'line_gutter.js'), 'utf8');
 assert.ok(platformJs.includes('__sykiMeasureCanvas'), 'platform.js must manage shared __sykiMeasureCanvas');
@@ -278,6 +280,7 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(platformJs, sandbox);
+  vm.runInContext(textWrapJs, sandbox);
   vm.runInContext(veJs, sandbox);
   vm.runInContext(lgJs, sandbox);
   assert.equal(createdCanvases.length, 0, 'Canvas must be created lazily, not at module load');
@@ -302,6 +305,11 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
 (async () => {
   const vm = require('node:vm');
   const chromeOverlaySrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'chrome_overlay.js'), 'utf8');
+
+  const chromeStateStart = appJs.indexOf('  let chromeOverlay = null;');
+  const chromeStateEnd = appJs.indexOf('\n  function applyAppearance(appearance)', chromeStateStart);
+  assert.ok(chromeStateStart > 0 && chromeStateEnd > chromeStateStart, 'Must locate ChromeOverlay state declarations in app.js');
+  const chromeStateSrc = appJs.slice(chromeStateStart, chromeStateEnd);
 
   const deferredStart = appJs.indexOf('  let deferredBootJsPromise = null;');
   const deferredEnd = appJs.indexOf('  // 35 on-demand idle feature scripts', deferredStart);
@@ -514,13 +522,15 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
     vm.createContext(sandbox);
 
     const script = [
+      chromeStateSrc,
+      'chromeOverlayAutoHide = !config || !config.appearance || config.appearance.autoHide !== false;',
       deferredBootSrc,
       matchShortcutSrc,
       chromeBlockSrc,
       overflowSrc,
       `function __dispatchEsc(e) {\n${escSrc}\n}`,
       `function __dispatchF6(e) {\n${f6Src}\n}`,
-      'this.__api = { onDeferredBootScriptsLoaded, ensureDeferredBootScripts, toggleZenMode, __dispatchEsc, __dispatchF6, initChromeOverlay: typeof initChromeOverlay === "function" ? initChromeOverlay : null, getChromeOverlay: typeof getChromeOverlay === "function" ? getChromeOverlay : null, initBottomLayout: typeof initBottomLayout === "function" ? initBottomLayout : null, getBottomLayout: typeof getBottomLayout === "function" ? getBottomLayout : null };'
+      'this.__api = { onDeferredBootScriptsLoaded, ensureDeferredBootScripts, toggleZenMode, __dispatchEsc, __dispatchF6, initChromeOverlay: typeof initChromeOverlay === "function" ? initChromeOverlay : null, initBottomLayout: typeof initBottomLayout === "function" ? initBottomLayout : null, getBottomLayout: typeof getBottomLayout === "function" ? getBottomLayout : null };'
     ].join('\n');
     vm.runInContext(script, sandbox);
 
@@ -544,7 +554,7 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
   {
     const h = createDeferredHarness({ autoHide: true, manualResolve: true });
     assert.strictEqual(h.sandbox.ChromeOverlay, undefined, 'ChromeOverlay must start undefined in deferred boot');
-    assert.strictEqual(h.sandbox.__api.getChromeOverlay && h.sandbox.__api.getChromeOverlay(), null, 'getChromeOverlay() returns null before deferred load');
+    assert.strictEqual(h.sandbox.__api.initChromeOverlay && h.sandbox.__api.initChromeOverlay(), null, 'initChromeOverlay() returns null before deferred load');
 
     // User toggles Zen Mode before /__boot_deferred.js finishes loading
     h.sandbox.__api.toggleZenMode();

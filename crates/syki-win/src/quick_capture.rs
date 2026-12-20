@@ -2002,6 +2002,7 @@ fn cleanup_saved_assets(paths: &[PathBuf]) {
 
 /// Appends Quick Capture text and optional PNG snapshots (`./assets/...`) to today's daily scrap
 /// and triggers background Vision AI OCR for snapshots when a vision provider is configured.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn submit_quick_capture_with_snapshots(
     data_dir: &Path,
     raw_text: &str,
@@ -5024,7 +5025,7 @@ mod tests {
 
     #[test]
     fn run_vision_ocr_jobs_parallel_speeds_up_delayed_http_requests_and_replaces_all_markers() {
-        use std::time::{Duration, Instant};
+        use std::time::Duration;
 
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -5060,19 +5061,23 @@ mod tests {
         }
         std::fs::write(&scrap_path, &scrap_initial).unwrap();
 
-        let started = Instant::now();
+        let active = AtomicUsize::new(0);
+        let max_active = AtomicUsize::new(0);
         run_vision_ocr_jobs_parallel(&ocr_jobs, &scrap_path, UiLocale::En, None, |b64| {
-            crate::llm::query_vision_sync("Extract text", b64, "image/png", &llm_cfg)
+            let cur = active.fetch_add(1, Ordering::SeqCst) + 1;
+            max_active.fetch_max(cur, Ordering::SeqCst);
+            let res = crate::llm::query_vision_sync("Extract text", b64, "image/png", &llm_cfg);
+            active.fetch_sub(1, Ordering::SeqCst);
+            res
         });
-        let elapsed = started.elapsed();
 
         done.store(true, Ordering::Release);
         handle.join().expect("mock server thread");
 
-        // Serial execution of 4 * 180ms = 720ms; parallel with 4 workers should complete well under 540ms.
+        let peak = max_active.load(Ordering::SeqCst);
         assert!(
-            elapsed < Duration::from_millis(540),
-            "expected parallel speedup for 4 delayed OCR jobs, took {elapsed:?}"
+            (2..=OCR_MAX_CONCURRENCY).contains(&peak),
+            "expected peak concurrent HTTP OCR requests in 2..={OCR_MAX_CONCURRENCY}, got {peak}"
         );
         assert_eq!(requests.load(Ordering::SeqCst), 4);
         assert!(

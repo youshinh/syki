@@ -1006,6 +1006,89 @@ function makeFakeDom(lang) {
     assert.strictEqual(popTrigger.getAttribute('aria-expanded'), 'false');
     assert.strictEqual(env.doc.activeElement, env.editor, 'outside click does not steal focus back to trigger');
 
+    // Exported focus/IME primitives
+    assert.strictEqual(A11y.isImeComposingKey({ isComposing: true }), true);
+    assert.strictEqual(A11y.isImeComposingKey({ keyCode: 229 }), true);
+    assert.strictEqual(A11y.isImeComposingKey({ key: 'Enter', isComposing: false, keyCode: 13 }), false);
+    assert.strictEqual(A11y.isImeComposingKey(null), false);
+
+    const primParent = env.makeNode('DIV', 'prim-parent', []);
+    const primChild = env.makeNode('BUTTON', 'prim-child', []);
+    const primHidden = env.makeNode('BUTTON', 'prim-hidden', ['hidden']);
+    const primDisabled = env.makeNode('BUTTON', 'prim-disabled', []);
+    primDisabled.disabled = true;
+    const primSibling = env.makeNode('BUTTON', 'prim-sibling', []);
+    primParent.appendChild(primChild);
+    primParent.appendChild(primHidden);
+    primParent.appendChild(primDisabled);
+    env.body.appendChild(primParent);
+    env.body.appendChild(primSibling);
+
+    assert.strictEqual(A11y.containsNode(primParent, primChild), true);
+    assert.strictEqual(A11y.containsNode(primParent, primSibling), false);
+    assert.strictEqual(A11y.isVisible(primChild), true);
+    assert.strictEqual(A11y.canFocusNode(primChild, env.doc), true);
+    assert.strictEqual(A11y.canFocusNode(primHidden, env.doc), false);
+    assert.strictEqual(A11y.canFocusNode(primDisabled, env.doc), false);
+    assert.strictEqual(A11y.canFocusNode(env.body, env.doc), false);
+
+    primChild.focus();
+    assert.strictEqual(A11y.captureOpener(env.doc, null, primParent), null);
+    primSibling.focus();
+    assert.strictEqual(A11y.captureOpener(env.doc, null, primParent), primSibling);
+    assert.strictEqual(A11y.captureOpener(env.doc, [primHidden, primSibling], primParent), primHidden);
+
+    primChild.focus();
+    const restored = A11y.restoreFocus(env.doc, [primChild, primHidden, primSibling], primParent);
+    assert.strictEqual(restored, primSibling);
+    assert.strictEqual(env.doc.activeElement, primSibling);
+
+    // bindPopover arrowKeys, bindTriggerClick: false, and canOpen
+    const arrowTrig = env.makeNode('BUTTON', 'arrow-trig', []);
+    const arrowPop = env.makeNode('DIV', 'arrow-pop', ['hidden']);
+    const arrowB1 = env.makeNode('BUTTON', 'arrow-b1', []);
+    const arrowB2 = env.makeNode('BUTTON', 'arrow-b2', []);
+    arrowPop.appendChild(arrowB1);
+    arrowPop.appendChild(arrowB2);
+    env.body.appendChild(arrowTrig);
+    env.body.appendChild(arrowPop);
+
+    let allowOpen = false;
+    const arrowCtrl = A11y.bindPopover({
+      trigger: arrowTrig,
+      popover: arrowPop,
+      doc: env.doc,
+      win: env.win,
+      arrowKeys: true,
+      bindTriggerClick: false,
+      canOpen: () => allowOpen
+    });
+
+    arrowTrig.dispatch('click');
+    assert.strictEqual(arrowCtrl.isOpen(), false, 'bindTriggerClick: false must not attach trigger click handler');
+    arrowCtrl.open();
+    assert.strictEqual(arrowCtrl.isOpen(), false, 'canOpen returning false must block open()');
+
+    allowOpen = true;
+    arrowCtrl.open();
+    assert.strictEqual(arrowCtrl.isOpen(), true);
+    assert.strictEqual(env.doc.activeElement, arrowB1);
+
+    const downEv = arrowPop.dispatch('keydown', { key: 'ArrowDown' });
+    assert.strictEqual(downEv.defaultPrevented, true);
+    assert.strictEqual(env.doc.activeElement, arrowB2);
+
+    const upEv = arrowPop.dispatch('keydown', { key: 'ArrowUp' });
+    assert.strictEqual(upEv.defaultPrevented, true);
+    assert.strictEqual(env.doc.activeElement, arrowB1);
+
+    const imeEsc = arrowPop.dispatch('keydown', { key: 'Escape', isComposing: true });
+    assert.strictEqual(Boolean(imeEsc.defaultPrevented), false);
+    assert.strictEqual(arrowCtrl.isOpen(), true);
+
+    arrowCtrl.destroy();
+    assert.strictEqual(arrowCtrl.isOpen(), false);
+
     console.log('PASS: dynamic modal observation, role normalization, registerDialog, and bindPopover work as expected.');
   } finally {
     if (prevMO === undefined) delete globalThis.MutationObserver;
@@ -1126,7 +1209,7 @@ function makeFakeDom(lang) {
     '<h1 id="workspace-heading" class="visually-hidden"> must appear inside <main id="workspace">'
   );
 
-  // All 13 async status containers expose role="status" and aria-live="polite"
+  // All 11 async status containers expose role="status" and aria-live="polite"
   const liveRegionIds = [
     'inline-prompt-setup',
     'pii-filter-status',
@@ -1139,8 +1222,6 @@ function makeFakeDom(lang) {
     'speech-runtime-status',
     'sendto-status-badge',
     'sendto-result-hint',
-    'filetypes-status-badge',
-    'filetypes-result-hint',
   ];
   for (const id of liveRegionIds) {
     const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + id + '"[^>]*>', 'i');
@@ -1151,7 +1232,7 @@ function makeFakeDom(lang) {
   }
 
   // Short status badges also expose aria-atomic="true"
-  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge', 'filetypes-status-badge']) {
+  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge']) {
     const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + badgeId + '"[^>]*>', 'i');
     const m = combinedHtml.match(tagRe);
     assert.ok(m, 'Missing status badge #' + badgeId);
@@ -1886,6 +1967,227 @@ console.log('a11y_test: all assertions passed');
       ['true', 'false', 'false', 'false', 'false'],
       'aria-pressed must sync back to UTF-8'
     );
+  }
+
+  // positionStatusOverflow clamps #status-overflow-menu within [8, innerWidth - 8] on narrow wrapped viewports,
+  // right-aligns when room permits, closes above NARROW_CHROME_BREAKPOINT, and handles fallback click + resize
+  {
+    const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+    const start = appSrc.indexOf('  let statusOverflowController = null;');
+    const end = appSrc.indexOf('\n  // External Agent / Slot config management', start);
+    assert.ok(start > 0 && end > start, 'should locate statusOverflowController block in app.js');
+    const blockSrc = appSrc.slice(start, end);
+
+    function createOverflowHarness({ withA11y = true, initialWidth = 520, initialHeight = 600, liveBottom = 52 } = {}) {
+      const listeners = new Map();
+      const docListeners = new Map();
+      const addListener = (map, type, fn) => {
+        if (!map.has(type)) map.set(type, new Set());
+        map.get(type).add(fn);
+      };
+      const removeListener = (map, type, fn) => {
+        if (map.has(type)) map.get(type).delete(fn);
+      };
+      const fire = (map, type, ev) => {
+        for (const fn of Array.from(map.get(type) || [])) fn(ev || {});
+      };
+
+      const makeMockEl = (id, initClasses = []) => {
+        const cls = new Set(initClasses);
+        const attrs = new Map();
+        const elListeners = new Map();
+        const el = {
+          id,
+          style: {},
+          offsetWidth: 0,
+          onclick: null,
+          _rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+          classList: {
+            add: (c) => cls.add(c),
+            remove: (c) => cls.delete(c),
+            contains: (c) => cls.has(c)
+          },
+          getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          hasAttribute: (k) => attrs.has(k),
+          addEventListener: (t, fn) => addListener(elListeners, t, fn),
+          removeEventListener: (t, fn) => removeListener(elListeners, t, fn),
+          querySelectorAll: () => [],
+          contains: (n) => n === el,
+          focus: () => { doc.activeElement = el; },
+          getBoundingClientRect: () => (el.classList.contains('hidden')
+            ? { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+            : el._rect),
+          triggerClick: () => {
+            const ev = { stopPropagation() {}, preventDefault() {}, target: el };
+            if (typeof el.onclick === 'function') el.onclick(ev);
+            fire(elListeners, 'click', ev);
+          }
+        };
+        return el;
+      };
+
+      const statOverflowBtn = makeMockEl('stat-overflow-btn', []);
+      statOverflowBtn._rect = { left: 8, right: 56, top: initialHeight - 28, bottom: initialHeight - 4, width: 48, height: 24 };
+      const statusOverflowMenu = makeMockEl('status-overflow-menu', ['hidden']);
+      statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+
+      const doc = {
+        activeElement: null,
+        body: { contains: () => true },
+        documentElement: { clientWidth: initialWidth },
+        addEventListener: (t, fn) => addListener(docListeners, t, fn),
+        removeEventListener: (t, fn) => removeListener(docListeners, t, fn)
+      };
+      statOverflowBtn.ownerDocument = doc;
+      statusOverflowMenu.ownerDocument = doc;
+
+      let syncToastCalls = 0;
+      let notifyOpenCalls = 0;
+      let notifyCloseCalls = 0;
+      let renderCalls = 0;
+      let registeredEntry = null;
+
+      const win = {
+        innerWidth: initialWidth,
+        innerHeight: initialHeight,
+        addEventListener: (t, fn) => addListener(listeners, t, fn),
+        removeEventListener: (t, fn) => removeListener(listeners, t, fn),
+        ChromeOverlay: {
+          bottomLayout: {
+            register: (id, entry) => { registeredEntry = { id, entry }; },
+            getBottomInset: () => liveBottom,
+            notifyOpen: () => { notifyOpenCalls += 1; },
+            notifyClose: () => { notifyCloseCalls += 1; }
+          }
+        }
+      };
+      if (withA11y) {
+        win.A11y = {
+          bindPopover: (opts) => A11y.bindPopover(Object.assign({}, opts, { win }))
+        };
+      }
+
+      const ctx = {
+        window: win,
+        document: doc,
+        NARROW_CHROME_BREAKPOINT: 900,
+        statOverflowBtn,
+        statusOverflowMenu,
+        renderStatusOverflowMenu: () => { renderCalls += 1; },
+        syncFloatingToastOffset: () => { syncToastCalls += 1; },
+        getBottomLayout: () => win.ChromeOverlay.bottomLayout
+      };
+      vm.runInNewContext(`${blockSrc}\n;this.__controller = statusOverflowController;`, ctx);
+      return {
+        win,
+        doc,
+        statOverflowBtn,
+        statusOverflowMenu,
+        controller: ctx.__controller,
+        registeredEntry,
+        fireResize: () => fire(listeners, 'resize'),
+        resizeListenerCount: () => (listeners.get('resize') ? listeners.get('resize').size : 0),
+        getStats: () => ({ syncToastCalls, notifyOpenCalls, notifyCloseCalls, renderCalls })
+      };
+    }
+
+    // 1. Narrow viewports (520px, 400px, 320px) with left-aligned trigger clamp to left: 8px, right: auto
+    for (const vw of [520, 400, 320]) {
+      const h = createOverflowHarness({ withA11y: true, initialWidth: vw, initialHeight: 600, liveBottom: 52 });
+      h.statOverflowBtn._rect = { left: 8, right: 56, top: 572, bottom: 596, width: 48, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), false, `menu should open at ${vw}px`);
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', `menu must clamp to left: 8px at ${vw}px`);
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto', `menu must clear right when clamped at ${vw}px`);
+      assert.strictEqual(h.statusOverflowMenu.style.bottom, '58px', `menu bottom must stay above liveBottom + 6 at ${vw}px`);
+      assert.ok(h.getStats().syncToastCalls >= 1, `syncFloatingToastOffset must be called at ${vw}px`);
+      h.controller.close({ focus: false });
+    }
+
+    // 2. Wider narrow-chrome viewport (700px) right-aligns to trigger, and resizing across 520px / >900px updates & closes
+    {
+      const h = createOverflowHarness({ withA11y: true, initialWidth: 700, initialHeight: 600, liveBottom: 24 });
+      h.statOverflowBtn._rect = { left: 644, right: 692, top: 572, bottom: 596, width: 48, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.style.left, 'auto', 'right-aligned menu should set left: auto');
+      assert.strictEqual(h.statusOverflowMenu.style.right, '8px', 'right-aligned menu should anchor to trigger right');
+      assert.strictEqual(h.statusOverflowMenu.style.bottom, '34px', 'bottom should use Math.max(liveBottom + 6, innerHeight - r.top + 6)');
+
+      // Resize down across 520px wrap breakpoint
+      h.win.innerWidth = 400;
+      h.statOverflowBtn._rect = { left: 8, right: 56, top: 572, bottom: 596, width: 48, height: 24 };
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', 'resizing below 520px must clamp to left: 8px');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto', 'resizing below 520px must clear inline right');
+
+      // Resize back above 520px (still <= 900px)
+      h.win.innerWidth = 640;
+      h.statOverflowBtn._rect = { left: 584, right: 632, top: 572, bottom: 596, width: 48, height: 24 };
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.style.left, 'auto', 'resizing above 520px must clear inline left');
+      assert.strictEqual(h.statusOverflowMenu.style.right, '8px', 'resizing above 520px must restore right-alignment');
+
+      // Resize above NARROW_CHROME_BREAKPOINT (900px) closes popover
+      h.win.innerWidth = 960;
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), true, 'resizing above 900px must close menu');
+      assert.strictEqual(h.statOverflowBtn.getAttribute('aria-expanded'), 'false');
+    }
+
+    // 3. Unmeasured width fallback (0 width -> 240px safe default) and offsetWidth fallback still clamp properly
+    {
+      const h = createOverflowHarness({ withA11y: true, initialWidth: 400, initialHeight: 600, liveBottom: 48 });
+      h.statOverflowBtn._rect = { left: 8, right: 120, top: 572, bottom: 596, width: 112, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+      h.statusOverflowMenu.offsetWidth = 0;
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', 'unmeasured menu must fall back to 240px and clamp left');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto');
+      h.controller.close({ focus: false });
+
+      // offsetWidth fallback when rect width is 0
+      h.statOverflowBtn._rect = { left: 200, right: 260, top: 572, bottom: 596, width: 60, height: 24 };
+      h.statusOverflowMenu.offsetWidth = 280;
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', 'offsetWidth=280 with r.right=260 must clamp left');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto');
+      h.controller.close({ focus: false });
+    }
+
+    // 4. Fallback click path (no A11y.bindPopover) removes hidden before measuring, repositions on resize, and cleans up
+    {
+      const h = createOverflowHarness({ withA11y: false, initialWidth: 400, initialHeight: 600, liveBottom: 48 });
+      let measuredWhileHidden = null;
+      const origRect = h.statusOverflowMenu.getBoundingClientRect;
+      h.statusOverflowMenu.getBoundingClientRect = () => {
+        measuredWhileHidden = h.statusOverflowMenu.classList.contains('hidden');
+        return origRect();
+      };
+      h.statOverflowBtn._rect = { left: 8, right: 56, top: 572, bottom: 596, width: 48, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(measuredWhileHidden, false, 'fallback path must remove hidden before measuring width in positionStatusOverflow');
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto');
+      assert.strictEqual(h.resizeListenerCount(), 1, 'fallback path must attach resize listener while open');
+
+      // Resize across 520px repositions
+      h.win.innerWidth = 700;
+      h.statOverflowBtn._rect = { left: 644, right: 692, top: 572, bottom: 596, width: 48, height: 24 };
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.style.left, 'auto');
+      assert.strictEqual(h.statusOverflowMenu.style.right, '8px');
+
+      // Resize above 900px closes and detaches resize listener
+      h.win.innerWidth = 960;
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), true, 'fallback path must close above 900px');
+      assert.strictEqual(h.resizeListenerCount(), 0, 'fallback path must detach resize listener on close');
+    }
   }
 
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
@@ -3130,7 +3432,7 @@ console.log('a11y_test: all assertions passed');
           window: fakeWindow,
           config: {},
           t: (k) => k,
-          setTimeout,
+          setTimeout: o.setTimeout || setTimeout,
           showMessage: () => {},
           customConfirm: async () => true,
           createTab: () => ({}),
@@ -3153,7 +3455,7 @@ console.log('a11y_test: all assertions passed');
         );
         return {
           dom, sandbox, announcements, settingsCalls,
-          banner, btnBannerSettings, btnBannerClose,
+          banner, btnInstallLocal, btnBannerSettings, btnBannerClose,
           bar, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose
         };
       }
@@ -3196,6 +3498,56 @@ console.log('a11y_test: all assertions passed');
         const noA11y = createRecoveryHarness({ omitA11y: true });
         noA11y.sandbox.showVoiceBanner({ kind: 'setup', text: 'No A11y' });
         noA11y.sandbox.hideVoiceBanner();
+      }
+
+      // Voice inline banner "Install Local Model" clicks active visible speech model install button and skips hidden/disabled panels
+      {
+        const timers = [];
+        const h = createRecoveryHarness({ setTimeout: (fn) => { timers.push(fn); } });
+        const rtPanel = h.dom.makeEl('speech-whisper-rt', 'DIV', []);
+        const rtInstall = h.dom.makeEl('btn-speech-model-install-rt', 'BUTTON', []);
+        const btPanel = h.dom.makeEl('speech-whisper-bt', 'DIV', []);
+        const btInstall = h.dom.makeEl('btn-speech-model-install-bt', 'BUTTON', []);
+        let rtClicks = 0;
+        let btClicks = 0;
+        rtInstall.click = () => { rtClicks += 1; };
+        btInstall.click = () => { btClicks += 1; };
+        rtPanel.appendChild(rtInstall);
+        btPanel.appendChild(btInstall);
+        h.dom.body.appendChild(rtPanel);
+        h.dom.body.appendChild(btPanel);
+
+        // 1. Realtime panel visible -> clicks btn-speech-model-install-rt
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'visible realtime whisper install button should be clicked');
+        assert.strictEqual(btClicks, 0, 'batch install button should not be clicked when realtime is available');
+
+        // 2. Realtime panel hidden (cloud engine) + batch panel visible -> clicks btn-speech-model-install-bt
+        rtPanel.classList.add('hidden');
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'hidden realtime whisper panel must not be clicked');
+        assert.strictEqual(btClicks, 1, 'visible batch whisper install button should be clicked when realtime panel is hidden');
+
+        // 3. Both whisper panels hidden (cloud engine for both) -> clicks neither
+        btPanel.classList.add('hidden');
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1);
+        assert.strictEqual(btClicks, 1, 'hidden batch whisper panel must not be clicked');
+
+        // 4. Visible but disabled -> clicks neither
+        rtPanel.classList.remove('hidden');
+        rtInstall.disabled = true;
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'disabled realtime whisper install button must not be clicked');
+        assert.strictEqual(btClicks, 1);
       }
 
       // Voice recovery bar: idle -> running -> failed focus handoff, Escape/close restore, Settings focus preservation
@@ -4953,6 +5305,99 @@ console.log('a11y_test: all assertions passed');
       assert.ok(I18N.en.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.en.agentMermaidCardRegionLabel must include {index}');
       assert.ok(I18N.ja.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.ja.agentMermaidCardRegionLabel must include {index}');
       console.log('PASS: A11y.makeScrollableRegion, #tasks-panel-list focus preservation, and overlay contracts verified.');
+    }
+
+    // Modal approval width clamping & scoped header close-button inset CSS contracts
+    {
+      const modalsCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+
+      assert.match(
+        modalsCss,
+        /(?:^|\n)\.terminal-approve-card\s*\{[^}]*max-width:\s*min\(420px,\s*90vw\)\s*;/,
+        '.terminal-approve-card must clamp max-width to min(420px, 90vw)'
+      );
+      assert.match(
+        styleCss,
+        /(?:^|\n)\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)\s*;/,
+        '.modal-header must use symmetric padding with --modal-header-pad-y and --modal-pad-x'
+      );
+      assert.match(
+        styleCss,
+        /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/,
+        '.modal-header > .modal-close must apply negative --modal-close-inset to margin-right (Safari 15.6 compat)'
+      );
+      const aboutHeaderMatch = styleCss.match(/(?:^|\n)#about-modal\s+\.modal-header\s*\{([^}]*)\}/);
+      assert.ok(aboutHeaderMatch, '#about-modal .modal-header rule must exist in style.css');
+      assert.ok(
+        !/--modal-close-inset/.test(aboutHeaderMatch[1]) && !/\bpadding\s*:/.test(aboutHeaderMatch[1]),
+        '#about-modal .modal-header must omit redundant padding and --modal-close-inset deduction'
+      );
+      assert.ok(
+        !/#settings-modal\s+\.modal-header\s*\{[^}]*--modal-close-inset/.test(styleCss) &&
+          !/#settings-modal\s+\.modal-header\s*\{[^}]*--modal-close-inset/.test(modalsCss),
+        '#settings-modal .modal-header must not double-subtract --modal-close-inset'
+      );
+      console.log('PASS: .terminal-approve-card width clamp and scoped .modal-header close inset CSS contracts verified.');
+    }
+
+    // Accent color picker: hidden #cfg-theme select, span.form-group-label, localized swatch aria-labels,
+    // hint-toggle padding, bubbling change dispatch, and Left/Right/Home/End keyboard navigation.
+    {
+      const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+      assert.ok(
+        !/<label\b[^>]*\bfor="cfg-theme"/.test(settingsHtml),
+        'settings-modal.html must not render <label for="cfg-theme"> for the hidden select'
+      );
+      assert.match(
+        settingsHtml,
+        /<span\b[^>]*\bid="cfg-theme-label"[^>]*\bclass="form-group-label"[^>]*\bdata-i18n="themeLabel"[^>]*>/,
+        '#cfg-theme-label must use <span class="form-group-label" data-i18n="themeLabel">'
+      );
+      const selectMatch = settingsHtml.match(/<select\b[^>]*\bid="cfg-theme"[^>]*>/);
+      assert.ok(selectMatch, '#cfg-theme select must remain in the DOM');
+      const selectTag = selectMatch[0];
+      assert.ok(/\bclass="[^"]*\bhidden\b[^"]*"/.test(selectTag), '#cfg-theme must have the hidden class');
+      assert.ok(/\bhidden(?:\s|>|=)/.test(selectTag), '#cfg-theme must have the hidden attribute');
+      assert.ok(/\baria-hidden="true"/.test(selectTag), '#cfg-theme must have aria-hidden="true"');
+      assert.ok(/\btabindex="-1"/.test(selectTag), '#cfg-theme must have tabindex="-1"');
+
+      const swatchBlockMatch = settingsHtml.match(/<div\b[^>]*\bid="accent-swatches"[^>]*>([\s\S]*?)<\/div>/);
+      assert.ok(swatchBlockMatch, '#accent-swatches container must exist in settings-modal.html');
+      const swatchButtons = swatchBlockMatch[1].match(/<button\b[^>]*>/g) || [];
+      assert.strictEqual(swatchButtons.length, 6, '#accent-swatches must contain 6 swatch buttons');
+      const expectedKeys = ['themeOlive', 'themeBlue', 'themeForest', 'themeCharcoal', 'themeVermilion', 'themeCustom'];
+      swatchButtons.forEach((btnTag, i) => {
+        const titleM = btnTag.match(/\bdata-i18n-title="([^"]+)"/);
+        const ariaM = btnTag.match(/\bdata-i18n-aria-label="([^"]+)"/);
+        assert.ok(titleM && ariaM, `accent swatch #${i} must declare both data-i18n-title and data-i18n-aria-label`);
+        assert.strictEqual(titleM[1], expectedKeys[i], `accent swatch #${i} data-i18n-title must be ${expectedKeys[i]}`);
+        assert.strictEqual(ariaM[1], titleM[1], `accent swatch #${i} data-i18n-aria-label must match data-i18n-title`);
+        assert.ok(I18N.en[ariaM[1]], `Missing I18N.en.${ariaM[1]}`);
+        assert.ok(I18N.ja[ariaM[1]], `Missing I18N.ja.${ariaM[1]}`);
+      });
+
+      assert.match(
+        cssSrc,
+        /\.form-group\.has-hint\s*>\s*\.form-group-label:first-of-type/,
+        'style.css must reserve hint-toggle right padding for .form-group.has-hint > .form-group-label:first-of-type'
+      );
+      assert.match(
+        appSrc,
+        /themeEl\.dispatchEvent\(new Event\('change',\s*\{\s*bubbles:\s*true\s*\}\)\)/,
+        'app.js swatch click handler must dispatch a bubbling change event on #cfg-theme'
+      );
+      assert.ok(
+        appSrc.includes("e.key === 'ArrowRight'") &&
+        appSrc.includes("e.key === 'ArrowLeft'") &&
+        appSrc.includes("e.key === 'Home'") &&
+        appSrc.includes("e.key === 'End'"),
+        'app.js must wire ArrowLeft, ArrowRight, Home, and End navigation on #accent-swatches'
+      );
+      console.log('PASS: hidden #cfg-theme, span.form-group-label, swatch aria-labels, bubbling change, and arrow-key navigation verified.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

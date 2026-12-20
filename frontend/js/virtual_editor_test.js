@@ -686,6 +686,103 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(inputEl.value, 'replaced', 'window blur must resync inputEl.value to buffer');
 }
 
+// 5h-2. Stale compositionend after blur, window blur, or host.value assignment is suppressed
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  let bubbledCompEnd = 0;
+  let bubbledInput = 0;
+  ed.addEventListener('compositionend', () => { bubbledCompEnd++; });
+  ed.addEventListener('input', () => { bubbledInput++; });
+
+  // (a) Late non-empty compositionend after element blur
+  ed.value = 'hello world';
+  ed.setSelectionRange(11, 11);
+  ed.focus();
+  env.flushRaf();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'hello worldあ';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+
+  // Simulate WebView2 writing late text right before stale compositionend
+  inputEl.value = 'hello worldあ';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
+  assert.equal(ed.value, 'hello world', 'Stale compositionend after blur must not corrupt offset 0');
+  assert.equal(ed.selectionStart, 11, 'Stale compositionend after blur must not jump caret');
+  assert.equal(ed.selectionEnd, 11);
+  assert.equal(inputEl.value, 'hello world', 'Stale compositionend after blur must resync inputEl.value');
+  assert.equal(bubbledCompEnd, 0, 'Stale compositionend after blur must not bubble to host');
+
+  // Trailing input event after suppressed stale compositionend must be a no-op
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertCompositionText', data: 'あ' }));
+  assert.equal(ed.value, 'hello world', 'Trailing input after suppressed compositionend must not mutate buffer');
+  assert.equal(bubbledInput, 0, 'Trailing input after suppressed compositionend must not emit host input');
+
+  // (b) Late non-empty compositionend after window blur
+  ed.focus();
+  ed.setSelectionRange(5, 5);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'helloい world';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'い' }));
+  ve._onWindowBlur();
+
+  inputEl.value = 'helloい world';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'い' }));
+  assert.equal(ed.value, 'hello world', 'Stale compositionend after window blur must not corrupt offset 0');
+  assert.equal(ed.selectionStart, 5, 'Stale compositionend after window blur must preserve selection');
+  assert.equal(ed.selectionEnd, 5);
+  assert.equal(inputEl.value, 'hello world', 'Stale compositionend after window blur must resync inputEl.value');
+  assert.equal(bubbledCompEnd, 0, 'Stale compositionend after window blur must not bubble to host');
+
+  // (c) Late non-empty compositionend after programmatic host.value assignment
+  ed.focus();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'helloう world';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'う' }));
+  ed.value = 'switched tab';
+  assert.equal(ed.selectionStart, 12);
+
+  inputEl.value = 'switched tabう';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'う' }));
+  assert.equal(ed.value, 'switched tab', 'Stale compositionend after host.value assignment must not corrupt offset 0');
+  assert.equal(ed.selectionStart, 12, 'Stale compositionend after host.value assignment must preserve selection');
+  assert.equal(ed.selectionEnd, 12);
+  assert.equal(inputEl.value, 'switched tab', 'Stale compositionend after host.value assignment must resync inputEl.value');
+  assert.equal(bubbledCompEnd, 0, 'Stale compositionend after host.value assignment must not bubble to host');
+
+  // (d) Late empty compositionend after blur must not jump caret to 0
+  ed.value = 'abcdef';
+  ed.setSelectionRange(4, 4);
+  ed.focus();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'abcdえef';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'え' }));
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  assert.equal(ed.value, 'abcdef', 'Stale empty compositionend after blur must not mutate buffer');
+  assert.equal(ed.selectionStart, 4, 'Stale empty compositionend after blur must not jump caret to 0');
+  assert.equal(ed.selectionEnd, 4);
+  assert.equal(bubbledCompEnd, 0, 'Stale empty compositionend after blur must not bubble to host');
+
+  // (e) Normal active composition still commits and bubbles normally
+  ed.focus();
+  ed.setSelectionRange(6, 6);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'abcdef漢';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '漢' }));
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '漢' }));
+  assert.equal(ed.value, 'abcdef漢', 'Active compositionend must still commit text normally');
+  assert.equal(ed.selectionStart, 7);
+  assert.equal(bubbledCompEnd, 1, 'Active compositionend must still bubble to host');
+}
+
 // 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
 {
   const env = createFakeEnv();
@@ -1730,17 +1827,35 @@ function parseTranslate3d(transformStr) {
   assert.ok(ve._findPool.length <= maxExpectedVisible, `Find pool must stay bounded after scroll: ${ve._findPool.length}`);
   assert.equal(visibleRectsMid.filter((el) => el.className.includes('syki-ve-find-rect-active')).length, 1);
 
-  // Buffer mutation clears stale find highlights
+  // Buffer mutation shifts unaffected find highlights by edit delta and drops only overlapping ranges
+  const match0Before = Object.assign({}, matches[0]);
+  const match1505Before = Object.assign({}, matches[1505]);
   ve.applyTransaction(0, 0, '!', { dispatchInput: false });
   env.flushRaf();
-  assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'Buffer edit clears stale find highlights');
-  assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
+  assert.equal(ve._findMatches.length, 3000, 'Non-overlapping prefix insert preserves all 3,000 matches');
+  assert.equal(ve._findMatches[0].start, match0Before.start + 1, 'Match 0 start shifts by +1');
+  assert.equal(ve._findMatches[0].end, match0Before.end + 1, 'Match 0 end shifts by +1');
+  assert.equal(ve._findMatches[1505].start, match1505Before.start + 1, 'Active match start shifts by +1');
+  assert.equal(ve._findActiveIndex, 1505, 'Active match index preserved when active match is unaffected');
+  assert.ok(ve._findPool.filter((el) => el.style.display !== 'none').length >= 20, 'Unaffected highlights stay rendered without blank flash');
+
+  // Overlapping edit on active match drops only that match, preserves earlier matches, and shifts later matches
+  const activeStart = ve._findMatches[1505].start;
+  const nextMatchBefore = Object.assign({}, ve._findMatches[1506]);
+  ve.applyTransaction(activeStart + 1, activeStart + 3, 'ZZZ', { dispatchInput: false }); // delta = +1
+  env.flushRaf();
+  assert.equal(ve._findMatches.length, 2999, 'Overlapping edit drops only the edited match');
+  assert.equal(ve._findActiveIndex, -1, 'Dropping active match resets _findActiveIndex to -1');
+  assert.equal(ve._findMatches[0].start, match0Before.start + 1, 'Earlier match before edited span is unchanged');
+  assert.equal(ve._findMatches[1505].start, nextMatchBefore.start + 1, 'Subsequent match shifts by edit delta (+1)');
+  assert.equal(ve._findMatches[1505].end, nextMatchBefore.end + 1, 'Subsequent match end shifts by edit delta (+1)');
 
   // Re-apply and clear via setSearchMatches([], -1)
   ed.setSearchMatches(matches, 1505);
   assert.ok(ve._findPool.filter((el) => el.style.display !== 'none').length > 0);
   ed.setSearchMatches([], -1);
   assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'setSearchMatches([], -1) clears all match highlights');
+  assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
 }
 
 // 23. Light-DOM ARIA links: label[for] -> aria-labelledby, host.setAttribute/removeAttribute forwarding, and A11y.ensureEditorDescribedBy
@@ -1869,6 +1984,111 @@ function parseTranslate3d(transformStr) {
   insertIntoInputEl(inputEl, 'XXXX');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'XXXX' }));
   assert.equal(ve.buffer.getLine(1500), 'Line XXXX: payload text here', 'Windowed input diff must apply at exact global document offset');
+
+  // Cross-window selection: Select All + ASCII insertion on a 44,000-char Japanese note
+  const jpLines = Array.from({ length: 1000 }, (_, i) => `見出し${String(i).padStart(4, '0')}：これは長文日本語ノートのテスト本文です。あいうえお`);
+  const bigJpDoc = jpLines.join('\n');
+  assert.ok(bigJpDoc.length > VirtualEditor.MIRROR_FULL_MAX_CHARS, 'Japanese test doc must exceed full-mirror threshold');
+  ed.value = bigJpDoc;
+  ed.focus();
+  ed.select();
+  assert.ok(inputEl.value.length < bigJpDoc.length, 'Select All must keep mirror window bounded');
+  insertIntoInputEl(inputEl, 'replaced');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'replaced' }));
+  assert.equal(ed.value, 'replaced', 'Select All + ASCII input must replace entire large document');
+  assert.equal(ed.selectionStart, 8);
+  assert.equal(ed.selectionEnd, 8);
+
+  // Cross-window selection: Select All + Japanese insertion (sharing prefix chars with mirror)
+  ed.value = bigJpDoc;
+  ed.select();
+  const sharedJp = '見出し置換テスト';
+  insertIntoInputEl(inputEl, sharedJp);
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: sharedJp }));
+  assert.equal(ed.value, sharedJp, 'Select All + Japanese input must replace entire large document without prefix trimming');
+  assert.equal(ed.selectionStart, sharedJp.length);
+  assert.equal(ed.selectionEnd, sharedJp.length);
+
+  // Cross-window selection: Select All + native deleteContentBackward
+  ed.value = bigJpDoc;
+  ed.select();
+  insertIntoInputEl(inputEl, '');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(ed.value, '', 'Select All + native deleteContentBackward must clear entire large document');
+  assert.equal(ed.selectionStart, 0);
+  assert.equal(ed.selectionEnd, 0);
+
+  // Cross-window selection: Forward partial selection spanning outside mirrorStart
+  ed.value = bigDoc;
+  const fwdStart = ve.buffer.lineColToOffset(10, 5);
+  const fwdEnd = ve.buffer.lineColToOffset(2500, 9);
+  ed.setSelectionRange(fwdStart, fwdEnd, 'forward');
+  assert.ok(ve._selStart < ve._mirrorStart && ve._selEnd <= ve._mirrorEnd, 'Forward selection must start before mirror window');
+  insertIntoInputEl(inputEl, 'FWD_OK');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'FWD_OK' }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, fwdStart) + 'FWD_OK' + bigDoc.slice(fwdEnd),
+    'Forward cross-window selection replacement must replace full [fwdStart, fwdEnd] range'
+  );
+  assert.equal(ed.selectionStart, fwdStart + 6);
+  assert.equal(ed.selectionEnd, fwdStart + 6);
+
+  // Cross-window selection: Backward partial selection spanning outside mirrorEnd
+  ed.value = bigDoc;
+  const bwdStart = ve.buffer.lineColToOffset(10, 5);
+  const bwdEnd = ve.buffer.lineColToOffset(2500, 9);
+  ed.setSelectionRange(bwdStart, bwdEnd, 'backward');
+  assert.ok(ve._selStart >= ve._mirrorStart && ve._selEnd > ve._mirrorEnd, 'Backward selection must end after mirror window');
+  insertIntoInputEl(inputEl, 'BWD_OK');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'BWD_OK' }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, bwdStart) + 'BWD_OK' + bigDoc.slice(bwdEnd),
+    'Backward cross-window selection replacement must replace full [bwdStart, bwdEnd] range'
+  );
+  assert.equal(ed.selectionStart, bwdStart + 6);
+  assert.equal(ed.selectionEnd, bwdStart + 6);
+
+  // Cross-window selection: Backward partial selection + native deleteContentBackward
+  ed.value = bigDoc;
+  ed.setSelectionRange(bwdStart, bwdEnd, 'backward');
+  insertIntoInputEl(inputEl, '');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, bwdStart) + bigDoc.slice(bwdEnd),
+    'Native deleteContentBackward over backward cross-window selection must delete full range'
+  );
+  assert.equal(ed.selectionStart, bwdStart);
+  assert.equal(ed.selectionEnd, bwdStart);
+
+  // Cross-window selection: Fallback diff path (edit extending past selE with shared prefix chars)
+  ed.value = bigDoc;
+  ed.setSelectionRange(fwdStart, fwdEnd, 'forward');
+  const mirrorPrefix = inputEl.value.slice(0, 4);
+  const localEndBefore = inputEl.selectionEnd;
+  inputEl.value = mirrorPrefix + inputEl.value.slice(localEndBefore + 2);
+  inputEl.setSelectionRange(mirrorPrefix.length, mirrorPrefix.length, 'none');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: mirrorPrefix }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, fwdStart) + mirrorPrefix + bigDoc.slice(fwdEnd + 2),
+    'Fallback diff path must expand cross-window start without dropping shared prefix text'
+  );
+
+  // Unchanged in-window typing on a large document keeps bounded mirror and exact local edit
+  ed.value = bigDoc;
+  const inWinPos = ve.buffer.lineColToOffset(1200, 11);
+  ed.setSelectionRange(inWinPos, inWinPos, 'none');
+  assert.ok(inputEl.value.length < bigDoc.length, 'In-window caret must keep mirror bounded');
+  insertIntoInputEl(inputEl, 'ABC');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'ABC' }));
+  assert.equal(
+    ve.buffer.getLine(1200),
+    'Line 1200: ABCpayload text here',
+    'In-window typing on large document must remain unaffected'
+  );
 }
 
 // 26. Focus-identity resolution via VirtualEditor.resolveEditorElement

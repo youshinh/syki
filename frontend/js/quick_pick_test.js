@@ -214,7 +214,6 @@ function createHarness(opts = {}) {
     escapeHtml: (s) => String(s || ''),
     t: (key) => key,
     formatShortcutForDisplay: (sc) => sc,
-    getShortcutDisplay: (_k, fallback) => fallback,
     paletteDescWithShortcut: (k) => k,
     resultBlockPaletteCommands: () => [],
     markdownFormatPaletteCommands: () => [],

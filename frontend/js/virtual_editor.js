@@ -22,34 +22,14 @@
   const MIRROR_WINDOW_RADIUS_LINES = 20;
   const MIRROR_MAX_WINDOW_CHARS = 65536;
 
-  const WIDE_CHARS = /[\u{2E3A}\u{2E3B}\u{FB50}-\u{FDFF}\u{FE70}-\u{FEFF}]/u;
-
-  const NO_BREAK_BEFORE = new Set(Array.from(
-    '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ' +
-    '｡｣､･ｧｨｩｪｫｬｭｮｯｰﾞﾟ' +
-    '.,;:!?)]}'
-  ));
-  const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【｢([{'));
-
-  function isCjkCode(code) {
-    return (
-      (code >= 0x3040 && code <= 0x30FF) ||
-      (code >= 0x3400 && code <= 0x4DBF) ||
-      (code >= 0x4E00 && code <= 0x9FFF) ||
-      (code >= 0xF900 && code <= 0xFAFF) ||
-      (code >= 0xFF00 && code <= 0xFFEF) ||
-      (code >= 0x3000 && code <= 0x303F) ||
-      (code >= 0xAC00 && code <= 0xD7AF)
-    );
-  }
-
-  function isSurrogatePairAt(str, idx, end) {
-    return (
-      idx + 1 < end &&
-      (str.charCodeAt(idx) & 0xFC00) === 0xD800 &&
-      (str.charCodeAt(idx + 1) & 0xFC00) === 0xDC00
-    );
-  }
+  const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
+  const WIDE_CHARS = _tw.WIDE_CHARS;
+  const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
+  const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
+  const isCjkCode = _tw.isCjkCode;
+  const isSurrogatePairAt = _tw.isSurrogatePairAt;
+  const fallbackGlyphWidth = _tw.fallbackGlyphWidth;
+  const scanNonCjkWordRun = _tw.scanNonCjkWordRun;
 
   function isPureAsciiNoTab(str) {
     for (let i = 0; i < str.length; i++) {
@@ -57,15 +37,6 @@
       if (c >= 128 || c === 9) return false;
     }
     return true;
-  }
-
-  function fallbackGlyphWidth(code, step, fontSize, charWidth) {
-    if (step === 2) return fontSize;
-    if (code >= 0xFF61 && code <= 0xFF9F) return charWidth;
-    if (code >= 0xFF00 && code <= 0xFFEF && !(code >= 0xFF01 && code <= 0xFF60) && !(code >= 0xFFE0 && code <= 0xFFE6)) {
-      return charWidth;
-    }
-    return code >= 0x1100 ? fontSize : charWidth;
   }
 
   const __perfKb = (typeof global !== 'undefined' && global.__sykiPreload && global.__sykiPreload.perf && global.__sykiPreload.perf.keyboard) || {};
@@ -587,15 +558,24 @@
 
       const selS = clamp(this._mirrorSelStart, 0, prev.length);
       const selE = clamp(this._mirrorSelEnd, selS, prev.length);
+      const crossWindowSel =
+        this._selStart < this._selEnd &&
+        (this._selStart < this._mirrorStart || this._selEnd > this._mirrorEnd);
       const suffixLen = prev.length - selE;
       if (
         next.length >= selS + suffixLen &&
         next.slice(0, selS) === prev.slice(0, selS) &&
         (suffixLen === 0 || next.slice(next.length - suffixLen) === prev.slice(selE))
       ) {
+        let start = this._mirrorStart + selS;
+        let end = this._mirrorStart + selE;
+        if (crossWindowSel) {
+          start = Math.min(this._selStart, start);
+          end = Math.max(this._selEnd, end);
+        }
         return {
-          start: this._mirrorStart + selS,
-          end: this._mirrorStart + selE,
+          start,
+          end,
           inserted: next.slice(selS, next.length - suffixLen)
         };
       }
@@ -628,9 +608,24 @@
         }
       }
 
+      let diffLocalEnd = prev.length - suffix;
+      let start = this._mirrorStart + prefix;
+      let end = this._mirrorStart + diffLocalEnd;
+      if (crossWindowSel && prefix <= selE && diffLocalEnd >= selS) {
+        if (this._selStart < this._mirrorStart) {
+          prefix = Math.min(prefix, selS);
+        }
+        if (this._selEnd > this._mirrorEnd) {
+          suffix = Math.min(suffix, prev.length - selE);
+          diffLocalEnd = prev.length - suffix;
+        }
+        start = Math.min(this._selStart, this._mirrorStart + prefix);
+        end = Math.max(this._selEnd, this._mirrorStart + diffLocalEnd);
+      }
+
       return {
-        start: this._mirrorStart + prefix,
-        end: this._mirrorStart + (prev.length - suffix),
+        start,
+        end,
         inserted: next.slice(prefix, next.length - suffix)
       };
     }
@@ -666,7 +661,7 @@
 
       const ctx = getMeasureCtx();
       if (ctx) {
-        ctx.font = this._fontSpec;
+        if (ctx.font !== this._fontSpec) ctx.font = this._fontSpec;
         const w = ctx.measureText(' ').width;
         this._charWidth = w > 0 ? w : fs * 0.6;
       } else {
@@ -714,7 +709,7 @@
         const line = lines[i];
         const len = line.length;
         let r = 1;
-        if (len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1 || WIDE_CHARS.test(line))) {
+        if (len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1 || (WIDE_CHARS.lastIndex = 0, WIDE_CHARS.test(line)))) {
           if (useFastEstimate) {
             let estW = 0;
             for (let j = 0; j < len; ) {
@@ -991,7 +986,7 @@
         }
         return w;
       }
-      ctx.font = this._fontSpec;
+      if (ctx.font !== this._fontSpec) ctx.font = this._fontSpec;
       if (sub.indexOf('\t') === -1) {
         return ctx.measureText(sub).width;
       }
@@ -1147,37 +1142,13 @@
             }
           }
           if (attachedNonCjk) {
-            while (segEnd < len) {
-              const nc = lineText.charCodeAt(segEnd);
-              if (nc === 32 || nc === 9) break;
-              const nch = lineText.charAt(segEnd);
-              if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
-                break;
-              }
-              const step = isSurrogatePairAt(lineText, segEnd, len) ? 2 : 1;
-              segEnd += step;
-              if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
-                break;
-              }
-            }
+            segEnd = scanNonCjkWordRun(lineText, segEnd, len);
           }
           while (segEnd < len && NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
             segEnd++;
           }
         } else {
-          while (segEnd < len) {
-            const nc = lineText.charCodeAt(segEnd);
-            if (nc === 32 || nc === 9) break;
-            const nch = lineText.charAt(segEnd);
-            if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(lineText.charAt(segEnd - 1))) {
-              break;
-            }
-            const step = isSurrogatePairAt(lineText, segEnd, len) ? 2 : 1;
-            segEnd += step;
-            if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(lineText.charAt(segEnd))) {
-              break;
-            }
-          }
+          segEnd = scanNonCjkWordRun(lineText, segEnd, len);
         }
 
         const segStr = lineText.slice(i, segEnd);
@@ -1373,22 +1344,30 @@
         !!(global.FileAnchor && typeof global.FileAnchor.scanLinks === 'function');
       const canInsertBefore = typeof this.linesEl.insertBefore === 'function';
 
+      const renderLineInto = (el, lineIdx) => {
+        if (el._hidden) {
+          el.style.display = '';
+          el._hidden = false;
+        }
+        const text = this.buffer.getLine(lineIdx);
+        const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
+        this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
+      };
+      const acquireAndRenderLine = (lineIdx) => {
+        const el = this._acquireLineEl();
+        renderLineInto(el, lineIdx);
+        el._lineIdx = lineIdx;
+        this._activeLines.set(lineIdx, el);
+        return el;
+      };
+
       if (firstKeptIdx !== -1) {
         const firstKeptEl = this._activeLines.get(firstKeptIdx);
         const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
         if (firstLine < firstKeptIdx) {
           const topFrag = useFrag ? this.doc.createDocumentFragment() : null;
           for (let lineIdx = firstLine; lineIdx < firstKeptIdx; lineIdx++) {
-            const el = this._acquireLineEl();
-            if (el._hidden) {
-              el.style.display = '';
-              el._hidden = false;
-            }
-            const text = this.buffer.getLine(lineIdx);
-            const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
-            this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
-            el._lineIdx = lineIdx;
-            this._activeLines.set(lineIdx, el);
+            const el = acquireAndRenderLine(lineIdx);
             if (topFrag) {
               topFrag.appendChild(el);
             } else if (canInsertBefore) {
@@ -1409,13 +1388,7 @@
         for (let lineIdx = firstKeptIdx; lineIdx <= lastKeptIdx; lineIdx++) {
           const el = this._activeLines.get(lineIdx);
           if (!el) continue;
-          if (el._hidden) {
-            el.style.display = '';
-            el._hidden = false;
-          }
-          const text = this.buffer.getLine(lineIdx);
-          const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
-          this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
+          renderLineInto(el, lineIdx);
         }
 
         if (lastKeptIdx < lastLine) {
@@ -1423,16 +1396,7 @@
           let tailEl = lastKeptEl;
           const botFrag = useFrag ? this.doc.createDocumentFragment() : null;
           for (let lineIdx = lastKeptIdx + 1; lineIdx <= lastLine; lineIdx++) {
-            const el = this._acquireLineEl();
-            if (el._hidden) {
-              el.style.display = '';
-              el._hidden = false;
-            }
-            const text = this.buffer.getLine(lineIdx);
-            const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
-            this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
-            el._lineIdx = lineIdx;
-            this._activeLines.set(lineIdx, el);
+            const el = acquireAndRenderLine(lineIdx);
             if (botFrag) {
               botFrag.appendChild(el);
             } else if (canInsertBefore) {
@@ -1454,16 +1418,7 @@
         const useFrag = canInsertBefore && typeof this.doc.createDocumentFragment === 'function';
         const frag = useFrag ? this.doc.createDocumentFragment() : null;
         for (let lineIdx = firstLine; lineIdx <= lastLine; lineIdx++) {
-          const el = this._acquireLineEl();
-          if (el._hidden) {
-            el.style.display = '';
-            el._hidden = false;
-          }
-          const text = this.buffer.getLine(lineIdx);
-          const isCompLine = !!(this._isComposing && compLC && lineIdx === compLC.line);
-          this._renderLineContent(el, lineIdx, text, isCompLine, compLC, compEndLC, allowLinks);
-          el._lineIdx = lineIdx;
-          this._activeLines.set(lineIdx, el);
+          const el = acquireAndRenderLine(lineIdx);
           if (frag) {
             frag.appendChild(el);
           } else if (canInsertBefore || el.parentNode !== this.linesEl) {
@@ -1957,8 +1912,25 @@
       };
       this._lastEditConsumed = false;
       if (this._findMatches.length > 0) {
-        this._findMatches = [];
-        this._findActiveIndex = -1;
+        const delta = res.normText.length - (e - s);
+        const prevMatches = this._findMatches;
+        const prevActive = this._findActiveIndex;
+        const nextMatches = [];
+        let nextActive = -1;
+        for (let i = 0; i < prevMatches.length; i++) {
+          const m = prevMatches[i];
+          if (!m) continue;
+          const isZeroLen = m.end === m.start;
+          if (isZeroLen ? m.end < s : m.end <= s) {
+            if (i === prevActive) nextActive = nextMatches.length;
+            nextMatches.push({ start: m.start, end: m.end });
+          } else if (isZeroLen ? m.start > e : m.start >= e) {
+            if (i === prevActive) nextActive = nextMatches.length;
+            nextMatches.push({ start: m.start + delta, end: m.end + delta });
+          }
+        }
+        this._findMatches = nextMatches;
+        this._findActiveIndex = nextActive;
       }
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
@@ -1969,7 +1941,7 @@
       const prevRows = this._lineRowCount(res.startLine);
       const hasTab = editedLine.indexOf('\t') !== -1;
       const isPureAscii = !hasTab && isPureAsciiNoTab(editedLine);
-      const hasWide = !isPureAscii && WIDE_CHARS.test(editedLine);
+      const hasWide = !isPureAscii && (WIDE_CHARS.lastIndex = 0, WIDE_CHARS.test(editedLine));
       const staysSingleRow =
         !this._dirtyRows &&
         res.removedLineCount === 1 &&
@@ -2091,6 +2063,14 @@
       });
 
       inputEl.addEventListener('compositionend', (e) => {
+        if (!this._isComposing) {
+          if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          this._clearCompDedupGuard();
+          this._syncInputMirror(true);
+          this.scheduleRender();
+          return;
+        }
         const committed = (e && typeof e.data === 'string') ? e.data : this._extractCompTextFromInput();
         const cStart = this._compStart;
         const cEnd = this._compEnd;

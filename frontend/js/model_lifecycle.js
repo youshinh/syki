@@ -23,92 +23,29 @@
     return String(prefix || 'model-lifecycle') + '-' + uidSeq;
   }
 
-  function isImeComposingKey(e) {
-    return !!(e && (e.isComposing || e.keyCode === 229));
-  }
+  let cachedNodeA11y = null;
 
-  function isVisible(el) {
-    if (!el || typeof el.getBoundingClientRect !== 'function') return true;
-    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
-    const r = el.getBoundingClientRect();
-    return r.width > 0 && r.height > 0;
-  }
-
-  function canFocusNode(node, doc) {
-    if (!node || node === (doc && doc.body)) return false;
-    if (node.disabled || node.isConnected === false || typeof node.focus !== 'function') return false;
-    if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('hidden')) return false;
-    if (typeof node.getBoundingClientRect === 'function' && !isVisible(node)) return false;
-    return true;
-  }
-
-  function collectFocusCandidates(input, out) {
-    if (!input) return;
-    if (typeof input === 'function') {
-      collectFocusCandidates(input(), out);
-      return;
-    }
-    if (Array.isArray(input)) {
-      for (let i = 0; i < input.length; i++) {
-        collectFocusCandidates(input[i], out);
-      }
-      return;
-    }
-    out.push(input);
-  }
-
-  function containsNode(parent, node) {
-    return !!(parent && node && typeof parent.contains === 'function' && parent.contains(node));
-  }
-
-  function captureOpener(doc, explicitReturn, container) {
-    const explicitList = [];
-    collectFocusCandidates(explicitReturn, explicitList);
-    if (explicitList.length > 0) return explicitList[0];
-    const active = doc && doc.activeElement ? doc.activeElement : null;
-    if (!active || active === (doc && doc.body) || containsNode(container, active)) return null;
-    return active;
-  }
-
-  function findNearbyFocusable(container, doc) {
-    let scope = container && container.parentElement ? container.parentElement : null;
-    while (scope && scope !== (doc && doc.body)) {
-      if (typeof scope.querySelectorAll === 'function') {
-        const list = scope.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
-        for (let i = 0; i < list.length; i++) {
-          const el = list[i];
-          if (!containsNode(container, el) && canFocusNode(el, doc)) return el;
-        }
-      }
-      scope = scope.parentElement;
-    }
-    return null;
-  }
-
-  function restoreFocus(doc, candidates, container) {
-    const list = [];
-    collectFocusCandidates(candidates, list);
-    for (let i = 0; i < list.length; i++) {
-      const target = list[i];
-      if (!containsNode(container, target) && canFocusNode(target, doc)) {
-        target.focus();
-        return target;
+  function resolveA11y(method) {
+    if (global && global.A11y && (!method || typeof global.A11y[method] === 'function')) return global.A11y;
+    if (!cachedNodeA11y && typeof require === 'function') {
+      const prevA11y = global ? global.A11y : undefined;
+      try {
+        cachedNodeA11y = require('./a11y.js');
+      } catch (_) { /* ignore */ } finally {
+        if (global && prevA11y !== undefined) global.A11y = prevA11y;
       }
     }
-    const nearby = findNearbyFocusable(container, doc);
-    if (nearby) {
-      nearby.focus();
-      return nearby;
-    }
-    return null;
+    return cachedNodeA11y;
   }
 
   function restoreAfterAsync(result, doc, candidates, container) {
     if (!result || typeof result.then !== 'function') return;
     const recheck = () => {
+      const a11y = resolveA11y('restoreFocus');
+      if (!a11y) return;
       const active = doc && doc.activeElement ? doc.activeElement : null;
-      if (!active || active === (doc && doc.body) || !canFocusNode(active, doc)) {
-        restoreFocus(doc, candidates, container);
+      if (!active || active === (doc && doc.body) || !a11y.canFocusNode(active, doc)) {
+        a11y.restoreFocus(doc, candidates, container, { findNearby: true });
       }
     };
     result.then(recheck, recheck);
@@ -139,7 +76,10 @@
     const doc = o.doc || container.ownerDocument || (typeof document !== 'undefined' ? document : null);
     if (!doc || typeof doc.createElement !== 'function') return null;
     const tr = typeof o.t === 'function' ? o.t : defaultTranslate;
-    const opener = captureOpener(doc, o.returnFocusEl, container);
+    const a11y = resolveA11y('captureOpener');
+    const opener = a11y && typeof a11y.captureOpener === 'function'
+      ? a11y.captureOpener(doc, o.returnFocusEl, container)
+      : null;
     clearContainer(container);
     showContainer(container);
     return { o, doc, tr, opener };
@@ -199,7 +139,10 @@
         clearContainer(container);
         const res = o.onRetry();
         const targets = [o.returnFocusEl, o.fallbackFocusEl, opener];
-        restoreFocus(doc, targets, container);
+        const a11y = resolveA11y('restoreFocus');
+        if (a11y && typeof a11y.restoreFocus === 'function') {
+          a11y.restoreFocus(doc, targets, container, { findNearby: true });
+        }
         restoreAfterAsync(res, doc, [o.fallbackFocusEl, o.returnFocusEl, opener], container);
       });
       actions.appendChild(retryBtn);
@@ -242,7 +185,10 @@
     function dismissCancel() {
       clearContainer(container);
       if (typeof o.onCancel === 'function') o.onCancel();
-      restoreFocus(doc, [opener, o.fallbackFocusEl], container);
+      const a11y = resolveA11y('restoreFocus');
+      if (a11y && typeof a11y.restoreFocus === 'function') {
+        a11y.restoreFocus(doc, [opener, o.fallbackFocusEl], container, { findNearby: true });
+      }
     }
 
     const cancelBtn = doc.createElement('button');
@@ -258,13 +204,17 @@
     confirmBtn.addEventListener('click', () => {
       clearContainer(container);
       const res = typeof o.onConfirm === 'function' ? o.onConfirm() : undefined;
-      restoreFocus(doc, [o.fallbackFocusEl, opener], container);
+      const a11y = resolveA11y('restoreFocus');
+      if (a11y && typeof a11y.restoreFocus === 'function') {
+        a11y.restoreFocus(doc, [o.fallbackFocusEl, opener], container, { findNearby: true });
+      }
       restoreAfterAsync(res, doc, [o.fallbackFocusEl, opener], container);
     });
 
     if (typeof strip.addEventListener === 'function') {
       strip.addEventListener('keydown', (e) => {
-        if (!e || isImeComposingKey(e) || e.key !== 'Escape') return;
+        const a11y = resolveA11y('isImeComposingKey');
+        if (!e || (a11y && typeof a11y.isImeComposingKey === 'function' && a11y.isImeComposingKey(e)) || e.key !== 'Escape') return;
         if (typeof e.preventDefault === 'function') e.preventDefault();
         if (typeof e.stopPropagation === 'function') e.stopPropagation();
         dismissCancel();
@@ -276,7 +226,7 @@
     strip.appendChild(actions);
     container.appendChild(strip);
 
-    const a11y = o.a11y || (global && global.A11y) || null;
+    const a11y = (o.a11y && typeof o.a11y.announce === 'function') ? o.a11y : resolveA11y('announce');
     if (a11y && typeof a11y.announce === 'function') {
       a11y.announce(prompt.textContent, 'polite', doc);
     }

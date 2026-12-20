@@ -37,9 +37,56 @@ export default {
     }
     assert.equal(await s.ev("document.getElementById('cfg-look').value"), 'ink');
     assert.equal(await s.ev("document.getElementById('cfg-theme').value"), 'olive', 'the accent starts from general.theme');
+    const themeMeta = await s.ev(`(function () {
+      var el = document.getElementById('cfg-theme');
+      var r = el.getBoundingClientRect();
+      return {
+        hiddenProp: el.hidden,
+        hiddenClass: el.classList.contains('hidden'),
+        ariaHidden: el.getAttribute('aria-hidden'),
+        tabIndex: el.getAttribute('tabindex'),
+        width: r.width,
+        height: r.height,
+        labelTag: document.getElementById('cfg-theme-label').tagName
+      };
+    })()`);
+    assert.equal(themeMeta.hiddenProp, true, '#cfg-theme has hidden attribute');
+    assert.equal(themeMeta.hiddenClass, true, '#cfg-theme has .hidden class');
+    assert.equal(themeMeta.ariaHidden, 'true', '#cfg-theme has aria-hidden="true"');
+    assert.equal(themeMeta.tabIndex, '-1', '#cfg-theme is excluded from tab order');
+    assert.equal(themeMeta.width, 0, '#cfg-theme takes no visual width');
+    assert.equal(themeMeta.height, 0, '#cfg-theme takes no visual height');
+    assert.equal(themeMeta.labelTag, 'SPAN', '#cfg-theme-label is a non-input span.form-group-label');
     assert.equal(await s.ev("document.getElementById('accent-custom-row').classList.contains('hidden')"), true, 'the colour row is for a colour of one\'s own only');
     assert.equal(await s.ev("document.querySelectorAll('#accent-swatches .accent-swatch').length"), 6, 'five accents and "your own"');
+    const swatchLabels = await s.ev(`Array.from(document.querySelectorAll('#accent-swatches .accent-swatch')).map(function (b) {
+      return { accent: b.dataset.accent, ariaLabel: b.getAttribute('aria-label') || '', title: b.title || '' };
+    })`);
+    for (const sw of swatchLabels) {
+      assert.ok(sw.ariaLabel.length > 0, 'swatch ' + sw.accent + ' has non-empty aria-label');
+      assert.equal(sw.ariaLabel, sw.title, 'swatch ' + sw.accent + ' aria-label matches localized title');
+    }
     const savesBefore = (await backendCalls(s, 'saveConfig')).length;
+
+    t.step('swatch click updates dirty state, aria-pressed, and supports arrow-key navigation');
+    await s.ev("document.querySelector('#accent-swatches .accent-swatch[data-accent=\"olive\"]').focus()");
+    await s.key('ArrowRight');
+    assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'blue', 'ArrowRight moves focus to blue');
+    await s.key('End');
+    assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'custom', 'End moves focus to custom');
+    await s.key('Home');
+    assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'olive', 'Home moves focus to olive');
+    await s.key('ArrowLeft');
+    assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'custom', 'ArrowLeft wraps focus to custom');
+    await s.ev("document.querySelector('#accent-swatches .accent-swatch[data-accent=\"blue\"]').click()");
+    assert.equal(await s.ev("document.getElementById('cfg-theme').value"), 'blue', 'swatch click syncs hidden #cfg-theme');
+    assert.equal(await s.ev("document.querySelector('#accent-swatches .accent-swatch[aria-pressed=\"true\"]').dataset.accent"), 'blue', 'clicked swatch has aria-pressed="true"');
+    await click(s, 'btn-cancel-settings');
+    await waitShown(s, 'settings-discard-bar');
+    await click(s, 'btn-discard-settings');
+    await waitHidden(s, 'settings-modal');
+    assert.ok(/theme-olive/.test((await body(s)).cls), 'discarding a swatch-only change restores olive');
+    await openSettings(s);
 
     t.step('choose paper and vermilion: the window changes at once, nothing is saved');
     await pick(s, 'cfg-look', 'paper');

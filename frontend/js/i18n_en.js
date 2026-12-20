@@ -487,8 +487,8 @@
     // CLI Filter Bar
     cliFilterBadge: "CLI",
     aiCliFilterBadge: "AI CLI",
-    cliFilterPlaceholder: "Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)... (Enter to Run, Esc to Cancel)",
-    aiCliFilterPlaceholder: "Enter natural language request (e.g. ping 128.0.0.1 to 10 and summarize)... (Enter to Generate)",
+    cliFilterPlaceholder: "Enter CLI command (e.g. sort, uniq, jq ., tr a-z A-Z, prettier)...",
+    aiCliFilterPlaceholder: "Enter natural language request (e.g. ping 128.0.0.1 to 10 and summarize)...",
     btnRunCli: "Run",
     btnGenCli: "Generate",
     cliRunning: "Executing CLI command: {cmd}...",
@@ -557,7 +557,7 @@
     btnRunAI: "Run",
 
     // Ask Bar (Ctrl+L)
-    askKeysHint: "Enter to run, Alt+M to switch mode, Esc to close",
+    askKeysHint: "Alt+M to switch mode",
     inlinePromptBadgeHint: "Click or press Alt+M to switch between Ask and Rewrite mode",
     askPresetChat: "Chat reply (Slack/Teams: concise, conversational, fast)",
     askPresetEmail: "Business email (polite, formal structure)",
@@ -573,7 +573,7 @@
 
     // Rewrite Bar (Ctrl+K): replaces the selection/line in place, unlike Ctrl+L which inserts below
     rewritePlaceholder: "How to rewrite it (leave blank to just polish)...",
-    rewriteKeysHint: "Enter to replace, Alt+M to switch mode, Esc to close",
+    rewriteKeysHint: "Alt+M to switch mode",
     rewriteDefaultInstruction: "Rewrite this naturally, without changing its meaning.",
     rewriteInProgress: "Rewriting...",
     rewriteSuccess: "Text rewritten by AI (original archived to history)",
@@ -682,6 +682,10 @@
     errCodeSpeechDownloadFailed: "Could not download the speech component. Check your connection and retry.",
     errCodeSpeechSha256Mismatch: "Downloaded speech file failed SHA-256 verification.",
     errCodeSpeechNoSpeech: "No speech was detected in the recording.",
+    errCodeSpeechCloudConnectFailed: "Could not connect to the cloud speech service. Check your connection and retry.",
+    errCodeSpeechCloudApiFailed: "The cloud speech service returned an error. Check your API key and settings.",
+    errCodeSpeechCloudResponseReadFailed: "Could not read the response from the cloud speech service.",
+    errCodeSpeechCloudResponseParseFailed: "Could not parse the response from the cloud speech service.",
     errCodeSpeechRemoveFailed: "Could not remove the speech component files.",
     errCodeSpeechPartUnsupported: "This speech component cannot be installed on this system.",
     errCodeSpeechIoFailed: "Local speech file operation failed.",
@@ -995,6 +999,7 @@
     fanchorHintLocal: "{mod}+click to open / Alt+click to show its location",
     fanchorHintRemote: "{mod}+click to open in the browser",
     fanchorImagePreviewAlt: "Image preview",
+    previewAnchorNotFound: "Heading #{anchor} was not found",
 
     // General Tab
     lookLabel: "Look:",
@@ -1219,7 +1224,7 @@
     closeWindowAction: "Close",
 
     // Command Palette
-    cmdPalettePlaceholder: "Type a command or search notes... (Esc to close)",
+    cmdPalettePlaceholder: "Type a command or search notes...",
     cmdPaletteNewTab: "New Note / Tab",
     cmdPaletteNewTabDesc: "Zero-Taxonomy blank slate ({sc})",
     cmdPaletteOpenFile: "Open File",
@@ -1291,7 +1296,7 @@
 
     // Scraps & Background Git Sync
     searchScrapsTitle: "Search All Scraps (Ctrl+Shift+F)",
-    scrapsSearchPlaceholder: "Search daily scraps in milliseconds... (Ctrl+Shift+F, Esc to close)",
+    scrapsSearchPlaceholder: "Search daily scraps in milliseconds...",
     scrapsSearchEmpty: "Type a keyword to search your daily scraps (the notes saved by date)...",
     scrapsSearchSearching: "Searching scraps...",
     scrapsSearchError: "Search failed: {message}",
@@ -1299,7 +1304,7 @@
     scrapsSearchNoResults: "No matching lines in your daily scraps",
     scrapsSearchRankedNote: "No line holds all of it. These notes hold your words, best match first.",
     scrapsSearchPartialNote: "No note holds all of your words. These hold some of them, best match first.",
-    scrapsSearchHint: "Enter: open the note · Shift+Enter: insert the line at the cursor · Esc: close",
+    scrapsSearchHint: "Enter: open the note · Shift+Enter: insert the line at the cursor",
     scrapsSearchNoEditor: "The preview is covering the editor. Switch to the editor to insert a line.",
     // Meaning search and Deep search in the daily notes search (only when Settings > Semantic search is on; docs/design/deep-search-2026-10.md)
     scrapsModeLabel: "Kind of search",
@@ -1308,7 +1313,7 @@
     scrapsModeExactTitle: "Find the words you typed",
     scrapsModeMeaningTitle: "Find notes close in meaning, even when they use other words",
     scrapsSearchPlaceholderMeaning: "Describe what you are looking for in your own words...",
-    scrapsSearchHintMeaning: "Enter: open the note · Shift+Enter: insert the line at the cursor · {mod}+Enter: deep search · Esc: close",
+    scrapsSearchHintMeaning: "Enter: open the note · Shift+Enter: insert the line at the cursor · {mod}+Enter: deep search",
     scrapsSearchBusy: "Searching by meaning...",
     scrapsSearchMeaningFailed: "Meaning search did not work: {message}",
     scrapsSearchMeaningUnavailable: "Meaning search is not available.",
@@ -1495,6 +1500,8 @@
     speechReasonCustomUrlUnsupportedArchive: ".tar.bz2 archives are not supported for custom model URLs.",
     speechCatalogRuntimeSpeechTitle: "speech.cpp runtime (v0.20.0 / Windows x64 AVX2/Vulkan)",
     speechCatalogRuntimeSpeechNote: "Lightweight, fast local speech recognition engine (Haas-ja-v1.5 compatible, ~20 MB)",
+    speechCatalogRuntimeSpeechMacTitle: "speech.cpp runtime (macOS arm64 Metal)",
+    speechCatalogRuntimeSpeechMacNote: "Lightweight local speech recognition engine with Apple Silicon Metal support (Haas-ja v1.5 compatible)",
     speechCatalogRuntimeWhisperTitle: "Whisper runtime (whisper.cpp b5130 / Windows x64 CPU)",
     speechCatalogRuntimeWhisperNote: "Compact program that runs speech recognition (~9 MB)",
     speechCatalogRuntimeSherpaTitle: "sherpa-onnx runtime (v2.0.3 / Windows x64 CPU)",
@@ -1538,15 +1545,6 @@
     btnInstallSendTo: "Add",
     btnUninstallSendTo: "Remove",
     sendToInstallFailed: "Failed: {err}",
-    fileTypesLabel: "Open text files with syki",
-    fileTypesHint: "Adds syki to \"Open with\" and to the Default apps of Windows for .md, .txt, .log, .csv, .json, .html and other text types. Windows lets only you choose the default: after registering, Settings opens, where you pick syki for the types you want. Registered for this copy of the program: register again if you move it.",
-    fileTypesStatusYes: "Registered",
-    fileTypesStatusNo: "Not registered",
-    fileTypesStatusMoved: "Registered for another location",
-    btnRegisterFileTypes: "Register",
-    btnUnregisterFileTypes: "Remove",
-    fileTypesRegisteredNote: "Registered. In Windows Settings (Default apps), pick syki for the types you want.",
-    fileTypesFailed: "Failed: {err}",
     immersiveExitTitle: "Leave Zen mode / full screen",
     dropZoneOpenTitle: "Open",
     dropZoneOpenSub: "Open the file as a note",
@@ -1706,7 +1704,6 @@
     allTabsUnsaved: "Unsaved changes",
     tabIndexLeftAria: "Tabs of the left page",
     tabIndexRightAria: "Tabs of the right page",
-    allTabsHint: "↑↓: move · Enter: switch · Esc: close",
     cmdPaletteAllTabs: "Show all tabs",
     cmdPaletteAllTabsDesc: "List every open tab and jump to one",
     cmdPaletteSearchNotes: "Search daily notes",
@@ -1715,7 +1712,7 @@
     cmdPalettePreviewSideDesc: "Show the rendered note next to the editor ({sc})",
     cmdPaletteGotoHeading: "Go to heading...",
     cmdPaletteGotoHeadingDesc: "Jump to a Markdown heading in the active note ({sc})",
-    cmdPaletteHeadingsPlaceholder: "Filter headings... (Esc to close)",
+    cmdPaletteHeadingsPlaceholder: "Filter headings...",
     badgeHeadings: "Headings",
     dialogClose: "Close",
     editorExitHint: "Tab: indent · {key}: exit editor",

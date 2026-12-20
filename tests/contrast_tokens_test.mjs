@@ -352,24 +352,52 @@ for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
       /:where\([^)]*#status-bar\s+\.clickable-badge/.test(sel) ||
       (sel.includes(':not(.status-ai-unset)') &&
         sel.includes(':not(.status-ai-error)') &&
-        sel.includes(':not(.status-autosave-failed)'));
+        sel.includes(':not(.status-autosave-failed)') &&
+        sel.includes(':not([data-pii="off"])'));
     assert.ok(
       isIsolated,
-      `chrome.css status-bar color rule "${sel}" must isolate alert states (.status-ai-unset, .status-ai-error, .status-autosave-failed)`,
+      `chrome.css status-bar color rule "${sel}" must isolate alert states (.status-ai-unset, .status-ai-error, .status-autosave-failed, [data-pii="off"])`,
     );
   }
 }
 
-// 2d-ii. Guardrail: opacity-free status bar muted states and dashed off-state cue.
+// 2d-i. Guardrail: status-bar ::before border rules in default, body.high-contrast, and prefers-contrast: more
+// isolate [data-pii="off"], and forced-colors preserves border-style: dashed for [data-pii="off"]:not(.status-ai-error).
 assert.ok(
-  /\.clickable-badge\.status-disabled\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1\b/s.test(cleanStyleCss) &&
-    !/\.clickable-badge\.status-disabled(?::hover)?\s*\{[^}]*opacity:\s*0\.\d+/s.test(cleanStyleCss),
-  'style.css .clickable-badge.status-disabled must use var(--text-on-statusbar-muted) at opacity: 1 without opacity < 1',
+  /#status-bar\s+:where\([^;{]*\.clickable-badge[^;{]*:not\(\[data-pii="off"\]\)[^;{]*\)::before\s*\{[^}]*border-color:\s*transparent/s.test(
+    cleanChromeCss,
+  ),
+  'chrome.css default #status-bar .clickable-badge::before transparent border rule must isolate :not([data-pii="off"])',
 );
 assert.ok(
-  /\.clickable-badge\.status-disabled::before\s*\{[^}]*background:\s*transparent[^}]*border-style:\s*dashed/s.test(cleanStyleCss),
-  'style.css .clickable-badge.status-disabled::before must use flat transparent fill and dashed border cue',
+  /body\.high-contrast\s+#status-bar\s+\.clickable-badge:not\(\[data-pii="off"\]\)::before\b[^{]*\{[^}]*border\s*:/s.test(
+    cleanChromeCss,
+  ) &&
+    !/body\.high-contrast\s+#status-bar\s+\.clickable-badge::before\b/.test(cleanChromeCss),
+  'chrome.css body.high-contrast #status-bar .clickable-badge::before border rule must isolate :not([data-pii="off"])',
 );
+const prefersContrastBlocks = [
+  ...cleanChromeCss.matchAll(/@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/g),
+].map((m) => m[1]);
+const prefersContrastCombined = prefersContrastBlocks.join('\n');
+assert.ok(
+  /#status-bar\s+\.clickable-badge:not\(\[data-pii="off"\]\)::before\b[^{]*\{[^}]*border\s*:/s.test(
+    prefersContrastCombined,
+  ) && !/#status-bar\s+\.clickable-badge::before\b/.test(prefersContrastCombined),
+  'chrome.css @media (prefers-contrast: more) #status-bar .clickable-badge::before border rule must isolate :not([data-pii="off"])',
+);
+const forcedColorsBlocks = [
+  ...cleanChromeCss.matchAll(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/g),
+].map((m) => m[1]);
+const forcedColorsCombined = forcedColorsBlocks.join('\n');
+assert.ok(
+  /#status-bar\s+\.clickable-badge\[data-pii="off"\]:not\(\.status-ai-error\)::before\s*\{[^}]*border-style:\s*dashed/s.test(
+    forcedColorsCombined,
+  ),
+  'chrome.css @media (forced-colors: active) must preserve border-style: dashed for [data-pii="off"]:not(.status-ai-error)::before',
+);
+
+// 2d-ii. Guardrail: opacity-free status bar muted states.
 assert.ok(
   /#stat-zoom\.is-default-zoom\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1\b/s.test(cleanStyleCss) &&
     !/#stat-zoom\.is-default-zoom\s*\{[^}]*opacity:\s*0\.\d+/s.test(cleanStyleCss),
@@ -662,10 +690,10 @@ for (const { name, content } of partialFiles) {
   const headerMatch = /<div\b[^>]*class="[^"]*\bmodal-header\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(content);
   if (headerMatch) {
     const closeBtn = /<button\b[^>]*>[^<]*<\/button>/i.exec(headerMatch[1]);
-    const hasFooterClose = /<button\b[^>]*\bdata-i18n="dialogClose"[^>]*>[^<]*<\/button>/i.test(content);
+    const hasFooterClose = /<button\b[^>]*\bdata-i18n="(?:dialogClose|btnCancel)"[^>]*>[^<]*<\/button>/i.test(content);
     assert.ok(
       closeBtn || hasFooterClose,
-      `${name} must include either a .modal-header close button or a footer dialogClose button`,
+      `${name} must include either a .modal-header close button, a footer dialogClose button, or a footer btnCancel button`,
     );
     if (closeBtn) {
       assert.ok(/\btype="button"/.test(closeBtn[0]), `${name} header close button must have type="button"`);
@@ -704,21 +732,18 @@ for (const look of LOOKS) {
     const statusTextRgb = parseColor(t['--text-on-statusbar']).rgb;
     const statusMutedRgb = parseColor(t['--text-on-statusbar-muted']).rgb;
     const shade25 = parseColor(t['--shade-25']);
-    const shade35 = parseColor(t['--shade-35']);
     const shade45 = parseColor(t['--shade-45']);
     for (const [barMode, effBarRgb] of [
       ['solid', barRgb],
       ['light', lightBarRgb],
     ]) {
       const effPillRgb = composite(effBarRgb, shade25);
-      const effHover35Rgb = composite(effBarRgb, shade35);
       const effHover45Rgb = composite(effBarRgb, shade45);
       check(`${id} status-bar (${barMode}) --text-on-statusbar on bar`, Appearance.contrast(statusTextRgb, effBarRgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar on pill`, Appearance.contrast(statusTextRgb, effPillRgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar on hover pill`, Appearance.contrast(statusTextRgb, effHover45Rgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on bar`, Appearance.contrast(statusMutedRgb, effBarRgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on pill`, Appearance.contrast(statusMutedRgb, effPillRgb), 4.5);
-      check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on disabled hover pill`, Appearance.contrast(statusMutedRgb, effHover35Rgb), 4.5);
     }
     const pillBgRgb = composite(barRgb, shade25);
     const pillHoverBgRgb = composite(barRgb, shade45);

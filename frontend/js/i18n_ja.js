@@ -487,8 +487,8 @@
     // CLIフィルタバー
     cliFilterBadge: "CLI",
     aiCliFilterBadge: "AI CLI",
-    cliFilterPlaceholder: "CLIコマンド (例: sort, uniq, jq ., tr a-z A-Z, prettier)... (Enterで実行, Escで閉じる)",
-    aiCliFilterPlaceholder: "自然言語で指示 (例: 128.0.0.1から10までpingして結果まとめて)... (Enterで生成)",
+    cliFilterPlaceholder: "CLIコマンド (例: sort, uniq, jq ., tr a-z A-Z, prettier)...",
+    aiCliFilterPlaceholder: "自然言語で指示 (例: 128.0.0.1から10までpingして結果まとめて)...",
     btnRunCli: "実行",
     btnGenCli: "生成",
     cliRunning: "CLIコマンド実行中: {cmd}...",
@@ -557,7 +557,7 @@
     btnRunAI: "実行",
 
     // Ask Bar (Ctrl+L)
-    askKeysHint: "Enterで実行、Alt+Mでモード切替、Escで閉じる",
+    askKeysHint: "Alt+Mでモード切替",
     inlinePromptBadgeHint: "クリックまたは Alt+M で質問モードと書き直しモードを切り替え",
     askPresetChat: "チャット返信用 (Slack/Teams: 簡潔・口語調・迅速)",
     askPresetEmail: "ビジネスメール本文用 (敬語・礼儀・定型挨拶)",
@@ -573,7 +573,7 @@
 
     // Rewrite Bar (Ctrl+K): Ctrl+Lと違い、選択範囲・現在行をその場で置き換える
     rewritePlaceholder: "書き直し方の指示（空欄で自然に整える）...",
-    rewriteKeysHint: "Enterで置き換え、Alt+Mでモード切替、Escで閉じる",
+    rewriteKeysHint: "Alt+Mでモード切替",
     rewriteDefaultInstruction: "意味を変えずに、自然な文章に書き直してください。",
     rewriteInProgress: "書き直し中...",
     rewriteSuccess: "AIによる書き換えが完了しました (変更前をhistoryに保存)",
@@ -683,6 +683,10 @@
     errCodeSpeechDownloadFailed: "音声コンポーネントのダウンロードに失敗しました。接続を確認して再試行してください。",
     errCodeSpeechSha256Mismatch: "ダウンロードした音声ファイルの SHA-256 検証に失敗しました。",
     errCodeSpeechNoSpeech: "話し声が検出されませんでした。",
+    errCodeSpeechCloudConnectFailed: "クラウド音声認識サービスに接続できませんでした。接続を確認して再試行してください。",
+    errCodeSpeechCloudApiFailed: "クラウド音声認識サービスからエラーが返されました。API キーや設定を確認してください。",
+    errCodeSpeechCloudResponseReadFailed: "クラウド音声認識サービスの応答を読み込めませんでした。",
+    errCodeSpeechCloudResponseParseFailed: "クラウド音声認識サービスの応答を解析できませんでした。",
     errCodeSpeechRemoveFailed: "音声コンポーネントのファイル削除に失敗しました。",
     errCodeSpeechPartUnsupported: "この音声コンポーネントは現在の環境では導入できません。",
     errCodeSpeechIoFailed: "ローカル音声のファイル処理に失敗しました。",
@@ -996,6 +1000,7 @@
     fanchorHintLocal: "{mod}+クリックで開く / Alt+クリックで場所を表示",
     fanchorHintRemote: "{mod}+クリックでブラウザで開く",
     fanchorImagePreviewAlt: "画像プレビュー",
+    previewAnchorNotFound: "見出し #{anchor} が見つかりませんでした",
 
     // General Tab
     lookLabel: "見た目:",
@@ -1220,7 +1225,7 @@
     closeWindowAction: "閉じる",
 
     // Command Palette
-    cmdPalettePlaceholder: "コマンド実行またはメモ検索... (Escで閉じる)",
+    cmdPalettePlaceholder: "コマンド実行またはメモ検索...",
     cmdPaletteNewTab: "新規ノート / タブ",
     cmdPaletteNewTabDesc: "分類不要の白紙エディタ ({sc})",
     cmdPaletteOpenFile: "ファイルを開く",
@@ -1292,7 +1297,7 @@
 
     // Scraps & Background Git Sync
     searchScrapsTitle: "全スクラップ高速検索 (Ctrl+Shift+F)",
-    scrapsSearchPlaceholder: "全スクラップをミリ秒検索... (Ctrl+Shift+F, Escで閉じる)",
+    scrapsSearchPlaceholder: "全スクラップをミリ秒検索...",
     scrapsSearchEmpty: "キーワードを入力してスクラップを検索...",
     scrapsSearchSearching: "スクラップを検索中...",
     scrapsSearchError: "検索できませんでした: {message}",
@@ -1300,7 +1305,7 @@
     scrapsSearchNoResults: "該当するスクラップは見つかりませんでした",
     scrapsSearchRankedNote: "全体が 1 行に入っているところはありません。入力した語がそろっているノートを、近い順に表示しています。",
     scrapsSearchPartialNote: "語が全部そろっているノートはありません。一部の語を含むノートを、近い順に表示しています。",
-    scrapsSearchHint: "Enter: ノートを開く · Shift+Enter: カーソル位置に行を挿入 · Esc: 閉じる",
+    scrapsSearchHint: "Enter: ノートを開く · Shift+Enter: カーソル位置に行を挿入",
     scrapsSearchNoEditor: "プレビュー表示中は挿入できません。エディタに切り替えてください。",
     // ノート検索の「意味」と「深掘り」（設定で意味検索をオンにしたときだけ。docs/design/deep-search-2026-10.md）
     scrapsModeLabel: "検索の種類",
@@ -1309,7 +1314,7 @@
     scrapsModeExactTitle: "入力した言葉そのものを探します",
     scrapsModeMeaningTitle: "言葉が違っても、意味の近いノートを探します",
     scrapsSearchPlaceholderMeaning: "探しているものを、自分の言葉で書いてください...",
-    scrapsSearchHintMeaning: "Enter: ノートを開く · Shift+Enter: カーソル位置に行を挿入 · {mod}+Enter: 深掘り · Esc: 閉じる",
+    scrapsSearchHintMeaning: "Enter: ノートを開く · Shift+Enter: カーソル位置に行を挿入 · {mod}+Enter: 深掘り",
     scrapsSearchBusy: "意味で探しています...",
     scrapsSearchMeaningFailed: "意味検索ができませんでした: {message}",
     scrapsSearchMeaningUnavailable: "意味検索は利用できません。",
@@ -1496,6 +1501,8 @@
     speechReasonCustomUrlUnsupportedArchive: "カスタムモデル URL では .tar.bz2 アーカイブを使用できません。",
     speechCatalogRuntimeSpeechTitle: "speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)",
     speechCatalogRuntimeSpeechNote: "軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)",
+    speechCatalogRuntimeSpeechMacTitle: "speech.cpp 実行ファイル (macOS arm64 Metal)",
+    speechCatalogRuntimeSpeechMacNote: "Apple Silicon Metal 対応の軽量ローカル音声認識エンジン（Haas-ja v1.5 対応）",
     speechCatalogRuntimeWhisperTitle: "Whisper 実行ファイル (whisper.cpp b5130 / Windows x64 CPU)",
     speechCatalogRuntimeWhisperNote: "音声認識を実行する小さなプログラム(約9MB)",
     speechCatalogRuntimeSherpaTitle: "sherpa-onnx 実行ファイル (v2.0.3 / Windows x64 CPU)",
@@ -1539,15 +1546,6 @@
     btnInstallSendTo: "追加",
     btnUninstallSendTo: "解除",
     sendToInstallFailed: "失敗しました: {err}",
-    fileTypesLabel: "テキストファイルを syki で開く",
-    fileTypesHint: "「プログラムから開く」と Windows の「既定のアプリ」に、syki を .md .txt .log .csv .json .html などのテキスト系の種類で追加します。既定にできるのは本人だけです。登録すると設定画面が開くので、syki にしたい種類を選んでください。このプログラムの場所で登録されます。移動したら、もう一度登録してください。",
-    fileTypesStatusYes: "登録済み",
-    fileTypesStatusNo: "未登録",
-    fileTypesStatusMoved: "別の場所で登録済み",
-    btnRegisterFileTypes: "登録",
-    btnUnregisterFileTypes: "解除",
-    fileTypesRegisteredNote: "登録しました。Windows の設定(既定のアプリ)で、syki にしたい種類を選んでください。",
-    fileTypesFailed: "失敗しました: {err}",
     immersiveExitTitle: "ZENモード・全画面を解除",
     dropZoneOpenTitle: "開く",
     dropZoneOpenSub: "ファイルをノートとして開く",
@@ -1706,7 +1704,6 @@
     allTabsUnsaved: "未保存の変更あり",
     tabIndexLeftAria: "左のページのタブ",
     tabIndexRightAria: "右のページのタブ",
-    allTabsHint: "↑↓: 移動 · Enter: 切り替え · Esc: 閉じる",
     cmdPaletteAllTabs: "すべてのタブを表示",
     cmdPaletteAllTabsDesc: "開いているタブを一覧から選んで切り替え",
     cmdPaletteSearchNotes: "日付ノートを検索",
@@ -1715,7 +1712,7 @@
     cmdPalettePreviewSideDesc: "エディタの隣に表示したノートを開く ({sc})",
     cmdPaletteGotoHeading: "見出しへ移動...",
     cmdPaletteGotoHeadingDesc: "現在のノートの見出しへジャンプ ({sc})",
-    cmdPaletteHeadingsPlaceholder: "見出しを絞り込み... (Escで閉じる)",
+    cmdPaletteHeadingsPlaceholder: "見出しを絞り込み...",
     badgeHeadings: "見出し",
     dialogClose: "閉じる",
     editorExitHint: "Tab: インデント · {key}: エディタから移動",
