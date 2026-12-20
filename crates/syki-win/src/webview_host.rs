@@ -2657,13 +2657,19 @@ unsafe fn flush_early_startup_and_reveal(hwnd: HWND) {
 
 const DEFAULT_BROWSER_ARGS: &str = concat!(
     "--disable-background-networking ",
+    "--disable-client-side-phishing-detection ",
+    "--disable-component-extensions-with-background-pages ",
     "--disable-component-update ",
+    "--disable-domain-reliability ",
+    "--disable-breakpad ",
+    "--disable-hang-monitor ",
+    "--metrics-recording-only ",
     "--no-pings ",
     "--no-first-run ",
     "--disable-sync ",
     "--disable-extensions ",
     "--disable-default-apps ",
-    "--disable-features=Translate,msSmartScreenProtection,OptimizationHints,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication",
+    "--disable-features=Translate,msSmartScreenProtection,OptimizationHints,OptimizationTargetPrediction,MediaRouter,CalculateNativeWinOcclusion,AutofillServerCommunication,BackForwardCache,InterestFeedContentSuggestions,PrivacySandboxSettings4,CertificateTransparencyComponentUpdater,GlobalMediaControls,MediaSessionService,ImprovedCookieControls,HeavyAdIntervention,HeavyAdPrivacyMitigations,msForceBrowserSignIn,msEdgeAccountConsistency",
 );
 
 fn load_perf_params_value() -> Option<serde_json::Value> {

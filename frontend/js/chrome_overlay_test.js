@@ -248,13 +248,13 @@ function setup(extra) {
 
   // the list
   assert.deepStrictEqual(CO.FOOTER_PINS, [
-    '#stat-message:not(:empty):not([data-quiet])',
+    '#stat-message:not(:empty):not([data-quiet]):not([data-toast-active])',
     '#stat-llm-indicator:not(.hidden)',
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
     '#stat-overflow-btn[aria-expanded="true"]'
-  ], 'the six things the status bar says; a quiet message (the automatic save) is not one');
+  ], 'the six things the status bar says; a quiet message or toast-mirrored message is not one');
   // status overflow popover open pins the footer
   const ov = setup();
   ov.footer.pinned.add('#stat-overflow-btn[aria-expanded="true"]');
@@ -512,11 +512,11 @@ function setupZen(extra) {
   assert.strictEqual(CO.hotZoneOf(100, 0), null, 'a window of no height has no bottom');
   assert.strictEqual(CO.hotZoneOf(undefined, 720), null);
   assert.deepStrictEqual(CO.ZEN_FOOTER_PINS, [
-    '#stat-message[data-important]:not(:empty)',
+    '#stat-message[data-important]:not(:empty):not([data-toast-active])',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
     '#stat-overflow-btn[aria-expanded="true"]'
-  ], 'in Zen mode only a failure, a recording and an open status popover keep the status bar');
+  ], 'in Zen mode only a non-toast failure, a recording and an open status popover keep the status bar');
   console.log('PASS: the hot zone is the 6px band at the top and the bottom; 150 ms, 700 ms; the Zen pins.');
 }
 
@@ -635,13 +635,14 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   assert.deepStrictEqual(targets, ['header', 'stat-message', 'status-bar'], 'it watches the two bars and the message');
   const attrs = s.observers[0].targets.find((t) => t[0].name === 'status-bar')[1].attributeFilter;
   assert.ok(attrs.includes('data-important'), 'and the failure mark');
+  assert.ok(attrs.includes('data-toast-active'), 'and the floating-toast active mark');
   const sync = () => s.observers[0].cb([]);
-  for (const sel of ['#stat-message:not(:empty):not([data-quiet])', '#stat-llm-indicator:not(.hidden)', '#stat-tasks:not(.hidden)']) {
+  for (const sel of ['#stat-message:not(:empty):not([data-quiet]):not([data-toast-active])', '#stat-llm-indicator:not(.hidden)', '#stat-tasks:not(.hidden)']) {
     s.footer.pinned.add(sel); sync();
     assert.ok(!s.pinned(s.footer), 'in Zen mode this does not call the status bar: ' + sel);
     s.footer.pinned.delete(sel);
   }
-  for (const sel of ['#stat-message[data-important]:not(:empty)', '#stat-recording:not(.hidden)', '#stat-ai[aria-expanded="true"]']) {
+  for (const sel of ['#stat-message[data-important]:not(:empty):not([data-toast-active])', '#stat-recording:not(.hidden)', '#stat-ai[aria-expanded="true"]']) {
     s.footer.pinned.add(sel); sync();
     assert.ok(s.pinned(s.footer), 'in Zen mode this calls the status bar: ' + sel);
     s.footer.pinned.delete(sel); sync();
@@ -653,11 +654,11 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   assert.ok(!s.pinned(s.header));
   // a failure that is already there when Zen mode starts
   const t = setupZen();
-  t.footer.pinned.add('#stat-message[data-important]:not(:empty)');
+  t.footer.pinned.add('#stat-message[data-important]:not(:empty):not([data-toast-active])');
   t.c.setZen(true);
   assert.ok(t.pinned(t.footer), 'a failure on the status line when Zen mode starts is not hidden');
   // outside Zen mode the ordinary pins are back
-  t.footer.pinned.delete('#stat-message[data-important]:not(:empty)');
+  t.footer.pinned.delete('#stat-message[data-important]:not(:empty):not([data-toast-active])');
   t.footer.pinned.add('#stat-tasks:not(.hidden)');
   t.c.configure({ autoHide: true });
   t.c.setZen(false);
