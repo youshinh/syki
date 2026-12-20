@@ -38,7 +38,7 @@
   // What keeps the status bar in view while the rest is away: something is being said, running or recorded, or its popover is open.
   // A quiet message (the automatic "Saved") does not count.
   const FOOTER_PINS = [
-    '#stat-message:not(:empty):not([data-quiet])',
+    '#stat-message:not(:empty):not([data-quiet]):not([data-toast-active])',
     '#stat-llm-indicator:not(.hidden)',
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
@@ -48,7 +48,7 @@
   // In Zen mode the status line stays away for everything but a failure (a message shown with { important: true }), a recording and its
   // own open popover: a running task or AI request, an ordinary message and the like do not call it back.
   const ZEN_FOOTER_PINS = [
-    '#stat-message[data-important]:not(:empty)',
+    '#stat-message[data-important]:not(:empty):not([data-toast-active])',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
     '#stat-overflow-btn[aria-expanded="true"]'
@@ -290,7 +290,7 @@
         observer = new Observer(syncPins);
         if (header) observer.observe(header, { attributes: true, attributeFilter: ['aria-expanded'], subtree: true });
         if (footer) {
-          observer.observe(footer, { attributes: true, attributeFilter: ['class', 'aria-expanded', 'data-quiet', 'data-important'], subtree: true });
+          observer.observe(footer, { attributes: true, attributeFilter: ['class', 'aria-expanded', 'data-quiet', 'data-important', 'data-toast-active'], subtree: true });
           const message = footer.querySelector && footer.querySelector('#stat-message');
           if (message) observer.observe(message, { childList: true, characterData: true, subtree: true });
         }

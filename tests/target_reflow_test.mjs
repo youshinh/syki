@@ -13,6 +13,7 @@ const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), '
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
+const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
 
 function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -22,6 +23,7 @@ const cleanTokens = stripComments(tokensCss);
 const cleanChrome = stripComments(chromeCss);
 const cleanStyle = stripComments(styleCss);
 const cleanPanels = stripComments(panelsCss);
+const cleanModals = stripComments(modalsCss);
 
 // 1. Safari 15.6 / macOS 10.15 compatibility guardrails (no @container, :has(), color-mix())
 for (const [name, content] of [
@@ -29,6 +31,7 @@ for (const [name, content] of [
   ['chrome.css', cleanChrome],
   ['style.css', cleanStyle],
   ['panels.css', cleanPanels],
+  ['modals.css', cleanModals],
 ]) {
   assert.ok(!/@container\b/i.test(content), `${name} must not use @container (Safari 15.6 compat)`);
   assert.ok(!/:has\(/i.test(content), `${name} must not use :has() (Safari 15.6 compat)`);
@@ -156,8 +159,6 @@ assert.match(
 );
 
 // 7. Responsive overflow menus, floating toast, narrow #header-title, and stacked .ai-tier-tabs
-const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
-const cleanModals = stripComments(modalsCss);
 assert.match(
   cleanChrome,
   /@media\s*\(max-width:\s*900px\)\s*\{[\s\S]*?#header-title\s*\{[^}]*min-width:\s*140px/s,
@@ -405,7 +406,29 @@ assert.match(
   'style.css must allow .rec-mode and .rec-warn to shrink and wrap below 520px'
 );
 
-// 16. Interactive floating toast narrow-viewport reflow and 24px minimum action target size (WCAG 2.2 SC 1.4.10 / SC 2.5.8)
+// 16. Settings modal short-viewport reflow (@media (max-height: 420px)) (WCAG 2.2 SC 1.4.10, C31/C32)
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.modal-card\s*\{[^}]*height:\s*auto[^}]*max-height:\s*calc\(100vh\s*-\s*16px\)[^}]*max-height:\s*calc\(100dvh\s*-\s*16px\)[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto[^}]*scroll-padding-bottom:/s,
+  'modals.css must make #settings-modal .modal-card a vertical scroll container with scroll-padding-bottom below 420px height'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.modal-body,\s*#settings-modal\s+\.modal-body\.tab-shortcuts-active\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*overflow:\s*visible/s,
+  'modals.css must let #settings-modal .modal-body and .tab-shortcuts-active flow inside .modal-card below 420px height'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.shortcuts-table-wrap\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*overflow-y:\s*visible/s,
+  'modals.css must prevent .shortcuts-table-wrap from collapsing below 420px height'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.modal-footer\.settings-modal-footer\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*min-height:\s*0[^}]*background:\s*var\(--sheet\)/s,
+  'modals.css must pin #settings-modal .modal-footer.settings-modal-footer as a compact sticky footer below 420px height'
+);
+
+// 17. Interactive floating toast narrow-viewport reflow and 24px minimum action target size (WCAG 2.2 SC 1.4.10 / SC 2.5.8)
 assert.match(
   cleanStyle,
   /\.floating-toast\.floating-toast-interactive\s*\{[^}]*flex-wrap:\s*wrap[^}]*max-height:\s*calc\(100vh\s*-\s*24px\)[^}]*overflow-y:\s*auto/s,

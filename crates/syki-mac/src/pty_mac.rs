@@ -194,13 +194,13 @@ impl PtyManager {
                 if let Some(ref wd) = work_dir_c {
                     libc::chdir(wd.as_ptr());
                 }
-                libc::putenv(b"TERM=xterm-256color\0".as_ptr() as *mut libc::c_char);
-                libc::putenv(b"COLORTERM=truecolor\0".as_ptr() as *mut libc::c_char);
+                libc::putenv(c"TERM=xterm-256color".as_ptr() as *mut libc::c_char);
+                libc::putenv(c"COLORTERM=truecolor".as_ptr() as *mut libc::c_char);
                 if let Some(ref pe) = path_c {
                     libc::putenv(pe.as_ptr() as *mut libc::c_char);
                 }
                 if std::env::var_os("LANG").is_none() {
-                    libc::putenv(b"LANG=ja_JP.UTF-8\0".as_ptr() as *mut libc::c_char);
+                    libc::putenv(c"LANG=ja_JP.UTF-8".as_ptr() as *mut libc::c_char);
                 }
                 libc::execvp(prog_c.as_ptr(), argv_ptrs.as_ptr());
                 libc::_exit(127);
@@ -473,7 +473,7 @@ fn resolve_preset_command(preset: &str) -> Result<(PathBuf, Vec<String>, String)
 
 fn b64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
         let b0 = chunk[0] as u32;
         let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
@@ -511,11 +511,11 @@ fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
     if bytes.is_empty() {
         return Ok(Vec::new());
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err("invalid base64 length".to_string());
     }
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.chunks_exact(4) {
+    for chunk in bytes.as_chunks::<4>().0 {
         let a = b64_val(chunk[0])?;
         let b = b64_val(chunk[1])?;
         let c = if chunk[2] == b'=' {
