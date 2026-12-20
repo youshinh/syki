@@ -1298,12 +1298,16 @@
 
       this._readMetrics();
       this._syncRowLayout();
+      // Read scrollTop before spacer height write to avoid forcing a second synchronous layout per frame.
+      this._getCachedScrollTop();
       this._flushSpacerHeight();
 
       if (this._pendingScrollTop !== null) {
         const target = this._pendingScrollTop;
         this._pendingScrollTop = null;
         this._setNativeScrollTop(target);
+        this._cachedScrollTop = Math.max(0, Number(target) || 0);
+        this._scrollTopSynced = true;
       }
 
       let cachedCaretCoords = null;
@@ -1826,9 +1830,15 @@
       const bottomMargin = Math.min(this._padBottom, vh * 0.35);
       const maxScroll = Math.max(0, this._scrollHeightPx() - vh);
       if (coords.top < scrollTop + topMargin) {
-        this._setNativeScrollTop(clamp(coords.top - topMargin, 0, maxScroll));
+        const nextTop = clamp(coords.top - topMargin, 0, maxScroll);
+        this._setNativeScrollTop(nextTop);
+        this._cachedScrollTop = nextTop;
+        this._scrollTopSynced = true;
       } else if (coords.top + this._lineHeight > scrollTop + vh - bottomMargin) {
-        this._setNativeScrollTop(clamp(coords.top + this._lineHeight - (vh - bottomMargin), 0, maxScroll));
+        const nextTop = clamp(coords.top + this._lineHeight - (vh - bottomMargin), 0, maxScroll);
+        this._setNativeScrollTop(nextTop);
+        this._cachedScrollTop = nextTop;
+        this._scrollTopSynced = true;
       }
     }
 

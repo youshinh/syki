@@ -346,6 +346,10 @@
     if (!backend || typeof backend.getSpeechStatus !== 'function') {
       return { ready: true, skipped: true, engine: (cfg && cfg.engine) || 'gemini', status: null };
     }
+    const isLocal = !!(cfg && cfg.engine === 'whisper-local');
+    if (!isLocal && hasCloudCredentials(cfg)) {
+      return { ready: true, engine: (cfg && cfg.engine) || 'gemini', localReady: false, status: null };
+    }
     let status = null;
     try {
       const raw = await backend.getSpeechStatus(requestConfigJSON(cfg || {}, null));
@@ -354,7 +358,6 @@
       status = null;
     }
     const localReady = !!(status && ((status.local && status.local.ready === true) || status.available === true));
-    const isLocal = !!(cfg && cfg.engine === 'whisper-local');
     if (isLocal) {
       if (localReady) {
         return { ready: true, engine: 'whisper-local', localReady: true, status: status };
@@ -1219,6 +1222,10 @@
         return;
       }
 
+      if (localEngine && global.backend && typeof global.backend.prefetchSpeechModel === 'function') {
+        Promise.resolve(global.backend.prefetchSpeechModel()).catch(() => {});
+      }
+
       const preflight = await checkSpeechPreflight(cfgNow, global.backend);
       if (!preflight.ready) {
         notifySetupNeeded(bridge, preflight);
@@ -1234,9 +1241,6 @@
 
       let stream;
       try {
-        if (localEngine && global.backend && typeof global.backend.prefetchSpeechModel === 'function') {
-          Promise.resolve(global.backend.prefetchSpeechModel()).catch(() => {});
-        }
         stream = await global.navigator.mediaDevices.getUserMedia({ audio: true });
       } catch (e) {
         global.clearTimeout(waitTimer);
