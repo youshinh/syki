@@ -351,10 +351,8 @@
 
   function ensureCanvasFont(ctx, st, style, sig) {
     if (st.canvasSig === sig && st.asciiWidths) {
-      if (st.canvasFont && (ctx.__sykiFontSpec !== st.canvasFont || ctx.font !== ctx.__sykiCanvasFont)) {
+      if (st.canvasFont && ctx.font !== st.canvasFont) {
         ctx.font = st.canvasFont;
-        ctx.__sykiFontSpec = st.canvasFont;
-        ctx.__sykiCanvasFont = ctx.font;
       }
       return;
     }
@@ -363,11 +361,7 @@
     const fontSize = style.fontSize || '14px';
     const fontFamily = style.fontFamily || 'monospace';
     const fontSpec = fontStyle + ' ' + fontWeight + ' ' + fontSize + ' ' + fontFamily;
-    if (ctx.__sykiFontSpec !== fontSpec || ctx.font !== ctx.__sykiCanvasFont) {
-      ctx.font = fontSpec;
-      ctx.__sykiFontSpec = fontSpec;
-      ctx.__sykiCanvasFont = ctx.font;
-    }
+    ctx.font = fontSpec;
     st.canvasFont = fontSpec;
     st.canvasSig = sig;
     st.asciiWidths = new Float64Array(128).fill(-1);
