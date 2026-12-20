@@ -537,6 +537,7 @@ test('search_semantic, search_grep, and infographic routes show interactive over
       assert.equal(st.searchOpenCalls.length, 1);
       const toast = st.shownMessages[st.shownMessages.length - 1];
       assert.equal(toast.msg, expectedToastMsg);
+      assert.equal(toast.opts && toast.opts.tag, 'search-route-override', 'Search override toast must tag itself for modal-close cleanup');
       findAction(toast, I18N.en.intentOverrideAskAi).onClick();
       await new Promise((r) => setTimeout(r, 20));
       st = harness.getState();

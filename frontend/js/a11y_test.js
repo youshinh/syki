@@ -2375,7 +2375,7 @@ console.log('a11y_test: all assertions passed');
         };
 
         vm.runInNewContext(
-          toastBlockSrc + '\nthis.showMessage = showMessage;\nthis.dismissFloatingToast = dismissFloatingToast;\nthis.isInteractiveToastOpen = isInteractiveToastOpen;',
+          toastBlockSrc + '\nthis.showMessage = showMessage;\nthis.dismissFloatingToast = dismissFloatingToast;\nthis.dismissFloatingToastByTag = dismissFloatingToastByTag;\nthis.isInteractiveToastOpen = isInteractiveToastOpen;',
           sandbox
         );
 
@@ -2699,6 +2699,145 @@ console.log('a11y_test: all assertions passed');
         fakeNow += 5100;
         pToast('[alpha] recovered');
         assert.strictEqual(emitted.length, 6, 'toasts resume after sliding window elapses');
+      }
+
+      // 21e. Dismissing an interactive toast over an open modal returns focus to the active modal, not the background editor,
+      // and dismissFloatingToastByTag clears only matching tagged toasts.
+      {
+        const h = createToastHarness('en');
+        const modalBackdrop = h.doc.createElement('div');
+        modalBackdrop.id = 'scraps-search-modal';
+        modalBackdrop.classList.add('modal-backdrop');
+        const modalInput = h.doc.createElement('input');
+        modalInput.id = 'scraps-search-input';
+        const modalBtn = h.doc.createElement('button');
+        modalBtn.id = 'scraps-mode-exact';
+        modalBackdrop.appendChild(modalInput);
+        modalBackdrop.appendChild(modalBtn);
+        modalBackdrop.querySelectorAll = () => [modalInput, modalBtn];
+        h.setOpenModal(modalBackdrop);
+
+        // Opener was background triggerBtn outside the open modal -> Escape inside toast must focus the modal, not triggerBtn or #editor
+        h.doc.activeElement = h.triggerBtn;
+        h.sandbox.showMessage('Searched your notes', 0, {
+          tag: 'search-route-override',
+          action: { label: 'Ask AI instead', onClick: () => {} }
+        });
+        const actionBtn = h.floatingToast.querySelector('.floating-toast-action');
+        h.doc.activeElement = actionBtn;
+        let prevented = false;
+        h.floatingToast.dispatchEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 27, preventDefault() { prevented = true; }, stopPropagation() {} });
+        assert.strictEqual(prevented, true);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+        assert.strictEqual(h.doc.activeElement, modalInput, 'dismissing toast over open modal must focus active modal instead of background opener/editor');
+
+        // When opener was a specific control inside the open modal, focus returns to that modal control
+        h.doc.activeElement = modalBtn;
+        h.sandbox.showMessage('Searched your notes', 0, {
+          tag: 'search-route-override',
+          action: { label: 'Ask AI instead', onClick: () => {} }
+        });
+        const closeBtn = h.floatingToast.querySelector('.floating-toast-close');
+        closeBtn.click();
+        assert.strictEqual(h.doc.activeElement, modalBtn, 'dismissing toast over open modal must preserve opener inside that modal');
+
+        // dismissFloatingToastByTag dismisses only matching tag
+        h.sandbox.showMessage('Searched your notes', 0, {
+          tag: 'search-route-override',
+          action: { label: 'Ask AI instead', onClick: () => {} }
+        });
+        assert.strictEqual(h.sandbox.dismissFloatingToastByTag('other-tag'), false);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+        assert.strictEqual(h.sandbox.dismissFloatingToastByTag('search-route-override'), true);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+      }
+
+      // 21f. A11y.trapTab includes active interactive #floating-toast controls in the topmost modal Tab / Shift+Tab cycle
+      {
+        const makeTrapEl = (id, classes) => {
+          const set = new Set(classes || []);
+          const children = [];
+          const attrs = {};
+          const el = {
+            id: id || '',
+            children,
+            classList: {
+              add: (...c) => c.forEach((x) => set.add(x)),
+              remove: (...c) => c.forEach((x) => set.delete(x)),
+              contains: (c) => set.has(c)
+            },
+            getAttribute: (k) => (k in attrs ? attrs[k] : null),
+            setAttribute: (k, v) => { attrs[k] = String(v); },
+            getBoundingClientRect: () => ({ width: 80, height: 24 }),
+            closest: () => null,
+            appendChild(c) { children.push(c); return c; },
+            contains(t) { return t === el || children.some((c) => c === t || (c.contains && c.contains(t))); },
+            querySelectorAll() { return children; },
+            focus() { trapDoc.activeElement = el; }
+          };
+          return el;
+        };
+        const modal = makeTrapEl('scraps-search-modal', ['modal-backdrop']);
+        const mInput = makeTrapEl('scraps-search-input');
+        const mFilter = makeTrapEl('btn-scraps-filter');
+        modal.appendChild(mInput);
+        modal.appendChild(mFilter);
+
+        const toast = makeTrapEl('floating-toast', ['floating-toast', 'floating-toast-interactive']);
+        toast.setAttribute('aria-hidden', 'false');
+        const tAction = makeTrapEl('toast-action');
+        const tClose = makeTrapEl('toast-close');
+        toast.appendChild(tAction);
+        toast.appendChild(tClose);
+
+        const trapDoc = {
+          activeElement: mFilter,
+          querySelectorAll: () => [modal],
+          getElementById: (id) => (id === 'floating-toast' ? toast : null)
+        };
+
+        const fireTab = (shiftKey) => {
+          const ev = { key: 'Tab', shiftKey: !!shiftKey, altKey: false, ctrlKey: false, metaKey: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+          A11y.trapTab(trapDoc, ev);
+          return ev;
+        };
+
+        // Last modal control -> Tab jumps explicitly to first toast control (never escaping to background DOM)
+        trapDoc.activeElement = mFilter;
+        let ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, tAction, 'Tab from last modal control must enter interactive toast');
+
+        // Last toast control -> Tab wraps back to first modal control
+        trapDoc.activeElement = tClose;
+        ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mInput, 'Tab from last toast control must wrap to first modal control');
+
+        // First modal control -> Shift+Tab wraps to last toast control
+        ev = fireTab(true);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, tClose, 'Shift+Tab from first modal control must wrap to last toast control');
+
+        // First toast control -> Shift+Tab returns explicitly to last modal control
+        trapDoc.activeElement = tAction;
+        ev = fireTab(true);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mFilter, 'Shift+Tab from first toast control must return to last modal control');
+
+        // Hidden or non-interactive toast is excluded from modal trap
+        toast.classList.add('hidden');
+        trapDoc.activeElement = mFilter;
+        ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mInput, 'Hidden toast must be skipped by modal trapTab');
+
+        toast.classList.remove('hidden');
+        toast.classList.remove('floating-toast-interactive');
+        trapDoc.activeElement = mFilter;
+        ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mInput, 'Non-interactive toast must be skipped by modal trapTab');
       }
 
       console.log('PASS: Interactive toasts persist with accessible close/Escape dismissal, focus restoration, and live announcements.');
