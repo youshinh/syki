@@ -71,7 +71,8 @@ mod security {
 mod pty_mac;
 #[cfg(any(target_os = "macos", test))]
 mod shutdown;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod speech_mac;
 
 #[cfg(target_os = "macos")]
