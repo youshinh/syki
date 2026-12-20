@@ -22580,7 +22580,9 @@ OUTPUT FORMAT:
       if (cancelBtn) cancelBtn.hidden = true;
       if (progEl) progEl.hidden = true;
       const formatted = renderLocalModelFeedbackError('ghost-local-feedback', e, () => refreshGhostLocalUi());
-      statusEl.textContent = t('localStatusError', { err: formatted.message });
+      if (statusEl) {
+        statusEl.textContent = formatted.rendered ? '' : t('localStatusError', { err: formatted.message });
+      }
     }
   }
 
@@ -22615,7 +22617,15 @@ OUTPUT FORMAT:
         () => startGhostInstall(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        if (window.backend && window.backend.getGhostStatus) {
+          await refreshGhostLocalUi();
+        } else if (statusEl) {
+          statusEl.textContent = '';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+      }
     }
   }
 
@@ -22638,7 +22648,15 @@ OUTPUT FORMAT:
         () => executeRemoveGhost(),
         t('modelRetryBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        if (window.backend && window.backend.getGhostStatus) {
+          await refreshGhostLocalUi();
+        } else if (statusEl) {
+          statusEl.textContent = '';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      }
     } finally {
       if (removeBtn) removeBtn.disabled = false;
     }
@@ -22672,8 +22690,12 @@ OUTPUT FORMAT:
         () => startGhostInstall(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
-      await refreshGhostLocalUi({ preserveStatus: true });
+      if (formatted.rendered) {
+        await refreshGhostLocalUi();
+      } else {
+        if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+        await refreshGhostLocalUi({ preserveStatus: true });
+      }
     }
   };
 
@@ -22824,17 +22846,18 @@ OUTPUT FORMAT:
   function renderLocalModelFeedbackError(feedbackId, err, onRetry, retryLabel) {
     const el = document.getElementById(feedbackId);
     const formatted = formatStructuredBackendError(err);
+    let rendered = false;
     if (el && window.ModelLifecycle && typeof window.ModelLifecycle.renderInlineError === 'function') {
-      window.ModelLifecycle.renderInlineError(el, {
+      rendered = Boolean(window.ModelLifecycle.renderInlineError(el, {
         message: formatted.message,
         detail: formatted.detail,
         onRetry: onRetry,
         retryLabel: retryLabel,
         fallbackFocusEl: () => resolveLocalModelFallbackFocus(feedbackId),
         t: t
-      });
+      }));
     }
-    return formatted;
+    return Object.assign({}, formatted, { rendered });
   }
 
   function clearLocalModelFeedback(feedbackId) {
@@ -22848,7 +22871,8 @@ OUTPUT FORMAT:
     }
   }
 
-  async function refreshDecisionLocalUi() {
+  async function refreshDecisionLocalUi(opts) {
+    const preserveStatus = !!(opts && opts.preserveStatus);
     const statusEl = document.getElementById('decision-local-status');
     const installBtn = document.getElementById('btn-decision-install');
     const useBtn = document.getElementById('btn-decision-use');
@@ -22877,7 +22901,7 @@ OUTPUT FORMAT:
           installed,
           installing,
           isActivePreset,
-          preserveStatus: false,
+          preserveStatus,
           running: !!(st && st.running),
           port: st && st.port,
           standbyKey: 'decisionStandby',
@@ -22890,7 +22914,9 @@ OUTPUT FORMAT:
       if (cancelBtn) cancelBtn.hidden = true;
       if (progEl) progEl.hidden = true;
       const formatted = renderLocalModelFeedbackError('decision-local-feedback', e, () => refreshDecisionLocalUi());
-      statusEl.textContent = t('localStatusError', { err: formatted.message });
+      if (statusEl) {
+        statusEl.textContent = formatted.rendered ? '' : t('localStatusError', { err: formatted.message });
+      }
     }
   }
 
@@ -22923,7 +22949,15 @@ OUTPUT FORMAT:
         () => startDecisionInstall(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        if (window.backend && window.backend.getDecisionStatus) {
+          await refreshDecisionLocalUi();
+        } else if (statusEl) {
+          statusEl.textContent = '';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+      }
     }
   }
 
@@ -22946,7 +22980,15 @@ OUTPUT FORMAT:
         () => executeRemoveDecision(),
         t('modelRetryBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        if (window.backend && window.backend.getDecisionStatus) {
+          await refreshDecisionLocalUi();
+        } else if (statusEl) {
+          statusEl.textContent = '';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      }
     } finally {
       if (removeBtn) removeBtn.disabled = false;
     }
@@ -22980,8 +23022,12 @@ OUTPUT FORMAT:
         () => startDecisionInstall(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
-      refreshDecisionLocalUi();
+      if (formatted.rendered) {
+        await refreshDecisionLocalUi();
+      } else {
+        if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
+        await refreshDecisionLocalUi({ preserveStatus: true });
+      }
     }
   };
 
@@ -23044,7 +23090,8 @@ OUTPUT FORMAT:
     }
   }
 
-  async function refreshLiteLocalUi() {
+  async function refreshLiteLocalUi(opts) {
+    const preserveStatus = !!(opts && opts.preserveStatus);
     const box = document.getElementById('syki-lite-local-box');
     const urlEl = document.getElementById('cfg-base-url');
     const selEl = document.getElementById('cfg-text-provider');
@@ -23071,7 +23118,9 @@ OUTPUT FORMAT:
         const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
         liteModelInstalled = anyLiteModelInstalled;
         statusEl.classList.toggle('is-installed', readyOffline);
-        statusEl.textContent = t(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
+        if (!preserveStatus) {
+          statusEl.textContent = t(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
+        }
         if (removeBtn) removeBtn.classList.toggle('hidden', !anyLiteModelInstalled || liteDownloading);
       }
     } catch (err) {
@@ -23084,7 +23133,9 @@ OUTPUT FORMAT:
       if (statusEl) statusEl.classList.remove('is-installed');
       refreshStatusAI();
       const formatted = renderLocalModelFeedbackError('lite-local-feedback', err, () => refreshLiteLocalUi());
-      if (statusEl) statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
+      if (statusEl) {
+        statusEl.textContent = formatted.rendered ? '' : t('modelStatusFailed', { err: formatted.message });
+      }
     }
   }
 
@@ -23130,7 +23181,15 @@ OUTPUT FORMAT:
         () => startLiteInstallFromSettings(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        if (typeof refreshLiteLocalUi === 'function' && document.getElementById('syki-lite-local-box') && window.backend && window.backend.getLiteStatus) {
+          await refreshLiteLocalUi();
+        } else if (statusEl) {
+          statusEl.textContent = '';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+      }
     }
   }
 
@@ -23161,6 +23220,7 @@ OUTPUT FORMAT:
       const fromAskBar = diagramInstallFromAskBar;
       diagramInstallFromAskBar = false;
       refreshStatusAI();
+      let preserveDiagramStatus = false;
       if (state === 'completed') {
         diagramModelInstalled = true;
         clearLocalModelFeedback(feedbackId);
@@ -23184,13 +23244,16 @@ OUTPUT FORMAT:
           () => startDiagramInstallFromSettings(),
           t('modelRetryInstallBtn')
         );
-        if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+        if (!formatted.rendered) {
+          preserveDiagramStatus = true;
+          if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+        }
         if (updateInline) {
           setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
         }
         syncInlinePromptDiagramState();
       }
-      refreshDiagramLocalUi();
+      refreshDiagramLocalUi(preserveDiagramStatus ? { preserveStatus: true } : undefined);
       return;
     }
 
@@ -23216,6 +23279,7 @@ OUTPUT FORMAT:
     const fromAskBar = liteInstallFromAskBar;
     liteInstallFromAskBar = false;
     if (btnAiChoiceLite) btnAiChoiceLite.disabled = false;
+    let preserveLiteStatus = false;
     if (state === 'completed') {
       clearLocalModelFeedback(feedbackId);
       if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
@@ -23249,7 +23313,10 @@ OUTPUT FORMAT:
         () => startLiteInstallFromSettings(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+      if (!formatted.rendered) {
+        preserveLiteStatus = true;
+        if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+      }
       if (!isDiagramReq) {
         refreshStatusAI();
         if (updateInline) {
@@ -23259,7 +23326,7 @@ OUTPUT FORMAT:
         }
       }
     }
-    refreshLiteLocalUi();
+    refreshLiteLocalUi(preserveLiteStatus ? { preserveStatus: true } : undefined);
     if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
   };
 
@@ -23430,6 +23497,8 @@ OUTPUT FORMAT:
   }
 
   async function refreshDiagramLocalUi() {
+    const opts = arguments[0];
+    const preserveStatus = !!(opts && opts.preserveStatus);
     const statusEl = document.getElementById('diagram-local-status');
     const installBtn = document.getElementById('btn-diagram-install');
     const cancelBtn = document.getElementById('btn-diagram-cancel');
@@ -23454,7 +23523,9 @@ OUTPUT FORMAT:
     if (!window.backend || !window.backend.getLiteStatus) {
       const installed = diagramModelInstalled === true;
       statusEl.classList.toggle('is-installed', installed);
-      statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+      if (!preserveStatus) {
+        statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+      }
       if (installBtn) {
         installBtn.disabled = busyWithLite;
         installBtn.classList.toggle('hidden', installed);
@@ -23472,7 +23543,9 @@ OUTPUT FORMAT:
         const busyNow = Boolean(liteDownloading);
         diagramModelInstalled = installed;
         statusEl.classList.toggle('is-installed', installed);
-        statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+        if (!preserveStatus) {
+          statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+        }
         if (installBtn) {
           installBtn.disabled = busyNow;
           installBtn.classList.toggle('hidden', installed);
@@ -23494,7 +23567,7 @@ OUTPUT FORMAT:
       if (busyNote) busyNote.classList.toggle('hidden', !busyNow);
       syncDiagramEnabledToggleUi(diagramModelInstalled === true);
       const formatted = renderLocalModelFeedbackError('diagram-local-feedback', err, () => refreshDiagramLocalUi());
-      statusEl.textContent = t('modelStatusFailed', { err: formatted.message });
+      statusEl.textContent = formatted.rendered ? '' : t('modelStatusFailed', { err: formatted.message });
     }
   }
 
@@ -23567,7 +23640,11 @@ OUTPUT FORMAT:
         () => startDiagramInstallFromSettings(),
         t('modelRetryInstallBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        await refreshDiagramLocalUi();
+      } else if (statusEl) {
+        statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
+      }
     }
   }
 
@@ -23599,7 +23676,11 @@ OUTPUT FORMAT:
         () => executeRemoveDiagram(),
         t('modelRetryBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        await refreshDiagramLocalUi();
+      } else if (statusEl) {
+        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      }
     } finally {
       if (removeBtn) removeBtn.disabled = false;
     }
@@ -23629,7 +23710,15 @@ OUTPUT FORMAT:
         () => executeRemoveLite(),
         t('modelRetryBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        if (typeof refreshLiteLocalUi === 'function' && document.getElementById('syki-lite-local-box') && window.backend && window.backend.getLiteStatus) {
+          await refreshLiteLocalUi();
+        } else if (statusEl) {
+          statusEl.textContent = '';
+        }
+      } else if (statusEl) {
+        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      }
     } finally {
       if (removeBtn) removeBtn.disabled = false;
     }
@@ -24015,7 +24104,11 @@ OUTPUT FORMAT:
         () => startPiiFilterInstall(),
         t('piiFilterInstallRetryBtn')
       );
-      if (statusEl) statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
+      if (formatted.rendered) {
+        await refreshPiiFilterLocalUi();
+      } else if (statusEl) {
+        statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
+      }
     }
   }
 
@@ -24038,7 +24131,11 @@ OUTPUT FORMAT:
         () => executeRemovePiiFilter(),
         t('modelRetryBtn')
       );
-      if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      if (formatted.rendered) {
+        await refreshPiiFilterLocalUi();
+      } else if (statusEl) {
+        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
+      }
     } finally {
       piiFilterRemoving = false;
       if (removeBtn) {
@@ -24113,11 +24210,15 @@ OUTPUT FORMAT:
             () => startPiiFilterInstall(),
             t('piiFilterInstallRetryBtn')
           );
-          statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
           installBtn.classList.remove('hidden');
           installBtn.disabled = false;
           if (cancelBtn) cancelBtn.classList.add('hidden');
           if (removeBtn) removeBtn.classList.add('hidden');
+          if (formatted.rendered) {
+            refreshPiiFilterLocalUi();
+          } else {
+            statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
+          }
         }
       };
     }
@@ -24158,7 +24259,7 @@ OUTPUT FORMAT:
       installBtn.disabled = false;
       if (cancelBtn) cancelBtn.classList.add('hidden');
       const formatted = renderLocalModelFeedbackError('pii-filter-feedback', e, () => refreshPiiFilterLocalUi());
-      statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
+      statusEl.textContent = formatted.rendered ? '' : `${t('piiFilterStatusError')} (${formatted.message})`;
     }
   }
 

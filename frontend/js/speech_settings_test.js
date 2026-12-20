@@ -566,9 +566,10 @@ const LEGACY_WHISPER = {
     S4.onInstallEvent(capturedReqId, 'error', 0, 0, 'network failed', 'SPEECH_DOWNLOAD_FAILED');
     await new Promise((r) => setTimeout(r, 15));
     assert.ok(
-      els['speech-runtime-hint'].textContent.includes(I18N.en.errCodeSpeechDownloadFailed),
-      'runtime error hint surfaces in #speech-runtime-hint'
+      collectText(els['speech-runtime-feedback']).includes(I18N.en.errCodeSpeechDownloadFailed),
+      'runtime error surfaces in #speech-runtime-feedback'
     );
+    assert.strictEqual(els['speech-runtime-hint'].textContent, '', '#speech-runtime-hint stays free of duplicate runtime error');
     assert.strictEqual(els['speech-ready-hint-rt'].textContent, '', 'hidden realtime hint stays untouched on runtime error');
 
     // 5. Minimal DOM fixture without #speech-runtime-hint falls back to active local profile hint (#speech-ready-hint-bt)
@@ -1082,6 +1083,147 @@ const LEGACY_WHISPER = {
     assert.strictEqual(els['btn-speech-runtime-remove'].classList.contains('hidden'), false, 'Remove button visible once up-to-date');
     assert.ok(els['speech-ready-hint-rt'].textContent.includes(I18N.en.speechReady), 'Profile shows Ready after runtime update');
     console.log('speech outdated runtime update & Haas-ja-v1.5 localization test passed');
+  }
+
+  // Single-region speech error routing: finishInstall writes once to *-feedback, skips hint writes when feedback renders, and falls back when feedback is absent
+  {
+    const I18N = loadI18n(__dirname);
+    const tEn = createTranslator(I18N, 'en');
+    const RealModelLifecycle = require('./model_lifecycle.js');
+
+    let inlineErrorCalls = 0;
+    global.window.GoText = require('./go_text.js');
+    global.window.ModelLifecycle = Object.assign({}, RealModelLifecycle, {
+      renderInlineError(container, opts) {
+        inlineErrorCalls++;
+        return RealModelLifecycle.renderInlineError(container, opts);
+      }
+    });
+
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S10 = require('./speech_settings.js');
+
+    const extraIds = [
+      'speech-runtime-status', 'speech-runtime-feedback', 'speech-runtime-hint',
+      'btn-speech-runtime-install', 'btn-speech-runtime-cancel', 'btn-speech-runtime-remove',
+      'speech-model-status-rt', 'speech-model-feedback-rt', 'speech-ready-hint-rt',
+      'btn-speech-model-install-rt', 'btn-speech-model-cancel-rt', 'btn-speech-model-remove-rt'
+    ];
+    const doc = fakeDoc(FORM_IDS.concat(extraIds));
+    const els = doc.els;
+    els['cfg-speech-engine-rt'].value = 'whisper-local';
+
+    let hintWrites = [];
+    let runtimeHintText = '';
+    Object.defineProperty(els['speech-runtime-hint'], 'textContent', {
+      get: () => runtimeHintText,
+      set: (v) => {
+        hintWrites.push(String(v));
+        runtimeHintText = String(v);
+      },
+      configurable: true
+    });
+
+    const fakeStatus = {
+      supported: true,
+      defaultModel: 'm1',
+      runtime: { part: { id: 'rt', title: 'Runtime', size: 1000 }, status: { installed: true, size: 1000 } },
+      models: [{ part: { id: 'm1', title: 'Model 1', note: 'Fast', size: 2000 }, status: { installed: true, size: 2000 } }],
+      addons: [],
+      local: { ready: true, runtimeInstalled: true, modelInstalled: true }
+    };
+
+    let capturedReqId = null;
+    let failStatus = false;
+    let failCancel = false;
+    let failRemove = false;
+    const fakeBackend = {
+      getSpeechStatus: () => {
+        if (failStatus) return Promise.reject(new Error('status rpc boom'));
+        return JSON.stringify(fakeStatus);
+      },
+      installSpeechPartAsync: (reqId) => {
+        capturedReqId = reqId;
+        return Promise.resolve();
+      },
+      cancelSpeechInstall: () => (failCancel ? Promise.reject(new Error('cancel rpc boom')) : Promise.resolve()),
+      removeSpeechPart: () => (failRemove ? Promise.reject(new Error('remove rpc boom')) : Promise.resolve())
+    };
+
+    S10.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
+    await S10.refresh();
+
+    // 1. finishInstall error calls renderInlineError exactly once (after refresh) and does not write error text to #speech-runtime-hint
+    hintWrites = [];
+    inlineErrorCalls = 0;
+    els['btn-speech-runtime-install'].click();
+    assert.ok(capturedReqId, 'runtime install started');
+    hintWrites = []; // ignore startInstall's clear write
+    S10.onInstallEvent(capturedReqId, 'error', 0, 0, 'checksum bad', 'SPEECH_DOWNLOAD_FAILED');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(inlineErrorCalls, 1, 'finishInstall must call renderInlineError exactly once');
+    assert.deepStrictEqual(hintWrites, [], 'finishInstall error must not write to #speech-runtime-hint when feedback renders');
+
+    // 2. cancelInstall and executeRemovePart errors skip hint writes when feedback renders
+    capturedReqId = null;
+    failCancel = true;
+    els['btn-speech-runtime-install'].click();
+    hintWrites = [];
+    inlineErrorCalls = 0;
+    els['btn-speech-runtime-cancel'].click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(inlineErrorCalls, 1, 'cancelInstall error renders into feedback');
+    assert.deepStrictEqual(hintWrites, [], 'cancelInstall error skips #speech-runtime-hint when feedback renders');
+    // Finish active install so remove can proceed cleanly
+    S10.onInstallEvent(capturedReqId, 'canceled', 0, 0, '');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(els['speech-runtime-hint'].textContent, I18N.en.speechCanceled, 'canceled state still writes to #speech-runtime-hint');
+
+    failRemove = true;
+    els['btn-speech-runtime-remove'].click();
+    const confirmRemoveBtn = els['speech-runtime-feedback'].querySelector('.model-confirm-remove-btn');
+    assert.ok(confirmRemoveBtn, 'confirm remove button rendered');
+    hintWrites = [];
+    inlineErrorCalls = 0;
+    confirmRemoveBtn.click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(inlineErrorCalls, 1, 'executeRemovePart error renders into feedback');
+    assert.deepStrictEqual(hintWrites, [], 'executeRemovePart error skips #speech-runtime-hint when feedback renders');
+
+    // 3. refresh() status error skips #speech-ready-hint-rt when #speech-model-feedback-rt renders
+    failStatus = true;
+    inlineErrorCalls = 0;
+    const prevReadyHint = els['speech-ready-hint-rt'].textContent;
+    await S10.refresh();
+    assert.ok(inlineErrorCalls >= 1, 'refresh status error renders into model feedback');
+    assert.strictEqual(els['speech-ready-hint-rt'].textContent, prevReadyHint, 'refresh status error does not overwrite #speech-ready-hint-rt when feedback renders');
+
+    // 4. Missing-feedback fallback: deleting *-feedback restores hint writes for refresh, finishInstall, cancelInstall, and executeRemovePart
+    delete els['speech-model-feedback-rt'];
+    delete els['speech-runtime-feedback'];
+    await S10.refresh();
+    assert.ok(els['speech-ready-hint-rt'].textContent.includes('status rpc boom'), 'refresh status error falls back to hint when feedback is absent');
+
+    failStatus = false;
+    await S10.refresh();
+    capturedReqId = null;
+    els['btn-speech-runtime-install'].click();
+    S10.onInstallEvent(capturedReqId, 'error', 0, 0, 'missing fb install err');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(els['speech-runtime-hint'].textContent.includes('missing fb install err'), 'finishInstall falls back to hint when feedback is absent');
+
+    capturedReqId = null;
+    els['btn-speech-runtime-install'].click();
+    els['btn-speech-runtime-cancel'].click();
+    await new Promise((r) => setTimeout(r, 15));
+    assert.ok(els['speech-runtime-hint'].textContent.includes('cancel rpc boom'), 'cancelInstall falls back to hint when feedback is absent');
+
+    S10.onInstallEvent(capturedReqId, 'canceled', 0, 0, '');
+    await new Promise((r) => setTimeout(r, 15));
+
+    // Restore ModelLifecycle for subsequent assertions
+    global.window.ModelLifecycle = RealModelLifecycle;
+    console.log('single-region speech error routing & fallback tests passed');
   }
 
   // Verify VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS is frozen and exposes all 12 reason codes
