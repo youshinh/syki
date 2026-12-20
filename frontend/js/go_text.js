@@ -22,6 +22,10 @@
     SPEECH_DOWNLOAD_FAILED: 'errCodeSpeechDownloadFailed',
     SPEECH_SHA256_MISMATCH: 'errCodeSpeechSha256Mismatch',
     SPEECH_NO_SPEECH: 'errCodeSpeechNoSpeech',
+    SPEECH_CLOUD_CONNECT_FAILED: 'errCodeSpeechCloudConnectFailed',
+    SPEECH_CLOUD_API_FAILED: 'errCodeSpeechCloudApiFailed',
+    SPEECH_CLOUD_RESPONSE_READ_FAILED: 'errCodeSpeechCloudResponseReadFailed',
+    SPEECH_CLOUD_RESPONSE_PARSE_FAILED: 'errCodeSpeechCloudResponseParseFailed',
     SPEECH_REMOVE_FAILED: 'errCodeSpeechRemoveFailed',
     SPEECH_PART_UNSUPPORTED: 'errCodeSpeechPartUnsupported',
     SPEECH_IO_FAILED: 'errCodeSpeechIoFailed',
@@ -61,7 +65,11 @@
     if (lower.includes('local speech spawn failed')) return 'SPEECH_PROCESS_SPAWN_FAILED';
     if (lower.includes('local speech failed')) return 'SPEECH_TRANSCRIBE_FAILED';
     if (s.includes('SHA-256 検証に失敗しました')) return 'SPEECH_SHA256_MISMATCH';
-    if (s.includes('話し声が検出されませんでした')) return 'SPEECH_NO_SPEECH';
+    if (s.includes('話し声が検出されませんでした') || s.includes('文字起こし結果が空でした')) return 'SPEECH_NO_SPEECH';
+    if (s.includes('Gemini接続エラー')) return 'SPEECH_CLOUD_CONNECT_FAILED';
+    if (s.includes('Gemini APIエラー')) return 'SPEECH_CLOUD_API_FAILED';
+    if (s.includes('Gemini応答読込エラー')) return 'SPEECH_CLOUD_RESPONSE_READ_FAILED';
+    if (s.includes('Gemini応答解析エラー')) return 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED';
     return '';
   }
 

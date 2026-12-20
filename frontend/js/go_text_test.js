@@ -97,6 +97,28 @@ check('formatError caps long detail strings and returns plain-string fallback fo
   assert.strictEqual(GoText.localizeError('', 'en', (k) => k), 'Error');
 });
 
+check('inferCodeFromMessage maps Japanese-prefixed Gemini speech errors and empty-transcript no-speech strings', () => {
+  const en = tr('en');
+  const ja = tr('ja');
+
+  const cases = [
+    ['Gemini接続エラー: WinHttpSendRequest timed out', 'SPEECH_CLOUD_CONNECT_FAILED', 'errCodeSpeechCloudConnectFailed'],
+    ['Gemini APIエラー (401): Unauthorized', 'SPEECH_CLOUD_API_FAILED', 'errCodeSpeechCloudApiFailed'],
+    ['Gemini応答読込エラー: unexpected EOF', 'SPEECH_CLOUD_RESPONSE_READ_FAILED', 'errCodeSpeechCloudResponseReadFailed'],
+    ['Gemini応答解析エラー: expected value at line 1', 'SPEECH_CLOUD_RESPONSE_PARSE_FAILED', 'errCodeSpeechCloudResponseParseFailed'],
+    ['話し声が検出されませんでした', 'SPEECH_NO_SPEECH', 'errCodeSpeechNoSpeech'],
+    ['文字起こし結果が空でした', 'SPEECH_NO_SPEECH', 'errCodeSpeechNoSpeech']
+  ];
+  for (const [raw, expectedCode, expectedKey] of cases) {
+    const enRes = GoText.formatError(raw, 'en', en);
+    const jaRes = GoText.formatError(raw, 'ja', ja);
+    assert.strictEqual(enRes.code, expectedCode, raw + ' should map to ' + expectedCode);
+    assert.strictEqual(enRes.message, I18N.en[expectedKey], raw + ' should localize in English');
+    assert.ok(!CJK.test(enRes.message), 'English message must not contain Japanese: ' + enRes.message);
+    assert.strictEqual(jaRes.message, I18N.ja[expectedKey], raw + ' should localize in Japanese');
+  }
+});
+
 if (failed) {
   console.log(failed + ' go_text check(s) failed');
   process.exit(1);

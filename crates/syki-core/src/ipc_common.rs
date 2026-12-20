@@ -4,12 +4,27 @@ use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(feature = "full")]
 use std::path::Path;
 
-#[cfg(feature = "full")]
+#[cfg(all(not(unix), feature = "full"))]
 use crate::storage::atomic::write_atomic_bytes_nosync;
+#[cfg(all(unix, feature = "full"))]
+use crate::storage::atomic::write_atomic_bytes_nosync_mode;
 
 use super::{IpcEnvelope, IpcReply};
 #[cfg(feature = "full")]
 use super::{IpcSession, MAX_IPC_LINE_BYTES};
+
+/// Constant-time byte-slice comparison to avoid timing leaks on IPC auth tokens.
+#[cfg(feature = "full")]
+pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
 
 /// Sanitizes an instance identifier for use in a Windows Named Pipe or Unix socket name.
 /// Retains ASCII alphanumeric characters, `-`, and `_`; replaces others with `_`;
@@ -43,18 +58,19 @@ pub(super) fn encode_token_hex(bytes: &[u8; 32]) -> String {
     hex
 }
 
-/// Persists an [`IpcSession`] atomically as pretty JSON (with `0o600` permissions on Unix).
+/// Persists an [`IpcSession`] atomically as pretty JSON (with `0o600` permissions at open time on Unix).
 #[cfg(feature = "full")]
 pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
     let bytes = serde_json::to_vec_pretty(session)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_atomic_bytes_nosync(path, &bytes).map_err(std::io::Error::other)?;
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+        write_atomic_bytes_nosync_mode(path, &bytes, 0o600).map_err(std::io::Error::other)
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        write_atomic_bytes_nosync(path, &bytes).map_err(std::io::Error::other)
+    }
 }
 
 /// Writes a newline-delimited JSON [`IpcEnvelope`] to `stream` and reads back a single [`IpcReply`].
@@ -96,7 +112,7 @@ where
         Ok(0) => None,
         Ok(_) => match serde_json::from_str::<IpcEnvelope>(line.trim()) {
             Ok(req) => {
-                if req.auth != expected_token {
+                if !constant_time_eq(req.auth.as_bytes(), expected_token.as_bytes()) {
                     Some(IpcReply::err(req.id, "unauthorized: invalid ipc token"))
                 } else {
                     Some(handler(req))

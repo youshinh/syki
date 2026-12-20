@@ -39,7 +39,7 @@
 
   function getOverflowTrigger(doc) {
     if (!doc || typeof doc.getElementById !== 'function') return null;
-    return doc.getElementById('btn-header-overflow') || doc.getElementById('btn-header-more');
+    return doc.getElementById('btn-header-overflow');
   }
 
   function getSecondaryOverflowTrigger(doc) {

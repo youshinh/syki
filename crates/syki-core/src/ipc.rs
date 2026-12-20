@@ -595,6 +595,16 @@ mod tests {
 
     #[cfg(feature = "full")]
     #[test]
+    fn constant_time_eq_compares_all_bytes_accurately() {
+        assert!(common::constant_time_eq(b"abcdef", b"abcdef"));
+        assert!(common::constant_time_eq(b"", b""));
+        assert!(!common::constant_time_eq(b"abcdef", b"abcdeg"));
+        assert!(!common::constant_time_eq(b"abcdef", b"bbcdef"));
+        assert!(!common::constant_time_eq(b"abcdef", b"abcde"));
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
     fn encode_token_hex_formats_lowercase_64_char_hex() {
         let mut buf = [0u8; 32];
         buf[0] = 0x0a;

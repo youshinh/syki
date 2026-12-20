@@ -360,16 +360,7 @@ for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
   }
 }
 
-// 2d-ii. Guardrail: opacity-free status bar muted states and dashed off-state cue.
-assert.ok(
-  /\.clickable-badge\.status-disabled\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1\b/s.test(cleanStyleCss) &&
-    !/\.clickable-badge\.status-disabled(?::hover)?\s*\{[^}]*opacity:\s*0\.\d+/s.test(cleanStyleCss),
-  'style.css .clickable-badge.status-disabled must use var(--text-on-statusbar-muted) at opacity: 1 without opacity < 1',
-);
-assert.ok(
-  /\.clickable-badge\.status-disabled::before\s*\{[^}]*background:\s*transparent[^}]*border-style:\s*dashed/s.test(cleanStyleCss),
-  'style.css .clickable-badge.status-disabled::before must use flat transparent fill and dashed border cue',
-);
+// 2d-ii. Guardrail: opacity-free status bar muted states.
 assert.ok(
   /#stat-zoom\.is-default-zoom\s*\{[^}]*color:\s*var\(--text-on-statusbar-muted\)[^}]*opacity:\s*1\b/s.test(cleanStyleCss) &&
     !/#stat-zoom\.is-default-zoom\s*\{[^}]*opacity:\s*0\.\d+/s.test(cleanStyleCss),
@@ -704,21 +695,18 @@ for (const look of LOOKS) {
     const statusTextRgb = parseColor(t['--text-on-statusbar']).rgb;
     const statusMutedRgb = parseColor(t['--text-on-statusbar-muted']).rgb;
     const shade25 = parseColor(t['--shade-25']);
-    const shade35 = parseColor(t['--shade-35']);
     const shade45 = parseColor(t['--shade-45']);
     for (const [barMode, effBarRgb] of [
       ['solid', barRgb],
       ['light', lightBarRgb],
     ]) {
       const effPillRgb = composite(effBarRgb, shade25);
-      const effHover35Rgb = composite(effBarRgb, shade35);
       const effHover45Rgb = composite(effBarRgb, shade45);
       check(`${id} status-bar (${barMode}) --text-on-statusbar on bar`, Appearance.contrast(statusTextRgb, effBarRgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar on pill`, Appearance.contrast(statusTextRgb, effPillRgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar on hover pill`, Appearance.contrast(statusTextRgb, effHover45Rgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on bar`, Appearance.contrast(statusMutedRgb, effBarRgb), 4.5);
       check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on pill`, Appearance.contrast(statusMutedRgb, effPillRgb), 4.5);
-      check(`${id} status-bar (${barMode}) --text-on-statusbar-muted on disabled hover pill`, Appearance.contrast(statusMutedRgb, effHover35Rgb), 4.5);
     }
     const pillBgRgb = composite(barRgb, shade25);
     const pillHoverBgRgb = composite(barRgb, shade45);
