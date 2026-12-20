@@ -449,18 +449,20 @@ fn handle_ipc_envelope(
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_else(|| json!({}));
-        let vision_obj = resolved.get("vision").and_then(|v| v.as_object());
-        let prompt = vision_obj
-            .and_then(|m| m.get("prompt"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(
-                "Extract all visible text accurately from this image. Preserve layout as Markdown.",
+        let Some(ocr_cfg) = resolve_ocr_llm_config(&resolved) else {
+            return IpcReply::err(
+                req.id,
+                "ocr failed: vision OCR is not configured (set a vision API key, official provider env var, loopback endpoint, or supported local vision model)",
             );
-        let cfg = resolve_ocr_llm_config(&resolved);
+        };
         let b64 = STANDARD.encode(&bytes);
-        match syki_win::llm::query_vision_sync(prompt, &b64, mime, &cfg) {
+        match syki_win::llm::query_vision_sync_with_data_dir(
+            &ocr_cfg.prompt,
+            &b64,
+            mime,
+            &ocr_cfg.cfg,
+            Some(&env.data_dir),
+        ) {
             Ok(text) => IpcReply::ok(
                 req.id,
                 json!({ "ok": true, "path": img_path, "text": text }),
@@ -884,68 +886,10 @@ fn stop_ipc_server_slot(
     }
 }
 
-fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {
-    obj.and_then(|m| m.get(key))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn resolve_ocr_llm_config(resolved: &serde_json::Value) -> syki_win::llm::LlmConfig {
-    let vision_obj = resolved.get("vision").and_then(|v| v.as_object());
-    let text_obj = resolved.get("text").and_then(|v| v.as_object());
-
-    let vision_provider = json_str_field(vision_obj, "provider");
-    let vision_base_url = json_str_field(vision_obj, "baseUrl");
-    let vision_model = json_str_field(vision_obj, "model");
-    let vision_api_key = json_str_field(vision_obj, "apiKey");
-
-    let text_provider = json_str_field(text_obj, "provider");
-    let text_base_url = json_str_field(text_obj, "baseUrl");
-    let text_model = json_str_field(text_obj, "model");
-    let text_api_key = json_str_field(text_obj, "apiKey");
-
-    let text_cfg = syki_win::llm::LlmConfig {
-        provider: text_provider.clone(),
-        base_url: text_base_url.clone(),
-        ..Default::default()
-    };
-
-    let mut cfg = syki_win::llm::LlmConfig {
-        provider: if !vision_provider.is_empty() {
-            vision_provider
-        } else {
-            text_provider
-        },
-        base_url: if !vision_base_url.is_empty() {
-            vision_base_url
-        } else {
-            text_base_url
-        },
-        model: if !vision_model.is_empty() {
-            vision_model
-        } else {
-            text_model
-        },
-        api_key: vision_api_key,
-        system_prompt: String::new(),
-        temperature: None,
-        max_tokens: None,
-        two_stage_json: None,
-        json_schema: None,
-    };
-
-    if cfg.api_key.is_empty() && !text_api_key.is_empty() {
-        let vision_host = syki_win::llm::normalize_api_host(&cfg.resolved_base_url());
-        let text_host = syki_win::llm::normalize_api_host(&text_cfg.resolved_base_url());
-        if vision_host.is_some() && vision_host == text_host {
-            cfg.api_key = text_api_key;
-        }
-    }
-
-    cfg
+fn resolve_ocr_llm_config(
+    resolved: &serde_json::Value,
+) -> Option<syki_win::llm::ResolvedVisionOcrConfig> {
+    syki_win::llm::resolve_vision_ocr_config(resolved, syki_win::llm::VisionOcrConfigMode::Cli)
 }
 
 fn parse_startup_file_arg(args: &[String]) -> Option<PathBuf> {
@@ -1003,7 +947,7 @@ mod tests {
 
     #[test]
     fn resolve_ocr_llm_config_blocks_cross_host_text_api_key_fallback() {
-        // Different hosts: vision points to local/custom endpoint, text holds OpenAI key.
+        // Different hosts: vision points to loopback endpoint, text holds OpenAI key.
         let cross_host = json!({
             "vision": {
                 "baseUrl": "http://127.0.0.1:1234/v1",
@@ -1016,11 +960,11 @@ mod tests {
                 "apiKey": "sk-openai-secret"
             }
         });
-        let cfg = resolve_ocr_llm_config(&cross_host);
-        assert_eq!(cfg.base_url, "http://127.0.0.1:1234/v1");
-        assert!(cfg.api_key.is_empty());
+        let resolved = resolve_ocr_llm_config(&cross_host).expect("loopback vision allowed");
+        assert_eq!(resolved.cfg.base_url, "http://127.0.0.1:1234/v1");
+        assert!(resolved.cfg.api_key.is_empty());
 
-        // Spoofed URL containing text host must not borrow text.apiKey.
+        // Spoofed URL containing text host must not borrow text.apiKey and must be rejected keyless.
         let spoofed = json!({
             "vision": {
                 "baseUrl": "https://api.openai.com@evil.example/v1",
@@ -1031,21 +975,40 @@ mod tests {
                 "apiKey": "sk-openai-secret"
             }
         });
-        assert!(resolve_ocr_llm_config(&spoofed).api_key.is_empty());
+        assert!(resolve_ocr_llm_config(&spoofed).is_none());
 
         // Malformed URLs on both slots must fail closed.
         let malformed = json!({
             "vision": { "baseUrl": "://bad", "apiKey": "" },
             "text": { "baseUrl": "://bad", "apiKey": "sk-secret" }
         });
-        assert!(resolve_ocr_llm_config(&malformed).api_key.is_empty());
+        assert!(resolve_ocr_llm_config(&malformed).is_none());
 
         // Different providers with blank baseUrl resolve to different official hosts -> no borrow.
         let diff_providers = json!({
             "vision": { "provider": "anthropic", "baseUrl": "", "apiKey": "" },
             "text": { "provider": "openai", "baseUrl": "", "apiKey": "sk-openai-secret" }
         });
-        assert!(resolve_ocr_llm_config(&diff_providers).api_key.is_empty());
+        assert!(syki_win::llm::resolve_vision_ocr_config_with_env(
+            &diff_providers,
+            syki_win::llm::VisionOcrConfigMode::Cli,
+            |_| None
+        )
+        .is_none());
+
+        // Managed local vision model is allowed keyless and never borrows text.apiKey.
+        let local_lite = json!({
+            "vision": { "provider": "syki-lite", "baseUrl": "", "model": "syki-lite-v5", "apiKey": "" },
+            "text": { "provider": "openai", "baseUrl": "https://api.openai.com/v1", "apiKey": "sk-openai-secret" }
+        });
+        let lite_cfg = resolve_ocr_llm_config(&local_lite).expect("syki-lite allowed keyless");
+        assert!(lite_cfg.cfg.api_key.is_empty());
+
+        // Unsupported managed local target (syki-decision) is rejected.
+        let unsupported_local = json!({
+            "vision": { "baseUrl": "syki-decision://local", "model": "syki-decision", "apiKey": "" }
+        });
+        assert!(resolve_ocr_llm_config(&unsupported_local).is_none());
     }
 
     #[test]
@@ -1059,9 +1022,9 @@ mod tests {
                 "apiKey": "sk-openrouter"
             }
         });
-        let cfg = resolve_ocr_llm_config(&inherited);
-        assert_eq!(cfg.base_url, "https://openrouter.ai/api/v1");
-        assert_eq!(cfg.api_key, "sk-openrouter");
+        let resolved = resolve_ocr_llm_config(&inherited).expect("inherited text config");
+        assert_eq!(resolved.cfg.base_url, "https://openrouter.ai/api/v1");
+        assert_eq!(resolved.cfg.api_key, "sk-openrouter");
 
         // Matching normalized host (case + default port) borrows text.apiKey.
         let same_host = json!({
@@ -1076,7 +1039,10 @@ mod tests {
             }
         });
         assert_eq!(
-            resolve_ocr_llm_config(&same_host).api_key,
+            resolve_ocr_llm_config(&same_host)
+                .expect("same-host config")
+                .cfg
+                .api_key,
             "sk-openai-secret"
         );
 
@@ -1092,7 +1058,10 @@ mod tests {
             }
         });
         assert_eq!(
-            resolve_ocr_llm_config(&explicit).api_key,
+            resolve_ocr_llm_config(&explicit)
+                .expect("explicit api key config")
+                .cfg
+                .api_key,
             "local-vision-key"
         );
     }

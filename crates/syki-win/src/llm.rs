@@ -234,6 +234,199 @@ pub fn normalize_api_host(base_url: &str) -> Option<String> {
     }
 }
 
+/// Returns `true` if `normalized_host` (as produced by [`normalize_api_host`]) refers to
+/// an exact loopback address (`localhost`, `127.0.0.1`, or `[::1]`) with an optional port.
+pub fn is_loopback_api_host(normalized_host: &str) -> bool {
+    let bare_host = if let Some(rest) = normalized_host.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            "[::1]"
+        } else if let Some(port) = rest.strip_prefix(':') {
+            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+                "[::1]"
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    } else {
+        match normalized_host.split_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                h
+            }
+            None => normalized_host,
+        }
+    };
+    matches!(bare_host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+/// Resolution mode for [`resolve_vision_ocr_config`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisionOcrConfigMode {
+    /// Quick Capture mode: silently skips when the `vision` slot is absent or blank,
+    /// and never inherits blank `provider`/`baseUrl`/`model` fields from `text`.
+    QuickCapture,
+    /// CLI OCR mode: inherits blank `provider`/`baseUrl`/`model` fields from `text`
+    /// while enforcing the same host-checked key and local-model rules as Quick Capture.
+    Cli,
+}
+
+/// Resolved Vision OCR endpoint configuration and prompt.
+#[derive(Debug, Clone)]
+pub struct ResolvedVisionOcrConfig {
+    pub cfg: LlmConfig,
+    pub prompt: String,
+}
+
+fn json_str_field(obj: Option<&serde_json::Map<String, Value>>, key: &str) -> String {
+    obj.and_then(|m| m.get(key))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Resolves Vision OCR settings from `config.json` using process environment variables
+/// for official cloud hosts.
+pub fn resolve_vision_ocr_config(
+    val: &Value,
+    mode: VisionOcrConfigMode,
+) -> Option<ResolvedVisionOcrConfig> {
+    resolve_vision_ocr_config_with_env(val, mode, |name| std::env::var(name).ok())
+}
+
+/// Resolves Vision OCR settings from `config.json` with a custom environment lookup
+/// function (used for deterministic testing).
+pub fn resolve_vision_ocr_config_with_env<F>(
+    val: &Value,
+    mode: VisionOcrConfigMode,
+    env_lookup: F,
+) -> Option<ResolvedVisionOcrConfig>
+where
+    F: FnMut(&str) -> Option<String>,
+{
+    let vision_obj = val.get("vision").and_then(|v| v.as_object());
+    let text_obj = val.get("text").and_then(|v| v.as_object());
+
+    let vision_provider = json_str_field(vision_obj, "provider");
+    let vision_base_url = json_str_field(vision_obj, "baseUrl");
+    let vision_model = json_str_field(vision_obj, "model");
+    let vision_api_key = json_str_field(vision_obj, "apiKey");
+
+    let text_provider = json_str_field(text_obj, "provider");
+    let text_base_url = json_str_field(text_obj, "baseUrl");
+    let text_model = json_str_field(text_obj, "model");
+    let text_api_key = json_str_field(text_obj, "apiKey");
+
+    let text_cfg = LlmConfig {
+        provider: text_provider.clone(),
+        base_url: text_base_url.clone(),
+        ..Default::default()
+    };
+
+    let mut cfg = match mode {
+        VisionOcrConfigMode::QuickCapture => {
+            vision_obj?;
+            if vision_provider.is_empty()
+                && vision_base_url.is_empty()
+                && vision_model.is_empty()
+                && vision_api_key.is_empty()
+            {
+                return None;
+            }
+            LlmConfig {
+                provider: vision_provider,
+                base_url: vision_base_url,
+                model: vision_model,
+                api_key: vision_api_key,
+                ..Default::default()
+            }
+        }
+        VisionOcrConfigMode::Cli => {
+            let inherit_text_base_url = vision_provider.is_empty()
+                || vision_provider.eq_ignore_ascii_case(&text_cfg.resolved_provider());
+            LlmConfig {
+                provider: if !vision_provider.is_empty() {
+                    vision_provider
+                } else {
+                    text_provider
+                },
+                base_url: if !vision_base_url.is_empty() {
+                    vision_base_url
+                } else if inherit_text_base_url {
+                    text_base_url
+                } else {
+                    String::new()
+                },
+                model: if !vision_model.is_empty() {
+                    vision_model
+                } else {
+                    text_model
+                },
+                api_key: vision_api_key,
+                ..Default::default()
+            }
+        }
+    };
+
+    let resolved_provider = cfg.resolved_provider();
+    let resolved_base_url = cfg.resolved_base_url();
+    let managed_sidecar =
+        classify_managed_sidecar(&resolved_provider, &resolved_base_url, &cfg.model);
+    let is_managed_ghost = crate::ghost::is_managed_ghost_target(&cfg.base_url, &cfg.model);
+    let is_managed_local = managed_sidecar.is_some() || is_managed_ghost;
+    let is_supported_local_vision = matches!(
+        managed_sidecar,
+        Some(ManagedSidecarTarget::Lite | ManagedSidecarTarget::Diagram)
+    );
+
+    if is_managed_local && !is_supported_local_vision {
+        return None;
+    }
+
+    let vision_host = normalize_api_host(&resolved_base_url);
+
+    if cfg.api_key.is_empty() && !is_managed_local && !text_api_key.is_empty() {
+        let text_host = normalize_api_host(&text_cfg.resolved_base_url());
+        if vision_host.is_some() && vision_host == text_host {
+            cfg.api_key = text_api_key;
+        }
+    }
+
+    if cfg.api_key.is_empty() && !is_managed_local {
+        let env_key = cfg.resolved_api_key_with_env(env_lookup);
+        if !env_key.is_empty() {
+            cfg.api_key = env_key;
+        }
+    }
+
+    let is_loopback = !is_managed_local && vision_host.as_deref().is_some_and(is_loopback_api_host);
+    if cfg.api_key.is_empty() && !is_supported_local_vision && !is_loopback {
+        return None;
+    }
+
+    let default_prompt = match mode {
+        VisionOcrConfigMode::QuickCapture => {
+            "Transcribe the content of this image into structured Markdown."
+        }
+        VisionOcrConfigMode::Cli => {
+            "Extract all visible text accurately from this image. Preserve layout as Markdown."
+        }
+    };
+    let custom_prompt = json_str_field(vision_obj, "prompt");
+    let prompt = if custom_prompt.is_empty() {
+        default_prompt.to_string()
+    } else {
+        custom_prompt
+    };
+
+    Some(ResolvedVisionOcrConfig { cfg, prompt })
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LlmConfig {
@@ -352,7 +545,9 @@ impl LlmConfig {
         }
         let provider = self.resolved_provider();
         let base_url = self.resolved_base_url();
-        if classify_managed_sidecar(&provider, &base_url, &self.model).is_some() {
+        if classify_managed_sidecar(&provider, &base_url, &self.model).is_some()
+            || crate::ghost::is_managed_ghost_target(&self.base_url, &self.model)
+        {
             return String::new();
         }
         let Some(host) = normalize_api_host(&base_url) else {
@@ -1409,7 +1604,13 @@ pub fn autocomplete_async(
             let prompt = format!(
                 "Continue the markdown text naturally at <CURSOR>. Reply ONLY with the continuation text (no markdown fences, no explanation).\n\n{tail}<CURSOR>{head}"
             );
-            match query_llm_sync(&prompt, &cfg) {
+            match query_llm_sync_with_data_dir(
+                &prompt,
+                &cfg,
+                DEFAULT_HTTP_TIMEOUT,
+                Some(&data_dir),
+                None,
+            ) {
                 Ok(text) => (text, String::new()),
                 Err(err) => (String::new(), err),
             }
@@ -1749,11 +1950,13 @@ pub fn evaluate_generated_cli_command(cmd: &str, policy: &Mutex<PolicyDecisionEn
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn generate_cli_command_async(
     req_id: String,
     prompt_text: String,
     config_json: String,
     context_meta_json: String,
+    data_dir: Option<PathBuf>,
     policy: Arc<Mutex<PolicyDecisionEngine>>,
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
@@ -1764,7 +1967,13 @@ pub fn generate_cli_command_async(
         let prompt = format!(
             "Return ONLY a single-line CLI filter command for Windows (prefer a direct executable without cmd.exe shell wrappers; no markdown, no explanation).\nContext: {context_meta_json}\nRequest: {prompt_text}"
         );
-        let (command, error, validation) = match query_llm_sync(&prompt, &cfg) {
+        let (command, error, validation) = match query_llm_sync_with_data_dir(
+            &prompt,
+            &cfg,
+            DEFAULT_HTTP_TIMEOUT,
+            data_dir.as_deref(),
+            None,
+        ) {
             Ok(raw) => {
                 let cmd = raw
                     .lines()
@@ -4303,6 +4512,264 @@ mod tests {
         assert!(
             missing_runtime_err.contains("llama-server.exe not found"),
             "expected sidecar runtime resolution error using data_dir, got: {missing_runtime_err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_supports_managed_local_vision_and_blocks_key_borrowing() {
+        let lite_url = json!({
+            "vision": {
+                "baseUrl": "syki-lite://local",
+                "model": "syki-lite-v5",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "syki-lite://local",
+                "apiKey": "sk-must-not-copy"
+            }
+        });
+        for mode in [VisionOcrConfigMode::QuickCapture, VisionOcrConfigMode::Cli] {
+            let resolved = resolve_vision_ocr_config_with_env(&lite_url, mode, |_| {
+                Some("sk-env-must-not-copy".to_string())
+            })
+            .expect("syki-lite://local should be allowed keyless");
+            assert!(resolved.cfg.api_key.is_empty());
+        }
+
+        // Blank baseUrl with provider "syki-lite" or "syki-diagram" must not borrow OpenAI text key.
+        for provider in ["syki-lite", "syki-diagram"] {
+            let val = json!({
+                "vision": { "provider": provider, "baseUrl": "", "model": "", "apiKey": "" },
+                "text": {
+                    "provider": "openai",
+                    "baseUrl": "https://api.openai.com/v1",
+                    "apiKey": "sk-openai-secret"
+                }
+            });
+            for mode in [VisionOcrConfigMode::QuickCapture, VisionOcrConfigMode::Cli] {
+                let resolved = resolve_vision_ocr_config_with_env(&val, mode, |_| {
+                    Some("sk-env-secret".to_string())
+                })
+                .unwrap_or_else(|| panic!("{provider} should be allowed keyless in {mode:?}"));
+                assert!(
+                    resolved.cfg.api_key.is_empty(),
+                    "{provider} must never borrow text or env API key"
+                );
+            }
+        }
+
+        // Unsupported managed local targets (syki-decision, syki-ghost) must be rejected.
+        for unsupported in [
+            json!({
+                "vision": { "baseUrl": "syki-decision://local", "model": "syki-decision", "apiKey": "" }
+            }),
+            json!({
+                "vision": { "provider": "syki-decision", "baseUrl": "", "model": "", "apiKey": "" }
+            }),
+            json!({
+                "vision": { "baseUrl": "syki-ghost://local", "model": "syki-ghost", "apiKey": "" }
+            }),
+            json!({
+                "vision": { "baseUrl": "", "model": "syki-ghost", "apiKey": "" }
+            }),
+        ] {
+            for mode in [VisionOcrConfigMode::QuickCapture, VisionOcrConfigMode::Cli] {
+                assert!(
+                    resolve_vision_ocr_config_with_env(&unsupported, mode, |_| {
+                        Some("sk-env-secret".to_string())
+                    })
+                    .is_none(),
+                    "unsupported local target must be rejected in {mode:?}: {unsupported}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_accepts_official_env_keys_only_for_exact_hosts() {
+        let default_gemini = json!({
+            "vision": {
+                "baseUrl": "https://generativelanguage.googleapis.com",
+                "model": "gemini-flash-lite-latest",
+                "apiKey": ""
+            }
+        });
+        assert!(
+            resolve_vision_ocr_config_with_env(
+                &default_gemini,
+                VisionOcrConfigMode::QuickCapture,
+                |_| None
+            )
+            .is_none(),
+            "keyless default Gemini without env var must silently skip in Quick Capture"
+        );
+        let with_gemini_env = resolve_vision_ocr_config_with_env(
+            &default_gemini,
+            VisionOcrConfigMode::QuickCapture,
+            |k| (k == "GEMINI_API_KEY").then(|| "env-gem-key".to_string()),
+        )
+        .expect("official Gemini host should accept GEMINI_API_KEY");
+        assert_eq!(with_gemini_env.cfg.api_key, "env-gem-key");
+
+        let official_openai_port = json!({
+            "vision": {
+                "baseUrl": "https://API.OPENAI.COM:443/v1",
+                "model": "gpt-4o",
+                "apiKey": ""
+            }
+        });
+        let with_openai_env = resolve_vision_ocr_config_with_env(
+            &official_openai_port,
+            VisionOcrConfigMode::Cli,
+            |k| (k == "OPENAI_API_KEY").then(|| "env-openai-key".to_string()),
+        )
+        .expect("official OpenAI host with default port should accept OPENAI_API_KEY");
+        assert_eq!(with_openai_env.cfg.api_key, "env-openai-key");
+
+        // Spoofed or non-default-port hosts must never receive official env-var keys.
+        for bad_url in [
+            "https://generativelanguage.googleapis.com.evil.com/v1beta",
+            "https://api.openai.com:8443/v1",
+            "https://api.anthropic.com@evil.com/v1",
+            "https://custom-proxy.example/v1",
+        ] {
+            let val = json!({
+                "vision": { "baseUrl": bad_url, "model": "gpt-4o", "apiKey": "" }
+            });
+            for mode in [VisionOcrConfigMode::QuickCapture, VisionOcrConfigMode::Cli] {
+                assert!(
+                    resolve_vision_ocr_config_with_env(&val, mode, |_| {
+                        Some("env-secret".to_string())
+                    })
+                    .is_none(),
+                    "non-official host {bad_url} must not accept env key in {mode:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn resolve_vision_ocr_config_cli_inherits_text_fields_consistently() {
+        // Blank vision inherits syki-lite from text without copying text.apiKey.
+        let inherited_local = json!({
+            "vision": {},
+            "text": {
+                "provider": "syki-lite",
+                "baseUrl": "syki-lite://local",
+                "model": "syki-lite-v5",
+                "apiKey": "sk-unused"
+            }
+        });
+        assert!(
+            resolve_vision_ocr_config_with_env(
+                &inherited_local,
+                VisionOcrConfigMode::QuickCapture,
+                |_| None
+            )
+            .is_none(),
+            "Quick Capture must skip blank vision even when text is syki-lite"
+        );
+        let cli_local =
+            resolve_vision_ocr_config_with_env(&inherited_local, VisionOcrConfigMode::Cli, |_| {
+                None
+            })
+            .expect("CLI OCR should inherit syki-lite from text");
+        assert_eq!(cli_local.cfg.base_url, "syki-lite://local");
+        assert!(cli_local.cfg.api_key.is_empty());
+
+        // Explicit ollama vision provider must not inherit OpenAI text.baseUrl.
+        let ollama_vision = json!({
+            "vision": { "provider": "ollama", "baseUrl": "", "model": "llava", "apiKey": "" },
+            "text": {
+                "provider": "openai",
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let cli_ollama =
+            resolve_vision_ocr_config_with_env(&ollama_vision, VisionOcrConfigMode::Cli, |_| None)
+                .expect("CLI OCR with explicit ollama provider should use loopback");
+        assert_eq!(cli_ollama.cfg.resolved_base_url(), "http://127.0.0.1:11434");
+        assert!(cli_ollama.cfg.api_key.is_empty());
+    }
+
+    #[test]
+    fn autocomplete_async_and_generate_cli_command_async_use_custom_data_dir() {
+        let tmp = std::env::temp_dir().join(format!(
+            "syki_async_data_dir_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let models_dir = tmp.join("models");
+        std::fs::create_dir_all(&models_dir).expect("mkdir models");
+        std::fs::write(
+            models_dir.join(crate::lite_sidecar::LITE_V5_MODEL_FILE),
+            b"dummy",
+        )
+        .expect("write dummy gguf");
+
+        let cfg_json = json!({
+            "baseUrl": crate::lite_sidecar::LITE_PRESET_BASE_URL,
+            "model": "syki-lite-v5"
+        })
+        .to_string();
+
+        // 1. autocomplete_async non-ghost path locates model in custom data_dir and fails on missing runtime.
+        let (ac_tx, ac_rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let ac_sender: EventSender = Arc::new(move |ev| {
+            let _ = ac_tx.send(ev);
+        });
+        autocomplete_async(
+            "ac-1".to_string(),
+            "Hello ".to_string(),
+            " world".to_string(),
+            cfg_json.clone(),
+            tmp.clone(),
+            Some(ac_sender),
+            None,
+        );
+        let ac_ev = ac_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("autocomplete:result event");
+        assert_eq!(ac_ev.topic, "autocomplete:result");
+        let ac_err = ac_ev.payload["error"].as_str().unwrap_or("");
+        assert!(
+            ac_err.contains("llama-server.exe not found"),
+            "expected autocomplete_async to find model in custom data_dir and report missing runtime, got: {ac_err}"
+        );
+
+        // 2. generate_cli_command_async locates model in custom data_dir and fails on missing runtime.
+        let (cli_tx, cli_rx) = std::sync::mpsc::channel::<RpcEvent>();
+        let cli_sender: EventSender = Arc::new(move |ev| {
+            let _ = cli_tx.send(ev);
+        });
+        let policy = Arc::new(Mutex::new(PolicyDecisionEngine::new(
+            syki_core::policy::TrustRegistry::default(),
+        )));
+        generate_cli_command_async(
+            "cli-1".to_string(),
+            "list files".to_string(),
+            cfg_json,
+            "{}".to_string(),
+            Some(tmp.clone()),
+            policy,
+            Some(cli_sender),
+            None,
+        );
+        let cli_ev = cli_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cli:command event");
+        assert_eq!(cli_ev.topic, "cli:command");
+        let cli_err = cli_ev.payload["error"].as_str().unwrap_or("");
+        assert!(
+            cli_err.contains("llama-server.exe not found"),
+            "expected generate_cli_command_async to find model in custom data_dir and report missing runtime, got: {cli_err}"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
