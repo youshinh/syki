@@ -665,9 +665,10 @@
 
       const ctx = getMeasureCtx();
       if (ctx) {
-        if (ctx.__sykiFontSpec !== this._fontSpec) {
+        if (ctx.__sykiFontSpec !== this._fontSpec || ctx.font !== ctx.__sykiCanvasFont) {
           ctx.font = this._fontSpec;
           ctx.__sykiFontSpec = this._fontSpec;
+          ctx.__sykiCanvasFont = ctx.font;
         }
         const w = ctx.measureText(' ').width;
         this._charWidth = w > 0 ? w : fs * 0.6;
@@ -993,9 +994,10 @@
         }
         return w;
       }
-      if (ctx.__sykiFontSpec !== this._fontSpec) {
+      if (ctx.__sykiFontSpec !== this._fontSpec || ctx.font !== ctx.__sykiCanvasFont) {
         ctx.font = this._fontSpec;
         ctx.__sykiFontSpec = this._fontSpec;
+        ctx.__sykiCanvasFont = ctx.font;
       }
       if (sub.indexOf('\t') === -1) {
         return ctx.measureText(sub).width;
