@@ -128,6 +128,7 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/a11y.js",
     "js/panel_fade.js",
     "js/immersive_exit.js",
+    "js/tab_overflow.js",
 ];
 
 const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
