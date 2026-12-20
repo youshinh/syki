@@ -1405,12 +1405,12 @@ fn transcribe_cloud_via_curl(
     let (url, body) = if use_interactions {
         (
             build_interactions_url(&base),
-            build_interactions_transcription_body(model, clean_b64, mime_clean, cfg),
+            build_interactions_transcription_body(&model, clean_b64, mime_clean, cfg),
         )
     } else {
         (
-            build_generate_content_url(&base, model),
-            build_generate_content_transcription_body(model, clean_b64, mime_clean, cfg),
+            build_generate_content_url(&base, &model),
+            build_generate_content_transcription_body(&model, clean_b64, mime_clean, cfg),
         )
     };
 
