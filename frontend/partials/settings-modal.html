@@ -41,8 +41,8 @@
               <small data-i18n="highContrastHint">Raises text, line numbers, status bar, placeholders, and borders to WCAG AA contrast across all themes. Also activates automatically when the OS requests increased contrast.</small>
             </div>
             <div class="form-group">
-              <label for="cfg-theme" id="cfg-theme-label" data-i18n="themeLabel">Accent color:</label>
-              <select id="cfg-theme" class="form-select">
+              <span id="cfg-theme-label" class="form-group-label" data-i18n="themeLabel">Accent color:</span>
+              <select id="cfg-theme" class="form-select hidden" hidden aria-hidden="true" tabindex="-1">
                 <option value="olive" data-i18n="themeOlive">Dark Olive (default)</option>
                 <option value="blue" data-i18n="themeBlue">Classic Blue</option>
                 <option value="forest" data-i18n="themeForest">Forest Teal</option>
@@ -51,12 +51,12 @@
                 <option value="custom" data-i18n="themeCustom">Your own color</option>
               </select>
               <div class="accent-swatches" id="accent-swatches" role="group" aria-labelledby="cfg-theme-label">
-                <button type="button" class="accent-swatch" data-accent="olive" data-i18n-title="themeOlive" aria-pressed="false"></button>
-                <button type="button" class="accent-swatch" data-accent="blue" data-i18n-title="themeBlue" aria-pressed="false"></button>
-                <button type="button" class="accent-swatch" data-accent="forest" data-i18n-title="themeForest" aria-pressed="false"></button>
-                <button type="button" class="accent-swatch" data-accent="charcoal" data-i18n-title="themeCharcoal" aria-pressed="false"></button>
-                <button type="button" class="accent-swatch" data-accent="vermilion" data-i18n-title="themeVermilion" aria-pressed="false"></button>
-                <button type="button" class="accent-swatch accent-swatch-custom" id="accent-swatch-custom" data-accent="custom" data-i18n-title="themeCustom" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="olive" data-i18n-title="themeOlive" data-i18n-aria-label="themeOlive" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="blue" data-i18n-title="themeBlue" data-i18n-aria-label="themeBlue" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="forest" data-i18n-title="themeForest" data-i18n-aria-label="themeForest" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="charcoal" data-i18n-title="themeCharcoal" data-i18n-aria-label="themeCharcoal" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch" data-accent="vermilion" data-i18n-title="themeVermilion" data-i18n-aria-label="themeVermilion" aria-pressed="false"></button>
+                <button type="button" class="accent-swatch accent-swatch-custom" id="accent-swatch-custom" data-accent="custom" data-i18n-title="themeCustom" data-i18n-aria-label="themeCustom" aria-pressed="false"></button>
               </div>
               <div class="accent-custom-row hidden" id="accent-custom-row">
                 <div class="accent-custom-field">
