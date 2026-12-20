@@ -774,9 +774,43 @@
             if (r > 1) anyWrapped = true;
           }
           this._estRows = anyWrapped ? nextRows : null;
-          this._estMeta = { lineCount, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx };
+          this._estMeta = { lineCount, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, candIndices: null, candMinSafe: 0 };
           return this._estRows;
         }
+      }
+
+      // Narrow width change (e.g., vertical scrollbar appearing: 1037 -> 1020px) on unchanged buffer:
+      // re-evaluate only lines that could plausibly wrap instead of rescanning all 80k short plain lines.
+      if (
+        meta &&
+        meta.lineCount === lineCount &&
+        meta.avgCharW === avgCharW &&
+        meta.useFastEstimate === useFastEstimate &&
+        meta.tabPx === tabPx &&
+        meta.contentWidth !== contentWidth &&
+        this._estDirtyLine === -1 &&
+        meta.candIndices &&
+        maxSafeChars >= meta.candMinSafe
+      ) {
+        const cands = meta.candIndices;
+        let rows = this._estRows;
+        if (rows) rows.fill(1);
+        let anyWrapped = false;
+        for (let k = 0, cn = cands.length; k < cn; k++) {
+          const i = cands[k];
+          const r = this._estimateSingleLineRows(lines[i], contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget);
+          if (r > 1) {
+            if (!rows) {
+              rows = new Uint32Array(lineCount);
+              rows.fill(1);
+            }
+            rows[i] = r;
+            anyWrapped = true;
+          }
+        }
+        this._estRows = anyWrapped ? rows : null;
+        this._estMeta = { lineCount, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, candIndices: cands, candMinSafe: meta.candMinSafe };
+        return this._estRows;
       }
 
       const metaMatch = baseMetaMatch && meta.lineCount === lineCount;
@@ -788,6 +822,8 @@
         const li = this._estDirtyLine;
         const r = this._estimateSingleLineRows(lines[li], contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget);
         this._estDirtyLine = -1;
+        meta.candIndices = null;
+        meta.candMinSafe = 0;
         if (r > 1) {
           if (!this._estRows) {
             this._estRows = new Uint32Array(lineCount);
@@ -808,8 +844,19 @@
 
       let rows = null;
       let anyWrapped = false;
+      const trackCands = useFastEstimate && lineCount >= 1000;
+      const candMinSafe = trackCands ? Math.max(1, maxSafeChars - 8) : 0;
+      const candLimit = trackCands ? Math.floor(lineCount * 0.4) : 0;
+      let candArr = trackCands ? [] : null;
       for (let i = 0; i < lineCount; i++) {
-        const r = this._estimateSingleLineRows(lines[i], contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget);
+        const line = lines[i];
+        const len = line.length;
+        const mayWrapNow = len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1 || WIDE_CHARS_TEST.test(line));
+        if (candArr && (mayWrapNow || len > candMinSafe)) {
+          if (candArr.length < candLimit) candArr.push(i);
+          else candArr = null;
+        }
+        const r = mayWrapNow ? this._estimateSingleLineRows(line, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget) : 1;
         if (r > 1) {
           if (!rows) {
             rows = new Uint32Array(lineCount);
@@ -822,7 +869,16 @@
         }
       }
       this._estRows = anyWrapped ? rows : null;
-      this._estMeta = { lineCount, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx };
+      this._estMeta = {
+        lineCount,
+        contentWidth,
+        avgCharW,
+        maxSafeChars,
+        useFastEstimate,
+        tabPx,
+        candIndices: candArr ? Uint32Array.from(candArr) : null,
+        candMinSafe: candArr ? candMinSafe : 0
+      };
       this._estDirtyLine = -1;
       return this._estRows;
     }
