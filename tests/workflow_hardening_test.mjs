@@ -1,6 +1,8 @@
 // Unit tests for GitHub Actions workflow hardening static lint checks and repo workflow structure.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,9 +13,11 @@ import {
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
   findInputInterpolationsInRun,
+  findInvokedShellScripts,
   findRerunUnsafeArtifactUploads,
   findUnguardedPwshNativeCommands,
   findUnlockedCargoCommands,
+  findUnlockedCargoCommandsInShellScript,
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
@@ -203,6 +207,11 @@ steps:
     nodeChecksJobBlock,
     /run:\s*node evals\/checks\/bug_hunt_round3_converge\.mjs\b/,
     'node-checks must run evals/checks/bug_hunt_round3_converge.mjs'
+  );
+  assert.match(
+    nodeChecksJobBlock,
+    /bash -n\b/,
+    'node-checks must run bash -n syntax check on shell scripts'
   );
   assert.match(
     nodeChecksJobBlock,
@@ -527,6 +536,79 @@ steps:
     /cargo build[^\r\n]*--release[^\r\n]*--workspace\b/,
     'package_release.ps1 must not use unified --workspace release builds that enable syki-core full in syki-cli'
   );
+
+  // build-macos job and scripts/build_mac.sh enforce --locked, [workspace.package] version parity, and Info.plist verification.
+  const buildMacosMatch = /^  build-macos:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(buildMacosMatch, 'ci.yml must define build-macos job');
+  const buildMacosBlock = buildMacosMatch[1];
+  assert.match(
+    buildMacosBlock,
+    /bash scripts\/build_mac\.sh --version "\$\{VER\}"/,
+    'build-macos must pass --version "${VER}" to scripts/build_mac.sh on v* tag pushes'
+  );
+  assert.match(
+    buildMacosBlock,
+    /\\\[workspace\\\.package\\\]/,
+    'build-macos must parse [workspace.package] from Cargo.toml on non-tag runs'
+  );
+  assert.doesNotMatch(
+    buildMacosBlock,
+    /awk -F'"' '\/\^version = "\//,
+    'build-macos must not use unscoped awk version parsing'
+  );
+  assert.match(
+    buildMacosBlock,
+    /CFBundleShortVersionString[^\r\n]*dist\/syki\.app\/Contents\/Info\.plist/,
+    'build-macos must verify CFBundleShortVersionString in dist/syki.app/Contents/Info.plist before zipping'
+  );
+
+  const macScriptPath = path.join(REPO_ROOT, 'scripts', 'build_mac.sh');
+  const macScript = fs.readFileSync(macScriptPath, 'utf8');
+  assert.match(
+    macScript,
+    /cargo build --locked -p syki-mac\b/,
+    'scripts/build_mac.sh must pass --locked to cargo build -p syki-mac'
+  );
+  assert.deepEqual(
+    findUnlockedCargoCommandsInShellScript(macScript),
+    [],
+    'scripts/build_mac.sh must not contain any unlocked cargo commands'
+  );
+  assert.match(
+    macScript,
+    /\\\[workspace\\\.package\\\]/,
+    'scripts/build_mac.sh must parse version strictly from [workspace.package]'
+  );
+  assert.doesNotMatch(
+    macScript,
+    /VERSION="0\.0\.0"/,
+    'scripts/build_mac.sh must not fall back to 0.0.0 when version is missing'
+  );
+  assert.match(
+    macScript,
+    /--version\)/,
+    'scripts/build_mac.sh must accept --version <ver>'
+  );
+  assert.match(
+    macScript,
+    /Version mismatch:/,
+    'scripts/build_mac.sh must reject mismatched --version values'
+  );
+  const bashSyntax = spawnSync('bash', ['-n', macScriptPath], { encoding: 'utf8' });
+  if (!(bashSyntax.error && bashSyntax.error.code === 'ENOENT' && process.platform === 'win32')) {
+    assert.equal(
+      bashSyntax.error,
+      undefined,
+      `bash -n failed to execute: ${bashSyntax.error?.message}`
+    );
+    assert.equal(
+      bashSyntax.status,
+      0,
+      `bash -n scripts/build_mac.sh failed: ${bashSyntax.stderr || bashSyntax.stdout}`
+    );
+  }
 
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
@@ -891,6 +973,72 @@ jobs:
   assert.equal(checkRes.ok, false);
   assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L6/);
   assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L10/);
+
+  // Invoked shell scripts are also scanned for unlocked cargo commands when repoRoot is supplied.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-wf-hardening-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts', 'unlocked_build.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        '# cargo build -p ignored-comment',
+        'cat <<EOF',
+        'cargo build -p ignored-heredoc',
+        'EOF',
+        '(cd "$ROOT_DIR" && cargo build -p syki-mac --release)',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts', 'locked_build.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        '(cd "$ROOT_DIR" && cargo build --locked -p syki-mac --release)',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const wfWithUnlockedScript = `
+jobs:
+  mac:
+    steps:
+      - name: Build macOS
+        run: |
+          if true; then
+            bash scripts/unlocked_build.sh --version "0.5.0"
+          fi
+`;
+    assert.deepEqual(findInvokedShellScripts(wfWithUnlockedScript), ['scripts/unlocked_build.sh']);
+    const unlockedScriptCheck = checkWorkflowCargoLocked(
+      [{ name: '.github/workflows/mac.yml', content: wfWithUnlockedScript }],
+      { repoRoot: tmpDir }
+    );
+    assert.equal(unlockedScriptCheck.ok, false);
+    assert.match(
+      unlockedScriptCheck.detail,
+      /\.github\/workflows\/mac\.yml -> scripts\/unlocked_build\.sh:L7/
+    );
+
+    const wfWithLockedScript = `
+jobs:
+  mac:
+    steps:
+      - name: Build macOS
+        run: ./scripts/locked_build.sh
+`;
+    assert.deepEqual(findInvokedShellScripts(wfWithLockedScript), ['scripts/locked_build.sh']);
+    const lockedScriptCheck = checkWorkflowCargoLocked(
+      [{ name: '.github/workflows/mac.yml', content: wfWithLockedScript }],
+      { repoRoot: tmpDir }
+    );
+    assert.equal(lockedScriptCheck.ok, true, lockedScriptCheck.detail);
+    assert.match(lockedScriptCheck.detail, /1 invoked shell script\(s\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 // 8. actions/upload-artifact rerun collision protection (github.run_attempt in name: or overwrite: true).
