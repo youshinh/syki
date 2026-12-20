@@ -426,20 +426,7 @@
           return false;
         }
 
-        const delta = ins.length - delLen;
-        const ends = this._fenceEnds;
-        if (delta !== 0 && ends.length > 0) {
-          let lo = 0;
-          let hi = ends.length;
-          while (lo < hi) {
-            const mid = (lo + hi) >>> 1;
-            if (ends[mid] <= editPos) lo = mid + 1;
-            else hi = mid;
-          }
-          for (let i = lo; i < ends.length; i++) {
-            ends[i] += delta;
-          }
-        }
+        this._shiftFenceEnds(editPos, ins.length - delLen);
         this._fenceVersion = nextVersion;
         this._fenceLength = nextTotalLen;
         return true;
@@ -497,22 +484,24 @@
         return false;
       }
 
-      const delta = ins.length - removedCount;
-      const ends = this._fenceEnds;
-      if (delta !== 0 && ends.length > 0) {
-        let lo = 0;
-        let hi = ends.length;
-        while (lo < hi) {
-          const mid = (lo + hi) >>> 1;
-          if (ends[mid] <= editPos) lo = mid + 1;
-          else hi = mid;
-        }
-        for (let i = lo; i < ends.length; i++) {
-          ends[i] += delta;
-        }
-      }
+      this._shiftFenceEnds(editPos, ins.length - removedCount);
       this._fenceText = newText;
       return true;
+    }
+
+    _shiftFenceEnds(editPos, delta) {
+      const ends = this._fenceEnds;
+      if (delta === 0 || !ends || ends.length === 0) return;
+      let lo = 0;
+      let hi = ends.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (ends[mid] <= editPos) lo = mid + 1;
+        else hi = mid;
+      }
+      for (let i = lo; i < ends.length; i++) {
+        ends[i] += delta;
+      }
     }
 
     // Layer 0: AST Lexical Shield (O(log F) with cached fence offsets)

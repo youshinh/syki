@@ -4,6 +4,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const __perfVoice = (typeof window !== 'undefined' && window.__sykiPreload && window.__sykiPreload.perf && window.__sykiPreload.perf.voice) || {};
   const ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
   const RMS_THRESHOLD = 0.015;
@@ -566,7 +568,6 @@
     const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
     return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
   }
-
   function formatPreflightSetupMessage(preflight, trFn) {
     const translate = typeof trFn === 'function'
       ? (key, params) => {
@@ -578,7 +579,9 @@
       const code = String(
         (preflight.reasonCode || (preflight.status && preflight.status.local && preflight.status.local.reasonCode)) || ''
       ).trim();
-      const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+      const reasonCodeKeys = _platform && typeof _platform.resolvePreflightReasonCodeKeys === 'function'
+        ? _platform.resolvePreflightReasonCodeKeys(global)
+        : {};
       if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
         const reasonKey = reasonCodeKeys[code];
         const localized = translate(reasonKey);
@@ -913,11 +916,6 @@
   const STOP_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
   const SPLIT_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg>';
 
-  function getBottomLayout() {
-    const ov = global.ChromeOverlay || (global.window && global.window.ChromeOverlay);
-    return ov && ov.bottomLayout ? ov.bottomLayout : null;
-  }
-
   function ensureStyles() {
     if (global.document.getElementById('voice-input-styles')) return;
     const style = global.document.createElement('style');
@@ -1056,7 +1054,7 @@
     indicatorStartMs = Date.now();
     updateIndicator();
     indicatorTimer = global.setInterval(updateIndicator, 1000);
-    const layout = getBottomLayout();
+    const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
     if (layout) {
       if (typeof layout.register === 'function') {
         layout.register('voice-indicator', {
@@ -1084,7 +1082,7 @@
     if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
     indicatorEl = null;
     if (hadFallback) {
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
       if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-indicator');
     }
   }
@@ -1100,7 +1098,7 @@
       pill.parentNode.removeChild(pill);
     }
     if (pill) {
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
       if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-rescue-pill');
     }
     if (ctrl) {
@@ -1184,7 +1182,7 @@
       });
       rescuePillA11y.rememberOpener();
     }
-    const layout = getBottomLayout();
+    const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
     if (layout) {
       if (typeof layout.register === 'function') {
         layout.register('voice-rescue-pill', {

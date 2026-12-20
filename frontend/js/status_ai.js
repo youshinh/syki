@@ -20,6 +20,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const TRIGGER_ID = 'stat-ai';
   const POP_ID = 'status-ai-pop';
   const POP_WIDTH = 320;
@@ -449,12 +451,13 @@
     }
 
     function getBottomLayout() {
+      if (_platform && typeof _platform.getBottomLayout === 'function') return _platform.getBottomLayout(win);
       const ov = (win && win.ChromeOverlay) || global.ChromeOverlay;
       return ov && ov.bottomLayout ? ov.bottomLayout : null;
     }
 
     function registerWithLayout() {
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
       if (!layout || typeof layout.register !== 'function') return;
       layout.register(POP_ID, {
         priority: 20,
@@ -475,7 +478,7 @@
 
     function position() {
       if (!pop || !win) return;
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
       const liveBottom = layout && typeof layout.getBottomInset === 'function' ? layout.getBottomInset() : 0;
       const rect = trigger.getBoundingClientRect();
       const box = place(rect, { width: win.innerWidth, height: win.innerHeight }, POP_WIDTH, { minBottom: liveBottom + GAP });
