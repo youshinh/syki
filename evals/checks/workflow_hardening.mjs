@@ -71,7 +71,9 @@ const CARGO_GLOBAL_VALUE_FLAGS = new Set([
   '-Z',
 ]);
 const SHELL_ENV_ASSIGN_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
-const SHELL_COMMAND_PREFIXES = new Set(['&', 'env', 'command', 'time']);
+const SHELL_COMMAND_PREFIXES = new Set(['&', 'env', 'command', 'time', 'then', 'do', 'else', 'elif', 'if', '!']);
+const SHELL_INTERPRETERS = new Set(['bash', 'sh', 'zsh', 'source', '.']);
+const SHELL_SCRIPT_EXT_RE = /\.(?:sh|bash)$/i;
 
 function leadingSpaces(line) {
   let count = 0;
@@ -460,6 +462,135 @@ function collectRunCommands(content) {
   }
 
   return commands;
+}
+
+function extractInvokedShellScript(segment) {
+  const tokens = tokenizeShellSegment(segment);
+  let idx = 0;
+  while (idx < tokens.length) {
+    const tok = tokens[idx];
+    if (SHELL_COMMAND_PREFIXES.has(tok) || SHELL_ENV_ASSIGN_RE.test(tok)) {
+      idx++;
+      continue;
+    }
+    break;
+  }
+  if (idx >= tokens.length) return null;
+
+  const rawCmd = tokens[idx];
+  const baseCmd = rawCmd.replace(/\\/g, '/').split('/').pop().toLowerCase();
+
+  let candidate = null;
+  if (SHELL_INTERPRETERS.has(baseCmd)) {
+    let skipNext = false;
+    for (let i = idx + 1; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (skipNext) {
+        skipNext = false;
+        continue;
+      }
+      if (tok === '--') {
+        candidate = tokens[i + 1] ?? null;
+        break;
+      }
+      if (tok === '-c') {
+        return null;
+      }
+      if (tok === '-o' || tok === '+o') {
+        skipNext = true;
+        continue;
+      }
+      if (tok.startsWith('-') || tok.startsWith('+')) {
+        continue;
+      }
+      candidate = tok;
+      break;
+    }
+  } else if (SHELL_SCRIPT_EXT_RE.test(rawCmd)) {
+    candidate = rawCmd;
+  }
+
+  if (!candidate || !SHELL_SCRIPT_EXT_RE.test(candidate)) return null;
+  if (candidate.startsWith('/') || candidate.startsWith('$') || candidate.startsWith('~')) return null;
+
+  const normalized = candidate.replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!normalized || normalized.startsWith('../') || normalized.includes('/../')) return null;
+  return normalized;
+}
+
+export function findInvokedShellScripts(content) {
+  const scripts = [];
+  const seen = new Set();
+  for (const { text } of collectRunCommands(content)) {
+    for (const segment of splitShellSegments(text)) {
+      const scriptPath = extractInvokedShellScript(segment);
+      if (scriptPath && !seen.has(scriptPath)) {
+        seen.add(scriptPath);
+        scripts.push(scriptPath);
+      }
+    }
+  }
+  return scripts;
+}
+
+export function findUnlockedCargoCommandsInShellScript(content) {
+  const lines = content.split(/\r?\n/);
+  const violations = [];
+  let heredocDelimiter = null;
+  let heredocStripTabs = false;
+  let startLine = null;
+  let parts = [];
+
+  const flush = () => {
+    if (parts.length === 0) return;
+    const text = parts.join(' ');
+    for (const segment of splitShellSegments(text)) {
+      const hit = inspectCargoSegment(segment);
+      if (hit) {
+        violations.push({ line: startLine, subcommand: hit.subcommand, command: hit.command });
+      }
+    }
+    startLine = null;
+    parts = [];
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    if (heredocDelimiter !== null) {
+      const checkLine = heredocStripTabs ? rawLine.replace(/^\t+/, '') : rawLine;
+      if (checkLine === heredocDelimiter) {
+        heredocDelimiter = null;
+        heredocStripTabs = false;
+      }
+      continue;
+    }
+
+    const trimmed = rawLine.trim();
+    if (!trimmed || (parts.length === 0 && trimmed.startsWith('#'))) {
+      continue;
+    }
+
+    if (startLine === null) startLine = i + 1;
+    const contMatch = /^(.*?)\\\s*$/.exec(trimmed);
+    if (contMatch) {
+      parts.push(contMatch[1].trim());
+      continue;
+    }
+
+    parts.push(trimmed);
+    const fullCmd = parts.join(' ');
+    const heredocMatch = /<<(-?)\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_][A-Za-z0-9_]*))/.exec(
+      stripYamlComment(fullCmd)
+    );
+    flush();
+    if (heredocMatch) {
+      heredocStripTabs = heredocMatch[1] === '-';
+      heredocDelimiter = heredocMatch[2] ?? heredocMatch[3] ?? heredocMatch[4];
+    }
+  }
+  flush();
+
+  return violations;
 }
 
 export function findUnlockedCargoCommands(content) {
@@ -854,22 +985,47 @@ export function checkWorkflowPwshNativeErrorHandling(workflows) {
   };
 }
 
-export function checkWorkflowCargoLocked(workflows) {
+export function checkWorkflowCargoLocked(workflows, options = {}) {
   if (workflows.length === 0) {
     return { ok: false, status: 'fail', detail: 'no workflow files found under .github/workflows' };
   }
+  const repoRoot = options.repoRoot ? path.resolve(options.repoRoot) : null;
   const hits = [];
+  let inspectedScripts = 0;
+  const scriptCache = new Map();
+
   for (const wf of workflows) {
     for (const v of findUnlockedCargoCommands(wf.content)) {
       hits.push(`${wf.name}:L${v.line} (${v.command})`);
     }
+    if (repoRoot) {
+      for (const scriptRelPath of findInvokedShellScripts(wf.content)) {
+        const fullPath = path.resolve(repoRoot, scriptRelPath);
+        const relCheck = path.relative(repoRoot, fullPath);
+        if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) continue;
+        if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) continue;
+
+        let scriptViolations = scriptCache.get(scriptRelPath);
+        if (!scriptViolations) {
+          inspectedScripts++;
+          const scriptContent = fs.readFileSync(fullPath, 'utf8');
+          scriptViolations = findUnlockedCargoCommandsInShellScript(scriptContent);
+          scriptCache.set(scriptRelPath, scriptViolations);
+        }
+        for (const v of scriptViolations) {
+          hits.push(`${wf.name} -> ${scriptRelPath}:L${v.line} (${v.command})`);
+        }
+      }
+    }
   }
+  const scriptSuffix =
+    inspectedScripts > 0 ? ` and ${inspectedScripts} invoked shell script(s)` : '';
   return {
     ok: hits.length === 0,
     status: hits.length === 0 ? 'pass' : 'fail',
     detail:
       hits.length === 0
-        ? `all dependency-resolving cargo commands use --locked or --frozen across ${workflows.length} workflow(s)`
+        ? `all dependency-resolving cargo commands use --locked or --frozen across ${workflows.length} workflow(s)${scriptSuffix}`
         : `unlocked cargo command(s): ${hits.join(', ')}`,
   };
 }
@@ -1029,7 +1185,7 @@ export function runWorkflowHardeningChecks(repoRoot) {
     'ci.workflows_top_level_read_only': checkWorkflowTopLevelReadOnly(workflows),
     'ci.workflows_sha_pinned_actions': checkWorkflowShaPinnedActions(workflows),
     'ci.workflows_pwsh_native_error_handling': checkWorkflowPwshNativeErrorHandling(workflows),
-    'ci.workflows_cargo_locked': checkWorkflowCargoLocked(workflows),
+    'ci.workflows_cargo_locked': checkWorkflowCargoLocked(workflows, { repoRoot }),
     'ci.workflows_artifact_rerun_safe': checkWorkflowArtifactRerunSafe(workflows),
   };
 }

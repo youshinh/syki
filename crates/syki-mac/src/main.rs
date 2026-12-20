@@ -418,7 +418,7 @@ mod mac {
         }
     }
 
-    fn param_at<'a>(params: &'a Value, idx: usize) -> Option<&'a Value> {
+    fn param_at(params: &Value, idx: usize) -> Option<&Value> {
         params.as_array().and_then(|a| a.get(idx))
     }
 

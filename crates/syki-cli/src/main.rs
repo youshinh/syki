@@ -458,11 +458,7 @@ fn dispatch_subcommand(cmd: &str, args: &[String]) -> Result<(), String> {
                     return Ok(());
                 }
                 let store = JsonConfigStore::new(env.data_dir.join("config.json"));
-                let raw = store.load_raw().map_err(|e| e.to_string())?;
-                let mut obj: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-                syki_core::storage::config::set_config_value(&mut obj, key, parsed_val)?;
-                let next = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
-                store.save_raw(&next).map_err(|e| e.to_string())?;
+                store.update_key(key, parsed_val)?;
                 println!("{}", json!({ "ok": true, "key": key }));
                 Ok(())
             }
@@ -1142,5 +1138,33 @@ mod tests {
             "SYKI_CLI_STARTUP_MS=0.1235"
         );
         assert_eq!(format_cli_startup_timing(4.5), "SYKI_CLI_STARTUP_MS=4.5000");
+    }
+
+    #[test]
+    fn offline_config_set_fails_closed_on_malformed_config_json() {
+        let root = std::env::temp_dir().join(format!(
+            "syki_cli_malformed_cfg_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let cfg_path = root.join("config.json");
+        let original = "{malformed-json";
+        std::fs::write(&cfg_path, original).expect("write malformed config");
+
+        let store = JsonConfigStore::new(&cfg_path);
+        let err = store
+            .update_key("general.language", json!("en"))
+            .expect_err("offline config set must fail closed on malformed config.json");
+        assert!(err.contains("parse"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&cfg_path).expect("read original"),
+            original
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

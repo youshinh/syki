@@ -204,12 +204,21 @@
       case 'host:flushSession':
       case 'host:flush': {
         const isClose = !!(p && p.close === true);
-        const sendCloseAck = () => {
-          if (!isClose) return;
+        const hideToken =
+          !isClose && p && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0
+            ? p.token
+            : 0;
+        const isHide = hideToken > 0;
+        const sendAck = () => {
+          if (!isClose && !isHide) return;
           const wv = webview || (win && win.chrome && win.chrome.webview);
           if (wv && typeof wv.postMessage === 'function') {
             try {
-              wv.postMessage({ __host_close_ack: true });
+              if (isClose) {
+                wv.postMessage({ __host_close_ack: true });
+              } else if (isHide) {
+                wv.postMessage({ __host_hide_ack: true, token: hideToken });
+              }
             } catch (_) {}
           }
         };
@@ -218,14 +227,14 @@
           try {
             res = win.__sykiBeforeQuit(p);
           } catch (_) {
-            sendCloseAck();
+            sendAck();
             break;
           }
-          if (isClose) {
-            Promise.resolve(res).then(sendCloseAck, sendCloseAck);
+          if (isClose || isHide) {
+            Promise.resolve(res).then(sendAck, sendAck);
           }
         } else {
-          sendCloseAck();
+          sendAck();
         }
         break;
       }

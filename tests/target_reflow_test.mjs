@@ -13,6 +13,7 @@ const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), '
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
+const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
 
 function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -22,6 +23,7 @@ const cleanTokens = stripComments(tokensCss);
 const cleanChrome = stripComments(chromeCss);
 const cleanStyle = stripComments(styleCss);
 const cleanPanels = stripComments(panelsCss);
+const cleanModals = stripComments(modalsCss);
 
 // 1. Safari 15.6 / macOS 10.15 compatibility guardrails (no @container, :has(), color-mix())
 for (const [name, content] of [
@@ -29,6 +31,7 @@ for (const [name, content] of [
   ['chrome.css', cleanChrome],
   ['style.css', cleanStyle],
   ['panels.css', cleanPanels],
+  ['modals.css', cleanModals],
 ]) {
   assert.ok(!/@container\b/i.test(content), `${name} must not use @container (Safari 15.6 compat)`);
   assert.ok(!/:has\(/i.test(content), `${name} must not use :has() (Safari 15.6 compat)`);
@@ -156,8 +159,6 @@ assert.match(
 );
 
 // 7. Responsive overflow menus, floating toast, narrow #header-title, and stacked .ai-tier-tabs
-const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
-const cleanModals = stripComments(modalsCss);
 assert.match(
   cleanChrome,
   /@media\s*\(max-width:\s*900px\)\s*\{[\s\S]*?#header-title\s*\{[^}]*min-width:\s*140px/s,
@@ -403,6 +404,73 @@ assert.match(
   cleanStyle,
   /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?#status-bar\s+#stat-recording\s+\.rec-mode,\s*#status-bar\s+#stat-recording\s+\.rec-warn\s*\{[^}]*min-width:\s*0[^}]*max-width:\s*100%[^}]*overflow-wrap:\s*anywhere/s,
   'style.css must allow .rec-mode and .rec-warn to shrink and wrap below 520px'
+);
+
+// 16. Settings modal short-viewport reflow (@media (max-height: 420px)) (WCAG 2.2 SC 1.4.10, C31/C32)
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.modal-card\s*\{[^}]*height:\s*auto[^}]*max-height:\s*calc\(100vh\s*-\s*16px\)[^}]*max-height:\s*calc\(100dvh\s*-\s*16px\)[^}]*overflow-x:\s*hidden[^}]*overflow-y:\s*auto[^}]*scroll-padding-bottom:/s,
+  'modals.css must make #settings-modal .modal-card a vertical scroll container with scroll-padding-bottom below 420px height'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.modal-body,\s*#settings-modal\s+\.modal-body\.tab-shortcuts-active\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*overflow:\s*visible/s,
+  'modals.css must let #settings-modal .modal-body and .tab-shortcuts-active flow inside .modal-card below 420px height'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.shortcuts-table-wrap\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*overflow-y:\s*visible/s,
+  'modals.css must prevent .shortcuts-table-wrap from collapsing below 420px height'
+);
+assert.match(
+  cleanModals,
+  /@media\s*\(max-height:\s*420px\)\s*\{[\s\S]*?#settings-modal\s+\.modal-footer\.settings-modal-footer\s*\{[^}]*position:\s*sticky[^}]*bottom:\s*0[^}]*min-height:\s*0[^}]*background:\s*var\(--sheet\)/s,
+  'modals.css must pin #settings-modal .modal-footer.settings-modal-footer as a compact sticky footer below 420px height'
+);
+
+// 17. PII settings dictionary remove button and confirm preview toggle target sizes (WCAG 2.2 SC 2.5.8 / C42)
+assert.ok(
+  !/\.pii-dict-item-remove\s*\{[^}]*(?:width:\s*18px|height:\s*18px)/s.test(cleanStyle),
+  '.pii-dict-item-remove must not clamp width or height to 18px'
+);
+assert.match(
+  cleanStyle,
+  /\.pii-dict-item-remove\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.pii-dict-item-remove must set width, height, min-width, and min-height to var(--target-min)'
+);
+assert.match(
+  cleanModals,
+  /#btn-pii-confirm-preview-toggle\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  'modals.css #btn-pii-confirm-preview-toggle must set min-width and min-height to var(--target-min)'
+);
+const piiConfirmModalHtml = readFileSync(path.join(repoRoot, 'frontend/partials/pii-confirm-modal.html'), 'utf8');
+const previewToggleTag = piiConfirmModalHtml.match(/<button\b[^>]*id="btn-pii-confirm-preview-toggle"[^>]*>/);
+assert.ok(previewToggleTag, 'pii-confirm-modal.html must contain #btn-pii-confirm-preview-toggle');
+assert.ok(
+  !/\bstyle\s*=/i.test(previewToggleTag[0]),
+  '#btn-pii-confirm-preview-toggle must not use an inline style attribute that overrides min target height'
+);
+
+// 18. Interactive floating toast narrow-viewport reflow and 24px minimum action target size (WCAG 2.2 SC 1.4.10 / SC 2.5.8)
+assert.match(
+  cleanStyle,
+  /\.floating-toast\.floating-toast-interactive\s*\{[^}]*flex-wrap:\s*wrap[^}]*max-height:\s*calc\(100vh\s*-\s*24px\)[^}]*overflow-y:\s*auto/s,
+  'style.css must enable flex-wrap: wrap, max-height: calc(100vh - 24px), and overflow-y: auto on .floating-toast.floating-toast-interactive'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast-text\s*\{[^}]*flex:\s*1\s+1\s+160px[^}]*min-width:\s*0/s,
+  'style.css must give .floating-toast-text a flexible basis with min-width: 0'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast-actions\s*\{[^}]*flex-wrap:\s*wrap[^}]*max-width:\s*100%/s,
+  'style.css must enable flex-wrap: wrap and max-width: 100% on .floating-toast-actions'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast-action\s*\{[^}]*min-width:\s*var\(--target-min,\s*24px\)[^}]*min-height:\s*var\(--target-min,\s*24px\)/s,
+  'style.css must set min-width and min-height to var(--target-min, 24px) on .floating-toast-action'
 );
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

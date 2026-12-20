@@ -1179,6 +1179,19 @@ impl PolicyDecisionEngine {
         self.audit_log.iter().cloned().collect()
     }
 
+    pub fn record_trust_persist_error(
+        &mut self,
+        subject: impl Into<String>,
+        err: &str,
+    ) -> PolicyDecision {
+        self.record(
+            PolicyVerdict::Deny,
+            "trust.persist.failed",
+            format!("failed to persist trust registry: {err}"),
+            subject,
+        )
+    }
+
     pub fn registry(&self) -> &TrustRegistry {
         &self.registry
     }

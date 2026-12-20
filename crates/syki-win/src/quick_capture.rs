@@ -303,6 +303,7 @@ enum VisionOcrErrorKind {
     Auth,
     RateLimit,
     Network,
+    LocalModel,
     Provider,
 }
 
@@ -340,6 +341,20 @@ fn classify_vision_ocr_error(raw: &str) -> VisionOcrErrorKind {
         ],
     ) {
         return VisionOcrErrorKind::RateLimit;
+    }
+    if contains_any(
+        &lower,
+        &[
+            "gguf",
+            "model not found",
+            "model not installed",
+            "runtime not found",
+            "local model",
+        ],
+    ) || (lower.contains("llama-server")
+        && contains_any(&lower, &["not found", "missing", "not installed"]))
+    {
+        return VisionOcrErrorKind::LocalModel;
     }
     if contains_any(
         &lower,
@@ -390,6 +405,12 @@ fn format_vision_ocr_error(
         }
         (UiLocale::En, VisionOcrErrorKind::Network) => {
             "> ⚠️ OCR failed (Network): Check your connection and endpoint."
+        }
+        (UiLocale::Ja, VisionOcrErrorKind::LocalModel) => {
+            "> ⚠️ OCR失敗（ローカルモデル）: ローカルモデルとランタイムの導入を確認してください"
+        }
+        (UiLocale::En, VisionOcrErrorKind::LocalModel) => {
+            "> ⚠️ OCR failed (Local model): Check that the local model and runtime are installed."
         }
         (UiLocale::Ja, VisionOcrErrorKind::Provider) => {
             "> ⚠️ OCR失敗（プロバイダエラー）: Visionモデルの応答を確認してください"
@@ -461,6 +482,7 @@ fn classify_transcription_error(raw: &str) -> TranscriptionErrorKind {
         VisionOcrErrorKind::Auth => TranscriptionErrorKind::Auth,
         VisionOcrErrorKind::RateLimit => TranscriptionErrorKind::RateLimit,
         VisionOcrErrorKind::Network => TranscriptionErrorKind::Network,
+        VisionOcrErrorKind::LocalModel => TranscriptionErrorKind::LocalModel,
         VisionOcrErrorKind::Provider => TranscriptionErrorKind::Provider,
     }
 }
@@ -1830,92 +1852,10 @@ struct DrawItemStruct {
     item_data: usize,
 }
 
-fn json_str_field(obj: Option<&serde_json::Map<String, serde_json::Value>>, key: &str) -> String {
-    obj.and_then(|m| m.get(key))
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("")
-        .to_string()
-}
-
-fn is_loopback_api_host(normalized_host: &str) -> bool {
-    let bare_host = if let Some(rest) = normalized_host.strip_prefix("[::1]") {
-        if rest.is_empty() {
-            "[::1]"
-        } else if let Some(port) = rest.strip_prefix(':') {
-            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
-                "[::1]"
-            } else {
-                return false;
-            }
-        } else {
-            return false;
-        }
-    } else {
-        match normalized_host.split_once(':') {
-            Some((h, port)) => {
-                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                    return false;
-                }
-                h
-            }
-            None => normalized_host,
-        }
-    };
-    matches!(bare_host, "localhost" | "127.0.0.1" | "[::1]")
-}
-
 fn resolve_vision_ocr_config(val: &serde_json::Value) -> Option<(crate::llm::LlmConfig, String)> {
-    let vision_obj = val.get("vision").and_then(|v| v.as_object())?;
-    let provider = json_str_field(Some(vision_obj), "provider");
-    let base_url = json_str_field(Some(vision_obj), "baseUrl");
-    let model = json_str_field(Some(vision_obj), "model");
-    let api_key = json_str_field(Some(vision_obj), "apiKey");
-    if provider.is_empty() && base_url.is_empty() && model.is_empty() && api_key.is_empty() {
-        return None;
-    }
-
-    let mut cfg = crate::llm::LlmConfig {
-        provider,
-        base_url,
-        model,
-        api_key,
-        ..Default::default()
-    };
-
-    let vision_host = crate::llm::normalize_api_host(&cfg.resolved_base_url());
-
-    if cfg.api_key.is_empty() {
-        let text_obj = val.get("text").and_then(|v| v.as_object());
-        let text_api_key = json_str_field(text_obj, "apiKey");
-        if !text_api_key.is_empty() {
-            let text_cfg = crate::llm::LlmConfig {
-                provider: json_str_field(text_obj, "provider"),
-                base_url: json_str_field(text_obj, "baseUrl"),
-                ..Default::default()
-            };
-            let text_host = crate::llm::normalize_api_host(&text_cfg.resolved_base_url());
-            if vision_host.is_some() && vision_host == text_host {
-                cfg.api_key = text_api_key;
-            }
-        }
-    }
-
-    let is_local = vision_host.as_deref().is_some_and(is_loopback_api_host);
-    if cfg.api_key.is_empty() && !is_local {
-        return None;
-    }
-
-    let prompt = vision_obj
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("Transcribe the content of this image into structured Markdown.")
-        .to_string();
-
-    Some((cfg, prompt))
+    let resolved =
+        crate::llm::resolve_vision_ocr_config(val, crate::llm::VisionOcrConfigMode::QuickCapture)?;
+    Some((resolved.cfg, resolved.prompt))
 }
 
 fn load_vision_ocr_config(data_dir: &Path) -> Option<(crate::llm::LlmConfig, String)> {
@@ -2172,6 +2112,7 @@ where
 
     if let (Some((llm_cfg, prompt)), false) = (vision_cfg, ocr_jobs.is_empty()) {
         let target_path = scrap_path.clone();
+        let data_dir_owned = data_dir.to_path_buf();
         let sender_cloned = event_sender.cloned();
         std::thread::spawn(move || {
             run_vision_ocr_jobs_parallel(
@@ -2179,7 +2120,15 @@ where
                 &target_path,
                 locale,
                 sender_cloned.as_ref(),
-                |b64| crate::llm::query_vision_sync(&prompt, b64, "image/png", &llm_cfg),
+                |b64| {
+                    crate::llm::query_vision_sync_with_data_dir(
+                        &prompt,
+                        b64,
+                        "image/png",
+                        &llm_cfg,
+                        Some(&data_dir_owned),
+                    )
+                },
             );
         });
     }
@@ -5387,6 +5336,100 @@ mod tests {
             classify_vision_ocr_error("HTTP 500 internal server error"),
             VisionOcrErrorKind::Provider
         );
+        assert_eq!(
+            classify_vision_ocr_error(
+                "syki-lite GGUF model not found for 'syki-lite-v5'. Place syki-lite-v3-Q4_K_M.gguf in <data_dir>/models."
+            ),
+            VisionOcrErrorKind::LocalModel
+        );
+        assert_eq!(
+            classify_vision_ocr_error(
+                "llama-server.exe not found. Enable syki-decision/syki-ghost once or place llama-server.exe in <data_dir>/runtime."
+            ),
+            VisionOcrErrorKind::LocalModel
+        );
+
+        let ja_msg = format_vision_ocr_error(
+            UiLocale::Ja,
+            VisionOcrErrorKind::LocalModel,
+            Some("./assets/capture.png"),
+        );
+        let en_msg = format_vision_ocr_error(
+            UiLocale::En,
+            VisionOcrErrorKind::LocalModel,
+            Some("./assets/capture.png"),
+        );
+        assert!(ja_msg.contains("ローカルモデル"));
+        assert!(ja_msg.contains("syki-cli ocr run \"./assets/capture.png\""));
+        assert!(en_msg.contains("Local model"));
+        assert!(en_msg.contains("syki-cli ocr run \"./assets/capture.png\""));
+        assert!(!en_msg.contains("llama-server"));
+        assert!(!en_msg.contains("http://"));
+    }
+
+    #[test]
+    fn submit_quick_capture_local_vision_uses_data_dir_and_surfaces_localized_local_model_error() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-qc-local-ocr-{nanos}"));
+        let scrap_dir = dir.join("scraps");
+        let models_dir = dir.join("models");
+        std::fs::create_dir_all(&scrap_dir).unwrap();
+        std::fs::create_dir_all(&models_dir).unwrap();
+        std::fs::write(
+            models_dir.join(crate::lite_sidecar::LITE_V5_MODEL_FILE),
+            b"dummy-gguf",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("config.json"),
+            serde_json::json!({
+                "general": { "language": "en" },
+                "scrap": { "dir": scrap_dir.to_string_lossy() },
+                "vision": {
+                    "baseUrl": crate::lite_sidecar::LITE_PRESET_BASE_URL,
+                    "model": "syki-lite-v5",
+                    "apiKey": ""
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+        let saved_path = submit_quick_capture_with_snapshots(&dir, "local ocr check", &[png], None)
+            .expect("submit should succeed")
+            .expect("scrap file path");
+
+        let mut content = String::new();
+        for _ in 0..100 {
+            content = std::fs::read_to_string(&saved_path).unwrap_or_default();
+            if content.contains("OCR failed (Local model)") {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(
+            content.contains("> ⚠️ OCR failed (Local model): Check that the local model and runtime are installed."),
+            "expected localized LocalModel error in scrap note, got:\n{content}"
+        );
+        assert!(
+            content.contains("syki-cli ocr run \""),
+            "expected sanitized CLI retry hint in scrap note, got:\n{content}"
+        );
+        assert!(
+            !content.contains("llama-server"),
+            "raw runtime binary name must not leak into scrap note:\n{content}"
+        );
+        assert!(
+            !content.contains("syki-lite://"),
+            "raw endpoint URL must not leak into scrap note:\n{content}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -6506,6 +6549,32 @@ mod tests {
 
         // Missing config.json -> None.
         assert!(load_vision_ocr_config(&dir).is_none());
+
+        // Managed local vision model (syki-lite) is accepted keyless without borrowing text.apiKey.
+        let local_val = serde_json::json!({
+            "vision": {
+                "baseUrl": "syki-lite://local",
+                "model": "syki-lite-v5",
+                "apiKey": ""
+            },
+            "text": {
+                "baseUrl": "https://api.openai.com/v1",
+                "apiKey": "sk-openai-secret"
+            }
+        });
+        let (local_cfg, _) = resolve_vision_ocr_config(&local_val)
+            .expect("syki-lite should resolve in Quick Capture");
+        assert!(local_cfg.api_key.is_empty());
+
+        // Unsupported managed local target (syki-decision) is rejected in Quick Capture.
+        let decision_val = serde_json::json!({
+            "vision": {
+                "baseUrl": "syki-decision://local",
+                "model": "syki-decision",
+                "apiKey": ""
+            }
+        });
+        assert!(resolve_vision_ocr_config(&decision_val).is_none());
 
         // Same-host config on disk -> Some with borrowed key.
         std::fs::write(

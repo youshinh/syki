@@ -248,8 +248,67 @@ for (const [label, selRe] of [
   ['.print-input', /\.print-input\s*\{[^}]*outline:\s*none/s],
   ['.lesson-note/.lesson-rule-input', /\.lesson-note[^{]*\{[^}]*outline:\s*none/s],
   ['#settings-modal .form-group input:focus', /#settings-modal\s+\.form-group\s+input:focus[^{]*\{[^}]*outline:\s*none/s],
+  ['.overflow-menu-item:focus-visible', /\.overflow-menu-item:focus(?:-visible)?[^{]*\{[^}]*outline:\s*none/s],
 ]) {
   assert.ok(!selRe.test(cleanStyleCss), `style.css must not suppress focus outline with outline: none on ${label}`);
+}
+
+function assertNoAccentFocusTokens(name, cleanCss) {
+  for (const m of cleanCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
+    const sel = m[1].trim().replace(/\s+/g, ' ');
+    if (!/(?::focus(?:-visible|-within)?|\.settings-focus-highlight)\b/i.test(sel)) continue;
+    for (const rawDecl of m[2].split(';')) {
+      const idx = rawDecl.indexOf(':');
+      if (idx === -1) continue;
+      const prop = rawDecl.slice(0, idx).trim().toLowerCase();
+      const val = rawDecl.slice(idx + 1).trim();
+      if (prop === 'outline' || prop === 'outline-color' || prop === 'border-color') {
+        assert.ok(
+          !/--accent-(?:color|hover)\b/i.test(val),
+          `${name} focus rule "${sel}" must not reference --accent-color or --accent-hover in "${prop}: ${val}" (use var(--focus-ring))`,
+        );
+      }
+    }
+  }
+}
+
+for (const [name, clean] of [
+  ['chrome.css', cleanChromeCss],
+  ['modals.css', cleanModalsCss],
+  ['panels.css', cleanPanelsCss],
+  ['style.css', cleanStyleCss],
+  ['image_draw.js', stripComments(imageDrawCss)],
+]) {
+  assertNoAccentFocusTokens(name, clean);
+}
+
+// Negative self-test: verify the focus-ring guardrail rejects --accent-color and --accent-hover on focus selectors.
+for (const badCss of [
+  '.example:focus-visible { outline: 2px solid var(--accent-color); }',
+  '.example:focus-within { outline: 2px solid var(--accent-hover); }',
+  '.example:focus-visible { border-color: var(--accent-color); }',
+  '.settings-focus-highlight { outline: 2px solid var(--accent-color); }',
+]) {
+  assert.throws(
+    () => assertNoAccentFocusTokens('negative-test.css', badCss),
+    /must not reference --accent-color or --accent-hover/,
+    `assertNoAccentFocusTokens must reject: ${badCss}`,
+  );
+}
+
+for (const [label, re] of [
+  ['#editor-pane:focus-within', /#editor-pane:focus-within\s*,\s*#secondary-editor-pane:focus-within\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.floating-toast-action:focus-visible', /\.floating-toast-action:focus-visible\s*,\s*\.floating-toast-close:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.settings-focus-highlight', /\.settings-focus-highlight\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.overflow-menu-item:focus-visible', /\.overflow-menu-item:focus\s*,\s*\.overflow-menu-item:focus-visible\s*\{[^}]*border-color:\s*transparent[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.menu-item:focus-visible', /\.menu-item:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.submenu-item:focus-visible', /\.submenu-item:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['details.settings-section > summary:focus-visible', /details\.settings-section\s*>\s*summary:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.hint-toggle:focus-visible', /\.hint-toggle:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['.accent-swatch:focus-visible', /\.accent-swatch:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+  ['button.inline-prompt-badge:focus-visible', /button\.inline-prompt-badge:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
+]) {
+  assert.ok(re.test(cleanStyleCss), `style.css must style ${label} with 2px solid var(--focus-ring)`);
 }
 assert.ok(
   !/#cfg-settings-search:focus\s*\{[^}]*outline:\s*none/s.test(cleanModalsCss),
@@ -692,9 +751,9 @@ for (const look of LOOKS) {
     }
     check(`${id} --switch-thumb on --switch-track`, contrastOver(t['--switch-thumb'], t['--switch-track']), 3.0);
 
-    // Req 6: Focus ring and active split-pane bar >= 3:1 against editor, modal, input, and field surfaces
+    // Req 6: Focus ring and active split-pane bar >= 3:1 against editor, modal, input, field, and context menu surfaces
     assert.strictEqual(t['--pane-focus'], t['--focus-ring'], `${id} --pane-focus must equal --focus-ring`);
-    for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
+    for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field', '--bg-context', '--bg-context-hover']) {
       check(`${id} --focus-ring on ${surfaceTok}`, contrastOver(t['--focus-ring'], t[surfaceTok]), 3.0);
     }
 
@@ -885,9 +944,10 @@ for (const look of LOOKS) {
     check(`custom ${look}/${hex} context-menu hover/focus shortcut (--text-active on --bg-context-hover)`, contrastOver(baseTokens['--text-active'], ct['--bg-context-hover']), 4.5);
     check(`custom ${look}/${hex} quick-pick active/hover desc (--text-soft on --accent-active-bg)`, contrastOver(baseTokens['--text-soft'], ct['--accent-active-bg']), 4.5);
     const focusColor = look === 'paper' ? ct['--accent-hover'] : ct['--accent-label'];
-    for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field']) {
+    for (const surfaceTok of ['--bg-editor', '--bg-modal', '--bg-input', '--bg-field', '--bg-context']) {
       check(`custom ${look}/${hex} --focus-ring on ${surfaceTok}`, contrastOver(focusColor, baseTokens[surfaceTok]), 3.0);
     }
+    check(`custom ${look}/${hex} --focus-ring on --bg-context-hover`, contrastOver(focusColor, ct['--bg-context-hover']), 3.0);
     for (const resTok of ['--result-open', '--result-body', '--result-close']) {
       assert.ok(/^#[0-9a-f]{6}$/.test(ct[resTok]), `custom ${look}/${hex} must output hex ${resTok}`);
       check(`custom ${look}/${hex} ${resTok} on --bg-editor`, contrastOver(ct[resTok], baseTokens['--bg-editor']), 3.0);

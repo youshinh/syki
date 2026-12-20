@@ -466,6 +466,7 @@ function createPiiSandbox(lang, opts = {}) {
       setItem: (k, v) => { store[k] = String(v); }
     };
 
+    let activeElement = null;
     function makeNode(tag, id = '') {
       const listeners = {};
       const attrs = {};
@@ -477,16 +478,36 @@ function createPiiSandbox(lang, opts = {}) {
         value: '',
         checked: false,
         disabled: false,
+        inert: false,
         style: {},
         children: [],
         set innerHTML(v) { if (v === '') node.children = []; },
         get innerHTML() { return ''; },
         setAttribute: (k, v) => { attrs[k] = String(v); },
         getAttribute: (k) => (k in attrs ? attrs[k] : null),
+        removeAttribute: (k) => { delete attrs[k]; },
         appendChild: (c) => { node.children.push(c); return c; },
+        querySelectorAll: (sel) => {
+          const out = [];
+          const walk = (n) => {
+            for (const c of n.children || []) {
+              const clsList = String(c.className || '').split(/\s+/).filter(Boolean);
+              if (
+                (sel.startsWith('.') && clsList.includes(sel.slice(1))) ||
+                (!sel.startsWith('.') && c.tagName === sel.toUpperCase())
+              ) {
+                out.push(c);
+              }
+              walk(c);
+            }
+          };
+          walk(node);
+          return out;
+        },
         addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
+        dispatch: (ev) => { (listeners[ev] || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
         click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
-        focus: () => {}
+        focus: () => { activeElement = node; }
       };
       return node;
     }
@@ -505,8 +526,15 @@ function createPiiSandbox(lang, opts = {}) {
       'cfg-pii-dict-term': makeNode('input', 'cfg-pii-dict-term'),
       'cfg-pii-dict-category': makeNode('select', 'cfg-pii-dict-category'),
       'btn-cfg-pii-dict-add': makeNode('button', 'btn-cfg-pii-dict-add'),
-      'cfg-pii-dict-list': makeNode('div', 'cfg-pii-dict-list')
+      'cfg-pii-dict-list': makeNode('div', 'cfg-pii-dict-list'),
+      'pii-filter-local-box': makeNode('div', 'pii-filter-local-box'),
+      'btn-pii-filter-install': makeNode('button', 'btn-pii-filter-install'),
+      'btn-pii-filter-cancel': makeNode('button', 'btn-pii-filter-cancel'),
+      'btn-pii-filter-remove': makeNode('button', 'btn-pii-filter-remove')
     };
+    els['pii-filter-local-box'].appendChild(els['btn-pii-filter-install']);
+    els['pii-filter-local-box'].appendChild(els['btn-pii-filter-cancel']);
+    els['pii-filter-local-box'].appendChild(els['btn-pii-filter-remove']);
     els['cfg-pii-dict-category'].value = 'project';
 
     const ctx = {
@@ -517,21 +545,24 @@ function createPiiSandbox(lang, opts = {}) {
       window: { PiiMasker, localStorage },
       t: makeT('en'),
       Array,
-      String
+      String,
+      Math,
+      Boolean
     };
     vm.createContext(ctx);
     vm.runInContext(
-      'let piiMaskUiBound = false; let pendingPiiDictionary = [];\n' +
+      'let piiMaskUiBound = false; let pendingPiiDictionary = []; let piiFilterDownloading = false; let piiFilterRemoving = false;\n' +
       fnRenderDict + '\n' + fnAddDict + '\n' + fnApplyDetails + '\n' + fnSync +
-      '\nthis.syncPiiMaskSettingsUi = syncPiiMaskSettingsUi; this.getPending = () => pendingPiiDictionary;',
+      '\nthis.syncPiiMaskSettingsUi = syncPiiMaskSettingsUi; this.renderPiiDictionaryList = renderPiiDictionaryList; this.applyPiiMaskDetailsState = applyPiiMaskDetailsState; this.getPending = () => pendingPiiDictionary; this.setFilterState = (dl, rm) => { piiFilterDownloading = dl; piiFilterRemoving = rm; };',
       ctx
     );
 
     ctx.syncPiiMaskSettingsUi();
     assert.equal(els['cfg-pii-dict-list'].children.length, 1);
     assert.equal(els['cfg-pii-dict-list'].children[0].className, 'pii-dict-empty');
+    assert.equal(els['cfg-pii-dict-list'].getAttribute('role'), null, 'empty dictionary omits role="list"');
 
-    // Add two terms
+    // Add three terms
     els['cfg-pii-dict-term'].value = 'Project Apollo';
     els['cfg-pii-dict-category'].value = 'project';
     els['btn-cfg-pii-dict-add'].click();
@@ -540,16 +571,69 @@ function createPiiSandbox(lang, opts = {}) {
     els['cfg-pii-dict-category'].value = 'custom';
     els['btn-cfg-pii-dict-add'].click();
 
-    assert.equal(els['cfg-pii-dict-list'].children.length, 2);
+    els['cfg-pii-dict-term'].value = 'SecretCode';
+    els['cfg-pii-dict-category'].value = 'id';
+    els['btn-cfg-pii-dict-add'].click();
+
+    assert.equal(els['cfg-pii-dict-list'].getAttribute('role'), 'list', 'populated dictionary sets role="list"');
+    assert.equal(els['cfg-pii-dict-list'].children.length, 3);
     assert.deepEqual(ctx.getPending(), [
       { term: 'Project Apollo', category: 'project' },
-      { term: 'InternalWidget', category: 'custom' }
+      { term: 'InternalWidget', category: 'custom' },
+      { term: 'SecretCode', category: 'id' }
     ]);
 
-    // Remove the second term via its remove button
-    const secondRemoveBtn = els['cfg-pii-dict-list'].children[1].children[2];
-    secondRemoveBtn.click();
+    // Remove the middle term (idx=1) -> focus moves to the next remaining remove button (idx=1: SecretCode)
+    const middleRemoveBtn = els['cfg-pii-dict-list'].children[1].children[2];
+    middleRemoveBtn.click();
+    assert.deepEqual(ctx.getPending(), [
+      { term: 'Project Apollo', category: 'project' },
+      { term: 'SecretCode', category: 'id' }
+    ]);
+    assert.equal(activeElement, els['cfg-pii-dict-list'].children[1].children[2], 'deleting middle entry focuses next remove button');
+
+    // Remove the last term (idx=1) -> focus moves to the previous remaining remove button (idx=0: Project Apollo)
+    const lastRemoveBtn = els['cfg-pii-dict-list'].children[1].children[2];
+    lastRemoveBtn.click();
     assert.deepEqual(ctx.getPending(), [{ term: 'Project Apollo', category: 'project' }]);
+    assert.equal(activeElement, els['cfg-pii-dict-list'].children[0].children[2], 'deleting last entry focuses previous remove button');
+
+    // Verify inert and full disabled state when PII masking is turned off
+    els['cfg-pii-enabled'].checked = false;
+    els['cfg-pii-enabled'].dispatch('change');
+    assert.equal(els['cfg-pii-details'].inert, true, '#cfg-pii-details becomes inert when PII masking is off');
+    assert.equal(els['cfg-pii-details'].getAttribute('inert'), '', '#cfg-pii-details sets inert attribute when off');
+    for (const id of [
+      'cfg-pii-preset', 'cfg-pii-confirm-mode',
+      'cfg-pii-key', 'cfg-pii-entities', 'cfg-pii-contact', 'cfg-pii-id', 'cfg-pii-fin', 'cfg-pii-tech',
+      'cfg-pii-dict-term', 'cfg-pii-dict-category', 'btn-cfg-pii-dict-add',
+      'btn-pii-filter-install', 'btn-pii-filter-cancel', 'btn-pii-filter-remove'
+    ]) {
+      assert.equal(els[id].disabled, true, `#${id} is disabled when PII masking is off`);
+    }
+    assert.equal(els['cfg-pii-dict-list'].children[0].children[2].disabled, true, 'existing remove button is disabled when PII masking is off');
+
+    // Re-rendering dictionary while PII masking is off keeps newly rendered remove buttons disabled
+    ctx.renderPiiDictionaryList();
+    assert.equal(els['cfg-pii-dict-list'].children[0].children[2].disabled, true, 're-rendered remove button stays disabled while PII masking is off');
+
+    // Re-enabling while filter install/remove is active preserves disabled state on those buttons
+    ctx.setFilterState(true, true);
+    els['cfg-pii-enabled'].checked = true;
+    els['cfg-pii-enabled'].dispatch('change');
+    assert.equal(els['cfg-pii-details'].inert, false, '#cfg-pii-details clears inert when PII masking is on');
+    assert.equal(els['cfg-pii-details'].getAttribute('inert'), null, '#cfg-pii-details removes inert attribute when on');
+    assert.equal(els['cfg-pii-key'].disabled, false, 'checkboxes re-enable when PII masking is on');
+    assert.equal(els['cfg-pii-dict-list'].children[0].children[2].disabled, false, 'remove buttons re-enable when PII masking is on');
+    assert.equal(els['btn-pii-filter-cancel'].disabled, false, 'cancel button re-enables when PII masking is on');
+    assert.equal(els['btn-pii-filter-install'].disabled, true, 'install button stays disabled while piiFilterDownloading is true');
+    assert.equal(els['btn-pii-filter-remove'].disabled, true, 'remove button stays disabled while piiFilterRemoving is true');
+
+    // Clearing active filter states allows install/remove buttons to re-enable
+    ctx.setFilterState(false, false);
+    ctx.applyPiiMaskDetailsState(true);
+    assert.equal(els['btn-pii-filter-install'].disabled, false);
+    assert.equal(els['btn-pii-filter-remove'].disabled, false);
 
     // Persist and verify loadDictionary + maskText under standard preset
     PiiMasker.saveDictionary(localStorage, ctx.getPending());
@@ -561,6 +645,12 @@ function createPiiSandbox(lang, opts = {}) {
     });
     assert.equal(masked.hitCount, 1);
     assert.equal(masked.maskedText, 'Status update for [[PRJ_A]].');
+
+    // Remove the final remaining term -> role="list" removed and focus moves to #cfg-pii-dict-term
+    els['cfg-pii-dict-list'].children[0].children[2].click();
+    assert.deepEqual(ctx.getPending(), []);
+    assert.equal(els['cfg-pii-dict-list'].getAttribute('role'), null, 'emptied dictionary removes role="list"');
+    assert.equal(activeElement, els['cfg-pii-dict-term'], 'deleting final entry focuses #cfg-pii-dict-term');
   }
 
   // 2h. #pii-confirm-remember is unchecked & disabled when any item is unchecked, re-enabled when all re-checked,

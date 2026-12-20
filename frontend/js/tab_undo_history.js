@@ -536,6 +536,99 @@
       };
     }
 
+    function shiftOffsetForTransient(off, pos, removedLen, insertedLen, maxLen) {
+      if (typeof off !== 'number' || isNaN(off)) return 0;
+      const delta = insertedLen - removedLen;
+      let next;
+      if (off <= pos) {
+        next = off;
+      } else if (off >= pos + removedLen) {
+        next = off + delta;
+      } else {
+        next = pos + insertedLen;
+      }
+      return clamp(next, 0, maxLen);
+    }
+
+    function shiftStackForTransient(stack, pos, removedLen, insertedLen, maxLen, isRedo) {
+      const delta = insertedLen - removedLen;
+      for (let i = 0; i < stack.length; i++) {
+        const entry = stack[i];
+        const spanLen = isRedo ? entry.removed.length : entry.inserted.length;
+        if (pos + removedLen <= entry.pos && !(pos === entry.pos && removedLen === 0 && spanLen === 0)) {
+          entry.pos = clamp(entry.pos + delta, 0, maxLen);
+        }
+        if (entry.selBefore) {
+          entry.selBefore = {
+            start: shiftOffsetForTransient(entry.selBefore.start, pos, removedLen, insertedLen, maxLen),
+            end: shiftOffsetForTransient(entry.selBefore.end, pos, removedLen, insertedLen, maxLen),
+          };
+        }
+        if (entry.selAfter) {
+          entry.selAfter = {
+            start: shiftOffsetForTransient(entry.selAfter.start, pos, removedLen, insertedLen, maxLen),
+            end: shiftOffsetForTransient(entry.selAfter.end, pos, removedLen, insertedLen, maxLen),
+          };
+        }
+      }
+    }
+
+    // Applies a transient in-document edit (inserting, updating, or removing an AI/voice
+    // waiting marker) without creating an undo entry or clearing redo history. Shifts
+    // existing undo/redo coordinates so prior and subsequent user edits stay valid.
+    function applyTransientEdit(tabId, pos, removedLen, inserted) {
+      if (!tabId || typeof pos !== 'number') return false;
+      const st = tabs.get(tabId);
+      if (!st || !st.hasBaseline) return false;
+      materializeLastText(st);
+      const start = Math.floor(pos);
+      const remLen = typeof removedLen === 'number' && removedLen > 0 ? Math.floor(removedLen) : 0;
+      const ins = typeof inserted === 'string' ? inserted : '';
+      if (start < 0 || start + remLen > st.lastText.length) return false;
+
+      const nextText = st.lastText.slice(0, start) + ins + st.lastText.slice(start + remLen);
+      st.lastText = nextText;
+      st.expectedLen = nextText.length;
+      st.pendingDeltas.length = 0;
+      st.batchOpen = false;
+
+      if (remLen !== 0 || ins.length !== 0) {
+        shiftStackForTransient(st.undoStack, start, remLen, ins.length, nextText.length, false);
+        shiftStackForTransient(st.redoStack, start, remLen, ins.length, nextText.length, true);
+      }
+      return true;
+    }
+
+    // Replaces a transient waiting marker at [pos, pos + markerLen) with the final delivered
+    // text as ONE atomic undo step whose reverse restores `originalText` (never the marker).
+    // If `replacementText === originalText`, removes the marker transiently with no undo entry.
+    function commitTransientReplacement(tabId, pos, markerLen, originalText, replacementText, recordOpts) {
+      if (!tabId || typeof pos !== 'number') return false;
+      const orig = typeof originalText === 'string' ? originalText : '';
+      const repl = typeof replacementText === 'string' ? replacementText : '';
+      const start = Math.floor(pos);
+      const mLen = typeof markerLen === 'number' && markerLen > 0 ? Math.floor(markerLen) : 0;
+      if (!applyTransientEdit(tabId, start, mLen, orig)) return false;
+      if (orig === repl) return false;
+
+      const st = tabs.get(tabId);
+      const o = Object.assign({}, recordOpts, { atomic: true });
+      if (o.selBefore && typeof o.selBefore.start === 'number' && typeof o.selBefore.end === 'number' && st) {
+        const cleanLen = st.lastText.length;
+        o.selBefore = {
+          start: shiftOffsetForTransient(o.selBefore.start, start, mLen, orig.length, cleanLen),
+          end: shiftOffsetForTransient(o.selBefore.end, start, mLen, orig.length, cleanLen),
+        };
+      }
+      const recorded = recordDelta(tabId, {
+        pos: start,
+        removed: orig,
+        inserted: repl,
+      }, o);
+      if (st) materializeLastText(st);
+      return recorded;
+    }
+
     function deleteTab(tabId) {
       if (!tabId) return false;
       return tabs.delete(tabId);
@@ -551,6 +644,8 @@
       flush: flush,
       record: record,
       recordDelta: recordDelta,
+      applyTransientEdit: applyTransientEdit,
+      commitTransientReplacement: commitTransientReplacement,
       undo: undo,
       redo: redo,
       canUndo: canUndo,
@@ -575,6 +670,8 @@
     flush: defaultManager.flush,
     record: defaultManager.record,
     recordDelta: defaultManager.recordDelta,
+    applyTransientEdit: defaultManager.applyTransientEdit,
+    commitTransientReplacement: defaultManager.commitTransientReplacement,
     undo: defaultManager.undo,
     redo: defaultManager.redo,
     canUndo: defaultManager.canUndo,

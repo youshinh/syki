@@ -227,6 +227,7 @@
 
   let activePopoverClose = null;
   let popoverSeq = 0;
+  let captionSeq = 0;
   const popoverControllers = new WeakMap();
 
   function closeActivePopover(returnFocus) {
@@ -334,6 +335,8 @@
     cardClasses(tone, look, styleOpts).forEach(function (c) { container.classList.add(c); });
     if (typeof container.removeAttribute === 'function') {
       container.removeAttribute('tabindex');
+      container.removeAttribute('role');
+      container.removeAttribute('aria-label');
     }
     const doc = container.ownerDocument;
 
@@ -343,12 +346,20 @@
     }
     popoverControllers.delete(container);
 
+    let captionId = '';
     if (typeof container.querySelector === 'function') {
       const oldHeader = container.querySelector('.mermaid-card-header');
-      if (oldHeader && typeof oldHeader.remove === 'function') oldHeader.remove();
+      if (oldHeader) {
+        if (typeof oldHeader.querySelector === 'function') {
+          const oldCaption = oldHeader.querySelector('.mermaid-card-caption');
+          if (oldCaption && oldCaption.id) captionId = oldCaption.id;
+        }
+        if (typeof oldHeader.remove === 'function') oldHeader.remove();
+      }
       const oldActions = container.querySelector('.mermaid-card-actions');
       if (oldActions && typeof oldActions.remove === 'function') oldActions.remove();
     }
+    if (!captionId) captionId = 'mermaid-card-caption-' + (++captionSeq);
 
     let bodyEl = typeof container.querySelector === 'function' ? container.querySelector('.mermaid-card-body') : null;
     if (!bodyEl) {
@@ -363,6 +374,30 @@
     }
     if (typeof bodyEl.setAttribute === 'function') {
       bodyEl.setAttribute('tabindex', '0');
+      bodyEl.setAttribute('role', 'region');
+      bodyEl.setAttribute('aria-labelledby', captionId);
+    }
+    if (typeof bodyEl.removeAttribute === 'function') {
+      bodyEl.removeAttribute('aria-label');
+    }
+
+    const svgEl = typeof bodyEl.querySelector === 'function' ? bodyEl.querySelector('svg') : null;
+    if (svgEl) {
+      const currentRole = typeof svgEl.getAttribute === 'function' ? String(svgEl.getAttribute('role') || '').trim() : '';
+      if (!currentRole && typeof svgEl.setAttribute === 'function') {
+        svgEl.setAttribute('role', 'img');
+      }
+      const titleEl = typeof svgEl.querySelector === 'function' ? svgEl.querySelector('title') : null;
+      const hasTitle = Boolean(titleEl && String(titleEl.textContent || '').trim().length > 0);
+      const currentLabelledBy = typeof svgEl.getAttribute === 'function' ? String(svgEl.getAttribute('aria-labelledby') || '').trim() : '';
+      const currentLabel = typeof svgEl.getAttribute === 'function' ? String(svgEl.getAttribute('aria-label') || '').trim() : '';
+      const isFallbackLabel = typeof svgEl.getAttribute === 'function' && svgEl.getAttribute('data-syki-fallback-label') === '1';
+      if (!hasTitle && !currentLabelledBy && (!currentLabel || isFallbackLabel)) {
+        if (typeof svgEl.setAttribute === 'function') {
+          svgEl.setAttribute('aria-label', opts.diagramLabel || 'Mermaid diagram');
+          svgEl.setAttribute('data-syki-fallback-label', '1');
+        }
+      }
     }
 
     const header = doc.createElement('div');
@@ -370,6 +405,8 @@
 
     const caption = doc.createElement('span');
     caption.className = 'mermaid-card-caption';
+    caption.id = captionId;
+    if (typeof caption.setAttribute === 'function') caption.setAttribute('id', captionId);
     caption.textContent = opts.caption || 'Mermaid';
     header.appendChild(caption);
 

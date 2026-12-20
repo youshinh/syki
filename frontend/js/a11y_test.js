@@ -2375,7 +2375,7 @@ console.log('a11y_test: all assertions passed');
         };
 
         vm.runInNewContext(
-          toastBlockSrc + '\nthis.showMessage = showMessage;\nthis.dismissFloatingToast = dismissFloatingToast;\nthis.isInteractiveToastOpen = isInteractiveToastOpen;',
+          toastBlockSrc + '\nthis.showMessage = showMessage;\nthis.dismissFloatingToast = dismissFloatingToast;\nthis.dismissFloatingToastByTag = dismissFloatingToastByTag;\nthis.isInteractiveToastOpen = isInteractiveToastOpen;',
           sandbox
         );
 
@@ -2699,6 +2699,145 @@ console.log('a11y_test: all assertions passed');
         fakeNow += 5100;
         pToast('[alpha] recovered');
         assert.strictEqual(emitted.length, 6, 'toasts resume after sliding window elapses');
+      }
+
+      // 21e. Dismissing an interactive toast over an open modal returns focus to the active modal, not the background editor,
+      // and dismissFloatingToastByTag clears only matching tagged toasts.
+      {
+        const h = createToastHarness('en');
+        const modalBackdrop = h.doc.createElement('div');
+        modalBackdrop.id = 'scraps-search-modal';
+        modalBackdrop.classList.add('modal-backdrop');
+        const modalInput = h.doc.createElement('input');
+        modalInput.id = 'scraps-search-input';
+        const modalBtn = h.doc.createElement('button');
+        modalBtn.id = 'scraps-mode-exact';
+        modalBackdrop.appendChild(modalInput);
+        modalBackdrop.appendChild(modalBtn);
+        modalBackdrop.querySelectorAll = () => [modalInput, modalBtn];
+        h.setOpenModal(modalBackdrop);
+
+        // Opener was background triggerBtn outside the open modal -> Escape inside toast must focus the modal, not triggerBtn or #editor
+        h.doc.activeElement = h.triggerBtn;
+        h.sandbox.showMessage('Searched your notes', 0, {
+          tag: 'search-route-override',
+          action: { label: 'Ask AI instead', onClick: () => {} }
+        });
+        const actionBtn = h.floatingToast.querySelector('.floating-toast-action');
+        h.doc.activeElement = actionBtn;
+        let prevented = false;
+        h.floatingToast.dispatchEvent('keydown', { key: 'Escape', isComposing: false, keyCode: 27, preventDefault() { prevented = true; }, stopPropagation() {} });
+        assert.strictEqual(prevented, true);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+        assert.strictEqual(h.doc.activeElement, modalInput, 'dismissing toast over open modal must focus active modal instead of background opener/editor');
+
+        // When opener was a specific control inside the open modal, focus returns to that modal control
+        h.doc.activeElement = modalBtn;
+        h.sandbox.showMessage('Searched your notes', 0, {
+          tag: 'search-route-override',
+          action: { label: 'Ask AI instead', onClick: () => {} }
+        });
+        const closeBtn = h.floatingToast.querySelector('.floating-toast-close');
+        closeBtn.click();
+        assert.strictEqual(h.doc.activeElement, modalBtn, 'dismissing toast over open modal must preserve opener inside that modal');
+
+        // dismissFloatingToastByTag dismisses only matching tag
+        h.sandbox.showMessage('Searched your notes', 0, {
+          tag: 'search-route-override',
+          action: { label: 'Ask AI instead', onClick: () => {} }
+        });
+        assert.strictEqual(h.sandbox.dismissFloatingToastByTag('other-tag'), false);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+        assert.strictEqual(h.sandbox.dismissFloatingToastByTag('search-route-override'), true);
+        assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+      }
+
+      // 21f. A11y.trapTab includes active interactive #floating-toast controls in the topmost modal Tab / Shift+Tab cycle
+      {
+        const makeTrapEl = (id, classes) => {
+          const set = new Set(classes || []);
+          const children = [];
+          const attrs = {};
+          const el = {
+            id: id || '',
+            children,
+            classList: {
+              add: (...c) => c.forEach((x) => set.add(x)),
+              remove: (...c) => c.forEach((x) => set.delete(x)),
+              contains: (c) => set.has(c)
+            },
+            getAttribute: (k) => (k in attrs ? attrs[k] : null),
+            setAttribute: (k, v) => { attrs[k] = String(v); },
+            getBoundingClientRect: () => ({ width: 80, height: 24 }),
+            closest: () => null,
+            appendChild(c) { children.push(c); return c; },
+            contains(t) { return t === el || children.some((c) => c === t || (c.contains && c.contains(t))); },
+            querySelectorAll() { return children; },
+            focus() { trapDoc.activeElement = el; }
+          };
+          return el;
+        };
+        const modal = makeTrapEl('scraps-search-modal', ['modal-backdrop']);
+        const mInput = makeTrapEl('scraps-search-input');
+        const mFilter = makeTrapEl('btn-scraps-filter');
+        modal.appendChild(mInput);
+        modal.appendChild(mFilter);
+
+        const toast = makeTrapEl('floating-toast', ['floating-toast', 'floating-toast-interactive']);
+        toast.setAttribute('aria-hidden', 'false');
+        const tAction = makeTrapEl('toast-action');
+        const tClose = makeTrapEl('toast-close');
+        toast.appendChild(tAction);
+        toast.appendChild(tClose);
+
+        const trapDoc = {
+          activeElement: mFilter,
+          querySelectorAll: () => [modal],
+          getElementById: (id) => (id === 'floating-toast' ? toast : null)
+        };
+
+        const fireTab = (shiftKey) => {
+          const ev = { key: 'Tab', shiftKey: !!shiftKey, altKey: false, ctrlKey: false, metaKey: false, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+          A11y.trapTab(trapDoc, ev);
+          return ev;
+        };
+
+        // Last modal control -> Tab jumps explicitly to first toast control (never escaping to background DOM)
+        trapDoc.activeElement = mFilter;
+        let ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, tAction, 'Tab from last modal control must enter interactive toast');
+
+        // Last toast control -> Tab wraps back to first modal control
+        trapDoc.activeElement = tClose;
+        ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mInput, 'Tab from last toast control must wrap to first modal control');
+
+        // First modal control -> Shift+Tab wraps to last toast control
+        ev = fireTab(true);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, tClose, 'Shift+Tab from first modal control must wrap to last toast control');
+
+        // First toast control -> Shift+Tab returns explicitly to last modal control
+        trapDoc.activeElement = tAction;
+        ev = fireTab(true);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mFilter, 'Shift+Tab from first toast control must return to last modal control');
+
+        // Hidden or non-interactive toast is excluded from modal trap
+        toast.classList.add('hidden');
+        trapDoc.activeElement = mFilter;
+        ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mInput, 'Hidden toast must be skipped by modal trapTab');
+
+        toast.classList.remove('hidden');
+        toast.classList.remove('floating-toast-interactive');
+        trapDoc.activeElement = mFilter;
+        ev = fireTab(false);
+        assert.strictEqual(ev.defaultPrevented, true);
+        assert.strictEqual(trapDoc.activeElement, mInput, 'Non-interactive toast must be skipped by modal trapTab');
       }
 
       console.log('PASS: Interactive toasts persist with accessible close/Escape dismissal, focus restoration, and live announcements.');
@@ -4466,8 +4605,23 @@ console.log('a11y_test: all assertions passed');
       }
 
       const codePre = makePreviewEl('pre');
-      const mermaidPre = makePreviewEl('pre', { classes: ['mermaid-card'], attrs: { tabindex: '0' } });
+      const mermaidPre = makePreviewEl('pre', {
+        classes: ['mermaid-card'],
+        attrs: { tabindex: '0', role: 'region', 'aria-label': 'Code block' },
+      });
+      const fallbackSvg = makePreviewEl('svg', {
+        attrs: { role: 'img', 'aria-label': 'Mermaid diagram', 'data-syki-fallback-label': '1' },
+      });
+      const authoredSvg = makePreviewEl('svg', {
+        attrs: { role: 'graphics-document document', 'aria-label': 'Custom architecture' },
+      });
       const mermaidBody = makePreviewEl('div', { classes: ['mermaid-card-body'] });
+      mermaidBody.querySelector = (sel) => (sel === 'svg' ? fallbackSvg : null);
+      const linkedMermaidBody = makePreviewEl('div', {
+        classes: ['mermaid-card-body'],
+        attrs: { 'aria-labelledby': 'mermaid-card-caption-1' },
+      });
+      linkedMermaidBody.querySelector = (sel) => (sel === 'svg' ? authoredSvg : null);
       const backref1 = makePreviewEl('a', { classes: ['footnote-backref'], attrs: { href: '#fnref-1' } });
       const backref2 = makePreviewEl('a', { classes: ['footnote-backref'], parentLi: { id: 'fn-2' } });
       const primaryFrame = makePreviewEl('iframe', {
@@ -4484,7 +4638,7 @@ console.log('a11y_test: all assertions passed');
       const primaryPane = {
         querySelectorAll: (sel) => {
           if (sel === 'pre') return [codePre, mermaidPre];
-          if (sel === '.mermaid-card-body') return [mermaidBody];
+          if (sel === '.mermaid-card-body') return [mermaidBody, linkedMermaidBody];
           if (sel === 'a.footnote-backref') return [backref1, backref2];
           if (sel === 'iframe.html-preview-frame') return [primaryFrame];
           return [];
@@ -4505,17 +4659,32 @@ console.log('a11y_test: all assertions passed');
 
       A11y.refreshPreviewAccessibility(fakeDoc);
       assert.strictEqual(codePre.getAttribute('tabindex'), '0', 'standard <pre> receives tabindex="0"');
-      assert.strictEqual(codePre.getAttribute('role'), null, 'standard <pre> preserves native semantics without role="region"');
+      assert.strictEqual(codePre.getAttribute('role'), 'region', 'standard <pre> receives role="region"');
+      assert.strictEqual(codePre.getAttribute('aria-label'), 'Code block', 'standard <pre> receives English aria-label');
       assert.strictEqual(mermaidPre.getAttribute('tabindex'), null, 'promoted pre.mermaid-card removes tabindex to avoid duplicate tab stops');
+      assert.strictEqual(mermaidPre.getAttribute('role'), null, 'promoted pre.mermaid-card removes stale role');
+      assert.strictEqual(mermaidPre.getAttribute('aria-label'), null, 'promoted pre.mermaid-card removes stale aria-label');
       assert.strictEqual(mermaidBody.getAttribute('tabindex'), '0', '.mermaid-card-body receives tabindex="0"');
+      assert.strictEqual(mermaidBody.getAttribute('role'), 'region', '.mermaid-card-body receives role="region"');
+      assert.strictEqual(mermaidBody.getAttribute('aria-label'), 'Mermaid diagram', '.mermaid-card-body without aria-labelledby receives English fallback aria-label');
+      assert.strictEqual(linkedMermaidBody.getAttribute('role'), 'region', 'linked .mermaid-card-body receives role="region"');
+      assert.strictEqual(linkedMermaidBody.getAttribute('aria-labelledby'), 'mermaid-card-caption-1', 'linked .mermaid-card-body keeps aria-labelledby');
+      assert.strictEqual(linkedMermaidBody.getAttribute('aria-label'), null, 'linked .mermaid-card-body omits redundant fallback aria-label');
+      assert.strictEqual(fallbackSvg.getAttribute('aria-label'), 'Mermaid diagram', 'fallback SVG keeps English diagram label');
+      assert.strictEqual(authoredSvg.getAttribute('aria-label'), 'Custom architecture', 'authored SVG keeps custom aria-label');
       assert.strictEqual(backref1.getAttribute('aria-label'), 'Back to footnote reference 1');
       assert.strictEqual(backref2.getAttribute('aria-label'), 'Back to footnote reference 2');
       assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML preview: Report.html');
       assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML preview');
 
-      // Switching UI language to Japanese updates cached footnote labels and iframe titles via A11y.refresh
+      // Switching UI language to Japanese updates preview region labels, fallback SVG labels, footnote labels, and iframe titles via A11y.refresh
       fakeDoc.documentElement.lang = 'ja';
       A11y.refresh(fakeDoc);
+      assert.strictEqual(codePre.getAttribute('aria-label'), 'コードブロック');
+      assert.strictEqual(mermaidBody.getAttribute('aria-label'), 'Mermaid 図');
+      assert.strictEqual(linkedMermaidBody.getAttribute('aria-label'), null, 'linked .mermaid-card-body still omits fallback aria-label after language refresh');
+      assert.strictEqual(fallbackSvg.getAttribute('aria-label'), 'Mermaid 図', 'fallback SVG label refreshes to Japanese');
+      assert.strictEqual(authoredSvg.getAttribute('aria-label'), 'Custom architecture', 'authored SVG label is untouched on language refresh');
       assert.strictEqual(backref1.getAttribute('aria-label'), '脚注参照 1 に戻る');
       assert.strictEqual(backref2.getAttribute('aria-label'), '脚注参照 2 に戻る');
       assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML プレビュー: Report.html');
@@ -4531,6 +4700,259 @@ console.log('a11y_test: all assertions passed');
       assert.match(cssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .markdown-body pre:focus-visible outline');
       assert.match(cssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .mermaid-card-body:focus-visible outline');
       console.log('PASS: Shared preview accessibility helper, iframe IDs/titles, and focus-visible CSS verified.');
+
+      // Ambient pills: native button target sizing and focus-visible rules in style.css and chrome.css
+      const chromeCssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'chrome.css'), 'utf8');
+      const ambientPillRule = cssSrc.match(/\.ambient-pill\s*\{([^}]*)\}/);
+      assert.ok(ambientPillRule, 'style.css must define .ambient-pill rule');
+      assert.match(ambientPillRule[1], /height:\s*var\(--target-min\)/, '.ambient-pill must set height: var(--target-min)');
+      assert.match(ambientPillRule[1], /min-width:\s*var\(--target-min\)/, '.ambient-pill must set min-width: var(--target-min)');
+      assert.match(ambientPillRule[1], /margin:\s*0\b/, '.ambient-pill must reset native button margin');
+      assert.match(ambientPillRule[1], /font-family:\s*inherit/, '.ambient-pill must inherit font-family');
+      assert.match(ambientPillRule[1], /line-height:\s*1\b/, '.ambient-pill must set line-height: 1');
+      assert.match(
+        cssSrc,
+        /\.ambient-pill:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--text-on-statusbar\)[^}]*outline-offset:\s*-2px/,
+        'style.css must define .ambient-pill:focus-visible outline matching .clickable-badge:focus-visible'
+      );
+      assert.ok(
+        chromeCssSrc.includes('#status-bar :where(.ambient-pill:not(:hover):not(:focus-visible))'),
+        'chrome.css quiet chrome must preserve border on .ambient-pill:focus-visible'
+      );
+      assert.match(
+        chromeCssSrc,
+        /@media\s*\(forced-colors:\s*active\)[\s\S]*#status-bar\s+\.ambient-pill:focus-visible\s*\{[^}]*border-color:\s*Highlight/,
+        'chrome.css forced-colors must highlight .ambient-pill:focus-visible'
+      );
+      console.log('PASS: Ambient pill target sizing and focus-visible CSS verified across style.css and chrome.css.');
+    }
+
+    // Shared A11y.makeScrollableRegion helper and overlay focus/region contracts
+    {
+      function makeScrollEl(initialAttrs) {
+        const attrs = Object.assign({}, initialAttrs || {});
+        return {
+          hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+          getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+          setAttribute: (k, v) => { attrs[k] = String(v); },
+          removeAttribute: (k) => { delete attrs[k]; },
+          _attrs: attrs,
+        };
+      }
+
+      assert.strictEqual(typeof A11y.makeScrollableRegion, 'function', 'A11y.makeScrollableRegion must be exported');
+
+      const regionEl = makeScrollEl();
+      const returned = A11y.makeScrollableRegion(regionEl, '  AI activity log entries  ');
+      assert.strictEqual(returned, regionEl, 'makeScrollableRegion returns the passed element');
+      assert.strictEqual(regionEl.getAttribute('tabindex'), '0');
+      assert.strictEqual(regionEl.getAttribute('role'), 'region');
+      assert.strictEqual(regionEl.getAttribute('aria-label'), 'AI activity log entries');
+      assert.strictEqual(regionEl.getAttribute('data-a11y-scroll-region'), '1');
+
+      // Omitted or blank label preserves any existing aria-label without setting an empty string
+      const existingLabelEl = makeScrollEl({ 'aria-label': 'Existing region name' });
+      A11y.makeScrollableRegion(existingLabelEl, '   ');
+      assert.strictEqual(existingLabelEl.getAttribute('tabindex'), '0');
+      assert.strictEqual(existingLabelEl.getAttribute('role'), 'region');
+      assert.strictEqual(existingLabelEl.getAttribute('data-a11y-scroll-region'), '1');
+      assert.strictEqual(existingLabelEl.getAttribute('aria-label'), 'Existing region name');
+
+      const noLabelEl = makeScrollEl();
+      A11y.makeScrollableRegion(noLabelEl);
+      assert.strictEqual(noLabelEl.getAttribute('aria-label'), null);
+
+      // Safe no-op on null / non-element inputs
+      assert.strictEqual(A11y.makeScrollableRegion(null, 'Label'), null);
+      assert.strictEqual(A11y.makeScrollableRegion(undefined, 'Label'), undefined);
+      const plainObj = {};
+      assert.strictEqual(A11y.makeScrollableRegion(plainObj, 'Label'), plainObj);
+
+      // Running Tasks #tasks-panel-list: bindPanelDom wires makeScrollableRegion and 1s renderUI preserves focus on #tasks-panel-list
+      const tmSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'task_manager.js'), 'utf8');
+      const a11ySrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'a11y.js'), 'utf8');
+      const byId = new Map();
+      function makeTaskEl(tag, id, initClasses, initAttrs) {
+        const classes = new Set(initClasses || []);
+        const attrs = Object.assign({}, initAttrs || {});
+        const children = [];
+        let inner = '';
+        const el = {
+          tagName: tag.toUpperCase(),
+          id: id || '',
+          parentNode: null,
+          children,
+          isConnected: true,
+          style: {},
+          textContent: '',
+          title: '',
+          disabled: false,
+          classList: {
+            add: (...cs) => cs.forEach((c) => classes.add(c)),
+            remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+            contains: (c) => classes.has(c),
+          },
+          hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+          getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+          setAttribute: (k, v) => { attrs[k] = String(v); },
+          removeAttribute: (k) => { delete attrs[k]; },
+          checkVisibility: () => {
+            let cur = el;
+            while (cur) {
+              if (cur.classList.contains('hidden')) return false;
+              cur = cur.parentNode;
+            }
+            return true;
+          },
+          appendChild: (c) => {
+            c.parentNode = el;
+            children.push(c);
+            if (c.id) byId.set(c.id, c);
+            return c;
+          },
+          contains: (node) => {
+            let cur = node;
+            while (cur) {
+              if (cur === el) return true;
+              cur = cur.parentNode;
+            }
+            return false;
+          },
+          focus: () => {
+            if (!el.disabled && el.checkVisibility()) doc.activeElement = el;
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelectorAll: (sel) => {
+            const out = [];
+            const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+            const matches = (n, p) => {
+              if (p.includes(':not([disabled])') && n.disabled) return false;
+              const base = p.replace(/:not\(\[disabled\]\)/g, '').replace(/:not\(\[tabindex="-1"\]\)/g, '').trim();
+              if (base === 'button') return n.tagName === 'BUTTON';
+              if (base.startsWith('.')) return n.classList.contains(base.slice(1));
+              if (base === '[tabindex]') return n.hasAttribute('tabindex') && n.getAttribute('tabindex') !== '-1';
+              return false;
+            };
+            const walk = (n) => {
+              for (const c of n.children) {
+                if (parts.some((p) => matches(c, p))) out.push(c);
+                walk(c);
+              }
+            };
+            walk(el);
+            return out;
+          },
+          querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
+          get innerHTML() { return inner; },
+          set innerHTML(val) {
+            inner = String(val || '');
+            if (el.contains(doc.activeElement) && doc.activeElement !== el) {
+              doc.activeElement = doc.body;
+            }
+            children.forEach((c) => { c.isConnected = false; c.parentNode = null; });
+            children.length = 0;
+            const btnRe = /<button\b([^>]*)>([^<]*)<\/button>/g;
+            let m;
+            while ((m = btnRe.exec(inner)) !== null) {
+              const attrsObj = {};
+              const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+              let am;
+              while ((am = attrRe.exec(m[1])) !== null) attrsObj[am[1]] = am[2];
+              const cls = (attrsObj.class || '').split(/\s+/).filter(Boolean);
+              delete attrsObj.class;
+              const btn = makeTaskEl('button', attrsObj.id || '', cls, attrsObj);
+              btn.textContent = m[2];
+              el.appendChild(btn);
+            }
+          },
+        };
+        if (id) byId.set(id, el);
+        return el;
+      }
+      const body = makeTaskEl('body', 'body');
+      const doc = {
+        readyState: 'loading',
+        body,
+        documentElement: body,
+        activeElement: body,
+        hidden: false,
+        getElementById: (id) => byId.get(id) || null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const statTasks = makeTaskEl('button', 'stat-tasks', ['clickable-badge', 'hidden']);
+      const statTasksCount = makeTaskEl('span', 'stat-tasks-count');
+      statTasks.appendChild(statTasksCount);
+      const panel = makeTaskEl('div', 'running-tasks-panel', ['running-tasks-panel', 'hidden'], { role: 'dialog' });
+      const activeCount = makeTaskEl('span', 'tasks-active-count');
+      const btnClear = makeTaskEl('button', 'btn-tasks-clear-history', ['btn-task-action']);
+      const btnClose = makeTaskEl('button', 'btn-tasks-close', ['btn-task-action']);
+      const tasksList = makeTaskEl('div', 'tasks-panel-list', ['tasks-panel-body']);
+      panel.appendChild(activeCount);
+      panel.appendChild(btnClear);
+      panel.appendChild(btnClose);
+      panel.appendChild(tasksList);
+      body.appendChild(statTasks);
+      body.appendChild(panel);
+
+      const win = {
+        document: doc,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      };
+      const sandbox = { window: win, document: doc, console, Date, setTimeout, clearTimeout, setInterval: win.setInterval, clearInterval: win.clearInterval };
+      vm.runInNewContext(a11ySrc, sandbox);
+      vm.runInNewContext(tmSrc, sandbox);
+      win.TaskManager.init();
+
+      assert.strictEqual(tasksList.getAttribute('tabindex'), '0', '#tasks-panel-list must receive tabindex="0"');
+      assert.strictEqual(tasksList.getAttribute('role'), 'region', '#tasks-panel-list must receive role="region"');
+      assert.strictEqual(tasksList.getAttribute('data-a11y-scroll-region'), '1', '#tasks-panel-list must receive data-a11y-scroll-region="1"');
+      assert.ok((tasksList.getAttribute('aria-label') || '').length > 0, '#tasks-panel-list must receive non-empty aria-label');
+
+      // Add a running task and a completed history card, open panel, focus #tasks-panel-list, and verify renderUI preserves focus
+      win.TaskManager.addTask({ id: 'scroll-keep-1', type: 'llm', agent: 'LLM', instruction: 'Long task', onCancel: () => {} });
+      win.TaskManager.addTask({ id: 'scroll-keep-done', type: 'llm', agent: 'LLM', instruction: 'Finished task' });
+      win.TaskManager.updateTask('scroll-keep-done', { status: 'completed' });
+      win.TaskManager.showPanel();
+      tasksList.focus();
+      assert.strictEqual(doc.activeElement, tasksList);
+
+      // 1-second renderUI rebuild with active task keeps focus on #tasks-panel-list (not first cancel button)
+      win.TaskManager.renderUI();
+      assert.strictEqual(doc.activeElement, tasksList, '1s renderUI rebuild must keep focus on #tasks-panel-list');
+
+      // Completing the running task keeps focus on #tasks-panel-list
+      win.TaskManager.updateTask('scroll-keep-1', { status: 'completed' });
+      assert.strictEqual(doc.activeElement, tasksList, 'completing active task while list is focused must keep focus on #tasks-panel-list');
+
+      // Clearing history (empty state) also keeps focus on #tasks-panel-list instead of moving to header buttons
+      win.TaskManager.clearHistory();
+      assert.strictEqual(doc.activeElement, tasksList, 'clearing history while list is focused must keep focus on #tasks-panel-list');
+
+      // Static & i18n contracts
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const tasksPartialHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'running-tasks-panel.html'), 'utf8');
+      assert.match(cssSrc, /\[data-a11y-scroll-region="1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*-2px;/, 'style.css must style [data-a11y-scroll-region="1"]:focus-visible with inset 2px focus ring');
+      assert.ok(tasksPartialHtml.includes('id="tasks-panel-list" data-i18n-aria-label="runningTasksListLabel"'), 'running-tasks-panel.html must bind data-i18n-aria-label on #tasks-panel-list');
+      assert.ok(appSrc.includes("makeScrollableRegion(body, t('aiHistoryLogRegionLabel'"), 'openAiActivityLogModal must wire makeScrollableRegion on .ai-activity-modal-body');
+      assert.ok(appSrc.includes("makeScrollableRegion(body, t('agentMermaidBodyLabel'"), 'Agent Mermaid overlay must wire makeScrollableRegion on .agent-mermaid-body');
+      assert.ok(appSrc.includes("makeScrollableRegion(svgWrap, t('agentMermaidCardRegionLabel'"), 'Agent Mermaid multi-diagram card must wire makeScrollableRegion on .agent-mermaid-card-svg');
+
+      for (const key of ['aiHistoryLogRegionLabel', 'agentMermaidBodyLabel', 'agentMermaidCardRegionLabel', 'runningTasksListLabel']) {
+        assert.ok(typeof I18N.en[key] === 'string' && I18N.en[key].trim().length > 0, `I18N.en.${key} must be non-empty`);
+        assert.ok(typeof I18N.ja[key] === 'string' && I18N.ja[key].trim().length > 0, `I18N.ja.${key} must be non-empty`);
+      }
+      assert.ok(I18N.en.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.en.agentMermaidCardRegionLabel must include {index}');
+      assert.ok(I18N.ja.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.ja.agentMermaidCardRegionLabel must include {index}');
+      console.log('PASS: A11y.makeScrollableRegion, #tasks-panel-list focus preservation, and overlay contracts verified.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

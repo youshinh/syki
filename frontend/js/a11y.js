@@ -703,17 +703,48 @@
     };
   }
 
+  function activeInteractiveToast(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') return null;
+    const toast = doc.getElementById('floating-toast');
+    if (!toast || !toast.classList) return null;
+    if (toast.classList.contains('hidden')) return null;
+    if (!toast.classList.contains('floating-toast-interactive')) return null;
+    if (typeof toast.getAttribute === 'function' && toast.getAttribute('aria-hidden') === 'true') return null;
+    if (typeof toast.closest === 'function' && toast.closest('.hidden')) return null;
+    return toast;
+  }
+
   function trapTab(doc, e) {
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
     const dialogs = openDialogs(doc);
     if (!dialogs.length) return;
     const top = dialogs[dialogs.length - 1];
-    const items = Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isVisible);
+    const modalItems = top.querySelectorAll ? Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isVisible) : [];
+    const toast = activeInteractiveToast(doc);
+    const toastItems = (toast && toast !== top && !(top.contains && top.contains(toast)) && typeof toast.querySelectorAll === 'function')
+      ? Array.prototype.filter.call(toast.querySelectorAll(FOCUSABLE), isVisible)
+      : [];
+    const items = toastItems.length ? modalItems.concat(toastItems) : modalItems;
+    if (!items.length) return;
     const active = doc.activeElement;
     const idx = items.indexOf(active);
-    const next = (idx < 0 && active && active !== top && top.contains(active))
-      ? neighbourIndex(items, active, e.shiftKey)
-      : nextTrapIndex(items.length, idx, e.shiftKey);
+    let next = null;
+    if (toastItems.length && modalItems.length && idx >= 0) {
+      if (!e.shiftKey && idx === modalItems.length - 1) {
+        next = modalItems.length;
+      } else if (e.shiftKey && idx === modalItems.length) {
+        next = modalItems.length - 1;
+      } else {
+        next = nextTrapIndex(items.length, idx, e.shiftKey);
+      }
+    } else if (idx < 0 && active && active !== top && top.contains && top.contains(active)) {
+      next = neighbourIndex(modalItems.length ? modalItems : items, active, e.shiftKey);
+    } else if (idx < 0 && toast && active && active !== toast && toast.contains && toast.contains(active)) {
+      const localNext = neighbourIndex(toastItems, active, e.shiftKey);
+      next = localNext !== null ? modalItems.length + localNext : null;
+    } else {
+      next = nextTrapIndex(items.length, idx, e.shiftKey);
+    }
     if (next !== null) {
       e.preventDefault();
       items[next].focus();
@@ -903,7 +934,8 @@
   function watchDialogs(doc) {
     doc.addEventListener('focusin', function (e) {
       const t = e.target;
-      if (t && !closestDialog(t)) lastOutside = t;
+      const toast = activeInteractiveToast(doc);
+      if (t && !closestDialog(t) && !(toast && toast.contains && toast.contains(t))) lastOutside = t;
     });
     doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
     watchNewDialogs(doc);
@@ -1102,6 +1134,42 @@
     return 'HTML preview';
   }
 
+  function formatPreviewCodeBlockLabel(doc) {
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('previewCodeBlockLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'Code block'
+      });
+    }
+    return 'Code block';
+  }
+
+  function formatPreviewMermaidRegionLabel(doc) {
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('previewMermaidRegionLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'Mermaid diagram'
+      });
+    }
+    return 'Mermaid diagram';
+  }
+
+  function formatMermaidDiagramLabel(doc) {
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('mermaidDiagramLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'Mermaid diagram'
+      });
+    }
+    return 'Mermaid diagram';
+  }
+
   function extractFootnoteBackrefNum(link) {
     if (!link || typeof link.getAttribute !== 'function') return '';
     const href = link.getAttribute('href') || '';
@@ -1115,29 +1183,74 @@
     return '';
   }
 
+  function makeScrollableRegion(el, label) {
+    if (!el || typeof el.setAttribute !== 'function') return el;
+    el.setAttribute('tabindex', '0');
+    el.setAttribute('role', 'region');
+    el.setAttribute('data-a11y-scroll-region', '1');
+    if (label != null) {
+      const text = String(label).trim();
+      if (text) el.setAttribute('aria-label', text);
+    }
+    return el;
+  }
+
   // Shared preview accessibility helper for both #preview-pane and #secondary-preview-pane.
-  // Applies static tabindex="0" to scrollable code blocks and .mermaid-card-body containers
-  // without synchronous layout reads, removes duplicate tabindex on pre.mermaid-card, and
-  // refreshes localized footnote back-reference labels and HTML preview iframe titles.
+  // Applies static tabindex="0", role="region", and localized accessible names to scrollable
+  // code blocks and .mermaid-card-body containers without synchronous layout reads, removes
+  // duplicate tabindex/role/aria-label on pre.mermaid-card, and refreshes localized fallback
+  // Mermaid SVG labels, footnote back-reference labels, and HTML preview iframe titles.
   function enhancePreviewRoot(root, doc) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     const ownerDoc = doc || root.ownerDocument || global.document;
+    const codeBlockLabel = formatPreviewCodeBlockLabel(ownerDoc);
+    const mermaidRegionLabel = formatPreviewMermaidRegionLabel(ownerDoc);
+    const mermaidDiagramLabel = formatMermaidDiagramLabel(ownerDoc);
 
     const pres = root.querySelectorAll('pre');
     for (let i = 0; i < pres.length; i++) {
       const pre = pres[i];
       if (pre.classList && typeof pre.classList.contains === 'function' && pre.classList.contains('mermaid-card')) {
-        if (typeof pre.removeAttribute === 'function') pre.removeAttribute('tabindex');
-      } else if (typeof pre.setAttribute === 'function' && pre.getAttribute('tabindex') !== '0') {
-        pre.setAttribute('tabindex', '0');
+        if (typeof pre.removeAttribute === 'function') {
+          pre.removeAttribute('tabindex');
+          pre.removeAttribute('role');
+          pre.removeAttribute('aria-label');
+        }
+      } else if (typeof pre.setAttribute === 'function') {
+        if (pre.getAttribute('tabindex') !== '0') {
+          pre.setAttribute('tabindex', '0');
+        }
+        if (pre.getAttribute('role') !== 'region') {
+          pre.setAttribute('role', 'region');
+        }
+        const preLabelledBy = typeof pre.getAttribute === 'function' ? String(pre.getAttribute('aria-labelledby') || '').trim() : '';
+        if (!preLabelledBy) {
+          pre.setAttribute('aria-label', codeBlockLabel);
+        }
       }
     }
 
     const mermaidBodies = root.querySelectorAll('.mermaid-card-body');
     for (let i = 0; i < mermaidBodies.length; i++) {
       const bodyEl = mermaidBodies[i];
-      if (typeof bodyEl.setAttribute === 'function' && bodyEl.getAttribute('tabindex') !== '0') {
-        bodyEl.setAttribute('tabindex', '0');
+      if (typeof bodyEl.setAttribute === 'function') {
+        if (bodyEl.getAttribute('tabindex') !== '0') {
+          bodyEl.setAttribute('tabindex', '0');
+        }
+        if (bodyEl.getAttribute('role') !== 'region') {
+          bodyEl.setAttribute('role', 'region');
+        }
+        const bodyLabelledBy = typeof bodyEl.getAttribute === 'function' ? String(bodyEl.getAttribute('aria-labelledby') || '').trim() : '';
+        if (!bodyLabelledBy) {
+          bodyEl.setAttribute('aria-label', mermaidRegionLabel);
+        }
+      }
+      if (typeof bodyEl.querySelector === 'function') {
+        const svgEl = bodyEl.querySelector('svg');
+        if (svgEl && typeof svgEl.getAttribute === 'function' && typeof svgEl.setAttribute === 'function' &&
+            svgEl.getAttribute('data-syki-fallback-label') === '1') {
+          svgEl.setAttribute('aria-label', mermaidDiagramLabel);
+        }
       }
     }
 
@@ -1218,6 +1331,7 @@
     buildHtmlPreviewTitle: buildHtmlPreviewTitle,
     enhancePreviewRoot: enhancePreviewRoot,
     refreshPreviewAccessibility: refreshPreviewAccessibility,
+    makeScrollableRegion: makeScrollableRegion,
     nextTrapIndex: nextTrapIndex,
     neighbourIndex: neighbourIndex,
     trapTab: trapTab,

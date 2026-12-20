@@ -26,7 +26,6 @@ struct ConfigCacheEntry {
 pub struct JsonConfigStore {
     path: PathBuf,
     cache: Mutex<Option<ConfigCacheEntry>>,
-    write_lock: Mutex<()>,
     #[cfg(test)]
     scrap_dir_parses: std::sync::atomic::AtomicUsize,
 }
@@ -36,7 +35,6 @@ impl JsonConfigStore {
         Self {
             path: path.into(),
             cache: Mutex::new(None),
-            write_lock: Mutex::new(()),
             #[cfg(test)]
             scrap_dir_parses: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -44,6 +42,18 @@ impl JsonConfigStore {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn stat_meta_result(&self) -> Result<(bool, Option<SystemTime>, u64), StorageError> {
+        match std::fs::metadata(&self.path) {
+            Ok(meta) if meta.is_dir() => Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("config path is a directory: {}", self.path.display()),
+            ))),
+            Ok(meta) => Ok((true, meta.modified().ok(), meta.len())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((false, None, 0)),
+            Err(e) => Err(StorageError::Io(e)),
+        }
     }
 
     fn stat_meta(&self) -> (bool, Option<SystemTime>, u64) {
@@ -60,24 +70,15 @@ impl JsonConfigStore {
         let parsed: serde_json::Value = serde_json::from_str(raw).ok()?;
         parse_configured_scrap_dir_value(&parsed)
     }
-}
 
-fn parse_configured_scrap_dir_value(parsed: &serde_json::Value) -> Option<PathBuf> {
-    non_empty_str(parsed.pointer("/scraps/scrapDir"))
-        .or_else(|| non_empty_str(parsed.get("scrap_dir")))
-        .or_else(|| non_empty_str(parsed.pointer("/general/scrapDir")))
-        .map(|configured| ScrapStore::resolve_scrap_dir(Path::new(configured)))
-}
-
-impl ConfigStore for JsonConfigStore {
-    fn load_raw(&self) -> Result<String, StorageError> {
-        let (exists, modified, len) = self.stat_meta();
-        {
-            let guard = self.cache.lock().expect("config cache mutex");
-            if let Some(cached) = guard.as_ref() {
-                if cached.exists == exists && cached.modified == modified && cached.len == len {
-                    return Ok(cached.content.clone());
-                }
+    fn load_raw_locked(
+        &self,
+        guard: &mut Option<ConfigCacheEntry>,
+    ) -> Result<String, StorageError> {
+        let (exists, modified, len) = self.stat_meta_result()?;
+        if let Some(cached) = guard.as_ref() {
+            if cached.exists == exists && cached.modified == modified && cached.len == len {
+                return Ok(cached.content.clone());
             }
         }
 
@@ -89,7 +90,6 @@ impl ConfigStore for JsonConfigStore {
             (content, configured_scrap_dir)
         };
 
-        let mut guard = self.cache.lock().expect("config cache mutex");
         *guard = Some(ConfigCacheEntry {
             exists,
             modified,
@@ -100,13 +100,16 @@ impl ConfigStore for JsonConfigStore {
         Ok(content)
     }
 
-    fn save_raw(&self, json: &str) -> Result<(), StorageError> {
+    fn save_raw_locked(
+        &self,
+        guard: &mut Option<ConfigCacheEntry>,
+        json: &str,
+    ) -> Result<(), StorageError> {
         let parsed: serde_json::Value = serde_json::from_str(json)?;
         let configured_scrap_dir = parse_configured_scrap_dir_value(&parsed);
         atomic::write_atomic_bytes(&self.path, json.as_bytes())?;
 
         let (exists, modified, len) = self.stat_meta();
-        let mut guard = self.cache.lock().expect("config cache mutex");
         *guard = Some(ConfigCacheEntry {
             exists,
             modified,
@@ -117,16 +120,56 @@ impl ConfigStore for JsonConfigStore {
         Ok(())
     }
 
+    /// Atomically reads, validates, updates a single dot-delimited key, and writes `config.json`.
+    ///
+    /// Fails closed on I/O errors, malformed JSON, or non-object JSON roots without modifying the
+    /// existing file on disk.
+    pub fn update_key(&self, key: &str, value: serde_json::Value) -> Result<String, String> {
+        validate_config_value(key, &value)?;
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = self
+            .load_raw_locked(&mut guard)
+            .map_err(|e| format!("failed to read config: {e}"))?;
+        let mut obj: serde_json::Value =
+            serde_json::from_str(&raw).map_err(|e| format!("failed to parse config JSON: {e}"))?;
+        if !obj.is_object() {
+            return Err("failed to parse config JSON: root must be a JSON object".to_string());
+        }
+        set_config_value(&mut obj, key, value)?;
+        let next = serde_json::to_string_pretty(&obj)
+            .map_err(|e| format!("failed to serialize config JSON: {e}"))?;
+        self.save_raw_locked(&mut guard, &next)
+            .map_err(|e| format!("failed to save config: {e}"))?;
+        Ok(next)
+    }
+}
+
+fn parse_configured_scrap_dir_value(parsed: &serde_json::Value) -> Option<PathBuf> {
+    non_empty_str(parsed.pointer("/scraps/scrapDir"))
+        .or_else(|| non_empty_str(parsed.get("scrap_dir")))
+        .or_else(|| non_empty_str(parsed.pointer("/general/scrapDir")))
+        .map(|configured| ScrapStore::resolve_scrap_dir(Path::new(configured)))
+}
+
+impl ConfigStore for JsonConfigStore {
+    fn load_raw(&self) -> Result<String, StorageError> {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.load_raw_locked(&mut guard)
+    }
+
+    fn save_raw(&self, json: &str) -> Result<(), StorageError> {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        self.save_raw_locked(&mut guard, json)
+    }
+
     fn scrap_dir(&self) -> PathBuf {
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         let (exists, modified, len) = self.stat_meta();
-        {
-            let guard = self.cache.lock().expect("config cache mutex");
-            if let Some(cached) = guard.as_ref() {
-                if cached.exists == exists && cached.modified == modified && cached.len == len {
-                    return cached.configured_scrap_dir.clone().unwrap_or_else(|| {
-                        resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref())
-                    });
-                }
+        if let Some(cached) = guard.as_ref() {
+            if cached.exists == exists && cached.modified == modified && cached.len == len {
+                return cached.configured_scrap_dir.clone().unwrap_or_else(|| {
+                    resolve_default_scrap_dir(std::env::var_os("SYKI_DATA_DIR").as_deref())
+                });
             }
         }
 
@@ -144,7 +187,6 @@ impl ConfigStore for JsonConfigStore {
             }
         };
 
-        let mut guard = self.cache.lock().expect("config cache mutex");
         *guard = Some(ConfigCacheEntry {
             exists,
             modified,
@@ -379,37 +421,24 @@ impl JsonConfigStore {
             )));
         }
 
-        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut existing = match std::fs::read_to_string(&self.path) {
-            Ok(raw) if raw.trim().is_empty() => serde_json::Value::Object(serde_json::Map::new()),
-            Ok(raw) => {
-                let parsed: serde_json::Value = serde_json::from_str(&raw)?;
-                if parsed.is_object() {
-                    parsed
-                } else {
-                    serde_json::Value::Object(serde_json::Map::new())
-                }
+        let mut guard = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        let raw = self.load_raw_locked(&mut guard)?;
+        let mut existing = if raw.trim().is_empty() {
+            serde_json::Value::Object(serde_json::Map::new())
+        } else {
+            let parsed: serde_json::Value = serde_json::from_str(&raw)?;
+            if !parsed.is_object() {
+                return Err(StorageError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "existing config root must be a JSON object",
+                )));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                serde_json::Value::Object(serde_json::Map::new())
-            }
-            Err(e) => return Err(StorageError::Io(e)),
+            parsed
         };
 
         merge_json_patch(&mut existing, patch);
         let merged = serde_json::to_string(&existing)?;
-        let configured_scrap_dir = parse_configured_scrap_dir_value(&existing);
-        atomic::write_atomic_bytes(&self.path, merged.as_bytes())?;
-
-        let (exists, modified, len) = self.stat_meta();
-        let mut guard = self.cache.lock().expect("config cache mutex");
-        *guard = Some(ConfigCacheEntry {
-            exists,
-            modified,
-            len,
-            content: merged.clone(),
-            configured_scrap_dir,
-        });
+        self.save_raw_locked(&mut guard, &merged)?;
         Ok(merged)
     }
 
@@ -1169,6 +1198,129 @@ mod tests {
         assert_eq!(
             root["voice"]["realtime"]["whisper"]["focusVoicePath"],
             "C:\\voice\\focus.wav"
+        );
+    }
+
+    #[test]
+    fn update_key_fails_closed_on_malformed_non_object_and_unreadable_config() {
+        let dir = tempdir().expect("tempdir");
+
+        // 1. Malformed JSON leaves file untouched.
+        let malformed_path = dir.path().join("malformed.json");
+        let broken = "{not valid json";
+        std::fs::write(&malformed_path, broken).expect("write malformed");
+        let malformed_store = JsonConfigStore::new(&malformed_path);
+        let err = malformed_store
+            .update_key("general.language", serde_json::json!("en"))
+            .expect_err("malformed config.json must fail closed");
+        assert!(err.contains("parse"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&malformed_path).expect("read unchanged"),
+            broken
+        );
+
+        // 2. Non-object JSON root leaves file untouched.
+        let array_path = dir.path().join("array.json");
+        let array_raw = "[1, 2, 3]";
+        std::fs::write(&array_path, array_raw).expect("write array");
+        let array_store = JsonConfigStore::new(&array_path);
+        let err = array_store
+            .update_key("general.language", serde_json::json!("en"))
+            .expect_err("non-object config.json must fail closed");
+        assert!(err.contains("object"), "unexpected error: {err}");
+        assert_eq!(
+            std::fs::read_to_string(&array_path).expect("read unchanged"),
+            array_raw
+        );
+
+        // 3. Unreadable path (directory at config.json) fails closed instead of defaulting to {}.
+        let dir_path = dir.path().join("dir_as_config.json");
+        std::fs::create_dir_all(&dir_path).expect("create dir");
+        let dir_store = JsonConfigStore::new(&dir_path);
+        assert!(
+            dir_store.load_raw().is_err(),
+            "directory at config path must fail load_raw"
+        );
+        assert!(
+            dir_store
+                .update_key("general.language", serde_json::json!("en"))
+                .is_err(),
+            "directory at config path must fail update_key"
+        );
+        assert!(dir_path.is_dir());
+    }
+
+    #[test]
+    fn concurrent_update_key_and_save_raw_keep_cache_and_disk_in_sync() {
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let store = std::sync::Arc::new(JsonConfigStore::new(&cfg_path));
+        store
+            .save_raw(r#"{"general":{"language":"en"}}"#)
+            .expect("seed config");
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let updates: Vec<(&str, serde_json::Value)> = vec![
+            ("general.cursorAura", serde_json::json!(true)),
+            ("general.autoSave", serde_json::json!(true)),
+            ("general.editLedger", serde_json::json!(true)),
+            ("scraps.maxPipeSizeMB", serde_json::json!(42)),
+        ];
+        std::thread::scope(|s| {
+            for (key, val) in updates {
+                let st = std::sync::Arc::clone(&store);
+                let b = std::sync::Arc::clone(&barrier);
+                s.spawn(move || {
+                    b.wait();
+                    st.update_key(key, val).expect("concurrent update_key");
+                });
+            }
+        });
+
+        let disk_raw = std::fs::read_to_string(&cfg_path).expect("read disk");
+        let cached_raw = store.load_raw().expect("load cached");
+        assert_eq!(cached_raw, disk_raw);
+        let parsed: serde_json::Value = serde_json::from_str(&disk_raw).expect("parse final");
+        assert_eq!(parsed["general"]["language"], "en");
+        assert_eq!(parsed["general"]["cursorAura"], true);
+        assert_eq!(parsed["general"]["autoSave"], true);
+        assert_eq!(parsed["general"]["editLedger"], true);
+        assert_eq!(parsed["scraps"]["maxPipeSizeMB"], 42);
+
+        // Concurrent save_raw + load_raw + scrap_dir must never leave cache desynced from disk.
+        let save_barrier = std::sync::Arc::new(std::sync::Barrier::new(3));
+        std::thread::scope(|s| {
+            for worker in 0..2 {
+                let st = std::sync::Arc::clone(&store);
+                let b = std::sync::Arc::clone(&save_barrier);
+                s.spawn(move || {
+                    b.wait();
+                    for i in 0..15 {
+                        let payload = format!(
+                            r#"{{"scraps":{{"scrapDir":"C:\\scraps\\w{worker}_{i}"}},"general":{{"tabStripWidth":{}}}}}"#,
+                            20 + i
+                        );
+                        st.save_raw(&payload).expect("concurrent save_raw");
+                    }
+                });
+            }
+            let st = std::sync::Arc::clone(&store);
+            let b = std::sync::Arc::clone(&save_barrier);
+            s.spawn(move || {
+                b.wait();
+                for _ in 0..30 {
+                    let raw = st.load_raw().expect("concurrent load_raw");
+                    assert!(serde_json::from_str::<serde_json::Value>(&raw).is_ok());
+                    let _ = st.scrap_dir();
+                }
+            });
+        });
+
+        let final_disk = std::fs::read_to_string(&cfg_path).expect("read final disk");
+        let final_cached = store.load_raw().expect("load final cached");
+        assert_eq!(
+            final_cached, final_disk,
+            "cache must match final on-disk config after concurrent saves"
         );
     }
 }

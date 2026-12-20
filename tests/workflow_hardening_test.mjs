@@ -1,6 +1,8 @@
 // Unit tests for GitHub Actions workflow hardening static lint checks and repo workflow structure.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -11,9 +13,11 @@ import {
   checkWorkflowShaPinnedActions,
   checkWorkflowTopLevelReadOnly,
   findInputInterpolationsInRun,
+  findInvokedShellScripts,
   findRerunUnsafeArtifactUploads,
   findUnguardedPwshNativeCommands,
   findUnlockedCargoCommands,
+  findUnlockedCargoCommandsInShellScript,
   findUnpinnedUses,
   listWorkflowFiles,
   runWorkflowHardeningChecks,
@@ -206,6 +210,11 @@ steps:
   );
   assert.match(
     nodeChecksJobBlock,
+    /bash -n\b/,
+    'node-checks must run bash -n syntax check on shell scripts'
+  );
+  assert.match(
+    nodeChecksJobBlock,
     /run:\s*python3 tools\/pii\/evaluate\.py\b/,
     'node-checks must run tools/pii/evaluate.py'
   );
@@ -285,6 +294,39 @@ steps:
     rustLintAndTestBlock,
     /cargo test --locked -p syki-cli\b/,
     'rust-lint-and-test must run locked tests on standalone syki-cli'
+  );
+
+  // build-macos installs clippy, caches on failure, and enforces strict Clippy lint before macOS unit tests.
+  const buildMacosMatch = /^  build-macos:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(buildMacosMatch, 'ci.yml must define build-macos job');
+  const buildMacosBlock = buildMacosMatch[1];
+  assert.match(
+    buildMacosBlock,
+    /uses:\s*dtolnay\/rust-toolchain@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\r?\n\s+components:\s*[^\r\n]*\bclippy\b/,
+    'build-macos must install clippy via dtolnay/rust-toolchain'
+  );
+  assert.match(
+    buildMacosBlock,
+    /uses:\s*Swatinem\/rust-cache@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\r?\n\s+cache-on-failure:\s*true/,
+    'build-macos must enable cache-on-failure: true on Swatinem/rust-cache'
+  );
+  const macosClippyRe = /cargo clippy --locked -p syki-mac --all-targets -- -D warnings\b/;
+  const macosTestRe = /cargo test --locked -p syki-mac\b/;
+  assert.match(
+    buildMacosBlock,
+    macosClippyRe,
+    'build-macos must run strict locked clippy on syki-mac'
+  );
+  assert.match(
+    buildMacosBlock,
+    macosTestRe,
+    'build-macos must run locked unit tests on syki-mac'
+  );
+  assert.ok(
+    buildMacosBlock.search(macosClippyRe) < buildMacosBlock.search(macosTestRe),
+    'build-macos must run Clippy lint before macOS unit tests'
   );
   assert.match(
     buildReleaseBlock,
@@ -407,6 +449,83 @@ steps:
     /(?:id-token|attestations):\s*write/,
     'commit-perf-history must not grant id-token or attestations write permissions'
   );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /^    if:[^\r\n]*secrets\./m,
+    'commit-perf-history must not reference secrets.* in job-level if:'
+  );
+  const perfPreflightIdx = commitPerfBlock.indexOf('id: check-app-creds');
+  const perfTokenIdx = commitPerfBlock.indexOf('actions/create-github-app-token@');
+  assert.ok(perfPreflightIdx !== -1, 'commit-perf-history must define id: check-app-creds step');
+  assert.ok(
+    perfTokenIdx !== -1 && perfPreflightIdx < perfTokenIdx,
+    'commit-perf-history must run check-app-creds before actions/create-github-app-token'
+  );
+  const perfPreflightMatch =
+    /^      - name: .+\r?\n        id: check-app-creds\r?\n([\s\S]*?)(?=\r?\n      - name:)/m.exec(
+      commitPerfBlock
+    );
+  assert.ok(perfPreflightMatch, 'commit-perf-history must define a check-app-creds preflight step');
+  const perfPreflightBlock = perfPreflightMatch[1];
+  assert.match(
+    perfPreflightBlock,
+    /shell:\s*bash\b/,
+    'commit-perf-history check-app-creds must use bash'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /BOT_APP_ID:\s*\$\{\{\s*vars\.BOT_APP_ID \|\| secrets\.BOT_APP_ID\s*\}\}/,
+    'commit-perf-history check-app-creds must pass BOT_APP_ID via env'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /BOT_APP_PRIVATE_KEY:\s*\$\{\{\s*secrets\.BOT_APP_PRIVATE_KEY\s*\}\}/,
+    'commit-perf-history check-app-creds must pass BOT_APP_PRIVATE_KEY via env'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /configured=true.*GITHUB_OUTPUT/,
+    'commit-perf-history check-app-creds must write configured=true to GITHUB_OUTPUT'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /configured=false.*GITHUB_OUTPUT/,
+    'commit-perf-history check-app-creds must write configured=false to GITHUB_OUTPUT'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /::warning::[^\r\n]*BOT_APP_ID[^\r\n]*BOT_APP_PRIVATE_KEY/,
+    'commit-perf-history check-app-creds must emit a ::warning:: naming BOT_APP_ID and BOT_APP_PRIVATE_KEY'
+  );
+  assert.match(
+    perfPreflightBlock,
+    /GITHUB_STEP_SUMMARY/,
+    'commit-perf-history check-app-creds must write a setup notice to GITHUB_STEP_SUMMARY'
+  );
+  assert.doesNotMatch(
+    perfPreflightBlock,
+    /echo[^\r\n]*\$\{?(?:BOT_APP_ID|BOT_APP_PRIVATE_KEY|bot_app_id|bot_app_private_key)\b/,
+    'commit-perf-history check-app-creds must never echo credential values'
+  );
+  for (const gatedStep of [
+    'Generate GitHub App Token',
+    'Checkout',
+    'Setup Node.js',
+    'Download Perf Artifacts',
+    'Record Perf History via PR',
+  ]) {
+    const escaped = gatedStep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stepMatch = new RegExp(
+      `^      - name: ${escaped}\\r?\\n([\\s\\S]*?)(?=\\r?\\n      - name:|(?![\\s\\S]))`,
+      'm'
+    ).exec(commitPerfBlock);
+    assert.ok(stepMatch, `commit-perf-history must define step '${gatedStep}'`);
+    assert.match(
+      stepMatch[1],
+      /^        if:\s*steps\.check-app-creds\.outputs\.configured == 'true'$/m,
+      `commit-perf-history step '${gatedStep}' must be gated on steps.check-app-creds.outputs.configured == 'true'`
+    );
+  }
   assert.match(
     commitPerfBlock,
     /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
@@ -528,6 +647,77 @@ steps:
     'package_release.ps1 must not use unified --workspace release builds that enable syki-core full in syki-cli'
   );
 
+  // build-macos job and scripts/build_mac.sh enforce --locked, [workspace.package] version parity, and Info.plist verification.
+  assert.match(
+    buildMacosBlock,
+    /bash scripts\/build_mac\.sh --version "\$\{VER\}"/,
+    'build-macos must pass --version "${VER}" to scripts/build_mac.sh on v* tag pushes'
+  );
+  assert.match(
+    buildMacosBlock,
+    /\\\[workspace\\\.package\\\]/,
+    'build-macos must parse [workspace.package] from Cargo.toml on non-tag runs'
+  );
+  assert.doesNotMatch(
+    buildMacosBlock,
+    /awk -F'"' '\/\^version = "\//,
+    'build-macos must not use unscoped awk version parsing'
+  );
+  assert.match(
+    buildMacosBlock,
+    /CFBundleShortVersionString[^\r\n]*dist\/syki\.app\/Contents\/Info\.plist/,
+    'build-macos must verify CFBundleShortVersionString in dist/syki.app/Contents/Info.plist before zipping'
+  );
+
+  const macScriptPath = path.join(REPO_ROOT, 'scripts', 'build_mac.sh');
+  const macScript = fs.readFileSync(macScriptPath, 'utf8');
+  assert.match(
+    macScript,
+    /cargo build --locked -p syki-mac\b/,
+    'scripts/build_mac.sh must pass --locked to cargo build -p syki-mac'
+  );
+  assert.deepEqual(
+    findUnlockedCargoCommandsInShellScript(macScript),
+    [],
+    'scripts/build_mac.sh must not contain any unlocked cargo commands'
+  );
+  assert.match(
+    macScript,
+    /\\\[workspace\\\.package\\\]/,
+    'scripts/build_mac.sh must parse version strictly from [workspace.package]'
+  );
+  assert.doesNotMatch(
+    macScript,
+    /VERSION="0\.0\.0"/,
+    'scripts/build_mac.sh must not fall back to 0.0.0 when version is missing'
+  );
+  assert.match(
+    macScript,
+    /--version\)/,
+    'scripts/build_mac.sh must accept --version <ver>'
+  );
+  assert.match(
+    macScript,
+    /Version mismatch:/,
+    'scripts/build_mac.sh must reject mismatched --version values'
+  );
+  const bashSyntax = spawnSync('bash', ['-n', 'scripts/build_mac.sh'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
+  if (!(bashSyntax.error && bashSyntax.error.code === 'ENOENT' && process.platform === 'win32')) {
+    assert.equal(
+      bashSyntax.error,
+      undefined,
+      `bash -n failed to execute: ${bashSyntax.error?.message}`
+    );
+    assert.equal(
+      bashSyntax.status,
+      0,
+      `bash -n scripts/build_mac.sh failed: ${bashSyntax.stderr || bashSyntax.stdout}`
+    );
+  }
+
   const autotune = fs.readFileSync(
     path.join(REPO_ROOT, '.github', 'workflows', 'weekly-autotune.yml'),
     'utf8'
@@ -580,6 +770,101 @@ steps:
     'autotune must enable cache-on-failure: true on Swatinem/rust-cache'
   );
   assert.match(
+    autotunePreWriteBlock,
+    /cargo build --locked --release -p syki-gui\b/,
+    'autotune must build syki-gui in release mode separately'
+  );
+  assert.match(
+    autotunePreWriteBlock,
+    /cargo build --locked --release -p syki-cli\b/,
+    'autotune must build syki-cli in release mode separately to preserve lean dependencies'
+  );
+  assert.doesNotMatch(
+    autotunePreWriteBlock,
+    /cargo build[^\r\n]*--release[^\r\n]*(?:--bins|--workspace)\b/,
+    'autotune must not use unified --bins or --workspace release builds'
+  );
+  const autotuneNextestInstallMatch = /^      - name: Install cargo-nextest\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    autotunePreWriteBlock
+  );
+  assert.ok(autotuneNextestInstallMatch, 'autotune must define Install cargo-nextest step');
+  const autotuneNextestInstallBlock = autotuneNextestInstallMatch[1];
+  assert.match(
+    autotuneNextestInstallBlock,
+    /^        if:\s*steps\.check\.outputs\.improved == 'true'$/m,
+    'autotune Install cargo-nextest must be gated on steps.check.outputs.improved == true'
+  );
+  assert.match(
+    autotuneNextestInstallBlock,
+    /uses:\s*taiki-e\/install-action@[0-9a-f]{40}\b/,
+    'autotune must pin taiki-e/install-action to a 40-char commit SHA'
+  );
+  assert.match(
+    autotuneNextestInstallBlock,
+    /^\s+tool:\s*nextest\s*$/m,
+    'autotune Install cargo-nextest must install nextest'
+  );
+  const autotuneGateMatch = /^      - name: Full UX Regression Gate \(when improved\)\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    autotunePreWriteBlock
+  );
+  assert.ok(autotuneGateMatch, 'autotune must define Full UX Regression Gate (when improved) step');
+  const autotuneGateBlock = autotuneGateMatch[1];
+  assert.match(
+    autotuneGateBlock,
+    /node evals\/checks\/static_contract\.mjs\b/,
+    'autotune regression gate must run evals/checks/static_contract.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node tools\/run_js_tests\.mjs\b/,
+    'autotune regression gate must run tools/run_js_tests.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node evals\/checks\/plugin_scenarios_random20_test\.mjs\b/,
+    'autotune regression gate must run evals/checks/plugin_scenarios_random20_test.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node evals\/checks\/bug_hunt_round3_converge\.mjs\b/,
+    'autotune regression gate must run evals/checks/bug_hunt_round3_converge.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /\bpython tools\/pii\/evaluate\.py\b/,
+    'autotune regression gate must run tools/pii/evaluate.py via python on windows-latest'
+  );
+  assert.doesNotMatch(
+    autotuneGateBlock,
+    /\bpython3 tools\/pii\/evaluate\.py\b/,
+    'autotune regression gate must not rely on the python3 Windows Store stub'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /cargo nextest run --locked --workspace --profile ci\b/,
+    'autotune regression gate must run cargo nextest run --locked --workspace --profile ci'
+  );
+  assert.doesNotMatch(
+    autotuneGateBlock,
+    /cargo test --locked --workspace\b/,
+    'autotune regression gate must use cargo nextest instead of cargo test --locked --workspace'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /cargo test --locked -p syki-core --no-default-features\b/,
+    'autotune regression gate must run locked tests on lean syki-core (--no-default-features)'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /cargo test --locked -p syki-cli\b/,
+    'autotune regression gate must run locked tests on standalone syki-cli'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node tests\/smoke\/run\.mjs --jobs 1\b/,
+    'autotune regression gate must run tests/smoke/run.mjs --jobs 1'
+  );
+  assert.match(
     commitAutotuneBlock,
     /^    runs-on:\s*ubuntu-latest$/m,
     'commit-autotune must run on ubuntu-latest'
@@ -599,6 +884,82 @@ steps:
     /permissions:\r?\n(?:\s+\S+:.*\r?\n)*?\s+pull-requests:\s*write/,
     'commit-autotune must grant pull-requests: write'
   );
+  assert.doesNotMatch(
+    commitAutotuneBlock,
+    /^    if:[^\r\n]*secrets\./m,
+    'commit-autotune must not reference secrets.* in job-level if:'
+  );
+  const autotunePreflightIdx = commitAutotuneBlock.indexOf('id: check-app-creds');
+  const autotuneTokenIdx = commitAutotuneBlock.indexOf('actions/create-github-app-token@');
+  assert.ok(autotunePreflightIdx !== -1, 'commit-autotune must define id: check-app-creds step');
+  assert.ok(
+    autotuneTokenIdx !== -1 && autotunePreflightIdx < autotuneTokenIdx,
+    'commit-autotune must run check-app-creds before actions/create-github-app-token'
+  );
+  const autotunePreflightMatch =
+    /^      - name: .+\r?\n        id: check-app-creds\r?\n([\s\S]*?)(?=\r?\n      - name:)/m.exec(
+      commitAutotuneBlock
+    );
+  assert.ok(autotunePreflightMatch, 'commit-autotune must define a check-app-creds preflight step');
+  const autotunePreflightBlock = autotunePreflightMatch[1];
+  assert.match(
+    autotunePreflightBlock,
+    /shell:\s*bash\b/,
+    'commit-autotune check-app-creds must use bash'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /BOT_APP_ID:\s*\$\{\{\s*vars\.BOT_APP_ID \|\| secrets\.BOT_APP_ID\s*\}\}/,
+    'commit-autotune check-app-creds must pass BOT_APP_ID via env'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /BOT_APP_PRIVATE_KEY:\s*\$\{\{\s*secrets\.BOT_APP_PRIVATE_KEY\s*\}\}/,
+    'commit-autotune check-app-creds must pass BOT_APP_PRIVATE_KEY via env'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /configured=true.*GITHUB_OUTPUT/,
+    'commit-autotune check-app-creds must write configured=true to GITHUB_OUTPUT'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /configured=false.*GITHUB_OUTPUT/,
+    'commit-autotune check-app-creds must write configured=false to GITHUB_OUTPUT'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /::warning::[^\r\n]*BOT_APP_ID[^\r\n]*BOT_APP_PRIVATE_KEY/,
+    'commit-autotune check-app-creds must emit a ::warning:: naming BOT_APP_ID and BOT_APP_PRIVATE_KEY'
+  );
+  assert.match(
+    autotunePreflightBlock,
+    /GITHUB_STEP_SUMMARY/,
+    'commit-autotune check-app-creds must write a setup notice to GITHUB_STEP_SUMMARY'
+  );
+  assert.doesNotMatch(
+    autotunePreflightBlock,
+    /echo[^\r\n]*\$\{?(?:BOT_APP_ID|BOT_APP_PRIVATE_KEY|bot_app_id|bot_app_private_key)\b/,
+    'commit-autotune check-app-creds must never echo credential values'
+  );
+  for (const gatedStep of [
+    'Generate GitHub App Token',
+    'Checkout',
+    'Download Adopted Params Artifact',
+    'Open or Update Autotune PR',
+  ]) {
+    const escaped = gatedStep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const stepMatch = new RegExp(
+      `^      - name: ${escaped}\\r?\\n([\\s\\S]*?)(?=\\r?\\n      - name:|(?![\\s\\S]))`,
+      'm'
+    ).exec(commitAutotuneBlock);
+    assert.ok(stepMatch, `commit-autotune must define step '${gatedStep}'`);
+    assert.match(
+      stepMatch[1],
+      /^        if:\s*steps\.check-app-creds\.outputs\.configured == 'true'$/m,
+      `commit-autotune step '${gatedStep}' must be gated on steps.check-app-creds.outputs.configured == 'true'`
+    );
+  }
   assert.match(
     commitAutotuneBlock,
     /uses:\s*actions\/create-github-app-token@[0-9a-f]{40}\b/,
@@ -891,6 +1252,72 @@ jobs:
   assert.equal(checkRes.ok, false);
   assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L6/);
   assert.match(checkRes.detail, /\.github\/workflows\/bad\.yml:L10/);
+
+  // Invoked shell scripts are also scanned for unlocked cargo commands when repoRoot is supplied.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syki-wf-hardening-'));
+  try {
+    fs.mkdirSync(path.join(tmpDir, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts', 'unlocked_build.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        '# cargo build -p ignored-comment',
+        'cat <<EOF',
+        'cargo build -p ignored-heredoc',
+        'EOF',
+        '(cd "$ROOT_DIR" && cargo build -p syki-mac --release)',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'scripts', 'locked_build.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        '(cd "$ROOT_DIR" && cargo build --locked -p syki-mac --release)',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const wfWithUnlockedScript = `
+jobs:
+  mac:
+    steps:
+      - name: Build macOS
+        run: |
+          if true; then
+            bash scripts/unlocked_build.sh --version "0.5.0"
+          fi
+`;
+    assert.deepEqual(findInvokedShellScripts(wfWithUnlockedScript), ['scripts/unlocked_build.sh']);
+    const unlockedScriptCheck = checkWorkflowCargoLocked(
+      [{ name: '.github/workflows/mac.yml', content: wfWithUnlockedScript }],
+      { repoRoot: tmpDir }
+    );
+    assert.equal(unlockedScriptCheck.ok, false);
+    assert.match(
+      unlockedScriptCheck.detail,
+      /\.github\/workflows\/mac\.yml -> scripts\/unlocked_build\.sh:L7/
+    );
+
+    const wfWithLockedScript = `
+jobs:
+  mac:
+    steps:
+      - name: Build macOS
+        run: ./scripts/locked_build.sh
+`;
+    assert.deepEqual(findInvokedShellScripts(wfWithLockedScript), ['scripts/locked_build.sh']);
+    const lockedScriptCheck = checkWorkflowCargoLocked(
+      [{ name: '.github/workflows/mac.yml', content: wfWithLockedScript }],
+      { repoRoot: tmpDir }
+    );
+    assert.equal(lockedScriptCheck.ok, true, lockedScriptCheck.detail);
+    assert.match(lockedScriptCheck.detail, /1 invoked shell script\(s\)/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 }
 
 // 8. actions/upload-artifact rerun collision protection (github.run_attempt in name: or overwrite: true).

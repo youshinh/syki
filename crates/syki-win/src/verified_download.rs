@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 
 const MAX_IN_MEMORY_PREALLOC_BYTES: usize = 64 * 1024 * 1024;
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(120);
+pub(crate) const DEFAULT_DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(60);
 static ZIP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const FILE_HASH_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -360,6 +361,62 @@ pub fn download_verified_with_bearer<F>(
 where
     F: FnMut(u64, u64),
 {
+    download_verified_with_bearer_and_read_timeout(
+        url,
+        expected_sha256,
+        expected_size,
+        user_agent,
+        bearer_token,
+        DEFAULT_DOWNLOAD_READ_TIMEOUT,
+        cancel_flag,
+        dest_tmp,
+        on_progress,
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn download_verified_with_read_timeout<F>(
+    url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+    user_agent: &str,
+    read_timeout: Duration,
+    cancel_flag: &AtomicBool,
+    dest_tmp: Option<&Path>,
+    on_progress: F,
+) -> Result<Option<Vec<u8>>, String>
+where
+    F: FnMut(u64, u64),
+{
+    download_verified_with_bearer_and_read_timeout(
+        url,
+        expected_sha256,
+        expected_size,
+        user_agent,
+        None,
+        read_timeout,
+        cancel_flag,
+        dest_tmp,
+        on_progress,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn download_verified_with_bearer_and_read_timeout<F>(
+    url: &str,
+    expected_sha256: &str,
+    expected_size: u64,
+    user_agent: &str,
+    bearer_token: Option<&str>,
+    read_timeout: Duration,
+    cancel_flag: &AtomicBool,
+    dest_tmp: Option<&Path>,
+    on_progress: F,
+) -> Result<Option<Vec<u8>>, String>
+where
+    F: FnMut(u64, u64),
+{
     let expected = validate_sha256_hex(expected_sha256)?;
     if cancel_flag.load(Ordering::Acquire) {
         return Err("__CANCELED__".to_string());
@@ -367,7 +424,7 @@ where
 
     let agent = crate::http_client::HttpClient::builder()
         .timeout_connect(Duration::from_secs(15))
-        .timeout_read(Duration::from_secs(60))
+        .timeout_read(read_timeout)
         .build();
     let mut req = agent.get(url).set("User-Agent", user_agent);
     if let Some(tok) = bearer_token.map(str::trim).filter(|t| !t.is_empty()) {
@@ -825,6 +882,39 @@ mod tests {
         assert!(
             !cache.lock().unwrap().contains_key(&file_path),
             "mismatch must evict cached entry"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn download_verified_times_out_on_midstream_stall_and_deletes_partial_tmp() {
+        let dir = temp_test_dir("midstream-stall");
+        let tmp = dir.join("partial.tmp");
+        let cancel = AtomicBool::new(false);
+        let expected = sha256_hex(b"never-completed-payload");
+
+        let server = crate::test_http::StallingHttpServer::mid_stream(4096, b"partial-bytes");
+        let err = download_verified_with_read_timeout(
+            &format!("{}/model.bin", server.base_url()),
+            &expected,
+            4096,
+            "syki-test/1.0",
+            Duration::from_millis(400),
+            &cancel,
+            Some(&tmp),
+            |_, _| {},
+        )
+        .unwrap_err();
+        drop(server);
+
+        assert!(
+            err.starts_with("read failed:"),
+            "expected read failure on mid-stream stall, got: {err}"
+        );
+        assert!(
+            !tmp.exists(),
+            "partial temp file must be deleted on mid-stream timeout"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

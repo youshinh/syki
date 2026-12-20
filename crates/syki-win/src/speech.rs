@@ -301,7 +301,7 @@ fn catalog_runtime_speech() -> CatalogPart {
         url: "https://github.com/nyosegawa/speech.cpp/releases/download/v0.20.0/speech-0.20.0-windows-x64-vulkan.zip".into(),
         sha256: "cf375bfb105aa46ec982c041cd03826d7ff8aff98e31d2cc5cb103bafa3f30c2".into(),
         size: 21_198_547,
-        entry: "speech.exe".into(),
+        entry: "speech-cpp/speech.exe".into(),
         is_zip: true,
         extract_patterns: &["speech.exe", "speech.dll", "ggml*.dll"],
     }
@@ -318,7 +318,7 @@ fn catalog_runtime_whisper() -> CatalogPart {
             .into(),
         sha256: "f9ec6c52a2e949b62ab51fa21d0d497958f9e41c3010c157c4e42932d5316f3c".into(),
         size: 8_573_270,
-        entry: "whisper-cli.exe".into(),
+        entry: "whisper-cpp/whisper-cli.exe".into(),
         is_zip: true,
         extract_patterns: &["whisper-cli.exe", "whisper.dll", "ggml*.dll"],
     }
@@ -334,7 +334,7 @@ fn catalog_runtime_sherpa() -> CatalogPart {
         url: "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.3/sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts.tar.bz2".into(),
         sha256: "e1536db1fcd1dde829f3cf26dfdbf60909aee6984983f6cd16b03b1352ac43fc".into(),
         size: 30_850_705,
-        entry: "sherpa-onnx.exe".into(),
+        entry: "sherpa-onnx/sherpa-onnx.exe".into(),
         is_zip: false,
         extract_patterns: &[
             "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-no-tts/bin/sherpa-onnx.exe",
@@ -766,7 +766,312 @@ fn part_extract_dir(dir: &Path, part: &CatalogPart) -> PathBuf {
     }
 }
 
+const RUNTIME_VERSION_FILE: &str = ".runtime-version.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeVersionRecord {
+    id: String,
+    sha256: String,
+    entry: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RuntimeInstallState {
+    UpToDate {
+        size: u64,
+        path: PathBuf,
+        installed_version: String,
+    },
+    OutdatedOrIncomplete {
+        size: u64,
+        path: PathBuf,
+        installed_version: Option<String>,
+    },
+    Missing {
+        path: PathBuf,
+    },
+}
+
+fn runtime_version_path(dest_dir: &Path) -> PathBuf {
+    dest_dir.join(RUNTIME_VERSION_FILE)
+}
+
+fn read_runtime_version_record(dest_dir: &Path) -> Option<RuntimeVersionRecord> {
+    let raw = std::fs::read_to_string(runtime_version_path(dest_dir)).ok()?;
+    serde_json::from_str::<RuntimeVersionRecord>(&raw).ok()
+}
+
+fn write_runtime_version_record(dest_dir: &Path, part: &CatalogPart) -> Result<(), String> {
+    let record = RuntimeVersionRecord {
+        id: part.id.to_string(),
+        sha256: part.sha256.clone(),
+        entry: part.entry.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&record)
+        .map_err(|e| format!("failed to serialize runtime version record: {e}"))?;
+    write_atomic_bytes(&runtime_version_path(dest_dir), &bytes)
+        .map_err(|e| format!("failed to write runtime version record: {e}"))
+}
+
+fn filename_matches_wildcard_ci(name: &str, pattern: &str) -> bool {
+    let name_l = name.to_ascii_lowercase();
+    let pat_l = pattern.to_ascii_lowercase();
+    if let Some((prefix, suffix)) = pat_l.split_once('*') {
+        name_l.len() >= prefix.len() + suffix.len()
+            && name_l.starts_with(prefix)
+            && name_l.ends_with(suffix)
+    } else {
+        name_l == pat_l
+    }
+}
+
+fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), String> {
+    let entry_base = Path::new(&part.entry)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| {
+            format!(
+                "展開に失敗しました: 不正なランタイムエントリ ({})",
+                part.entry
+            )
+        })?;
+    let entry_path = dest_dir.join(entry_base);
+    let entry_ok = std::fs::metadata(&entry_path)
+        .map(|m| m.is_file() && m.len() > 0)
+        .unwrap_or(false);
+    if !entry_ok {
+        return Err(format!(
+            "展開に失敗しました: 必要なランタイムファイルが見つかりません ({entry_base})"
+        ));
+    }
+
+    for pat in part.extract_patterns {
+        let base = pat.rsplit('/').next().unwrap_or(pat);
+        if base.contains('*') {
+            let mut matched = false;
+            if let Ok(rd) = std::fs::read_dir(dest_dir) {
+                for entry in rd.flatten() {
+                    let fname = entry.file_name();
+                    let Some(fname_str) = fname.to_str() else {
+                        continue;
+                    };
+                    if filename_matches_wildcard_ci(fname_str, base) {
+                        if let Ok(m) = entry.metadata() {
+                            if m.is_file() && m.len() > 0 {
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if !matched {
+                return Err(format!(
+                    "展開に失敗しました: 必要なランタイムライブラリが見つかりません ({base})"
+                ));
+            }
+        } else {
+            let p = dest_dir.join(base);
+            let ok = std::fs::metadata(&p)
+                .map(|m| m.is_file() && m.len() > 0)
+                .unwrap_or(false);
+            if !ok {
+                return Err(format!(
+                    "展開に失敗しました: 必要なランタイムファイルが見つかりません ({base})"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn dir_files_size(dir: &Path) -> u64 {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        if let Ok(m) = entry.metadata() {
+            if m.is_file() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
+}
+
+fn dir_has_any_runtime_file(dir: &Path) -> bool {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        if let Ok(m) = entry.metadata() {
+            if m.is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn legacy_flat_exe_name(part: &CatalogPart) -> Option<&'static str> {
+    if part.id.starts_with("speech-runtime-") {
+        Some("speech.exe")
+    } else if part.id.starts_with("whisper-runtime-") {
+        Some("whisper-cli.exe")
+    } else if part.id.starts_with("sherpa-onnx-") {
+        Some("sherpa-onnx.exe")
+    } else {
+        None
+    }
+}
+
+fn legacy_flat_runtime_files(dir: &Path, part: &CatalogPart) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let push_if_file = |files: &mut Vec<PathBuf>, p: PathBuf| {
+        if p.is_file() {
+            files.push(p);
+        }
+    };
+    let push_flat_ggml_dlls = |files: &mut Vec<PathBuf>| {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                if let Some(name) = entry.file_name().to_str() {
+                    if filename_matches_wildcard_ci(name, "ggml*.dll") {
+                        files.push(p);
+                    }
+                }
+            }
+        }
+    };
+
+    if part.id.starts_with("speech-runtime-") {
+        push_if_file(&mut files, dir.join("speech.exe"));
+        push_if_file(&mut files, dir.join("speech.dll"));
+        if !dir.join("whisper-cli.exe").is_file() {
+            push_flat_ggml_dlls(&mut files);
+        }
+    } else if part.id.starts_with("whisper-runtime-") {
+        push_if_file(&mut files, dir.join("whisper-cli.exe"));
+        push_if_file(&mut files, dir.join("whisper.dll"));
+        if !dir.join("speech.exe").is_file() {
+            push_flat_ggml_dlls(&mut files);
+        }
+    } else if part.id.starts_with("sherpa-onnx-") {
+        push_if_file(&mut files, dir.join("sherpa-onnx.exe"));
+        push_if_file(&mut files, dir.join("onnxruntime.dll"));
+        push_if_file(&mut files, dir.join("onnxruntime_providers_shared.dll"));
+    }
+    files
+}
+
+fn legacy_flat_runtime_size(dir: &Path, part: &CatalogPart) -> u64 {
+    legacy_flat_runtime_files(dir, part)
+        .into_iter()
+        .filter_map(|p| std::fs::metadata(p).ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .sum()
+}
+
+fn cleanup_legacy_flat_runtime(dir: &Path, part: &CatalogPart) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for path in legacy_flat_runtime_files(dir, part) {
+        if let Err(e) = std::fs::remove_file(&path) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!(
+                    "failed to remove legacy runtime file {}: {e}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn inspect_runtime_state(dir: &Path, part: &CatalogPart) -> RuntimeInstallState {
+    let dest_dir = part_extract_dir(dir, part);
+    let isolated_entry = part_entry_path(dir, part);
+    let record = read_runtime_version_record(&dest_dir);
+
+    if let Some(ref rec) = record {
+        if rec.id == part.id
+            && rec.sha256 == part.sha256
+            && verify_runtime_files(&dest_dir, part).is_ok()
+        {
+            return RuntimeInstallState::UpToDate {
+                size: dir_files_size(&dest_dir),
+                path: isolated_entry,
+                installed_version: rec.id.clone(),
+            };
+        }
+    }
+
+    if dest_dir.is_dir() && dir_has_any_runtime_file(&dest_dir) {
+        return RuntimeInstallState::OutdatedOrIncomplete {
+            size: dir_files_size(&dest_dir),
+            path: isolated_entry,
+            installed_version: record.map(|r| r.id),
+        };
+    }
+
+    if let Some(legacy_exe) = legacy_flat_exe_name(part) {
+        let legacy_path = dir.join(legacy_exe);
+        if legacy_path.is_file() {
+            return RuntimeInstallState::OutdatedOrIncomplete {
+                size: legacy_flat_runtime_size(dir, part),
+                path: legacy_path,
+                installed_version: Some("legacy".to_string()),
+            };
+        }
+    }
+
+    RuntimeInstallState::Missing {
+        path: isolated_entry,
+    }
+}
+
 fn part_status_json(dir: &Path, part: &CatalogPart) -> Value {
+    if part.kind == "runtime" {
+        return match inspect_runtime_state(dir, part) {
+            RuntimeInstallState::UpToDate {
+                size,
+                path,
+                installed_version,
+            } => json!({
+                "installed": true,
+                "updateRequired": false,
+                "installedVersion": installed_version,
+                "size": size,
+                "path": path.to_string_lossy(),
+            }),
+            RuntimeInstallState::OutdatedOrIncomplete {
+                size,
+                path,
+                installed_version,
+            } => json!({
+                "installed": false,
+                "updateRequired": true,
+                "installedVersion": installed_version,
+                "size": size,
+                "path": path.to_string_lossy(),
+            }),
+            RuntimeInstallState::Missing { path } => json!({
+                "installed": false,
+                "updateRequired": false,
+                "installedVersion": null,
+                "size": 0,
+                "path": path.to_string_lossy(),
+            }),
+        };
+    }
     let p = part_entry_path(dir, part);
     let meta = std::fs::metadata(&p).ok();
     let installed = meta
@@ -801,7 +1106,9 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
     let cfg: Value = serde_json::from_str(voice_config_json).unwrap_or_else(|_| json!({}));
     let mid = selected_whisper_model_id(&cfg);
     let rt = runtime_for_model(&mid, &cfg);
-    let rt_installed = part_entry_path(&dir, &rt).is_file();
+    let rt_state = inspect_runtime_state(&dir, &rt);
+    let rt_installed = matches!(rt_state, RuntimeInstallState::UpToDate { .. });
+    let rt_update_required = matches!(rt_state, RuntimeInstallState::OutdatedOrIncomplete { .. });
 
     let model_installed = if mid == "custom-path" {
         let mp = cfg
@@ -871,6 +1178,12 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
             "ローカル音声認識モデルが未ダウンロードです。下のボタンからダウンロードしてください。"
                 .to_string(),
         )
+    } else if rt_update_required {
+        (
+            "runtime_outdated",
+            "インストール済みの音声認識エンジンが古いか不完全です。録音前に音声設定から更新してください。"
+                .to_string(),
+        )
     } else {
         (
             "runtime_missing",
@@ -904,6 +1217,7 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         "local": {
             "ready": rt_installed && model_installed,
             "runtimeInstalled": rt_installed,
+            "runtimeUpdateRequired": rt_update_required,
             "modelInstalled": model_installed,
             "reason": reason,
             "reasonCode": reason_code,
@@ -1195,7 +1509,7 @@ pub fn cancel_speech_install(req_id: Option<&str>) -> bool {
 /// Classifies a speech runtime/model/transcription error string into a stable RPC error code.
 pub fn error_code(err: &str) -> &'static str {
     let lower = err.to_ascii_lowercase();
-    if err.contains("展開に失敗しました") || lower.contains("zip") {
+    if err.contains("展開に失敗しました") {
         "SPEECH_EXTRACT_FAILED"
     } else if err.contains("tar 実行失敗") {
         "SPEECH_TAR_SPAWN_FAILED"
@@ -1205,8 +1519,17 @@ pub fn error_code(err: &str) -> &'static str {
         "SPEECH_TRANSCRIBE_FAILED"
     } else if err.contains("SHA-256") || lower.contains("sha256") || lower.contains("sha-256") {
         "SPEECH_SHA256_MISMATCH"
-    } else if err.contains("ダウンロード失敗") || err.contains("受信エラー") {
+    } else if err.contains("ダウンロード失敗")
+        || err.contains("受信エラー")
+        || lower.starts_with("download failed")
+        || lower.starts_with("read failed:")
+        || lower.contains("winhttp read timed out")
+        || lower.contains("http response read timed out")
+        || lower.contains("winhttpreaddata")
+    {
         "SPEECH_DOWNLOAD_FAILED"
+    } else if lower.contains("zip") {
+        "SPEECH_EXTRACT_FAILED"
     } else if err.contains("話し声が検出されませんでした") {
         "SPEECH_NO_SPEECH"
     } else if err.contains("この項目はインストールできません") {
@@ -1215,6 +1538,18 @@ pub fn error_code(err: &str) -> &'static str {
         "SPEECH_REMOVE_FAILED"
     } else {
         "SPEECH_IO_FAILED"
+    }
+}
+
+fn format_speech_download_error(err: &str) -> String {
+    let redacted = crate::llm::redact_url_secrets(err);
+    let lower = redacted.to_ascii_lowercase();
+    if lower.starts_with("download failed") {
+        format!("ダウンロード失敗: {redacted}")
+    } else if lower.starts_with("read failed:") {
+        format!("受信エラー: {redacted}")
+    } else {
+        redacted
     }
 }
 
@@ -1237,16 +1572,19 @@ pub fn error_detail(err: &str, part: Option<&str>) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn install_speech_part_async_with_state(
+fn install_speech_part_async_core<R>(
     state: &'static crate::model_installer::InstallState,
     active_req: &'static Mutex<Option<String>>,
     data_dir: PathBuf,
     req_id: String,
-    which: String,
-    voice_config_json: String,
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
-) -> Option<std::thread::JoinHandle<()>> {
+    #[cfg(test)] read_timeout_override: Option<std::time::Duration>,
+    resolve_part: R,
+) -> Option<std::thread::JoinHandle<()>>
+where
+    R: FnOnce(&Path) -> Result<(CatalogPart, String, PathBuf), String> + Send + 'static,
+{
     let dir = speech_dir(&data_dir);
     let mut active = active_req.lock().unwrap_or_else(|e| e.into_inner());
     let req_id_for_worker = req_id.clone();
@@ -1300,23 +1638,8 @@ fn install_speech_part_async_with_state(
                 }
             };
 
-            let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
-            if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
-                let raw_url = cfg
-                    .pointer("/whisper/customUrl")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if let Err(e) = validate_custom_model_url(raw_url) {
-                    emit("error", 0, 0, &e);
-                    return;
-                }
-            }
-            let Some(part) = resolve_part_for(&which, &cfg) else {
-                emit("error", 0, 0, "この項目はインストールできません");
-                return;
-            };
             let dir = ctx.dir().to_path_buf();
-            let (expected_sha256, dest_path) = match validate_install_part(&part, &dir) {
+            let (part, expected_sha256, dest_path) = match resolve_part(&dir) {
                 Ok(v) => v,
                 Err(e) => {
                     emit("error", 0, 0, &e);
@@ -1324,57 +1647,101 @@ fn install_speech_part_async_with_state(
                 }
             };
 
-            let agent = crate::http_client::HttpClient::builder()
-                .timeout_connect(std::time::Duration::from_secs(20))
-                .build();
-            let resp = match agent.get(&part.url).call() {
-                Ok(r) => r,
-                Err(e) => {
-                    emit(
-                        "error",
-                        0,
-                        0,
-                        &format!(
-                            "ダウンロード失敗: {}",
-                            crate::llm::redact_url_secrets(&e.to_string())
-                        ),
-                    );
-                    return;
-                }
-            };
-            let total = resp
-                .header("Content-Length")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(part.size);
-
             let tmp_path = dir.join(format!(
                 ".dl-{}.tmp",
                 req_id_for_worker.replace(['/', '\\', ':'], "_")
             ));
             let mut tmp_guard = TempFileGuard::new(tmp_path);
-            let mut reader = resp.into_reader();
             let mut done = 0u64;
-            let mut final_total = total;
-            if let Err(e) = crate::verified_download::read_and_verify_sha256(
-                &mut reader,
-                &expected_sha256,
-                total,
-                ctx.cancel_flag(),
-                Some(tmp_guard.path()),
-                |d, t| {
-                    done = d;
-                    final_total = t;
-                    emit("progress", d, t, "");
-                },
-            ) {
+            let mut final_total = part.size;
+            let download_res = {
+                #[cfg(test)]
+                {
+                    if let Some(read_timeout) = read_timeout_override {
+                        crate::verified_download::download_verified_with_read_timeout(
+                            &part.url,
+                            &expected_sha256,
+                            part.size,
+                            "syki-app",
+                            read_timeout,
+                            ctx.cancel_flag(),
+                            Some(tmp_guard.path()),
+                            |d, t| {
+                                done = d;
+                                final_total = t;
+                                emit("progress", d, t, "");
+                            },
+                        )
+                    } else {
+                        crate::verified_download::download_verified(
+                            &part.url,
+                            &expected_sha256,
+                            part.size,
+                            "syki-app",
+                            ctx.cancel_flag(),
+                            Some(tmp_guard.path()),
+                            |d, t| {
+                                done = d;
+                                final_total = t;
+                                emit("progress", d, t, "");
+                            },
+                        )
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    crate::verified_download::download_verified(
+                        &part.url,
+                        &expected_sha256,
+                        part.size,
+                        "syki-app",
+                        ctx.cancel_flag(),
+                        Some(tmp_guard.path()),
+                        |d, t| {
+                            done = d;
+                            final_total = t;
+                            emit("progress", d, t, "");
+                        },
+                    )
+                }
+            };
+            if let Err(e) = download_res {
                 if e == crate::model_installer::CANCELED_SENTINEL {
                     emit("canceled", done, final_total, "");
                 } else {
-                    emit("error", done, final_total, &e);
+                    emit(
+                        "error",
+                        done,
+                        final_total,
+                        &format_speech_download_error(&e),
+                    );
                 }
                 return;
             }
             let total = final_total;
+
+            let _runtime_stt_guard = if part.kind == "runtime" {
+                match local_stt_lock().try_lock() {
+                    Ok(g) => Some(g),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        emit(
+                            "error",
+                            done,
+                            total,
+                            "ローカル音声認識が実行中のためランタイムを更新できません。文字起こし完了後に再試行してください。",
+                        );
+                        return;
+                    }
+                    Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+                }
+            } else {
+                None
+            };
+
+            if part.kind == "runtime" {
+                let version_file = runtime_version_path(&part_extract_dir(&dir, &part));
+                let _ = std::fs::remove_file(version_file);
+            }
 
             if part.is_zip {
                 let dest_dir = part_extract_dir(&dir, &part);
@@ -1400,12 +1767,17 @@ fn install_speech_part_async_with_state(
                 && !part.extract_patterns.is_empty()
                 && part.url.ends_with(".tar.bz2")
             {
+                let dest_dir = part_extract_dir(&dir, &part);
+                if let Err(e) = std::fs::create_dir_all(&dest_dir) {
+                    emit("error", done, total, &e.to_string());
+                    return;
+                }
                 let mut tar_cmd = Command::new("tar");
                 tar_cmd
                     .arg("-xjf")
                     .arg(tmp_guard.path())
                     .arg("-C")
-                    .arg(&dir)
+                    .arg(&dest_dir)
                     .arg("--strip-components=2");
                 for pat in part.extract_patterns {
                     tar_cmd.arg(pat);
@@ -1455,6 +1827,22 @@ fn install_speech_part_async_with_state(
                 tmp_guard.disarm();
             }
 
+            if part.kind == "runtime" {
+                let dest_dir = part_extract_dir(&dir, &part);
+                if let Err(e) = verify_runtime_files(&dest_dir, &part) {
+                    emit("error", done, total, &e);
+                    return;
+                }
+                if let Err(e) = write_runtime_version_record(&dest_dir, &part) {
+                    emit("error", done, total, &e);
+                    return;
+                }
+                if let Err(e) = cleanup_legacy_flat_runtime(&dir, &part) {
+                    emit("error", done, total, &e);
+                    return;
+                }
+            }
+
             emit("done", done, total, "");
         },
     );
@@ -1463,6 +1851,80 @@ fn install_speech_part_async_with_state(
     }
     drop(active);
     handle
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_speech_part_async_with_state(
+    state: &'static crate::model_installer::InstallState,
+    active_req: &'static Mutex<Option<String>>,
+    data_dir: PathBuf,
+    req_id: String,
+    which: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) -> Option<std::thread::JoinHandle<()>> {
+    install_speech_part_async_core(
+        state,
+        active_req,
+        data_dir,
+        req_id,
+        sender,
+        task_guard,
+        #[cfg(test)]
+        None,
+        move |dir| {
+            let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
+            if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
+                let raw_url = cfg
+                    .pointer("/whisper/customUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                validate_custom_model_url(raw_url)?;
+            }
+            let Some(part) = resolve_part_for(&which, &cfg) else {
+                return Err("この項目はインストールできません".to_string());
+            };
+            let (expected_sha256, dest_path) = validate_install_part(&part, dir)?;
+            Ok((part, expected_sha256, dest_path))
+        },
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn install_speech_part_async_with_test_part(
+    state: &'static crate::model_installer::InstallState,
+    active_req: &'static Mutex<Option<String>>,
+    data_dir: PathBuf,
+    req_id: String,
+    part: CatalogPart,
+    read_timeout: std::time::Duration,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) -> Option<std::thread::JoinHandle<()>> {
+    install_speech_part_async_core(
+        state,
+        active_req,
+        data_dir,
+        req_id,
+        sender,
+        task_guard,
+        Some(read_timeout),
+        move |dir| {
+            assert!(
+                part.url.starts_with("http://127.0.0.1:")
+                    || part.url.starts_with("http://localhost:"),
+                "test loopback helper only accepts loopback URLs"
+            );
+            let expected_sha256 = crate::verified_download::validate_sha256_hex(&part.sha256)
+                .map_err(|e| format!("SHA-256 ダイジェスト (64文字の16進数) が必要です: {e}"))?
+                .to_string();
+            let allow_subdir = part.id != "custom-url";
+            let (_, dest_path) = resolve_contained_speech_path(dir, &part.entry, allow_subdir)?;
+            Ok((part, expected_sha256, dest_path))
+        },
+    )
 }
 
 pub fn install_speech_part_async_with_guard(
@@ -1508,6 +1970,20 @@ pub fn remove_speech_part(
         if !dir.exists() {
             return Ok(());
         }
+        let _runtime_stt_guard = if part.kind == "runtime" {
+            match local_stt_lock().try_lock() {
+                Ok(g) => Some(g),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    return Err(
+                        "ローカル音声認識が実行中のためランタイムを削除できません。文字起こし完了後に再試行してください (remove locked)"
+                            .to_string(),
+                    );
+                }
+                Err(std::sync::TryLockError::Poisoned(p)) => Some(p.into_inner()),
+            }
+        } else {
+            None
+        };
         if is_custom_url {
             let (canonical_dir, p) = resolve_contained_speech_path(&dir, &part.entry, false)?;
             if p.exists() {
@@ -1543,6 +2019,9 @@ pub fn remove_speech_part(
                 }
                 std::fs::remove_file(p).map_err(|e| e.to_string())?;
             }
+        }
+        if part.kind == "runtime" {
+            cleanup_legacy_flat_runtime(&dir, &part)?;
         }
         return Ok(());
     }
@@ -2103,13 +2582,6 @@ pub fn transcribe_local_with_config(
     let mid = selected_whisper_model_id(cfg);
     let use_sherpa = uses_sherpa_onnx(&mid);
     let use_speech = !use_sherpa && uses_speech_cpp(&mid, cfg);
-    let engine = dir.join(if use_sherpa {
-        "sherpa-onnx.exe"
-    } else if use_speech {
-        "speech.exe"
-    } else {
-        "whisper-cli.exe"
-    });
     let model_path = if mid == "custom-path" {
         let p = PathBuf::from(
             cfg.pointer("/whisper/modelPath")
@@ -2123,6 +2595,19 @@ pub fn transcribe_local_with_config(
         part_entry_path(&dir, &part)
     } else {
         dir.join("ggml-model.bin")
+    };
+    let rt = runtime_for_model(&mid, cfg);
+    let engine = match inspect_runtime_state(&dir, &rt) {
+        RuntimeInstallState::UpToDate { path, .. } => path,
+        RuntimeInstallState::OutdatedOrIncomplete { .. } => {
+            return Err(
+                "local speech runtime is outdated or incomplete; please update it in Speech Settings"
+                    .to_string(),
+            );
+        }
+        RuntimeInstallState::Missing { .. } => {
+            return Err("local speech engine/model not installed".to_string());
+        }
     };
     if !engine.is_file() || !model_path.is_file() {
         return Err("local speech engine/model not installed".to_string());
@@ -2144,7 +2629,7 @@ pub fn transcribe_local_with_config(
         .unwrap_or(0);
 
     let mut cmd = Command::new(&engine);
-    cmd.current_dir(&dir);
+    cmd.current_dir(engine.parent().unwrap_or(&dir));
     if use_sherpa {
         let model_dir = model_path.parent().unwrap_or(&dir);
         let encoder = model_dir.join("encoder.int8.onnx");
@@ -4866,12 +5351,43 @@ mod tests {
             Some(&json!(false))
         );
 
-        // 3. Both model and runtime installed -> empty reasonCode
-        let rt_path = sdir.join("speech.exe");
-        std::fs::write(&rt_path, [1u8; 16]).unwrap();
+        // 3. Legacy flat runtime without isolated folder/version record -> runtime_outdated
+        let legacy_rt_path = sdir.join("speech.exe");
+        std::fs::write(&legacy_rt_path, [1u8; 16]).unwrap();
+        let outdated = get_speech_status(&data_dir, &default_cfg.to_string());
+        assert_eq!(outdated.pointer("/local/ready"), Some(&json!(false)));
+        assert_eq!(
+            outdated.pointer("/local/reasonCode"),
+            Some(&json!("runtime_outdated"))
+        );
+        assert_eq!(
+            outdated.pointer("/local/runtimeUpdateRequired"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            outdated.pointer("/runtime/status/updateRequired"),
+            Some(&json!(true))
+        );
+
+        // 3b. Valid isolated runtime with all expected files + version record -> ready
+        let speech_rt = catalog_runtime_speech();
+        let rt_dir = part_extract_dir(&sdir, &speech_rt);
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::write(rt_dir.join("speech.exe"), [1u8; 16]).unwrap();
+        std::fs::write(rt_dir.join("speech.dll"), [1u8; 16]).unwrap();
+        std::fs::write(rt_dir.join("ggml.dll"), [1u8; 16]).unwrap();
+        write_runtime_version_record(&rt_dir, &speech_rt).unwrap();
         let ready = get_speech_status(&data_dir, &default_cfg.to_string());
         assert_eq!(ready.pointer("/local/ready"), Some(&json!(true)));
         assert_eq!(ready.pointer("/local/reasonCode"), Some(&json!("")));
+        assert_eq!(
+            ready.pointer("/runtime/status/installed"),
+            Some(&json!(true))
+        );
+        assert_eq!(
+            ready.pointer("/runtime/status/updateRequired"),
+            Some(&json!(false))
+        );
 
         // 4. Custom URL validation error codes
         let url_cases = [
@@ -5827,6 +6343,490 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("outside allowed roots"), "err={err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn speech_error_code_classifies_midstream_read_timeouts_and_zip_download_failures() {
+        // Mid-stream read timeout & connection reset must classify as SPEECH_DOWNLOAD_FAILED, not SPEECH_IO_FAILED.
+        assert_eq!(
+            error_code("read failed: winhttp read timed out (error 12002)"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("read failed: HTTP response read timed out"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("read failed: WinHttpReadData: connection reset (winhttp error 12030)"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code(&format_speech_download_error(
+                "read failed: winhttp read timed out (error 12002)"
+            )),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+
+        // Download failures whose URL contains `.zip` must classify as SPEECH_DOWNLOAD_FAILED, not SPEECH_EXTRACT_FAILED.
+        let zip_dl_err = format_speech_download_error(
+            "download failed (https://example.com/runtime.zip?token=super-secret): WinHttpReceiveResponse: request timed out (winhttp error 12002)",
+        );
+        assert_eq!(error_code(&zip_dl_err), "SPEECH_DOWNLOAD_FAILED");
+        assert!(
+            !zip_dl_err.contains("super-secret"),
+            "URL secret must be redacted: {zip_dl_err}"
+        );
+
+        // Genuine zip extraction errors, SHA-256 mismatches, and local disk I/O errors keep their codes.
+        assert_eq!(
+            error_code("zip read failed: unexpected end of file"),
+            "SPEECH_EXTRACT_FAILED"
+        );
+        assert_eq!(
+            error_code("SHA-256 verification failed (expected aaa, got bbb)"),
+            "SPEECH_SHA256_MISMATCH"
+        );
+        assert_eq!(
+            error_code("write failed: no space left on device"),
+            "SPEECH_IO_FAILED"
+        );
+    }
+
+    #[test]
+    fn speech_install_midstream_stall_times_out_cleans_tmp_and_releases_lock_and_idle_guard() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_midstream_stall_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let server =
+            crate::test_http::StallingHttpServer::mid_stream(8192, b"partial-speech-model-bytes");
+        let part = CatalogPart {
+            id: "test-stalled-model",
+            kind: "model",
+            role: "asr",
+            title: "Test Stalled Model",
+            note: "",
+            url: format!(
+                "{}/stalled-model.zip?token=top-secret-token",
+                server.base_url()
+            ),
+            sha256: "a".repeat(64),
+            size: 8192,
+            entry: "stalled-model.gguf".to_string(),
+            is_zip: false,
+            extract_patterns: &[],
+        };
+
+        // Production HTTPS-only validation must still reject loopback HTTP URLs.
+        assert!(validate_custom_model_url(&part.url).is_err());
+        assert!(validate_install_part(&part, &speech_dir(&data_dir)).is_err());
+
+        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
+        let guard_token = task_guard_owner.acquire();
+        assert!(task_guard_owner.is_active());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+
+        let started = std::time::Instant::now();
+        let handle = install_speech_part_async_with_test_part(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-midstream-stall".to_string(),
+            part,
+            std::time::Duration::from_millis(400),
+            Some(sender),
+            Some(guard_token),
+        )
+        .expect("stalled install should spawn");
+
+        handle
+            .join()
+            .expect("worker should exit cleanly on timeout");
+        drop(server);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "mid-stream stall should time out promptly, took {:?}",
+            started.elapsed()
+        );
+
+        let events: Vec<RpcEvent> = rx.try_iter().collect();
+        let terminal = events
+            .iter()
+            .rev()
+            .find(|e| e.payload["state"] == "error")
+            .expect("expected terminal error event");
+        assert_eq!(terminal.topic, "speech:install");
+        assert_eq!(terminal.payload["reqId"], "req-midstream-stall");
+        assert_eq!(terminal.payload["code"], "SPEECH_DOWNLOAD_FAILED");
+        let msg = terminal.payload["message"].as_str().unwrap_or("");
+        assert!(
+            msg.to_ascii_lowercase().contains("timed out"),
+            "expected timeout detail in message, got: {msg}"
+        );
+        assert!(
+            !msg.contains("top-secret-token"),
+            "error message must redact URL secrets: {msg}"
+        );
+
+        // Partial temp file must be removed.
+        let tmp_path = speech_dir(&data_dir).join(".dl-req-midstream-stall.tmp");
+        assert!(
+            !tmp_path.exists(),
+            "partial temp file must be deleted on read timeout"
+        );
+
+        // Process-wide install lock, active reqId, and idle memory-reclamation guard must all be released.
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(
+            !task_guard_owner.is_active(),
+            "idle memory-reclamation guard must be released after timeout"
+        );
+
+        // Subsequent install must immediately succeed without restarting the app.
+        let ok_payload = b"recovered-speech-model-payload".to_vec();
+        let ok_sha = {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(&ok_payload))
+        };
+        let ok_server = crate::test_http::MockHttpServer::one_shot(
+            crate::test_http::MockHttpResponse::binary(ok_payload.clone()),
+        );
+        let ok_part = CatalogPart {
+            id: "test-recovered-model",
+            kind: "model",
+            role: "asr",
+            title: "Recovered Model",
+            note: "",
+            url: format!("{}/recovered.gguf", ok_server.base_url()),
+            sha256: ok_sha,
+            size: ok_payload.len() as u64,
+            entry: "recovered.gguf".to_string(),
+            is_zip: false,
+            extract_patterns: &[],
+        };
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let sender2: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx2.send(evt);
+        });
+        let retry_handle = install_speech_part_async_with_test_part(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-retry-ok".to_string(),
+            ok_part,
+            std::time::Duration::from_secs(5),
+            Some(sender2),
+            Some(task_guard_owner.acquire()),
+        )
+        .expect("subsequent install must acquire lock immediately after timeout");
+        retry_handle.join().expect("retry worker should finish");
+        let _ = ok_server.finish();
+
+        let retry_events: Vec<RpcEvent> = rx2.try_iter().collect();
+        assert!(
+            retry_events.iter().any(|e| e.payload["state"] == "done"),
+            "retry install should complete with done, got: {retry_events:?}"
+        );
+        assert_eq!(
+            std::fs::read(speech_dir(&data_dir).join("recovered.gguf")).unwrap(),
+            ok_payload
+        );
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!task_guard_owner.is_active());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn speech_install_header_stall_times_out_redacts_secrets_and_releases_guards() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_header_stall_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let server = crate::test_http::StallingHttpServer::before_headers();
+        let part = CatalogPart {
+            id: "test-header-stall-runtime",
+            kind: "runtime",
+            role: "runtime",
+            title: "Test Stalled Runtime",
+            note: "",
+            url: format!(
+                "{}/whisper-runtime.zip?api_key=header-stall-secret",
+                server.base_url()
+            ),
+            sha256: "b".repeat(64),
+            size: 1024,
+            entry: "whisper-cli.exe".to_string(),
+            is_zip: true,
+            extract_patterns: &["*.exe"],
+        };
+
+        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+
+        let started = std::time::Instant::now();
+        let handle = install_speech_part_async_with_test_part(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-header-stall".to_string(),
+            part,
+            std::time::Duration::from_millis(400),
+            Some(sender),
+            Some(task_guard_owner.acquire()),
+        )
+        .expect("header stall install should spawn");
+
+        handle
+            .join()
+            .expect("worker should exit cleanly on timeout");
+        drop(server);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "header stall should time out promptly, took {:?}",
+            started.elapsed()
+        );
+
+        let events: Vec<RpcEvent> = rx.try_iter().collect();
+        let terminal = events
+            .iter()
+            .rev()
+            .find(|e| e.payload["state"] == "error")
+            .expect("expected terminal error event");
+        assert_eq!(terminal.payload["code"], "SPEECH_DOWNLOAD_FAILED");
+        let msg = terminal.payload["message"].as_str().unwrap_or("");
+        assert!(
+            msg.to_ascii_lowercase().contains("timed out"),
+            "expected timeout detail in message, got: {msg}"
+        );
+        assert!(
+            !msg.contains("header-stall-secret"),
+            "error message must redact URL secrets: {msg}"
+        );
+        assert!(!speech_dir(&data_dir)
+            .join(".dl-req-header-stall.tmp")
+            .exists());
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!task_guard_owner.is_active());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn isolated_runtimes_install_without_collisions_and_remove_cleanly() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-speech-isolated-{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let speech_rt = catalog_runtime_speech();
+        let whisper_rt = catalog_runtime_whisper();
+        let sherpa_rt = catalog_runtime_sherpa();
+
+        let speech_dir_iso = part_extract_dir(&sdir, &speech_rt);
+        let whisper_dir_iso = part_extract_dir(&sdir, &whisper_rt);
+        let sherpa_dir_iso = part_extract_dir(&sdir, &sherpa_rt);
+        assert_ne!(speech_dir_iso, whisper_dir_iso);
+        assert_ne!(speech_dir_iso, sherpa_dir_iso);
+        assert_ne!(whisper_dir_iso, sherpa_dir_iso);
+
+        // Install speech.cpp and whisper.cpp with distinct ggml.dll contents
+        std::fs::create_dir_all(&speech_dir_iso).unwrap();
+        std::fs::write(speech_dir_iso.join("speech.exe"), b"speech-exe").unwrap();
+        std::fs::write(speech_dir_iso.join("speech.dll"), b"speech-dll").unwrap();
+        std::fs::write(speech_dir_iso.join("ggml.dll"), b"speech-ggml").unwrap();
+        verify_runtime_files(&speech_dir_iso, &speech_rt).unwrap();
+        write_runtime_version_record(&speech_dir_iso, &speech_rt).unwrap();
+
+        std::fs::create_dir_all(&whisper_dir_iso).unwrap();
+        std::fs::write(whisper_dir_iso.join("whisper-cli.exe"), b"whisper-exe").unwrap();
+        std::fs::write(whisper_dir_iso.join("whisper.dll"), b"whisper-dll").unwrap();
+        std::fs::write(whisper_dir_iso.join("ggml.dll"), b"whisper-ggml").unwrap();
+        verify_runtime_files(&whisper_dir_iso, &whisper_rt).unwrap();
+        write_runtime_version_record(&whisper_dir_iso, &whisper_rt).unwrap();
+
+        std::fs::create_dir_all(&sherpa_dir_iso).unwrap();
+        std::fs::write(sherpa_dir_iso.join("sherpa-onnx.exe"), b"sherpa-exe").unwrap();
+        std::fs::write(sherpa_dir_iso.join("onnxruntime.dll"), b"ort-dll").unwrap();
+        std::fs::write(
+            sherpa_dir_iso.join("onnxruntime_providers_shared.dll"),
+            b"ort-prov-dll",
+        )
+        .unwrap();
+        verify_runtime_files(&sherpa_dir_iso, &sherpa_rt).unwrap();
+        write_runtime_version_record(&sherpa_dir_iso, &sherpa_rt).unwrap();
+
+        // No cross-engine overwrites
+        assert_eq!(
+            std::fs::read(speech_dir_iso.join("ggml.dll")).unwrap(),
+            b"speech-ggml"
+        );
+        assert_eq!(
+            std::fs::read(whisper_dir_iso.join("ggml.dll")).unwrap(),
+            b"whisper-ggml"
+        );
+
+        // Remove speech.cpp -> entire isolated folder deleted, whisper.cpp & sherpa-onnx intact
+        let speech_cfg = json!({ "whisper": { "model": "haas-ja-v1.5-q8_0" } }).to_string();
+        let whisper_cfg = json!({ "whisper": { "model": "base" } }).to_string();
+        let sherpa_cfg =
+            json!({ "whisper": { "model": "nemotron-3.5-asr-ja-dialogue" } }).to_string();
+
+        remove_speech_part(&data_dir, "runtime", &speech_cfg).unwrap();
+        assert!(
+            !speech_dir_iso.exists(),
+            "speech-cpp folder must be removed"
+        );
+        assert!(whisper_dir_iso.join("ggml.dll").is_file());
+        assert!(sherpa_dir_iso.join("onnxruntime.dll").is_file());
+
+        let whisper_status = get_speech_status(&data_dir, &whisper_cfg);
+        assert_eq!(
+            whisper_status.pointer("/runtime/status/installed"),
+            Some(&json!(true))
+        );
+        let sherpa_status = get_speech_status(&data_dir, &sherpa_cfg);
+        assert_eq!(
+            sherpa_status.pointer("/runtime/status/installed"),
+            Some(&json!(true))
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn incomplete_runtime_extraction_never_marks_ready_and_rejects_transcription() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-speech-incomplete-{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let speech_rt = catalog_runtime_speech();
+        let rt_dir = part_extract_dir(&sdir, &speech_rt);
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        // Missing ggml*.dll -> verification fails
+        std::fs::write(rt_dir.join("speech.exe"), b"exe").unwrap();
+        std::fs::write(rt_dir.join("speech.dll"), b"dll").unwrap();
+        let err = verify_runtime_files(&rt_dir, &speech_rt).unwrap_err();
+        assert_eq!(error_code(&err), "SPEECH_EXTRACT_FAILED");
+        assert!(!runtime_version_path(&rt_dir).exists());
+
+        // Model present, runtime incomplete -> updateRequired = true, ready = false
+        std::fs::write(sdir.join("Haas-629M-ja-v1.5-Q8_0.gguf"), [1u8; 32]).unwrap();
+        let cfg = json!({ "whisper": { "model": "haas-ja-v1.5-q8_0" } });
+        let st = get_speech_status(&data_dir, &cfg.to_string());
+        assert_eq!(st.pointer("/local/ready"), Some(&json!(false)));
+        assert_eq!(
+            st.pointer("/local/reasonCode"),
+            Some(&json!("runtime_outdated"))
+        );
+        assert_eq!(
+            st.pointer("/runtime/status/updateRequired"),
+            Some(&json!(true))
+        );
+
+        let wav = root.join("sample.wav");
+        std::fs::write(&wav, encode_wav_pcm16(&[0; 160], 16_000, 1)).unwrap();
+        let tx_err = transcribe_local_with_config(&data_dir, &wav, &cfg).unwrap_err();
+        assert!(tx_err.contains("outdated or incomplete"), "tx_err={tx_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_flat_cleanup_sweeps_only_owned_files_and_preserves_shared_ggml_when_needed() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-speech-legacy-sweep-{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        // Both legacy speech.exe and legacy whisper-cli.exe present with shared ggml.dll
+        std::fs::write(sdir.join("speech.exe"), b"old-speech").unwrap();
+        std::fs::write(sdir.join("speech.dll"), b"old-speech-dll").unwrap();
+        std::fs::write(sdir.join("whisper-cli.exe"), b"old-whisper").unwrap();
+        std::fs::write(sdir.join("whisper.dll"), b"old-whisper-dll").unwrap();
+        std::fs::write(sdir.join("ggml-base.dll"), b"shared-ggml").unwrap();
+
+        let speech_rt = catalog_runtime_speech();
+        let whisper_rt = catalog_runtime_whisper();
+
+        // Sweeping speech.cpp removes speech.exe & speech.dll but preserves ggml-base.dll for legacy whisper-cli.exe
+        cleanup_legacy_flat_runtime(&sdir, &speech_rt).unwrap();
+        assert!(!sdir.join("speech.exe").exists());
+        assert!(!sdir.join("speech.dll").exists());
+        assert!(sdir.join("whisper-cli.exe").is_file());
+        assert!(sdir.join("ggml-base.dll").is_file());
+
+        // Sweeping whisper.cpp now removes whisper-cli.exe, whisper.dll, AND ggml-base.dll
+        cleanup_legacy_flat_runtime(&sdir, &whisper_rt).unwrap();
+        assert!(!sdir.join("whisper-cli.exe").exists());
+        assert!(!sdir.join("whisper.dll").exists());
+        assert!(!sdir.join("ggml-base.dll").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remove_runtime_reports_clear_error_while_local_stt_lock_is_held() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-speech-remove-lock-{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        let speech_rt = catalog_runtime_speech();
+        let rt_dir = part_extract_dir(&sdir, &speech_rt);
+        std::fs::create_dir_all(&rt_dir).unwrap();
+        std::fs::write(rt_dir.join("speech.exe"), b"exe").unwrap();
+
+        let cfg = json!({ "whisper": { "model": "haas-ja-v1.5-q8_0" } }).to_string();
+        let _guard = local_stt_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let err = remove_speech_part(&data_dir, "runtime", &cfg).unwrap_err();
+        assert_eq!(error_code(&err), "SPEECH_REMOVE_FAILED");
+        assert!(rt_dir.join("speech.exe").is_file());
+        drop(_guard);
 
         let _ = std::fs::remove_dir_all(&root);
     }

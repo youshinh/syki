@@ -436,10 +436,25 @@
       return Array.isArray(list) ? list.filter(Boolean) : [];
     }
 
-    // Is keyboard focus inside one of the bars or one of the strips?
+    function isInteractiveToastEl(el) {
+      if (!el || el.hidden) return false;
+      if (!el.classList || typeof el.classList.contains !== 'function') return false;
+      if (el.classList.contains('hidden')) return false;
+      if (!el.classList.contains('floating-toast-interactive')) return false;
+      if (typeof el.getAttribute === 'function' && el.getAttribute('aria-hidden') === 'true') return false;
+      return visible(el);
+    }
+
+    function toastEl() {
+      const el = typeof o.toast === 'function' ? o.toast() : (o.toast || null);
+      return isInteractiveToastEl(el) ? el : null;
+    }
+
+    // Is keyboard focus inside one of the bars, one of the strips, or an active interactive toast?
     function focusInBar() {
       const a = doc && doc.activeElement;
-      return isIn(header, a) || isIn(footer, a) || stripEls().some((strip) => isIn(strip, a));
+      const toast = toastEl();
+      return isIn(header, a) || isIn(footer, a) || isIn(toast, a) || stripEls().some((strip) => isIn(strip, a));
     }
 
     function visible(el) {
@@ -481,15 +496,17 @@
 
     // F6 / Shift+F6: the note -> the header -> the strips of the index tabs (the left page's, then the right page's, when there are two)
     // -> the divider between the two pages (when there are two; the editors keep Tab for indenting, so F6 is how the keyboard gets to it)
-    // -> the status bar -> the note. The bars come back for it; a stop that cannot take the focus (a strip that is hidden, a bar with
-    // nothing in it) is passed over.
+    // -> the status bar -> an active interactive toast (when visible) -> the note. The bars come back for it; a stop that cannot take the
+    // focus (a strip that is hidden, a bar with nothing in it) is passed over.
     function focusBar(direction) {
       const step = direction < 0 ? -1 : 1;
       const a = doc && doc.activeElement;
       const strips = stripEls();
+      const toast = toastEl();
       const stops = [{ name: 'note' }, { name: 'header', el: header }]
         .concat(strips.map((el) => ({ name: stripName(el), el })))
-        .concat([{ name: 'footer', el: footer }]);
+        .concat([{ name: 'footer', el: footer }])
+        .concat(toast ? [{ name: 'toast', el: toast }] : []);
       let at = 0;
       for (let i = 1; i < stops.length; i++) if (isIn(stops[i].el, a)) { at = i; break; }
       goShown();
