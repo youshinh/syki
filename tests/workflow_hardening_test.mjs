@@ -286,6 +286,39 @@ steps:
     /cargo test --locked -p syki-cli\b/,
     'rust-lint-and-test must run locked tests on standalone syki-cli'
   );
+
+  // build-macos installs clippy, caches on failure, and enforces strict Clippy lint before macOS unit tests.
+  const buildMacosMatch = /^  build-macos:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
+    preWriteBlock
+  );
+  assert.ok(buildMacosMatch, 'ci.yml must define build-macos job');
+  const buildMacosBlock = buildMacosMatch[1];
+  assert.match(
+    buildMacosBlock,
+    /uses:\s*dtolnay\/rust-toolchain@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\r?\n\s+components:\s*[^\r\n]*\bclippy\b/,
+    'build-macos must install clippy via dtolnay/rust-toolchain'
+  );
+  assert.match(
+    buildMacosBlock,
+    /uses:\s*Swatinem\/rust-cache@[0-9a-f]{40}[^\r\n]*\r?\n\s+with:\r?\n\s+cache-on-failure:\s*true/,
+    'build-macos must enable cache-on-failure: true on Swatinem/rust-cache'
+  );
+  const macosClippyRe = /cargo clippy --locked -p syki-mac --all-targets -- -D warnings\b/;
+  const macosTestRe = /cargo test --locked -p syki-mac\b/;
+  assert.match(
+    buildMacosBlock,
+    macosClippyRe,
+    'build-macos must run strict locked clippy on syki-mac'
+  );
+  assert.match(
+    buildMacosBlock,
+    macosTestRe,
+    'build-macos must run locked unit tests on syki-mac'
+  );
+  assert.ok(
+    buildMacosBlock.search(macosClippyRe) < buildMacosBlock.search(macosTestRe),
+    'build-macos must run Clippy lint before macOS unit tests'
+  );
   assert.match(
     buildReleaseBlock,
     /cargo build --locked --release -p syki-gui\b/,
