@@ -22198,8 +22198,7 @@ OUTPUT FORMAT:
   }
 
   function formatScrapsSearchPlaceholder() {
-    const sc = formatShortcutForDisplay(getEffectiveShortcut('searchScraps') || 'Ctrl+Shift+F');
-    return t('scrapsSearchPlaceholder').replace('Ctrl+Shift+F', sc);
+    return t('scrapsSearchPlaceholder');
   }
 
   let activeRecordingAction = null;

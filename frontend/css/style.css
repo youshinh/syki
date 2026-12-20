@@ -5487,13 +5487,15 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
 }
 
 .scraps-search-hint {
-  height: 28px;
+  min-height: 28px;
+  height: auto;
   display: flex;
   align-items: center;
-  padding: 0 12px;
+  padding: 4px 12px;
   border-top: 1px solid var(--panel-line);
   color: var(--text-muted);
   font-size: 11px;
+  line-height: 1.45;
   flex-shrink: 0;
 }
 
