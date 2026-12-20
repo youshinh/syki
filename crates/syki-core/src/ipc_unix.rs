@@ -4,7 +4,6 @@
 use std::fs::File;
 #[cfg(feature = "full")]
 use std::io::Read;
-use std::io::{BufRead, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 #[cfg(feature = "full")]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -19,15 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
-
 use crate::rpc::RuntimeEnv;
-#[cfg(feature = "full")]
-use crate::storage::atomic::write_atomic_bytes_nosync_mode;
 
-use super::{IpcEnvelope, IpcReply};
 #[cfg(feature = "full")]
-use super::{IpcSession, MAX_IPC_LINE_BYTES};
+use super::IpcSession;
+use super::{IpcEnvelope, IpcReply};
 
 /// Safe upper bound for `sockaddr_un.sun_path` across macOS (104 bytes) and Linux (108 bytes).
 const MAX_UNIX_SOCKET_PATH_BYTES: usize = 100;
@@ -267,38 +262,11 @@ fn verify_peer_uid(stream: &UnixStream, expected_uid: libc::uid_t) -> Result<(),
     Ok(())
 }
 
-#[cfg(feature = "full")]
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    std::hint::black_box(diff) == 0
-}
-
 fn pipe_name_for_with_runtime_dir(env: &RuntimeEnv, xdg_runtime_dir: Option<&Path>) -> String {
-    let clean: String = env
-        .instance_id
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let suffix = if clean.is_empty() {
-        "primary"
-    } else {
-        clean.as_str()
-    };
+    let suffix = super::common::sanitize_instance_id(&env.instance_id);
 
     let readable_name = format!("syki-{suffix}.sock");
-    let hashed_name = format!("s-{}.sock", short_hash_hex(&env.data_dir, suffix));
+    let hashed_name = format!("s-{}.sock", short_hash_hex(&env.data_dir, &suffix));
 
     if is_safe_parent_dir(&env.data_dir) {
         let data_ipc_dir = env.data_dir.join("ipc");
@@ -320,7 +288,6 @@ fn pipe_name_for_with_runtime_dir(env: &RuntimeEnv, xdg_runtime_dir: Option<&Pat
             }
         }
     }
-
     std::env::temp_dir()
         .join(format!("syki-{}", current_euid()))
         .join(hashed_name)
@@ -343,19 +310,7 @@ pub fn generate_token() -> String {
     let mut f = File::open("/dev/urandom").expect("failed to open /dev/urandom");
     f.read_exact(&mut buf)
         .expect("failed to read random bytes from /dev/urandom");
-    let mut hex = String::with_capacity(64);
-    for b in buf.iter() {
-        use std::fmt::Write as _;
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
-}
-
-#[cfg(feature = "full")]
-pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(session)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    write_atomic_bytes_nosync_mode(path, &bytes, 0o600).map_err(std::io::Error::other)
+    super::common::encode_token_hex(&buf)
 }
 
 pub fn is_pipe_available(pipe_name: &str) -> bool {
@@ -377,29 +332,14 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
     let socket_path = Path::new(pipe_name);
     verify_socket_path_for_client(socket_path)?;
 
-    let mut stream = UnixStream::connect(socket_path)
+    let stream = UnixStream::connect(socket_path)
         .map_err(|e| format!("failed to connect to socket {pipe_name}: {e}"))?;
     verify_peer_uid(&stream, current_euid())?;
 
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
-    let mut payload = serde_json::to_string(env).map_err(|e| e.to_string())?;
-    payload.push('\n');
-    stream
-        .write_all(payload.as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|e| format!("ipc write failed: {e}"))?;
-
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|e| format!("ipc read failed: {e}"))?;
-    if line.trim().is_empty() {
-        return Err("ipc server closed connection without reply".to_string());
-    }
-    serde_json::from_str::<IpcReply>(line.trim()).map_err(|e| format!("invalid ipc reply: {e}"))
+    super::common::exchange_ipc_line(stream, env)
 }
 
 /// Background Unix Domain Socket listener for single-instance & CLI RPC.
@@ -462,7 +402,7 @@ impl IpcPipeServer {
             pipe_name: pipe_name.clone(),
             token: token.clone(),
         };
-        if let Err(e) = save_ipc_session(&session_path, &session) {
+        if let Err(e) = super::save_ipc_session(&session_path, &session) {
             let _ = std::fs::remove_file(&socket_path);
             return Err(format!("failed to write ipc-session.json: {e}"));
         }
@@ -487,31 +427,9 @@ impl IpcPipeServer {
                 let handler_bg = Arc::clone(&handler);
                 let token_bg = Arc::clone(&token_arc);
                 std::thread::spawn(move || {
-                    let mut limited = (&mut stream).take(MAX_IPC_LINE_BYTES as u64);
-                    let mut reader = BufReader::new(&mut limited);
-                    let mut line = String::new();
-                    let reply = match reader.read_line(&mut line) {
-                        Ok(0) => None,
-                        Ok(_) => match serde_json::from_str::<IpcEnvelope>(line.trim()) {
-                            Ok(req) => {
-                                if !constant_time_eq(req.auth.as_bytes(), token_bg.as_bytes()) {
-                                    Some(IpcReply::err(req.id, "unauthorized: invalid ipc token"))
-                                } else {
-                                    Some(handler_bg(req))
-                                }
-                            }
-                            Err(e) => Some(IpcReply::err("", format!("invalid ipc json: {e}"))),
-                        },
-                        Err(e) => Some(IpcReply::err("", format!("ipc read error: {e}"))),
-                    };
-
-                    if let Some(resp) = reply {
-                        if let Ok(mut json_line) = serde_json::to_string(&resp) {
-                            json_line.push('\n');
-                            let _ = stream.write_all(json_line.as_bytes());
-                            let _ = stream.flush();
-                        }
-                    }
+                    super::common::handle_ipc_connection(&mut stream, &token_bg, |req| {
+                        handler_bg(req)
+                    });
                 });
             }
         });
@@ -522,11 +440,6 @@ impl IpcPipeServer {
             stop,
             join: Some(join),
         })
-    }
-
-    #[cfg(test)]
-    pub fn pipe_name(&self) -> &str {
-        &self.pipe_name
     }
 
     pub fn stop(&mut self) {
@@ -541,6 +454,11 @@ impl IpcPipeServer {
         let _ = std::fs::remove_file(&self.pipe_name);
         let _ = std::fs::remove_file(&self.session_path);
     }
+
+    #[cfg(test)]
+    pub fn pipe_name(&self) -> &str {
+        &self.pipe_name
+    }
 }
 
 #[cfg(feature = "full")]
@@ -550,33 +468,15 @@ impl Drop for IpcPipeServer {
     }
 }
 
-#[allow(dead_code)]
-fn _keep_value_import_used(_: Value) {}
-
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "full")]
+    use super::super::tests::temp_env;
     use super::*;
     #[cfg(feature = "full")]
     use crate::ipc::{load_ipc_session, make_auth_envelope, session_file_path};
     #[cfg(feature = "full")]
     use serde_json::json;
-    #[cfg(feature = "full")]
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[cfg(feature = "full")]
-    fn temp_env(label: &str) -> (PathBuf, RuntimeEnv) {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("syki-uipc-{label}-{nanos}"));
-        std::fs::create_dir_all(&dir).expect("mkdir");
-        let env = RuntimeEnv {
-            data_dir: dir.clone(),
-            instance_id: format!("t-{label}-{}", nanos % 1_000_000_000),
-        };
-        (dir, env)
-    }
 
     #[test]
     fn pipe_name_for_never_places_socket_directly_in_temp_dir_and_bounds_length() {
@@ -615,16 +515,6 @@ mod tests {
         let err =
             verify_peer_uid(&a, me.wrapping_add(1)).expect_err("mismatched euid must be rejected");
         assert!(err.contains("peer uid mismatch"), "unexpected error: {err}");
-    }
-
-    #[cfg(feature = "full")]
-    #[test]
-    fn constant_time_eq_compares_all_bytes_accurately() {
-        assert!(constant_time_eq(b"abcdef", b"abcdef"));
-        assert!(constant_time_eq(b"", b""));
-        assert!(!constant_time_eq(b"abcdef", b"abcdeg"));
-        assert!(!constant_time_eq(b"abcdef", b"bbcdef"));
-        assert!(!constant_time_eq(b"abcdef", b"abcde"));
     }
 
     #[cfg(feature = "full")]
