@@ -1195,7 +1195,7 @@ pub fn cancel_speech_install(req_id: Option<&str>) -> bool {
 /// Classifies a speech runtime/model/transcription error string into a stable RPC error code.
 pub fn error_code(err: &str) -> &'static str {
     let lower = err.to_ascii_lowercase();
-    if err.contains("展開に失敗しました") || lower.contains("zip") {
+    if err.contains("展開に失敗しました") {
         "SPEECH_EXTRACT_FAILED"
     } else if err.contains("tar 実行失敗") {
         "SPEECH_TAR_SPAWN_FAILED"
@@ -1205,8 +1205,17 @@ pub fn error_code(err: &str) -> &'static str {
         "SPEECH_TRANSCRIBE_FAILED"
     } else if err.contains("SHA-256") || lower.contains("sha256") || lower.contains("sha-256") {
         "SPEECH_SHA256_MISMATCH"
-    } else if err.contains("ダウンロード失敗") || err.contains("受信エラー") {
+    } else if err.contains("ダウンロード失敗")
+        || err.contains("受信エラー")
+        || lower.starts_with("download failed")
+        || lower.starts_with("read failed:")
+        || lower.contains("winhttp read timed out")
+        || lower.contains("http response read timed out")
+        || lower.contains("winhttpreaddata")
+    {
         "SPEECH_DOWNLOAD_FAILED"
+    } else if lower.contains("zip") {
+        "SPEECH_EXTRACT_FAILED"
     } else if err.contains("話し声が検出されませんでした") {
         "SPEECH_NO_SPEECH"
     } else if err.contains("この項目はインストールできません") {
@@ -1215,6 +1224,18 @@ pub fn error_code(err: &str) -> &'static str {
         "SPEECH_REMOVE_FAILED"
     } else {
         "SPEECH_IO_FAILED"
+    }
+}
+
+fn format_speech_download_error(err: &str) -> String {
+    let redacted = crate::llm::redact_url_secrets(err);
+    let lower = redacted.to_ascii_lowercase();
+    if lower.starts_with("download failed") {
+        format!("ダウンロード失敗: {redacted}")
+    } else if lower.starts_with("read failed:") {
+        format!("受信エラー: {redacted}")
+    } else {
+        redacted
     }
 }
 
@@ -1237,16 +1258,19 @@ pub fn error_detail(err: &str, part: Option<&str>) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn install_speech_part_async_with_state(
+fn install_speech_part_async_core<R>(
     state: &'static crate::model_installer::InstallState,
     active_req: &'static Mutex<Option<String>>,
     data_dir: PathBuf,
     req_id: String,
-    which: String,
-    voice_config_json: String,
     sender: Option<EventSender>,
     task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
-) -> Option<std::thread::JoinHandle<()>> {
+    #[cfg(test)] read_timeout_override: Option<std::time::Duration>,
+    resolve_part: R,
+) -> Option<std::thread::JoinHandle<()>>
+where
+    R: FnOnce(&Path) -> Result<(CatalogPart, String, PathBuf), String> + Send + 'static,
+{
     let dir = speech_dir(&data_dir);
     let mut active = active_req.lock().unwrap_or_else(|e| e.into_inner());
     let req_id_for_worker = req_id.clone();
@@ -1300,23 +1324,8 @@ fn install_speech_part_async_with_state(
                 }
             };
 
-            let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
-            if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
-                let raw_url = cfg
-                    .pointer("/whisper/customUrl")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                if let Err(e) = validate_custom_model_url(raw_url) {
-                    emit("error", 0, 0, &e);
-                    return;
-                }
-            }
-            let Some(part) = resolve_part_for(&which, &cfg) else {
-                emit("error", 0, 0, "この項目はインストールできません");
-                return;
-            };
             let dir = ctx.dir().to_path_buf();
-            let (expected_sha256, dest_path) = match validate_install_part(&part, &dir) {
+            let (part, expected_sha256, dest_path) = match resolve_part(&dir) {
                 Ok(v) => v,
                 Err(e) => {
                     emit("error", 0, 0, &e);
@@ -1324,53 +1333,74 @@ fn install_speech_part_async_with_state(
                 }
             };
 
-            let agent = crate::http_client::HttpClient::builder()
-                .timeout_connect(std::time::Duration::from_secs(20))
-                .build();
-            let resp = match agent.get(&part.url).call() {
-                Ok(r) => r,
-                Err(e) => {
-                    emit(
-                        "error",
-                        0,
-                        0,
-                        &format!(
-                            "ダウンロード失敗: {}",
-                            crate::llm::redact_url_secrets(&e.to_string())
-                        ),
-                    );
-                    return;
-                }
-            };
-            let total = resp
-                .header("Content-Length")
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(part.size);
-
             let tmp_path = dir.join(format!(
                 ".dl-{}.tmp",
                 req_id_for_worker.replace(['/', '\\', ':'], "_")
             ));
             let mut tmp_guard = TempFileGuard::new(tmp_path);
-            let mut reader = resp.into_reader();
             let mut done = 0u64;
-            let mut final_total = total;
-            if let Err(e) = crate::verified_download::read_and_verify_sha256(
-                &mut reader,
-                &expected_sha256,
-                total,
-                ctx.cancel_flag(),
-                Some(tmp_guard.path()),
-                |d, t| {
-                    done = d;
-                    final_total = t;
-                    emit("progress", d, t, "");
-                },
-            ) {
+            let mut final_total = part.size;
+            let download_res = {
+                #[cfg(test)]
+                {
+                    if let Some(read_timeout) = read_timeout_override {
+                        crate::verified_download::download_verified_with_read_timeout(
+                            &part.url,
+                            &expected_sha256,
+                            part.size,
+                            "syki-app",
+                            read_timeout,
+                            ctx.cancel_flag(),
+                            Some(tmp_guard.path()),
+                            |d, t| {
+                                done = d;
+                                final_total = t;
+                                emit("progress", d, t, "");
+                            },
+                        )
+                    } else {
+                        crate::verified_download::download_verified(
+                            &part.url,
+                            &expected_sha256,
+                            part.size,
+                            "syki-app",
+                            ctx.cancel_flag(),
+                            Some(tmp_guard.path()),
+                            |d, t| {
+                                done = d;
+                                final_total = t;
+                                emit("progress", d, t, "");
+                            },
+                        )
+                    }
+                }
+                #[cfg(not(test))]
+                {
+                    crate::verified_download::download_verified(
+                        &part.url,
+                        &expected_sha256,
+                        part.size,
+                        "syki-app",
+                        ctx.cancel_flag(),
+                        Some(tmp_guard.path()),
+                        |d, t| {
+                            done = d;
+                            final_total = t;
+                            emit("progress", d, t, "");
+                        },
+                    )
+                }
+            };
+            if let Err(e) = download_res {
                 if e == crate::model_installer::CANCELED_SENTINEL {
                     emit("canceled", done, final_total, "");
                 } else {
-                    emit("error", done, final_total, &e);
+                    emit(
+                        "error",
+                        done,
+                        final_total,
+                        &format_speech_download_error(&e),
+                    );
                 }
                 return;
             }
@@ -1463,6 +1493,80 @@ fn install_speech_part_async_with_state(
     }
     drop(active);
     handle
+}
+
+#[allow(clippy::too_many_arguments)]
+fn install_speech_part_async_with_state(
+    state: &'static crate::model_installer::InstallState,
+    active_req: &'static Mutex<Option<String>>,
+    data_dir: PathBuf,
+    req_id: String,
+    which: String,
+    voice_config_json: String,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) -> Option<std::thread::JoinHandle<()>> {
+    install_speech_part_async_core(
+        state,
+        active_req,
+        data_dir,
+        req_id,
+        sender,
+        task_guard,
+        #[cfg(test)]
+        None,
+        move |dir| {
+            let cfg: Value = serde_json::from_str(&voice_config_json).unwrap_or_else(|_| json!({}));
+            if which == "model" && selected_whisper_model_id(&cfg) == "custom-url" {
+                let raw_url = cfg
+                    .pointer("/whisper/customUrl")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                validate_custom_model_url(raw_url)?;
+            }
+            let Some(part) = resolve_part_for(&which, &cfg) else {
+                return Err("この項目はインストールできません".to_string());
+            };
+            let (expected_sha256, dest_path) = validate_install_part(&part, dir)?;
+            Ok((part, expected_sha256, dest_path))
+        },
+    )
+}
+
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn install_speech_part_async_with_test_part(
+    state: &'static crate::model_installer::InstallState,
+    active_req: &'static Mutex<Option<String>>,
+    data_dir: PathBuf,
+    req_id: String,
+    part: CatalogPart,
+    read_timeout: std::time::Duration,
+    sender: Option<EventSender>,
+    task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+) -> Option<std::thread::JoinHandle<()>> {
+    install_speech_part_async_core(
+        state,
+        active_req,
+        data_dir,
+        req_id,
+        sender,
+        task_guard,
+        Some(read_timeout),
+        move |dir| {
+            assert!(
+                part.url.starts_with("http://127.0.0.1:")
+                    || part.url.starts_with("http://localhost:"),
+                "test loopback helper only accepts loopback URLs"
+            );
+            let expected_sha256 = crate::verified_download::validate_sha256_hex(&part.sha256)
+                .map_err(|e| format!("SHA-256 ダイジェスト (64文字の16進数) が必要です: {e}"))?
+                .to_string();
+            let allow_subdir = part.id != "custom-url";
+            let (_, dest_path) = resolve_contained_speech_path(dir, &part.entry, allow_subdir)?;
+            Ok((part, expected_sha256, dest_path))
+        },
+    )
 }
 
 pub fn install_speech_part_async_with_guard(
@@ -5829,5 +5933,298 @@ mod tests {
         assert!(err.contains("outside allowed roots"), "err={err}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn speech_error_code_classifies_midstream_read_timeouts_and_zip_download_failures() {
+        // Mid-stream read timeout & connection reset must classify as SPEECH_DOWNLOAD_FAILED, not SPEECH_IO_FAILED.
+        assert_eq!(
+            error_code("read failed: winhttp read timed out (error 12002)"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("read failed: HTTP response read timed out"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code("read failed: WinHttpReadData: connection reset (winhttp error 12030)"),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+        assert_eq!(
+            error_code(&format_speech_download_error(
+                "read failed: winhttp read timed out (error 12002)"
+            )),
+            "SPEECH_DOWNLOAD_FAILED"
+        );
+
+        // Download failures whose URL contains `.zip` must classify as SPEECH_DOWNLOAD_FAILED, not SPEECH_EXTRACT_FAILED.
+        let zip_dl_err = format_speech_download_error(
+            "download failed (https://example.com/runtime.zip?token=super-secret): WinHttpReceiveResponse: request timed out (winhttp error 12002)",
+        );
+        assert_eq!(error_code(&zip_dl_err), "SPEECH_DOWNLOAD_FAILED");
+        assert!(
+            !zip_dl_err.contains("super-secret"),
+            "URL secret must be redacted: {zip_dl_err}"
+        );
+
+        // Genuine zip extraction errors, SHA-256 mismatches, and local disk I/O errors keep their codes.
+        assert_eq!(
+            error_code("zip read failed: unexpected end of file"),
+            "SPEECH_EXTRACT_FAILED"
+        );
+        assert_eq!(
+            error_code("SHA-256 verification failed (expected aaa, got bbb)"),
+            "SPEECH_SHA256_MISMATCH"
+        );
+        assert_eq!(
+            error_code("write failed: no space left on device"),
+            "SPEECH_IO_FAILED"
+        );
+    }
+
+    #[test]
+    fn speech_install_midstream_stall_times_out_cleans_tmp_and_releases_lock_and_idle_guard() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_midstream_stall_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let server =
+            crate::test_http::StallingHttpServer::mid_stream(8192, b"partial-speech-model-bytes");
+        let part = CatalogPart {
+            id: "test-stalled-model",
+            kind: "model",
+            role: "asr",
+            title: "Test Stalled Model",
+            note: "",
+            url: format!(
+                "{}/stalled-model.zip?token=top-secret-token",
+                server.base_url()
+            ),
+            sha256: "a".repeat(64),
+            size: 8192,
+            entry: "stalled-model.gguf".to_string(),
+            is_zip: false,
+            extract_patterns: &[],
+        };
+
+        // Production HTTPS-only validation must still reject loopback HTTP URLs.
+        assert!(validate_custom_model_url(&part.url).is_err());
+        assert!(validate_install_part(&part, &speech_dir(&data_dir)).is_err());
+
+        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
+        let guard_token = task_guard_owner.acquire();
+        assert!(task_guard_owner.is_active());
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+
+        let started = std::time::Instant::now();
+        let handle = install_speech_part_async_with_test_part(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-midstream-stall".to_string(),
+            part,
+            std::time::Duration::from_millis(400),
+            Some(sender),
+            Some(guard_token),
+        )
+        .expect("stalled install should spawn");
+
+        handle
+            .join()
+            .expect("worker should exit cleanly on timeout");
+        drop(server);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "mid-stream stall should time out promptly, took {:?}",
+            started.elapsed()
+        );
+
+        let events: Vec<RpcEvent> = rx.try_iter().collect();
+        let terminal = events
+            .iter()
+            .rev()
+            .find(|e| e.payload["state"] == "error")
+            .expect("expected terminal error event");
+        assert_eq!(terminal.topic, "speech:install");
+        assert_eq!(terminal.payload["reqId"], "req-midstream-stall");
+        assert_eq!(terminal.payload["code"], "SPEECH_DOWNLOAD_FAILED");
+        let msg = terminal.payload["message"].as_str().unwrap_or("");
+        assert!(
+            msg.to_ascii_lowercase().contains("timed out"),
+            "expected timeout detail in message, got: {msg}"
+        );
+        assert!(
+            !msg.contains("top-secret-token"),
+            "error message must redact URL secrets: {msg}"
+        );
+
+        // Partial temp file must be removed.
+        let tmp_path = speech_dir(&data_dir).join(".dl-req-midstream-stall.tmp");
+        assert!(
+            !tmp_path.exists(),
+            "partial temp file must be deleted on read timeout"
+        );
+
+        // Process-wide install lock, active reqId, and idle memory-reclamation guard must all be released.
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(
+            !task_guard_owner.is_active(),
+            "idle memory-reclamation guard must be released after timeout"
+        );
+
+        // Subsequent install must immediately succeed without restarting the app.
+        let ok_payload = b"recovered-speech-model-payload".to_vec();
+        let ok_sha = {
+            use sha2::Digest;
+            format!("{:x}", sha2::Sha256::digest(&ok_payload))
+        };
+        let ok_server = crate::test_http::MockHttpServer::one_shot(
+            crate::test_http::MockHttpResponse::binary(ok_payload.clone()),
+        );
+        let ok_part = CatalogPart {
+            id: "test-recovered-model",
+            kind: "model",
+            role: "asr",
+            title: "Recovered Model",
+            note: "",
+            url: format!("{}/recovered.gguf", ok_server.base_url()),
+            sha256: ok_sha,
+            size: ok_payload.len() as u64,
+            entry: "recovered.gguf".to_string(),
+            is_zip: false,
+            extract_patterns: &[],
+        };
+        let (tx2, rx2) = std::sync::mpsc::channel();
+        let sender2: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx2.send(evt);
+        });
+        let retry_handle = install_speech_part_async_with_test_part(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-retry-ok".to_string(),
+            ok_part,
+            std::time::Duration::from_secs(5),
+            Some(sender2),
+            Some(task_guard_owner.acquire()),
+        )
+        .expect("subsequent install must acquire lock immediately after timeout");
+        retry_handle.join().expect("retry worker should finish");
+        let _ = ok_server.finish();
+
+        let retry_events: Vec<RpcEvent> = rx2.try_iter().collect();
+        assert!(
+            retry_events.iter().any(|e| e.payload["state"] == "done"),
+            "retry install should complete with done, got: {retry_events:?}"
+        );
+        assert_eq!(
+            std::fs::read(speech_dir(&data_dir).join("recovered.gguf")).unwrap(),
+            ok_payload
+        );
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!task_guard_owner.is_active());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
+    }
+
+    #[test]
+    fn speech_install_header_stall_times_out_redacts_secrets_and_releases_guards() {
+        static TEST_STATE: crate::model_installer::InstallState =
+            crate::model_installer::InstallState::new();
+        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::env::temp_dir().join(format!("syki_speech_header_stall_{nanos}"));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let server = crate::test_http::StallingHttpServer::before_headers();
+        let part = CatalogPart {
+            id: "test-header-stall-runtime",
+            kind: "runtime",
+            role: "runtime",
+            title: "Test Stalled Runtime",
+            note: "",
+            url: format!(
+                "{}/whisper-runtime.zip?api_key=header-stall-secret",
+                server.base_url()
+            ),
+            sha256: "b".repeat(64),
+            size: 1024,
+            entry: "whisper-cli.exe".to_string(),
+            is_zip: true,
+            extract_patterns: &["*.exe"],
+        };
+
+        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sender: EventSender = std::sync::Arc::new(move |evt| {
+            let _ = tx.send(evt);
+        });
+
+        let started = std::time::Instant::now();
+        let handle = install_speech_part_async_with_test_part(
+            &TEST_STATE,
+            active_req,
+            data_dir.clone(),
+            "req-header-stall".to_string(),
+            part,
+            std::time::Duration::from_millis(400),
+            Some(sender),
+            Some(task_guard_owner.acquire()),
+        )
+        .expect("header stall install should spawn");
+
+        handle
+            .join()
+            .expect("worker should exit cleanly on timeout");
+        drop(server);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "header stall should time out promptly, took {:?}",
+            started.elapsed()
+        );
+
+        let events: Vec<RpcEvent> = rx.try_iter().collect();
+        let terminal = events
+            .iter()
+            .rev()
+            .find(|e| e.payload["state"] == "error")
+            .expect("expected terminal error event");
+        assert_eq!(terminal.payload["code"], "SPEECH_DOWNLOAD_FAILED");
+        let msg = terminal.payload["message"].as_str().unwrap_or("");
+        assert!(
+            msg.to_ascii_lowercase().contains("timed out"),
+            "expected timeout detail in message, got: {msg}"
+        );
+        assert!(
+            !msg.contains("header-stall-secret"),
+            "error message must redact URL secrets: {msg}"
+        );
+        assert!(!speech_dir(&data_dir)
+            .join(".dl-req-header-stall.tmp")
+            .exists());
+        assert!(!TEST_STATE.is_in_progress());
+        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!task_guard_owner.is_active());
+
+        let _ = std::fs::remove_dir_all(&data_dir);
     }
 }

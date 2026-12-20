@@ -40,6 +40,7 @@ use windows::Win32::Networking::WinHttp::{
 
 const DEFAULT_USER_AGENT: &str = "syki-app";
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_READ_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECT_HOPS: usize = 10;
 const MAX_RESPONSE_STRING_BYTES: usize = 64 * 1024 * 1024;
@@ -402,7 +403,7 @@ fn compute_effective_timeouts(
         (Some(rt), Some(ot)) => rt.min(ot),
         (Some(rt), None) => rt,
         (None, Some(ot)) => ot,
-        (None, None) => Duration::ZERO,
+        (None, None) => DEFAULT_READ_TIMEOUT,
     };
     let eff_resolve = overall_timeout.unwrap_or(eff_connect);
     EffectiveTimeouts {
@@ -906,12 +907,17 @@ impl<'a> HttpRequest<'a> {
             }
 
             let mut request = AsyncRequestHandle::attach(request)?;
+            let effective_read_timeout = if eff.receive_ms > 0 {
+                Some(Duration::from_millis(eff.receive_ms as u64))
+            } else {
+                self.client.read_timeout
+            };
             send_and_receive_async(
                 &mut request,
                 current_body,
                 self.client.connect_timeout,
                 self.client.write_timeout,
-                self.client.read_timeout,
+                effective_read_timeout,
                 overall_deadline,
             )?;
 
@@ -1731,6 +1737,7 @@ mod tests {
     use super::*;
     use crate::test_http::{
         spawn_keep_alive_json_server, spawn_one_shot_http_server, MockHttpResponse, MockHttpServer,
+        StallingHttpServer,
     };
 
     #[test]
@@ -1813,6 +1820,57 @@ mod tests {
 
         // Sub-millisecond non-zero timeout clamps to 1ms (never 0/infinite).
         assert_eq!(duration_to_winhttp_ms(Duration::from_micros(250)), 1);
+
+        // Omitting both read_timeout and overall_timeout must apply a non-zero default read timeout.
+        let defaulted = compute_effective_timeouts(
+            Duration::from_secs(20),
+            None,
+            Duration::from_secs(30),
+            None,
+            now,
+        );
+        assert_eq!(
+            defaulted.receive_ms,
+            duration_to_winhttp_ms(DEFAULT_READ_TIMEOUT)
+        );
+        assert!(
+            defaulted.receive_ms > 0,
+            "default receive timeout must be non-zero, got {}",
+            defaulted.receive_ms
+        );
+        assert!(defaulted.deadline.is_none());
+    }
+
+    #[test]
+    fn winhttp_client_enforces_read_timeout_without_overall_timeout_on_midstream_stall() {
+        let server = StallingHttpServer::mid_stream(4096, b"partial-chunk-bytes");
+        let client = HttpClient::builder()
+            .timeout_connect(Duration::from_secs(5))
+            .timeout_read(Duration::from_millis(400))
+            .build();
+        let resp = client
+            .get(&format!("{}/stalled.bin", server.base_url()))
+            .call()
+            .expect("headers should arrive before mid-stream stall");
+        let mut reader = resp.into_reader();
+        let mut buf = [0u8; 64];
+        let first = reader
+            .read(&mut buf)
+            .expect("initial partial chunk should be readable");
+        assert!(first > 0);
+
+        let err = loop {
+            match reader.read(&mut buf) {
+                Ok(0) => panic!("expected read timeout error, got premature EOF"),
+                Ok(_) => continue,
+                Err(e) => break e,
+            }
+        };
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::TimedOut,
+            "expected TimedOut on mid-stream stall, got: {err:?}"
+        );
     }
 
     #[test]
