@@ -389,6 +389,64 @@ async function run() {
     backend.__dispose();
   }
 
+  // 11. voice:result forwards noSpeech, errorCode, and refineErrorCode via structured meta argument
+  {
+    const wv = makeMockWebView();
+    const voiceCalls = [];
+    const backend = createPostMessageBackendProxy({
+      webview: wv,
+      targetWindow: {
+        __onVoiceResult(reqId, text, err, cachePath, refineErr, meta) {
+          voiceCalls.push({ reqId, text, err, cachePath, refineErr, meta });
+        }
+      }
+    });
+
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ns',
+        text: '',
+        error: '話し声が検出されませんでした',
+        errorCode: 'SPEECH_NO_SPEECH',
+        noSpeech: true,
+        cachePath: '',
+        refineErr: ''
+      }
+    });
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ref',
+        text: 'hello',
+        error: '',
+        cachePath: '',
+        refineErr: 'timed out',
+        refineErrorCode: 'SPEECH_REFINE_TIMEOUT'
+      }
+    });
+
+    assert.deepStrictEqual(voiceCalls, [
+      {
+        reqId: 'voice_ns',
+        text: '',
+        err: '話し声が検出されませんでした',
+        cachePath: '',
+        refineErr: '',
+        meta: { noSpeech: true, errorCode: 'SPEECH_NO_SPEECH', refineErrorCode: '' }
+      },
+      {
+        reqId: 'voice_ref',
+        text: 'hello',
+        err: '',
+        cachePath: '',
+        refineErr: 'timed out',
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: 'SPEECH_REFINE_TIMEOUT' }
+      }
+    ]);
+    backend.__dispose();
+  }
+
 }
 
 run().catch((err) => {

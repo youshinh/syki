@@ -1575,10 +1575,66 @@
     if (recording) stop(); else start(opts);
   }
 
+  const VOICE_KEY_PARAM_RE = /([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi;
+  const VOICE_GOOGLE_KEY_RE = /AIza[0-9A-Za-z_-]{16,}/g;
+  const VOICE_BEARER_RE = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+  const VOICE_SK_KEY_RE = /\bsk-[A-Za-z0-9_-]{16,}/g;
+
+  function collectVoiceSecrets(bridge) {
+    const secrets = [];
+    const cfg = bridge && typeof bridge.getConfig === 'function' ? (bridge.getConfig() || {}) : {};
+    Object.keys(cfg).forEach((group) => {
+      const entry = cfg[group];
+      if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) {
+        secrets.push(entry.apiKey);
+      }
+    });
+    return secrets;
+  }
+
+  function formatVoiceError(bridge, rawErr, errorCode) {
+    const raw = String(rawErr == null ? '' : rawErr);
+    const code = String(errorCode || '').trim();
+    let msg = raw;
+    const goText = global.GoText;
+    if (goText && typeof goText.formatError === 'function' && (code || raw)) {
+      try {
+        const cfg = bridge && typeof bridge.getConfig === 'function' ? (bridge.getConfig() || {}) : {};
+        const lang = (cfg.general && cfg.general.language) || 'en';
+        const input = code ? { code: code, message: raw } : raw;
+        const formatted = goText.formatError(input, lang, (k) => tr(bridge, k));
+        if (formatted && typeof formatted.message === 'string' && formatted.message.trim()) {
+          msg = formatted.message;
+        }
+      } catch (e) { /* fall back to redacted raw message */ }
+    }
+    const secrets = collectVoiceSecrets(bridge);
+    const llmErr = global.LlmError;
+    if (llmErr && typeof llmErr.redact === 'function') {
+      msg = llmErr.redact(msg, secrets);
+    } else {
+      for (let i = 0; i < secrets.length; i++) {
+        if (secrets[i].length >= 6) msg = msg.split(secrets[i]).join('***');
+      }
+      msg = msg
+        .replace(VOICE_KEY_PARAM_RE, '$1***')
+        .replace(VOICE_GOOGLE_KEY_RE, '***')
+        .replace(VOICE_BEARER_RE, '$1***')
+        .replace(VOICE_SK_KEY_RE, '***');
+    }
+    if (llmErr && typeof llmErr.oneLine === 'function') {
+      return llmErr.oneLine(msg, 300);
+    }
+    const compact = String(msg || '').replace(/\s+/g, ' ').trim();
+    return compact.length > 300 ? compact.slice(0, 300) + '…' : compact;
+  }
+
   global.__onMeetingFault = function (payload) {
     if (!payload || !recording || !meetingMode) return;
     const bridge = global.SykiBridge;
-    const detail = String(payload.error || payload.stream || payload.hresult || '');
+    const rawDetail = String(payload.error || payload.stream || payload.hresult || '');
+    const errorCode = String(payload.errorCode || '');
+    const detail = formatVoiceError(bridge, rawDetail, errorCode);
     const stopped = !!payload.stopped;
     const degraded = !!payload.degraded;
     if (payload.microphoneLive === false) meetingNoMic = true;
@@ -1617,13 +1673,16 @@
   // ---- __onVoiceResult callback + rescue click handling ----------------------------------------
 
   // refineErr: the reason the second stage failed ("" = it worked or was not asked for). text is then the
-  // transcript as spoken.
-  global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr) {
+  // transcript as spoken. meta: optional structured metadata { noSpeech, errorCode, refineErrorCode }.
+  global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr, meta) {
     // The answer to a bar's voice button goes into that bar's box, not into the note (js/bar_voice.js).
-    if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err)) return;
+    if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err, meta)) return;
     const id = idFromReqId(reqId);
     if (!id) return;
     const bridge = global.SykiBridge;
+    const m = (meta && typeof meta === 'object') ? meta : {};
+    const errorCode = String(m.errorCode || '').trim();
+    const refineErrorCode = String(m.refineErrorCode || '').trim();
     const entry = watchdogs.get(id);
     const audio = audioBackups.get(id);
     const tabId = pending.has(id) ? pending.get(id) : (entry ? entry.tabId : null);
@@ -1633,10 +1692,15 @@
     const waitingAnchor = (entry && entry.timedOut) ? rescueAnchor : buildTranscribingAnchor(id);
     const failedJob = jobs.get(id);
     const original = markerReplacement(id);
-    const editFailed = !!(refineErr && original);
+    const formattedRefineErr = (refineErr || refineErrorCode) ? formatVoiceError(bridge, refineErr, refineErrorCode) : '';
+    const editFailed = !!(formattedRefineErr && original);
     const trimmedText = String(text || '').trim();
-    const isNoSpeech = !err && !editFailed && !trimmedText;
-    const effectiveErr = err || (isNoSpeech ? tr(bridge, 'voiceNoSpeech') : '');
+    const explicitNoSpeech = m.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH';
+    const isNoSpeech = !editFailed && !trimmedText && (explicitNoSpeech || !err);
+    const hasCodedNoSpeech = isNoSpeech && errorCode && global.GoText && global.GoText.CODE_KEYS && global.GoText.CODE_KEYS[errorCode];
+    const effectiveErr = isNoSpeech
+      ? (hasCodedNoSpeech ? formatVoiceError(bridge, '', errorCode) : tr(bridge, 'voiceNoSpeech'))
+      : ((err || errorCode) ? formatVoiceError(bridge, err, errorCode) : '');
     if (effectiveErr) {
       const partial = trimmedText;
       const hasRecovery = !!(cachePath || (audio && audio.base64));
@@ -1683,7 +1747,7 @@
       dropInflight(id);
       clearCacheEntry(id);
       hideRescuePill(id);
-      if (refineErr) toast(bridge, editFailed ? 'voiceEditFailed' : 'voiceRefineFailed', { error: refineErr }, ERROR_TOAST_MS);
+      if (formattedRefineErr) toast(bridge, editFailed ? 'voiceEditFailed' : 'voiceRefineFailed', { error: formattedRefineErr }, ERROR_TOAST_MS);
     }
   };
 

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
 use syki_core::storage::atomic::write_atomic_bytes;
+use syki_core::voice_error;
 
 use crate::llm::normalize_api_host;
 use crate::rpc_dispatch::EventSender;
@@ -50,12 +51,13 @@ pub struct VoiceCacheEntry {
     pub kept: bool,
 }
 
-pub const NO_SPEECH_ERROR_MSG: &str = "話し声が検出されませんでした";
+pub const NO_SPEECH_ERROR_MSG: &str = voice_error::NO_SPEECH_ERROR_MSG;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TranscriptionOutcome {
     pub text: String,
     pub error: String,
+    pub error_code: Option<&'static str>,
     pub no_speech: bool,
     pub cache_path: String,
     pub failed_chunks: Option<Vec<usize>>,
@@ -66,6 +68,7 @@ impl TranscriptionOutcome {
         Self {
             text: text.into(),
             error: String::new(),
+            error_code: None,
             no_speech: false,
             cache_path: String::new(),
             failed_chunks: None,
@@ -76,6 +79,7 @@ impl TranscriptionOutcome {
         Self {
             text: String::new(),
             error: message.into(),
+            error_code: Some(voice_error::SPEECH_NO_SPEECH),
             no_speech: true,
             cache_path: String::new(),
             failed_chunks: None,
@@ -83,9 +87,12 @@ impl TranscriptionOutcome {
     }
 
     pub fn failure(error: impl Into<String>) -> Self {
+        let error = error.into();
+        let error_code = (!error.is_empty()).then(|| voice_error::classify_speech_error(&error));
         Self {
             text: String::new(),
-            error: error.into(),
+            error,
+            error_code,
             no_speech: false,
             cache_path: String::new(),
             failed_chunks: None,
@@ -97,9 +104,12 @@ impl TranscriptionOutcome {
         error: impl Into<String>,
         failed_chunks: Vec<usize>,
     ) -> Self {
+        let error = error.into();
+        let error_code = (!error.is_empty()).then(|| voice_error::classify_speech_error(&error));
         Self {
             text: text.into(),
-            error: error.into(),
+            error,
+            error_code,
             no_speech: false,
             cache_path: String::new(),
             failed_chunks: Some(failed_chunks),
@@ -126,22 +136,17 @@ impl TranscriptionOutcome {
     }
 
     pub fn to_voice_result_payload(&self, req_id: &str, refine_err: &str) -> Value {
-        let mut payload = json!({
-            "reqId": req_id,
-            "text": self.text,
-            "error": self.error,
-            "cachePath": self.cache_path,
-            "refineErr": refine_err
-        });
-        if self.no_speech {
-            payload["noSpeech"] = json!(true);
-        }
-        if let Some(ref failed) = self.failed_chunks {
-            if !failed.is_empty() {
-                payload["failedChunks"] = json!(failed);
-            }
-        }
-        payload
+        voice_error::build_voice_result_payload(
+            req_id,
+            &self.text,
+            &self.error,
+            self.error_code,
+            self.no_speech,
+            &self.cache_path,
+            refine_err,
+            None,
+            self.failed_chunks.as_deref(),
+        )
     }
 }
 
@@ -1508,37 +1513,7 @@ pub fn cancel_speech_install(req_id: Option<&str>) -> bool {
 
 /// Classifies a speech runtime/model/transcription error string into a stable RPC error code.
 pub fn error_code(err: &str) -> &'static str {
-    let lower = err.to_ascii_lowercase();
-    if err.contains("展開に失敗しました") {
-        "SPEECH_EXTRACT_FAILED"
-    } else if err.contains("tar 実行失敗") {
-        "SPEECH_TAR_SPAWN_FAILED"
-    } else if lower.contains("local speech spawn failed") {
-        "SPEECH_PROCESS_SPAWN_FAILED"
-    } else if lower.contains("local speech failed") {
-        "SPEECH_TRANSCRIBE_FAILED"
-    } else if err.contains("SHA-256") || lower.contains("sha256") || lower.contains("sha-256") {
-        "SPEECH_SHA256_MISMATCH"
-    } else if err.contains("ダウンロード失敗")
-        || err.contains("受信エラー")
-        || lower.starts_with("download failed")
-        || lower.starts_with("read failed:")
-        || lower.contains("winhttp read timed out")
-        || lower.contains("http response read timed out")
-        || lower.contains("winhttpreaddata")
-    {
-        "SPEECH_DOWNLOAD_FAILED"
-    } else if lower.contains("zip") {
-        "SPEECH_EXTRACT_FAILED"
-    } else if err.contains("話し声が検出されませんでした") {
-        "SPEECH_NO_SPEECH"
-    } else if err.contains("この項目はインストールできません") {
-        "SPEECH_PART_UNSUPPORTED"
-    } else if lower.contains("remove") || lower.contains("permission denied") {
-        "SPEECH_REMOVE_FAILED"
-    } else {
-        "SPEECH_IO_FAILED"
-    }
+    voice_error::classify_speech_error(err)
 }
 
 fn format_speech_download_error(err: &str) -> String {
@@ -1556,8 +1531,7 @@ fn format_speech_download_error(err: &str) -> String {
 /// Builds a structured JSON detail payload for `RpcResponse::err_with_detail`.
 pub fn error_detail(err: &str, part: Option<&str>) -> Value {
     let code = error_code(err);
-    let compact: String = err.split_whitespace().collect::<Vec<_>>().join(" ");
-    let truncated: String = compact.chars().take(240).collect();
+    let truncated = voice_error::sanitize_error_line(err, 240);
     match part {
         Some(p) if !p.is_empty() => json!({
             "code": code,
@@ -2986,7 +2960,7 @@ fn read_fallback_gemini_key(data_dir: &Path, target_base: &str) -> String {
 fn format_gemini_transport_error(transport_msg: &str) -> String {
     format!(
         "Gemini接続エラー: {}",
-        crate::llm::redact_url_secrets(transport_msg)
+        voice_error::redact_secrets(&crate::llm::redact_url_secrets(transport_msg))
     )
 }
 
@@ -3019,14 +2993,18 @@ fn post_gemini_json(
                 let text = resp.into_string().map_err(|e| {
                     format!(
                         "Gemini応答読込エラー: {}",
-                        crate::llm::redact_url_secrets(&e.to_string())
+                        voice_error::redact_secrets(&crate::llm::redact_url_secrets(
+                            &e.to_string()
+                        ))
                     )
                 })?;
                 return serde_json::from_str(&text)
                     .map_err(|e| format!("Gemini応答解析エラー: {e}"));
             }
             Err(crate::http_client::HttpError::Status(code, r)) => {
-                let msg = crate::llm::redact_url_secrets(&r.into_string().unwrap_or_default());
+                let msg = voice_error::redact_secrets(&crate::llm::redact_url_secrets(
+                    &r.into_string().unwrap_or_default(),
+                ));
                 last_err = format!("Gemini APIエラー ({code}): {msg}");
                 if (code == 429 || code == 503 || code == 504) && attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -3533,7 +3511,7 @@ fn build_generate_content_transcription_body(
 }
 
 fn is_no_speech_error(err: &str) -> bool {
-    err.contains("話し声が検出されませんでした") || err.contains("文字起こし結果が空でした")
+    voice_error::is_no_speech_error(err)
 }
 
 fn should_cloud_fallback(cfg: &Value, err: &str) -> bool {
@@ -6829,5 +6807,48 @@ mod tests {
         drop(_guard);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn to_voice_result_payload_emits_structured_error_codes_and_redacts_secrets() {
+        let no_speech = TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
+            .to_voice_result_payload("req-ns", "");
+        assert_eq!(no_speech["errorCode"], voice_error::SPEECH_NO_SPEECH);
+        assert_eq!(no_speech["noSpeech"], json!(true));
+
+        let transport = TranscriptionOutcome::failure(
+            "Gemini接続エラー: https://generativelanguage.googleapis.com/v1beta?key=AIzaSyAbCdEfGhIjKlMnOpQrStUv1234\nconnection reset",
+        )
+        .to_voice_result_payload("req-tr", "");
+        assert_eq!(transport["errorCode"], voice_error::SPEECH_CLOUD_TRANSPORT);
+        let tr_err = transport["error"].as_str().unwrap();
+        assert!(!tr_err.contains('\n'));
+        assert!(!tr_err.contains("AIzaSyAbCdEfGhIjKlMnOpQrStUv1234"));
+
+        let auth = TranscriptionOutcome::failure(
+            "Gemini APIエラー (401): invalid key sk-proj1234567890abcdef",
+        )
+        .to_voice_result_payload("req-auth", "");
+        assert_eq!(auth["errorCode"], voice_error::SPEECH_CLOUD_AUTH);
+        assert!(!auth["error"]
+            .as_str()
+            .unwrap()
+            .contains("sk-proj1234567890abcdef"));
+
+        let rate = TranscriptionOutcome::failure("Gemini APIエラー (429): RESOURCE_EXHAUSTED")
+            .to_voice_result_payload("req-429", "");
+        assert_eq!(rate["errorCode"], voice_error::SPEECH_CLOUD_RATE_LIMIT);
+
+        let api = TranscriptionOutcome::failure("Gemini APIエラー (500): internal")
+            .to_voice_result_payload(
+                "req-500",
+                "推敲が5秒以内に終わりませんでした (Bearer secret_token_12345)",
+            );
+        assert_eq!(api["errorCode"], voice_error::SPEECH_CLOUD_API_ERROR);
+        assert_eq!(api["refineErrorCode"], voice_error::SPEECH_REFINE_TIMEOUT);
+        assert!(!api["refineErr"]
+            .as_str()
+            .unwrap()
+            .contains("secret_token_12345"));
     }
 }

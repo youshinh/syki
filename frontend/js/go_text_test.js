@@ -66,6 +66,22 @@ check('formatError maps structured error.code for PII, speech, and file I/O with
   const timeoutErr = new Error('RPC timeout: getPiiModelStatus (30000ms)');
   assert.strictEqual(GoText.formatError(timeoutErr, 'en', en).code, 'RPC_TIMEOUT');
   assert.strictEqual(GoText.localizeError(timeoutErr, 'en', en), I18N.en.errCodeRpcTimeout);
+
+  const voiceCodes = [
+    ['SPEECH_NO_SPEECH', 'errCodeSpeechNoSpeech'],
+    ['SPEECH_CLOUD_TRANSPORT', 'errCodeSpeechCloudTransport'],
+    ['SPEECH_CLOUD_AUTH', 'errCodeSpeechCloudAuth'],
+    ['SPEECH_CLOUD_RATE_LIMIT', 'errCodeSpeechCloudRateLimit'],
+    ['SPEECH_CLOUD_API_ERROR', 'errCodeSpeechCloudApiError'],
+    ['SPEECH_REFINE_TIMEOUT', 'errCodeSpeechRefineTimeout'],
+    ['SPEECH_REFINE_FAILED', 'errCodeSpeechRefineFailed'],
+    ['MEETING_STREAM_DEGRADED', 'errCodeMeetingStreamDegraded'],
+    ['MEETING_STREAM_STOPPED', 'errCodeMeetingStreamStopped']
+  ];
+  for (const [code, key] of voiceCodes) {
+    assert.strictEqual(GoText.localizeError({ code, message: 'raw Japanese 話し声' }, 'en', en), I18N.en[key]);
+    assert.strictEqual(GoText.localizeError({ code, message: 'raw Japanese 話し声' }, 'ja', ja), I18N.ja[key]);
+  }
 });
 
 check('sanitizeDetail normalizes whitespace, handles nullish values, and caps long strings', () => {

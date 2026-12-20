@@ -15198,7 +15198,7 @@
           onText: () => { if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped(); }
         });
       }
-      window.__barVoiceHandle = (reqId, text, err) => barVoice.handleResult(reqId, text, err);
+      window.__barVoiceHandle = (reqId, text, err, meta) => barVoice.handleResult(reqId, text, err, meta);
       window.__barVoiceBusy = () => barVoice.busy();
     }
     if (window.VoiceInput && window.VoiceInput.onStateChange) {
