@@ -20,32 +20,8 @@ pub(crate) const DEFAULT_DOWNLOAD_READ_TIMEOUT: Duration = Duration::from_secs(6
 static ZIP_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 const FILE_HASH_CHUNK_BYTES: usize = 64 * 1024;
 
-/// RAII guard that removes a temporary file on drop unless disarmed.
-pub(crate) struct TempFileGuard {
-    path: Option<PathBuf>,
-}
-
-impl TempFileGuard {
-    pub(crate) fn new(path: PathBuf) -> Self {
-        Self { path: Some(path) }
-    }
-
-    pub(crate) fn path(&self) -> &Path {
-        self.path.as_deref().unwrap_or_else(|| Path::new(""))
-    }
-
-    pub(crate) fn disarm(&mut self) {
-        self.path = None;
-    }
-}
-
-impl Drop for TempFileGuard {
-    fn drop(&mut self) {
-        if let Some(p) = self.path.take() {
-            let _ = std::fs::remove_file(p);
-        }
-    }
-}
+pub(crate) use syki_core::speech::temp_file::TempFileGuard;
+pub use syki_core::speech::validation::validate_sha256_hex;
 
 fn unique_zip_tmp_path(dest_dir: &Path) -> PathBuf {
     let seq = ZIP_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -186,18 +162,6 @@ impl VerifiedFileCache {
 
         Ok((actual_sha, bytes_opt))
     }
-}
-
-/// Validates that `expected_sha256` is a non-empty 64-character hexadecimal SHA-256 digest.
-pub fn validate_sha256_hex(expected_sha256: &str) -> Result<&str, String> {
-    let trimmed = expected_sha256.trim();
-    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(format!(
-            "Invalid expected SHA-256 digest: must be 64 hex characters (got {} chars)",
-            trimmed.len()
-        ));
-    }
-    Ok(trimmed)
 }
 
 /// Reads all bytes from `reader`, hashing incrementally with SHA-256, checking `cancel_flag`,

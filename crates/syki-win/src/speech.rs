@@ -5,7 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
@@ -13,6 +13,37 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
+use syki_core::speech::catalog::{
+    build_speech_status_json, haas_asr_models, part_status_json as shared_part_status_json,
+    part_view_json_with_status, resolve_catalog_part,
+    resolve_model_part as shared_resolve_model_part, selected_model_id as shared_selected_model_id,
+    shared_addons, CatalogPart, SpeechStatusParams, DEFAULT_MODEL_WINDOWS,
+};
+pub use syki_core::speech::gemini::NO_SPEECH_ERROR_MSG;
+use syki_core::speech::gemini::{
+    build_generate_content_transcription_body, build_generate_content_url,
+    build_interactions_transcription_body, build_interactions_url, extract_generate_content_text,
+    extract_interactions_text, is_no_speech_error, resolve_cloud_base_url, should_cloud_fallback,
+    should_use_interactions_api, DEFAULT_GEMINI_HOST,
+};
+use syki_core::speech::runner::{
+    build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
+    parse_speech_json_output as shared_parse_speech_json_output, prefetch_largest_model_file,
+    run_command_with_timeout, DEFAULT_FFMPEG_TIMEOUT_SECS, DEFAULT_LOCAL_STT_TIMEOUT_SECS,
+};
+use syki_core::speech::validation::{
+    validate_custom_model_url, validate_custom_model_url_with_code, validate_model_file_metadata,
+    validate_safe_filename,
+};
+use syki_core::speech::voice_cache::{
+    audio_ext_for_mime, discard_voice_cache as shared_discard_voice_cache,
+    keep_voice_cache as shared_keep_voice_cache, list_voice_caches as shared_list_voice_caches,
+    resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
+    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
+};
+pub use syki_core::speech::voice_cache::{
+    discard_all_voice_caches, speech_dir, voice_cache_dir, VoiceCacheEntry,
+};
 use syki_core::storage::atomic::write_atomic_bytes;
 
 use crate::llm::normalize_api_host;
@@ -20,9 +51,6 @@ use crate::rpc_dispatch::EventSender;
 use crate::verified_download::TempFileGuard;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const DEFAULT_LOCAL_STT_TIMEOUT_SECS: u64 = 300;
-const DEFAULT_FFMPEG_TIMEOUT_SECS: u64 = 30;
-const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 static INSTALL_STATE: crate::model_installer::InstallState =
     crate::model_installer::InstallState::new();
@@ -37,20 +65,6 @@ fn active_install_req_id() -> &'static Mutex<Option<String>> {
 fn local_stt_lock() -> &'static Mutex<()> {
     LOCAL_STT_LOCK.get_or_init(|| Mutex::new(()))
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoiceCacheEntry {
-    pub path: String,
-    pub filename: String,
-    pub timestamp: String,
-    pub size_str: String,
-    pub size_bytes: u64,
-    pub kind: String,
-    pub kept: bool,
-}
-
-pub const NO_SPEECH_ERROR_MSG: &str = "話し声が検出されませんでした";
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TranscriptionOutcome {
@@ -204,14 +218,6 @@ pub fn resample_f32_to_mono_16k_i16(samples: &[f32], src_rate: u32, src_channels
     out
 }
 
-pub fn speech_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("speech")
-}
-
-pub fn voice_cache_dir(data_dir: &Path) -> PathBuf {
-    data_dir.join("voice-cache")
-}
-
 /// Hints the OS to page-cache the largest local ASR model file asynchronously while the user speaks.
 pub fn prefetch_model_async(data_dir: PathBuf) {
     prefetch_model_async_with_guard(data_dir, None);
@@ -224,72 +230,20 @@ pub fn prefetch_model_async_with_guard(
     std::thread::spawn(move || {
         let _task_guard = task_guard;
         let base = speech_dir(&data_dir);
-        let mut best: Option<(u64, PathBuf)> = None;
-        for sub in [base.clone(), base.join("models")] {
-            if let Ok(rd) = std::fs::read_dir(&sub) {
-                for entry in rd.flatten() {
-                    let p = entry.path();
-                    if !p.is_file() {
-                        continue;
-                    }
-                    let ext = p
-                        .extension()
-                        .and_then(|e| e.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if matches!(ext.as_str(), "bin" | "gguf" | "onnx") {
-                        if let Ok(m) = entry.metadata() {
-                            if best.as_ref().map(|(sz, _)| m.len() > *sz).unwrap_or(true) {
-                                best = Some((m.len(), p));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((_, path)) = best {
-            if let Ok(mut f) = std::fs::File::open(path) {
-                use std::io::Read;
-                let mut buf = vec![0u8; 256 * 1024];
-                while let Ok(n) = f.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                }
-            }
-        }
+        prefetch_largest_model_file(
+            &[base.clone(), base.join("models")],
+            &["bin", "gguf", "onnx"],
+        );
     });
 }
 
 pub fn validate_whisper_model_file(path: &Path) -> Result<Value, String> {
     crate::dialogs::validate_local_path(path)?;
-    let meta = std::fs::metadata(path).map_err(|e| format!("model file unreadable: {e}"))?;
-    if !meta.is_file() {
-        return Err("path is not a file".to_string());
-    }
-    if meta.len() < 1024 {
-        return Err("model file is too small to be a valid Whisper GGML/GGUF model".to_string());
-    }
-    Ok(json!({
-        "valid": true,
-        "path": path.to_string_lossy(),
-        "bytes": meta.len()
-    }))
-}
-
-#[derive(Debug, Clone)]
-struct CatalogPart {
-    id: &'static str,
-    kind: &'static str,
-    role: &'static str,
-    title: &'static str,
-    note: &'static str,
-    url: String,
-    sha256: String,
-    size: u64,
-    entry: String,
-    is_zip: bool,
-    extract_patterns: &'static [&'static str],
+    validate_model_file_metadata(
+        path,
+        1024,
+        "model file is too small to be a valid Whisper GGML/GGUF model",
+    )
 }
 
 fn catalog_runtime_speech() -> CatalogPart {
@@ -346,173 +300,80 @@ fn catalog_runtime_sherpa() -> CatalogPart {
 }
 
 fn catalog_asr_models() -> Vec<CatalogPart> {
-    let mk = |id: &'static str,
-              title: &'static str,
-              note: &'static str,
-              url: String,
-              sha: &'static str,
-              size: u64,
-              file: &'static str| CatalogPart {
-        id,
+    let mut models = vec![CatalogPart {
+        id: "nemotron-3.5-asr-ja-dialogue",
         kind: "model",
         role: "asr",
-        title,
-        note,
-        url,
-        sha256: sha.into(),
-        size,
-        entry: file.into(),
-        is_zip: false,
-        extract_patterns: &[],
-    };
-    vec![
-        CatalogPart {
-            id: "nemotron-3.5-asr-ja-dialogue",
-            kind: "model",
-            role: "asr",
-            title: "Nemotron 3.5 ASR ja-dialogue (対話・相づち特化)",
-            note: "DeNA調整の日本語ストリーミングASR。相づち・雑音耐性に優れる。約438MB",
-            url: "https://huggingface.co/youshinh/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-onnx/resolve/main/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-560ms-int8.zip".into(),
-            sha256: "8a6e477fb97154ddafeca5e6a43f25d351f783f783d906a832984addfb840c7f".into(),
-            size: 459_417_428,
-            entry: "nemotron-3.5-asr-ja-dialogue/encoder.int8.onnx".into(),
-            is_zip: true,
-            extract_patterns: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
-        },
-        mk(
-            "haas-ja-v1.5-q8_0",
-            "Haas-ja v1.5 量子化版(q8_0・推奨)",
-            "日本語特化の最新ASRモデル。フィラー制御・雑音耐性・フォーカス対応。約652MB",
-            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q8_0.gguf".into(),
-            "33e969d6609e7f511b2bdadbbe32630ce86ec68f179c9d8ee51639d07aea294b",
-            683_840_800,
-            "Haas-629M-ja-v1.5-Q8_0.gguf",
+        title: "Nemotron 3.5 ASR ja-dialogue (対話・相づち特化)",
+        note: "DeNA調整の日本語ストリーミングASR。相づち・雑音耐性に優れる。約438MB",
+        url: "https://huggingface.co/youshinh/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-onnx/resolve/main/nemotron-3.5-asr-streaming-0.6b-ja-dialogue-560ms-int8.zip".into(),
+        sha256: "8a6e477fb97154ddafeca5e6a43f25d351f783f783d906a832984addfb840c7f".into(),
+        size: 459_417_428,
+        entry: "nemotron-3.5-asr-ja-dialogue/encoder.int8.onnx".into(),
+        is_zip: true,
+        extract_patterns: &["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx", "tokens.txt"],
+    }];
+    models.extend(haas_asr_models());
+    models.extend([
+        CatalogPart::file_model(
+            "kotoba-v2.0-q5_0",
+            "kotoba-whisper v2.0 量子化版(日本語特化)",
+            "日本語に特化した高精度モデル。約513MB",
+            "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0-q5_0.bin",
+            "4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658",
+            537_819_875,
+            "ggml-kotoba-whisper-v2.0-q5_0.bin",
         ),
-        mk(
-            "haas-ja-v1.5-q5_k",
-            "Haas-ja v1.5 バランス版(q5_k)",
-            "高精度を維持しつつ軽量化した日本語ASRモデル。約434MB",
-            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q5_K.gguf".into(),
-            "dcf8e22a351ea156bb48109c22c36e8f1b8c35c5669c5a3841679286b47e457d",
-            455_480_608,
-            "Haas-629M-ja-v1.5-Q5_K.gguf",
+        CatalogPart::file_model(
+            "kotoba-v2.0",
+            "kotoba-whisper v2.0 フル精度版(日本語特化)",
+            "日本語に特化した最高精度モデル。約1.4GB",
+            "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0.bin",
+            "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546",
+            1_519_521_155,
+            "ggml-kotoba-whisper-v2.0.bin",
         ),
-        mk(
-            "haas-ja-v1.5-q4_k",
-            "Haas-ja v1.5 超軽量版(q4_k)",
-            "メモリ消費を抑えた高速・軽量日本語ASRモデル。約362MB",
-            "https://huggingface.co/sakasegawa/Haas-ja-v1.5-GGUF/resolve/main/Haas-629M-ja-v1.5-Q4_K.gguf".into(),
-            "7b3070e07c37450d1d66a9bf90d7edb7d753e653aa2f40038f57bb9fed594daf",
-            379_360_544,
-            "Haas-629M-ja-v1.5-Q4_K.gguf",
+        CatalogPart::file_model(
+            "large-v3-turbo-q5_0",
+            "Whisper large-v3-turbo 量子化版(多言語)",
+            "多言語モデル。約547MB",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+            "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+            574_041_195,
+            "ggml-large-v3-turbo-q5_0.bin",
         ),
-        mk("haas-ja-v1.0-q8_0", "Haas-ja v1.0 量子化版(q8_0・推奨)", "日本語特化の超高速・高精度ストリーミング対応ASRモデル。約626MB",
-           "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q8_0.gguf".into(),
-           "cd5f60b2f1c411404b83fca4a65e3ce30a26d9e951b6a346529e65f22758afeb", 656_381_472, "Haas-616M-ja-v1.0-Q8_0.gguf"),
-        mk("haas-ja-v1.0-q4_k", "Haas-ja v1.0 超軽量版(q4_k)", "メモリ消費約350MBの極小・高速ASRモデル",
-           "https://huggingface.co/sakasegawa/Haas-ja-v1.0-GGUF/resolve/main/Haas-616M-ja-v1.0-Q4_K.gguf".into(),
-           "d24d53f29b75214a933ff482b0de1217e0a800f4118cca39ad6cf03609a89d6f", 351_901_216, "Haas-616M-ja-v1.0-Q4_K.gguf"),
-        mk("kotoba-v2.0-q5_0", "kotoba-whisper v2.0 量子化版(日本語特化)", "日本語に特化した高精度モデル。約513MB",
-           "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0-q5_0.bin".into(),
-           "4a3b92192b5d3578ff854a5876213e2e27af0c2d357492c2d14271e82c303658", 537_819_875, "ggml-kotoba-whisper-v2.0-q5_0.bin"),
-        mk("kotoba-v2.0", "kotoba-whisper v2.0 フル精度版(日本語特化)", "日本語に特化した最高精度モデル。約1.4GB",
-           "https://huggingface.co/kotoba-tech/kotoba-whisper-v2.0-ggml/resolve/main/ggml-kotoba-whisper-v2.0.bin".into(),
-           "eff70a8a236e731abba774ba71e1f6d0fce53302137208c32207e694e0bf4546", 1_519_521_155, "ggml-kotoba-whisper-v2.0.bin"),
-        mk("large-v3-turbo-q5_0", "Whisper large-v3-turbo 量子化版(多言語)", "多言語モデル。約547MB",
-           "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin".into(),
-           "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2", 574_041_195, "ggml-large-v3-turbo-q5_0.bin"),
-        mk("small-q5_1", "Whisper small 量子化版(軽量)", "約181MB の軽量な多言語モデル",
-           "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin".into(),
-           "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb", 190_085_487, "ggml-small-q5_1.bin"),
-        mk("base", "Whisper base(最軽量・低精度)", "約141MB の最小クラスモデル",
-           "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin".into(),
-           "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", 147_951_465, "ggml-base.bin"),
-    ]
+        CatalogPart::file_model(
+            "small-q5_1",
+            "Whisper small 量子化版(軽量)",
+            "約181MB の軽量な多言語モデル",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+            "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+            190_085_487,
+            "ggml-small-q5_1.bin",
+        ),
+        CatalogPart::file_model(
+            "base",
+            "Whisper base(最軽量・低精度)",
+            "約141MB の最小クラスモデル",
+            "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin",
+            "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe",
+            147_951_465,
+            "ggml-base.bin",
+        ),
+    ]);
+    models
 }
 
 fn catalog_addons() -> Vec<CatalogPart> {
-    let mk = |id: &'static str,
-              role: &'static str,
-              title: &'static str,
-              note: &'static str,
-              url: &'static str,
-              sha: &'static str,
-              size: u64,
-              file: &'static str| CatalogPart {
-        id,
-        kind: "model",
-        role,
-        title,
-        note,
-        url: url.into(),
-        sha256: sha.into(),
-        size,
-        entry: file.into(),
-        is_zip: false,
-        extract_patterns: &[],
-    };
-    vec![
-        mk("silero-vad", "vad", "Silero VAD v6.2 (音声区間検出)", "リアルタイム無音検知モデル。約1.2MB",
-           "https://huggingface.co/sakasegawa/silero-vad-GGUF/resolve/main/silero-vad-309K-v6.2-F32.gguf",
-           "2fc312514e5fc4fa4ffd02b25c76a4853fa4130e8fb9777d01502183b01238cb", 1_238_624, "silero-vad-309K-v6.2-F32.gguf"),
-        mk("nemotron-3-diarization", "diarize", "Nemotron-3 Diarization (話者識別)", "会議録音で発言者を分離・識別するモデル。約106MB",
-           "https://huggingface.co/sakasegawa/Nemotron-3-Diarization-GGUF/resolve/main/Nemotron-3-Diarization-99M-Q8_0.gguf",
-           "336df6350dce2ea5ff06aa6e2b249d331a859ced13305fbb45c44bdb3c0abe20", 106_179_488, "Nemotron-3-Diarization-99M-Q8_0.gguf"),
-        mk("re-use", "enhance", "RE-USE (ノイズ除去・音声強調)", "環境ノイズを除去するモデル。約38MB",
-           "https://huggingface.co/sakasegawa/NVIDIA-NemotronLabs-RE-USE-GGUF/resolve/main/NVIDIA-NemotronLabs-RE-USE-10M-F32.gguf",
-           "827faf209c6988b9cfd07b08ee7f212a7b2eeb7870a25380df671d55338b3879", 38_519_136, "NVIDIA-NemotronLabs-RE-USE-10M-F32.gguf"),
-    ]
+    shared_addons()
 }
 
 fn selected_whisper_model_id(cfg: &Value) -> String {
-    let raw = cfg
-        .pointer("/whisper/model")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("haas-ja-v1.0-q8_0");
-    raw.to_string()
+    shared_selected_model_id(cfg, DEFAULT_MODEL_WINDOWS)
 }
 
 fn uses_sherpa_onnx(model_id: &str) -> bool {
     model_id == "nemotron-3.5-asr-ja-dialogue"
-}
-
-fn haas_v15_extra_args(model_id: &str, model_path: &Path, cfg: &Value) -> Vec<String> {
-    let file_lower = model_path
-        .file_name()
-        .map(|s| s.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    let is_haas_v15 = model_id.starts_with("haas-ja-v1.5")
-        || (file_lower.contains("haas-") && file_lower.contains("v1.5"));
-    if !is_haas_v15 {
-        return Vec::new();
-    }
-    let mut args = Vec::new();
-    if let Some(mode) = cfg
-        .pointer("/whisper/transcriptMode")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-    {
-        if matches!(mode, "verbatim" | "intended") {
-            args.push("--transcript-mode".to_string());
-            args.push(mode.to_string());
-        }
-    }
-    if let Some(voice_path) = cfg
-        .pointer("/whisper/focusVoicePath")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        if Path::new(voice_path).is_file() {
-            args.push("--add-voice".to_string());
-            args.push(format!("focus={voice_path}"));
-            args.push("--voice".to_string());
-            args.push("focus".to_string());
-        }
-    }
-    args
 }
 
 fn uses_speech_cpp(model_id: &str, cfg: &Value) -> bool {
@@ -544,81 +405,6 @@ fn runtime_for_model(model_id: &str, cfg: &Value) -> CatalogPart {
     } else {
         catalog_runtime_whisper()
     }
-}
-
-fn validate_custom_model_url_with_code(
-    raw_url: &str,
-) -> Result<(String, String), (&'static str, String)> {
-    let url = raw_url.trim();
-    if url.is_empty() {
-        return Err((
-            "custom_url_empty",
-            "カスタムモデルの URL が空です".to_string(),
-        ));
-    }
-    if url.chars().any(|c| c.is_control()) {
-        return Err((
-            "custom_url_invalid_chars",
-            "カスタムモデルの URL に不正な文字が含まれています".to_string(),
-        ));
-    }
-    if !url.starts_with("https://") {
-        return Err((
-            "custom_url_https_only",
-            "カスタムモデルの URL は https:// のみ指定できます".to_string(),
-        ));
-    }
-    let without_query_or_frag = url.split(['?', '#']).next().unwrap_or(url);
-    let after_scheme = &without_query_or_frag["https://".len()..];
-    let Some((host, path)) = after_scheme.split_once('/') else {
-        return Err((
-            "custom_url_missing_filename",
-            "カスタムモデルの URL にファイル名が含まれていません".to_string(),
-        ));
-    };
-    if host.is_empty() || host.contains(char::is_whitespace) || host.contains('\\') {
-        return Err((
-            "custom_url_invalid_host",
-            "カスタムモデルの URL のホスト名が不正です".to_string(),
-        ));
-    }
-    if path.is_empty()
-        || path.contains('\\')
-        || path.contains('\0')
-        || path.split('/').any(|seg| seg == "..")
-    {
-        return Err((
-            "custom_url_unsafe_path",
-            "カスタムモデルの URL パスが安全ではありません".to_string(),
-        ));
-    }
-    let base = path
-        .rsplit('/')
-        .next()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            (
-                "custom_url_missing_filename",
-                "カスタムモデルの URL にファイル名が含まれていません".to_string(),
-            )
-        })?;
-    validate_safe_filename(base).map_err(|_| {
-        (
-            "custom_url_unsafe_filename",
-            format!("カスタムモデルのファイル名が安全ではありません: {base}"),
-        )
-    })?;
-    if base.to_ascii_lowercase().ends_with(".tar.bz2") {
-        return Err((
-            "custom_url_unsupported_archive",
-            "カスタムモデル URL では .tar.bz2 アーカイブを使用できません".to_string(),
-        ));
-    }
-    Ok((url.to_string(), base.to_string()))
-}
-
-fn validate_custom_model_url(raw_url: &str) -> Result<(String, String), String> {
-    validate_custom_model_url_with_code(raw_url).map_err(|(_, msg)| msg)
 }
 
 fn validate_speech_entry_rel(entry: &str, allow_subdir: bool) -> Result<Vec<&str>, String> {
@@ -706,54 +492,22 @@ fn validate_install_part(part: &CatalogPart, dir: &Path) -> Result<(String, Path
 }
 
 fn resolve_model_part(cfg: &Value) -> Option<CatalogPart> {
-    let id = selected_whisper_model_id(cfg);
-    if id == "custom-path" {
-        return None;
-    }
-    if id == "custom-url" {
-        let raw_url = cfg
-            .pointer("/whisper/customUrl")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        let (url, file) = validate_custom_model_url(raw_url).ok()?;
-        let sha = cfg
-            .pointer("/whisper/customSha256")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        return Some(CatalogPart {
-            id: "custom-url",
-            kind: "model",
-            role: "asr",
-            title: "カスタムモデル (URL)",
-            note: "",
-            url,
-            sha256: sha,
-            size: 0,
-            entry: file,
-            is_zip: false,
-            extract_patterns: &[],
-        });
-    }
-    catalog_asr_models()
-        .into_iter()
-        .find(|m| m.id == id)
-        .or_else(|| catalog_asr_models().into_iter().next())
+    let models = catalog_asr_models();
+    shared_resolve_model_part(cfg, &models, DEFAULT_MODEL_WINDOWS)
 }
 
 fn resolve_part_for(which: &str, cfg: &Value) -> Option<CatalogPart> {
-    if which == "runtime" {
-        let mid = selected_whisper_model_id(cfg);
-        return Some(runtime_for_model(&mid, cfg));
-    }
-    if which == "model" {
-        return resolve_model_part(cfg);
-    }
-    if let Some(addon_id) = which.strip_prefix("addon:") {
-        return catalog_addons().into_iter().find(|a| a.id == addon_id);
-    }
-    None
+    let mid = selected_whisper_model_id(cfg);
+    let models = catalog_asr_models();
+    let addons = catalog_addons();
+    resolve_catalog_part(
+        which,
+        cfg,
+        runtime_for_model(&mid, cfg),
+        &models,
+        &addons,
+        DEFAULT_MODEL_WINDOWS,
+    )
 }
 
 fn part_entry_path(dir: &Path, part: &CatalogPart) -> PathBuf {
@@ -1073,33 +827,11 @@ fn part_status_json(dir: &Path, part: &CatalogPart) -> Value {
             }),
         };
     }
-    let p = part_entry_path(dir, part);
-    let meta = std::fs::metadata(&p).ok();
-    let installed = meta
-        .as_ref()
-        .map(|m| m.is_file() && m.len() > 0)
-        .unwrap_or(false);
-    let size = meta.map(|m| m.len()).unwrap_or(0);
-    json!({
-        "installed": installed,
-        "size": size,
-        "path": p.to_string_lossy(),
-    })
+    shared_part_status_json(dir, part)
 }
 
 fn part_view_json(dir: &Path, part: &CatalogPart) -> Value {
-    json!({
-        "part": {
-            "id": part.id,
-            "kind": part.kind,
-            "title": part.title,
-            "note": part.note,
-            "size": part.size,
-            "entry": part.entry,
-        },
-        "role": part.role,
-        "status": part_status_json(dir, part),
-    })
+    part_view_json_with_status(part, part_status_json(dir, part))
 }
 
 pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
@@ -1192,57 +924,29 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         )
     };
 
-    let models: Vec<Value> = catalog_asr_models()
-        .iter()
-        .map(|m| part_view_json(&dir, m))
-        .collect();
-    let addons: Vec<Value> = catalog_addons()
-        .iter()
-        .map(|a| part_view_json(&dir, a))
-        .collect();
-    let custom = if mid == "custom-url" {
-        resolve_model_part(&cfg).map(|c| part_view_json(&dir, &c))
-    } else {
-        None
-    };
-
-    json!({
-        "supported": true,
-        "available": rt_installed && model_installed,
-        "storageDir": dir.to_string_lossy(),
-        "defaultModel": "haas-ja-v1.0-q8_0",
-        "runtime": part_view_json(&dir, &rt),
-        "models": models,
-        "addons": addons,
-        "custom": custom,
-        "local": {
-            "ready": rt_installed && model_installed,
-            "runtimeInstalled": rt_installed,
-            "runtimeUpdateRequired": rt_update_required,
-            "modelInstalled": model_installed,
-            "reason": reason,
-            "reasonCode": reason_code,
-            "modelWarning": "",
-        }
+    build_speech_status_json(SpeechStatusParams {
+        storage_dir: &dir,
+        default_model: DEFAULT_MODEL_WINDOWS,
+        runtime_view: part_view_json(&dir, &rt),
+        models: catalog_asr_models()
+            .iter()
+            .map(|m| part_view_json(&dir, m))
+            .collect(),
+        addons: catalog_addons()
+            .iter()
+            .map(|a| part_view_json(&dir, a))
+            .collect(),
+        custom: if mid == "custom-url" {
+            resolve_model_part(&cfg).map(|c| part_view_json(&dir, &c))
+        } else {
+            None
+        },
+        runtime_installed: rt_installed,
+        runtime_update_required: Some(rt_update_required),
+        model_installed,
+        reason,
+        reason_code,
     })
-}
-
-fn validate_safe_filename(base: &str) -> Result<(), String> {
-    if base.is_empty()
-        || base == "."
-        || base == ".."
-        || base.contains('/')
-        || base.contains('\\')
-        || base.contains(':')
-        || base.contains('\0')
-    {
-        return Err(format!("unsafe zip output filename: {base}"));
-    }
-    let mut components = Path::new(base).components();
-    match (components.next(), components.next()) {
-        (Some(Component::Normal(name)), None) if name == base => Ok(()),
-        _ => Err(format!("unsafe zip output filename: {base}")),
-    }
 }
 
 fn validate_zip_entry_path(normalized: &str) -> Result<&str, String> {
@@ -1259,7 +963,7 @@ fn validate_zip_entry_path(normalized: &str) -> Result<&str, String> {
         .next()
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("invalid zip entry filename: {normalized}"))?;
-    validate_safe_filename(base)?;
+    validate_safe_filename(base).map_err(|_| format!("unsafe zip output filename: {base}"))?;
     Ok(base)
 }
 
@@ -2029,161 +1733,29 @@ pub fn remove_speech_part(
     Ok(())
 }
 
-fn format_byte_size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", (bytes as f64) / (1024.0 * 1024.0))
-    } else if bytes >= 1024 {
-        format!("{} KB", bytes / 1024)
-    } else {
-        format!("{bytes} B")
-    }
-}
-
-fn format_cache_timestamp(name: &str, meta: Option<&std::fs::Metadata>) -> String {
-    // Parse "voice-YYYYMMDD-HHMMSS..." or "YYYY-MM-DD-HHMMSS..."
-    if let Some(rest) = name.strip_prefix("voice-") {
-        if rest.len() >= 15 && rest.as_bytes()[8] == b'-' {
-            let d = &rest[0..8];
-            let t = &rest[9..15];
-            if d.bytes().all(|b| b.is_ascii_digit()) && t.bytes().all(|b| b.is_ascii_digit()) {
-                return format!(
-                    "{}/{}/{} {}:{}:{}",
-                    &d[0..4],
-                    &d[4..6],
-                    &d[6..8],
-                    &t[0..2],
-                    &t[2..4],
-                    &t[4..6]
-                );
-            }
-        }
-    }
-    if name.len() >= 17
-        && name.as_bytes()[4] == b'-'
-        && name.as_bytes()[7] == b'-'
-        && name.as_bytes()[10] == b'-'
-    {
-        let y = &name[0..4];
-        let m = &name[5..7];
-        let d = &name[8..10];
-        let t = &name[11..17];
-        if [y, m, d, t]
-            .iter()
-            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
-        {
-            return format!("{y}/{m}/{d} {}:{}:{}", &t[0..2], &t[2..4], &t[4..6]);
-        }
-    }
-    if let Some(m) = meta {
-        if let Ok(modified) = m.modified() {
-            let dt: chrono::DateTime<Local> = modified.into();
-            return dt.format("%Y/%m/%d %H:%M:%S").to_string();
-        }
-    }
-    Local::now().format("%Y/%m/%d %H:%M:%S").to_string()
-}
-
 pub fn list_voice_caches(data_dir: &Path) -> Vec<VoiceCacheEntry> {
-    let dir = voice_cache_dir(data_dir);
-    let mut out = Vec::new();
-    let scan = |target_dir: &Path, kind: &str, out: &mut Vec<VoiceCacheEntry>| {
-        let Ok(rd) = std::fs::read_dir(target_dir) else {
-            return;
-        };
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(
-                ext.to_ascii_lowercase().as_str(),
-                "wav" | "webm" | "ogg" | "m4a" | "mp4"
-            ) {
-                continue;
-            }
-            let meta = entry.metadata().ok();
-            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-            if size_bytes == 0 {
-                continue;
-            }
-            let filename = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("")
-                .to_string();
-            let timestamp = format_cache_timestamp(&filename, meta.as_ref());
-            let size_str = format_byte_size(size_bytes);
-            let kept = p.with_extension("kept").exists();
-            out.push(VoiceCacheEntry {
-                path: p.to_string_lossy().into_owned(),
-                filename,
-                timestamp,
-                size_str,
-                size_bytes,
-                kind: kind.to_string(),
-                kept,
-            });
-        }
-    };
-    scan(&dir, "voice", &mut out);
-    let meeting_dir = dir.join("meetings");
-    if meeting_dir.is_dir() {
-        scan(&meeting_dir, "meeting", &mut out);
-    }
-    out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
-    out
+    shared_list_voice_caches(data_dir, &[("meetings", "meeting")])
 }
 
 /// Validates that `cache_path` is a safe local path confined inside canonical
 /// `voice_cache_dir(data_dir)` (including subdirectories such as `meetings`).
-///
-/// For missing files, resolves the parent directory canonically and requires a single
-/// `Component::Normal` filename inside the canonical cache directory so callers such as
-/// `discard_voice_cache` can safely handle already-removed cache files while still rejecting
-/// non-existent paths outside `voice-cache`.
 pub fn resolve_confined_voice_cache_path(
     data_dir: &Path,
     cache_path: &Path,
 ) -> Result<PathBuf, String> {
-    crate::dialogs::validate_local_path(cache_path)?;
-    let cache_dir = voice_cache_dir(data_dir);
-    let canon_cache_dir = std::fs::canonicalize(&cache_dir)
-        .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
-
-    match std::fs::canonicalize(cache_path) {
-        Ok(canon_path) => {
-            if canon_path.starts_with(&canon_cache_dir) && canon_path != canon_cache_dir {
-                Ok(canon_path)
-            } else {
-                Err("voice cache path is outside the voice cache directory".to_string())
-            }
-        }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let Some(Component::Normal(file_name)) = cache_path.components().next_back() else {
-                return Err("voice cache path is outside the voice cache directory".to_string());
-            };
-            let Some(parent) = cache_path.parent() else {
-                return Err("voice cache path is outside the voice cache directory".to_string());
-            };
-            let canon_parent = std::fs::canonicalize(parent)
-                .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
-            if canon_parent.starts_with(&canon_cache_dir) {
-                Ok(canon_parent.join(file_name))
-            } else {
-                Err("voice cache path is outside the voice cache directory".to_string())
-            }
-        }
-        Err(_) => Err("voice cache path is outside the voice cache directory".to_string()),
-    }
+    shared_resolve_confined_voice_cache_path(
+        data_dir,
+        cache_path,
+        Some(&crate::dialogs::validate_local_path),
+    )
 }
 
 pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
-    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
-    if !confined.is_file() {
-        return Err("cache file not found".to_string());
-    }
-    write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())
+    shared_keep_voice_cache(
+        data_dir,
+        cache_path,
+        Some(&crate::dialogs::validate_local_path),
+    )
 }
 
 fn unique_saved_audio_path(dir: &Path, file_name: &str) -> (PathBuf, String) {
@@ -2291,38 +1863,11 @@ pub fn keep_voice_cache_to_note_dir(
 }
 
 pub fn discard_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String> {
-    let confined = resolve_confined_voice_cache_path(data_dir, cache_path)?;
-    if confined.is_dir() {
-        return Err("voice cache path is a directory".to_string());
-    }
-    if confined.exists() {
-        std::fs::remove_file(&confined).map_err(|e| e.to_string())?;
-    }
-    let kept = confined.with_extension("kept");
-    if kept.exists() {
-        let _ = std::fs::remove_file(kept);
-    }
-    Ok(())
-}
-
-pub fn discard_all_voice_caches(data_dir: &Path) -> Result<(), String> {
-    let dir = voice_cache_dir(data_dir);
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
-    }
-    Ok(())
-}
-
-fn audio_ext_for_mime(mime_type: &str) -> &'static str {
-    if mime_type.contains("wav") {
-        "wav"
-    } else if mime_type.contains("ogg") {
-        "ogg"
-    } else if mime_type.contains("m4a") {
-        "m4a"
-    } else {
-        "webm"
-    }
+    shared_discard_voice_cache(
+        data_dir,
+        cache_path,
+        Some(&crate::dialogs::validate_local_path),
+    )
 }
 
 fn decode_audio_base64(audio_b64: &str) -> Result<Vec<u8>, String> {
@@ -2338,13 +1883,7 @@ fn decode_audio_base64(audio_b64: &str) -> Result<Vec<u8>, String> {
 
 fn save_audio_to_temp(audio_b64: &str, mime_type: &str) -> Result<TempFileGuard, String> {
     let bytes = decode_audio_base64(audio_b64)?;
-    let ext = audio_ext_for_mime(mime_type);
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    let path = std::env::temp_dir().join(format!("syki-voice-tmp-{pid}-{stamp}-{seq}.{ext}"));
-    write_atomic_bytes(&path, &bytes).map_err(|e| e.to_string())?;
-    Ok(TempFileGuard::new(path))
+    save_audio_bytes_to_temp(&bytes, mime_type)
 }
 
 pub fn save_audio_to_cache(
@@ -2353,45 +1892,15 @@ pub fn save_audio_to_cache(
     mime_type: &str,
 ) -> Result<PathBuf, String> {
     let bytes = decode_audio_base64(audio_b64)?;
-    let ext = audio_ext_for_mime(mime_type);
-    let dir = voice_cache_dir(data_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    let path = dir.join(format!("voice-{stamp}.{ext}"));
-    write_atomic_bytes(&path, &bytes).map_err(|e| e.to_string())?;
-    Ok(path)
+    save_audio_bytes_to_cache(data_dir, &bytes, mime_type)
 }
 
 fn parse_speech_json_output(raw: &str) -> TranscriptionOutcome {
-    if let Ok(val) = serde_json::from_str::<Value>(raw.trim()) {
-        if let Some(t) = val.get("text").and_then(|v| v.as_str()) {
-            let trimmed = t.trim();
-            if !trimmed.is_empty() {
-                return TranscriptionOutcome::success(trimmed);
-            }
-        }
-        if let Some(regions) = val.get("regions").and_then(|v| v.as_array()) {
-            let joined: Vec<&str> = regions
-                .iter()
-                .filter_map(|r| r.get("text").and_then(|v| v.as_str()))
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .collect();
-            if !joined.is_empty() {
-                return TranscriptionOutcome::success(joined.join("\n"));
-            }
-        }
-        // Valid JSON with empty `text` and no `regions` means no speech was recognized;
-        // never leak raw JSON like `{"file":...,"text":"","stop":"complete"}` into the note.
-        if val.is_object() {
-            return TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG);
-        }
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let text = shared_parse_speech_json_output(raw);
+    if text.is_empty() {
         TranscriptionOutcome::no_speech(NO_SPEECH_ERROR_MSG)
     } else {
-        TranscriptionOutcome::success(trimmed)
+        TranscriptionOutcome::success(text)
     }
 }
 
@@ -2435,84 +1944,6 @@ fn resolve_subprocess_timeout(cfg: &Value, default_cap_secs: u64) -> Duration {
     Duration::from_secs(secs)
 }
 
-fn format_timeout_duration(timeout: Duration) -> String {
-    if timeout.as_secs() > 0 {
-        format!("{}s", timeout.as_secs())
-    } else {
-        format!("{}ms", timeout.as_millis())
-    }
-}
-
-fn run_command_with_timeout(
-    cmd: &mut Command,
-    timeout: Duration,
-    label: &str,
-) -> Result<std::process::Output, String> {
-    use std::io::Read;
-    use std::process::Stdio;
-
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("{label} spawn failed: {e}"))?;
-
-    let stdout_pipe = child.stdout.take();
-    let stderr_pipe = child.stderr.take();
-
-    let stdout_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut out) = stdout_pipe {
-            let _ = out.read_to_end(&mut buf);
-        }
-        buf
-    });
-    let stderr_handle = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        if let Some(mut err) = stderr_pipe {
-            let _ = err.read_to_end(&mut buf);
-        }
-        buf
-    });
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) => {
-                let now = Instant::now();
-                if now >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    break Err(format!(
-                        "{label} timed out after {}",
-                        format_timeout_duration(timeout)
-                    ));
-                }
-                let remaining = deadline.saturating_duration_since(now);
-                std::thread::sleep(remaining.min(SUBPROCESS_POLL_INTERVAL));
-            }
-            Err(e) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break Err(format!("{label} wait failed: {e}"));
-            }
-        }
-    };
-
-    let status = status?;
-    let stdout = stdout_handle.join().unwrap_or_default();
-    let stderr = stderr_handle.join().unwrap_or_default();
-    Ok(std::process::Output {
-        status,
-        stdout,
-        stderr,
-    })
-}
-
 fn execute_local_stt_locked(
     cmd: &mut Command,
     timeout: Duration,
@@ -2526,45 +1957,8 @@ fn ensure_wav_input_if_needed_with_bin(
     ffmpeg_bin: &Path,
     timeout: Duration,
 ) -> (PathBuf, Option<TempFileGuard>) {
-    let is_wav = std::fs::File::open(audio_path)
-        .ok()
-        .and_then(|mut f| {
-            use std::io::Read;
-            let mut hdr = [0u8; 12];
-            f.read_exact(&mut hdr).ok()?;
-            Some(&hdr[0..4] == b"RIFF" && &hdr[8..12] == b"WAVE")
-        })
-        .unwrap_or(false);
-    if is_wav {
-        return (audio_path.to_path_buf(), None);
-    }
-    let tmp_wav = audio_path.with_extension("tmp16k.wav");
-    let tmp_guard = TempFileGuard::new(tmp_wav.clone());
-    let mut cmd = Command::new(ffmpeg_bin);
-    cmd.args([
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        &audio_path.to_string_lossy(),
-        "-vn",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        "-c:a",
-        "pcm_s16le",
-        &tmp_wav.to_string_lossy(),
-    ]);
-    let ok = run_command_with_timeout(&mut cmd, timeout, "ffmpeg")
-        .map(|out| out.status.success())
-        .unwrap_or(false);
-    if ok && tmp_wav.is_file() {
-        (tmp_wav, Some(tmp_guard))
-    } else {
-        drop(tmp_guard);
-        (audio_path.to_path_buf(), None)
-    }
+    let (path, guard, _) = shared_ensure_wav_input_if_needed(audio_path, Some(ffmpeg_bin), timeout);
+    (path, guard)
 }
 
 fn ensure_wav_input_if_needed(
@@ -2654,48 +2048,14 @@ pub fn transcribe_local_with_config(
             .arg(format!("--num-threads={sherpa_threads}"))
             .arg(&input_path);
     } else if use_speech {
-        cmd.arg("asr").arg(&model_path);
-        let vad = dir.join("silero-vad-309K-v6.2-F32.gguf");
-        let has_vad = vad.is_file();
-        if has_vad {
-            cmd.arg("--vad").arg(&vad);
-        }
-        if has_vad
-            && cfg
-                .pointer("/whisper/diarize")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        {
-            let dz = dir.join("Nemotron-3-Diarization-99M-Q8_0.gguf");
-            if dz.is_file() {
-                cmd.arg("--diarize").arg(&dz);
-            }
-        }
-        if cfg
-            .pointer("/whisper/enhance")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            let en = dir.join("NVIDIA-NemotronLabs-RE-USE-10M-F32.gguf");
-            if en.is_file() {
-                cmd.arg("--enhance").arg(&en);
-            }
-        }
-        if cfg
-            .pointer("/whisper/timestamps")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            cmd.arg("--timestamps");
-        }
-        for arg in haas_v15_extra_args(&mid, &model_path, cfg) {
-            cmd.arg(arg);
-        }
-        cmd.args(["--device", "cpu", "--format", "json"]);
-        if threads > 0 {
-            cmd.arg("--threads").arg(threads.to_string());
-        }
-        cmd.arg(&input_path);
+        cmd.args(build_speech_cpp_args(
+            &dir,
+            &mid,
+            &model_path,
+            &input_path,
+            cfg,
+            Some("cpu"),
+        ));
     } else {
         cmd.args([
             "-m",
@@ -2875,48 +2235,6 @@ pub fn transcribe_wav_file(
     transcribe_cached_file_with_config(data_dir, audio_path, &cfg.to_string(), false)
 }
 
-fn sniff_audio_mime(bytes: &[u8], path: Option<&Path>) -> &'static str {
-    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
-        return "audio/mp4";
-    }
-    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
-        return "audio/ogg";
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
-        return "audio/wav";
-    }
-    if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str()) {
-        match ext.to_ascii_lowercase().as_str() {
-            "wav" => return "audio/wav",
-            "ogg" => return "audio/ogg",
-            "m4a" | "mp4" => return "audio/mp4",
-            _ => {}
-        }
-    }
-    "audio/webm"
-}
-
-const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
-const DEFAULT_GEMINI_HOST: &str = "generativelanguage.googleapis.com";
-
-fn strip_v1beta_suffix(base: &str) -> String {
-    let s = base.trim().trim_end_matches('/');
-    s.strip_suffix("/v1beta").unwrap_or(s).to_string()
-}
-
-fn resolve_cloud_base_url(cfg: &Value) -> String {
-    let raw_base = cfg
-        .get("baseUrl")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    if raw_base.is_empty() {
-        DEFAULT_GEMINI_BASE_URL.to_string()
-    } else {
-        strip_v1beta_suffix(raw_base)
-    }
-}
-
 fn resolve_slot_host(raw_base: &str, default_to_gemini: bool) -> Option<String> {
     if raw_base.trim().is_empty() {
         if default_to_gemini {
@@ -2988,13 +2306,6 @@ fn format_gemini_transport_error(transport_msg: &str) -> String {
     format!(
         "Gemini接続エラー: {}",
         crate::llm::redact_url_secrets(transport_msg)
-    )
-}
-
-fn build_generate_content_url(base: &str, model: &str) -> String {
-    format!(
-        "{base}/v1beta/models/{}:generateContent",
-        model.trim_start_matches("models/")
     )
 }
 
@@ -3368,67 +2679,12 @@ fn transcribe_cloud_single(
     let timeout = std::time::Duration::from_secs(timeout_secs);
 
     if use_interactions {
-        let mode_str = cfg.get("mode").and_then(|v| v.as_str()).unwrap_or("smart");
-        let mode_val = if mode_str.eq_ignore_ascii_case("verbatim") {
-            json!({ "type": "verbatim" })
-        } else {
-            json!("smart")
-        };
-        let mut tc = serde_json::Map::new();
-        tc.insert("mode".to_string(), mode_val);
-        let language_codes = parse_language_codes(cfg);
-        if !language_codes.is_empty() {
-            tc.insert("language_codes".to_string(), json!(language_codes));
-        }
         let mime_clean = mime_type.split(';').next().unwrap_or("audio/webm").trim();
-        let body = json!({
-            "model": model.trim_start_matches("models/"),
-            "store": false,
-            "input": [{
-                "type": "audio",
-                "data": clean_b64,
-                "mime_type": mime_clean
-            }],
-            "generation_config": {
-                "transcription_config": Value::Object(tc)
-            }
-        });
-        let url = format!("{base}/v1beta/interactions");
+        let body = build_interactions_transcription_body(model, clean_b64, mime_clean, cfg);
+        let url = build_interactions_url(&base);
         let api_key_header = (!api_key.is_empty()).then_some(api_key.as_str());
         let val = post_gemini_json(agent, &url, api_key_header, &body, timeout)?;
-        if let Some(status) = val.get("status").and_then(|v| v.as_str()) {
-            if !status.is_empty() && status != "completed" {
-                return Err(format!("Gemini APIエラー (status: {status})"));
-            }
-        }
-        if let Some(out) = val.get("output_text").and_then(|v| v.as_str()) {
-            let trimmed = out.trim();
-            if !trimmed.is_empty() {
-                return Ok(trimmed.to_string());
-            }
-        }
-        let mut combined = String::new();
-        if let Some(steps) = val.get("steps").and_then(|v| v.as_array()) {
-            for step in steps {
-                if step.get("type").and_then(|v| v.as_str()) != Some("model_output") {
-                    continue;
-                }
-                if let Some(contents) = step.get("content").and_then(|v| v.as_array()) {
-                    for c in contents {
-                        if c.get("type").and_then(|v| v.as_str()) == Some("text") {
-                            if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
-                                combined.push_str(t);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let trimmed = combined.trim();
-        if trimmed.is_empty() {
-            return Err("話し声が検出されませんでした".to_string());
-        }
-        return Ok(trimmed.to_string());
+        return extract_interactions_text(&val);
     }
 
     // generateContent path (gemini-transcribe-1 & general gemini-2.x/3.x models)
@@ -3442,106 +2698,6 @@ fn transcribe_cloud_single(
         return Err("文字起こし結果が空でした".to_string());
     }
     Ok(text)
-}
-
-fn extract_generate_content_text(val: &Value) -> String {
-    let Some(parts) = val
-        .pointer("/candidates/0/content/parts")
-        .and_then(|v| v.as_array())
-    else {
-        return String::new();
-    };
-    let mut combined = String::new();
-    for part in parts {
-        if part.get("thought").and_then(|v| v.as_bool()) == Some(true) {
-            continue;
-        }
-        if let Some(t) = part.get("text").and_then(|v| v.as_str()) {
-            combined.push_str(t);
-        }
-    }
-    combined.trim().to_string()
-}
-
-fn should_use_interactions_api(api_style: &str, model: &str) -> bool {
-    api_style.eq_ignore_ascii_case("interactions")
-        || (api_style.eq_ignore_ascii_case("auto") && model.contains("3.5-transcribe"))
-}
-
-fn parse_language_codes(cfg: &Value) -> Vec<String> {
-    cfg.get("languageCodes")
-        .and_then(|v| v.as_array())
-        .map(|codes| {
-            codes
-                .iter()
-                .filter_map(|v| v.as_str().map(str::trim))
-                .filter(|s| !s.is_empty())
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn build_generate_content_transcription_body(
-    model: &str,
-    clean_b64: &str,
-    mime_clean: &str,
-    cfg: &Value,
-) -> Value {
-    let custom_prompt = cfg
-        .get("prompt")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let is_dedicated_transcribe = model.contains("transcribe");
-    let mut parts = Vec::new();
-    if let Some(p) = custom_prompt {
-        parts.push(json!({ "text": p }));
-    } else if !is_dedicated_transcribe {
-        parts.push(json!({
-            "text": "この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。"
-        }));
-    }
-    parts.push(json!({
-        "inline_data": { "mime_type": mime_clean, "data": clean_b64 }
-    }));
-
-    if is_dedicated_transcribe {
-        let mut audio_cfg = serde_json::Map::new();
-        let language_codes = parse_language_codes(cfg);
-        if !language_codes.is_empty() {
-            audio_cfg.insert("languageCodes".to_string(), json!(language_codes));
-        }
-        if let Some(wt) = cfg.get("wordTimestamp").and_then(|v| v.as_bool()) {
-            audio_cfg.insert("wordTimestamp".to_string(), json!(wt));
-        }
-        json!({
-            "contents": [{
-                "role": "user",
-                "parts": parts
-            }],
-            "generationConfig": {
-                "audioTranscriptionConfig": Value::Object(audio_cfg)
-            }
-        })
-    } else {
-        json!({
-            "contents": [{
-                "parts": parts
-            }]
-        })
-    }
-}
-
-fn is_no_speech_error(err: &str) -> bool {
-    err.contains("話し声が検出されませんでした") || err.contains("文字起こし結果が空でした")
-}
-
-fn should_cloud_fallback(cfg: &Value, err: &str) -> bool {
-    cfg.pointer("/whisper/cloudFallback")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-        && !is_no_speech_error(err)
 }
 
 fn transcribe_local_with_fallback<F>(
@@ -3803,7 +2959,8 @@ pub fn transcribe_dropped_audio_async(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use syki_core::speech::runner::haas_v15_extra_args;
 
     use crate::test_http::{
         spawn_one_shot_http_server, spawn_one_shot_json_server, unused_loopback_port,

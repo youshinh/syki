@@ -17,6 +17,8 @@ pub mod rpc;
 pub mod search;
 #[cfg(feature = "full")]
 pub mod semindex;
+#[cfg(feature = "full")]
+pub mod speech;
 pub mod storage;
 
 /// Version reported by the CLI, the GUI banner and the `info` RPC.
