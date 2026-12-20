@@ -13,6 +13,7 @@
     const win = deps.window || global;
 
     let settingsTabTaskTimer = null;
+    let openFocusTimer = null;
     let modelTabInitialized = false;
     let mediaTabInitialized = false;
     let toolsTabInitialized = false;
@@ -796,7 +797,16 @@
         if (deps.refreshPluginsHub) deps.refreshPluginsHub();
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
-      setTimeout(() => {
+      if (openFocusTimer) clearTimeout(openFocusTimer);
+      openFocusTimer = setTimeout(() => {
+        openFocusTimer = null;
+        if (!settingsModal || (settingsModal.classList && settingsModal.classList.contains('hidden'))) {
+          return;
+        }
+        const activeNow = doc && doc.activeElement;
+        if (activeNow && typeof settingsModal.contains === 'function' && settingsModal.contains(activeNow)) {
+          return;
+        }
         const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
           (b) => b && b.classList && b.classList.contains('active')
         );
@@ -806,6 +816,10 @@
     }
 
     function close() {
+      if (openFocusTimer) {
+        clearTimeout(openFocusTimer);
+        openFocusTimer = null;
+      }
       if (deps.clearRecordingAction) deps.clearRecordingAction();
       clearValidationErrors();
       hideDiscardBar({ restoreFocus: false });
