@@ -613,6 +613,101 @@ steps:
     'autotune must enable cache-on-failure: true on Swatinem/rust-cache'
   );
   assert.match(
+    autotunePreWriteBlock,
+    /cargo build --locked --release -p syki-gui\b/,
+    'autotune must build syki-gui in release mode separately'
+  );
+  assert.match(
+    autotunePreWriteBlock,
+    /cargo build --locked --release -p syki-cli\b/,
+    'autotune must build syki-cli in release mode separately to preserve lean dependencies'
+  );
+  assert.doesNotMatch(
+    autotunePreWriteBlock,
+    /cargo build[^\r\n]*--release[^\r\n]*(?:--bins|--workspace)\b/,
+    'autotune must not use unified --bins or --workspace release builds'
+  );
+  const autotuneNextestInstallMatch = /^      - name: Install cargo-nextest\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    autotunePreWriteBlock
+  );
+  assert.ok(autotuneNextestInstallMatch, 'autotune must define Install cargo-nextest step');
+  const autotuneNextestInstallBlock = autotuneNextestInstallMatch[1];
+  assert.match(
+    autotuneNextestInstallBlock,
+    /^        if:\s*steps\.check\.outputs\.improved == 'true'$/m,
+    'autotune Install cargo-nextest must be gated on steps.check.outputs.improved == true'
+  );
+  assert.match(
+    autotuneNextestInstallBlock,
+    /uses:\s*taiki-e\/install-action@[0-9a-f]{40}\b/,
+    'autotune must pin taiki-e/install-action to a 40-char commit SHA'
+  );
+  assert.match(
+    autotuneNextestInstallBlock,
+    /^\s+tool:\s*nextest\s*$/m,
+    'autotune Install cargo-nextest must install nextest'
+  );
+  const autotuneGateMatch = /^      - name: Full UX Regression Gate \(when improved\)\r?\n([\s\S]*?)(?=\r?\n      - name:|(?![\s\S]))/m.exec(
+    autotunePreWriteBlock
+  );
+  assert.ok(autotuneGateMatch, 'autotune must define Full UX Regression Gate (when improved) step');
+  const autotuneGateBlock = autotuneGateMatch[1];
+  assert.match(
+    autotuneGateBlock,
+    /node evals\/checks\/static_contract\.mjs\b/,
+    'autotune regression gate must run evals/checks/static_contract.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node tools\/run_js_tests\.mjs\b/,
+    'autotune regression gate must run tools/run_js_tests.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node evals\/checks\/plugin_scenarios_random20_test\.mjs\b/,
+    'autotune regression gate must run evals/checks/plugin_scenarios_random20_test.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node evals\/checks\/bug_hunt_round3_converge\.mjs\b/,
+    'autotune regression gate must run evals/checks/bug_hunt_round3_converge.mjs'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /\bpython tools\/pii\/evaluate\.py\b/,
+    'autotune regression gate must run tools/pii/evaluate.py via python on windows-latest'
+  );
+  assert.doesNotMatch(
+    autotuneGateBlock,
+    /\bpython3 tools\/pii\/evaluate\.py\b/,
+    'autotune regression gate must not rely on the python3 Windows Store stub'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /cargo nextest run --locked --workspace --profile ci\b/,
+    'autotune regression gate must run cargo nextest run --locked --workspace --profile ci'
+  );
+  assert.doesNotMatch(
+    autotuneGateBlock,
+    /cargo test --locked --workspace\b/,
+    'autotune regression gate must use cargo nextest instead of cargo test --locked --workspace'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /cargo test --locked -p syki-core --no-default-features\b/,
+    'autotune regression gate must run locked tests on lean syki-core (--no-default-features)'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /cargo test --locked -p syki-cli\b/,
+    'autotune regression gate must run locked tests on standalone syki-cli'
+  );
+  assert.match(
+    autotuneGateBlock,
+    /node tests\/smoke\/run\.mjs --jobs 1\b/,
+    'autotune regression gate must run tests/smoke/run.mjs --jobs 1'
+  );
+  assert.match(
     commitAutotuneBlock,
     /^    runs-on:\s*ubuntu-latest$/m,
     'commit-autotune must run on ubuntu-latest'
