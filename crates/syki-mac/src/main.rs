@@ -12,7 +12,8 @@ fn main() {
 
 #[cfg(target_os = "macos")]
 mod pty_mac;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod speech_mac;
 
 #[cfg(target_os = "macos")]

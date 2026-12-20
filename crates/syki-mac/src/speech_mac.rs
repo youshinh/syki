@@ -697,7 +697,7 @@ pub fn install_speech_part_async(
             );
             return;
         }
-        if !part.url.starts_with("https://") {
+        if !is_valid_https_download_url(&part.url) {
             send(
                 "error",
                 0,
@@ -728,10 +728,9 @@ pub fn install_speech_part_async(
         let mut tmp_guard = TempFileGuard::new(tmp_path.clone());
         send("progress", 0, part.size, "", "");
 
+        let download_args = build_download_curl_args(&tmp_path, &part.url);
         let mut child = match Command::new("/usr/bin/curl")
-            .args(["-fSL", "--retry", "2", "--connect-timeout", "20", "-o"])
-            .arg(&tmp_path)
-            .arg(&part.url)
+            .args(&download_args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -790,7 +789,7 @@ pub fn install_speech_part_async(
                 "error",
                 0,
                 part.size,
-                &format!("ダウンロード失敗: {}", err_txt.trim()),
+                &format!("ダウンロード失敗: {}", redact_url_secrets(err_txt.trim())),
                 "SPEECH_DOWNLOAD_FAILED",
             );
             return;
@@ -1179,19 +1178,35 @@ fn haas_v15_extra_args(model_id: &str, model_path: &Path, cfg: &Value) -> Vec<St
     args
 }
 
-fn run_command_with_timeout(
+fn run_command_with_timeout_and_stdin(
     cmd: &mut Command,
+    stdin_bytes: Option<&[u8]>,
     timeout: Duration,
     label: &str,
 ) -> Result<std::process::Output, String> {
-    use std::io::Read;
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    use std::io::{Read, Write};
+    if stdin_bytes.is_some() {
+        cmd.stdin(Stdio::piped());
+    } else {
+        cmd.stdin(Stdio::null());
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{label} spawn failed: {e}"))?;
+
+    let stdin_h = if let Some(bytes) = stdin_bytes {
+        let payload = bytes.to_vec();
+        let stdin_pipe = child.stdin.take();
+        Some(std::thread::spawn(move || {
+            if let Some(mut w) = stdin_pipe {
+                let _ = w.write_all(&payload);
+            }
+        }))
+    } else {
+        None
+    };
 
     let stdout_pipe = child.stdout.take();
     let stderr_pipe = child.stderr.take();
@@ -1229,6 +1244,9 @@ fn run_command_with_timeout(
             }
         }
     }?;
+    if let Some(h) = stdin_h {
+        let _ = h.join();
+    }
     let stdout = stdout_h.join().unwrap_or_default();
     let stderr = stderr_h.join().unwrap_or_default();
     Ok(std::process::Output {
@@ -1236,6 +1254,14 @@ fn run_command_with_timeout(
         stdout,
         stderr,
     })
+}
+
+fn run_command_with_timeout(
+    cmd: &mut Command,
+    timeout: Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    run_command_with_timeout_and_stdin(cmd, None, timeout, label)
 }
 
 fn ensure_wav_input_if_needed(
@@ -1398,44 +1424,570 @@ fn is_no_speech_error(err: &str) -> bool {
     err.contains("話し声が検出されませんでした") || err.contains("文字起こし結果が空でした")
 }
 
+/// Extracts a canonical lowercase host (preserving non-default ports) from a `base_url`,
+/// strictly parsing the URL authority and returning `None` for empty or malformed inputs.
+/// Matches `crates/syki-win/src/llm.rs::normalize_api_host`.
+fn normalize_api_host(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let (scheme_lower, after_scheme) = match trimmed.find("://") {
+        Some(idx) if idx < first_delim => {
+            let scheme = &trimmed[..idx];
+            let mut chars = scheme.chars();
+            let first = chars.next()?;
+            if !first.is_ascii_alphabetic()
+                || !chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+            {
+                return None;
+            }
+            (Some(scheme.to_ascii_lowercase()), &trimmed[idx + 3..])
+        }
+        _ => (None, trimmed),
+    };
+
+    let authority_end = after_scheme
+        .find(['/', '?', '#'])
+        .unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
+    {
+        return None;
+    }
+
+    let host_port = match authority.rsplit_once('@') {
+        Some((_, hp)) => {
+            scheme_lower.as_ref()?;
+            hp
+        }
+        None => authority,
+    };
+    if host_port.is_empty() {
+        return None;
+    }
+
+    let (host, port) = if host_port.starts_with('[') {
+        let close = host_port.find(']')?;
+        let bracketed = &host_port[..=close];
+        let inner = &host_port[1..close];
+        if inner.is_empty()
+            || !inner.contains(':')
+            || !inner
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() || c == ':' || c == '.')
+        {
+            return None;
+        }
+        let after = &host_port[close + 1..];
+        let port = if after.is_empty() {
+            None
+        } else {
+            let port_str = after.strip_prefix(':')?;
+            if port_str.is_empty() {
+                None
+            } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            } else {
+                Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
+            }
+        };
+        (bracketed, port)
+    } else if let Some((h, port_str)) = host_port.split_once(':') {
+        if port_str.contains(':') {
+            return None;
+        }
+        let port = if port_str.is_empty() {
+            None
+        } else if !port_str.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        } else {
+            Some(port_str.parse::<u16>().ok().filter(|&p| p > 0)?)
+        };
+        (h, port)
+    } else {
+        (host_port, None)
+    };
+
+    if !host.starts_with('[')
+        && (host.is_empty()
+            || host.starts_with('.')
+            || host.contains("..")
+            || host.contains(['[', ']', ':', '\\', '@']))
+    {
+        return None;
+    }
+
+    let host_lower = host.to_ascii_lowercase();
+    let effective_port = match (scheme_lower.as_deref(), port) {
+        (Some("https"), Some(443)) => None,
+        (Some("http"), Some(80)) => None,
+        (_, p) => p,
+    };
+
+    match effective_port {
+        Some(p) => Some(format!("{host_lower}:{p}")),
+        None => Some(host_lower),
+    }
+}
+
+/// Returns `true` if `normalized_host` (as produced by [`normalize_api_host`]) refers to
+/// an exact loopback address (`localhost`, `127.0.0.1`, or `[::1]`) with an optional port.
+fn is_loopback_api_host(normalized_host: &str) -> bool {
+    let bare_host = if let Some(rest) = normalized_host.strip_prefix("[::1]") {
+        if rest.is_empty() {
+            "[::1]"
+        } else if let Some(port) = rest.strip_prefix(':') {
+            if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
+                "[::1]"
+            } else {
+                return false;
+            }
+        } else {
+            return false;
+        }
+    } else {
+        match normalized_host.split_once(':') {
+            Some((h, port)) => {
+                if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                    return false;
+                }
+                h
+            }
+            None => normalized_host,
+        }
+    };
+    matches!(bare_host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
+fn resolve_slot_host(raw_base: &str, default_to_gemini: bool) -> Option<String> {
+    if raw_base.trim().is_empty() {
+        if default_to_gemini {
+            Some(DEFAULT_GEMINI_HOST.to_string())
+        } else {
+            None
+        }
+    } else {
+        normalize_api_host(raw_base)
+    }
+}
+
+fn is_google_gemini_host(base_url: &str) -> bool {
+    normalize_api_host(base_url).as_deref() == Some(DEFAULT_GEMINI_HOST)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ValidatedCloudBase {
+    base_url: String,
+    is_http_loopback: bool,
+}
+
 fn strip_v1beta_suffix(base: &str) -> String {
     let s = base.trim().trim_end_matches('/');
     s.strip_suffix("/v1beta").unwrap_or(s).to_string()
 }
 
-fn resolve_cloud_base_url(cfg: &Value) -> String {
-    let raw = cfg
-        .get("baseUrl")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .trim();
-    if raw.is_empty() {
-        DEFAULT_GEMINI_BASE_URL.to_string()
-    } else {
-        strip_v1beta_suffix(raw)
+fn validate_cloud_base_url(raw: &str) -> Result<ValidatedCloudBase, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("baseUrl に制御文字を含めることはできません".to_string());
     }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(ValidatedCloudBase {
+            base_url: DEFAULT_GEMINI_BASE_URL.to_string(),
+            is_http_loopback: false,
+        });
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err("baseUrl に空白または制御文字を含めることはできません".to_string());
+    }
+    if trimmed.contains(['?', '#']) {
+        return Err("baseUrl にクエリやフラグメントを含めることはできません".to_string());
+    }
+    let first_delim = trimmed.find(['/', '?', '#']).unwrap_or(trimmed.len());
+    let Some(scheme_idx) = trimmed.find("://").filter(|&i| i < first_delim) else {
+        return Err(
+            "baseUrl は https:// またはループバック http:// で指定してください".to_string(),
+        );
+    };
+    let scheme = trimmed[..scheme_idx].to_ascii_lowercase();
+    let after_scheme = &trimmed[scheme_idx + 3..];
+    let authority_end = after_scheme.find('/').unwrap_or(after_scheme.len());
+    let authority = &after_scheme[..authority_end];
+    if authority.contains('@') || authority.contains('\\') {
+        return Err("baseUrl にユーザー情報や不正な文字を含めることはできません".to_string());
+    }
+    let Some(normalized_host) = normalize_api_host(trimmed) else {
+        return Err("baseUrl のホスト形式が不正です".to_string());
+    };
+    let is_http_loopback = match scheme.as_str() {
+        "https" => false,
+        "http" => {
+            if !is_loopback_api_host(&normalized_host) {
+                return Err(
+                    "http:// はループバック (127.0.0.1 / localhost / [::1]) のみ許可されています"
+                        .to_string(),
+                );
+            }
+            true
+        }
+        _ => {
+            return Err(
+                "baseUrl は https:// またはループバック http:// のみ対応しています".to_string(),
+            );
+        }
+    };
+    Ok(ValidatedCloudBase {
+        base_url: strip_v1beta_suffix(trimmed),
+        is_http_loopback,
+    })
 }
 
-fn read_fallback_gemini_key(data_dir: &Path) -> String {
+fn resolve_cloud_base_url(cfg: &Value) -> Result<ValidatedCloudBase, String> {
+    let raw = cfg.get("baseUrl").and_then(Value::as_str).unwrap_or("");
+    validate_cloud_base_url(raw)
+}
+
+fn validate_cloud_model(raw_model: &str) -> Result<String, String> {
+    let trimmed = raw_model.trim();
+    let stripped = trimmed.strip_prefix("models/").unwrap_or(trimmed);
+    if stripped.is_empty()
+        || stripped == "."
+        || stripped.contains("..")
+        || !stripped
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err("無効なモデル名が指定されました".to_string());
+    }
+    Ok(stripped.to_string())
+}
+
+fn is_valid_https_download_url(raw_url: &str) -> bool {
+    if raw_url.is_empty() || raw_url.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if !raw_url.starts_with("https://") {
+        return false;
+    }
+    normalize_api_host(raw_url).is_some()
+}
+
+fn build_download_curl_args(tmp_path: &Path, url: &str) -> Vec<String> {
+    vec![
+        "-fSL".to_string(),
+        "--proto".to_string(),
+        "=https".to_string(),
+        "--proto-redir".to_string(),
+        "=https".to_string(),
+        "--retry".to_string(),
+        "2".to_string(),
+        "--connect-timeout".to_string(),
+        "20".to_string(),
+        "-o".to_string(),
+        tmp_path.to_string_lossy().into_owned(),
+        url.to_string(),
+    ]
+}
+
+fn format_curl_config_header(name: &str, value: &str) -> Result<String, String> {
+    if name.is_empty()
+        || name.chars().any(|c| c.is_control() || c == ':')
+        || value.chars().any(char::is_control)
+    {
+        return Err("HTTP ヘッダーに不正な制御文字が含まれています".to_string());
+    }
+    let escape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                _ => out.push(ch),
+            }
+        }
+        out
+    };
+    Ok(format!(
+        "header = \"{}: {}\"\n",
+        escape(name),
+        escape(value)
+    ))
+}
+
+fn build_cloud_curl_config(api_key: &str) -> Result<String, String> {
+    let mut cfg = format_curl_config_header("Content-Type", "application/json")?;
+    if !api_key.is_empty() {
+        cfg.push_str(&format_curl_config_header("x-goog-api-key", api_key)?);
+    }
+    Ok(cfg)
+}
+
+fn build_cloud_curl_args(
+    validated_base: &ValidatedCloudBase,
+    body_path: &Path,
+    url: &str,
+) -> Vec<String> {
+    let proto_val = if validated_base.is_http_loopback {
+        "=http,https"
+    } else {
+        "=https"
+    };
+    vec![
+        "-sS".to_string(),
+        "--proto".to_string(),
+        proto_val.to_string(),
+        "--proto-redir".to_string(),
+        proto_val.to_string(),
+        "--max-redirs".to_string(),
+        "0".to_string(),
+        "--connect-timeout".to_string(),
+        "20".to_string(),
+        "--max-time".to_string(),
+        "180".to_string(),
+        "-X".to_string(),
+        "POST".to_string(),
+        "--config".to_string(),
+        "-".to_string(),
+        "--data-binary".to_string(),
+        format!("@{}", body_path.to_string_lossy()),
+        url.to_string(),
+    ]
+}
+
+fn write_private_cloud_request_body(data_dir: &Path, body: &[u8]) -> Result<TempFileGuard, String> {
+    use std::io::Write;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let tmp_dir = speech_dir(data_dir).join("tmp");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&tmp_dir)
+            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&tmp_dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+    }
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+    let body_path = tmp_dir.join(format!(
+        "syki-gemini-req-{}-{nanos}-{seq}.json",
+        std::process::id()
+    ));
+
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o600);
+    }
+
+    let mut file = open_opts.open(&body_path).map_err(|e| e.to_string())?;
+    let guard = TempFileGuard::new(body_path);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    file.write_all(body).map_err(|e| e.to_string())?;
+    Ok(guard)
+}
+
+fn is_secret_query_param(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    matches!(
+        n.as_str(),
+        "key" | "sig" | "signature" | "auth" | "authorization"
+    ) || [
+        "apikey", "api_key", "api-key", "token", "secret", "password", "passwd",
+    ]
+    .iter()
+    .any(|w| n.contains(w))
+}
+
+fn redact_url_userinfo(msg: &str) -> String {
+    let mut out = msg.to_string();
+    let mut search_from = 0usize;
+    while search_from < out.len() {
+        let bytes = out.as_bytes();
+        let mut found = None;
+        let mut i = search_from;
+        while i < bytes.len() {
+            if (bytes[i] == b'h' || bytes[i] == b'H')
+                && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
+            {
+                let rest = &bytes[i..];
+                if rest.len() >= 8 && rest[..8].eq_ignore_ascii_case(b"https://") {
+                    found = Some((i, 8usize));
+                    break;
+                }
+                if rest.len() >= 7 && rest[..7].eq_ignore_ascii_case(b"http://") {
+                    found = Some((i, 7usize));
+                    break;
+                }
+            }
+            i += 1;
+        }
+        let Some((scheme_start, scheme_len)) = found else {
+            break;
+        };
+        let scheme_end = scheme_start + scheme_len;
+        let auth_end = out[scheme_end..]
+            .find(|c: char| {
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<')
+            })
+            .map(|rel| scheme_end + rel)
+            .unwrap_or(out.len());
+        if let Some(at_rel) = out[scheme_end..auth_end].rfind('@') {
+            let at_pos = scheme_end + at_rel;
+            out.replace_range(scheme_end..at_pos, "[REDACTED]");
+            search_from = scheme_end + "[REDACTED]".len() + 1;
+        } else {
+            search_from = auth_end;
+        }
+    }
+    out
+}
+
+fn redact_url_secrets(msg: &str) -> String {
+    let mut out = redact_url_userinfo(msg);
+    let mut search_from = 0usize;
+    while let Some(rel_sep) = out[search_from..].find(['?', '&']) {
+        let sep_pos = search_from + rel_sep;
+        let name_start = sep_pos + 1;
+        let name_end_rel = out[name_start..].find(|c: char| {
+            c.is_whitespace()
+                || matches!(
+                    c,
+                    '=' | '&' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<' | ':' | '/'
+                )
+        });
+        let Some(rel_end) = name_end_rel else {
+            break;
+        };
+        let eq_pos = name_start + rel_end;
+        if out.as_bytes().get(eq_pos) == Some(&b'=') {
+            let param_name = &out[name_start..eq_pos];
+            if !param_name.is_empty() && is_secret_query_param(param_name) {
+                let val_start = eq_pos + 1;
+                let val_end = out[val_start..]
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(c, '&' | '#' | '"' | '\'' | ')' | ']' | '>' | ':')
+                    })
+                    .map(|i| val_start + i)
+                    .unwrap_or(out.len());
+                out.replace_range(val_start..val_end, "[REDACTED]");
+                search_from = val_start + "[REDACTED]".len();
+                continue;
+            }
+        }
+        search_from = name_start;
+    }
+    out
+}
+
+fn redact_header_secret_lines(msg: &str) -> String {
+    let mut out = String::with_capacity(msg.len());
+    for (idx, line) in msg.split('\n').enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let lower = line.to_ascii_lowercase();
+        let redacted = if let Some(pos) = lower.find("x-goog-api-key:") {
+            let prefix_end = pos + "x-goog-api-key:".len();
+            format!("{} [REDACTED]", &line[..prefix_end])
+        } else if let Some(pos) = lower.find("authorization:") {
+            let prefix_end = pos + "authorization:".len();
+            format!("{} [REDACTED]", &line[..prefix_end])
+        } else if let Some(pos) = lower.find("bearer ") {
+            let prefix_end = pos + "bearer ".len();
+            format!("{}[REDACTED]", &line[..prefix_end])
+        } else {
+            line.to_string()
+        };
+        out.push_str(&redacted);
+    }
+    out
+}
+
+fn redact_curl_error(msg: &str, api_key: &str) -> String {
+    let mut out = redact_url_secrets(msg);
+    out = redact_header_secret_lines(&out);
+    if !api_key.is_empty() {
+        out = out.replace(api_key, "[REDACTED]");
+    }
+    out
+}
+
+fn read_fallback_gemini_key_with_env(
+    data_dir: &Path,
+    target_base: &str,
+    env_gemini_key: Option<&str>,
+) -> String {
+    let Some(target_host) = resolve_slot_host(target_base, true) else {
+        return String::new();
+    };
     if let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            for slot in ["voice", "vision"] {
-                if let Some(k) = val
-                    .get(slot)
-                    .and_then(|s| s.get("apiKey"))
+            for (slot, default_to_gemini) in [
+                ("voice", true),
+                ("vision", true),
+                ("text", false),
+                ("llm", false),
+            ] {
+                let Some(slot_obj) = val.get(slot) else {
+                    continue;
+                };
+                let api_key = slot_obj
+                    .get("apiKey")
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    return k.to_string();
+                    .unwrap_or("");
+                if api_key.is_empty() {
+                    continue;
+                }
+                let raw_slot_base = slot_obj
+                    .get("baseUrl")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let slot_host = resolve_slot_host(raw_slot_base, default_to_gemini);
+                if slot_host.as_deref() == Some(target_host.as_str()) {
+                    return api_key.to_string();
                 }
             }
         }
     }
-    std::env::var("GEMINI_API_KEY")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .unwrap_or_default()
+    if target_host == DEFAULT_GEMINI_HOST {
+        if let Some(env_key) = env_gemini_key.map(str::trim).filter(|s| !s.is_empty()) {
+            return env_key.to_string();
+        }
+    }
+    String::new()
+}
+
+fn read_fallback_gemini_key(data_dir: &Path, target_base: &str) -> String {
+    let env_key = std::env::var("GEMINI_API_KEY").ok();
+    read_fallback_gemini_key_with_env(data_dir, target_base, env_key.as_deref())
 }
 
 fn should_use_interactions_api(api_style: &str, model: &str) -> bool {
@@ -1457,13 +2009,15 @@ fn transcribe_cloud_via_curl(
     if clean_b64.is_empty() {
         return Err("empty audio data".to_string());
     }
-    let base = resolve_cloud_base_url(cfg);
-    let model = cfg
+    let validated_base = resolve_cloud_base_url(cfg)?;
+    let base = &validated_base.base_url;
+    let raw_model = cfg
         .get("model")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("gemini-transcribe-1");
+    let model = validate_cloud_model(raw_model)?;
     let mut api_key = cfg
         .get("apiKey")
         .and_then(Value::as_str)
@@ -1471,9 +2025,9 @@ fn transcribe_cloud_via_curl(
         .trim()
         .to_string();
     if api_key.is_empty() {
-        api_key = read_fallback_gemini_key(data_dir);
+        api_key = read_fallback_gemini_key(data_dir, base);
     }
-    if api_key.is_empty() && base.contains(DEFAULT_GEMINI_HOST) {
+    if api_key.is_empty() && is_google_gemini_host(base) {
         return Err("Gemini APIキーが設定されていません".to_string());
     }
 
@@ -1483,7 +2037,7 @@ fn transcribe_cloud_via_curl(
         .unwrap_or("auto")
         .trim();
     let mime_clean = mime_type.split(';').next().unwrap_or("audio/webm").trim();
-    let use_interactions = should_use_interactions_api(api_style, model);
+    let use_interactions = should_use_interactions_api(api_style, &model);
 
     let (url, body) = if use_interactions {
         let mode_str = cfg.get("mode").and_then(Value::as_str).unwrap_or("smart");
@@ -1502,7 +2056,7 @@ fn transcribe_cloud_via_curl(
         (
             format!("{base}/v1beta/interactions"),
             json!({
-                "model": model.trim_start_matches("models/"),
+                "model": model,
                 "store": false,
                 "input": [{ "type": "audio", "data": clean_b64, "mime_type": mime_clean }],
                 "generation_config": { "transcription_config": Value::Object(tc) }
@@ -1541,43 +2095,30 @@ fn transcribe_cloud_via_curl(
             json!({ "contents": [{ "parts": parts }] })
         };
         (
-            format!(
-                "{base}/v1beta/models/{}:generateContent",
-                model.trim_start_matches("models/")
-            ),
+            format!("{base}/v1beta/models/{model}:generateContent"),
             body,
         )
     };
 
-    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
-    let body_path =
-        std::env::temp_dir().join(format!("syki-gemini-req-{}-{seq}.json", std::process::id()));
-    let _body_guard = TempFileGuard::new(body_path.clone());
-    write_atomic_bytes(&body_path, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
+    let curl_config = build_cloud_curl_config(&api_key)?;
+    let body_guard = write_private_cloud_request_body(data_dir, body.to_string().as_bytes())?;
+    let curl_args = build_cloud_curl_args(&validated_base, body_guard.path(), &url);
 
     let mut cmd = Command::new("/usr/bin/curl");
-    cmd.args([
-        "-sS",
-        "--connect-timeout",
-        "20",
-        "--max-time",
-        "180",
-        "-X",
-        "POST",
-        "-H",
-        "Content-Type: application/json",
-    ]);
-    if !api_key.is_empty() {
-        cmd.arg("-H").arg(format!("x-goog-api-key: {api_key}"));
-    }
-    cmd.arg("--data-binary")
-        .arg(format!("@{}", body_path.to_string_lossy()))
-        .arg(&url);
+    cmd.args(&curl_args);
 
-    let out = run_command_with_timeout(&mut cmd, Duration::from_secs(190), "curl")?;
+    let out = run_command_with_timeout_and_stdin(
+        &mut cmd,
+        Some(curl_config.as_bytes()),
+        Duration::from_secs(190),
+        "curl",
+    )?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("Gemini接続エラー: {}", stderr.trim()));
+        return Err(format!(
+            "Gemini接続エラー: {}",
+            redact_curl_error(stderr.trim(), &api_key)
+        ));
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let val: Value =
@@ -1867,5 +2408,315 @@ mod tests {
         discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn host_normalization_and_google_gemini_host_reject_spoofs() {
+        assert_eq!(
+            normalize_api_host("https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta"),
+            Some("generativelanguage.googleapis.com".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("http://127.0.0.1:80/v1"),
+            Some("127.0.0.1".to_string())
+        );
+        assert_eq!(
+            normalize_api_host("http://[::1]:8080/v1"),
+            Some("[::1]:8080".to_string())
+        );
+        for bad in [
+            "",
+            "://invalid",
+            "http://bad host/v1",
+            "http://example.com:notaport/v1",
+            "http://example.com:0/v1",
+            "http://evil\\@generativelanguage.googleapis.com",
+            "http://[::1/v1",
+        ] {
+            assert_eq!(normalize_api_host(bad), None, "expected None for {bad:?}");
+        }
+
+        assert!(is_google_gemini_host(
+            "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta"
+        ));
+        assert!(!is_google_gemini_host(
+            "https://generativelanguage.googleapis.com.example/v1beta"
+        ));
+        assert!(!is_google_gemini_host(
+            "https://generativelanguage.googleapis.com@evil.example"
+        ));
+        assert!(!is_google_gemini_host(
+            "https://evil.example/generativelanguage.googleapis.com"
+        ));
+    }
+
+    #[test]
+    fn read_fallback_gemini_key_enforces_exact_host_parity() {
+        let dir = tmp_dir("fallback-host");
+        let cfg = json!({
+            "voice": { "baseUrl": "https://custom-speech.example/v1beta", "apiKey": "" },
+            "vision": { "baseUrl": "", "apiKey": "vision-gemini-key" },
+            "text": { "baseUrl": "https://api.openai.com/v1", "apiKey": "openai-key" },
+            "llm": { "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "openrouter-key" }
+        });
+        std::fs::write(dir.join("config.json"), cfg.to_string()).unwrap();
+
+        // Non-matching host, substring lookalike, userinfo spoof, path spoof, and invalid URLs must return "".
+        for target in [
+            "https://custom-speech.example/v1beta",
+            "https://generativelanguage.googleapis.com.example/v1beta",
+            "https://generativelanguage.googleapis.com@evil.example/v1beta",
+            "https://evil.example/generativelanguage.googleapis.com",
+            "://invalid",
+        ] {
+            assert_eq!(
+                read_fallback_gemini_key_with_env(&dir, target, Some("env-gemini-key")),
+                "",
+                "must not borrow key for {target}"
+            );
+        }
+
+        // Canonical/default Gemini targets borrow vision.apiKey.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(&dir, "", Some("env-gemini-key")),
+            "vision-gemini-key"
+        );
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &dir,
+                "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta/",
+                Some("env-gemini-key")
+            ),
+            "vision-gemini-key"
+        );
+
+        // Matching custom host borrows that slot's key.
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &dir,
+                "https://API.OPENAI.COM:443/v1beta",
+                Some("env-gemini-key")
+            ),
+            "openai-key"
+        );
+
+        // text/llm with empty baseUrl do NOT default to Gemini; env key is used for Gemini only.
+        let cfg_empty_local = json!({
+            "voice": { "baseUrl": "", "apiKey": "" },
+            "vision": { "baseUrl": "", "apiKey": "" },
+            "text": { "baseUrl": "", "apiKey": "ollama-local-key" },
+            "llm": { "apiKey": "legacy-local-key" }
+        });
+        std::fs::write(dir.join("config.json"), cfg_empty_local.to_string()).unwrap();
+        assert_eq!(
+            read_fallback_gemini_key_with_env(&dir, DEFAULT_GEMINI_BASE_URL, None),
+            ""
+        );
+        assert_eq!(
+            read_fallback_gemini_key_with_env(
+                &dir,
+                DEFAULT_GEMINI_BASE_URL,
+                Some("env-gemini-key")
+            ),
+            "env-gemini-key"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn validate_cloud_base_url_enforces_scheme_loopback_and_hygiene() {
+        let default_base = validate_cloud_base_url("").unwrap();
+        assert_eq!(default_base.base_url, DEFAULT_GEMINI_BASE_URL);
+        assert!(!default_base.is_http_loopback);
+
+        let gemini =
+            validate_cloud_base_url("https://generativelanguage.googleapis.com/v1beta/").unwrap();
+        assert_eq!(gemini.base_url, DEFAULT_GEMINI_BASE_URL);
+        assert!(!gemini.is_http_loopback);
+
+        for loopback in [
+            "http://127.0.0.1:8080/v1beta",
+            "http://localhost:3000",
+            "http://[::1]:8080/",
+            "http://localhost",
+        ] {
+            let v = validate_cloud_base_url(loopback)
+                .unwrap_or_else(|e| panic!("expected loopback {loopback} to succeed: {e}"));
+            assert!(v.is_http_loopback, "expected loopback flag for {loopback}");
+        }
+
+        for rejected in [
+            "file:///etc/passwd",
+            "ftp://example.com/v1",
+            "http://example.com/v1",
+            "http://127.0.0.1.evil.example/v1",
+            "http://localhost.evil.example/v1",
+            "https://user:pass@generativelanguage.googleapis.com",
+            "https://generativelanguage.googleapis.com\nX-Injected: 1",
+            "https://generativelanguage.googleapis.com\r/v1",
+            "https://example.com/bad path",
+            "https://example.com/v1?key=abc",
+            "https://example.com/v1#frag",
+            "generativelanguage.googleapis.com",
+        ] {
+            assert!(
+                validate_cloud_base_url(rejected).is_err(),
+                "expected baseUrl to be rejected: {rejected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_cloud_model_allowlist_and_pre_curl_rejection() {
+        assert_eq!(
+            validate_cloud_model("gemini-2.5-flash").unwrap(),
+            "gemini-2.5-flash"
+        );
+        assert_eq!(
+            validate_cloud_model("models/gemini-3.5-transcribe_v1").unwrap(),
+            "gemini-3.5-transcribe_v1"
+        );
+
+        for bad_model in [
+            "",
+            "models/",
+            ".",
+            "..",
+            "../other",
+            "foo..bar",
+            "a/b",
+            "gemini?key=1",
+            "gemini#frag",
+            "gemini flash",
+            "gemini\nflash",
+        ] {
+            assert!(
+                validate_cloud_model(bad_model).is_err(),
+                "expected model to be rejected: {bad_model:?}"
+            );
+        }
+
+        // Verify transcribe_cloud_via_curl rejects invalid URLs and models before spawning curl.
+        let dir = tmp_dir("pre-curl-reject");
+        for bad_cfg in [
+            json!({ "baseUrl": "file:///etc/passwd", "model": "gemini-2.5-flash" }),
+            json!({ "baseUrl": "http://example.com", "model": "gemini-2.5-flash" }),
+            json!({ "baseUrl": "https://example.com", "model": "../secret" }),
+            json!({ "baseUrl": "https://example.com", "model": "a/b" }),
+            json!({ "baseUrl": "https://example.com", "model": "a?b" }),
+            json!({ "baseUrl": "https://example.com", "model": "a#b" }),
+        ] {
+            let err = transcribe_cloud_via_curl(&dir, "aGVsbG8=", "audio/webm", &bad_cfg)
+                .expect_err("expected invalid config to fail before curl");
+            assert!(
+                !err.contains("curl spawn failed"),
+                "should reject before spawning curl, got: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cloud_curl_args_and_stdin_config_isolate_keys_and_prevent_injection() {
+        let https_base = validate_cloud_base_url(DEFAULT_GEMINI_BASE_URL).unwrap();
+        let args = build_cloud_curl_args(
+            &https_base,
+            Path::new("/tmp/req.json"),
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent",
+        );
+        assert!(!args.iter().any(|a| a.contains("x-goog-api-key")));
+        assert!(!args.iter().any(|a| a == "-H" || a == "--header"));
+        assert!(args.windows(2).any(|w| w == ["--config", "-"]));
+        assert!(args.windows(2).any(|w| w == ["--max-redirs", "0"]));
+        assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+
+        let loopback_base = validate_cloud_base_url("http://127.0.0.1:8080").unwrap();
+        let loopback_args = build_cloud_curl_args(
+            &loopback_base,
+            Path::new("/tmp/req.json"),
+            "http://127.0.0.1:8080/v1beta/models/gemini-2.5-flash:generateContent",
+        );
+        assert!(loopback_args
+            .windows(2)
+            .any(|w| w == ["--proto", "=http,https"]));
+        assert!(loopback_args
+            .windows(2)
+            .any(|w| w == ["--proto-redir", "=http,https"]));
+        assert!(loopback_args.windows(2).any(|w| w == ["--max-redirs", "0"]));
+
+        // Stdin config escapes quotes/backslashes and rejects control characters.
+        let cfg = build_cloud_curl_config(r#"key"with\special"#).unwrap();
+        assert!(cfg.contains("header = \"Content-Type: application/json\"\n"));
+        assert!(cfg.contains("header = \"x-goog-api-key: key\\\"with\\\\special\"\n"));
+        assert!(build_cloud_curl_config("bad\nurl = file:///etc/passwd").is_err());
+        assert!(build_cloud_curl_config("bad\rkey").is_err());
+        assert!(build_cloud_curl_config("bad\0key").is_err());
+    }
+
+    #[test]
+    fn download_curl_args_enforce_https_only_and_redirects() {
+        let args = build_download_curl_args(
+            Path::new("/tmp/model.tmp"),
+            "https://example.com/model.gguf",
+        );
+        assert!(args.windows(2).any(|w| w == ["--proto", "=https"]));
+        assert!(args.windows(2).any(|w| w == ["--proto-redir", "=https"]));
+        assert!(is_valid_https_download_url(
+            "https://huggingface.co/model.gguf"
+        ));
+        assert!(!is_valid_https_download_url(
+            "http://huggingface.co/model.gguf"
+        ));
+        assert!(!is_valid_https_download_url(
+            "https://huggingface.co/model.gguf\n--next"
+        ));
+    }
+
+    #[test]
+    fn private_cloud_request_body_uses_0700_dir_and_0600_file_permissions() {
+        let dir = tmp_dir("private-req");
+        let payload = br#"{"contents":[]}"#;
+        let body_path = {
+            let guard = write_private_cloud_request_body(&dir, payload).unwrap();
+            let p = guard.path().to_path_buf();
+            assert!(p.starts_with(speech_dir(&dir).join("tmp")));
+            assert_eq!(std::fs::read(&p).unwrap(), payload);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir_mode = std::fs::metadata(p.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                let file_mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+                assert_eq!(dir_mode, 0o700, "tmp dir should be 0700");
+                assert_eq!(file_mode, 0o600, "request body file should be 0600");
+            }
+            p
+        };
+        assert!(!body_path.exists(), "TempFileGuard should delete file");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn redact_curl_error_strips_api_keys_userinfo_and_query_secrets() {
+        let raw = "curl: (7) Failed to connect to https://user:pw@proxy.example/v1?key=AIzaQuery1&api_key=ApiKey2&mode=fast\n> x-goog-api-key: AIzaHeader3\nraw AIzaSecret4";
+        let redacted = redact_curl_error(raw, "AIzaSecret4");
+        for leaked in [
+            "user:pw",
+            "AIzaQuery1",
+            "ApiKey2",
+            "AIzaHeader3",
+            "AIzaSecret4",
+        ] {
+            assert!(
+                !redacted.contains(leaked),
+                "stderr leaked {leaked}: {redacted}"
+            );
+        }
+        assert!(redacted.contains("mode=fast"));
     }
 }
