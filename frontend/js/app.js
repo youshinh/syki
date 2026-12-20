@@ -1093,7 +1093,7 @@
   const statLlmText = document.getElementById('stat-llm-text');
   const statMessage = document.getElementById('stat-message');
   const floatingToast = document.getElementById('floating-toast');
-  const btnHeaderOverflow = document.getElementById('btn-header-overflow') || document.getElementById('btn-header-more');
+  const btnHeaderOverflow = document.getElementById('btn-header-overflow');
   const headerOverflowUpdateBadge = document.getElementById('header-overflow-update-badge');
   const headerOverflowMenu = document.getElementById('header-overflow-menu');
   const statOverflowBtn = document.getElementById('stat-overflow-btn');
@@ -21574,10 +21574,6 @@ OUTPUT FORMAT:
     }
   }
 
-  function getShortcutDisplay(key, fallback) {
-    return formatShortcutForDisplay((config.shortcuts && config.shortcuts[key]) || fallback || '');
-  }
-
   // A palette description's "{sc}" is the action's CURRENT binding; an unassigned action drops the empty "()".
   function paletteDescWithShortcut(descKey, actionKey) {
     const sc = getEffectiveShortcut(actionKey);
@@ -27129,9 +27125,19 @@ OUTPUT FORMAT:
       hideVoiceBanner('setup');
       await openSettings('media');
       setTimeout(() => {
-        const installBtn = document.getElementById('btn-speech-rt-install') || document.getElementById('btn-speech-batch-install');
-        if (installBtn && !installBtn.disabled && !installBtn.classList.contains('hidden')) {
-          installBtn.click();
+        const candidates = [
+          { btn: document.getElementById('btn-speech-model-install-rt'), panel: document.getElementById('speech-whisper-rt') },
+          { btn: document.getElementById('btn-speech-model-install-bt'), panel: document.getElementById('speech-whisper-bt') }
+        ];
+        const target = candidates.find(({ btn, panel }) => {
+          if (!btn || btn.disabled || btn.classList.contains('hidden')) return false;
+          if (panel && panel.classList.contains('hidden')) return false;
+          if (typeof btn.closest === 'function' && btn.closest('.hidden')) return false;
+          if (typeof btn.checkVisibility === 'function' && !btn.checkVisibility()) return false;
+          return true;
+        });
+        if (target) {
+          target.btn.click();
         }
       }, 120);
     };

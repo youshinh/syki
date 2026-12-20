@@ -2957,22 +2957,6 @@ span.katex-error {
   outline: 2px solid var(--text-on-statusbar);
   outline-offset: -2px;
 }
-.clickable-badge.status-disabled {
-  color: var(--text-on-statusbar-muted);
-  opacity: 1;
-  cursor: pointer;
-}
-.clickable-badge.status-disabled::before {
-  background: transparent;
-  border-style: dashed;
-}
-.clickable-badge.status-disabled:hover {
-  color: var(--text-on-statusbar);
-  opacity: 1;
-}
-.clickable-badge.status-disabled:hover::before {
-  background: var(--shade-35);
-}
 #stat-zoom.is-default-zoom {
   color: var(--text-on-statusbar-muted);
   opacity: 1;

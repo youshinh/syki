@@ -3130,7 +3130,7 @@ console.log('a11y_test: all assertions passed');
           window: fakeWindow,
           config: {},
           t: (k) => k,
-          setTimeout,
+          setTimeout: o.setTimeout || setTimeout,
           showMessage: () => {},
           customConfirm: async () => true,
           createTab: () => ({}),
@@ -3153,7 +3153,7 @@ console.log('a11y_test: all assertions passed');
         );
         return {
           dom, sandbox, announcements, settingsCalls,
-          banner, btnBannerSettings, btnBannerClose,
+          banner, btnInstallLocal, btnBannerSettings, btnBannerClose,
           bar, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose
         };
       }
@@ -3196,6 +3196,56 @@ console.log('a11y_test: all assertions passed');
         const noA11y = createRecoveryHarness({ omitA11y: true });
         noA11y.sandbox.showVoiceBanner({ kind: 'setup', text: 'No A11y' });
         noA11y.sandbox.hideVoiceBanner();
+      }
+
+      // Voice inline banner "Install Local Model" clicks active visible speech model install button and skips hidden/disabled panels
+      {
+        const timers = [];
+        const h = createRecoveryHarness({ setTimeout: (fn) => { timers.push(fn); } });
+        const rtPanel = h.dom.makeEl('speech-whisper-rt', 'DIV', []);
+        const rtInstall = h.dom.makeEl('btn-speech-model-install-rt', 'BUTTON', []);
+        const btPanel = h.dom.makeEl('speech-whisper-bt', 'DIV', []);
+        const btInstall = h.dom.makeEl('btn-speech-model-install-bt', 'BUTTON', []);
+        let rtClicks = 0;
+        let btClicks = 0;
+        rtInstall.click = () => { rtClicks += 1; };
+        btInstall.click = () => { btClicks += 1; };
+        rtPanel.appendChild(rtInstall);
+        btPanel.appendChild(btInstall);
+        h.dom.body.appendChild(rtPanel);
+        h.dom.body.appendChild(btPanel);
+
+        // 1. Realtime panel visible -> clicks btn-speech-model-install-rt
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'visible realtime whisper install button should be clicked');
+        assert.strictEqual(btClicks, 0, 'batch install button should not be clicked when realtime is available');
+
+        // 2. Realtime panel hidden (cloud engine) + batch panel visible -> clicks btn-speech-model-install-bt
+        rtPanel.classList.add('hidden');
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'hidden realtime whisper panel must not be clicked');
+        assert.strictEqual(btClicks, 1, 'visible batch whisper install button should be clicked when realtime panel is hidden');
+
+        // 3. Both whisper panels hidden (cloud engine for both) -> clicks neither
+        btPanel.classList.add('hidden');
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1);
+        assert.strictEqual(btClicks, 1, 'hidden batch whisper panel must not be clicked');
+
+        // 4. Visible but disabled -> clicks neither
+        rtPanel.classList.remove('hidden');
+        rtInstall.disabled = true;
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'disabled realtime whisper install button must not be clicked');
+        assert.strictEqual(btClicks, 1);
       }
 
       // Voice recovery bar: idle -> running -> failed focus handoff, Escape/close restore, Settings focus preservation
