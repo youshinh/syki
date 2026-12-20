@@ -1102,6 +1102,42 @@
     return 'HTML preview';
   }
 
+  function formatPreviewCodeBlockLabel(doc) {
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('previewCodeBlockLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'Code block'
+      });
+    }
+    return 'Code block';
+  }
+
+  function formatPreviewMermaidRegionLabel(doc) {
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('previewMermaidRegionLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'Mermaid diagram'
+      });
+    }
+    return 'Mermaid diagram';
+  }
+
+  function formatMermaidDiagramLabel(doc) {
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.translate === 'function') {
+      return i18n.translate('mermaidDiagramLabel', {
+        doc: doc || global.document,
+        defaultLang: 'en',
+        fallback: 'Mermaid diagram'
+      });
+    }
+    return 'Mermaid diagram';
+  }
+
   function extractFootnoteBackrefNum(link) {
     if (!link || typeof link.getAttribute !== 'function') return '';
     const href = link.getAttribute('href') || '';
@@ -1116,28 +1152,61 @@
   }
 
   // Shared preview accessibility helper for both #preview-pane and #secondary-preview-pane.
-  // Applies static tabindex="0" to scrollable code blocks and .mermaid-card-body containers
-  // without synchronous layout reads, removes duplicate tabindex on pre.mermaid-card, and
-  // refreshes localized footnote back-reference labels and HTML preview iframe titles.
+  // Applies static tabindex="0", role="region", and localized accessible names to scrollable
+  // code blocks and .mermaid-card-body containers without synchronous layout reads, removes
+  // duplicate tabindex/role/aria-label on pre.mermaid-card, and refreshes localized fallback
+  // Mermaid SVG labels, footnote back-reference labels, and HTML preview iframe titles.
   function enhancePreviewRoot(root, doc) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
     const ownerDoc = doc || root.ownerDocument || global.document;
+    const codeBlockLabel = formatPreviewCodeBlockLabel(ownerDoc);
+    const mermaidRegionLabel = formatPreviewMermaidRegionLabel(ownerDoc);
+    const mermaidDiagramLabel = formatMermaidDiagramLabel(ownerDoc);
 
     const pres = root.querySelectorAll('pre');
     for (let i = 0; i < pres.length; i++) {
       const pre = pres[i];
       if (pre.classList && typeof pre.classList.contains === 'function' && pre.classList.contains('mermaid-card')) {
-        if (typeof pre.removeAttribute === 'function') pre.removeAttribute('tabindex');
-      } else if (typeof pre.setAttribute === 'function' && pre.getAttribute('tabindex') !== '0') {
-        pre.setAttribute('tabindex', '0');
+        if (typeof pre.removeAttribute === 'function') {
+          pre.removeAttribute('tabindex');
+          pre.removeAttribute('role');
+          pre.removeAttribute('aria-label');
+        }
+      } else if (typeof pre.setAttribute === 'function') {
+        if (pre.getAttribute('tabindex') !== '0') {
+          pre.setAttribute('tabindex', '0');
+        }
+        if (pre.getAttribute('role') !== 'region') {
+          pre.setAttribute('role', 'region');
+        }
+        const preLabelledBy = typeof pre.getAttribute === 'function' ? String(pre.getAttribute('aria-labelledby') || '').trim() : '';
+        if (!preLabelledBy) {
+          pre.setAttribute('aria-label', codeBlockLabel);
+        }
       }
     }
 
     const mermaidBodies = root.querySelectorAll('.mermaid-card-body');
     for (let i = 0; i < mermaidBodies.length; i++) {
       const bodyEl = mermaidBodies[i];
-      if (typeof bodyEl.setAttribute === 'function' && bodyEl.getAttribute('tabindex') !== '0') {
-        bodyEl.setAttribute('tabindex', '0');
+      if (typeof bodyEl.setAttribute === 'function') {
+        if (bodyEl.getAttribute('tabindex') !== '0') {
+          bodyEl.setAttribute('tabindex', '0');
+        }
+        if (bodyEl.getAttribute('role') !== 'region') {
+          bodyEl.setAttribute('role', 'region');
+        }
+        const bodyLabelledBy = typeof bodyEl.getAttribute === 'function' ? String(bodyEl.getAttribute('aria-labelledby') || '').trim() : '';
+        if (!bodyLabelledBy) {
+          bodyEl.setAttribute('aria-label', mermaidRegionLabel);
+        }
+      }
+      if (typeof bodyEl.querySelector === 'function') {
+        const svgEl = bodyEl.querySelector('svg');
+        if (svgEl && typeof svgEl.getAttribute === 'function' && typeof svgEl.setAttribute === 'function' &&
+            svgEl.getAttribute('data-syki-fallback-label') === '1') {
+          svgEl.setAttribute('aria-label', mermaidDiagramLabel);
+        }
       }
     }
 

@@ -128,6 +128,8 @@ function createMermaidTestDom() {
   const { doc, container, makeEl } = makeFakeDom();
   container.classList.add('tone-dark');
   container.setAttribute('tabindex', '0');
+  container.setAttribute('role', 'region');
+  container.setAttribute('aria-label', 'Code block');
   const existingSvg = makeEl('svg');
   container.appendChild(existingSvg);
 
@@ -139,6 +141,7 @@ function createMermaidTestDom() {
 
   MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
     caption: 'Mermaid',
+    diagramLabel: 'Mermaid diagram',
     styleLabel: 'Style',
     copyLabel: 'Copy PNG',
     saveLabel: 'Save PNG',
@@ -161,8 +164,101 @@ function createMermaidTestDom() {
   assert.strictEqual(container.children[0].className, 'mermaid-card-header');
   assert.strictEqual(container.children[1].className, 'mermaid-card-body');
   assert.strictEqual(container.getAttribute('tabindex'), null, 'promoted pre.mermaid-card must not keep tabindex');
-  assert.strictEqual(container.children[1].getAttribute('tabindex'), '0', '.mermaid-card-body must have tabindex="0" for keyboard scrolling');
-  assert.strictEqual(container.children[1].children[0], existingSvg, 'existing SVG moved into .mermaid-card-body');
+  assert.strictEqual(container.getAttribute('role'), null, 'promoted pre.mermaid-card must not keep stale role');
+  assert.strictEqual(container.getAttribute('aria-label'), null, 'promoted pre.mermaid-card must not keep stale aria-label');
+  const bodyEl = container.children[1];
+  const captionEl = container.children[0].querySelector('.mermaid-card-caption');
+  assert.ok(captionEl && /^mermaid-card-caption-\d+$/.test(captionEl.id), 'caption receives unique ID');
+  assert.strictEqual(bodyEl.getAttribute('tabindex'), '0', '.mermaid-card-body must have tabindex="0" for keyboard scrolling');
+  assert.strictEqual(bodyEl.getAttribute('role'), 'region', '.mermaid-card-body must have role="region"');
+  assert.strictEqual(bodyEl.getAttribute('aria-labelledby'), captionEl.id, '.mermaid-card-body links caption via aria-labelledby');
+  assert.strictEqual(bodyEl.getAttribute('aria-label'), null, '.mermaid-card-body omits fallback aria-label when aria-labelledby is set');
+  assert.strictEqual(bodyEl.children[0], existingSvg, 'existing SVG moved into .mermaid-card-body');
+  assert.strictEqual(existingSvg.getAttribute('role'), 'img', 'SVG without role receives fallback role="img"');
+  assert.strictEqual(existingSvg.getAttribute('aria-label'), 'Mermaid diagram', 'SVG without title/aria-label/aria-labelledby receives fallback aria-label');
+
+  // Re-decorating preserves caption linkage without duplicate IDs and refreshes fallback SVG label
+  const firstCaptionId = captionEl.id;
+  MT.decorate(container, 'dark', 'Diagram style options', null, 'ink', {
+    caption: 'Mermaid',
+    diagramLabel: 'Mermaid 図',
+    styleLabel: 'Style',
+    copyLabel: 'Copy PNG',
+    saveLabel: 'Save PNG',
+    surface: 'dark',
+    bgStyle: 'dark',
+    onSelectSurface: (v) => { selectedSurface = v; },
+    textStyle: 'bold',
+    onSelectTextStyle: (v) => { selectedText = v; },
+    isFlowchart: true,
+    flowDirection: 'LR',
+    onSelectFlowDirection: (v) => { selectedFlow = v; },
+    onCopy: () => { copyClicks++; },
+    onSave: () => { saveClicks++; },
+    scopeNote: 'Applies to all preview diagrams'
+  });
+  const redecoratedCaption = container.children[0].querySelector('.mermaid-card-caption');
+  assert.strictEqual(redecoratedCaption.id, firstCaptionId, 're-decorate reuses caption ID without duplicates');
+  assert.strictEqual(container.children[1].getAttribute('aria-labelledby'), firstCaptionId, 're-decorate keeps valid aria-labelledby target');
+  assert.strictEqual(existingSvg.getAttribute('aria-label'), 'Mermaid 図', 're-decorate updates fallback SVG label');
+
+  // Existing SVG <title>, aria-labelledby, and native role="graphics-document document" are preserved
+  {
+    const dom2 = makeFakeDom();
+    const titledSvg = dom2.makeEl('svg');
+    titledSvg.setAttribute('role', 'graphics-document document');
+    titledSvg.setAttribute('aria-labelledby', 'chart-title-1');
+    const titleNode = dom2.makeEl('title');
+    titleNode.id = 'chart-title-1';
+    titleNode.textContent = 'System Architecture';
+    titledSvg.appendChild(titleNode);
+    dom2.container.appendChild(titledSvg);
+    MT.decorate(dom2.container, 'light', 'Diagram style options', null, 'paper', {
+      caption: 'Mermaid',
+      diagramLabel: 'Mermaid diagram',
+    });
+    const cap2 = dom2.container.children[0].querySelector('.mermaid-card-caption');
+    assert.notStrictEqual(cap2.id, firstCaptionId, 'distinct Mermaid cards receive distinct caption IDs');
+    assert.strictEqual(titledSvg.getAttribute('role'), 'graphics-document document', 'existing SVG role is preserved');
+    assert.strictEqual(titledSvg.getAttribute('aria-labelledby'), 'chart-title-1', 'existing SVG aria-labelledby is preserved');
+    assert.strictEqual(titledSvg.getAttribute('aria-label'), null, 'SVG with <title>/aria-labelledby must not be overwritten with fallback aria-label');
+  }
+
+  // SVG with <title> alone (no aria-labelledby) also keeps its accessible name without fallback aria-label
+  {
+    const dom3 = makeFakeDom();
+    const titleOnlySvg = dom3.makeEl('svg');
+    const titleNode = dom3.makeEl('title');
+    titleNode.textContent = 'Sequence flow';
+    titleOnlySvg.appendChild(titleNode);
+    dom3.container.appendChild(titleOnlySvg);
+    MT.decorate(dom3.container, 'light', 'Diagram style options', null, 'paper', {
+      caption: 'Mermaid',
+      diagramLabel: 'Mermaid diagram',
+    });
+    assert.strictEqual(titleOnlySvg.getAttribute('role'), 'img', 'SVG without role still gets fallback role="img"');
+    assert.strictEqual(titleOnlySvg.getAttribute('aria-label'), null, 'SVG with non-empty <title> omits fallback aria-label');
+  }
+
+  // Re-apply initial light decoration on container for the remaining popover interaction assertions below
+  MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
+    caption: 'Mermaid',
+    diagramLabel: 'Mermaid diagram',
+    styleLabel: 'Style',
+    copyLabel: 'Copy PNG',
+    saveLabel: 'Save PNG',
+    surface: 'light',
+    bgStyle: 'light',
+    onSelectSurface: (v) => { selectedSurface = v; },
+    textStyle: 'bold',
+    onSelectTextStyle: (v) => { selectedText = v; },
+    isFlowchart: true,
+    flowDirection: 'LR',
+    onSelectFlowDirection: (v) => { selectedFlow = v; },
+    onCopy: () => { copyClicks++; },
+    onSave: () => { saveClicks++; },
+    scopeNote: 'Applies to all preview diagrams'
+  });
 
   const header = container.children[0];
   const styleBtn = header.querySelector('.mermaid-style-btn');
