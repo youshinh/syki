@@ -17,10 +17,11 @@ use syki_core::speech::catalog::{
     resolve_model_part as shared_resolve_model_part, selected_model_id as shared_selected_model_id,
     shared_addons, CatalogPart, SpeechStatusParams, DEFAULT_MODEL_MACOS,
 };
+pub use syki_core::speech::gemini::is_no_speech_error;
 use syki_core::speech::gemini::{
     build_generate_content_transcription_body, build_generate_content_url,
     build_interactions_transcription_body, build_interactions_url, extract_generate_content_text,
-    extract_interactions_text, is_no_speech_error, resolve_cloud_base_url, should_cloud_fallback,
+    extract_interactions_text, resolve_cloud_base_url, should_cloud_fallback,
     should_use_interactions_api, DEFAULT_GEMINI_HOST, NO_SPEECH_ERROR_MSG,
 };
 use syki_core::speech::runner::{
@@ -740,6 +741,26 @@ pub fn transcribe_local_with_config(
     Ok(text)
 }
 
+pub fn build_voice_result_payload(
+    req_id: &str,
+    text: &str,
+    error: &str,
+    cache_path: &str,
+    refine_err: &str,
+) -> Value {
+    let mut payload = json!({
+        "reqId": req_id,
+        "text": text,
+        "error": error,
+        "cachePath": cache_path,
+        "refineErr": refine_err,
+    });
+    if is_no_speech_error(error) {
+        payload["noSpeech"] = json!(true);
+    }
+    payload
+}
+
 fn read_fallback_gemini_key(data_dir: &Path) -> String {
     if let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) {
         if let Ok(val) = serde_json::from_str::<Value>(&raw) {
@@ -986,13 +1007,7 @@ pub fn transcribe_audio_async(
         emit_rpc_event(
             &emit,
             "voice:result",
-            json!({
-                "reqId": req_id,
-                "text": text,
-                "error": error,
-                "cachePath": cache_path,
-                "refineErr": "",
-            }),
+            build_voice_result_payload(&req_id, &text, &error, &cache_path, ""),
         );
     });
 }
@@ -1087,5 +1102,29 @@ mod tests {
         discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn voice_result_payload_sets_no_speech_flag_only_for_no_speech_errors() {
+        let empty =
+            build_voice_result_payload("voice_abcd", "", "話し声が検出されませんでした", "", "");
+        assert_eq!(empty["reqId"], "voice_abcd");
+        assert_eq!(empty["noSpeech"], true);
+
+        let cloud_empty =
+            build_voice_result_payload("voice_efgh", "", "文字起こし結果が空でした", "", "");
+        assert_eq!(cloud_empty["noSpeech"], true);
+
+        let ok = build_voice_result_payload("voice_ok01", "hello", "", "", "");
+        assert!(ok.get("noSpeech").is_none());
+
+        let hard_err = build_voice_result_payload(
+            "voice_err1",
+            "",
+            "Gemini APIエラー: 500 internal",
+            "/tmp/cache.wav",
+            "",
+        );
+        assert!(hard_err.get("noSpeech").is_none());
     }
 }

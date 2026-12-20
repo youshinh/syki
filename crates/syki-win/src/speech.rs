@@ -124,6 +124,7 @@ impl TranscriptionOutcome {
         !self.no_speech && self.error.is_empty() && !self.text.trim().is_empty()
     }
 
+    #[cfg(test)]
     pub fn with_cache_path(mut self, cache_path: impl Into<String>) -> Self {
         self.cache_path = cache_path.into();
         self
