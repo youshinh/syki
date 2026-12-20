@@ -388,7 +388,6 @@ function createPiiSandbox(lang, opts = {}) {
       'btn-pii-confirm-preview-toggle': makeMockEl('btn-pii-confirm-preview-toggle'),
       'btn-pii-confirm-send': makeMockEl('btn-pii-confirm-send'),
       'btn-pii-confirm-cancel': makeMockEl('btn-pii-confirm-cancel'),
-      'btn-pii-confirm-close': makeMockEl('btn-pii-confirm-close'),
       'pii-confirm-remember': makeMockEl('pii-confirm-remember')
     };
     const docListeners = {};
@@ -451,6 +450,28 @@ function createPiiSandbox(lang, opts = {}) {
     assert.equal(res1.maskedText, longMasked);
     assert.equal(res1.previewHash, expectedHash);
     assert.equal(res1.sendHash, expectedHash);
+
+    // Cancel via footer Cancel button resolves { accepted: false }
+    const cancelBtnPromise = ctx.showPiiConfirmModalAsync({
+      maskedText: longMasked,
+      hitCount: 1,
+      mappings: [{ token: '[[MAIL_A]]', original: 'alice@example.com', category: 'email', count: 1 }]
+    });
+    await new Promise((r) => setImmediate(r));
+    els['btn-pii-confirm-cancel'].click();
+    const resCancel = await cancelBtnPromise;
+    assert.equal(resCancel.accepted, false, 'footer Cancel button cancels PII confirm modal');
+
+    // Cancel via Escape key resolves { accepted: false }
+    const escPromise = ctx.showPiiConfirmModalAsync({
+      maskedText: longMasked,
+      hitCount: 1,
+      mappings: [{ token: '[[MAIL_A]]', original: 'alice@example.com', category: 'email', count: 1 }]
+    });
+    await new Promise((r) => setImmediate(r));
+    (docListeners.keydown || []).slice().forEach((fn) => fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
+    const resEsc = await escPromise;
+    assert.equal(resEsc.accepted, false, 'Escape key cancels PII confirm modal');
   }
 
   // 2g. Settings custom dictionary UI: add, remove, and persist via PiiMasker.saveDictionary
@@ -725,7 +746,6 @@ function createPiiSandbox(lang, opts = {}) {
       'btn-pii-confirm-preview-toggle': makeMockEl('button', 'btn-pii-confirm-preview-toggle'),
       'btn-pii-confirm-send': makeMockEl('button', 'btn-pii-confirm-send'),
       'btn-pii-confirm-cancel': makeMockEl('button', 'btn-pii-confirm-cancel'),
-      'btn-pii-confirm-close': makeMockEl('button', 'btn-pii-confirm-close'),
       'pii-confirm-remember': makeMockEl('input', 'pii-confirm-remember'),
       'pii-confirm-remember-label': makeMockEl('label', 'pii-confirm-remember-label'),
       'pii-confirm-remember-note': makeMockEl('div', 'pii-confirm-remember-note')

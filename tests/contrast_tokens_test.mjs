@@ -662,10 +662,10 @@ for (const { name, content } of partialFiles) {
   const headerMatch = /<div\b[^>]*class="[^"]*\bmodal-header\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i.exec(content);
   if (headerMatch) {
     const closeBtn = /<button\b[^>]*>[^<]*<\/button>/i.exec(headerMatch[1]);
-    const hasFooterClose = /<button\b[^>]*\bdata-i18n="dialogClose"[^>]*>[^<]*<\/button>/i.test(content);
+    const hasFooterClose = /<button\b[^>]*\bdata-i18n="(?:dialogClose|btnCancel)"[^>]*>[^<]*<\/button>/i.test(content);
     assert.ok(
       closeBtn || hasFooterClose,
-      `${name} must include either a .modal-header close button or a footer dialogClose button`,
+      `${name} must include either a .modal-header close button, a footer dialogClose button, or a footer btnCancel button`,
     );
     if (closeBtn) {
       assert.ok(/\btype="button"/.test(closeBtn[0]), `${name} header close button must have type="button"`);

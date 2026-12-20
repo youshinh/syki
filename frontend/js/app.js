@@ -1202,7 +1202,6 @@
   // Go to Line Elements (lazy — hydrated on first open)
   const getGotoLineModal = () => document.getElementById('goto-line-modal');
   const getGotoLineInput = () => document.getElementById('goto-line-input');
-  const getModalGotoClose = () => document.getElementById('modal-goto-close');
   const getBtnGotoConfirm = () => document.getElementById('btn-goto-confirm');
   const getBtnGotoCancel = () => document.getElementById('btn-goto-cancel');
 
@@ -1228,7 +1227,7 @@
     const focused = document.activeElement;
     if (focused === els.dontSave) cleanup(actions.dontSave);
     else if (actions.ok && focused === els.ok) cleanup(actions.ok);
-    else if (focused === els.cancel || focused === els.close) cleanup('cancel');
+    else if (focused === els.cancel) cleanup('cancel');
     else cleanup(actions.primary);
   }
   const getConfirmModal = () => document.getElementById('confirm-modal');
@@ -1238,7 +1237,6 @@
   const getConfirmModalDontSave = () => document.getElementById('confirm-modal-dontsave');
   const getConfirmModalOk = () => document.getElementById('confirm-modal-ok');
   const getConfirmModalCancel = () => document.getElementById('confirm-modal-cancel');
-  const getConfirmModalClose = () => document.getElementById('confirm-modal-close');
 
   // The Save / Don't Save / Cancel dialog and customConfirm show the same modal, so only one of them can own it at a time.
   // confirmModalRelease closes the owner (as Cancel). A second request while the modal is up (a repeated Ctrl+W, key repeat, a
@@ -1296,7 +1294,6 @@
       dontSave: getConfirmModalDontSave(),
       ok: getConfirmModalOk(),
       cancel: getConfirmModalCancel(),
-      close: getConfirmModalClose(),
     };
     return new Promise((resolve) => {
       if (!els.modal || !els.message) {
@@ -1318,7 +1315,7 @@
           els.diff.textContent = '';
         }
         if (onCleanup) onCleanup(els);
-        [els.save, els.dontSave, els.ok, els.cancel, els.close].forEach((el) => {
+        [els.save, els.dontSave, els.ok, els.cancel].forEach((el) => {
           if (el) el.onclick = null;
         });
         window.removeEventListener('keydown', handleKeyDown, true);
@@ -1340,7 +1337,6 @@
       };
 
       if (els.cancel) els.cancel.onclick = () => cleanup(cancelResult);
-      if (els.close) els.close.onclick = () => cleanup(cancelResult);
       if (buttons) buttons(els, cleanup);
       window.addEventListener('keydown', handleKeyDown, true);
 
@@ -1391,7 +1387,7 @@
         // Enter presses the button that has the focus (Save when the focus is somewhere else).
         const focused = document.activeElement;
         if (focused && focused === els.dontSave) cleanup('dontsave');
-        else if (focused && (focused === els.cancel || focused === els.close)) cleanup('cancel');
+        else if (focused && focused === els.cancel) cleanup('cancel');
         else cleanup('save');
       },
       getInitialFocus(els) {
@@ -8364,7 +8360,6 @@
     const previewToggleBtn = document.getElementById('btn-pii-confirm-preview-toggle');
     const btnSend = document.getElementById('btn-pii-confirm-send');
     const btnCancel = document.getElementById('btn-pii-confirm-cancel');
-    const btnClose = document.getElementById('btn-pii-confirm-close');
     const rememberEl = document.getElementById('pii-confirm-remember');
     const rememberLabelEl = document.getElementById('pii-confirm-remember-label');
     const rememberNoteEl = document.getElementById('pii-confirm-remember-note');
@@ -8513,7 +8508,6 @@
         modal.classList.add('hidden');
         btnSend.removeEventListener('click', onSend);
         btnCancel.removeEventListener('click', onCancel);
-        if (btnClose) btnClose.removeEventListener('click', onCancel);
         if (previewToggleBtn) previewToggleBtn.removeEventListener('click', onTogglePreview);
         document.removeEventListener('keydown', onKey);
         if (!accepted) {
@@ -8551,7 +8545,6 @@
       };
       btnSend.addEventListener('click', onSend);
       btnCancel.addEventListener('click', onCancel);
-      if (btnClose) btnClose.addEventListener('click', onCancel);
       document.addEventListener('keydown', onKey);
     });
   }
@@ -18405,13 +18398,11 @@ OUTPUT FORMAT:
   let gotoLineBound = false;
   function bindGotoLineModalControlsOnce() {
     if (gotoLineBound) return;
-    const modalGotoClose = getModalGotoClose();
     const btnGotoCancel = getBtnGotoCancel();
     const btnGotoConfirm = getBtnGotoConfirm();
     const gotoLineInput = getGotoLineInput();
-    if (!modalGotoClose || !btnGotoCancel || !btnGotoConfirm || !gotoLineInput) return;
+    if (!btnGotoCancel || !btnGotoConfirm || !gotoLineInput) return;
     gotoLineBound = true;
-    modalGotoClose.onclick = closeGotoLineModal;
     btnGotoCancel.onclick = closeGotoLineModal;
     btnGotoConfirm.onclick = executeGotoLine;
     gotoLineInput.addEventListener('keydown', (e) => {
@@ -24951,12 +24942,10 @@ OUTPUT FORMAT:
       };
     });
 
-    const modalCloseBtn = document.getElementById('modal-close');
     const cancelBtn = document.getElementById('btn-cancel-settings');
     const saveBtn = document.getElementById('btn-save-settings');
     const discardBtn = document.getElementById('btn-discard-settings');
     const keepEditingBtn = document.getElementById('btn-keep-editing-settings');
-    if (modalCloseBtn) modalCloseBtn.onclick = cancelSettings;
     if (cancelBtn) cancelBtn.onclick = cancelSettings;
     if (saveBtn) saveBtn.onclick = saveSettingsFromModal;
     if (discardBtn) {
