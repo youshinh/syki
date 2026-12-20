@@ -31,12 +31,12 @@ const SEARCH_WALK_OPTIONS: WalkOptions<'static> = WalkOptions {
 #[derive(Debug, Clone)]
 struct CachedFile {
     path: PathBuf,
+    path_key: Arc<str>,
     file_name: String,
     stem: String,
     mtime_ns: u128,
     len: u64,
     content: String,
-    content_lower: String,
     tags_lower: BTreeSet<String>,
     tag_counts: Vec<(String, usize)>,
 }
@@ -55,10 +55,10 @@ impl CachedFile {
             .sum();
         std::mem::size_of::<CachedFile>()
             + self.path.as_os_str().len()
+            + self.path_key.len()
             + self.file_name.len()
             + self.stem.len()
             + self.content.len()
-            + self.content_lower.len()
             + tags_lower_bytes
             + tag_counts_bytes
     }
@@ -69,11 +69,24 @@ struct DirCache {
     last_scan: Instant,
     dir_mtimes: Vec<(PathBuf, u128)>,
     entries: Arc<Vec<Arc<CachedFile>>>,
+    path_index: HashMap<Arc<str>, usize>,
     approx_bytes: usize,
     last_access_seq: AtomicU64,
 }
 
 impl DirCache {
+    fn path_index_entry_bytes() -> usize {
+        std::mem::size_of::<(Arc<str>, usize)>()
+    }
+
+    fn build_path_index(entries: &[Arc<CachedFile>]) -> HashMap<Arc<str>, usize> {
+        entries
+            .iter()
+            .enumerate()
+            .map(|(idx, f)| (Arc::clone(&f.path_key), idx))
+            .collect()
+    }
+
     fn estimate_bytes(
         root: &Path,
         dir_mtimes: &[(PathBuf, u128)],
@@ -85,7 +98,8 @@ impl DirCache {
             .map(|(p, _)| p.as_os_str().len() + std::mem::size_of::<(PathBuf, u128)>())
             .sum();
         let files_bytes: usize = entries.iter().map(|f| f.approx_bytes()).sum();
-        std::mem::size_of::<DirCache>() + root_bytes + mtimes_bytes + files_bytes
+        let index_bytes = entries.len().saturating_mul(Self::path_index_entry_bytes());
+        std::mem::size_of::<DirCache>() + root_bytes + mtimes_bytes + files_bytes + index_bytes
     }
 
     fn new(
@@ -95,11 +109,13 @@ impl DirCache {
         entries: Arc<Vec<Arc<CachedFile>>>,
         seq: u64,
     ) -> Self {
+        let path_index = Self::build_path_index(&entries);
         let approx_bytes = Self::estimate_bytes(root, &dir_mtimes, &entries);
         Self {
             last_scan,
             dir_mtimes,
             entries,
+            path_index,
             approx_bytes,
             last_access_seq: AtomicU64::new(seq),
         }
@@ -357,21 +373,31 @@ pub fn upsert_search_cache_file(path: &Path, content: Option<&str>) {
                 continue;
             };
 
-            let old_bytes = dc.approx_bytes;
-            let mut updated_entries = dc.entries.as_ref().clone();
-            if let Some(existing) = updated_entries
-                .iter_mut()
-                .find(|entry| normalize_path_key(&entry.path) == path_key)
-            {
-                *existing = Arc::clone(new_entry);
-            } else {
-                updated_entries.push(Arc::clone(new_entry));
-                updated_entries.sort_by(|a, b| b.path.file_name().cmp(&a.path.file_name()));
-            }
-
             dir_slot.1 = parent_mtime;
-            dc.entries = Arc::new(updated_entries);
-            let new_bytes = DirCache::estimate_bytes(root, &dc.dir_mtimes, &dc.entries);
+            let old_bytes = dc.approx_bytes;
+            let entries = Arc::make_mut(&mut dc.entries);
+            let new_bytes = if let Some(&existing_idx) = dc.path_index.get(path_key.as_str()) {
+                if let Some(existing) = entries.get_mut(existing_idx) {
+                    let old_entry_bytes = existing.approx_bytes();
+                    *existing = Arc::clone(new_entry);
+                    old_bytes
+                        .saturating_sub(old_entry_bytes)
+                        .saturating_add(new_entry.approx_bytes())
+                } else {
+                    entries.push(Arc::clone(new_entry));
+                    entries.sort_by(|a, b| b.path.file_name().cmp(&a.path.file_name()));
+                    dc.path_index = DirCache::build_path_index(entries);
+                    DirCache::estimate_bytes(root, &dc.dir_mtimes, entries)
+                }
+            } else {
+                entries.push(Arc::clone(new_entry));
+                entries.sort_by(|a, b| b.path.file_name().cmp(&a.path.file_name()));
+                dc.path_index = DirCache::build_path_index(entries);
+                old_bytes
+                    .saturating_add(new_entry.approx_bytes())
+                    .saturating_add(DirCache::path_index_entry_bytes())
+            };
+
             dc.approx_bytes = new_bytes;
             total_bytes = total_bytes
                 .saturating_sub(old_bytes)
@@ -461,6 +487,7 @@ fn build_cached_file_from_content(
     len: u64,
     content: String,
 ) -> Arc<CachedFile> {
+    let path_key: Arc<str> = Arc::from(normalize_path_key(&path));
     let file_name = path
         .file_name()
         .and_then(|n| n.to_str())
@@ -471,7 +498,6 @@ fn build_cached_file_from_content(
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let content_lower = content.to_ascii_lowercase();
     let mut tags_lower = BTreeSet::new();
     let mut counts: HashMap<String, usize> = HashMap::new();
     for line in content.lines() {
@@ -483,12 +509,12 @@ fn build_cached_file_from_content(
     let tag_counts = counts.into_iter().collect();
     Arc::new(CachedFile {
         path,
+        path_key,
         file_name,
         stem,
         mtime_ns,
         len,
         content,
-        content_lower,
         tags_lower,
         tag_counts,
     })
@@ -720,10 +746,101 @@ fn file_matches_tags_cached(file: &CachedFile, required_tags_lower: &[String]) -
         .all(|tag| file.tags_lower.contains(tag.as_str()))
 }
 
-fn search_cached_file(
+enum AsciiCaseMatcher<'a> {
+    /// Needle contains no ASCII alphabetic bytes; exact `str::contains` / `str::find` is identical.
+    Exact(&'a str),
+    /// Single ASCII alphabetic byte (stored lowercase).
+    SingleAscii(u8),
+    /// Multi-byte needle containing at least one ASCII alphabetic byte; Boyer-Moore-Horspool search.
+    HorspoolAscii {
+        needle_lower: Vec<u8>,
+        shift: Box<[u8; 256]>,
+    },
+}
+
+impl<'a> AsciiCaseMatcher<'a> {
+    fn new(needle: &'a str) -> Self {
+        if !needle.bytes().any(|b| b.is_ascii_alphabetic()) {
+            return Self::Exact(needle);
+        }
+        let bytes = needle.as_bytes();
+        if bytes.len() == 1 {
+            return Self::SingleAscii(bytes[0].to_ascii_lowercase());
+        }
+        let needle_lower: Vec<u8> = bytes.iter().map(|b| b.to_ascii_lowercase()).collect();
+        let len = needle_lower.len();
+        let last = len - 1;
+        let default_shift = len.min(u8::MAX as usize) as u8;
+        let mut shift = Box::new([default_shift; 256]);
+        for (i, &b) in needle_lower[..last].iter().enumerate() {
+            let dist = (last - i).min(u8::MAX as usize) as u8;
+            shift[b as usize] = dist;
+            if b.is_ascii_lowercase() {
+                shift[(b - 32) as usize] = dist;
+            }
+        }
+        Self::HorspoolAscii {
+            needle_lower,
+            shift,
+        }
+    }
+
+    #[inline]
+    fn contains(&self, haystack: &str) -> bool {
+        match self {
+            Self::Exact(needle) => haystack.contains(needle),
+            _ => self.find(haystack).is_some(),
+        }
+    }
+
+    #[inline]
+    fn find(&self, haystack: &str) -> Option<usize> {
+        match self {
+            Self::Exact(needle) => haystack.find(needle),
+            Self::SingleAscii(target) => {
+                let target = *target;
+                haystack
+                    .as_bytes()
+                    .iter()
+                    .position(|&b| (b | 0x20) == target)
+            }
+            Self::HorspoolAscii {
+                needle_lower,
+                shift,
+            } => {
+                let h = haystack.as_bytes();
+                let len = needle_lower.len();
+                if len > h.len() {
+                    return None;
+                }
+                let last = len - 1;
+                let last_byte = needle_lower[last];
+                let last_is_alpha = last_byte.is_ascii_lowercase();
+                let end = h.len() - len;
+                let mut i = 0usize;
+                while i <= end {
+                    let c = h[i + last];
+                    let last_matches = if last_is_alpha {
+                        (c | 0x20) == last_byte
+                    } else {
+                        c == last_byte
+                    };
+                    if last_matches && h[i..i + last].eq_ignore_ascii_case(&needle_lower[..last]) {
+                        return Some(i);
+                    }
+                    i += shift[c as usize] as usize;
+                }
+                None
+            }
+        }
+    }
+}
+
+fn search_cached_file_compiled(
     file: &CachedFile,
     query_lower: &str,
-    terms: &[String],
+    phrase_matcher: &AsciiCaseMatcher<'_>,
+    term_matchers: &[AsciiCaseMatcher<'_>],
     required_tags_lower: &[String],
     max_matches_per_file: usize,
     include_context: bool,
@@ -740,12 +857,10 @@ fn search_cached_file(
     let mut matches = Vec::new();
 
     if !query_lower.is_empty() {
-        let has_phrase = file.content_lower.contains(query_lower);
+        let has_phrase = phrase_matcher.contains(&file.content);
         if !has_phrase
-            && (terms.len() <= 1
-                || !terms
-                    .iter()
-                    .any(|t| file.content_lower.contains(t.as_str())))
+            && (term_matchers.len() <= 1
+                || !term_matchers.iter().any(|m| m.contains(&file.content)))
         {
             return None;
         }
@@ -753,10 +868,9 @@ fn search_cached_file(
         if has_phrase {
             let mut prev_line: Option<&str> = None;
             let mut lines_iter = file.content.lines().peekable();
-            let mut lower_iter = file.content_lower.lines();
             let mut idx = 0usize;
-            while let (Some(line), Some(lower)) = (lines_iter.next(), lower_iter.next()) {
-                if let Some(pos) = lower.find(query_lower) {
+            while let Some(line) = lines_iter.next() {
+                if let Some(pos) = phrase_matcher.find(line) {
                     let mut context = Vec::new();
                     if include_context {
                         if let Some(prev) = prev_line {
@@ -802,16 +916,11 @@ fn search_cached_file(
     }
 
     // Multi-term scored fallback when exact phrase yields no hit.
-    if matches.is_empty() && terms.len() > 1 {
-        for (idx, (line, lower)) in file
-            .content
-            .lines()
-            .zip(file.content_lower.lines())
-            .enumerate()
-        {
-            let hits = terms.iter().filter(|t| lower.contains(t.as_str())).count();
+    if matches.is_empty() && term_matchers.len() > 1 {
+        for (idx, line) in file.content.lines().enumerate() {
+            let hits = term_matchers.iter().filter(|m| m.contains(line)).count();
             if hits > 0 {
-                let score = (hits as f64) / (terms.len() as f64);
+                let score = (hits as f64) / (term_matchers.len() as f64);
                 matches.push(SearchMatch {
                     line: idx + 1,
                     col: 1,
@@ -835,6 +944,31 @@ fn search_cached_file(
         file_name: file.file_name.clone(),
         matches,
     })
+}
+
+#[cfg(test)]
+fn search_cached_file(
+    file: &CachedFile,
+    query_lower: &str,
+    terms: &[String],
+    required_tags_lower: &[String],
+    max_matches_per_file: usize,
+    include_context: bool,
+) -> Option<SearchResult> {
+    let phrase_matcher = AsciiCaseMatcher::new(query_lower);
+    let term_matchers: Vec<AsciiCaseMatcher<'_>> = terms
+        .iter()
+        .map(|t| AsciiCaseMatcher::new(t.as_str()))
+        .collect();
+    search_cached_file_compiled(
+        file,
+        query_lower,
+        &phrase_matcher,
+        &term_matchers,
+        required_tags_lower,
+        max_matches_per_file,
+        include_context,
+    )
 }
 
 struct SearchWorkerJob {
@@ -1158,8 +1292,7 @@ fn load_cached_entries_for_roots(roots: &[PathBuf]) -> Vec<Arc<CachedFile>> {
         }
         let entries = load_cached_entries(&resolved);
         for entry in entries.iter() {
-            let file_key = normalize_path_key(&entry.path);
-            if seen_files.insert(file_key) {
+            if seen_files.insert(Arc::clone(&entry.path_key)) {
                 combined.push(Arc::clone(entry));
             }
         }
@@ -1179,17 +1312,22 @@ fn search_entries_parallel(
     }
     let cap = if max_results == 0 { 100 } else { max_results };
     let query_lower = query.trim().to_ascii_lowercase();
-    let terms: Vec<String> = query_lower.split_whitespace().map(str::to_string).collect();
+    let phrase_matcher = AsciiCaseMatcher::new(&query_lower);
+    let term_matchers: Vec<AsciiCaseMatcher<'_>> = query_lower
+        .split_whitespace()
+        .map(AsciiCaseMatcher::new)
+        .collect();
     let required_tags = normalize_required_tags(&filter.tags);
 
     // Small/medium corpora search faster inline without thread-spawn overhead.
     if files.len() < 128 {
         let mut results = Vec::new();
         for f in files.iter() {
-            if let Some(res) = search_cached_file(
+            if let Some(res) = search_cached_file_compiled(
                 f,
                 &query_lower,
-                &terms,
+                &phrase_matcher,
+                &term_matchers,
                 &required_tags,
                 MAX_MATCHES_PER_FILE,
                 false,
@@ -1204,10 +1342,11 @@ fn search_entries_parallel(
     }
 
     search_files_parallel_bounded(&files, cap, |f| {
-        search_cached_file(
+        search_cached_file_compiled(
             f,
             &query_lower,
-            &terms,
+            &phrase_matcher,
+            &term_matchers,
             &required_tags,
             MAX_MATCHES_PER_FILE,
             false,
@@ -1317,7 +1456,7 @@ pub fn filtered_file_paths_for_roots(roots: &[PathBuf], filter: &ScrapFilter) ->
     filter_entries(entries, filter)
         .iter()
         .filter(|file| file_matches_tags_cached(file, &required_tags))
-        .map(|file| normalize_path_key(&file.path))
+        .map(|file| file.path_key.to_string())
         .collect()
 }
 
@@ -2317,16 +2456,17 @@ mod tests {
     }
 
     fn make_synthetic_cached_file(dir: &Path, name: &str, payload_len: usize) -> Arc<CachedFile> {
+        let path = dir.join(name);
+        let path_key: Arc<str> = Arc::from(normalize_path_key(&path));
         let content = "A".repeat(payload_len);
-        let content_lower = content.to_ascii_lowercase();
         Arc::new(CachedFile {
-            path: dir.join(name),
+            path,
+            path_key,
             file_name: name.to_string(),
             stem: name.trim_end_matches(".md").to_string(),
             mtime_ns: 1,
             len: payload_len as u64,
             content,
-            content_lower,
             tags_lower: BTreeSet::new(),
             tag_counts: Vec::new(),
         })
@@ -2692,5 +2832,216 @@ mod tests {
         assert_eq!(reloaded[47].file_name, "note-000.md");
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ascii_case_matcher_matches_lowercase_reference_across_ascii_cjk_and_edge_cases() {
+        let long_needle = format!("{}EndMarker", "aB".repeat(150)); // > 255 bytes
+        let long_haystack = format!("prefix {} suffix", long_needle.to_ascii_uppercase());
+
+        // Verify exact fast path is selected when no ASCII alphabetic bytes are present.
+        assert!(matches!(
+            AsciiCaseMatcher::new(""),
+            AsciiCaseMatcher::Exact("")
+        ));
+        assert!(matches!(
+            AsciiCaseMatcher::new("日本語テスト"),
+            AsciiCaseMatcher::Exact("日本語テスト")
+        ));
+        assert!(matches!(
+            AsciiCaseMatcher::new("2026-12-20 09:30"),
+            AsciiCaseMatcher::Exact("2026-12-20 09:30")
+        ));
+        assert!(matches!(
+            AsciiCaseMatcher::new("a"),
+            AsciiCaseMatcher::SingleAscii(b'a')
+        ));
+        assert!(matches!(
+            AsciiCaseMatcher::new("rust"),
+            AsciiCaseMatcher::HorspoolAscii { .. }
+        ));
+
+        let haystacks = [
+            "",
+            "a",
+            "A",
+            "First Alpha Line #dev",
+            "日本語Rust検索エンジンとASCII混在テキスト",
+            "xxAbAabA",
+            "2026-12-20 09:30 #タグ",
+            long_haystack.as_str(),
+        ];
+        let needles = [
+            "",
+            "a",
+            "z",
+            "alpha",
+            "ALPHA",
+            "aba",
+            "#dev",
+            "日本語rust",
+            "rust検索",
+            "日本語テスト",
+            "2026-12-20",
+            "ascii混在",
+            "nonexistent_longer_than_short_haystacks_0123456789",
+            long_needle.as_str(),
+        ];
+
+        for &haystack in &haystacks {
+            let haystack_lower = haystack.to_ascii_lowercase();
+            for &needle in &needles {
+                let needle_lower = needle.to_ascii_lowercase();
+                let matcher = AsciiCaseMatcher::new(&needle_lower);
+                assert_eq!(
+                    matcher.find(haystack),
+                    haystack_lower.find(&needle_lower),
+                    "find mismatch for needle={needle:?} in haystack={haystack:?}"
+                );
+                assert_eq!(
+                    matcher.contains(haystack),
+                    haystack_lower.contains(&needle_lower),
+                    "contains mismatch for needle={needle:?} in haystack={haystack:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn medium_workspace_3_42_mib_fits_in_default_search_cache_budget() {
+        let dir = temp_dir("medium_3_42_mib");
+        // Build ~3.42 MiB of markdown across 400 files (~8,965 bytes each).
+        let file_count = 400usize;
+        let mut filler = String::with_capacity(9000);
+        filler.push_str("## [09:00] #daily #rust\n");
+        for line_idx in 0..103 {
+            filler.push_str(&format!(
+                "Line {line_idx:03}: Medium workspace markdown note with English prose and 日本語テキスト.\n"
+            ));
+        }
+        let mut raw_bytes = 0usize;
+        for i in 0..file_count {
+            let mut body = filler.clone();
+            if i == 17 {
+                body.push_str("MixedCase TargetPhrase and 日本語クエリ hit here\n");
+            }
+            raw_bytes += body.len();
+            std::fs::write(dir.join(format!("2026-05-{i:03}.md")), body).unwrap();
+        }
+        assert!(
+            (3_500_000..=3_700_000).contains(&raw_bytes),
+            "expected ~3.42 MiB fixture, got {raw_bytes} bytes"
+        );
+
+        let hits = search_scraps_parallel(&dir, "targetphrase", 10, &ScrapFilter::default());
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].file_name, "2026-05-017.md");
+        assert_eq!(hits[0].matches.len(), 1);
+        assert_eq!(hits[0].matches[0].line, 105);
+        assert_eq!(hits[0].matches[0].col, 11);
+
+        // CJK query returns exact UTF-8 byte-offset column.
+        let cjk_hits = search_scraps_parallel(&dir, "日本語クエリ", 10, &ScrapFilter::default());
+        assert_eq!(cjk_hits.len(), 1);
+        assert_eq!(cjk_hits[0].matches[0].line, 105);
+        assert_eq!(
+            cjk_hits[0].matches[0].col,
+            "MixedCase TargetPhrase and ".len() + 1
+        );
+
+        // Workspace must remain cached within the 5 MiB DEFAULT_SEARCH_CACHE_MAX_BYTES cap.
+        let resolved = ScrapStore::resolve_scrap_dir(&dir);
+        let dir_approx_bytes = search_cache()
+            .read()
+            .unwrap()
+            .entries
+            .get(&resolved)
+            .map(|dc| dc.approx_bytes);
+        let dir_approx_bytes = dir_approx_bytes
+            .expect("3.42 MiB workspace must stay cached in SEARCH_CACHE under 5 MiB budget");
+        assert!(is_dir_cached_in_search_cache(&dir));
+        assert!(
+            dir_approx_bytes <= DEFAULT_SEARCH_CACHE_MAX_BYTES,
+            "cached 3.42 MiB workspace ({dir_approx_bytes} B) must fit within {DEFAULT_SEARCH_CACHE_MAX_BYTES} B"
+        );
+        // Without content_lower, footprint is ~1x raw content + metadata (well under 1.25x raw),
+        // roughly 45-50% smaller than the ~2x raw baseline.
+        assert!(
+            dir_approx_bytes < raw_bytes + (raw_bytes / 4),
+            "expected ~45-50% reduction vs duplicated content_lower (raw={raw_bytes}, cached={dir_approx_bytes})"
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn upsert_search_cache_file_maintains_path_index_and_exact_byte_delta() {
+        let vault = temp_dir("upsert_index_delta");
+        let p1 = vault.join("2026-12-01.md");
+        let p2 = vault.join("2026-12-02.md");
+        std::fs::write(&p1, "## [09:00] #a\nfirst note\n").unwrap();
+        std::fs::write(&p2, "## [10:00] #b\nsecond note\n").unwrap();
+
+        let _ = load_cached_entries(&vault);
+        let resolved = ScrapStore::resolve_scrap_dir(&vault);
+
+        let assert_invariants = |label: &str| {
+            let store = search_cache().read().unwrap();
+            let dc = store
+                .entries
+                .get(&resolved)
+                .unwrap_or_else(|| panic!("{label}: cached root missing"));
+            let expected_bytes = DirCache::estimate_bytes(&resolved, &dc.dir_mtimes, &dc.entries);
+            assert_eq!(
+                dc.approx_bytes, expected_bytes,
+                "{label}: incremental approx_bytes must exactly match DirCache::estimate_bytes"
+            );
+            assert_eq!(
+                dc.path_index.len(),
+                dc.entries.len(),
+                "{label}: path_index length must match entries length"
+            );
+            for (idx, entry) in dc.entries.iter().enumerate() {
+                assert_eq!(
+                    dc.path_index.get(entry.path_key.as_ref()).copied(),
+                    Some(idx),
+                    "{label}: path_index must map {} to {idx}",
+                    entry.path_key
+                );
+            }
+            let sum_all: usize = store.entries.values().map(|d| d.approx_bytes).sum();
+            assert_eq!(
+                store.total_bytes, sum_all,
+                "{label}: store.total_bytes must equal sum of cached dir approx_bytes"
+            );
+        };
+
+        assert_invariants("initial");
+
+        // Grow an existing file.
+        let grown = format!("## [09:00] #a #expanded\n{}\n", "Rust ".repeat(400));
+        crate::storage::atomic::write_atomic_bytes(&p1, grown.as_bytes()).unwrap();
+        upsert_search_cache_file(&p1, Some(&grown));
+        assert_invariants("after grow");
+
+        // Shrink that same file.
+        let shrunk = "## [09:00] #tiny\nok\n";
+        crate::storage::atomic::write_atomic_bytes(&p1, shrunk.as_bytes()).unwrap();
+        upsert_search_cache_file(&p1, Some(shrunk));
+        assert_invariants("after shrink");
+
+        // Insert a new file (forces sort + path_index rebuild) and then update it in place.
+        let p3 = vault.join("2026-12-03.md");
+        let p3_v1 = "## [11:00] #c\nthird note v1\n";
+        crate::storage::atomic::write_atomic_bytes(&p3, p3_v1.as_bytes()).unwrap();
+        upsert_search_cache_file(&p3, Some(p3_v1));
+        assert_invariants("after insert");
+
+        let p3_v2 = "## [11:30] #c #updated\nthird note v2 updated\n";
+        crate::storage::atomic::write_atomic_bytes(&p3, p3_v2.as_bytes()).unwrap();
+        upsert_search_cache_file(&p3, Some(p3_v2));
+        assert_invariants("after update inserted");
+
+        let _ = std::fs::remove_dir_all(vault);
     }
 }
