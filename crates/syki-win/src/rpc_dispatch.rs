@@ -3632,6 +3632,7 @@ impl CoreState {
                     prompt_text,
                     config_json,
                     ctx_json,
+                    Some(self.env.data_dir.clone()),
                     Arc::clone(&self.policy),
                     sender,
                     self.acquire_task_guard(),
