@@ -102,7 +102,12 @@ fn redact_query_params(msg: &str) -> String {
             let param_name = &out[name_start..eq_pos];
             if !param_name.is_empty() && is_secret_query_param(param_name) {
                 let val_start = eq_pos + 1;
-                let val_end = out[val_start..]
+                let scan_start = if out[val_start..].starts_with(REDACTED) {
+                    val_start + REDACTED.len()
+                } else {
+                    val_start
+                };
+                let val_end = out[scan_start..]
                     .find(|c: char| {
                         c.is_whitespace()
                             || matches!(
@@ -110,8 +115,12 @@ fn redact_query_params(msg: &str) -> String {
                                 '&' | ';' | '#' | '"' | '\'' | ')' | ']' | '>' | '<' | ':'
                             )
                     })
-                    .map(|i| val_start + i)
+                    .map(|i| scan_start + i)
                     .unwrap_or(out.len());
+                if val_end == val_start + REDACTED.len() && &out[val_start..val_end] == REDACTED {
+                    search_from = val_end;
+                    continue;
+                }
                 out.replace_range(val_start..val_end, REDACTED);
                 search_from = val_start + REDACTED.len();
                 continue;
@@ -477,6 +486,38 @@ mod tests {
         assert!(
             out.contains("Authorization: Bearer [REDACTED]"),
             "bearer label preserved: {out}"
+        );
+    }
+
+    #[test]
+    fn redact_secrets_is_idempotent_on_already_redacted_urls_and_queries() {
+        let transport = "https://user:pass@generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=AIzaSecret1&alt=json&KEY=AIzaSecret2&api_key=ApiSecret3&token=TokSecret4: Connection Failed";
+        let once = redact_secrets(transport);
+        let twice = redact_secrets(&once);
+        let expected_transport = "https://[REDACTED]@generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=[REDACTED]&alt=json&KEY=[REDACTED]&api_key=[REDACTED]&token=[REDACTED]: Connection Failed";
+        assert_eq!(once, expected_transport);
+        assert_eq!(twice, expected_transport);
+
+        let api_err = r#"{"error":"bad url https://proxy.test?key=LeakOne&foo=1&key=LeakTwo"}"#;
+        let once_err = redact_secrets(api_err);
+        let twice_err = redact_secrets(&once_err);
+        let expected_err =
+            r#"{"error":"bad url https://proxy.test?key=[REDACTED]&foo=1&key=[REDACTED]"}"#;
+        assert_eq!(once_err, expected_err);
+        assert_eq!(twice_err, expected_err);
+
+        // Preserve surrounding brackets and still scrub values that merely start with [REDACTED].
+        let bracketed = "[http://alice:pw@127.0.0.1:8080/m?token=&api_key=k9]";
+        let once_b = redact_secrets(bracketed);
+        let twice_b = redact_secrets(&once_b);
+        let expected_b = "[http://[REDACTED]@127.0.0.1:8080/m?token=[REDACTED]&api_key=[REDACTED]]";
+        assert_eq!(once_b, expected_b);
+        assert_eq!(twice_b, expected_b);
+
+        let prefixed = "https://proxy.test?key=[REDACTED]leaked_tail&foo=1";
+        assert_eq!(
+            redact_secrets(prefixed),
+            "https://proxy.test?key=[REDACTED]&foo=1"
         );
     }
 
