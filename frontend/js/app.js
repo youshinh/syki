@@ -23559,12 +23559,16 @@ OUTPUT FORMAT:
     if (!listEl) return;
     listEl.innerHTML = '';
     if (!Array.isArray(pendingPiiDictionary) || pendingPiiDictionary.length === 0) {
+      if (typeof listEl.removeAttribute === 'function') listEl.removeAttribute('role');
       const empty = document.createElement('div');
       empty.className = 'pii-dict-empty';
       empty.textContent = t('piiDictEmpty');
       listEl.appendChild(empty);
       return;
     }
+    if (typeof listEl.setAttribute === 'function') listEl.setAttribute('role', 'list');
+    const enabledEl = document.getElementById('cfg-pii-enabled');
+    const piiDisabled = Boolean(enabledEl && enabledEl.checked === false);
     pendingPiiDictionary.forEach((entry, idx) => {
       const item = document.createElement('div');
       item.className = 'pii-dict-item';
@@ -23581,10 +23585,21 @@ OUTPUT FORMAT:
       removeBtn.type = 'button';
       removeBtn.className = 'pii-dict-item-remove';
       removeBtn.textContent = '×';
+      removeBtn.disabled = piiDisabled;
       removeBtn.setAttribute('aria-label', t('piiDictRemoveAria', { term: entry.term }));
       removeBtn.addEventListener('click', () => {
         pendingPiiDictionary = pendingPiiDictionary.filter((_, i) => i !== idx);
         renderPiiDictionaryList();
+        const remaining = typeof listEl.querySelectorAll === 'function'
+          ? listEl.querySelectorAll('.pii-dict-item-remove')
+          : [];
+        if (remaining.length > 0) {
+          const target = remaining[Math.min(idx, remaining.length - 1)];
+          if (target && typeof target.focus === 'function') target.focus();
+        } else {
+          const termEl = document.getElementById('cfg-pii-dict-term');
+          if (termEl && typeof termEl.focus === 'function') termEl.focus();
+        }
         if (typeof settingsModalController !== 'undefined' && settingsModalController && typeof settingsModalController.updateDirtyUi === 'function') {
           settingsModalController.updateDirtyUi();
         }
@@ -23628,12 +23643,44 @@ OUTPUT FORMAT:
     if (detailsEl) {
       detailsEl.style.opacity = enabled ? '1' : '0.45';
       detailsEl.style.pointerEvents = enabled ? '' : 'none';
+      detailsEl.inert = !enabled;
+      if (!enabled) {
+        if (typeof detailsEl.setAttribute === 'function') detailsEl.setAttribute('inert', '');
+      } else if (typeof detailsEl.removeAttribute === 'function') {
+        detailsEl.removeAttribute('inert');
+      }
     }
     if (presetEl) presetEl.disabled = !enabled;
     if (confirmModeEl) confirmModeEl.disabled = !enabled;
     if (dictTermEl) dictTermEl.disabled = !enabled;
     if (dictCatEl) dictCatEl.disabled = !enabled;
     if (dictAddBtn) dictAddBtn.disabled = !enabled;
+    ['cfg-pii-key', 'cfg-pii-entities', 'cfg-pii-contact', 'cfg-pii-id', 'cfg-pii-fin', 'cfg-pii-tech'].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.disabled = !enabled;
+    });
+    const dictListEl = document.getElementById('cfg-pii-dict-list');
+    if (dictListEl && typeof dictListEl.querySelectorAll === 'function') {
+      dictListEl.querySelectorAll('.pii-dict-item-remove').forEach((btn) => {
+        btn.disabled = !enabled;
+      });
+    }
+    const isFilterDownloading = typeof piiFilterDownloading !== 'undefined' && Boolean(piiFilterDownloading);
+    const isFilterRemoving = typeof piiFilterRemoving !== 'undefined' && Boolean(piiFilterRemoving);
+    const filterInstallBtn = document.getElementById('btn-pii-filter-install');
+    const filterCancelBtn = document.getElementById('btn-pii-filter-cancel');
+    const filterRemoveBtn = document.getElementById('btn-pii-filter-remove');
+    const filterBoxEl = document.getElementById('pii-filter-local-box');
+    if (filterBoxEl && typeof filterBoxEl.querySelectorAll === 'function') {
+      filterBoxEl.querySelectorAll('button').forEach((btn) => {
+        if (enabled && btn === filterInstallBtn && isFilterDownloading) return;
+        if (enabled && btn === filterRemoveBtn && isFilterRemoving) return;
+        btn.disabled = !enabled;
+      });
+    }
+    if (filterInstallBtn) filterInstallBtn.disabled = !enabled || isFilterDownloading;
+    if (filterCancelBtn) filterCancelBtn.disabled = !enabled;
+    if (filterRemoveBtn) filterRemoveBtn.disabled = !enabled || isFilterRemoving;
   }
 
   function syncPiiMaskSettingsUi() {
@@ -23716,6 +23763,7 @@ OUTPUT FORMAT:
   }
 
   let piiFilterDownloading = false;
+  let piiFilterRemoving = false;
   let piiFilterUiBound = false;
   let piiFilterLastStatus = null;
 
@@ -23751,6 +23799,7 @@ OUTPUT FORMAT:
     const statusEl = document.getElementById('pii-filter-status');
     const removeBtn = document.getElementById('btn-pii-filter-remove');
     if (!window.backend || !window.backend.removePiiFilter) return;
+    piiFilterRemoving = true;
     if (removeBtn) removeBtn.disabled = true;
     if (statusEl) statusEl.textContent = t('modelRemovingStatus');
     try {
@@ -23767,7 +23816,11 @@ OUTPUT FORMAT:
       );
       if (statusEl) statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
     } finally {
-      if (removeBtn) removeBtn.disabled = false;
+      piiFilterRemoving = false;
+      if (removeBtn) {
+        const piiEnabledEl = document.getElementById('cfg-pii-enabled');
+        removeBtn.disabled = Boolean(piiEnabledEl && piiEnabledEl.checked === false);
+      }
     }
   }
 

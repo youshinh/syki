@@ -1240,6 +1240,17 @@ body.high-contrast .ai-cloud-chip {
   color: var(--text-muted);
 }
 
+#btn-pii-confirm-preview-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 2px 8px;
+  font-size: 11px;
+  line-height: 1.2;
+}
+
 .pii-confirm-preview {
   max-height: 160px;
   overflow-y: auto;
