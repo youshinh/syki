@@ -483,27 +483,37 @@
       }
     };
 
+    const declaredMethods = opts.supportedMethods !== undefined
+      ? opts.supportedMethods
+      : (targetWindow && targetWindow.__sykiSupportedRpcMethods);
+    const supportedSet = Array.isArray(declaredMethods)
+      ? new Set(declaredMethods.filter((m) => typeof m === 'string'))
+      : null;
+
     for (let i = 0; i < KEPT_METHODS.length; i++) {
       const method = KEPT_METHODS[i];
+      if (supportedSet && !supportedSet.has(method)) continue;
       proxy[method] = function () {
         return callMethod(method, arguments);
       };
     }
 
-    proxy.resolveDroppedFilePaths = function (files) {
-      if (disposed) return Promise.reject(new Error('backend proxy disposed'));
-      const list = files ? Array.from(files) : [];
-      if (list.length === 0) return Promise.resolve([]);
-      if (!webview || typeof webview.postMessageWithAdditionalObjects !== 'function') {
-        return Promise.resolve([]);
-      }
-      return sendRpc('resolveDroppedFilePaths', (id) => {
-        webview.postMessageWithAdditionalObjects(
-          { id, method: 'resolveDroppedFilePaths', params: [] },
-          list
-        );
-      });
-    };
+    if (!supportedSet || supportedSet.has('resolveDroppedFilePaths')) {
+      proxy.resolveDroppedFilePaths = function (files) {
+        if (disposed) return Promise.reject(new Error('backend proxy disposed'));
+        const list = files ? Array.from(files) : [];
+        if (list.length === 0) return Promise.resolve([]);
+        if (!webview || typeof webview.postMessageWithAdditionalObjects !== 'function') {
+          return Promise.resolve([]);
+        }
+        return sendRpc('resolveDroppedFilePaths', (id) => {
+          webview.postMessageWithAdditionalObjects(
+            { id, method: 'resolveDroppedFilePaths', params: [] },
+            list
+          );
+        });
+      };
+    }
 
     return proxy;
   }

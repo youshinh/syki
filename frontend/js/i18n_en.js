@@ -1828,6 +1828,8 @@
     pluginRescanNone: "Rescan complete: no plugins found.",
     pluginRescanError: "Could not rescan plugins: {detail}",
     pluginOpenFolderError: "Could not open plugins folder: {detail}",
+    pluginOpenFolderUnavailable: "Opening the plugins folder is unavailable on this platform.",
+    aiBackendUnavailable: "AI features are unavailable on this platform.",
     pluginActionErrorApprove: "Could not approve plugin: {detail}",
     pluginActionErrorRevoke: "Could not revoke plugin trust: {detail}",
     pluginActionErrorReset: "Could not reset and reload plugin: {detail}",

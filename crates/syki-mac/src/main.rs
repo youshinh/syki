@@ -109,8 +109,123 @@ mod mac {
     use wry::http::{header, Response};
     use wry::WebViewBuilder;
 
-    const INIT_SCRIPT: &str = r#"
+    macro_rules! define_mac_rpc_methods {
+        ($( $variant:ident => $name:literal ),* $(,)?) => {
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            enum MacRpcMethod {
+                $( $variant, )*
+            }
+
+            impl MacRpcMethod {
+                const ALL_NAMES: &'static [&'static str] = &[
+                    $( $name, )*
+                ];
+
+                fn from_name(name: &str) -> Option<Self> {
+                    match name {
+                        $( $name => Some(Self::$variant), )*
+                        _ => None,
+                    }
+                }
+            }
+        };
+    }
+
+    // Single source of truth shared between `handle_rpc` and the WebView init script.
+    // Deliberately omits silent stubs representing missing macOS features (such as
+    // `openQuickCapture`, `updateGlobalShortcut`, and `updateQuickCaptureShortcut`)
+    // as well as unimplemented methods so `backend_proxy.js` exposes only supported RPCs.
+    define_mac_rpc_methods! {
+        GetAppVersion => "getAppVersion",
+        GetAppInfo => "getAppInfo",
+        GetPlatformCapabilities => "getPlatformCapabilities",
+        UiReady => "uiReady",
+        TrimMemory => "trimMemory",
+        GetConfig => "getConfig",
+        SaveConfig => "saveConfig",
+        GetSession => "getSession",
+        SaveSessionDelta => "saveSessionDelta",
+        SaveSessionDeltaSync => "saveSessionDeltaSync",
+        GetStartupFile => "getStartupFile",
+        OpenFile => "openFile",
+        OpenFolder => "openFolder",
+        PickFilePath => "pickFilePath",
+        ScanFolderFiles => "scanFolderFiles",
+        ReadFileByPath => "readFileByPath",
+        CheckFilesDiskSig => "checkFilesDiskSig",
+        SaveFile => "saveFile",
+        SaveFileChecked => "saveFileChecked",
+        SaveFileCheckedAsync => "saveFileCheckedAsync",
+        SaveFileAs => "saveFileAs",
+        CreateNoteInFolder => "createNoteInFolder",
+        ExportPlainTextAs => "exportPlainTextAs",
+        WatchActiveFile => "watchActiveFile",
+        UnwatchActiveFile => "unwatchActiveFile",
+        GetScrapDir => "getScrapDir",
+        SearchScraps => "searchScraps",
+        ScrapFilterOptions => "scrapFilterOptions",
+        SemanticStatus => "semanticStatus",
+        SemanticUpdate => "semanticUpdate",
+        CancelSemanticUpdate => "cancelSemanticUpdate",
+        SearchScrapsSemantic => "searchScrapsSemantic",
+        OpenExternal => "openExternal",
+        OpenPath => "openPath",
+        RevealPath => "revealPath",
+        ShowInFileExplorer => "showInFileExplorer",
+        MinimizeWindow => "minimizeWindow",
+        ToggleMaximize => "toggleMaximize",
+        ToggleFullscreen => "toggleFullscreen",
+        CloseWindow => "closeWindow",
+        ForceQuit => "forceQuit",
+        MeetingRecordingSupported => "meetingRecordingSupported",
+        IsSendToShortcutInstalled => "isSendToShortcutInstalled",
+        GetGhostStatus => "getGhostStatus",
+        GetDecisionStatus => "getDecisionStatus",
+        GetLiteStatus => "getLiteStatus",
+        GetPiiModelStatus => "getPiiModelStatus",
+        GetSpeechStatus => "getSpeechStatus",
+        PrefetchSpeechModel => "prefetchSpeechModel",
+        InstallSpeechPartAsync => "installSpeechPartAsync",
+        CancelSpeechInstall => "cancelSpeechInstall",
+        RemoveSpeechPart => "removeSpeechPart",
+        ValidateWhisperModelFile => "validateWhisperModelFile",
+        TranscribeAudioAsync => "transcribeAudioAsync",
+        TranscribeVoiceCache => "transcribeVoiceCache",
+        RetryVoiceCacheAsync => "retryVoiceCacheAsync",
+        ListVoiceCaches => "listVoiceCaches",
+        KeepVoiceCache => "keepVoiceCache",
+        DiscardVoiceCache => "discardVoiceCache",
+        DiscardAllVoiceCaches => "discardAllVoiceCaches",
+        PtyAvailablePresets => "ptyAvailablePresets",
+        PtySuggestDirs => "ptySuggestDirs",
+        PtyPickFolder => "ptyPickFolder",
+        PtyStart => "ptyStart",
+        PtyStartWithOptions => "ptyStartWithOptions",
+        PtyWrite => "ptyWrite",
+        PtyResize => "ptyResize",
+        PtyRename => "ptyRename",
+        PtyClose => "ptyClose",
+        PtySleep => "ptySleep",
+        GetAvailableSkillsJson => "getAvailableSkillsJSON",
+        GetSkillInstruction => "getSkillInstruction",
+        ListPlugins => "listPlugins",
+        PtyRecentSessions => "ptyRecentSessions",
+        GetPolicyAuditLog => "getPolicyAuditLog",
+        ResolveDroppedFilePaths => "resolveDroppedFilePaths",
+        AppendEditLedger => "appendEditLedger",
+        GetNerveState => "getNerveState",
+        SaveNerveState => "saveNerveState",
+    }
+
+    const INIT_SCRIPT_BODY: &str = r#"
 (function () {
+  if (!Object.prototype.hasOwnProperty.call(window, '__sykiSupportedRpcMethods')) {
+    Object.defineProperty(window, '__sykiSupportedRpcMethods', {
+      value: Object.freeze(__SYKI_SUPPORTED_RPC_METHODS__),
+      writable: false,
+      configurable: false
+    });
+  }
   if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
     return;
   }
@@ -190,6 +305,12 @@ mod mac {
   }
 })();
 "#;
+
+    fn build_init_script() -> String {
+        let methods_json =
+            serde_json::to_string(MacRpcMethod::ALL_NAMES).expect("serialize mac RPC manifest");
+        INIT_SCRIPT_BODY.replace("__SYKI_SUPPORTED_RPC_METHODS__", &methods_json)
+    }
 
     const E2E_INIT_SCRIPT: &str = r#"
 (function () {
@@ -762,13 +883,14 @@ mod mac {
         }))
     }
 
-    fn handle_rpc(state: &MacCoreState, req: RpcRequest) -> RpcResponse {
-        let id = req.id.clone();
-        let params = &req.params;
-
-        let res: Result<Value, String> = match req.method.as_str() {
-            "getAppVersion" => Ok(json!(APP_VERSION)),
-            "getAppInfo" => Ok(json!({
+    fn dispatch_supported_rpc(
+        state: &MacCoreState,
+        method: MacRpcMethod,
+        params: &Value,
+    ) -> Result<Value, String> {
+        match method {
+            MacRpcMethod::GetAppVersion => Ok(json!(APP_VERSION)),
+            MacRpcMethod::GetAppInfo => Ok(json!({
                 "version": APP_VERSION,
                 "os": "darwin",
                 "arch": std::env::consts::ARCH,
@@ -776,31 +898,31 @@ mod mac {
                 "instanceId": state.env.instance_id,
                 "runtime": "rust-wkwebview",
             })),
-            "getPlatformCapabilities" => Ok(json!({
+            MacRpcMethod::GetPlatformCapabilities => Ok(json!({
                 "os": "darwin",
                 "nativeImeSwitch": false,
                 "tray": false,
                 "globalHotkey": false,
                 "aiOcr": false,
             })),
-            "uiReady" => Ok(json!(true)),
-            "trimMemory" => Ok(json!(true)),
+            MacRpcMethod::UiReady => Ok(json!(true)),
+            MacRpcMethod::TrimMemory => Ok(json!(true)),
 
-            "getConfig" => state
+            MacRpcMethod::GetConfig => state
                 .config
                 .load_resolved_json()
                 .map(Value::String)
                 .map_err(|e| e.to_string()),
-            "saveConfig" => param_json_string(params, 0)
+            MacRpcMethod::SaveConfig => param_json_string(params, 0)
                 .and_then(|raw| state.config.merge_save_raw(&raw).map_err(|e| e.to_string()))
                 .map(|_| json!(true)),
 
-            "getSession" => state
+            MacRpcMethod::GetSession => state
                 .session
                 .load_raw()
                 .map(Value::String)
                 .map_err(|e| e.to_string()),
-            "saveSessionDelta" => param_json_string(params, 0)
+            MacRpcMethod::SaveSessionDelta => param_json_string(params, 0)
                 .and_then(|raw| {
                     state
                         .session
@@ -808,7 +930,7 @@ mod mac {
                         .map_err(|e| e.to_string())
                 })
                 .map(|_| json!(true)),
-            "saveSessionDeltaSync" => param_json_string(params, 0)
+            MacRpcMethod::SaveSessionDeltaSync => param_json_string(params, 0)
                 .and_then(|raw| {
                     state
                         .session
@@ -817,7 +939,7 @@ mod mac {
                 })
                 .map(|_| json!(true)),
 
-            "getStartupFile" => {
+            MacRpcMethod::GetStartupFile => {
                 if let Some(arg) = std::env::args().nth(1) {
                     let p = PathBuf::from(arg);
                     if p.is_file() {
@@ -830,7 +952,7 @@ mod mac {
                 }
             }
 
-            "openFile" => {
+            MacRpcMethod::OpenFile => {
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::OpenFile {
                     locale: state.ui_locale(),
                 });
@@ -838,7 +960,7 @@ mod mac {
                     note_payload_from_path(&path)
                 });
             }
-            "openFolder" => {
+            MacRpcMethod::OpenFolder => {
                 let start_dir = dialogs_mac::parse_open_folder_start_dir(params);
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::OpenFolder {
                     locale: state.ui_locale(),
@@ -848,7 +970,7 @@ mod mac {
                     Ok(Value::String(path.to_string_lossy().into_owned()))
                 });
             }
-            "pickFilePath" => {
+            MacRpcMethod::PickFilePath => {
                 let prompt = param_str(params, 0);
                 let prompt = if prompt.trim().is_empty() {
                     None
@@ -863,7 +985,7 @@ mod mac {
                     Ok(Value::String(path.to_string_lossy().into_owned()))
                 });
             }
-            "scanFolderFiles" => {
+            MacRpcMethod::ScanFolderFiles => {
                 let dir_str = param_str(params, 0);
                 let dir = Path::new(&dir_str);
                 let mut files = Vec::new();
@@ -872,11 +994,11 @@ mod mac {
                 }
                 Ok(Value::Array(files))
             }
-            "readFileByPath" => {
+            MacRpcMethod::ReadFileByPath => {
                 let p = param_str(params, 0);
                 note_payload_from_path(Path::new(&p))
             }
-            "checkFilesDiskSig" => {
+            MacRpcMethod::CheckFilesDiskSig => {
                 let paths = param_at(params, 0)
                     .and_then(|v| v.as_array())
                     .cloned()
@@ -899,20 +1021,20 @@ mod mac {
                 }
                 Ok(Value::Array(results))
             }
-            "saveFile" => {
+            MacRpcMethod::SaveFile => {
                 let path_str = param_str(params, 0);
                 let content = param_str(params, 1);
                 let encoding = param_str(params, 2);
                 save_note_checked(&path_str, &content, &encoding, "")
             }
-            "saveFileChecked" | "saveFileCheckedAsync" => {
+            MacRpcMethod::SaveFileChecked | MacRpcMethod::SaveFileCheckedAsync => {
                 let path_str = param_str(params, 0);
                 let content = param_str(params, 1);
                 let encoding = param_str(params, 2);
                 let expected_sig = param_str(params, 3);
                 save_note_checked(&path_str, &content, &encoding, &expected_sig)
             }
-            "saveFileAs" => {
+            MacRpcMethod::SaveFileAs => {
                 let parsed = dialogs_mac::parse_save_file_as_params(params);
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::SaveFileAs {
                     locale: state.ui_locale(),
@@ -927,7 +1049,7 @@ mod mac {
                     )
                 });
             }
-            "createNoteInFolder" => {
+            MacRpcMethod::CreateNoteInFolder => {
                 let folder = param_str(params, 0);
                 let name = param_str(params, 1);
                 let content = param_str(params, 2);
@@ -938,7 +1060,7 @@ mod mac {
                     Err(err) => Err(err),
                 }
             }
-            "exportPlainTextAs" => {
+            MacRpcMethod::ExportPlainTextAs => {
                 let parsed = dialogs_mac::parse_export_plain_text_params(params);
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::ExportPlainTextAs {
                     locale: state.ui_locale(),
@@ -950,10 +1072,10 @@ mod mac {
                 });
             }
 
-            "watchActiveFile" | "unwatchActiveFile" => Ok(json!(true)),
+            MacRpcMethod::WatchActiveFile | MacRpcMethod::UnwatchActiveFile => Ok(json!(true)),
 
-            "getScrapDir" => Ok(json!(state.config.scrap_dir().to_string_lossy())),
-            "searchScraps" => {
+            MacRpcMethod::GetScrapDir => Ok(json!(state.config.scrap_dir().to_string_lossy())),
+            MacRpcMethod::SearchScraps => {
                 let query = param_str(params, 0);
                 let limit = param_at(params, 1).and_then(|v| v.as_u64()).unwrap_or(50) as usize;
                 let filter_raw = param_str(params, 2);
@@ -962,21 +1084,21 @@ mod mac {
                     search_scraps_parallel(&state.config.scrap_dir(), &query, limit, &filter);
                 serde_json::to_value(hits).map_err(|e| e.to_string())
             }
-            "scrapFilterOptions" => {
+            MacRpcMethod::ScrapFilterOptions => {
                 let opts = scrap_filter_options(&state.config.scrap_dir());
                 serde_json::to_value(opts).map_err(|e| e.to_string())
             }
-            "semanticStatus" => Ok(json!({
+            MacRpcMethod::SemanticStatus => Ok(json!({
                 "available": false,
                 "ready": false,
                 "indexing": false,
                 "files": 0,
                 "chunks": 0,
             })),
-            "semanticUpdate" | "cancelSemanticUpdate" => Ok(json!(false)),
-            "searchScrapsSemantic" => Ok(json!([])),
+            MacRpcMethod::SemanticUpdate | MacRpcMethod::CancelSemanticUpdate => Ok(json!(false)),
+            MacRpcMethod::SearchScrapsSemantic => Ok(json!([])),
 
-            "openExternal" => {
+            MacRpcMethod::OpenExternal => {
                 let raw = param_str(params, 0);
                 syki_core::open_target::validate_external_url(&raw).and_then(|valid| {
                     Command::new("/usr/bin/open")
@@ -987,7 +1109,7 @@ mod mac {
                     Ok(json!(true))
                 })
             }
-            "openPath" => {
+            MacRpcMethod::OpenPath => {
                 let raw = param_str(params, 0);
                 let note_dir = param_str(params, 1);
                 syki_core::open_target::validate_local_open_path(&raw, &note_dir).and_then(
@@ -1001,7 +1123,7 @@ mod mac {
                     },
                 )
             }
-            "revealPath" | "showInFileExplorer" => {
+            MacRpcMethod::RevealPath | MacRpcMethod::ShowInFileExplorer => {
                 let raw = param_str(params, 0);
                 let note_dir = param_str(params, 1);
                 syki_core::open_target::validate_reveal_path(&raw, &note_dir).and_then(|target| {
@@ -1015,45 +1137,33 @@ mod mac {
                 })
             }
 
-            "minimizeWindow" => {
+            MacRpcMethod::MinimizeWindow => {
                 state.send_window_action(WindowAction::Minimize);
                 Ok(json!(true))
             }
-            "toggleMaximize" => {
+            MacRpcMethod::ToggleMaximize => {
                 state.send_window_action(WindowAction::ToggleMaximize);
                 Ok(json!(true))
             }
-            "toggleFullscreen" => {
+            MacRpcMethod::ToggleFullscreen => {
                 state.send_window_action(WindowAction::ToggleFullscreen);
                 Ok(json!(true))
             }
-            "closeWindow" | "forceQuit" => {
+            MacRpcMethod::CloseWindow | MacRpcMethod::ForceQuit => {
                 state.send_window_action(WindowAction::Close);
                 Ok(json!(true))
             }
 
-            // Phase 1 stubs for Windows-specific / heavy features
-            "openQuickCapture"
-            | "updateGlobalShortcut"
-            | "updateQuickCaptureShortcut"
-            | "setIMEMode"
-            | "cancelLLMRequest"
-            | "cancelCommandFilter"
-            | "cancelGhostInstall"
-            | "cancelDecisionInstall"
-            | "cancelLiteInstall"
-            | "cancelPiiFilterInstall"
-            | "printPreviewClose"
-            | "abortMeetingRecording"
-            | "saveQcThemeCache" => Ok(json!(true)),
-
-            "meetingRecordingSupported" => Ok(json!(false)),
-            "isSendToShortcutInstalled" => Ok(json!(false)),
-            "getGhostStatus" | "getDecisionStatus" | "getLiteStatus" | "getPiiModelStatus" => {
+            MacRpcMethod::MeetingRecordingSupported => Ok(json!(false)),
+            MacRpcMethod::IsSendToShortcutInstalled => Ok(json!(false)),
+            MacRpcMethod::GetGhostStatus
+            | MacRpcMethod::GetDecisionStatus
+            | MacRpcMethod::GetLiteStatus
+            | MacRpcMethod::GetPiiModelStatus => {
                 Ok(json!({ "installed": false, "available": false }))
             }
 
-            "getSpeechStatus" => {
+            MacRpcMethod::GetSpeechStatus => {
                 let raw_cfg = param_str(params, 0);
                 let voice_cfg = if raw_cfg.is_empty() { "{}" } else { &raw_cfg };
                 Ok(speech_mac::get_speech_status(
@@ -1061,11 +1171,11 @@ mod mac {
                     voice_cfg,
                 ))
             }
-            "prefetchSpeechModel" => {
+            MacRpcMethod::PrefetchSpeechModel => {
                 speech_mac::prefetch_model_async(state.env.data_dir.clone());
                 Ok(json!(true))
             }
-            "installSpeechPartAsync" => {
+            MacRpcMethod::InstallSpeechPartAsync => {
                 let req_id = param_str(params, 0);
                 let part = {
                     let p = param_str(params, 1);
@@ -1092,7 +1202,7 @@ mod mac {
                 );
                 Ok(json!(true))
             }
-            "cancelSpeechInstall" => {
+            MacRpcMethod::CancelSpeechInstall => {
                 let req_id = param_str(params, 0);
                 let req_opt = if req_id.is_empty() {
                     None
@@ -1102,7 +1212,7 @@ mod mac {
                 speech_mac::cancel_speech_install(req_opt);
                 Ok(json!(true))
             }
-            "removeSpeechPart" => {
+            MacRpcMethod::RemoveSpeechPart => {
                 let part = param_str(params, 0);
                 let voice_cfg = {
                     let c = param_str(params, 1);
@@ -1115,11 +1225,11 @@ mod mac {
                 speech_mac::remove_speech_part(&state.env.data_dir, &part, &voice_cfg)
                     .map(|_| json!(""))
             }
-            "validateWhisperModelFile" => {
+            MacRpcMethod::ValidateWhisperModelFile => {
                 let path = param_str(params, 0);
                 speech_mac::validate_whisper_model_file(Path::new(path.trim()))
             }
-            "transcribeAudioAsync" => {
+            MacRpcMethod::TranscribeAudioAsync => {
                 let req_id = param_str(params, 0);
                 let audio_b64 = param_str(params, 1);
                 let mime = {
@@ -1148,7 +1258,7 @@ mod mac {
                 );
                 Ok(json!(true))
             }
-            "transcribeVoiceCache" => {
+            MacRpcMethod::TranscribeVoiceCache => {
                 let cache_path = param_str(params, 0);
                 let voice_cfg = {
                     let c = param_str(params, 1);
@@ -1166,7 +1276,7 @@ mod mac {
                 )
                 .map(|t| json!(t))
             }
-            "retryVoiceCacheAsync" => {
+            MacRpcMethod::RetryVoiceCacheAsync => {
                 let req_id = param_str(params, 0);
                 let cache_path = param_str(params, 1);
                 let voice_cfg = {
@@ -1214,28 +1324,30 @@ mod mac {
                     Ok(json!(true))
                 }
             }
-            "listVoiceCaches" => {
+            MacRpcMethod::ListVoiceCaches => {
                 let list = speech_mac::list_voice_caches(&state.env.data_dir);
                 serde_json::to_value(list).map_err(|e| e.to_string())
             }
-            "keepVoiceCache" => {
+            MacRpcMethod::KeepVoiceCache => {
                 let cache_path = param_str(params, 0);
                 speech_mac::keep_voice_cache(&state.env.data_dir, Path::new(cache_path.trim()))
                     .map(|_| json!(true))
             }
-            "discardVoiceCache" => {
+            MacRpcMethod::DiscardVoiceCache => {
                 let cache_path = param_str(params, 0);
                 speech_mac::discard_voice_cache(&state.env.data_dir, Path::new(cache_path.trim()))
                     .map(|_| json!(true))
             }
-            "discardAllVoiceCaches" => {
+            MacRpcMethod::DiscardAllVoiceCaches => {
                 speech_mac::discard_all_voice_caches(&state.env.data_dir).map(|_| json!(true))
             }
-            "ptyAvailablePresets" => Ok(json!(pty_mac::PtyManager::available_presets_json())),
-            "ptySuggestDirs" => Ok(json!(pty_mac::PtyManager::suggest_dirs_json(&param_str(
-                params, 0
-            )))),
-            "ptyPickFolder" => {
+            MacRpcMethod::PtyAvailablePresets => {
+                Ok(json!(pty_mac::PtyManager::available_presets_json()))
+            }
+            MacRpcMethod::PtySuggestDirs => Ok(json!(pty_mac::PtyManager::suggest_dirs_json(
+                &param_str(params, 0)
+            ))),
+            MacRpcMethod::PtyPickFolder => {
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::PtyPickFolder {
                     locale: state.ui_locale(),
                 });
@@ -1243,7 +1355,7 @@ mod mac {
                     Ok(Value::String(path.to_string_lossy().into_owned()))
                 });
             }
-            "ptyStart" => {
+            MacRpcMethod::PtyStart => {
                 let preset = param_str(params, 0);
                 let dir = param_str(params, 1);
                 let cols = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
@@ -1257,7 +1369,7 @@ mod mac {
                         }
                     })
             }
-            "ptyStartWithOptions" => {
+            MacRpcMethod::PtyStartWithOptions => {
                 let explicit_id = param_str(params, 0);
                 let preset = param_str(params, 1);
                 let dir = param_str(params, 2);
@@ -1281,36 +1393,64 @@ mod mac {
                     },
                 )
             }
-            "ptyWrite" => {
+            MacRpcMethod::PtyWrite => {
                 let id = param_str(params, 0);
                 let b64 = param_str(params, 1);
                 state.pty.write_b64(&id, &b64).map(|_| json!(true))
             }
-            "ptyResize" => {
+            MacRpcMethod::PtyResize => {
                 let id = param_str(params, 0);
                 let cols = param_at(params, 1).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
                 let rows = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
                 state.pty.resize(&id, cols, rows).map(|_| json!(true))
             }
-            "ptyRename" => {
+            MacRpcMethod::PtyRename => {
                 state
                     .pty
                     .rename(&param_str(params, 0), &param_str(params, 1));
                 Ok(json!(true))
             }
-            "ptyClose" | "ptySleep" => {
+            MacRpcMethod::PtyClose | MacRpcMethod::PtySleep => {
                 state.pty.close(&param_str(params, 0));
                 Ok(json!(true))
             }
-            "getAvailableSkillsJSON" => Ok(json!("[]")),
-            "getSkillInstruction" => Ok(json!("")),
-            "listPlugins" | "ptyRecentSessions" | "getPolicyAuditLog" => Ok(json!([])),
-            "resolveDroppedFilePaths" => Ok(json!([])),
-            "appendEditLedger" => Ok(json!(true)),
-            "getNerveState" => Ok(json!("")),
-            "saveNerveState" => Ok(json!(true)),
+            MacRpcMethod::GetAvailableSkillsJson => Ok(json!("[]")),
+            MacRpcMethod::GetSkillInstruction => Ok(json!("")),
+            MacRpcMethod::ListPlugins
+            | MacRpcMethod::PtyRecentSessions
+            | MacRpcMethod::GetPolicyAuditLog => Ok(json!([])),
+            MacRpcMethod::ResolveDroppedFilePaths => Ok(json!([])),
+            MacRpcMethod::AppendEditLedger => Ok(json!(true)),
+            MacRpcMethod::GetNerveState => Ok(json!("")),
+            MacRpcMethod::SaveNerveState => Ok(json!(true)),
+        }
+    }
 
-            other => Err(format!("not implemented on macOS yet: {other}")),
+    fn handle_rpc(state: &MacCoreState, req: RpcRequest) -> RpcResponse {
+        let id = req.id.clone();
+        let params = &req.params;
+
+        let res: Result<Value, String> = match MacRpcMethod::from_name(req.method.as_str()) {
+            Some(method) => dispatch_supported_rpc(state, method, params),
+            None => match req.method.as_str() {
+                // Legacy silent stubs for Windows-specific / heavy features.
+                // Intentionally excluded from `MacRpcMethod::ALL_NAMES` so `backend_proxy.js`
+                // does not expose them on `window.backend`.
+                "openQuickCapture"
+                | "updateGlobalShortcut"
+                | "updateQuickCaptureShortcut"
+                | "setIMEMode"
+                | "cancelLLMRequest"
+                | "cancelCommandFilter"
+                | "cancelGhostInstall"
+                | "cancelDecisionInstall"
+                | "cancelLiteInstall"
+                | "cancelPiiFilterInstall"
+                | "printPreviewClose"
+                | "abortMeetingRecording"
+                | "saveQcThemeCache" => Ok(json!(true)),
+                other => Err(format!("not implemented on macOS yet: {other}")),
+            },
         };
 
         match res {
@@ -1445,13 +1585,14 @@ mod mac {
         let close_handshake = Arc::new(CloseHandshake::new(CLOSE_HANDSHAKE_TIMEOUT_MS));
         let close_handshake_for_ipc = Arc::clone(&close_handshake);
 
+        let init_script = build_init_script();
         let mut builder = WebViewBuilder::new()
             .with_custom_protocol("syki".to_string(), move |_webview_id, request| {
                 serve_frontend_asset(&frontend_for_proto, request.uri().path())
             })
             .with_navigation_handler(|url| security::is_allowed_syki_uri(&url))
             .with_new_window_req_handler(|_| false)
-            .with_initialization_script(INIT_SCRIPT);
+            .with_initialization_script(&init_script);
 
         if e2e_mode {
             builder = builder.with_initialization_script(E2E_INIT_SCRIPT);
@@ -2023,6 +2164,99 @@ mod mac {
                     "{method} should return FILE_DIALOG_FAILED"
                 );
             }
+        }
+
+        #[test]
+        fn supported_rpc_manifest_matches_handle_rpc_and_excludes_stubs() {
+            let tmp = TempDirGuard::new("rpc-manifest");
+            let state = make_state(tmp.path());
+
+            let mut seen = std::collections::HashSet::new();
+            for &name in MacRpcMethod::ALL_NAMES {
+                assert!(
+                    seen.insert(name),
+                    "duplicate method in MacRpcMethod::ALL_NAMES: {name}"
+                );
+                assert!(
+                    MacRpcMethod::from_name(name).is_some(),
+                    "manifest method missing from MacRpcMethod::from_name: {name}"
+                );
+            }
+
+            // Verify silent stubs representing missing user features are omitted from the manifest.
+            for omitted in [
+                "openQuickCapture",
+                "updateGlobalShortcut",
+                "updateQuickCaptureShortcut",
+                "setIMEMode",
+                "cancelLLMRequest",
+                "cancelCommandFilter",
+                "cancelGhostInstall",
+                "cancelDecisionInstall",
+                "cancelLiteInstall",
+                "cancelPiiFilterInstall",
+                "printPreviewClose",
+                "abortMeetingRecording",
+                "saveQcThemeCache",
+                "printSystem",
+                "copyPNGToClipboard",
+                "checkAppUpdate",
+                "queryLLMAsync",
+                "saveAsset",
+                "openPluginsFolder",
+            ] {
+                assert!(
+                    !seen.contains(omitted),
+                    "unsupported or stub method must not be in manifest: {omitted}"
+                );
+                assert!(
+                    MacRpcMethod::from_name(omitted).is_none(),
+                    "unsupported or stub method must not resolve via MacRpcMethod::from_name: {omitted}"
+                );
+            }
+
+            // Verify non-interactive supported methods never hit the unimplemented fallback arm.
+            let skip_interactive: std::collections::HashSet<&str> = [
+                "openFile",
+                "openFolder",
+                "pickFilePath",
+                "saveFileAs",
+                "exportPlainTextAs",
+                "ptyPickFolder",
+                "openExternal",
+                "openPath",
+                "revealPath",
+                "showInFileExplorer",
+                "prefetchSpeechModel",
+                "installSpeechPartAsync",
+                "transcribeAudioAsync",
+                "ptyStart",
+                "ptyStartWithOptions",
+            ]
+            .into_iter()
+            .collect();
+
+            for &name in MacRpcMethod::ALL_NAMES {
+                if skip_interactive.contains(name) {
+                    continue;
+                }
+                let resp = call(&state, name, json!([]));
+                let err_msg = resp.error.unwrap_or_default();
+                assert!(
+                    !err_msg.contains("not implemented on macOS yet"),
+                    "manifest method {name} hit fallback arm: {err_msg}"
+                );
+            }
+
+            // Verify init script embeds the exact manifest synchronously before backend_proxy.js.
+            let script = build_init_script();
+            assert!(!script.contains("__SYKI_SUPPORTED_RPC_METHODS__"));
+            assert!(script.contains("__sykiSupportedRpcMethods"));
+            let expected_json = serde_json::to_string(MacRpcMethod::ALL_NAMES).unwrap();
+            assert!(
+                script.contains(&format!("Object.freeze({expected_json})")),
+                "init script must embed frozen manifest JSON"
+            );
         }
     }
 }
