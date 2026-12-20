@@ -7,12 +7,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
 use serde_json::{json, Value};
+use syki_core::notes::{
+    is_sha256_hex, note_payload_from_decoded as loaded_note_to_json_with_sig, save_result_json,
+    save_result_json_with_sig, FolderScanOptions,
+};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse, RuntimeEnv};
+use syki_core::rpc_router::{
+    dispatch_core_rpc, param_bool, param_json_str, param_str, param_str_vec, param_u64,
+    param_value, resolve_search_roots, PlatformRpcHost,
+};
 use syki_core::search::{
     filtered_file_paths_for_roots, normalize_path_key, normalize_path_key_str,
-    scrap_filter_options, scrap_filter_options_for_roots, search_roots_parallel,
-    search_scraps_parallel, upsert_search_cache_file, ScrapFilter, SearchResult,
+    search_roots_parallel, upsert_search_cache_file, ScrapFilter, SearchResult,
 };
 use syki_core::semindex::{
     embed_local_hash, inspect_local_semantic_index_status, invalidate_semantic_freshness_cache,
@@ -24,8 +31,8 @@ use syki_core::semindex::{
 use syki_core::storage::config::{resolve_config_with_defaults, AutoDetectHints};
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
-    normalize_fs_path, ActiveFileWatcher, ConfigStore, DecodedNote, JsonConfigStore, NoteFileStore,
-    ScrapStore, SessionStore, StorageError, TextSignature,
+    normalize_fs_path, ActiveFileWatcher, ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore,
+    SessionStore, StorageError, TextSignature,
 };
 
 use crate::webview_host::HostHandle;
@@ -767,32 +774,7 @@ fn resolve_search_roots_param(
     index: usize,
     default_dir: &Path,
 ) -> Result<Vec<PathBuf>, String> {
-    let raw_roots = param_str_vec(params, index, "roots");
-    let candidates: Vec<PathBuf> = if raw_roots.is_empty() {
-        vec![default_dir.to_path_buf()]
-    } else {
-        let mut parsed = Vec::with_capacity(raw_roots.len());
-        for r in raw_roots {
-            let trimmed = r.trim();
-            if trimmed.is_empty() {
-                parsed.push(default_dir.to_path_buf());
-            } else {
-                let p = PathBuf::from(trimmed);
-                dialogs::validate_local_path(&p)?;
-                parsed.push(p);
-            }
-        }
-        parsed
-    };
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::with_capacity(candidates.len());
-    for root in candidates {
-        let resolved = ScrapStore::resolve_scrap_dir(&root);
-        if seen.insert(normalize_path_key(&resolved)) {
-            out.push(root);
-        }
-    }
-    Ok(out)
+    resolve_search_roots(params, index, default_dir, dialogs::validate_local_path)
 }
 
 fn read_file_stamp(path: &Path) -> Option<FileStamp> {
@@ -1756,249 +1738,10 @@ impl CoreState {
     }
 
     pub fn dispatch(&self, req: &RpcRequest) -> RpcResponse {
+        if let Some(resp) = dispatch_core_rpc(self, req) {
+            return resp;
+        }
         match req.method.as_str() {
-            "getAppVersion" => RpcResponse::ok(&req.id, json!(syki_core::APP_VERSION)),
-            "getAppInfo" => RpcResponse::ok(
-                &req.id,
-                json!({
-                    "version": syki_core::APP_VERSION,
-                    "os": "windows",
-                    "arch": std::env::consts::ARCH,
-                    "dataDir": self.env.data_dir,
-                    "instanceId": self.env.instance_id,
-                    "runtime": "rust-webview2"
-                }),
-            ),
-            "getPlatformCapabilities" => RpcResponse::ok(
-                &req.id,
-                json!({
-                    "os": "win32",
-                    "nativeImeSwitch": true,
-                    "tray": true,
-                    "globalHotkey": true,
-                    "aiOcr": true,
-                    "winrtOcr": false
-                }),
-            ),
-            "uiReady" => {
-                crate::assets::clear_asset_cache();
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "getConfig" => match self.config_store.load_resolved_json() {
-                Ok(raw) => RpcResponse::ok(&req.id, Value::String(raw)),
-                Err(e) => rpc_err_coded(
-                    &req.id,
-                    "CONFIG_LOAD_FAILED",
-                    format!("getConfig failed: {e}"),
-                ),
-            },
-            "saveConfig" => {
-                let Some(cfg) = param_value(&req.params, 0, "config") else {
-                    return rpc_err_coded(
-                        &req.id,
-                        "INVALID_PARAMS",
-                        "saveConfig: missing config payload",
-                    );
-                };
-                let raw = match cfg {
-                    Value::String(s) => s,
-                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
-                };
-                match self.save_config_merged(&raw, None, false) {
-                    Ok(_) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => rpc_err_coded(
-                        &req.id,
-                        "CONFIG_SAVE_FAILED",
-                        format!("saveConfig failed: {e}"),
-                    ),
-                }
-            }
-
-            "getSession" => match self.session_store.load_raw() {
-                Ok(raw) => {
-                    self.record_authorized_note_dirs_from_session_json(&raw);
-                    RpcResponse::ok(&req.id, Value::String(raw))
-                }
-                Err(e) => rpc_err_coded(
-                    &req.id,
-                    "SESSION_LOAD_FAILED",
-                    format!("getSession failed: {e}"),
-                ),
-            },
-            "saveSessionDelta" | "saveSessionDeltaSync" => {
-                let Some(delta) = param_value(&req.params, 0, "delta") else {
-                    return rpc_err_coded(
-                        &req.id,
-                        "INVALID_PARAMS",
-                        "saveSessionDelta: missing delta payload",
-                    );
-                };
-                let raw = match delta {
-                    Value::String(s) => s,
-                    other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
-                };
-                let durability = if req.method == "saveSessionDeltaSync" {
-                    syki_core::storage::SessionSaveDurability::FullSync
-                } else {
-                    syki_core::storage::SessionSaveDurability::Autosave
-                };
-                match self
-                    .session_store
-                    .save_delta_raw_with_durability(&raw, durability)
-                {
-                    Ok(()) => {
-                        let handle_opt = self
-                            .host_handle
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        if let Some(h) = handle_opt {
-                            let preview = self.session_store.load_active_tab_preview(
-                                crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES,
-                            );
-                            h.update_cached_session_preview(preview, self.session_store.path());
-                        }
-                        RpcResponse::ok(&req.id, json!(true))
-                    }
-                    Err(e) => rpc_err_coded(
-                        &req.id,
-                        "SESSION_SAVE_FAILED",
-                        format!("saveSessionDelta failed: {e}"),
-                    ),
-                }
-            }
-
-            "getStartupFile" => {
-                let path_opt = self.startup_file.lock().expect("startup_file mutex").take();
-                match path_opt {
-                    Some(p) if p.is_file() => match self.read_note_fast_and_cache_sig(&p) {
-                        Ok(payload) => {
-                            self.set_active_note_dir_from_file(&p);
-                            RpcResponse::ok(&req.id, payload)
-                        }
-                        Err(e) => {
-                            let msg = format!("getStartupFile failed: {e}");
-                            rpc_err_coded(
-                                &req.id,
-                                classify_file_io_error(&msg, "FILE_READ_FAILED"),
-                                msg,
-                            )
-                        }
-                    },
-                    _ => RpcResponse::ok(&req.id, Value::Null),
-                }
-            }
-
-            "openFile" => match dialogs::pick_open_file(None, None, self.ui_locale()) {
-                Ok(Some(path)) => match self.read_note_fast_and_cache_sig(&path) {
-                    Ok(payload) => {
-                        self.set_active_note_dir_from_file(&path);
-                        RpcResponse::ok(&req.id, payload)
-                    }
-                    Err(e) => {
-                        let msg = format!("openFile read failed: {e}");
-                        rpc_err_coded(
-                            &req.id,
-                            classify_file_io_error(&msg, "FILE_READ_FAILED"),
-                            msg,
-                        )
-                    }
-                },
-                Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
-            },
-
-            "openFolder" => {
-                let requested = param_str(&req.params, 0, "startDir");
-                let start_dir = self.resolve_default_folder_dir(requested.as_deref());
-                match dialogs::pick_folder(None, start_dir.as_deref()) {
-                    Ok(Some(path)) => RpcResponse::ok(&req.id, json!(path.to_string_lossy())),
-                    Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
-                }
-            }
-
-            "scanFolderFiles" => {
-                let dir = param_str(&req.params, 0, "dir").unwrap_or_default();
-                if dir.trim().is_empty() {
-                    return rpc_err_coded(
-                        &req.id,
-                        "FILE_PATH_EMPTY",
-                        "scanFolderFiles: missing dir",
-                    );
-                }
-                let p = Path::new(dir.trim());
-                if let Err(e) = dialogs::validate_local_path(p) {
-                    return RpcResponse::err(&req.id, e);
-                }
-                let entries = scan_folder_entries(p);
-                RpcResponse::ok(&req.id, json!(entries))
-            }
-
-            "readFileByPath" => {
-                let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                if path.trim().is_empty() {
-                    return rpc_err_coded(
-                        &req.id,
-                        "FILE_PATH_EMPTY",
-                        "readFileByPath: missing path",
-                    );
-                }
-                let p = Path::new(path.trim());
-                if let Err(e) = dialogs::validate_local_path(p) {
-                    return RpcResponse::err(&req.id, e);
-                }
-                match self.read_note_fast_and_cache_sig(p) {
-                    Ok(payload) => {
-                        self.set_active_note_dir_from_file(p);
-                        RpcResponse::ok(&req.id, payload)
-                    }
-                    Err(e) => {
-                        let msg = format!("readFileByPath failed: {e}");
-                        rpc_err_coded(
-                            &req.id,
-                            classify_file_io_error(&msg, "FILE_READ_FAILED"),
-                            msg,
-                        )
-                    }
-                }
-            }
-
-            "checkFilesDiskSig" => {
-                let paths = param_str_vec(&req.params, 0, "paths");
-                let mut results =
-                    Vec::with_capacity(paths.len().min(MAX_CHECK_FILES_DISK_SIG_BATCH));
-                for raw_path in paths.into_iter().take(MAX_CHECK_FILES_DISK_SIG_BATCH) {
-                    results.push(self.check_file_disk_sig(&raw_path));
-                }
-                RpcResponse::ok(&req.id, json!(results))
-            }
-
-            "saveFile" => {
-                let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                let content = param_str(&req.params, 1, "content").unwrap_or_default();
-                let encoding =
-                    param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
-                if path.trim().is_empty() {
-                    return rpc_err_coded(&req.id, "FILE_PATH_EMPTY", "saveFile: missing path");
-                }
-                let p = Path::new(path.trim());
-                if let Err(e) = dialogs::validate_local_path(p) {
-                    return RpcResponse::err(&req.id, e);
-                }
-                let path_lock = self.note_path_locks.lock_for(p);
-                let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
-                self.write_note_and_invalidate(
-                    &req.id,
-                    p,
-                    &content,
-                    &encoding,
-                    "saveFile failed",
-                    true,
-                )
-            }
-
             "appendEditLedger" => {
                 if !self.edit_ledger_enabled.load(AtomicOrdering::Acquire) {
                     return RpcResponse::ok(
@@ -2157,149 +1900,6 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!({ "saved": true }))
             }
 
-            "saveFileChecked" | "saveFileCheckedAsync" => {
-                let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                let content = param_str(&req.params, 1, "content").unwrap_or_default();
-                let encoding =
-                    param_str(&req.params, 2, "encoding").unwrap_or_else(|| "UTF-8".into());
-                let expect_sig = param_str(&req.params, 3, "expectSig").unwrap_or_default();
-                if path.trim().is_empty() {
-                    return rpc_err_coded(
-                        &req.id,
-                        "FILE_PATH_EMPTY",
-                        "saveFileChecked: missing path",
-                    );
-                }
-                let p = Path::new(path.trim());
-                if let Err(e) = dialogs::validate_local_path(p) {
-                    return RpcResponse::err(&req.id, e);
-                }
-                let path_lock = self.note_path_locks.lock_for(p);
-                let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
-                let expected = expect_sig.trim();
-                if !expected.is_empty() {
-                    match std::fs::metadata(p) {
-                        Ok(meta) => {
-                            let stamp = FileStamp {
-                                len: meta.len(),
-                                modified: meta.modified().ok(),
-                            };
-                            let path_key = normalize_path_key(p);
-                            let cached_sig = if !meta.is_dir() && stamp.modified.is_some() {
-                                let mut guard =
-                                    self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
-                                guard.get_and_touch(&path_key, &stamp)
-                            } else {
-                                None
-                            };
-                            let (existing_cyrb, raw_bytes) = match cached_sig {
-                                Some(sig) => (sig, None),
-                                None => match std::fs::read(p) {
-                                    Ok(raw) => {
-                                        #[cfg(test)]
-                                        self.disk_sig_reads
-                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                        let (decoded, _) = NoteFileStore::decode_bytes(&raw);
-                                        let sig = cyrb53_utf16_sig(&decoded);
-                                        if stamp.modified.is_some() {
-                                            let mut guard = self
-                                                .disk_sig_cache
-                                                .lock()
-                                                .expect("disk_sig_cache mutex");
-                                            guard.insert(path_key, stamp, sig.clone());
-                                        }
-                                        (sig, Some(raw))
-                                    }
-                                    Err(e) => {
-                                        let storage_err = StorageError::from(e);
-                                        let raw_msg =
-                                            format!("saveFileChecked read failed: {storage_err}");
-                                        let msg = format_save_error_for_path(
-                                            "saveFileChecked read failed",
-                                            &storage_err,
-                                            p,
-                                        );
-                                        return rpc_err_coded(
-                                            &req.id,
-                                            classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
-                                            msg,
-                                        );
-                                    }
-                                },
-                            };
-                            let matches_cyrb = existing_cyrb.eq_ignore_ascii_case(expected);
-                            let matches_sha = if !matches_cyrb && is_sha256_hex(expected) {
-                                let raw_for_sha = match raw_bytes {
-                                    Some(raw) => Ok(raw),
-                                    None => std::fs::read(p).inspect(|_| {
-                                        #[cfg(test)]
-                                        self.disk_sig_reads
-                                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                    }),
-                                };
-                                match raw_for_sha {
-                                    Ok(raw) => TextSignature::from_bytes(&raw)
-                                        .sha256_hex
-                                        .eq_ignore_ascii_case(expected),
-                                    Err(e) => {
-                                        let storage_err = StorageError::from(e);
-                                        let raw_msg =
-                                            format!("saveFileChecked read failed: {storage_err}");
-                                        let msg = format_save_error_for_path(
-                                            "saveFileChecked read failed",
-                                            &storage_err,
-                                            p,
-                                        );
-                                        return rpc_err_coded(
-                                            &req.id,
-                                            classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
-                                            msg,
-                                        );
-                                    }
-                                }
-                            } else {
-                                false
-                            };
-                            if !matches_cyrb && !matches_sha {
-                                return RpcResponse::ok(
-                                    &req.id,
-                                    json!({
-                                        "path": p.to_string_lossy(),
-                                        "title": file_title(p),
-                                        "success": false,
-                                        "conflict": true,
-                                        "sig": existing_cyrb
-                                    }),
-                                );
-                            }
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                        Err(e) => {
-                            let storage_err = StorageError::from(e);
-                            let raw_msg = format!("saveFileChecked read failed: {storage_err}");
-                            let msg = format_save_error_for_path(
-                                "saveFileChecked read failed",
-                                &storage_err,
-                                p,
-                            );
-                            return rpc_err_coded(
-                                &req.id,
-                                classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
-                                msg,
-                            );
-                        }
-                    }
-                }
-                self.write_note_and_invalidate(
-                    &req.id,
-                    p,
-                    &content,
-                    &encoding,
-                    "saveFileChecked write failed",
-                    true,
-                )
-            }
-
             "saveFileAs" => {
                 let content = param_str(&req.params, 0, "content").unwrap_or_default();
                 let encoding =
@@ -2427,61 +2027,6 @@ impl CoreState {
                     })
                     .unwrap_or_default();
                 RpcResponse::ok(&req.id, json!(paths))
-            }
-
-            "watchActiveFile" => {
-                let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                if path.trim().is_empty() {
-                    return RpcResponse::err(&req.id, "watchActiveFile: missing path");
-                }
-                let watch_path = Path::new(path.trim());
-                if let Err(e) = dialogs::validate_local_path(watch_path) {
-                    return RpcResponse::err(&req.id, e);
-                }
-                if let Err(e) = self.ensure_watcher_and_watch(watch_path) {
-                    return RpcResponse::err(&req.id, format!("watchActiveFile failed: {e}"));
-                }
-                self.set_active_note_dir_from_file(watch_path);
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "unwatchActiveFile" => {
-                let guard = self.watcher.lock().expect("watcher mutex");
-                if let Some(w) = guard.as_ref() {
-                    let _ = w.unwatch();
-                }
-                self.clear_active_note_dir();
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "openExternal" => {
-                let url = param_str(&req.params, 0, "url").unwrap_or_default();
-                match dialogs::open_external_url(&url) {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
-            }
-
-            "openPath" => {
-                let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
-                match resolve_anchor_path(&path, &note_dir)
-                    .and_then(|resolved| dialogs::open_path_in_shell(&resolved))
-                {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
-            }
-
-            "revealPath" | "showInFileExplorer" => {
-                let path = param_str(&req.params, 0, "path").unwrap_or_default();
-                let note_dir = param_str(&req.params, 1, "noteDir").unwrap_or_default();
-                match resolve_anchor_path(&path, &note_dir)
-                    .and_then(|resolved| dialogs::reveal_in_explorer(&resolved))
-                {
-                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                    Err(e) => RpcResponse::err(&req.id, e),
-                }
             }
 
             "saveAsset" => {
@@ -2698,48 +2243,6 @@ impl CoreState {
                         RpcResponse::err_with_detail(&req.id, e, detail)
                     }
                 }
-            }
-
-            "getScrapDir" => {
-                let dir = ScrapStore::resolve_scrap_dir(&self.config_store.scrap_dir());
-                RpcResponse::ok(&req.id, json!(dir.to_string_lossy()))
-            }
-
-            "searchScraps" => {
-                let query = param_str(&req.params, 0, "query").unwrap_or_default();
-                let limit = param_u64(&req.params, 1, "maxResults").unwrap_or(100) as usize;
-                let filter_raw = param_str(&req.params, 2, "filter")
-                    .or_else(|| param_value(&req.params, 2, "filter").map(|v| v.to_string()))
-                    .unwrap_or_default();
-                let filter = match ScrapFilter::parse(&filter_raw) {
-                    Ok(f) => f,
-                    Err(e) => return RpcResponse::err(&req.id, e),
-                };
-                let default_dir = self.config_store.scrap_dir();
-                let roots = match resolve_search_roots_param(&req.params, 3, &default_dir) {
-                    Ok(roots) => roots,
-                    Err(e) => return RpcResponse::err(&req.id, e),
-                };
-                let results = if roots.len() == 1 {
-                    search_scraps_parallel(&roots[0], &query, limit, &filter)
-                } else {
-                    search_roots_parallel(&roots, &query, limit, &filter)
-                };
-                RpcResponse::ok(&req.id, serde_json::to_value(results).unwrap_or(json!([])))
-            }
-
-            "scrapFilterOptions" => {
-                let default_dir = self.config_store.scrap_dir();
-                let roots = match resolve_search_roots_param(&req.params, 0, &default_dir) {
-                    Ok(roots) => roots,
-                    Err(e) => return RpcResponse::err(&req.id, e),
-                };
-                let opts = if roots.len() == 1 {
-                    scrap_filter_options(&roots[0])
-                } else {
-                    scrap_filter_options_for_roots(&roots)
-                };
-                RpcResponse::ok(&req.id, serde_json::to_value(opts).unwrap_or(json!({})))
             }
 
             "semanticStatus" => {
@@ -3020,41 +2523,6 @@ impl CoreState {
                         "leftOut": 0
                     }),
                 )
-            }
-
-            "trimMemory" => {
-                self.evict_caches();
-                host_lifecycle::trim_working_set_async();
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "minimizeWindow" => {
-                if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
-                    h.minimize();
-                }
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "toggleMaximize" | "toggleFullscreen" => {
-                if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
-                    h.toggle_maximize();
-                }
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "closeWindow" => {
-                if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
-                    h.hide_to_tray();
-                }
-                RpcResponse::ok(&req.id, json!(true))
-            }
-
-            "forceQuit" => {
-                self.pty_mgr.close_all();
-                if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
-                    h.force_quit();
-                }
-                RpcResponse::ok(&req.id, json!(true))
             }
 
             "openQuickCapture" => {
@@ -3866,9 +3334,6 @@ impl CoreState {
                 RpcResponse::ok(&req.id, json!(true))
             }
 
-            "getAvailableSkillsJSON" => RpcResponse::ok(&req.id, json!("[]")),
-            "getSkillInstruction" => RpcResponse::ok(&req.id, json!("")),
-
             "ptyAvailablePresets" => {
                 RpcResponse::ok(&req.id, json!(pty::available_presets().to_string()))
             }
@@ -4321,17 +3786,322 @@ impl CoreState {
     }
 }
 
-fn param_value(params: &Value, idx: usize, key: &str) -> Option<Value> {
-    match params {
-        Value::Array(arr) => arr.get(idx).cloned(),
-        Value::Object(map) => map.get(key).cloned().or_else(|| {
-            if idx == 0 && !map.is_empty() {
-                Some(Value::Object(map.clone()))
-            } else {
-                None
+const WIN_FOLDER_SCAN_SKIP_DIRS: &[&str] = &["node_modules", "target", "dist", "build"];
+
+const WIN_FOLDER_SCAN_OPTIONS: FolderScanOptions<'static> = FolderScanOptions {
+    max_depth: 6,
+    max_entries: 500,
+    snippet_chars: 120,
+    skip_dirs: WIN_FOLDER_SCAN_SKIP_DIRS,
+};
+
+impl PlatformRpcHost for CoreState {
+    fn config_store(&self) -> &JsonConfigStore {
+        &self.config_store
+    }
+
+    fn session_store(&self) -> &SessionStore {
+        &self.session_store
+    }
+
+    fn app_info(&self) -> Value {
+        json!({
+            "version": syki_core::APP_VERSION,
+            "os": "windows",
+            "arch": std::env::consts::ARCH,
+            "dataDir": self.env.data_dir,
+            "instanceId": self.env.instance_id,
+            "runtime": "rust-webview2"
+        })
+    }
+
+    fn platform_capabilities(&self) -> Value {
+        json!({
+            "os": "win32",
+            "nativeImeSwitch": true,
+            "tray": true,
+            "globalHotkey": true,
+            "aiOcr": true,
+            "winrtOcr": false
+        })
+    }
+
+    fn on_ui_ready(&self) {
+        crate::assets::clear_asset_cache();
+    }
+
+    fn trim_memory(&self, id: &str) -> RpcResponse {
+        self.evict_caches();
+        host_lifecycle::trim_working_set_async();
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn save_config(&self, raw: &str) -> Result<(), StorageError> {
+        self.save_config_merged(raw, None, false).map(|_| ())
+    }
+
+    fn on_session_loaded(&self, raw: &str) {
+        self.record_authorized_note_dirs_from_session_json(raw);
+    }
+
+    fn on_session_saved(&self) {
+        let handle_opt = self
+            .host_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = handle_opt {
+            let preview = self
+                .session_store
+                .load_active_tab_preview(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
+            h.update_cached_session_preview(preview, self.session_store.path());
+        }
+    }
+
+    fn take_startup_file(&self) -> Option<PathBuf> {
+        self.startup_file.lock().expect("startup_file mutex").take()
+    }
+
+    fn pick_open_file(&self) -> Result<Option<PathBuf>, String> {
+        dialogs::pick_open_file(None, None, self.ui_locale())
+    }
+
+    fn pick_folder(&self, start_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
+        let resolved = self.resolve_default_folder_dir(start_dir);
+        dialogs::pick_folder(None, resolved.as_deref())
+    }
+
+    fn validate_local_path(&self, path: &Path) -> Result<(), String> {
+        dialogs::validate_local_path(path)
+    }
+
+    fn folder_scan_options(&self) -> FolderScanOptions<'static> {
+        WIN_FOLDER_SCAN_OPTIONS.clone()
+    }
+
+    fn read_note_payload(&self, path: &Path) -> Result<Value, StorageError> {
+        self.read_note_fast_and_cache_sig(path)
+    }
+
+    fn on_note_opened(&self, path: &Path) {
+        self.set_active_note_dir_from_file(path);
+    }
+
+    fn max_disk_sig_batch(&self) -> Option<usize> {
+        Some(MAX_CHECK_FILES_DISK_SIG_BATCH)
+    }
+
+    fn check_file_disk_sig(&self, raw_path: &str) -> Value {
+        CoreState::check_file_disk_sig(self, raw_path)
+    }
+
+    fn save_note(
+        &self,
+        id: &str,
+        p: &Path,
+        content: &str,
+        encoding: &str,
+        expected_sig: Option<&str>,
+        err_prefix: &str,
+    ) -> RpcResponse {
+        let path_lock = self.note_path_locks.lock_for(p);
+        let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let expected = expected_sig.unwrap_or("").trim();
+        if !expected.is_empty() {
+            match std::fs::metadata(p) {
+                Ok(meta) => {
+                    let stamp = FileStamp {
+                        len: meta.len(),
+                        modified: meta.modified().ok(),
+                    };
+                    let path_key = normalize_path_key(p);
+                    let cached_sig = if !meta.is_dir() && stamp.modified.is_some() {
+                        let mut guard = self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                        guard.get_and_touch(&path_key, &stamp)
+                    } else {
+                        None
+                    };
+                    let (existing_cyrb, raw_bytes) = match cached_sig {
+                        Some(sig) => (sig, None),
+                        None => match std::fs::read(p) {
+                            Ok(raw) => {
+                                #[cfg(test)]
+                                self.disk_sig_reads
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                let (decoded, _) = NoteFileStore::decode_bytes(&raw);
+                                let sig = cyrb53_utf16_sig(&decoded);
+                                if stamp.modified.is_some() {
+                                    let mut guard =
+                                        self.disk_sig_cache.lock().expect("disk_sig_cache mutex");
+                                    guard.insert(path_key, stamp, sig.clone());
+                                }
+                                (sig, Some(raw))
+                            }
+                            Err(e) => {
+                                let storage_err = StorageError::from(e);
+                                let raw_msg = format!("saveFileChecked read failed: {storage_err}");
+                                let msg = format_save_error_for_path(
+                                    "saveFileChecked read failed",
+                                    &storage_err,
+                                    p,
+                                );
+                                return rpc_err_coded(
+                                    id,
+                                    classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
+                                    msg,
+                                );
+                            }
+                        },
+                    };
+                    let matches_cyrb = existing_cyrb.eq_ignore_ascii_case(expected);
+                    let matches_sha = if !matches_cyrb && is_sha256_hex(expected) {
+                        let raw_for_sha = match raw_bytes {
+                            Some(raw) => Ok(raw),
+                            None => std::fs::read(p).inspect(|_| {
+                                #[cfg(test)]
+                                self.disk_sig_reads
+                                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            }),
+                        };
+                        match raw_for_sha {
+                            Ok(raw) => TextSignature::from_bytes(&raw)
+                                .sha256_hex
+                                .eq_ignore_ascii_case(expected),
+                            Err(e) => {
+                                let storage_err = StorageError::from(e);
+                                let raw_msg = format!("saveFileChecked read failed: {storage_err}");
+                                let msg = format_save_error_for_path(
+                                    "saveFileChecked read failed",
+                                    &storage_err,
+                                    p,
+                                );
+                                return rpc_err_coded(
+                                    id,
+                                    classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
+                                    msg,
+                                );
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    if !matches_cyrb && !matches_sha {
+                        return RpcResponse::ok(
+                            id,
+                            save_result_json_with_sig(p, existing_cyrb, true),
+                        );
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => {
+                    let storage_err = StorageError::from(e);
+                    let raw_msg = format!("saveFileChecked read failed: {storage_err}");
+                    let msg =
+                        format_save_error_for_path("saveFileChecked read failed", &storage_err, p);
+                    return rpc_err_coded(
+                        id,
+                        classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
+                        msg,
+                    );
+                }
             }
-        }),
-        _ => None,
+        }
+        self.write_note_and_invalidate(id, p, content, encoding, err_prefix, true)
+    }
+
+    fn watch_active_file(&self, id: &str, params: &Value) -> RpcResponse {
+        let path = param_str(params, 0, "path").unwrap_or_default();
+        if path.trim().is_empty() {
+            return RpcResponse::err(id, "watchActiveFile: missing path");
+        }
+        let watch_path = Path::new(path.trim());
+        if let Err(e) = dialogs::validate_local_path(watch_path) {
+            return RpcResponse::err(id, e);
+        }
+        if let Err(e) = self.ensure_watcher_and_watch(watch_path) {
+            return RpcResponse::err(id, format!("watchActiveFile failed: {e}"));
+        }
+        self.set_active_note_dir_from_file(watch_path);
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn unwatch_active_file(&self, id: &str) -> RpcResponse {
+        let guard = self.watcher.lock().expect("watcher mutex");
+        if let Some(w) = guard.as_ref() {
+            let _ = w.unwatch();
+        }
+        self.clear_active_note_dir();
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn open_external(&self, id: &str, url: &str) -> RpcResponse {
+        match dialogs::open_external_url(url) {
+            Ok(()) => RpcResponse::ok(id, json!(true)),
+            Err(e) => RpcResponse::err(id, e),
+        }
+    }
+
+    fn open_path(&self, id: &str, path: &str, note_dir: &str) -> RpcResponse {
+        match resolve_anchor_path(path, note_dir)
+            .and_then(|resolved| dialogs::open_path_in_shell(&resolved))
+        {
+            Ok(()) => RpcResponse::ok(id, json!(true)),
+            Err(e) => RpcResponse::err(id, e),
+        }
+    }
+
+    fn reveal_path(&self, id: &str, path: &str, note_dir: &str) -> RpcResponse {
+        match resolve_anchor_path(path, note_dir)
+            .and_then(|resolved| dialogs::reveal_in_explorer(&resolved))
+        {
+            Ok(()) => RpcResponse::ok(id, json!(true)),
+            Err(e) => RpcResponse::err(id, e),
+        }
+    }
+
+    fn minimize_window(&self, id: &str) -> RpcResponse {
+        if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
+            h.minimize();
+        }
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn toggle_maximize(&self, id: &str) -> RpcResponse {
+        if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
+            h.toggle_maximize();
+        }
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn toggle_fullscreen(&self, id: &str) -> RpcResponse {
+        if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
+            h.toggle_maximize();
+        }
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn close_window(&self, id: &str) -> RpcResponse {
+        if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
+            h.hide_to_tray();
+        }
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn force_quit(&self, id: &str) -> RpcResponse {
+        self.pty_mgr.close_all();
+        if let Some(h) = self.host_handle.lock().expect("host_handle mutex").as_ref() {
+            h.force_quit();
+        }
+        RpcResponse::ok(id, json!(true))
+    }
+
+    fn format_coded_error(&self, id: &str, code: &str, message: String) -> RpcResponse {
+        rpc_err_coded(id, code, message)
+    }
+
+    fn format_file_read_error(&self, id: &str, prefix: &str, err: &StorageError) -> RpcResponse {
+        let msg = format!("{prefix}: {err}");
+        rpc_err_coded(id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
     }
 }
 
@@ -4369,39 +4139,6 @@ fn resolve_anchor_path(raw: &str, note_dir: &str) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
-fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
-    match params {
-        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_str()).map(str::to_string),
-        Value::Object(map) => map.get(key).and_then(|v| v.as_str()).map(str::to_string),
-        _ => None,
-    }
-}
-
-fn param_u64(params: &Value, idx: usize, key: &str) -> Option<u64> {
-    match params {
-        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_u64()),
-        Value::Object(map) => map.get(key).and_then(|v| v.as_u64()),
-        _ => None,
-    }
-}
-
-fn param_bool(params: &Value, idx: usize, key: &str) -> Option<bool> {
-    match params {
-        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_bool()),
-        Value::Object(map) => map.get(key).and_then(|v| v.as_bool()),
-        _ => None,
-    }
-}
-
-fn param_json_str(params: &Value, idx: usize, key: &str) -> Option<String> {
-    let val = param_value(params, idx, key)?;
-    match val {
-        Value::String(s) => Some(s),
-        Value::Null => None,
-        other => serde_json::to_string(&other).ok(),
-    }
-}
-
 fn param_decision_choices(params: &Value, idx: usize, key: &str) -> Vec<llm::DecisionChoice> {
     let Some(val) = param_value(params, idx, key) else {
         return Vec::new();
@@ -4409,20 +4146,6 @@ fn param_decision_choices(params: &Value, idx: usize, key: &str) -> Vec<llm::Dec
     match val {
         Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
         Value::Array(_) => serde_json::from_value(val).unwrap_or_default(),
-        _ => Vec::new(),
-    }
-}
-
-fn param_str_vec(params: &Value, idx: usize, key: &str) -> Vec<String> {
-    let Some(val) = param_value(params, idx, key) else {
-        return Vec::new();
-    };
-    match val {
-        Value::Array(arr) => arr
-            .into_iter()
-            .filter_map(|v| v.as_str().map(|s| s.to_string()))
-            .collect(),
-        Value::String(s) => serde_json::from_str(&s).unwrap_or_default(),
         _ => Vec::new(),
     }
 }
@@ -4525,41 +4248,6 @@ fn sendto_cmd_path() -> Option<PathBuf> {
     )
 }
 
-fn file_title(path: &Path) -> String {
-    path.file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("untitled.md")
-        .to_string()
-}
-
-fn loaded_note_to_json_with_sig(loaded: &DecodedNote, sig: String) -> Value {
-    json!({
-        "path": loaded.path.to_string_lossy(),
-        "title": file_title(&loaded.path),
-        "content": loaded.content,
-        "encoding": loaded.encoding_name,
-        "sig": sig
-    })
-}
-
-fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn save_result_json_with_sig(path: &Path, sig: String, conflict: bool) -> Value {
-    json!({
-        "path": path.to_string_lossy(),
-        "title": file_title(path),
-        "success": !conflict,
-        "conflict": conflict,
-        "sig": sig
-    })
-}
-
-fn save_result_json(path: &Path, content: &str, conflict: bool) -> Value {
-    save_result_json_with_sig(path, cyrb53_utf16_sig(content), conflict)
-}
-
 fn parse_export_plain_text_params(params: &Value) -> (String, String, Option<String>) {
     let content = param_str(params, 0, "content").unwrap_or_default();
     let encoding = param_str(params, 1, "encoding")
@@ -4656,71 +4344,9 @@ fn resolve_dropped_file_in_dirs(name: &str, size: u64, dirs_raw: &str) -> String
     String::new()
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FolderEntry {
-    path: String,
-    rel_path: String,
-    title: String,
-    snippet: String,
-}
-
-fn scan_folder_entries(root: &Path) -> Vec<FolderEntry> {
-    let mut out = Vec::new();
-    if !root.is_dir() {
-        return out;
-    }
-    scan_dir_recursive(root, root, 0, &mut out);
-    out.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    out
-}
-
-fn scan_dir_recursive(root: &Path, current: &Path, depth: usize, out: &mut Vec<FolderEntry>) {
-    if depth > 6 || out.len() >= 500 {
-        return;
-    }
-    let Ok(rd) = std::fs::read_dir(current) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        if out.len() >= 500 {
-            break;
-        }
-        let path = entry.path();
-        let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if name_str.starts_with('.')
-            || matches!(
-                name_str.as_ref(),
-                "node_modules" | "target" | "dist" | "build"
-            )
-        {
-            continue;
-        }
-        if path.is_dir() {
-            scan_dir_recursive(root, &path, depth + 1, out);
-        } else if path.is_file() && is_note_extension(&path) {
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let snippet = NoteFileStore::read_note_snippet(&path, 120).unwrap_or_default();
-            out.push(FolderEntry {
-                path: path.to_string_lossy().into_owned(),
-                rel_path: rel,
-                title: file_title(&path),
-                snippet,
-            });
-        }
-    }
-}
-
-fn is_note_extension(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .map(|e| matches!(e.to_ascii_lowercase().as_str(), "md" | "markdown" | "txt"))
-        .unwrap_or(false)
+#[cfg(test)]
+fn scan_folder_entries(root: &Path) -> Vec<syki_core::notes::FolderEntry> {
+    syki_core::notes::scan_folder_entries(root, &WIN_FOLDER_SCAN_OPTIONS)
 }
 
 #[cfg(test)]

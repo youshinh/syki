@@ -25,12 +25,13 @@ mod mac {
     use std::sync::{Arc, Mutex};
 
     use serde_json::{json, Value};
+    use syki_core::mime::mime_type_for_path;
+    use syki_core::notes::{save_note_checked, FolderScanOptions, DEFAULT_SCAN_SKIP_DIRS};
     use syki_core::rpc::{RpcRequest, RpcResponse, RuntimeEnv};
-    use syki_core::search::{scrap_filter_options, search_scraps_parallel, ScrapFilter};
-    use syki_core::storage::note::cyrb53_utf16_sig;
-    use syki_core::storage::{
-        ConfigStore, JsonConfigStore, NoteFileStore, SessionSaveDurability, SessionStore,
+    use syki_core::rpc_router::{
+        dispatch_core_rpc, param_str as rpc_param_str, param_u64 as rpc_param_u64, PlatformRpcHost,
     };
+    use syki_core::storage::{JsonConfigStore, SessionStore};
     use syki_core::APP_VERSION;
     use tao::event::{Event, WindowEvent};
     use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -353,33 +354,6 @@ mod mac {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../frontend")
     }
 
-    fn mime_type_for_path(path: &Path) -> &'static str {
-        match path
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "html" | "htm" => "text/html; charset=utf-8",
-            "js" | "mjs" => "text/javascript; charset=utf-8",
-            "css" => "text/css; charset=utf-8",
-            "json" => "application/json; charset=utf-8",
-            "svg" => "image/svg+xml",
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "webp" => "image/webp",
-            "gif" => "image/gif",
-            "ico" => "image/x-icon",
-            "woff2" => "font/woff2",
-            "woff" => "font/woff",
-            "ttf" => "font/ttf",
-            "wasm" => "application/wasm",
-            "txt" | "md" => "text/plain; charset=utf-8",
-            _ => "application/octet-stream",
-        }
-    }
-
     fn serve_frontend_asset(frontend_root: &Path, uri_path: &str) -> Response<Cow<'static, [u8]>> {
         let trimmed = uri_path.trim_start_matches('/');
         let rel = if trimmed.is_empty() {
@@ -418,40 +392,8 @@ mod mac {
         }
     }
 
-    fn param_at(params: &Value, idx: usize) -> Option<&Value> {
-        params.as_array().and_then(|a| a.get(idx))
-    }
-
     fn param_str(params: &Value, idx: usize) -> String {
-        param_at(params, idx)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    }
-
-    fn param_json_string(params: &Value, idx: usize) -> Result<String, String> {
-        match param_at(params, idx) {
-            Some(Value::String(s)) => Ok(s.clone()),
-            Some(other) => serde_json::to_string(other).map_err(|e| e.to_string()),
-            None => Err("missing JSON parameter".to_string()),
-        }
-    }
-
-    fn note_payload_from_path(path: &Path) -> Result<Value, String> {
-        let decoded = NoteFileStore::read_note_fast(path).map_err(|e| e.to_string())?;
-        let sig = cyrb53_utf16_sig(&decoded.content);
-        let title = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("Untitled.md")
-            .to_string();
-        Ok(json!({
-            "path": path.to_string_lossy(),
-            "title": title,
-            "content": decoded.content,
-            "encoding": decoded.encoding_name,
-            "sig": sig,
-        }))
+        rpc_param_str(params, idx, "").unwrap_or_default()
     }
 
     fn osascript(script: &str) -> Option<String> {
@@ -475,187 +417,120 @@ mod mac {
         s.replace('\\', "\\\\").replace('"', "\\\"")
     }
 
-    fn scan_folder_recursive(root: &Path, dir: &Path, out: &mut Vec<Value>, limit: usize) {
-        if out.len() >= limit {
-            return;
+    impl PlatformRpcHost for MacCoreState {
+        fn config_store(&self) -> &JsonConfigStore {
+            &self.config
         }
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-        paths.sort();
 
-        for path in paths {
-            if out.len() >= limit {
-                return;
-            }
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with('.') {
-                continue;
-            }
-            if path.is_dir() {
-                if matches!(
-                    name,
-                    "node_modules" | "target" | "dist" | "build" | "__pycache__"
-                ) {
-                    continue;
-                }
-                scan_folder_recursive(root, &path, out, limit);
-                continue;
-            }
-            let ext = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            if !matches!(ext.as_str(), "md" | "markdown" | "txt") {
-                continue;
-            }
-            let rel = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .into_owned();
-            let snippet = NoteFileStore::read_note_snippet(&path, 80).unwrap_or_default();
-            out.push(json!({
-                "path": path.to_string_lossy(),
-                "relPath": rel,
-                "title": name,
-                "snippet": snippet,
-            }));
+        fn session_store(&self) -> &SessionStore {
+            &self.session
         }
-    }
 
-    fn save_note_checked(
-        path_str: &str,
-        content: &str,
-        encoding: &str,
-        expected_sig: &str,
-    ) -> Result<Value, String> {
-        let path = Path::new(path_str);
-        if path_str.trim().is_empty() {
-            return Err("empty file path".to_string());
-        }
-        if !expected_sig.is_empty() && path.exists() {
-            if let Ok(existing) = NoteFileStore::read_note_fast(path) {
-                let current_sig = cyrb53_utf16_sig(&existing.content);
-                if current_sig != expected_sig {
-                    let title = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("")
-                        .to_string();
-                    return Ok(json!({
-                        "path": path_str,
-                        "title": title,
-                        "success": false,
-                        "conflict": true,
-                        "sig": current_sig,
-                    }));
-                }
-            }
-        }
-        let enc = if encoding.trim().is_empty() {
-            "UTF-8"
-        } else {
-            encoding
-        };
-        NoteFileStore::write_atomic_no_sig(path, content, enc).map_err(|e| e.to_string())?;
-        let new_sig = cyrb53_utf16_sig(content);
-        let title = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string();
-        Ok(json!({
-            "path": path_str,
-            "title": title,
-            "success": true,
-            "conflict": false,
-            "sig": new_sig,
-        }))
-    }
-
-    fn handle_rpc(state: &MacCoreState, req: RpcRequest) -> RpcResponse {
-        let id = req.id.clone();
-        let params = &req.params;
-
-        let res: Result<Value, String> = match req.method.as_str() {
-            "getAppVersion" => Ok(json!(APP_VERSION)),
-            "getAppInfo" => Ok(json!({
+        fn app_info(&self) -> Value {
+            json!({
                 "version": APP_VERSION,
                 "os": "darwin",
                 "arch": std::env::consts::ARCH,
-                "dataDir": state.env.data_dir.to_string_lossy(),
-                "instanceId": state.env.instance_id,
+                "dataDir": self.env.data_dir.to_string_lossy(),
+                "instanceId": self.env.instance_id,
                 "runtime": "rust-wkwebview",
-            })),
-            "getPlatformCapabilities" => Ok(json!({
+            })
+        }
+
+        fn platform_capabilities(&self) -> Value {
+            json!({
                 "os": "darwin",
                 "nativeImeSwitch": false,
                 "tray": false,
                 "globalHotkey": false,
                 "aiOcr": false,
                 "winrtOcr": false,
-            })),
-            "uiReady" => Ok(json!(true)),
-            "trimMemory" => Ok(json!(true)),
+            })
+        }
 
-            "getConfig" => state
-                .config
-                .load_resolved_json()
-                .map(Value::String)
-                .map_err(|e| e.to_string()),
-            "saveConfig" => param_json_string(params, 0)
-                .and_then(|raw| state.config.merge_save_raw(&raw).map_err(|e| e.to_string()))
-                .map(|_| json!(true)),
+        fn take_startup_file(&self) -> Option<PathBuf> {
+            std::env::args().nth(1).map(PathBuf::from)
+        }
 
-            "getSession" => state
-                .session
-                .load_raw()
-                .map(Value::String)
-                .map_err(|e| e.to_string()),
-            "saveSessionDelta" => param_json_string(params, 0)
-                .and_then(|raw| {
-                    state
-                        .session
-                        .save_delta_raw_with_durability(&raw, SessionSaveDurability::Autosave)
-                        .map_err(|e| e.to_string())
-                })
-                .map(|_| json!(true)),
-            "saveSessionDeltaSync" => param_json_string(params, 0)
-                .and_then(|raw| {
-                    state
-                        .session
-                        .save_delta_raw_with_durability(&raw, SessionSaveDurability::FullSync)
-                        .map_err(|e| e.to_string())
-                })
-                .map(|_| json!(true)),
+        fn pick_open_file(&self) -> Result<Option<PathBuf>, String> {
+            let script = r#"POSIX path of (choose file with prompt "Open note file")"#;
+            Ok(osascript(script).map(PathBuf::from))
+        }
 
-            "getStartupFile" => {
-                if let Some(arg) = std::env::args().nth(1) {
-                    let p = PathBuf::from(arg);
-                    if p.is_file() {
-                        note_payload_from_path(&p)
-                    } else {
-                        Ok(Value::Null)
-                    }
-                } else {
-                    Ok(Value::Null)
-                }
+        fn pick_folder(&self, _start_dir: Option<&str>) -> Result<Option<PathBuf>, String> {
+            let script = r#"POSIX path of (choose folder with prompt "Open folder")"#;
+            Ok(osascript(script).map(PathBuf::from))
+        }
+
+        fn folder_scan_options(&self) -> FolderScanOptions<'static> {
+            FolderScanOptions {
+                max_depth: 6,
+                max_entries: 500,
+                snippet_chars: 80,
+                skip_dirs: DEFAULT_SCAN_SKIP_DIRS,
             }
+        }
 
-            "openFile" => {
-                let script = r#"POSIX path of (choose file with prompt "Open note file")"#;
-                match osascript(script) {
-                    Some(p) => note_payload_from_path(Path::new(&p)),
-                    None => Ok(Value::Null),
-                }
+        fn allow_empty_scan_dir(&self) -> bool {
+            true
+        }
+
+        fn open_external(&self, id: &str, url: &str) -> RpcResponse {
+            if !url.is_empty() {
+                let _ = Command::new("open").arg(url).spawn();
             }
-            "openFolder" => {
-                let script = r#"POSIX path of (choose folder with prompt "Open folder")"#;
-                Ok(osascript(script).map(Value::String).unwrap_or(Value::Null))
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn open_path(&self, id: &str, path: &str, _note_dir: &str) -> RpcResponse {
+            if !path.is_empty() {
+                let _ = Command::new("open").arg(path).spawn();
             }
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn reveal_path(&self, id: &str, path: &str, _note_dir: &str) -> RpcResponse {
+            if !path.is_empty() {
+                let _ = Command::new("open").arg("-R").arg(path).spawn();
+            }
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn minimize_window(&self, id: &str) -> RpcResponse {
+            self.send_window_action(WindowAction::Minimize);
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn toggle_maximize(&self, id: &str) -> RpcResponse {
+            self.send_window_action(WindowAction::ToggleMaximize);
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn toggle_fullscreen(&self, id: &str) -> RpcResponse {
+            self.send_window_action(WindowAction::ToggleFullscreen);
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn close_window(&self, id: &str) -> RpcResponse {
+            self.send_window_action(WindowAction::Close);
+            RpcResponse::ok(id, json!(true))
+        }
+
+        fn force_quit(&self, id: &str) -> RpcResponse {
+            self.send_window_action(WindowAction::Close);
+            RpcResponse::ok(id, json!(true))
+        }
+    }
+
+    fn handle_rpc(state: &MacCoreState, req: RpcRequest) -> RpcResponse {
+        if let Some(resp) = dispatch_core_rpc(state, &req) {
+            return resp;
+        }
+
+        let id = req.id.clone();
+        let params = &req.params;
+
+        let res: Result<Value, String> = match req.method.as_str() {
             "pickFilePath" => {
                 let prompt = escape_applescript_str(&param_str(params, 0));
                 let script = if prompt.is_empty() {
@@ -664,55 +539,6 @@ mod mac {
                     format!(r#"POSIX path of (choose file with prompt "{prompt}")"#)
                 };
                 Ok(osascript(&script).map(Value::String).unwrap_or(Value::Null))
-            }
-            "scanFolderFiles" => {
-                let dir_str = param_str(params, 0);
-                let dir = Path::new(&dir_str);
-                let mut files = Vec::new();
-                if dir.is_dir() {
-                    scan_folder_recursive(dir, dir, &mut files, 500);
-                }
-                Ok(Value::Array(files))
-            }
-            "readFileByPath" => {
-                let p = param_str(params, 0);
-                note_payload_from_path(Path::new(&p))
-            }
-            "checkFilesDiskSig" => {
-                let paths = param_at(params, 0)
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let mut results = Vec::with_capacity(paths.len());
-                for item in paths {
-                    let p_str = item.as_str().unwrap_or("");
-                    match NoteFileStore::read_note_fast(Path::new(p_str)) {
-                        Ok(decoded) => results.push(json!({
-                            "path": p_str,
-                            "sig": cyrb53_utf16_sig(&decoded.content),
-                            "ok": true,
-                        })),
-                        Err(_) => results.push(json!({
-                            "path": p_str,
-                            "sig": "",
-                            "ok": false,
-                        })),
-                    }
-                }
-                Ok(Value::Array(results))
-            }
-            "saveFile" => {
-                let path_str = param_str(params, 0);
-                let content = param_str(params, 1);
-                let encoding = param_str(params, 2);
-                save_note_checked(&path_str, &content, &encoding, "")
-            }
-            "saveFileChecked" | "saveFileCheckedAsync" => {
-                let path_str = param_str(params, 0);
-                let content = param_str(params, 1);
-                let encoding = param_str(params, 2);
-                let expected_sig = param_str(params, 3);
-                save_note_checked(&path_str, &content, &encoding, &expected_sig)
             }
             "saveFileAs" => {
                 let suggested = escape_applescript_str(&param_str(params, 0));
@@ -724,7 +550,10 @@ mod mac {
                     format!(r#"POSIX path of (choose file name default name "{suggested}")"#)
                 };
                 match osascript(&script) {
-                    Some(path_str) => save_note_checked(&path_str, &content, &encoding, ""),
+                    Some(path_str) => {
+                        save_note_checked(Path::new(&path_str), &content, &encoding, "")
+                            .map_err(|e| e.to_string())
+                    }
                     None => Ok(Value::Null),
                 }
             }
@@ -743,7 +572,7 @@ mod mac {
                 if target.exists() {
                     Err(format!("file already exists: {}", target.display()))
                 } else {
-                    save_note_checked(&target.to_string_lossy(), &content, "UTF-8", "")
+                    save_note_checked(&target, &content, "UTF-8", "").map_err(|e| e.to_string())
                 }
             }
             "exportPlainTextAs" => {
@@ -755,27 +584,14 @@ mod mac {
                     format!(r#"POSIX path of (choose file name default name "{suggested}")"#)
                 };
                 match osascript(&script) {
-                    Some(path_str) => save_note_checked(&path_str, &content, "UTF-8", ""),
+                    Some(path_str) => {
+                        save_note_checked(Path::new(&path_str), &content, "UTF-8", "")
+                            .map_err(|e| e.to_string())
+                    }
                     None => Ok(Value::Null),
                 }
             }
 
-            "watchActiveFile" | "unwatchActiveFile" => Ok(json!(true)),
-
-            "getScrapDir" => Ok(json!(state.config.scrap_dir().to_string_lossy())),
-            "searchScraps" => {
-                let query = param_str(params, 0);
-                let limit = param_at(params, 1).and_then(|v| v.as_u64()).unwrap_or(50) as usize;
-                let filter_raw = param_str(params, 2);
-                let filter = ScrapFilter::parse(&filter_raw).unwrap_or_default();
-                let hits =
-                    search_scraps_parallel(&state.config.scrap_dir(), &query, limit, &filter);
-                serde_json::to_value(hits).map_err(|e| e.to_string())
-            }
-            "scrapFilterOptions" => {
-                let opts = scrap_filter_options(&state.config.scrap_dir());
-                serde_json::to_value(opts).map_err(|e| e.to_string())
-            }
             "semanticStatus" => Ok(json!({
                 "available": false,
                 "ready": false,
@@ -785,38 +601,6 @@ mod mac {
             })),
             "semanticUpdate" | "cancelSemanticUpdate" => Ok(json!(false)),
             "searchScrapsSemantic" => Ok(json!([])),
-
-            "openExternal" | "openPath" => {
-                let target = param_str(params, 0);
-                if !target.is_empty() {
-                    let _ = Command::new("open").arg(&target).spawn();
-                }
-                Ok(json!(true))
-            }
-            "revealPath" | "showInFileExplorer" => {
-                let target = param_str(params, 0);
-                if !target.is_empty() {
-                    let _ = Command::new("open").arg("-R").arg(&target).spawn();
-                }
-                Ok(json!(true))
-            }
-
-            "minimizeWindow" => {
-                state.send_window_action(WindowAction::Minimize);
-                Ok(json!(true))
-            }
-            "toggleMaximize" => {
-                state.send_window_action(WindowAction::ToggleMaximize);
-                Ok(json!(true))
-            }
-            "toggleFullscreen" => {
-                state.send_window_action(WindowAction::ToggleFullscreen);
-                Ok(json!(true))
-            }
-            "closeWindow" | "forceQuit" => {
-                state.send_window_action(WindowAction::Close);
-                Ok(json!(true))
-            }
 
             // Phase 1 stubs for Windows-specific / heavy features
             "openQuickCapture"
@@ -1029,8 +813,8 @@ mod mac {
             "ptyStart" => {
                 let preset = param_str(params, 0);
                 let dir = param_str(params, 1);
-                let cols = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
-                let rows = param_at(params, 3).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+                let cols = rpc_param_u64(params, 2, "cols").unwrap_or(80) as u16;
+                let rows = rpc_param_u64(params, 3, "rows").unwrap_or(24) as u16;
                 let proxy = state.proxy.clone();
                 state
                     .pty
@@ -1046,8 +830,8 @@ mod mac {
                 let dir = param_str(params, 2);
                 let label = param_str(params, 3);
                 let cli_session_id = param_str(params, 4);
-                let cols = param_at(params, 6).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
-                let rows = param_at(params, 7).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+                let cols = rpc_param_u64(params, 6, "cols").unwrap_or(80) as u16;
+                let rows = rpc_param_u64(params, 7, "rows").unwrap_or(24) as u16;
                 let proxy = state.proxy.clone();
                 state.pty.start(
                     &explicit_id,
@@ -1071,8 +855,8 @@ mod mac {
             }
             "ptyResize" => {
                 let id = param_str(params, 0);
-                let cols = param_at(params, 1).and_then(|v| v.as_u64()).unwrap_or(80) as u16;
-                let rows = param_at(params, 2).and_then(|v| v.as_u64()).unwrap_or(24) as u16;
+                let cols = rpc_param_u64(params, 1, "cols").unwrap_or(80) as u16;
+                let rows = rpc_param_u64(params, 2, "rows").unwrap_or(24) as u16;
                 state.pty.resize(&id, cols, rows).map(|_| json!(true))
             }
             "ptyRename" => {
@@ -1085,8 +869,6 @@ mod mac {
                 state.pty.close(&param_str(params, 0));
                 Ok(json!(true))
             }
-            "getAvailableSkillsJSON" => Ok(json!("[]")),
-            "getSkillInstruction" => Ok(json!("")),
             "listPlugins" | "ptyRecentSessions" | "getPolicyAuditLog" => Ok(json!([])),
             "resolveDroppedFilePaths" => Ok(json!([])),
             "appendEditLedger" => Ok(json!(true)),

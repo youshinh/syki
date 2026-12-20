@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use serde_json::{json, Value};
+use syki_core::pty_helpers;
 
 #[derive(Clone)]
 struct PtySession {
@@ -40,56 +43,31 @@ impl PtyManager {
     }
 
     pub fn available_presets_json() -> String {
-        let mut out = Vec::new();
-        if resolve_executable("claude").is_some() {
-            out.push(json!({ "id": "cc", "available": true }));
-        }
-        if resolve_executable("codex").is_some() {
-            out.push(json!({ "id": "codex", "available": true }));
-        }
-        if resolve_executable("agy").is_some() {
-            out.push(json!({ "id": "agy", "available": true }));
-        }
+        let mut out: Vec<Value> = pty_helpers::ai_preset_entries(
+            resolve_executable("claude").is_some(),
+            resolve_executable("codex").is_some(),
+            resolve_executable("agy").is_some(),
+        )
+        .into_iter()
+        .filter(|entry| entry.available)
+        .map(|entry| json!({ "id": entry.id, "available": true }))
+        .collect();
         // shell (zsh) is always available on macOS
         out.push(json!({ "id": "shell", "available": true }));
         serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
     }
 
     pub fn suggest_dirs_json(active_file_path: &str) -> String {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-
-        let mut push_dir = |p: &Path, reason: &str| {
-            if !p.is_dir() {
-                return;
-            }
-            let s = p.to_string_lossy().to_string();
-            if s.is_empty() || !seen.insert(s.clone()) {
-                return;
-            }
-            let label = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .filter(|n| !n.is_empty())
-                .unwrap_or(&s)
-                .to_string();
-            out.push(json!({ "path": s, "label": label, "reason": reason }));
+        let active = active_file_path.trim();
+        let active_opt = if active.is_empty() {
+            None
+        } else {
+            Some(active)
         };
-
-        if !active_file_path.trim().is_empty() {
-            let p = Path::new(active_file_path.trim());
-            if let Some(parent) = p.parent() {
-                push_dir(parent, "note");
-            }
-        }
-        if let Ok(cwd) = std::env::current_dir() {
-            push_dir(&cwd, "cwd");
-        }
-        if let Ok(home) = std::env::var("HOME") {
-            push_dir(Path::new(&home), "home");
-        }
-
-        serde_json::to_string(&out).unwrap_or_else(|_| "[]".to_string())
+        let cwd = std::env::current_dir().ok();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let dirs = pty_helpers::suggest_dirs(active_opt, cwd.as_deref(), home.as_deref(), |_| true);
+        serde_json::to_string(&dirs).unwrap_or_else(|_| "[]".to_string())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -422,19 +400,8 @@ fn resolve_executable(name: &str) -> Option<PathBuf> {
 }
 
 fn resolve_work_dir(dir: &str) -> PathBuf {
-    if !dir.trim().is_empty() {
-        let p = PathBuf::from(dir.trim());
-        if p.is_dir() {
-            return p;
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        let p = PathBuf::from(home);
-        if p.is_dir() {
-            return p;
-        }
-    }
-    std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    pty_helpers::resolve_work_dir(dir, home.as_deref(), |_| true)
 }
 
 fn resolve_preset_command(preset: &str) -> Result<(PathBuf, Vec<String>, String), String> {
@@ -472,70 +439,31 @@ fn resolve_preset_command(preset: &str) -> Result<(PathBuf, Vec<String>, String)
 }
 
 fn b64_encode(input: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-    for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 63) as usize] as char);
-        out.push(TABLE[((n >> 12) & 63) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((n >> 6) & 63) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(n & 63) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-fn b64_val(b: u8) -> Result<u32, String> {
-    match b {
-        b'A'..=b'Z' => Ok((b - b'A') as u32),
-        b'a'..=b'z' => Ok((b - b'a' + 26) as u32),
-        b'0'..=b'9' => Ok((b - b'0' + 52) as u32),
-        b'+' => Ok(62),
-        b'/' => Ok(63),
-        _ => Err(format!("invalid base64 byte: {b}")),
-    }
+    STANDARD.encode(input)
 }
 
 fn b64_decode(input: &str) -> Result<Vec<u8>, String> {
-    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if bytes.is_empty() {
-        return Ok(Vec::new());
+    if input.bytes().any(|b| b.is_ascii_whitespace()) {
+        let cleaned: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        STANDARD.decode(cleaned).map_err(|e| e.to_string())
+    } else {
+        STANDARD.decode(input.as_bytes()).map_err(|e| e.to_string())
     }
-    if !bytes.len().is_multiple_of(4) {
-        return Err("invalid base64 length".to_string());
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for chunk in bytes.as_chunks::<4>().0 {
-        let a = b64_val(chunk[0])?;
-        let b = b64_val(chunk[1])?;
-        let c = if chunk[2] == b'=' {
-            0
-        } else {
-            b64_val(chunk[2])?
-        };
-        let d = if chunk[3] == b'=' {
-            0
-        } else {
-            b64_val(chunk[3])?
-        };
-        let n = (a << 18) | (b << 12) | (c << 6) | d;
-        out.push(((n >> 16) & 0xff) as u8);
-        if chunk[2] != b'=' {
-            out.push(((n >> 8) & 0xff) as u8);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn b64_roundtrip_and_whitespace_stripping() {
+        for sample in [b"".as_slice(), b"a", b"ab", b"abc", b"hello pty!\r\n"] {
+            let encoded = b64_encode(sample);
+            let decoded = b64_decode(&encoded).unwrap();
+            assert_eq!(decoded, sample);
         }
-        if chunk[3] != b'=' {
-            out.push((n & 0xff) as u8);
-        }
+        assert_eq!(b64_decode("  aGVs\n bG8=\t").unwrap(), b"hello");
+        assert_eq!(b64_decode("   \r\n\t ").unwrap(), b"");
+        assert!(b64_decode("!!!invalid!!!").is_err());
     }
-    Ok(out)
 }

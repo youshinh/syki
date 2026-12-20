@@ -2924,6 +2924,7 @@ dependencies = [
 name = "syki-mac"
 version = "0.5.4"
 dependencies = [
+ "base64",
  "chrono",
  "libc",
  "serde",

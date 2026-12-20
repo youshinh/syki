@@ -8,10 +8,15 @@
 #[cfg(feature = "full")]
 pub(crate) mod fs_walk;
 pub mod ipc;
+pub mod mime;
+pub mod notes;
 #[cfg(feature = "full")]
 pub mod plain_text;
 pub mod policy;
+pub mod pty_helpers;
 pub mod rpc;
+#[cfg(feature = "full")]
+pub mod rpc_router;
 #[cfg(feature = "full")]
 pub mod search;
 #[cfg(feature = "full")]

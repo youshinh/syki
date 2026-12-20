@@ -425,19 +425,7 @@ fn is_safe_segment(seg: &str) -> bool {
 }
 
 fn mime_for_filename(filename: &str) -> Option<&'static str> {
-    let ext = Path::new(filename)
-        .extension()
-        .and_then(|e| e.to_str())?
-        .to_ascii_lowercase();
-    match ext.as_str() {
-        "css" => Some("text/css; charset=utf-8"),
-        "js" => Some("application/javascript; charset=utf-8"),
-        "json" => Some("application/json; charset=utf-8"),
-        "svg" => Some("image/svg+xml"),
-        "png" => Some("image/png"),
-        "woff2" => Some("font/woff2"),
-        _ => None,
-    }
+    syki_core::mime::extension_asset_mime(filename)
 }
 
 fn percent_decode_strict(input: &str) -> Option<String> {
