@@ -2982,6 +2982,7 @@ version = "0.5.4"
 dependencies = [
  "chrono",
  "encoding_rs",
+ "libc",
  "memmap2",
  "notify",
  "serde",
