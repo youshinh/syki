@@ -12,7 +12,6 @@ test-helpers = []
 syki-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-thiserror.workspace = true
 base64.workspace = true
 chrono.workspace = true
 flate2.workspace = true
@@ -26,14 +25,13 @@ windows-core.workspace = true
 workspace = true
 features = [
     "Win32_Foundation",
-    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Media_Audio",
     "Win32_Networking_WinHttp",
-    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    # Required transitively by Win32::Media::Audio::IMMDevice::Activate (PROPVARIANT parameter).
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_DataExchange",
@@ -41,12 +39,11 @@ features = [
     "Win32_System_JobObjects",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
-    "Win32_System_Ole",
     "Win32_System_Pipes",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
+    # Required transitively by Win32::Media::Audio::IMMDevice::Activate (PROPVARIANT parameter).
     "Win32_System_Variant",
-    "Win32_System_WinRT",
     "Win32_UI_Controls",
     "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
