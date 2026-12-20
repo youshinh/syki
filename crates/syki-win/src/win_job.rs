@@ -43,12 +43,16 @@ mod imp {
         }
     }
 
-    fn assign_to_job(job: HANDLE, child: &Child) -> Result<(), String> {
-        let proc_handle = HANDLE(child.as_raw_handle());
+    fn assign_raw_to_job(job: HANDLE, raw_handle: *mut std::ffi::c_void) -> Result<(), String> {
+        let proc_handle = HANDLE(raw_handle);
         unsafe {
             AssignProcessToJobObject(job, proc_handle)
                 .map_err(|e| format!("AssignProcessToJobObject failed: {e}"))
         }
+    }
+
+    fn assign_to_job(job: HANDLE, child: &Child) -> Result<(), String> {
+        assign_raw_to_job(job, child.as_raw_handle())
     }
 
     fn shared_job_handle() -> Result<HANDLE, String> {
@@ -67,12 +71,18 @@ mod imp {
         assign_to_job(job, child)
     }
 
-    /// RAII wrapper around a per-command Windows Job Object configured with
+    /// RAII wrapper around a per-command/per-session Windows Job Object configured with
     /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so the direct child and all descendant
-    /// processes are terminated on cancel, timeout, or guard drop.
+    /// processes are terminated on close, sleep, cancel, timeout, or guard drop.
     pub(crate) struct ProcessJobGuard {
         handle: HANDLE,
     }
+
+    // SAFETY: Win32 Job Object kernel handles are thread-safe to transfer across
+    // threads and pass to AssignProcessToJobObject / TerminateJobObject; CloseHandle
+    // is invoked exactly once in Drop with &mut self.
+    unsafe impl Send for ProcessJobGuard {}
+    unsafe impl Sync for ProcessJobGuard {}
 
     impl ProcessJobGuard {
         pub(crate) fn new() -> Result<Self, String> {
@@ -85,8 +95,43 @@ mod imp {
             assign_to_job(self.handle, child)
         }
 
+        pub(crate) fn assign_raw_handle(
+            &self,
+            raw_handle: *mut std::ffi::c_void,
+        ) -> Result<(), String> {
+            assign_raw_to_job(self.handle, raw_handle)
+        }
+
         pub(crate) fn terminate(&self, exit_code: u32) {
             let _ = unsafe { TerminateJobObject(self.handle, exit_code) };
+        }
+
+        #[cfg(test)]
+        pub(crate) fn process_ids(&self) -> Result<Vec<u32>, String> {
+            use windows::Win32::System::JobObjects::{
+                JobObjectBasicProcessIdList, QueryInformationJobObject,
+                JOBOBJECT_BASIC_PROCESS_ID_LIST,
+            };
+
+            const MAX_PIDS: usize = 64;
+            let header_words = std::mem::size_of::<JOBOBJECT_BASIC_PROCESS_ID_LIST>()
+                .div_ceil(std::mem::size_of::<usize>());
+            let mut buf = vec![0usize; header_words + MAX_PIDS];
+            let buf_bytes = (buf.len() * std::mem::size_of::<usize>()) as u32;
+            unsafe {
+                QueryInformationJobObject(
+                    Some(self.handle),
+                    JobObjectBasicProcessIdList,
+                    buf.as_mut_ptr().cast(),
+                    buf_bytes,
+                    None,
+                )
+                .map_err(|e| format!("QueryInformationJobObject failed: {e}"))?;
+                let list = &*(buf.as_ptr() as *const JOBOBJECT_BASIC_PROCESS_ID_LIST);
+                let count = (list.NumberOfProcessIdsInList as usize).min(MAX_PIDS);
+                let slice = std::slice::from_raw_parts(list.ProcessIdList.as_ptr(), count);
+                Ok(slice.iter().map(|&pid| pid as u32).collect())
+            }
         }
     }
 
@@ -113,6 +158,13 @@ mod imp {
         }
 
         pub(crate) fn assign(&self, _child: &Child) -> Result<(), String> {
+            Ok(())
+        }
+
+        pub(crate) fn assign_raw_handle(
+            &self,
+            _raw_handle: *mut std::ffi::c_void,
+        ) -> Result<(), String> {
             Ok(())
         }
 
