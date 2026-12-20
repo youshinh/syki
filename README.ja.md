@@ -26,6 +26,10 @@ Windows & macOS 向けの超軽量・即起動 Markdown スクラッチパッド
 - **高速:** Warm ~300 ms、復帰 ~10 ms、解放待機 ~1 MB（Windows）。
 - **拡張可能:** Rust コア、`user.css`、`plugins/`。
 
+<p align="center">
+  <img src="img/startup_race.gif" width="288" alt="syki 起動時間比較アニメーション">
+</p>
+
 ---
 
 ### クイックスタート

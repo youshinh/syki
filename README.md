@@ -26,6 +26,10 @@ Instant, featherweight Markdown scratchpad for Windows & macOS. &nbsp;[日本語
 - **Fast:** ~300 ms warm start, ~10 ms wake, ~1 MB detached idle (Windows).
 - **Hackable:** Rust core, `user.css`, and `plugins/`.
 
+<p align="center">
+  <img src="img/startup_race.gif" width="288" alt="syki startup time comparison animation">
+</p>
+
 ---
 
 ### Quick Start
