@@ -43,6 +43,16 @@ jobs:
           fi
           python3 -m py_compile "${py_files[@]}"
 
+      - name: Shell Script Syntax Check
+        run: |
+          shopt -s nullglob
+          sh_files=(scripts/*.sh)
+          if [ ${#sh_files[@]} -eq 0 ]; then
+            echo "No .sh files found under scripts/" >&2
+            exit 1
+          fi
+          bash -n "${sh_files[@]}"
+
       - name: JS Unit Tests
         run: node tools/run_js_tests.mjs
 
@@ -497,13 +507,33 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bash scripts/build_mac.sh
-          mkdir -p dist-release-mac
           if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
+            bash scripts/build_mac.sh --version "${VER}"
           else
-            VER="$(awk -F'"' '/^version = "/ { print $2; exit }' Cargo.toml)"
+            VER="$(awk '
+              { sub(/\r$/, "") }
+              /^\[workspace\.package\][[:space:]]*(#.*)?$/ { in_section = 1; next }
+              /^\[/ { if (in_section) exit }
+              in_section && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+                sub(/^[^"]*"/, "")
+                sub(/".*$/, "")
+                print
+                exit
+              }
+            ' Cargo.toml)"
+            if [[ -z "${VER}" ]]; then
+              echo "Could not determine [workspace.package] version from Cargo.toml" >&2
+              exit 1
+            fi
+            bash scripts/build_mac.sh
           fi
+          PLIST_VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' dist/syki.app/Contents/Info.plist)"
+          if [[ "${PLIST_VER}" != "${VER}" ]]; then
+            echo "Info.plist CFBundleShortVersionString mismatch: expected '${VER}', got '${PLIST_VER}'" >&2
+            exit 1
+          fi
+          mkdir -p dist-release-mac
           ZIP_NAME="syki-v${VER}-macos-arm64.zip"
           ditto -c -k --keepParent dist/syki.app "dist-release-mac/${ZIP_NAME}"
           (cd dist-release-mac && shasum -a 256 "${ZIP_NAME}" > SHA256SUMS-macos-arm64.txt)

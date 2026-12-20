@@ -3,20 +3,40 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROFILE="release"
-CARGO_ARGS=(--release)
+OFFLINE=0
+REQUESTED_VERSION=""
 
-for arg in "$@"; do
-  case "$arg" in
+while [[ $# -gt 0 ]]; do
+  case "$1" in
     --debug)
       PROFILE="debug"
-      CARGO_ARGS=()
+      shift
       ;;
     --offline)
-      CARGO_ARGS+=(--offline)
+      OFFLINE=1
+      shift
+      ;;
+    --version)
+      if [[ $# -lt 2 || -z "${2//[[:space:]]/}" || "$2" == -* ]]; then
+        echo "Error: --version requires a non-empty value" >&2
+        echo "Usage: $0 [--debug] [--offline] [--version <ver>]" >&2
+        exit 1
+      fi
+      REQUESTED_VERSION="$2"
+      shift 2
+      ;;
+    --version=*)
+      REQUESTED_VERSION="${1#--version=}"
+      if [[ -z "${REQUESTED_VERSION//[[:space:]]/}" ]]; then
+        echo "Error: --version requires a non-empty value" >&2
+        echo "Usage: $0 [--debug] [--offline] [--version <ver>]" >&2
+        exit 1
+      fi
+      shift
       ;;
     *)
-      echo "Unknown option: $arg" >&2
-      echo "Usage: $0 [--debug] [--offline]" >&2
+      echo "Unknown option: $1" >&2
+      echo "Usage: $0 [--debug] [--offline] [--version <ver>]" >&2
       exit 1
       ;;
   esac
@@ -24,13 +44,44 @@ done
 
 export PATH="/opt/homebrew/bin:$PATH"
 
-VERSION="$(awk -F'"' '/^version = "/ { print $2; exit }' "$ROOT_DIR/Cargo.toml")"
+VERSION="$(awk '
+  { sub(/\r$/, "") }
+  /^\[workspace\.package\][[:space:]]*(#.*)?$/ { in_section = 1; next }
+  /^\[/ { if (in_section) exit }
+  in_section && /^[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+    sub(/^[^"]*"/, "")
+    sub(/".*$/, "")
+    print
+    exit
+  }
+' "$ROOT_DIR/Cargo.toml")"
 if [[ -z "$VERSION" ]]; then
-  VERSION="0.0.0"
+  echo "[build_mac] Error: Could not determine [workspace.package] version from $ROOT_DIR/Cargo.toml" >&2
+  exit 1
+fi
+
+if [[ -n "$REQUESTED_VERSION" ]]; then
+  REQUESTED_VERSION="$(printf '%s' "$REQUESTED_VERSION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+  if [[ "$REQUESTED_VERSION" != "$VERSION" ]]; then
+    echo "[build_mac] Error: Version mismatch: requested '$REQUESTED_VERSION' does not match Cargo.toml [workspace.package] version '$VERSION'" >&2
+    exit 1
+  fi
+fi
+
+CARGO_ARGS=()
+if [[ "$PROFILE" == "release" ]]; then
+  CARGO_ARGS+=(--release)
+fi
+if [[ "$OFFLINE" -eq 1 ]]; then
+  CARGO_ARGS+=(--offline)
 fi
 
 echo "[build_mac] Building syki-mac ($PROFILE, v$VERSION)..."
-(cd "$ROOT_DIR" && cargo build -p syki-mac "${CARGO_ARGS[@]}")
+if [[ ${#CARGO_ARGS[@]} -gt 0 ]]; then
+  (cd "$ROOT_DIR" && cargo build --locked -p syki-mac "${CARGO_ARGS[@]}")
+else
+  (cd "$ROOT_DIR" && cargo build --locked -p syki-mac)
+fi
 
 BIN_SRC="$ROOT_DIR/target/$PROFILE/syki-mac"
 APP_DIR="$ROOT_DIR/dist/syki.app"
