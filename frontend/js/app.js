@@ -14942,6 +14942,7 @@
 
   // Enter that confirms an IME conversion (Safari reports it as a plain Enter with keyCode 229) must not submit.
   function isImeComposingKey(e) {
+    if (window.A11y && typeof window.A11y.isImeComposingKey === 'function') return window.A11y.isImeComposingKey(e);
     return !!(e && (e.isComposing || e.keyCode === 229));
   }
 
