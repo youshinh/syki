@@ -272,8 +272,12 @@ function createFakeEnv(opts) {
   return { win, doc, wrapper, ta, flushRaf, rafQueue };
 }
 
-// 1. LineBuffer unit tests
-{
+const registeredTests = [];
+function test(name, fn) {
+  registeredTests.push({ name, fn });
+}
+
+test('1. LineBuffer unit tests', () => {
   const buf = new VirtualEditor.LineBuffer('alpha\r\nbeta\rgamma');
   assert.equal(buf.getLineCount(), 3);
   assert.equal(buf.getValue(), 'alpha\nbeta\ngamma');
@@ -298,10 +302,9 @@ function createFakeEnv(opts) {
   assert.equal(buf.getLineCount(), 5001);
   assert.equal(buf.getLine(2500), 'INSERTED');
   assert.equal(buf.getLine(2501), 'Line 2500');
-}
+});
 
-// 2. Virtualized rendering bounds DOM line nodes to O(visible lines) on 3,000-line note
-{
+test('2. Virtualized rendering bounds DOM line nodes to O(visible lines) on 3,000-line note', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   assert.ok(ed && ed.__sykiVirtualEditor, 'VirtualEditor.mount should return mounted host');
@@ -329,10 +332,9 @@ function createFakeEnv(opts) {
   assert.ok(ve._linePool.length <= maxExpectedPool, `Pool must stay bounded after scroll: ${ve._linePool.length}`);
   const renderedTexts = ve._linePool.filter((n) => !n._hidden).map((n) => n.textContent);
   assert.ok(renderedTexts.some((t) => t.startsWith('Row 1500:')), 'Middle line 1500 should be rendered after scroll');
-}
+});
 
-// 3. Coalesced single-frame render across multiple mutations in one tick
-{
+test('3. Coalesced single-frame render across multiple mutations in one tick', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -353,10 +355,9 @@ function createFakeEnv(opts) {
   assert.equal(env.rafQueue.length, 1, 'Multiple edits in one tick should coalesce into 1 rAF');
   env.flushRaf();
   assert.equal(renders, 1, 'Only 1 render pass should execute');
-}
+});
 
-// 4. BulkInsert.exec + TabUndoHistory integration via atomic transaction
-{
+test('4. BulkInsert.exec + TabUndoHistory integration via atomic transaction', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -395,7 +396,7 @@ function createFakeEnv(opts) {
   });
   assert.equal(ed.value, initial);
   assert.equal(ed.selectionStart, pos);
-}
+});
 
 // Helper to simulate native browser text insertion into the mirrored light-DOM <textarea>
 function insertIntoInputEl(inputEl, text) {
@@ -406,8 +407,7 @@ function insertIntoInputEl(inputEl, text) {
   inputEl.setSelectionRange(pos, pos, 'none');
 }
 
-// 5. Japanese IME composition lifecycle
-{
+test('5. Japanese IME composition lifecycle', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -445,10 +445,9 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(ed.value, 'Hello 日本語ab');
   assert.equal(ed.selectionStart, 11);
   assert.equal(inputEl.value, 'Hello 日本語ab');
-}
+});
 
-// 5b. Canceled IME composition (empty data) followed by printable input
-{
+test('5b. Canceled IME composition (empty data) followed by printable input', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -470,10 +469,9 @@ function insertIntoInputEl(inputEl, text) {
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'a' }));
   assert.equal(ed.value, 'Hello a');
   assert.equal(ed.selectionStart, 7);
-}
+});
 
-// 5c. Firefox same-turn trailing insertFromComposition & duplicate payload suppression
-{
+test('5c. Firefox same-turn trailing insertFromComposition & duplicate payload suppression', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -509,10 +507,9 @@ function insertIntoInputEl(inputEl, text) {
   insertIntoInputEl(inputEl, 'z');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'z' }));
   assert.equal(ed.value, 'Hello 日本語a仮名z');
-}
+});
 
-// 5d. Intermediate Enter / Backspace keydown and blur clear dedup guard
-{
+test('5d. Intermediate Enter / Backspace keydown and blur clear dedup guard', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -551,10 +548,9 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(ve._compDedupActive, true);
   inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
   assert.equal(ve._compDedupActive, false, 'blur must clear dedup guard');
-}
+});
 
-// 5e. Microtask clears dedup guard automatically after current event turn
-{
+test('5e. Microtask clears dedup guard automatically after current event turn', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -569,17 +565,23 @@ function insertIntoInputEl(inputEl, text) {
   inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
   assert.equal(ve._compDedupActive, true, 'Guard is armed synchronously on non-empty compositionend');
 
-  queueMicrotask(() => {
-    assert.equal(ve._compDedupActive, false, 'Guard must auto-clear in microtask after current turn');
-    assert.equal(ve._compDedupText, '');
-    insertIntoInputEl(inputEl, '!');
-    inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
-    assert.equal(ed.value, 'Hello 日本語!');
+  return new Promise((resolve, reject) => {
+    queueMicrotask(() => {
+      try {
+        assert.equal(ve._compDedupActive, false, 'Guard must auto-clear in microtask after current turn');
+        assert.equal(ve._compDedupText, '');
+        insertIntoInputEl(inputEl, '!');
+        inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
+        assert.equal(ed.value, 'Hello 日本語!');
+        resolve();
+      } catch (err) {
+        reject(err);
+      }
+    });
   });
-}
+});
 
-// 5f. Chromium/WebView2 event ordering: compositionstart -> compositionupdate -> composing input -> compositionend -> direct input
-{
+test('5f. Chromium/WebView2 event ordering: compositionstart -> compositionupdate -> composing input -> compositionend -> direct input', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -608,10 +610,9 @@ function insertIntoInputEl(inputEl, text) {
 
   assert.equal(ed.value, '日本語a', 'Direct ASCII input immediately after WebView2 IME commit must not be dropped');
   assert.equal(inputEl.value, '日本語a', 'Light-DOM inputEl must mirror updated text after direct input');
-}
+});
 
-// 5g. Escape cancel: hello + compositionstart + empty compositionend + direct '!'
-{
+test('5g. Escape cancel: hello + compositionstart + empty compositionend + direct \'!\'', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -628,10 +629,9 @@ function insertIntoInputEl(inputEl, text) {
 
   assert.equal(ed.value, 'hello!', 'Direct input after empty compositionend cancel must insert cleanly');
   assert.equal(inputEl.value, 'hello!');
-}
+});
 
-// 5h. Blur mid-composition (element blur, window blur, and host.value setter) resets state and restores caret
-{
+test('5h. Blur mid-composition (element blur, window blur, and host.value setter) resets state and restores caret', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -684,10 +684,9 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(ve._isComposing, false, 'window blur must reset _isComposing');
   assert.equal(ve._compText, '', 'window blur must reset _compText');
   assert.equal(inputEl.value, 'replaced', 'window blur must resync inputEl.value to buffer');
-}
+});
 
-// 5h-2. Stale compositionend after blur, window blur, or host.value assignment is suppressed
-{
+test('5h-2. Stale compositionend after blur, window blur, or host.value assignment is suppressed', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -781,10 +780,9 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(ed.value, 'abcdef漢', 'Active compositionend must still commit text normally');
   assert.equal(ed.selectionStart, 7);
   assert.equal(bubbledCompEnd, 1, 'Active compositionend must still bubble to host');
-}
+});
 
-// 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
-{
+test('5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -810,10 +808,9 @@ function insertIntoInputEl(inputEl, text) {
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', keyCode: 229 }));
   assert.equal(ed.value, 'abc', 'Backspace with keyCode 229 must be ignored');
   assert.equal(ed.selectionStart, 3);
-}
+});
 
-// 5j. Shadow DOM isolation: composing input events must never bubble to host or document
-{
+test('5j. Shadow DOM isolation: composing input events must never bubble to host or document', () => {
   const env = createFakeEnv();
   const origCreate = env.doc.createElement.bind(env.doc);
   env.doc.listeners = new Map();
@@ -872,10 +869,9 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(hostInputs, 0, 'Event with e.isComposing === true must not leak to host');
   assert.equal(docInputs, 0, 'Event with e.isComposing === true must not leak to document');
   assert.equal(ed.value, '', 'Event with e.isComposing === true must not mutate buffer');
-}
+});
 
-// 5k. Scrolled-away viewport reveals active IME caret on compositionstart and compositionupdate
-{
+test('5k. Scrolled-away viewport reveals active IME caret on compositionstart and compositionupdate', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -904,10 +900,9 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(ve._pendingEnsureCaret, true, 'compositionupdate must request ensureCaretVisible');
   env.flushRaf();
   assert.equal(ed.scrollTop, 0, 'compositionupdate must scroll caret into view');
-}
+});
 
-// 6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation
-{
+test('6. Focus/blur forwarding and keyboard Backspace/Enter/Arrow navigation', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -937,10 +932,9 @@ function insertIntoInputEl(inputEl, text) {
 
   ed.blur();
   assert.equal(blurred, true);
-}
+});
 
-// 7. Light-DOM mounting (no Shadow DOM) & LayoutUnit spacer rounding
-{
+test('7. Light-DOM mounting (no Shadow DOM) & LayoutUnit spacer rounding', () => {
   const env = createFakeEnv();
   const origCreate = env.doc.createElement.bind(env.doc);
   let attachShadowCalled = false;
@@ -983,10 +977,9 @@ function insertIntoInputEl(inputEl, text) {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
   }
-}
+});
 
-// 8. Keyed line recycling preserves DOM identity & onViewportChange + inline links
-{
+test('8. Keyed line recycling preserves DOM identity & onViewportChange + inline links', () => {
   const env = createFakeEnv();
   const prevFA = global.FileAnchor;
   global.FileAnchor = {
@@ -1056,10 +1049,9 @@ function insertIntoInputEl(inputEl, text) {
     if (prevFA === undefined) delete global.FileAnchor;
     else global.FileAnchor = prevFA;
   }
-}
+});
 
-// 9. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers
-{
+test('9. Deferred ensureCaretVisible, cached scrollTop, skipped redundant style writes, and zero-join read/delta helpers', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -1182,10 +1174,9 @@ function insertIntoInputEl(inputEl, text) {
     'Line A',
     'value setter must invalidate cached scrollTop so shrunk docs render from line 1'
   );
-}
+});
 
-// ---- 11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor ----
-{
+test('11. Regression: shrink-then-grow reuses free-pool nodes without stale insertBefore anchor', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1211,7 +1202,7 @@ function insertIntoInputEl(inputEl, text) {
     [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
     'Visible line elements must remain in ascending logical line order after shrink-then-grow'
   );
-}
+});
 
 function parseTranslate3d(transformStr) {
   const m = /translate3d\(([-\d.]+)px,([-\d.]+)px,0\)/.exec(String(transformStr || ''));
@@ -1219,8 +1210,7 @@ function parseTranslate3d(transformStr) {
   return { left: Number(m[1]), top: Number(m[2]) };
 }
 
-// 12. Multi-row wrapped selection rectangles (row 0 only + spanning rows 0..2 bounded inside contentWidth)
-{
+test('12. Multi-row wrapped selection rectangles (row 0 only + spanning rows 0..2 bounded inside contentWidth)', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1283,10 +1273,9 @@ function parseTranslate3d(transformStr) {
   assert.equal(r2Pos.top, Math.round(ve._padTop + 2 * ve._lineHeight), 'Row-2 rect top must align with row 2');
   assert.equal(r2Pos.left, Math.round(ve._padLeft + ve._charWidth), 'Row-2 rect left must be slice-relative');
   assert.ok((r2Pos.left - ve._padLeft) + parseFloat(row2Rects[0].style.width) <= contentWidth + 1);
-}
+});
 
-// 13. Row 2+ caret placement (caretEl + inputEl) and _hitTestClient accuracy with ragged margins
-{
+test('13. Row 2+ caret placement (caretEl + inputEl) and _hitTestClient accuracy with ragged margins', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1336,10 +1325,9 @@ function parseTranslate3d(transformStr) {
   env.flushRaf();
   assert.notEqual(ve._wrapSliceKey, prevKey, 'Wrap slice cache key must change on width change');
   assert.equal(ve._getLineWrapSlices(para, ve._getContentWidth()).length, 1, 'Wide viewport unwraps paragraph to 1 row');
-}
+});
 
-// 14. Visual-row ArrowUp, ArrowDown, PageUp, PageDown navigation preserving horizontal pixel X
-{
+test('14. Visual-row ArrowUp, ArrowDown, PageUp, PageDown navigation preserving horizontal pixel X', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1386,10 +1374,9 @@ function parseTranslate3d(transformStr) {
   // PageUp by 4 visual rows -> back to visual row 1 ("bra|voooooo")
   inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'PageUp' }));
   assert.equal(ed.selectionStart, para.indexOf('bravoooooo') + 3, 'PageUp must move back by viewport visual rows');
-}
+});
 
-// 15. Drag auto-scroll past viewport edges via rAF and cleanup on mouseup / blur / destroy
-{
+test('15. Drag auto-scroll past viewport edges via rAF and cleanup on mouseup / blur / destroy', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1440,10 +1427,9 @@ function parseTranslate3d(transformStr) {
   ve.destroy();
   assert.equal(ve._dragging, false);
   assert.equal(ve._dragScrollRafId, 0, 'destroy must cancel drag auto-scroll timer');
-}
+});
 
-// 16. 150,000+ character wrapped note preserves full wrapped scroll height when LineGutter.rowsFor returns null
-{
+test('16. 150,000+ character wrapped note preserves full wrapped scroll height when LineGutter.rowsFor returns null', () => {
   const env = createFakeEnv();
   const prevLineGutter = global.LineGutter;
   let rowsForCalls = 0;
@@ -1485,10 +1471,9 @@ function parseTranslate3d(transformStr) {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
   }
-}
+});
 
-// 17. 60-Kanji wrapped caret coords, per-row selection rects, and row-1 left-edge hit-testing (209px)
-{
+test('17. 60-Kanji wrapped caret coords, per-row selection rects, and row-1 left-edge hit-testing (209px)', () => {
   const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 209 });
   const prevDoc = global.document;
   const prevHTMLCanvas = global.HTMLCanvasElement;
@@ -1560,10 +1545,9 @@ function parseTranslate3d(transformStr) {
     if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
     else global.__sykiMeasureCanvas = prevSharedCanvas;
   }
-}
+});
 
-// 18. Emoji UTF-16 surrogate pair navigation (ArrowRight/ArrowLeft) and _xToCol snapping
-{
+test('18. Emoji UTF-16 surrogate pair navigation (ArrowRight/ArrowLeft) and _xToCol snapping', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1587,10 +1571,9 @@ function parseTranslate3d(transformStr) {
   // Non-canvas fallback: half-width katakana uses _charWidth, surrogate pair counts as 1 glyph (_fontSize)
   assert.equal(ve._measurePrefixWidth('😀', 2), ve._fontSize, 'Surrogate pair fallback width must be 1em, not 2em');
   assert.equal(ve._measurePrefixWidth('ｱｲｳ', 3), 3 * ve._charWidth, 'Half-width katakana fallback must use _charWidth');
-}
+});
 
-// 19. staysSingleRow fast path for tabs and >1em Hiragana, plus space-based tab stops
-{
+test('19. staysSingleRow fast path for tabs and >1em Hiragana, plus space-based tab stops', () => {
   // 19a. "\t".repeat(7) + applyTransaction(7, 7, "x") in 209px width -> 2 rows in both VE and getCachedRows()
   const envTab = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 209 });
   const edTab = VirtualEditor.mount(envTab.ta);
@@ -1658,10 +1641,9 @@ function parseTranslate3d(transformStr) {
     if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
     else global.__sykiMeasureCanvas = prevSharedCanvas;
   }
-}
+});
 
-// 20. Bounded 128-line LRU wrap-slice cache & clearing on text edits and metric invalidation
-{
+test('20. Bounded 128-line LRU wrap-slice cache & clearing on text edits and metric invalidation', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -1688,10 +1670,9 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve._wrapSliceCache.size, 1);
   ve.invalidateMetrics();
   assert.equal(ve._wrapSliceCache.size, 0, 'invalidateMetrics must clear wrap-slice cache');
-}
+});
 
-// 21. Integration: 135,000-character note receives LineGutter.onReconcile updates in VirtualEditor
-{
+test('21. Integration: 135,000-character note receives LineGutter.onReconcile updates in VirtualEditor', () => {
   const LineGutterReal = require('./line_gutter.js');
   const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 200, clientHeight: 200 });
   const prevLineGutter = global.LineGutter;
@@ -1782,10 +1763,9 @@ function parseTranslate3d(transformStr) {
     if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
     else global.__sykiMeasureCanvas = prevSharedCanvas;
   }
-}
+});
 
-// 22. Virtualized find-match highlight layer (bounded DOM pool, active match distinction, huge note, clear on edit/close)
-{
+test('22. Virtualized find-match highlight layer (bounded DOM pool, active match distinction, huge note, clear on edit/close)', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
@@ -1856,10 +1836,9 @@ function parseTranslate3d(transformStr) {
   ed.setSearchMatches([], -1);
   assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'setSearchMatches([], -1) clears all match highlights');
   assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
-}
+});
 
-// 23. Light-DOM ARIA links: label[for] -> aria-labelledby, host.setAttribute/removeAttribute forwarding, and A11y.ensureEditorDescribedBy
-{
+test('23. Light-DOM ARIA links: label[for] -> aria-labelledby, host.setAttribute/removeAttribute forwarding, and A11y.ensureEditorDescribedBy', () => {
   const env = createFakeEnv();
   const label = env.doc.createElement('label');
   label.setAttribute('for', 'editor');
@@ -1895,10 +1874,9 @@ function parseTranslate3d(transformStr) {
   A11y.syncEditorExitHint(env.doc, 'F6');
   assert.equal(inputEl.getAttribute('aria-describedby'), 'stat-editor-exit-hint');
   assert.equal(ed.getAttribute('aria-describedby'), null);
-}
+});
 
-// 24. Initial disabled & readOnly state propagation at mount and dynamic facade setters without host ARIA duplication
-{
+test('24. Initial disabled & readOnly state propagation at mount and dynamic facade setters without host ARIA duplication', () => {
   const env = createFakeEnv();
   env.ta.disabled = true;
   env.ta.readOnly = true;
@@ -1922,10 +1900,9 @@ function parseTranslate3d(transformStr) {
   ed.disabled = true;
   assert.equal(inputEl.disabled, true);
   assert.equal(ed.getAttribute('aria-disabled'), null);
-}
+});
 
-// 25. Windowed text & selection mirroring (<=32KB full buffer, >32KB caret-centered 40-line window, diffing edits)
-{
+test('25. Windowed text & selection mirroring (<=32KB full buffer, >32KB caret-centered 40-line window, diffing edits)', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const ve = ed.__sykiVirtualEditor;
@@ -2089,10 +2066,9 @@ function parseTranslate3d(transformStr) {
     'Line 1200: ABCpayload text here',
     'In-window typing on large document must remain unaffected'
   );
-}
+});
 
-// 26. Focus-identity resolution via VirtualEditor.resolveEditorElement
-{
+test('26. Focus-identity resolution via VirtualEditor.resolveEditorElement', () => {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   const inputEl = ed.__sykiVirtualEditor.inputEl;
@@ -2102,6 +2078,19 @@ function parseTranslate3d(transformStr) {
   assert.equal(VirtualEditor.resolveEditorElement(env.doc.activeElement), ed, 'resolveEditorElement maps inputEl to host');
   assert.equal(VirtualEditor.resolveEditorElement(ed), ed, 'resolveEditorElement maps host to itself');
   assert.equal(VirtualEditor.resolveEditorElement(env.wrapper), null, 'resolveEditorElement returns null for non-editor elements');
-}
+});
 
-console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
+(async () => {
+  for (const tc of registeredTests) {
+    try {
+      await tc.fn();
+    } catch (err) {
+      console.error(`FAIL: virtual_editor_test :: ${tc.name}`);
+      throw err;
+    }
+  }
+  console.log(`PASS: virtual_editor_test (${registeredTests.length} cases)`);
+})().catch((err) => {
+  console.error(err);
+  process.exitCode = 1;
+});

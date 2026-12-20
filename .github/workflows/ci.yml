@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main, master]
+  merge_group:
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -401,7 +404,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "plugin_scenarios_gap10_test.mjs exited with $LASTEXITCODE" }
 
       - name: Deploy Perf & Memory Benchmark & Regression Gate
-        if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -463,7 +466,7 @@ jobs:
           }
 
       - name: Upload Perf Artifacts
-        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: perf-history-${{ github.sha }}-${{ github.run_attempt }}
@@ -553,7 +556,7 @@ jobs:
 
   commit-perf-history:
     needs: [node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates]
-    if: (github.event_name == 'push' && !startsWith(github.ref, 'refs/tags/')) || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     concurrency:
       group: perf-history-branch
       cancel-in-progress: false

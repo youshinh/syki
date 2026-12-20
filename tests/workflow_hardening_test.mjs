@@ -158,6 +158,12 @@ steps:
 {
   const ci = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(ci, /^permissions:\r?\n  contents: read/m, 'ci.yml must set top-level contents: read');
+  assert.match(ci, /^  merge_group:/m, 'ci.yml must trigger on merge_group for GitHub Merge Queue');
+  assert.match(
+    ci,
+    /^  schedule:\r?\n    - cron:\s*['"][^'"]+['"]/m,
+    'ci.yml must define a daily schedule cron trigger for perf history updates'
+  );
   assert.match(
     ci,
     /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
@@ -434,6 +440,11 @@ steps:
   const commitPerfMatch = /^  commit-perf-history:\r?\n([\s\S]*?)(?=\r?\n  publish-release:)/m.exec(ci);
   assert.ok(commitPerfMatch, 'ci.yml must define commit-perf-history before publish-release');
   const commitPerfBlock = commitPerfMatch[1];
+  assert.match(
+    commitPerfBlock,
+    /^    if:\s*github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'$/m,
+    'commit-perf-history must run on daily schedule or workflow_dispatch rather than every push to main'
+  );
   assert.match(
     commitPerfBlock,
     /^    runs-on:\s*ubuntu-latest$/m,
