@@ -1233,8 +1233,14 @@ function makeAutoDocHarness(config, extra = {}) {
     modal.open();
     assert.strictEqual(els.tabBtnGeneral.focused, true, 'open() focuses the active tab synchronously');
     els.tabBtnGeneral.focused = false;
+    modal.switchTab('model');
+    modal.focusActiveTab();
+    assert.strictEqual(els.tabBtnModel.focused, true, 'focusActiveTab() focuses the switched-to tab synchronously');
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'focusActiveTab() does not focus General when Model is active');
+    els.tabBtnModel.focused = false;
     await new Promise((r) => setTimeout(r, 70));
-    assert.strictEqual(els.tabBtnGeneral.focused, false, 'no delayed timer steals focus back to tab button after open()');
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'no delayed timer steals focus back to General after open()');
+    assert.strictEqual(els.tabBtnModel.focused, false, 'no delayed timer re-focuses Model after open()');
   }
 
   console.log('settings_modal_test: 22 passed');
