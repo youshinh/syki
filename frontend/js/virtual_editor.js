@@ -1981,8 +1981,25 @@
       };
       this._lastEditConsumed = false;
       if (this._findMatches.length > 0) {
-        this._findMatches = [];
-        this._findActiveIndex = -1;
+        const delta = res.normText.length - (e - s);
+        const prevMatches = this._findMatches;
+        const prevActive = this._findActiveIndex;
+        const nextMatches = [];
+        let nextActive = -1;
+        for (let i = 0; i < prevMatches.length; i++) {
+          const m = prevMatches[i];
+          if (!m) continue;
+          const isZeroLen = m.end === m.start;
+          if (isZeroLen ? m.end < s : m.end <= s) {
+            if (i === prevActive) nextActive = nextMatches.length;
+            nextMatches.push({ start: m.start, end: m.end });
+          } else if (isZeroLen ? m.start > e : m.start >= e) {
+            if (i === prevActive) nextActive = nextMatches.length;
+            nextMatches.push({ start: m.start + delta, end: m.end + delta });
+          }
+        }
+        this._findMatches = nextMatches;
+        this._findActiveIndex = nextActive;
       }
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
