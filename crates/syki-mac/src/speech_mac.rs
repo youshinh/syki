@@ -33,9 +33,7 @@ use syki_core::speech::validation::{
     validate_model_file_metadata, validate_safe_filename,
     validate_sha256_hex as shared_validate_sha256_hex,
 };
-pub use syki_core::speech::voice_cache::{
-    discard_all_voice_caches, speech_dir, voice_cache_dir, VoiceCacheEntry,
-};
+pub use syki_core::speech::voice_cache::{discard_all_voice_caches, speech_dir, VoiceCacheEntry};
 use syki_core::speech::voice_cache::{
     discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
     list_voice_caches as shared_list_voice_caches,
