@@ -1260,11 +1260,14 @@ body.high-contrast .ai-cloud-chip {
 #pii-confirm-modal .modal-card {
   max-width: 560px;
   width: 92vw;
-  max-height: 85vh;
 }
 
 .pii-confirm-body {
   gap: 10px;
+}
+
+.pii-confirm-body > * {
+  flex-shrink: 0;
 }
 
 .pii-confirm-destination {
@@ -1282,6 +1285,7 @@ body.high-contrast .ai-cloud-chip {
 }
 
 .pii-confirm-list {
+  flex-shrink: 0;
   max-height: 180px;
   overflow-y: auto;
   border: 1px solid var(--border-color);
@@ -1311,6 +1315,7 @@ body.high-contrast .ai-cloud-chip {
 }
 
 .pii-confirm-preview {
+  flex-shrink: 0;
   max-height: 160px;
   overflow-y: auto;
   margin: 0;

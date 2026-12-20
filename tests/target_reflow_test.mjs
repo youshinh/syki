@@ -473,4 +473,25 @@ assert.match(
   'style.css must set min-width and min-height to var(--target-min, 24px) on .floating-toast-action'
 );
 
+// 19. PII confirm modal short-viewport pane collapse prevention (scrolling body with non-shrinking panes)
+assert.ok(
+  !/#pii-confirm-modal\s+\.modal-card\s*\{[^}]*max-height\s*:/s.test(cleanModals),
+  'modals.css #pii-confirm-modal .modal-card must not override the shared .modal-card max-height: calc(100dvh - 32px)'
+);
+assert.match(
+  cleanModals,
+  /\.pii-confirm-body\s*>\s*\*\s*\{[^}]*flex-shrink:\s*0/s,
+  'modals.css must set flex-shrink: 0 on .pii-confirm-body > * so sibling elements never shrink or clip'
+);
+assert.match(
+  cleanModals,
+  /\.pii-confirm-list\s*\{[^}]*flex-shrink:\s*0[^}]*max-height:\s*180px[^}]*overflow-y:\s*auto/s,
+  'modals.css .pii-confirm-list must set flex-shrink: 0 while preserving max-height: 180px and overflow-y: auto'
+);
+assert.match(
+  cleanModals,
+  /\.pii-confirm-preview\s*\{[^}]*flex-shrink:\s*0[^}]*max-height:\s*160px[^}]*overflow-y:\s*auto/s,
+  'modals.css .pii-confirm-preview must set flex-shrink: 0 while preserving max-height: 160px and overflow-y: auto'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
