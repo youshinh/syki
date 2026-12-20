@@ -5158,11 +5158,16 @@ button.inline-prompt-badge:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  margin: 0;
   background: var(--shade-25);
   border: 1px solid var(--border-button);
   border-radius: 8px;
-  padding: 1px 8px;
+  padding: 0 8px;
+  font-family: inherit;
   font-size: 11px;
+  line-height: 1;
   color: var(--text-on-statusbar);
   cursor: pointer;
   white-space: nowrap;
@@ -5178,6 +5183,11 @@ button.inline-prompt-badge:disabled {
   color: var(--text-on-accent);
   font-weight: 600;
   border-color: var(--accent-color);
+}
+
+.ambient-pill:focus-visible {
+  outline: 2px solid var(--text-on-statusbar);
+  outline-offset: -2px;
 }
 
 .ambient-pill-icon {
