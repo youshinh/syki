@@ -632,11 +632,11 @@ function makeFakeDom(lang) {
   assert.match(piiPreviewTag[0], /\brole="region"/, '#pii-confirm-preview should declare role="region"');
   assert.match(piiPreviewTag[0], /\baria-labelledby="pii-confirm-preview-label"/, '#pii-confirm-preview should declare aria-labelledby="pii-confirm-preview-label"');
 
-  const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+  const panelsCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'panels.css'), 'utf8');
   assert.match(
-    styleCss,
+    panelsCss,
     /\.cli-filter-preview:focus-visible[\s\S]*?#pii-confirm-preview:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\)/,
-    'style.css should define :focus-visible outline styles for .cli-filter-preview and #pii-confirm-preview'
+    'panels.css should define :focus-visible outline styles for .cli-filter-preview and #pii-confirm-preview'
   );
 
   console.log('PASS: markup attributes verified for #stat-zoom, #zoom-popover, #pii-confirm-modal, disclosure toggles, and focusable previews.');
@@ -3147,7 +3147,7 @@ console.log('a11y_test: all assertions passed');
 
     // ---- Running Tasks Panel dialog semantics & .btn-task-cancel target size (WCAG 4.1.2 / 2.5.8) ----
     const indexHtmlSrc = readAllFrontendHtml();
-    const styleCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'style.css'), 'utf8');
+    const panelsCssSrc = fs.readFileSync(path.join(__dirname, '..', 'css', 'panels.css'), 'utf8');
 
     const statTasksMatch = indexHtmlSrc.match(/<button\b[^>]*id="stat-tasks"[^>]*>/);
     assert.ok(statTasksMatch, '#stat-tasks button must exist in frontend/index.html');
@@ -3166,8 +3166,8 @@ console.log('a11y_test: all assertions passed');
       '.tasks-title-text must carry id="tasks-panel-title-text"'
     );
 
-    const cancelRuleMatch = styleCssSrc.match(/\.btn-task-cancel\s*\{[^}]*\}/);
-    assert.ok(cancelRuleMatch, '.btn-task-cancel rule must exist in frontend/css/style.css');
+    const cancelRuleMatch = panelsCssSrc.match(/\.btn-task-cancel\s*\{[^}]*\}/);
+    assert.ok(cancelRuleMatch, '.btn-task-cancel rule must exist in frontend/css/panels.css');
     assert.ok(/display:\s*inline-flex\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use display: inline-flex');
     assert.ok(/align-items:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use align-items: center');
     assert.ok(/justify-content:\s*center\s*;/.test(cancelRuleMatch[0]), '.btn-task-cancel must use justify-content: center');
@@ -3856,7 +3856,8 @@ console.log('a11y_test: all assertions passed');
     // polite live regions, runtime group label, and quick-install button sizing class.
     {
       const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
-      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8')
+        + '\n' + fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
 
       const progressSpecs = [
         {
@@ -5042,15 +5043,16 @@ console.log('a11y_test: all assertions passed');
       assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML プレビュー: Report.html');
       assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML プレビュー');
 
-      // Static contract checks for app.js and style.css
+      // Static contract checks for app.js, style.css, and preview.css
       const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
       const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const previewCssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'preview.css'), 'utf8');
       assert.ok(!appSrc.includes('#html-preview-frame'), 'app.js must not query duplicate #html-preview-frame ID');
       assert.ok(appSrc.includes('html-preview-frame-primary') && appSrc.includes('html-preview-frame-secondary'), 'app.js must assign pane-specific iframe IDs');
       assert.ok(appSrc.includes("sandbox', 'allow-scripts allow-modals allow-forms'"), 'HTML preview iframe sandbox must remain unchanged');
       assert.ok(appSrc.includes('enhancePreviewRoot(root, document)'), 'renderMarkdownContentTo must invoke enhancePreviewRoot on dirtyRoots');
-      assert.match(cssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .markdown-body pre:focus-visible outline');
-      assert.match(cssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .mermaid-card-body:focus-visible outline');
+      assert.match(previewCssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'preview.css must define standalone .markdown-body pre:focus-visible outline');
+      assert.match(previewCssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'preview.css must define standalone .mermaid-card-body:focus-visible outline');
       console.log('PASS: Shared preview accessibility helper, iframe IDs/titles, and focus-visible CSS verified.');
 
       // Ambient pills: native button target sizing and focus-visible rules in style.css and chrome.css
@@ -5290,9 +5292,9 @@ console.log('a11y_test: all assertions passed');
 
       // Static & i18n contracts
       const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
-      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'panels.css'), 'utf8');
       const tasksPartialHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'running-tasks-panel.html'), 'utf8');
-      assert.match(cssSrc, /\[data-a11y-scroll-region="1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*-2px;/, 'style.css must style [data-a11y-scroll-region="1"]:focus-visible with inset 2px focus ring');
+      assert.match(cssSrc, /\[data-a11y-scroll-region="1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*-2px;/, 'panels.css must style [data-a11y-scroll-region="1"]:focus-visible with inset 2px focus ring');
       assert.ok(tasksPartialHtml.includes('id="tasks-panel-list" data-i18n-aria-label="runningTasksListLabel"'), 'running-tasks-panel.html must bind data-i18n-aria-label on #tasks-panel-list');
       assert.ok(appSrc.includes("makeScrollableRegion(body, t('aiHistoryLogRegionLabel'"), 'openAiActivityLogModal must wire makeScrollableRegion on .ai-activity-modal-body');
       assert.ok(appSrc.includes("makeScrollableRegion(body, t('agentMermaidBodyLabel'"), 'Agent Mermaid overlay must wire makeScrollableRegion on .agent-mermaid-body');
@@ -5318,12 +5320,12 @@ console.log('a11y_test: all assertions passed');
         '.terminal-approve-card must clamp max-width to min(420px, 90vw)'
       );
       assert.match(
-        styleCss,
+        modalsCss,
         /(?:^|\n)\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)\s*;/,
         '.modal-header must use symmetric padding with --modal-header-pad-y and --modal-pad-x'
       );
       assert.match(
-        styleCss,
+        modalsCss,
         /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/,
         '.modal-header > .modal-close must apply negative --modal-close-inset to margin-right (Safari 15.6 compat)'
       );
@@ -5345,7 +5347,7 @@ console.log('a11y_test: all assertions passed');
     // hint-toggle padding, bubbling change dispatch, and Left/Right/Home/End keyboard navigation.
     {
       const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
-      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
       const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
 
       assert.ok(

@@ -3,6 +3,8 @@
 pub mod assets;
 pub mod assets_store;
 pub mod clipboard;
+#[cfg(test)]
+mod css_minify;
 pub mod decision;
 pub mod dialogs;
 pub mod ext_store;

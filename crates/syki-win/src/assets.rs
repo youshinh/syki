@@ -528,9 +528,47 @@ mod tests {
         assert!(deferred_src.contains("NerveRouter"));
         assert!(deferred_src.contains("MenuA11y"));
         assert!(deferred_src.contains("A11y"));
+        let deferred_css = resolve_static_asset("/__boot_deferred.css")
+            .expect("/__boot_deferred.css must remain bundled");
+        let deferred_css_src = decode_asset(deferred_css);
+        for selector in [
+            ".markdown-body",
+            ".plugin-status-pill",
+            ".find-replace-bar",
+            ".inline-prompt-bar",
+            ".quick-pick-modal",
+            ".scraps-search-dialog",
+            ".running-tasks-panel",
+            ".cfg-consent-row",
+            "body[data-view=\"agent\"]",
+        ] {
+            assert!(
+                deferred_css_src.contains(selector),
+                "/__boot_deferred.css must contain deferred feature selector {selector}"
+            );
+        }
         assert!(
-            resolve_static_asset("/__boot_deferred.css").is_some(),
-            "/__boot_deferred.css must remain bundled"
+            html.contains("<style id=\"syki-boot-css\">")
+                && html.contains("<style id=\"syki-chrome-css\" media=\"screen\">"),
+            "bundled index.html must separate #syki-boot-css and #syki-chrome-css for deferred CSS cascade order"
+        );
+        let inline_css_bytes: usize = html
+            .split("<style")
+            .skip(1)
+            .filter_map(|chunk| {
+                let start = chunk.find('>')? + 1;
+                let end = chunk[start..].find("</style>")?;
+                Some(end)
+            })
+            .sum();
+        assert!(
+            inline_css_bytes > 0 && inline_css_bytes < 100_000,
+            "inline CSS inside bundled /index.html must stay under 100,000 bytes (193,339-byte baseline), got {inline_css_bytes} bytes"
+        );
+        assert!(
+            html.len() < 120_000,
+            "bundled /index.html must stay under 120,000 bytes (211,839-byte baseline), got {} bytes",
+            html.len()
         );
         let ja_locale = resolve_static_asset("/js/i18n_ja.js")
             .expect("/js/i18n_ja.js must be bundled as a lazy locale asset");

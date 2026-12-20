@@ -177,27 +177,27 @@ body.dark-theme {
   assert.match(tokensCss, /--modal-close-inset:\s*7px\s*;/);
 
   assert.match(
-    styleCss,
+    modalsCss,
     /(?:^|\n)\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)\s*;/s,
     '.modal-header must use symmetric padding with --modal-header-pad-y and --modal-pad-x',
   );
   assert.match(
-    styleCss,
+    modalsCss,
     /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/s,
     '.modal-header > .modal-close must apply optical right inset via negative --modal-close-inset margin',
   );
   assert.match(
-    styleCss,
+    modalsCss,
     /\.modal-body\s*\{[^}]*padding:\s*var\(--modal-pad-y\)\s+var\(--modal-pad-x\)/s,
     '.modal-body must use --modal-pad-y and --modal-pad-x',
   );
   assert.match(
-    styleCss,
+    modalsCss,
     /\.modal-footer\s*\{[^}]*align-items:\s*center[^}]*flex-wrap:\s*wrap[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)/s,
     '.modal-footer must set align-items: center, flex-wrap: wrap, and token padding',
   );
   assert.match(
-    styleCss,
+    modalsCss,
     /\.btn-primary\s*\{[^}]*border:\s*1px\s+solid\s+transparent/s,
     '.btn-primary must use border: 1px solid transparent for intrinsic height parity with .btn-secondary',
   );

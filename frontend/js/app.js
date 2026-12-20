@@ -1481,14 +1481,18 @@
     return promise;
   }
 
-  function loadStylesheet(href) {
+  function loadStylesheet(href, insertBeforeEl) {
     return new Promise((resolve) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = href;
       link.onload = resolve;
       link.onerror = resolve;
-      document.head.appendChild(link);
+      if (insertBeforeEl && insertBeforeEl.parentNode === document.head) {
+        document.head.insertBefore(link, insertBeforeEl);
+      } else {
+        document.head.appendChild(link);
+      }
     });
   }
 
@@ -1498,7 +1502,12 @@
     if (!cssUrl || window.__bootDeferredCSSLoaded) return Promise.resolve();
     if (deferredBootCssPromise) return deferredBootCssPromise;
     window.__bootDeferredCSSLoaded = true;
-    deferredBootCssPromise = loadStylesheet(cssUrl);
+    // Insert before #syki-chrome-css (and #syki-user-css) so chrome.css and user.css
+    // keep exact cascade precedence over /__boot_deferred.css.
+    const anchor = typeof document !== 'undefined' && typeof document.getElementById === 'function'
+      ? (document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css'))
+      : null;
+    deferredBootCssPromise = loadStylesheet(cssUrl, anchor);
     return deferredBootCssPromise;
   }
 
@@ -1622,7 +1631,7 @@
     const scripts = FEATURE_SCRIPTS[featureName];
     if (!scripts || scripts.length === 0) return Promise.resolve();
     const promise = (async () => {
-      await ensureDeferredBootScripts();
+      await Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()]);
       for (let i = 0; i < scripts.length; i++) {
         await loadScript(scripts[i]);
       }
@@ -1647,6 +1656,9 @@
     const existing = document.getElementById(modalId);
     if (existing) {
       if (typeof onHydrated === 'function') onHydrated(existing);
+      if (typeof window !== 'undefined' && window.__bootDeferredCSS && !window.__bootDeferredCSSLoaded) {
+        return ensureDeferredBootCss().then(() => existing);
+      }
       return Promise.resolve(existing);
     }
     if (modalHydrationPromises.has(modalId)) return modalHydrationPromises.get(modalId);
@@ -5415,6 +5427,7 @@
 
     isPreviewMode = !isPreviewMode;
     if (isPreviewMode) {
+      if (typeof ensureDeferredBootCss === 'function') await ensureDeferredBootCss();
       const activeTab = getActiveTab();
       if (activeTab) activeTab.content = editorEl.value;
       const isTable = isTableDocument(activeTab && (activeTab.path || activeTab.title));
@@ -5727,6 +5740,7 @@
 
   // Open Preview to the Side (Right Pane) with Smart Sync Scroll
   async function openPreviewToSide(tabId, opts) {
+    if (typeof ensureDeferredBootCss === 'function') await ensureDeferredBootCss();
     const seq = await prepareSecondaryPane();
     if (!seq) return;
     const o = opts || {};
@@ -5859,6 +5873,7 @@
   }
 
   async function openAgentPane(opts) {
+    if (typeof ensureDeferredBootCss === 'function') await ensureDeferredBootCss();
     const seq = await prepareSecondaryPane();
     if (!seq) return;
     const o = opts || {};
@@ -29411,7 +29426,7 @@ OUTPUT FORMAT:
         statTasksEl.dataset.deferredTaskHook = '1';
         statTasksEl.addEventListener('click', () => {
           if (window.TaskManager) return;
-          ensureDeferredBootScripts()
+          Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()])
             .then(() => {
               if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
                 window.TaskManager.togglePanel();
@@ -29426,7 +29441,7 @@ OUTPUT FORMAT:
           if (window.TaskManager) return;
           if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
             e.preventDefault();
-            ensureDeferredBootScripts()
+            Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()])
               .then(() => {
                 if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
                   window.TaskManager.togglePanel();
