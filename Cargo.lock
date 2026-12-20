@@ -2886,7 +2886,7 @@ dependencies = [
 
 [[package]]
 name = "syki-cli"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "serde_json",
  "syki-core",
@@ -2895,7 +2895,7 @@ dependencies = [
 
 [[package]]
 name = "syki-core"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "chrono",
  "encoding_rs",
@@ -2911,7 +2911,7 @@ dependencies = [
 
 [[package]]
 name = "syki-gui"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64",
  "serde_json",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "syki-mac"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "chrono",
  "libc",
@@ -2935,7 +2935,7 @@ dependencies = [
 
 [[package]]
 name = "syki-win"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "base64",
  "chrono",
