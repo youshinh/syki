@@ -107,6 +107,8 @@
     agentMermaidOverlayTitle: "Mermaid プレビュー",
     agentMermaidOverlayTitleMulti: "Mermaid プレビュー ({count})",
     agentMermaidCloseBtn: "Mermaid プレビューを閉じる",
+    agentMermaidBodyLabel: "Mermaid図プレビュー",
+    agentMermaidCardRegionLabel: "Mermaid図 #{index}",
     agentInsertToNoteBtn: "ノートへ挿入",
     agentInsertAllToNoteBtn: "すべて挿入",
     agentNewTabTitle: "新しいエージェントセッション",
@@ -602,6 +604,7 @@
 
     // Agent Config File
     runningTasksTitle: "実行中タスク",
+    runningTasksListLabel: "実行中タスクと履歴一覧",
 
     // Sections
     sectionBasicGeneral: "基本設定（外観・言語・保存）",
@@ -1271,6 +1274,7 @@
     llmSecPiiOff: "機密保護OFF",
     aiPopHistoryBtn: "処理履歴・エラー詳細",
     aiHistoryModalTitle: "AI処理履歴・エラー詳細",
+    aiHistoryLogRegionLabel: "AI処理履歴一覧",
     aiHistoryEmpty: "まだAI処理の履歴はありません。",
     aiHistoryClear: "履歴をクリア",
     aiHistoryClose: "閉じる",

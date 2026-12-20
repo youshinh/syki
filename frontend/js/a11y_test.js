@@ -4726,6 +4726,234 @@ console.log('a11y_test: all assertions passed');
       );
       console.log('PASS: Ambient pill target sizing and focus-visible CSS verified across style.css and chrome.css.');
     }
+
+    // Shared A11y.makeScrollableRegion helper and overlay focus/region contracts
+    {
+      function makeScrollEl(initialAttrs) {
+        const attrs = Object.assign({}, initialAttrs || {});
+        return {
+          hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+          getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+          setAttribute: (k, v) => { attrs[k] = String(v); },
+          removeAttribute: (k) => { delete attrs[k]; },
+          _attrs: attrs,
+        };
+      }
+
+      assert.strictEqual(typeof A11y.makeScrollableRegion, 'function', 'A11y.makeScrollableRegion must be exported');
+
+      const regionEl = makeScrollEl();
+      const returned = A11y.makeScrollableRegion(regionEl, '  AI activity log entries  ');
+      assert.strictEqual(returned, regionEl, 'makeScrollableRegion returns the passed element');
+      assert.strictEqual(regionEl.getAttribute('tabindex'), '0');
+      assert.strictEqual(regionEl.getAttribute('role'), 'region');
+      assert.strictEqual(regionEl.getAttribute('aria-label'), 'AI activity log entries');
+      assert.strictEqual(regionEl.getAttribute('data-a11y-scroll-region'), '1');
+
+      // Omitted or blank label preserves any existing aria-label without setting an empty string
+      const existingLabelEl = makeScrollEl({ 'aria-label': 'Existing region name' });
+      A11y.makeScrollableRegion(existingLabelEl, '   ');
+      assert.strictEqual(existingLabelEl.getAttribute('tabindex'), '0');
+      assert.strictEqual(existingLabelEl.getAttribute('role'), 'region');
+      assert.strictEqual(existingLabelEl.getAttribute('data-a11y-scroll-region'), '1');
+      assert.strictEqual(existingLabelEl.getAttribute('aria-label'), 'Existing region name');
+
+      const noLabelEl = makeScrollEl();
+      A11y.makeScrollableRegion(noLabelEl);
+      assert.strictEqual(noLabelEl.getAttribute('aria-label'), null);
+
+      // Safe no-op on null / non-element inputs
+      assert.strictEqual(A11y.makeScrollableRegion(null, 'Label'), null);
+      assert.strictEqual(A11y.makeScrollableRegion(undefined, 'Label'), undefined);
+      const plainObj = {};
+      assert.strictEqual(A11y.makeScrollableRegion(plainObj, 'Label'), plainObj);
+
+      // Running Tasks #tasks-panel-list: bindPanelDom wires makeScrollableRegion and 1s renderUI preserves focus on #tasks-panel-list
+      const tmSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'task_manager.js'), 'utf8');
+      const a11ySrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'a11y.js'), 'utf8');
+      const byId = new Map();
+      function makeTaskEl(tag, id, initClasses, initAttrs) {
+        const classes = new Set(initClasses || []);
+        const attrs = Object.assign({}, initAttrs || {});
+        const children = [];
+        let inner = '';
+        const el = {
+          tagName: tag.toUpperCase(),
+          id: id || '',
+          parentNode: null,
+          children,
+          isConnected: true,
+          style: {},
+          textContent: '',
+          title: '',
+          disabled: false,
+          classList: {
+            add: (...cs) => cs.forEach((c) => classes.add(c)),
+            remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+            contains: (c) => classes.has(c),
+          },
+          hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+          getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+          setAttribute: (k, v) => { attrs[k] = String(v); },
+          removeAttribute: (k) => { delete attrs[k]; },
+          checkVisibility: () => {
+            let cur = el;
+            while (cur) {
+              if (cur.classList.contains('hidden')) return false;
+              cur = cur.parentNode;
+            }
+            return true;
+          },
+          appendChild: (c) => {
+            c.parentNode = el;
+            children.push(c);
+            if (c.id) byId.set(c.id, c);
+            return c;
+          },
+          contains: (node) => {
+            let cur = node;
+            while (cur) {
+              if (cur === el) return true;
+              cur = cur.parentNode;
+            }
+            return false;
+          },
+          focus: () => {
+            if (!el.disabled && el.checkVisibility()) doc.activeElement = el;
+          },
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          querySelectorAll: (sel) => {
+            const out = [];
+            const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+            const matches = (n, p) => {
+              if (p.includes(':not([disabled])') && n.disabled) return false;
+              const base = p.replace(/:not\(\[disabled\]\)/g, '').replace(/:not\(\[tabindex="-1"\]\)/g, '').trim();
+              if (base === 'button') return n.tagName === 'BUTTON';
+              if (base.startsWith('.')) return n.classList.contains(base.slice(1));
+              if (base === '[tabindex]') return n.hasAttribute('tabindex') && n.getAttribute('tabindex') !== '-1';
+              return false;
+            };
+            const walk = (n) => {
+              for (const c of n.children) {
+                if (parts.some((p) => matches(c, p))) out.push(c);
+                walk(c);
+              }
+            };
+            walk(el);
+            return out;
+          },
+          querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
+          get innerHTML() { return inner; },
+          set innerHTML(val) {
+            inner = String(val || '');
+            if (el.contains(doc.activeElement) && doc.activeElement !== el) {
+              doc.activeElement = doc.body;
+            }
+            children.forEach((c) => { c.isConnected = false; c.parentNode = null; });
+            children.length = 0;
+            const btnRe = /<button\b([^>]*)>([^<]*)<\/button>/g;
+            let m;
+            while ((m = btnRe.exec(inner)) !== null) {
+              const attrsObj = {};
+              const attrRe = /([a-zA-Z0-9_-]+)="([^"]*)"/g;
+              let am;
+              while ((am = attrRe.exec(m[1])) !== null) attrsObj[am[1]] = am[2];
+              const cls = (attrsObj.class || '').split(/\s+/).filter(Boolean);
+              delete attrsObj.class;
+              const btn = makeTaskEl('button', attrsObj.id || '', cls, attrsObj);
+              btn.textContent = m[2];
+              el.appendChild(btn);
+            }
+          },
+        };
+        if (id) byId.set(id, el);
+        return el;
+      }
+      const body = makeTaskEl('body', 'body');
+      const doc = {
+        readyState: 'loading',
+        body,
+        documentElement: body,
+        activeElement: body,
+        hidden: false,
+        getElementById: (id) => byId.get(id) || null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      };
+      const statTasks = makeTaskEl('button', 'stat-tasks', ['clickable-badge', 'hidden']);
+      const statTasksCount = makeTaskEl('span', 'stat-tasks-count');
+      statTasks.appendChild(statTasksCount);
+      const panel = makeTaskEl('div', 'running-tasks-panel', ['running-tasks-panel', 'hidden'], { role: 'dialog' });
+      const activeCount = makeTaskEl('span', 'tasks-active-count');
+      const btnClear = makeTaskEl('button', 'btn-tasks-clear-history', ['btn-task-action']);
+      const btnClose = makeTaskEl('button', 'btn-tasks-close', ['btn-task-action']);
+      const tasksList = makeTaskEl('div', 'tasks-panel-list', ['tasks-panel-body']);
+      panel.appendChild(activeCount);
+      panel.appendChild(btnClear);
+      panel.appendChild(btnClose);
+      panel.appendChild(tasksList);
+      body.appendChild(statTasks);
+      body.appendChild(panel);
+
+      const win = {
+        document: doc,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 1,
+        clearInterval: () => {},
+      };
+      const sandbox = { window: win, document: doc, console, Date, setTimeout, clearTimeout, setInterval: win.setInterval, clearInterval: win.clearInterval };
+      vm.runInNewContext(a11ySrc, sandbox);
+      vm.runInNewContext(tmSrc, sandbox);
+      win.TaskManager.init();
+
+      assert.strictEqual(tasksList.getAttribute('tabindex'), '0', '#tasks-panel-list must receive tabindex="0"');
+      assert.strictEqual(tasksList.getAttribute('role'), 'region', '#tasks-panel-list must receive role="region"');
+      assert.strictEqual(tasksList.getAttribute('data-a11y-scroll-region'), '1', '#tasks-panel-list must receive data-a11y-scroll-region="1"');
+      assert.ok((tasksList.getAttribute('aria-label') || '').length > 0, '#tasks-panel-list must receive non-empty aria-label');
+
+      // Add a running task and a completed history card, open panel, focus #tasks-panel-list, and verify renderUI preserves focus
+      win.TaskManager.addTask({ id: 'scroll-keep-1', type: 'llm', agent: 'LLM', instruction: 'Long task', onCancel: () => {} });
+      win.TaskManager.addTask({ id: 'scroll-keep-done', type: 'llm', agent: 'LLM', instruction: 'Finished task' });
+      win.TaskManager.updateTask('scroll-keep-done', { status: 'completed' });
+      win.TaskManager.showPanel();
+      tasksList.focus();
+      assert.strictEqual(doc.activeElement, tasksList);
+
+      // 1-second renderUI rebuild with active task keeps focus on #tasks-panel-list (not first cancel button)
+      win.TaskManager.renderUI();
+      assert.strictEqual(doc.activeElement, tasksList, '1s renderUI rebuild must keep focus on #tasks-panel-list');
+
+      // Completing the running task keeps focus on #tasks-panel-list
+      win.TaskManager.updateTask('scroll-keep-1', { status: 'completed' });
+      assert.strictEqual(doc.activeElement, tasksList, 'completing active task while list is focused must keep focus on #tasks-panel-list');
+
+      // Clearing history (empty state) also keeps focus on #tasks-panel-list instead of moving to header buttons
+      win.TaskManager.clearHistory();
+      assert.strictEqual(doc.activeElement, tasksList, 'clearing history while list is focused must keep focus on #tasks-panel-list');
+
+      // Static & i18n contracts
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const tasksPartialHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'running-tasks-panel.html'), 'utf8');
+      assert.match(cssSrc, /\[data-a11y-scroll-region="1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*-2px;/, 'style.css must style [data-a11y-scroll-region="1"]:focus-visible with inset 2px focus ring');
+      assert.ok(tasksPartialHtml.includes('id="tasks-panel-list" data-i18n-aria-label="runningTasksListLabel"'), 'running-tasks-panel.html must bind data-i18n-aria-label on #tasks-panel-list');
+      assert.ok(appSrc.includes("makeScrollableRegion(body, t('aiHistoryLogRegionLabel'"), 'openAiActivityLogModal must wire makeScrollableRegion on .ai-activity-modal-body');
+      assert.ok(appSrc.includes("makeScrollableRegion(body, t('agentMermaidBodyLabel'"), 'Agent Mermaid overlay must wire makeScrollableRegion on .agent-mermaid-body');
+      assert.ok(appSrc.includes("makeScrollableRegion(svgWrap, t('agentMermaidCardRegionLabel'"), 'Agent Mermaid multi-diagram card must wire makeScrollableRegion on .agent-mermaid-card-svg');
+
+      for (const key of ['aiHistoryLogRegionLabel', 'agentMermaidBodyLabel', 'agentMermaidCardRegionLabel', 'runningTasksListLabel']) {
+        assert.ok(typeof I18N.en[key] === 'string' && I18N.en[key].trim().length > 0, `I18N.en.${key} must be non-empty`);
+        assert.ok(typeof I18N.ja[key] === 'string' && I18N.ja[key].trim().length > 0, `I18N.ja.${key} must be non-empty`);
+      }
+      assert.ok(I18N.en.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.en.agentMermaidCardRegionLabel must include {index}');
+      assert.ok(I18N.ja.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.ja.agentMermaidCardRegionLabel must include {index}');
+      console.log('PASS: A11y.makeScrollableRegion, #tasks-panel-list focus preservation, and overlay contracts verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);

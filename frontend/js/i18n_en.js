@@ -107,6 +107,8 @@
     agentMermaidOverlayTitle: "Mermaid Preview",
     agentMermaidOverlayTitleMulti: "Mermaid Preview ({count})",
     agentMermaidCloseBtn: "Close Mermaid preview",
+    agentMermaidBodyLabel: "Mermaid diagram preview",
+    agentMermaidCardRegionLabel: "Mermaid diagram #{index}",
     agentInsertToNoteBtn: "Insert to Note",
     agentInsertAllToNoteBtn: "Insert All",
     agentNewTabTitle: "New Agent Session",
@@ -601,6 +603,7 @@
     helpUpdateAvailable: "New update available",
     // Agent Config File
     runningTasksTitle: "Active Tasks",
+    runningTasksListLabel: "Running tasks and recent history",
 
     // Sections
     sectionBasicGeneral: "Basic Settings (Look, Language, Save)",
@@ -1270,6 +1273,7 @@
     llmSecPiiOff: "PII Off",
     aiPopHistoryBtn: "Activity & Errors",
     aiHistoryModalTitle: "AI Activity & Error Log",
+    aiHistoryLogRegionLabel: "AI activity log entries",
     aiHistoryEmpty: "No AI activity recorded yet.",
     aiHistoryClear: "Clear",
     aiHistoryClose: "Close",

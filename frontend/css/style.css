@@ -5137,6 +5137,11 @@ button.inline-prompt-badge:disabled {
   outline-offset: -2px;
 }
 
+[data-a11y-scroll-region="1"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .inline-prompt-bar .btn-action {
   background: var(--accent-color);
   border: none;

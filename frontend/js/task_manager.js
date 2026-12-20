@@ -45,7 +45,8 @@
     taskElapsedSec: '{n}秒',
     taskElapsedMinSec: '{min}分{sec}秒',
     taskJumpNote: 'ノートへ',
-    taskOpenPane: '開く'
+    taskOpenPane: '開く',
+    runningTasksListLabel: '実行中タスクと履歴一覧'
   };
 
   function resolveI18n() {
@@ -141,9 +142,13 @@
   }
 
   function captureListFocus() {
-    if (!tasksListEl || typeof tasksListEl.contains !== 'function') return null;
+    if (!tasksListEl) return null;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    if (!activeEl || !tasksListEl.contains(activeEl)) return null;
+    if (!activeEl) return null;
+    if (activeEl === tasksListEl) {
+      return { isListContainer: true };
+    }
+    if (typeof tasksListEl.contains !== 'function' || !tasksListEl.contains(activeEl)) return null;
 
     const getAttr = typeof activeEl.getAttribute === 'function'
       ? (name) => activeEl.getAttribute(name)
@@ -180,6 +185,13 @@
 
   function restoreListFocus(saved) {
     if (!saved || !tasksListEl) return;
+
+    if (saved.isListContainer) {
+      if (typeof tasksListEl.focus === 'function') {
+        tasksListEl.focus();
+      }
+      return;
+    }
 
     let target = null;
     if (saved.attrName && saved.taskId && typeof tasksListEl.querySelectorAll === 'function') {
@@ -314,6 +326,10 @@
     } else if (statTasksEl && !statTasksFallbackClick) {
       statTasksFallbackClick = () => { togglePanel(); };
       statTasksEl.addEventListener('click', statTasksFallbackClick);
+    }
+
+    if (tasksListEl && global.A11y && typeof global.A11y.makeScrollableRegion === 'function') {
+      global.A11y.makeScrollableRegion(tasksListEl, tt('runningTasksListLabel'));
     }
 
     if (tasksListEl && !tasksListEl.__sykiTasksBound) {
