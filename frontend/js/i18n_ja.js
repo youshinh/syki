@@ -1831,6 +1831,8 @@
     pluginRescanNone: "再スキャン完了: プラグインは見つかりませんでした。",
     pluginRescanError: "プラグインを再スキャンできませんでした: {detail}",
     pluginOpenFolderError: "プラグインフォルダを開けませんでした: {detail}",
+    pluginOpenFolderUnavailable: "この環境ではプラグインフォルダを開く機能を利用できません。",
+    aiBackendUnavailable: "この環境では AI 機能を利用できません。",
     pluginActionErrorApprove: "プラグインを許可できませんでした: {detail}",
     pluginActionErrorRevoke: "プラグインの信頼を取り消せませんでした: {detail}",
     pluginActionErrorReset: "プラグインをリセットして再読み込みできませんでした: {detail}",

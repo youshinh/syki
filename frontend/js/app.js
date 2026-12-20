@@ -8978,6 +8978,10 @@
         reqInfo.piiSummary = piiRes.piiSummary;
       }
       const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
+      if (!(window.backend && typeof window.backend.queryLLMAsync === 'function')) {
+        window.__onLLMResult(reqId, '', t('aiBackendUnavailable'));
+        return;
+      }
       Promise.resolve(window.backend.queryLLMAsync(reqId, finalPrompt, JSON.stringify(cfg))).catch((err) => {
         window.__onLLMResult(reqId, '', goErr(err || 'queryLLMAsync failed'));
       });
@@ -9146,7 +9150,7 @@
     const img = info.noTextImage;
     const done = (status, error) => finishLlmTask(reqId, info, status, error);
     try {
-      if (!(window.backend && window.backend.saveAsset)) throw new Error(t('fanchorImportUnavailable'));
+      if (!(window.backend && typeof window.backend.saveAsset === 'function')) throw new Error(t('fanchorImportUnavailable'));
       const noteDir = await getNoteDir(getTab(info.tabId));
       const res = await window.backend.saveAsset(noteDir, assetExtForMime(img.mimeType), img.base64);
       const target = (res && (res.relPath || res.fileUrl)) || '';
@@ -12274,7 +12278,7 @@
     const noteDir = getNoteDir(getTab(tabId));
     try {
       const imgData = await convertBlobToBase64(blob);
-      if (!(window.backend && window.backend.saveAsset)) {
+      if (!(window.backend && typeof window.backend.saveAsset === 'function')) {
         showMessage(t('fanchorImportUnavailable'), 3000, { important: true });
         return;
       }
@@ -13263,6 +13267,10 @@
   // executeInlinePromptQuery); it needs actual text to rewrite, so — unlike the default ask — it does not
   // fall back to the whole note or an empty line.
   function openInlinePromptBar(opts) {
+    if (typeof window !== 'undefined' && window.backend && !window.backend.queryLLMAsync) {
+      showMessage(t('aiBackendUnavailable'), 4000, { important: true });
+      return;
+    }
     ensureFeature('ai').catch(() => {});
     clearGhostText();
     if (!inlinePromptBarBound || !inlinePromptBar) {
@@ -14523,6 +14531,10 @@
 
   // AI Typo, Mistake & Context Correction (Alt+C / Cmd+Shift+C)
   async function triggerAICorrection() {
+    if (typeof window !== 'undefined' && window.backend && !window.backend.queryLLMAsync) {
+      showMessage(t('aiBackendUnavailable'), 4000, { important: true });
+      return;
+    }
     await ensureFeature('ai');
     clearGhostText();
     const { editor, tab: curTab } = getActivePaneTarget();
@@ -15814,6 +15826,10 @@ OUTPUT FORMAT:
 - SEVERAL diagrams: for each one, a Markdown heading line "### Title" (a short title in the language of the text), then its fenced code block (\`\`\`mermaid ... \`\`\`). Blank line between the diagrams. No other text.`;
 
   async function convertSelectionToMermaid() {
+    if (typeof window !== 'undefined' && window.backend && !window.backend.queryLLMAsync) {
+      showMessage(t('aiBackendUnavailable'), 4000, { important: true });
+      return;
+    }
     const { editor, tab: curTab } = getActivePaneTarget();
     if (!curTab || !editor) return;
     await ensureFeature('ai');
@@ -16584,6 +16600,10 @@ OUTPUT FORMAT:
     clearGhostText();
 
     // Prepare default items: actions & commands
+    const hasBackend = typeof window !== 'undefined' && !!window.backend;
+    const hasLlm = !hasBackend || !!window.backend.queryLLMAsync;
+    const hasCliFilter = !hasBackend || !!window.backend.runCommandFilterAsync;
+    const hasImageGen = !hasBackend || !!window.backend.generateImageAsync;
     const baseCommands = [
       {
         id: 'cmd_new_tab',
@@ -16614,13 +16634,13 @@ OUTPUT FORMAT:
         action: () => reopenClosedTab()
       },
       ...basicPaletteCommands(),
-      {
+      ...(hasLlm ? [{
         id: 'cmd_ask_ai',
         title: t('cmdPaletteAskAi'),
         desc: paletteDescWithShortcut('cmdPaletteAskAiDesc', 'inlinePrompt'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 6.8L21 12l-6.6 3.2L12 22l-2.4-6.8L3 12l6.6-3.2L12 2z"/></svg>',
         action: () => openInlinePromptBar()
-      },
+      }] : []),
       {
         id: 'cmd_command_bar',
         title: t('cmdPaletteCommandBar'),
@@ -16628,20 +16648,20 @@ OUTPUT FORMAT:
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
         action: () => openCommandBar()
       },
-      {
+      ...(hasCliFilter ? [{
         id: 'cmd_cli_filter',
         title: t('cmdPaletteCliFilter'),
         desc: paletteDescWithShortcut('cmdPaletteCliFilterDesc', 'runCliFilter'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>',
         action: () => openCommandBar('cli')
-      },
-      {
+      }] : []),
+      ...(hasLlm ? [{
         id: 'cmd_ai_cli',
         title: t('cmdPaletteAiCli'),
         desc: paletteDescWithShortcut('cmdPaletteAiCliDesc', 'runAiCli'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/><circle cx="17" cy="7" r="3"/></svg>',
         action: () => openCommandBar('ai')
-      },
+      }] : []),
       ...resultBlockPaletteCommands(),
       {
         id: 'cmd_voice_input',
@@ -16657,48 +16677,50 @@ OUTPUT FORMAT:
         desc: paletteDescWithShortcut('cmdPaletteQuickCaptureDesc', 'quickCapture'),
         action: () => { Promise.resolve(window.backend.openQuickCapture()).catch(() => {}); }
       }] : []),
-      {
-        id: 'cmd_pipe_polish',
-        title: t('cmdPalettePipePolish'),
-        desc: t('cmdPalettePipePolishDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 6.8L21 12l-6.6 3.2L12 22l-2.4-6.8L3 12l6.6-3.2L12 2z"/></svg>',
-        action: () => openAskBarWithPreset(t('cmdPalettePipePolishPrompt'))
-      },
-      {
-        id: 'cmd_pipe_bullets',
-        title: t('cmdPalettePipeBullets'),
-        desc: t('cmdPalettePipeBulletsDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
-        action: () => openAskBarWithPreset(t('cmdPalettePipeBulletsPrompt'))
-      },
-      {
-        id: 'cmd_pipe_tasks',
-        title: t('cmdPalettePipeTasks'),
-        desc: t('cmdPalettePipeTasksDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
-        action: () => openAskBarWithPreset(t('cmdPalettePipeTasksPrompt'))
-      },
-      {
-        id: 'cmd_convert_mermaid',
-        title: t('cmdPaletteConvertMermaid'),
-        desc: t('cmdPaletteConvertMermaidDesc'),
-        iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><path d="M10 6.5h4a2 2 0 0 1 2 2v5.5"/></svg>',
-        action: () => convertSelectionToMermaid()
-      },
-      {
+      ...(hasLlm ? [
+        {
+          id: 'cmd_pipe_polish',
+          title: t('cmdPalettePipePolish'),
+          desc: t('cmdPalettePipePolishDesc'),
+          iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 6.8L21 12l-6.6 3.2L12 22l-2.4-6.8L3 12l6.6-3.2L12 2z"/></svg>',
+          action: () => openAskBarWithPreset(t('cmdPalettePipePolishPrompt'))
+        },
+        {
+          id: 'cmd_pipe_bullets',
+          title: t('cmdPalettePipeBullets'),
+          desc: t('cmdPalettePipeBulletsDesc'),
+          iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>',
+          action: () => openAskBarWithPreset(t('cmdPalettePipeBulletsPrompt'))
+        },
+        {
+          id: 'cmd_pipe_tasks',
+          title: t('cmdPalettePipeTasks'),
+          desc: t('cmdPalettePipeTasksDesc'),
+          iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>',
+          action: () => openAskBarWithPreset(t('cmdPalettePipeTasksPrompt'))
+        },
+        {
+          id: 'cmd_convert_mermaid',
+          title: t('cmdPaletteConvertMermaid'),
+          desc: t('cmdPaletteConvertMermaidDesc'),
+          iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><path d="M10 6.5h4a2 2 0 0 1 2 2v5.5"/></svg>',
+          action: () => convertSelectionToMermaid()
+        }
+      ] : []),
+      ...(hasImageGen ? [{
         id: 'cmd_mermaid_to_image',
         title: t('cmdPaletteMermaidToImage'),
         desc: paletteDescWithShortcut('cmdPaletteMermaidToImageDesc', 'mermaidToImage'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>',
         action: () => generateImageFromMermaid()
-      },
-      {
+      }] : []),
+      ...(hasLlm ? [{
         id: 'cmd_mermaid_to_prompt',
         title: t('cmdPaletteMermaidToPrompt'),
         desc: t('cmdPaletteMermaidToPromptDesc'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>',
         action: () => generateImagePromptFromMermaid()
-      },
+      }] : []),
       {
         id: 'cmd_mermaid_render_png',
         title: t('cmdPaletteRenderMermaidPng') || 'Diagram: Render Mermaid to Local PNG',
@@ -16706,13 +16728,13 @@ OUTPUT FORMAT:
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>',
         action: () => renderMermaidToImage()
       },
-      {
+      ...(hasLlm ? [{
         id: 'cmd_ai_correct',
         title: t('cmdPaletteAiCorrect'),
         desc: paletteDescWithShortcut('cmdPaletteAiCorrectDesc', 'aiCorrection'),
         iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>',
         action: () => triggerAICorrection()
-      },
+      }] : []),
       {
         id: 'cmd_comment_toggle',
         title: t('cmdPaletteCommentToggle'),
@@ -20213,16 +20235,28 @@ OUTPUT FORMAT:
       openFolder();
     };
   }
-  document.getElementById('ctx-llm-query').onclick = () => {
-    contextMenu.classList.add('hidden');
-    openInlinePromptBar();
-  };
+  const ctxHasLlm = !window.backend || !!window.backend.queryLLMAsync;
+  const ctxLlmQuery = document.getElementById('ctx-llm-query');
+  if (ctxLlmQuery) {
+    if (ctxHasLlm) {
+      ctxLlmQuery.onclick = () => {
+        contextMenu.classList.add('hidden');
+        openInlinePromptBar();
+      };
+    } else {
+      ctxLlmQuery.classList.add('hidden');
+    }
+  }
   const ctxAiCorrect = document.getElementById('ctx-ai-correct');
   if (ctxAiCorrect) {
-    ctxAiCorrect.onclick = () => {
-      contextMenu.classList.add('hidden');
-      triggerAICorrection();
-    };
+    if (ctxHasLlm) {
+      ctxAiCorrect.onclick = () => {
+        contextMenu.classList.add('hidden');
+        triggerAICorrection();
+      };
+    } else {
+      ctxAiCorrect.classList.add('hidden');
+    }
   }
   const ctxCommandBar = document.getElementById('ctx-command-bar');
   if (ctxCommandBar) {
@@ -20233,17 +20267,25 @@ OUTPUT FORMAT:
   }
   const ctxConvertMermaid = document.getElementById('ctx-convert-mermaid');
   if (ctxConvertMermaid) {
-    ctxConvertMermaid.onclick = () => {
-      contextMenu.classList.add('hidden');
-      convertSelectionToMermaid();
-    };
+    if (ctxHasLlm) {
+      ctxConvertMermaid.onclick = () => {
+        contextMenu.classList.add('hidden');
+        convertSelectionToMermaid();
+      };
+    } else {
+      ctxConvertMermaid.classList.add('hidden');
+    }
   }
   const ctxMermaidToImage = document.getElementById('ctx-mermaid-to-image');
   if (ctxMermaidToImage) {
-    ctxMermaidToImage.onclick = () => {
-      contextMenu.classList.add('hidden');
-      generateImageFromMermaid();
-    };
+    if (!window.backend || !!window.backend.generateImageAsync) {
+      ctxMermaidToImage.onclick = () => {
+        contextMenu.classList.add('hidden');
+        generateImageFromMermaid();
+      };
+    } else {
+      ctxMermaidToImage.classList.add('hidden');
+    }
   }
   document.getElementById('ctx-save-txt').onclick = () => {
     contextMenu.classList.add('hidden');
@@ -20395,7 +20437,13 @@ OUTPUT FORMAT:
   if (btnOpenFolder) btnOpenFolder.onclick = () => openFolder();
   btnSaveFile.onclick = () => saveActiveFile(false);
   if (btnFind) btnFind.onclick = () => openFindBar(false);
-  if (btnHeaderLLM) btnHeaderLLM.onclick = () => openInlinePromptBar();
+  if (btnHeaderLLM) {
+    if (!window.backend || !!window.backend.queryLLMAsync) {
+      btnHeaderLLM.onclick = () => openInlinePromptBar();
+    } else {
+      if (btnHeaderLLM.parentNode) btnHeaderLLM.parentNode.removeChild(btnHeaderLLM);
+    }
+  }
   // Zen mode and full screen: the same toggles as their shortcuts; the note gets the focus back so typing goes on.
   const refocusEditor = () => { const ed = getActiveEditor(); if (ed) ed.focus(); };
   if (btnZen) btnZen.onclick = () => { toggleZenMode(); refocusEditor(); };
@@ -22166,18 +22214,18 @@ OUTPUT FORMAT:
         { key: 'toggleFullscreen', labelKey: 'shortcutActionToggleFullscreen' },
         { key: 'toggleMaximize', labelKey: 'shortcutActionToggleMaximize' },
         { key: 'minimize', labelKey: 'shortcutActionMinimize' },
-        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon' },
-        { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture' }
+        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
+        { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture', needsCapability: 'globalHotkey' }
       ]
     },
     {
       titleKey: 'shortcutGroupAI',
       actions: [
-        { key: 'inlinePrompt', labelKey: 'shortcutActionInlinePrompt' },
-        { key: 'rewriteSelection', labelKey: 'shortcutActionRewriteSelection' },
-        { key: 'aiCorrection', labelKey: 'shortcutActionAICorrection' },
-        { key: 'convertMermaid', labelKey: 'shortcutActionConvertMermaid' },
-        { key: 'mermaidToImage', labelKey: 'shortcutActionMermaidToImage' },
+        { key: 'inlinePrompt', labelKey: 'shortcutActionInlinePrompt', needsBackend: 'queryLLMAsync' },
+        { key: 'rewriteSelection', labelKey: 'shortcutActionRewriteSelection', needsBackend: 'queryLLMAsync' },
+        { key: 'aiCorrection', labelKey: 'shortcutActionAICorrection', needsBackend: 'queryLLMAsync' },
+        { key: 'convertMermaid', labelKey: 'shortcutActionConvertMermaid', needsBackend: 'queryLLMAsync' },
+        { key: 'mermaidToImage', labelKey: 'shortcutActionMermaidToImage', needsBackend: 'generateImageAsync' },
         { key: 'voiceInput', labelKey: 'shortcutActionVoiceInput' },
         { key: 'voiceInputRaw', labelKey: 'shortcutActionVoiceInputRaw' },
         { key: 'voiceRefineToggle', labelKey: 'shortcutActionVoiceRefineToggle' }
@@ -22198,6 +22246,7 @@ OUTPUT FORMAT:
 
     const visibleActions = group.actions.filter(act => {
       if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
+      if (act.needsCapability && platformCapabilities[act.needsCapability] === false) return false;
       if (filterTerms.length === 0 || groupMatches) return true;
       const actLabel = t(act.labelKey).toLowerCase();
       const raw = ((config.shortcuts && config.shortcuts[act.key] !== undefined)
@@ -25759,6 +25808,7 @@ OUTPUT FORMAT:
     }
     applyImeGuardianCapabilityDefault();
     applyTrayCapabilityUI();
+    applyGlobalHotkeyCapabilityUI();
   }
 
   // On an OS that can't switch the input source automatically (nativeImeSwitch
@@ -25802,6 +25852,16 @@ OUTPUT FORMAT:
     const unsupported = platformCapabilities.tray === false;
     if (checkbox) checkbox.disabled = unsupported;
     if (hintEl) hintEl.classList.toggle('hidden', !unsupported);
+  }
+
+  function applyGlobalHotkeyCapabilityUI() {
+    if (platformCapabilities.globalHotkey === false && (activeRecordingAction === 'globalSummon' || activeRecordingAction === 'quickCapture')) {
+      activeRecordingAction = null;
+    }
+    shortcutsTableDirty = true;
+    if (shortcutsTableRendered) {
+      renderShortcutsTable(true);
+    }
   }
 
   // Session Management (Unsaved documents & Tabs Persistence)
@@ -29619,6 +29679,9 @@ OUTPUT FORMAT:
     const openBtn = document.getElementById('btn-plugins-open-folder');
     const rescanBtn = document.getElementById('btn-plugins-rescan');
     if (openBtn) {
+      const canOpenFolder = !!(window.backend && typeof window.backend.openPluginsFolder === 'function');
+      openBtn.classList.toggle('hidden', !canOpenFolder);
+      openBtn.disabled = !canOpenFolder;
       openBtn.setAttribute('aria-label', t('pluginBtnOpenFolder'));
     }
     if (rescanBtn) {
@@ -29642,7 +29705,8 @@ OUTPUT FORMAT:
     setPluginsHubError('', { announce: false });
     try {
       if (!window.backend || typeof window.backend.openPluginsFolder !== 'function') {
-        throw new Error(t('pluginActionErrorGenericDetail'));
+        setPluginsHubError(t('pluginOpenFolderUnavailable'), { announce: true });
+        return false;
       }
       await window.backend.openPluginsFolder();
       return true;

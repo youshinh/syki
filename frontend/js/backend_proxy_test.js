@@ -389,6 +389,63 @@ async function run() {
     backend.__dispose();
   }
 
+  // 11. Host-declared supported RPC manifest filters bound methods to intersection with KEPT_METHODS
+  {
+    const wv = makeMockWebView();
+    const declared = ['getAppVersion', 'getConfig', 'unknownNotInKept', 'openQuickCapture'];
+    const filtered = createPostMessageBackendProxy({
+      webview: wv,
+      targetWindow: {},
+      supportedMethods: declared
+    });
+    const keys = Object.keys(filtered).sort();
+    assert.deepStrictEqual(keys, ['__dispose', 'getAppVersion', 'getConfig', 'onEvent', 'openQuickCapture']);
+    assert.strictEqual(filtered.unknownNotInKept, undefined, 'method outside KEPT_METHODS must not be bound');
+    assert.strictEqual(filtered.printSystem, undefined, 'unlisted method printSystem must not be bound');
+    assert.strictEqual(filtered.copyPNGToClipboard, undefined, 'unlisted method copyPNGToClipboard must not be bound');
+    assert.strictEqual(filtered.checkAppUpdate, undefined, 'unlisted method checkAppUpdate must not be bound');
+    assert.strictEqual(filtered.queryLLMAsync, undefined, 'unlisted method queryLLMAsync must not be bound');
+    assert.strictEqual(filtered.saveAsset, undefined, 'unlisted method saveAsset must not be bound');
+    assert.strictEqual(filtered.openPluginsFolder, undefined, 'unlisted method openPluginsFolder must not be bound');
+    assert.strictEqual(filtered.resolveDroppedFilePaths, undefined, 'resolveDroppedFilePaths must not be bound unless declared');
+    filtered.__dispose();
+
+    // Auto-attach in VM reads synchronous window.__sykiSupportedRpcMethods
+    const code = fs.readFileSync(path.join(__dirname, 'backend_proxy.js'), 'utf8');
+    const wvMac = makeMockWebView();
+    const ctxMac = {
+      window: null,
+      chrome: { webview: wvMac }
+    };
+    ctxMac.window = ctxMac;
+    Object.defineProperty(ctxMac, '__sykiSupportedRpcMethods', {
+      value: Object.freeze(['getAppInfo', 'getPlatformCapabilities', 'resolveDroppedFilePaths', 'nonExistentMethod']),
+      writable: false,
+      configurable: false
+    });
+    vm.runInNewContext(code, ctxMac);
+    assert.deepStrictEqual(
+      Object.keys(ctxMac.backend).sort(),
+      ['__dispose', 'getAppInfo', 'getPlatformCapabilities', 'onEvent', 'resolveDroppedFilePaths']
+    );
+    assert.strictEqual(ctxMac.backend.openQuickCapture, undefined);
+    assert.strictEqual(ctxMac.backend.printSystem, undefined);
+    ctxMac.backend.__dispose();
+
+    // Without __sykiSupportedRpcMethods, all KEPT_METHODS remain bound (Windows WebView2)
+    const wvWin = makeMockWebView();
+    const ctxWin = {
+      window: null,
+      chrome: { webview: wvWin }
+    };
+    ctxWin.window = ctxWin;
+    vm.runInNewContext(code, ctxWin);
+    for (const m of KEPT_METHODS) {
+      assert.strictEqual(typeof ctxWin.backend[m], 'function', `Windows default must expose ${m}`);
+    }
+    ctxWin.backend.__dispose();
+  }
+
 }
 
 run().catch((err) => {
