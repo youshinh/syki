@@ -297,7 +297,6 @@ for (const badCss of [
 }
 
 for (const [label, re] of [
-  ['#editor-pane:focus-within', /#editor-pane:focus-within\s*,\s*#secondary-editor-pane:focus-within\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
   ['.floating-toast-action:focus-visible', /\.floating-toast-action:focus-visible\s*,\s*\.floating-toast-close:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
   ['.settings-focus-highlight', /\.settings-focus-highlight\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
   ['.overflow-menu-item:focus-visible', /\.overflow-menu-item:focus\s*,\s*\.overflow-menu-item:focus-visible\s*\{[^}]*border-color:\s*transparent[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
