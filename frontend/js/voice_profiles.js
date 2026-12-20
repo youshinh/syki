@@ -70,7 +70,7 @@
   // set to the realtime profile's, which is what a script or an older reader meant by "the voice model".
   function writeProfiles(voice, p) {
     const out = isObject(voice) ? voice : {};
-    const clean = (x) => ({
+    const clean = (x) => Object.assign({}, isObject(x) ? x : {}, {
       engine: normalizeEngine(x && x.engine),
       model: str(x && x.model),
       apiStyle: str(x && x.apiStyle) || 'auto',

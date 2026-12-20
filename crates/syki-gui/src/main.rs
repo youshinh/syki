@@ -14,7 +14,7 @@ use syki_core::ipc::{
     METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
 };
 use syki_core::rpc::{RpcEvent, RuntimeEnv};
-use syki_core::storage::config::{get_config_value, set_config_value};
+use syki_core::storage::config::get_config_value;
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
     normalize_fs_path, ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore,
@@ -182,8 +182,7 @@ fn handle_ipc_envelope(
             }),
         )
     } else if method == "config.get" {
-        let store = JsonConfigStore::new(env.data_dir.join("config.json"));
-        match store.load_raw() {
+        match core.get_config_raw() {
             Ok(raw) => {
                 let val: serde_json::Value =
                     serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
@@ -206,53 +205,18 @@ fn handle_ipc_envelope(
             Err(e) => IpcReply::err(req.id, e.to_string()),
         }
     } else if method == "config.set" {
-        static CONFIG_SET_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _cfg_guard = CONFIG_SET_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
-        let store = JsonConfigStore::new(env.data_dir.join("config.json"));
         if let (Some(key), Some(val)) = (
             req.params.get("key").and_then(|v| v.as_str()),
             req.params.get("value").cloned(),
         ) {
-            let raw = store.load_raw().unwrap_or_else(|_| "{}".to_string());
-            let mut obj: serde_json::Value =
-                serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
-            if let Err(e) = set_config_value(&mut obj, key, val) {
-                return IpcReply::err(req.id, e);
-            }
-            let next = serde_json::to_string_pretty(&obj).unwrap_or_else(|_| "{}".to_string());
-            match store.save_raw(&next) {
-                Ok(()) => {
-                    handle.update_cached_config(&next, store.path());
-                    let resolved_val = store
-                        .load_resolved_json()
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                        .unwrap_or(obj);
-                    (handle.event_sender)(RpcEvent {
-                        topic: "config:changed".to_string(),
-                        payload: json!({ "key": key, "config": resolved_val }),
-                    });
-                    IpcReply::ok(req.id, json!({ "ok": true, "key": key }))
-                }
-                Err(e) => IpcReply::err(req.id, e.to_string()),
+            match core.set_config_key_from_cli(key, val, Some(handle)) {
+                Ok(_) => IpcReply::ok(req.id, json!({ "ok": true, "key": key })),
+                Err(e) => IpcReply::err(req.id, e),
             }
         } else {
-            let raw = serde_json::to_string(&req.params).unwrap_or_else(|_| "{}".to_string());
-            match store.save_raw(&raw) {
-                Ok(()) => {
-                    handle.update_cached_config(&raw, store.path());
-                    let resolved_val = store
-                        .load_resolved_json()
-                        .ok()
-                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                        .unwrap_or_else(|| req.params.clone());
-                    (handle.event_sender)(RpcEvent {
-                        topic: "config:changed".to_string(),
-                        payload: json!({ "config": resolved_val }),
-                    });
-                    IpcReply::ok(req.id, json!(true))
-                }
-                Err(e) => IpcReply::err(req.id, e.to_string()),
+            match core.merge_config_from_cli(&req.params, Some(handle)) {
+                Ok(_) => IpcReply::ok(req.id, json!(true)),
+                Err(e) => IpcReply::err(req.id, e),
             }
         }
     } else if method == "config.live" {

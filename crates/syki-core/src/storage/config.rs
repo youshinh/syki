@@ -26,6 +26,7 @@ struct ConfigCacheEntry {
 pub struct JsonConfigStore {
     path: PathBuf,
     cache: Mutex<Option<ConfigCacheEntry>>,
+    write_lock: Mutex<()>,
     #[cfg(test)]
     scrap_dir_parses: std::sync::atomic::AtomicUsize,
 }
@@ -35,6 +36,7 @@ impl JsonConfigStore {
         Self {
             path: path.into(),
             cache: Mutex::new(None),
+            write_lock: Mutex::new(()),
             #[cfg(test)]
             scrap_dir_parses: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -325,7 +327,92 @@ pub fn resolve_config_with_defaults(raw_json: &str, hints: &AutoDetectHints) -> 
     serde_json::Value::Object(root)
 }
 
+/// Applies an RFC 7396 JSON Merge Patch to `target` in place.
+///
+/// - Object keys mapped to `null` are deleted from `target`.
+/// - Nested JSON objects are merged recursively so omitted unmanaged/backend-only keys survive.
+/// - Arrays and primitives replace the existing value.
+pub fn merge_json_patch(target: &mut serde_json::Value, patch: serde_json::Value) {
+    match patch {
+        serde_json::Value::Object(patch_map) => {
+            if !target.is_object() {
+                *target = serde_json::Value::Object(serde_json::Map::new());
+            }
+            let target_map = target.as_object_mut().expect("target is object");
+            for (k, v) in patch_map {
+                if v.is_null() {
+                    target_map.remove(&k);
+                } else {
+                    match target_map.get_mut(&k) {
+                        Some(existing) if existing.is_object() && v.is_object() => {
+                            merge_json_patch(existing, v);
+                        }
+                        _ => {
+                            if v.is_object() {
+                                let mut cleaned = serde_json::Value::Object(serde_json::Map::new());
+                                merge_json_patch(&mut cleaned, v);
+                                target_map.insert(k, cleaned);
+                            } else {
+                                target_map.insert(k, v);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        other => {
+            *target = other;
+        }
+    }
+}
+
 impl JsonConfigStore {
+    /// Merges a JSON object patch into the stored `config.json` atomically while preserving
+    /// unmanaged sections and nested keys not present in the patch. Explicit `null` values in
+    /// the patch remove those keys from disk. Returns the persisted merged JSON string.
+    pub fn merge_save_raw(&self, patch_json: &str) -> Result<String, StorageError> {
+        let patch: serde_json::Value = serde_json::from_str(patch_json)?;
+        if !patch.is_object() {
+            return Err(StorageError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "config patch must be a JSON object",
+            )));
+        }
+
+        let _write_guard = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut existing = match std::fs::read_to_string(&self.path) {
+            Ok(raw) if raw.trim().is_empty() => serde_json::Value::Object(serde_json::Map::new()),
+            Ok(raw) => {
+                let parsed: serde_json::Value = serde_json::from_str(&raw)?;
+                if parsed.is_object() {
+                    parsed
+                } else {
+                    serde_json::Value::Object(serde_json::Map::new())
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                serde_json::Value::Object(serde_json::Map::new())
+            }
+            Err(e) => return Err(StorageError::Io(e)),
+        };
+
+        merge_json_patch(&mut existing, patch);
+        let merged = serde_json::to_string(&existing)?;
+        let configured_scrap_dir = parse_configured_scrap_dir_value(&existing);
+        atomic::write_atomic_bytes(&self.path, merged.as_bytes())?;
+
+        let (exists, modified, len) = self.stat_meta();
+        let mut guard = self.cache.lock().expect("config cache mutex");
+        *guard = Some(ConfigCacheEntry {
+            exists,
+            modified,
+            len,
+            content: merged.clone(),
+            configured_scrap_dir,
+        });
+        Ok(merged)
+    }
+
     pub fn load_resolved_json(&self) -> Result<String, StorageError> {
         let raw = self.load_raw()?;
         let resolved = resolve_config_with_defaults(&raw, &AutoDetectHints::from_system());
@@ -412,8 +499,11 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         | "general.toolbarLayout"
         | "general.contextMenuLayout"
         | "voice.refine"
+        | "voice.whisper"
         | "voice.realtime"
-        | "voice.batch" => Some(Object),
+        | "voice.realtime.whisper"
+        | "voice.batch"
+        | "voice.batch.whisper" => Some(Object),
 
         "semantic.enabled" => Some(Bool),
         "semantic.model" | "semantic.baseUrl" | "semantic.apiKey" => Some(String),
@@ -453,19 +543,16 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         "voice.refine.enabled" => Some(Bool),
         "voice.refine.model" => Some(String),
         "voice.refine.timeoutSec" => Some(Number),
-        "voice.realtime.apiStyle"
+        "voice.realtime.engine"
+        | "voice.realtime.apiStyle"
         | "voice.realtime.baseUrl"
         | "voice.realtime.model"
         | "voice.realtime.apiKey" => Some(String),
-        "voice.batch.apiStyle"
+        "voice.batch.engine"
+        | "voice.batch.apiStyle"
         | "voice.batch.baseUrl"
         | "voice.batch.model"
         | "voice.batch.apiKey" => Some(String),
-
-        "whisper.threads" => Some(Int),
-        "whisper.model" | "whisper.modelPath" | "whisper.language" | "whisper.binaryPath" => {
-            Some(String)
-        }
 
         "cli.model" | "cli.baseUrl" | "cli.apiKey" | "cli.systemPrompt" | "cli.resultPlacement" => {
             Some(String)
@@ -524,6 +611,24 @@ pub fn config_key_kind(key: &str) -> Option<ConfigValueKind> {
         "scraps.maxPipeSizeMB" | "max_pipe_size_mb" => Some(Int),
 
         _ => {
+            for prefix in [
+                "whisper.",
+                "voice.whisper.",
+                "voice.realtime.whisper.",
+                "voice.batch.whisper.",
+            ] {
+                if let Some(sub) = key.strip_prefix(prefix) {
+                    return match sub {
+                        "threads" => Some(Int),
+                        "model" | "modelPath" | "customUrl" | "customSha256" | "language"
+                        | "binaryPath" | "prompt" | "transcriptMode" | "focusVoicePath" => {
+                            Some(String)
+                        }
+                        "cloudFallback" | "diarize" | "enhance" | "timestamps" => Some(Bool),
+                        _ => None,
+                    };
+                }
+            }
             if let Some(rest) = key.strip_prefix("general.cloudConsent.") {
                 if !rest.is_empty() && !rest.contains('.') {
                     return Some(String);
@@ -897,5 +1002,173 @@ mod tests {
         let err_type = validate_config_value("scraps.maxPipeSizeMB", &serde_json::json!("abc"))
             .expect_err("wrong type must fail");
         assert!(err_type.contains("invalid value type"));
+    }
+
+    #[test]
+    fn merge_save_raw_preserves_unmanaged_sections_and_honors_null_deletions() {
+        let dir = tempdir().expect("tempdir");
+        let store = JsonConfigStore::new(dir.path().join("config.json"));
+        let initial = serde_json::json!({
+            "ocr": { "engine": "ai", "lang": "ja" },
+            "gitSync": { "enabled": true, "remote": "origin" },
+            "cfBridge": { "token": "secret-token" },
+            "whisper": { "threads": 6, "transcriptMode": "intended", "focusVoicePath": "C:\\v.wav" },
+            "hostView": { "zoom": 1.25 },
+            "customPlugin": { "nested": { "flag": true } },
+            "scrap_dir": "C:\\legacy\\scraps",
+            "max_pipe_size_mb": 12,
+            "text": { "model": "gpt-5", "apiKey": "sk-secret" },
+            "general": {
+                "language": "en",
+                "cloudConsent": { "api.openai.com": "2026-01-01", "keep.example": "2026-01-02" }
+            },
+            "shortcuts": { "inlinePrompt": "Ctrl+K", "llmModal": "Ctrl+L", "toggle": "Alt+Space" },
+            "voice": {
+                "engine": "whisper-local",
+                "whisper": { "model": "kotoba-v2.0" },
+                "refine": { "enabled": true, "model": "gemini-flash", "timeoutSec": 15 },
+                "realtime": {
+                    "engine": "whisper-local",
+                    "apiKey": "sk-rt",
+                    "whisper": {
+                        "model": "haas-ja-v1.5-q8_0",
+                        "threads": 2,
+                        "transcriptMode": "verbatim",
+                        "focusVoicePath": "C:\\voice\\rt.wav"
+                    }
+                },
+                "batch": {
+                    "engine": "whisper-local",
+                    "apiKey": "sk-bt",
+                    "whisper": { "model": "haas-ja-v1.5-q5_k", "threads": 8 }
+                }
+            }
+        });
+        store
+            .save_raw(&serde_json::to_string(&initial).unwrap())
+            .expect("seed initial config");
+
+        let patch = serde_json::json!({
+            "general": {
+                "language": "ja",
+                "cloudConsent": { "api.openai.com": null }
+            },
+            "text": { "apiKey": null },
+            "shortcuts": { "inlinePrompt": "Ctrl+L", "llmModal": null },
+            "scrap_dir": null,
+            "max_pipe_size_mb": null,
+            "voice": {
+                "engine": null,
+                "whisper": null,
+                "realtime": {
+                    "whisper": { "model": "haas-ja-v1.5-q8_0", "language": "ja" }
+                }
+            }
+        });
+
+        let merged_raw = store
+            .merge_save_raw(&serde_json::to_string(&patch).unwrap())
+            .expect("merge_save_raw");
+        let after: serde_json::Value = serde_json::from_str(&merged_raw).unwrap();
+
+        // Unmanaged & custom sections preserved verbatim.
+        assert_eq!(after["ocr"], initial["ocr"]);
+        assert_eq!(after["gitSync"], initial["gitSync"]);
+        assert_eq!(after["cfBridge"], initial["cfBridge"]);
+        assert_eq!(after["whisper"], initial["whisper"]);
+        assert_eq!(after["hostView"], initial["hostView"]);
+        assert_eq!(after["customPlugin"], initial["customPlugin"]);
+
+        // Backend-only nested speech fields preserved.
+        assert_eq!(after["voice"]["refine"]["timeoutSec"], 15);
+        assert_eq!(after["voice"]["realtime"]["apiKey"], "sk-rt");
+        assert_eq!(
+            after["voice"]["realtime"]["whisper"]["transcriptMode"],
+            "verbatim"
+        );
+        assert_eq!(
+            after["voice"]["realtime"]["whisper"]["focusVoicePath"],
+            "C:\\voice\\rt.wav"
+        );
+        assert_eq!(after["voice"]["realtime"]["whisper"]["threads"], 2);
+        assert_eq!(after["voice"]["batch"]["apiKey"], "sk-bt");
+        assert_eq!(after["voice"]["batch"]["whisper"]["threads"], 8);
+
+        // Explicit deletion markers removed keys from disk.
+        assert!(after["text"].get("apiKey").is_none());
+        assert_eq!(after["text"]["model"], "gpt-5");
+        assert!(after["general"]["cloudConsent"]
+            .get("api.openai.com")
+            .is_none());
+        assert_eq!(
+            after["general"]["cloudConsent"]["keep.example"],
+            "2026-01-02"
+        );
+        assert_eq!(after["shortcuts"]["inlinePrompt"], "Ctrl+L");
+        assert!(after["shortcuts"].get("llmModal").is_none());
+        assert_eq!(after["shortcuts"]["toggle"], "Alt+Space");
+        assert!(after.get("scrap_dir").is_none());
+        assert!(after.get("max_pipe_size_mb").is_none());
+        assert!(after["voice"].get("engine").is_none());
+        assert!(after["voice"].get("whisper").is_none());
+    }
+
+    #[test]
+    fn merge_save_raw_first_run_writes_only_minimal_keys_and_strips_nulls() {
+        let dir = tempdir().expect("tempdir");
+        let store = JsonConfigStore::new(dir.path().join("config.json"));
+        let merged = store
+            .merge_save_raw(r#"{"general":{"welcomeShown":true,"obsolete":null}}"#)
+            .expect("first-run merge save");
+        let parsed: serde_json::Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            parsed,
+            serde_json::json!({ "general": { "welcomeShown": true } })
+        );
+    }
+
+    #[test]
+    fn validate_config_value_accepts_haas_v15_options_across_whisper_paths() {
+        for key in [
+            "whisper.transcriptMode",
+            "whisper.focusVoicePath",
+            "voice.whisper.transcriptMode",
+            "voice.whisper.focusVoicePath",
+            "voice.realtime.whisper.transcriptMode",
+            "voice.realtime.whisper.focusVoicePath",
+            "voice.batch.whisper.transcriptMode",
+            "voice.batch.whisper.focusVoicePath",
+        ] {
+            assert!(
+                validate_config_value(key, &serde_json::json!("intended")).is_ok(),
+                "key should be accepted: {key}"
+            );
+            assert!(
+                validate_config_value(key, &serde_json::json!(123)).is_err(),
+                "non-string should be rejected: {key}"
+            );
+        }
+
+        let mut root = serde_json::json!({});
+        set_config_value(
+            &mut root,
+            "voice.realtime.whisper.transcriptMode",
+            serde_json::json!("intended"),
+        )
+        .unwrap();
+        set_config_value(
+            &mut root,
+            "voice.realtime.whisper.focusVoicePath",
+            serde_json::json!("C:\\voice\\focus.wav"),
+        )
+        .unwrap();
+        assert_eq!(
+            root["voice"]["realtime"]["whisper"]["transcriptMode"],
+            "intended"
+        );
+        assert_eq!(
+            root["voice"]["realtime"]["whisper"]["focusVoicePath"],
+            "C:\\voice\\focus.wav"
+        );
     }
 }

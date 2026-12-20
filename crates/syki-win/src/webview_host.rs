@@ -7116,6 +7116,7 @@ mod tests {
             "saveConfig must update cached trayResident to false"
         );
 
+        // Merge save omitting trayResident must preserve existing trayResident=false on disk.
         let req_omitted = RpcRequest {
             id: "tray-2".to_string(),
             method: "saveConfig".to_string(),
@@ -7124,8 +7125,34 @@ mod tests {
         let resp2 = dispatcher.dispatch(&req_omitted);
         assert!(resp2.ok);
         assert!(
+            !shared_tray.load(Ordering::Acquire),
+            "merge save omitting trayResident must preserve persisted trayResident=false"
+        );
+
+        // Explicit null deletion marker removes trayResident and restores default true.
+        let req_deleted = RpcRequest {
+            id: "tray-3".to_string(),
+            method: "saveConfig".to_string(),
+            params: serde_json::json!([r#"{"general":{"trayResident":null}}"#]),
+        };
+        let resp3 = dispatcher.dispatch(&req_deleted);
+        assert!(resp3.ok);
+        assert!(
             shared_tray.load(Ordering::Acquire),
-            "omitted trayResident defaults to true"
+            "deleting trayResident via null marker restores default true"
+        );
+
+        // Host-routed CLI config.set must also synchronize HostHandle trayResident.
+        dispatcher
+            .set_config_key_from_cli(
+                "general.trayResident",
+                serde_json::json!(false),
+                Some(&handle),
+            )
+            .expect("cli set trayResident");
+        assert!(
+            !shared_tray.load(Ordering::Acquire),
+            "CLI config.set must synchronize cached trayResident to false"
         );
 
         let _ = std::fs::remove_dir_all(&dir);

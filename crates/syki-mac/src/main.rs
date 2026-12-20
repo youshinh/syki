@@ -607,7 +607,7 @@ mod mac {
                 .map(Value::String)
                 .map_err(|e| e.to_string()),
             "saveConfig" => param_json_string(params, 0)
-                .and_then(|raw| state.config.save_raw(&raw).map_err(|e| e.to_string()))
+                .and_then(|raw| state.config.merge_save_raw(&raw).map_err(|e| e.to_string()))
                 .map(|_| json!(true)),
 
             "getSession" => state

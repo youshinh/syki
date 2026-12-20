@@ -855,6 +855,7 @@ fn classify_file_io_error(msg: &str, default_code: &'static str) -> &'static str
 pub struct CoreState {
     env: RuntimeEnv,
     config_store: JsonConfigStore,
+    config_write_lock: Mutex<()>,
     session_store: SessionStore,
     watcher: Mutex<Option<ActiveFileWatcher>>,
     active_note_dir: Mutex<Option<PathBuf>>,
@@ -912,6 +913,7 @@ impl CoreState {
         let state = Self {
             env,
             config_store,
+            config_write_lock: Mutex::new(()),
             session_store,
             watcher: Mutex::new(None),
             active_note_dir: Mutex::new(initial_note_dir),
@@ -1547,6 +1549,129 @@ impl CoreState {
             .map(host_lifecycle::ActiveTaskGuard::acquire)
     }
 
+    fn sync_host_config_state(&self, merged_json: &str, handle_override: Option<&HostHandle>) {
+        self.edit_ledger_enabled.store(
+            parse_edit_ledger_from_json(merged_json),
+            AtomicOrdering::Release,
+        );
+        let tray_resident = crate::webview_host::parse_tray_resident_from_json(merged_json);
+        let stored_handle = if handle_override.is_none() {
+            self.host_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        } else {
+            None
+        };
+        if let Some(h) = handle_override.or(stored_handle.as_ref()) {
+            h.set_tray_resident(tray_resident);
+            h.update_cached_config(merged_json, self.config_store.path());
+        }
+    }
+
+    fn emit_config_changed(
+        &self,
+        key: Option<&str>,
+        resolved_val: Value,
+        handle_override: Option<&HostHandle>,
+    ) {
+        let payload = match key {
+            Some(k) => json!({ "key": k, "config": resolved_val }),
+            None => json!({ "config": resolved_val }),
+        };
+        if let Some(h) = handle_override {
+            (h.event_sender)(RpcEvent {
+                topic: "config:changed".to_string(),
+                payload,
+            });
+            return;
+        }
+        let sender = self
+            .event_sender
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(tx) = sender {
+            tx(RpcEvent {
+                topic: "config:changed".to_string(),
+                payload,
+            });
+        }
+    }
+
+    pub fn get_config_raw(&self) -> Result<String, syki_core::storage::StorageError> {
+        self.config_store.load_raw()
+    }
+
+    pub fn save_config_merged(
+        &self,
+        patch_json: &str,
+    ) -> Result<String, syki_core::storage::StorageError> {
+        let _guard = self
+            .config_write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let merged = self.config_store.merge_save_raw(patch_json)?;
+        self.sync_host_config_state(&merged, None);
+        Ok(merged)
+    }
+
+    pub fn set_config_key_from_cli(
+        &self,
+        key: &str,
+        value: Value,
+        handle_override: Option<&HostHandle>,
+    ) -> Result<Value, String> {
+        let _guard = self
+            .config_write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let raw = self
+            .config_store
+            .load_raw()
+            .unwrap_or_else(|_| "{}".to_string());
+        let mut obj: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+        syki_core::storage::config::set_config_value(&mut obj, key, value)?;
+        let next = serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())?;
+        self.config_store
+            .save_raw(&next)
+            .map_err(|e| e.to_string())?;
+        self.sync_host_config_state(&next, handle_override);
+        let resolved_val = self
+            .config_store
+            .load_resolved_json()
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or(obj);
+        self.emit_config_changed(Some(key), resolved_val.clone(), handle_override);
+        Ok(resolved_val)
+    }
+
+    pub fn merge_config_from_cli(
+        &self,
+        patch: &Value,
+        handle_override: Option<&HostHandle>,
+    ) -> Result<Value, String> {
+        let _guard = self
+            .config_write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let raw = serde_json::to_string(patch).map_err(|e| e.to_string())?;
+        let merged = self
+            .config_store
+            .merge_save_raw(&raw)
+            .map_err(|e| e.to_string())?;
+        self.sync_host_config_state(&merged, handle_override);
+        let resolved_val = self
+            .config_store
+            .load_resolved_json()
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .unwrap_or_else(|| patch.clone());
+        self.emit_config_changed(None, resolved_val.clone(), handle_override);
+        Ok(resolved_val)
+    }
+
     pub fn dispatch(&self, req: &RpcRequest) -> RpcResponse {
         match req.method.as_str() {
             "getAppVersion" => RpcResponse::ok(&req.id, json!(syki_core::APP_VERSION)),
@@ -1597,23 +1722,8 @@ impl CoreState {
                     Value::String(s) => s,
                     other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
                 };
-                match self.config_store.save_raw(&raw) {
-                    Ok(()) => {
-                        self.edit_ledger_enabled
-                            .store(parse_edit_ledger_from_json(&raw), AtomicOrdering::Release);
-                        let tray_resident =
-                            crate::webview_host::parse_tray_resident_from_json(&raw);
-                        let handle_opt = self
-                            .host_handle
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        if let Some(h) = handle_opt {
-                            h.set_tray_resident(tray_resident);
-                            h.update_cached_config(&raw, self.config_store.path());
-                        }
-                        RpcResponse::ok(&req.id, json!(true))
-                    }
+                match self.save_config_merged(&raw) {
+                    Ok(_) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => rpc_err_coded(
                         &req.id,
                         "CONFIG_SAVE_FAILED",
@@ -9456,5 +9566,143 @@ mod tests {
         assert_eq!(recent[0]["status"], "dormant");
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_config_merges_unmanaged_sections_and_honors_deletions() {
+        let dir = std::env::temp_dir().join(format!("syki_cfg_merge_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let state = CoreState::new(
+            RuntimeEnv {
+                data_dir: dir.clone(),
+                instance_id: "test-merge".to_string(),
+            },
+            None,
+        );
+        let initial = json!({
+            "ocr": { "engine": "ai" },
+            "gitSync": { "enabled": true },
+            "cfBridge": { "token": "keep" },
+            "whisper": { "threads": 4, "transcriptMode": "intended" },
+            "hostView": { "zoom": 1.1 },
+            "unknownCustom": { "x": 42 },
+            "scrap_dir": "C:\\legacy",
+            "text": { "apiKey": "sk-old", "model": "gpt-5" },
+            "general": { "language": "en", "cloudConsent": { "api.openai.com": "2026-01-01" } },
+            "shortcuts": { "inlinePrompt": "Ctrl+K", "llmModal": "Ctrl+L" }
+        });
+        state
+            .config_store
+            .save_raw(&serde_json::to_string(&initial).unwrap())
+            .expect("seed");
+
+        let patch = json!({
+            "general": { "language": "ja", "cloudConsent": { "api.openai.com": null } },
+            "text": { "apiKey": null },
+            "shortcuts": { "inlinePrompt": "Ctrl+L", "llmModal": null },
+            "scrap_dir": null
+        });
+        let resp = state.dispatch(&req(
+            "saveConfig",
+            json!([serde_json::to_string(&patch).unwrap()]),
+        ));
+        assert!(resp.ok, "saveConfig failed: {:?}", resp.error);
+
+        let disk: Value =
+            serde_json::from_str(&state.get_config_raw().expect("load")).expect("json");
+        assert_eq!(disk["ocr"], initial["ocr"]);
+        assert_eq!(disk["gitSync"], initial["gitSync"]);
+        assert_eq!(disk["cfBridge"], initial["cfBridge"]);
+        assert_eq!(disk["whisper"], initial["whisper"]);
+        assert_eq!(disk["hostView"], initial["hostView"]);
+        assert_eq!(disk["unknownCustom"], initial["unknownCustom"]);
+        assert_eq!(disk["general"]["language"], "ja");
+        assert!(disk["general"]["cloudConsent"]
+            .get("api.openai.com")
+            .is_none());
+        assert!(disk["text"].get("apiKey").is_none());
+        assert_eq!(disk["text"]["model"], "gpt-5");
+        assert_eq!(disk["shortcuts"]["inlinePrompt"], "Ctrl+L");
+        assert!(disk["shortcuts"].get("llmModal").is_none());
+        assert!(disk.get("scrap_dir").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_desktop_save_and_cli_set_preserve_both_and_sync_host_state() {
+        let dir = std::env::temp_dir().join(format!("syki_cfg_concurrent_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let state = Arc::new(CoreState::new(
+            RuntimeEnv {
+                data_dir: dir.clone(),
+                instance_id: "test-concurrent".to_string(),
+            },
+            None,
+        ));
+        let events: Arc<Mutex<Vec<RpcEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_tx = Arc::clone(&events);
+        state.set_event_sender(Arc::new(move |ev| {
+            events_tx.lock().unwrap().push(ev);
+        }));
+
+        let s1 = Arc::clone(&state);
+        let s2 = Arc::clone(&state);
+        let t1 = std::thread::spawn(move || {
+            for i in 0..10 {
+                let patch = json!({
+                    "general": { "language": if i % 2 == 0 { "en" } else { "ja" } },
+                    "customDesktop": { "step": i }
+                });
+                let resp = s1.dispatch(&req(
+                    "saveConfig",
+                    json!([serde_json::to_string(&patch).unwrap()]),
+                ));
+                assert!(resp.ok, "desktop save failed: {:?}", resp.error);
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            s2.set_config_key_from_cli("general.editLedger", json!(true), None)
+                .expect("cli set editLedger");
+            s2.set_config_key_from_cli(
+                "voice.realtime.whisper.transcriptMode",
+                json!("intended"),
+                None,
+            )
+            .expect("cli set transcriptMode");
+            s2.set_config_key_from_cli(
+                "voice.realtime.whisper.focusVoicePath",
+                json!("C:\\voice\\focus.wav"),
+                None,
+            )
+            .expect("cli set focusVoicePath");
+        });
+        t1.join().expect("desktop thread");
+        t2.join().expect("cli thread");
+
+        let disk: Value =
+            serde_json::from_str(&state.get_config_raw().expect("load")).expect("json");
+        assert_eq!(disk["customDesktop"]["step"], 9);
+        assert_eq!(disk["general"]["editLedger"], true);
+        assert_eq!(
+            disk["voice"]["realtime"]["whisper"]["transcriptMode"],
+            "intended"
+        );
+        assert_eq!(
+            disk["voice"]["realtime"]["whisper"]["focusVoicePath"],
+            "C:\\voice\\focus.wav"
+        );
+        assert!(
+            state.edit_ledger_enabled.load(AtomicOrdering::Acquire),
+            "edit_ledger_enabled must stay synchronized with CLI config.set"
+        );
+        let emitted = events.lock().unwrap();
+        assert!(
+            emitted.iter().any(|ev| ev.topic == "config:changed"
+                && ev.payload["key"] == "voice.realtime.whisper.focusVoicePath"),
+            "CLI config.set must emit config:changed notifications"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -178,7 +178,7 @@ const LEGACY_WHISPER = {
   assert.strictEqual(doc.els['cfg-speech-engine-rt'].value, 'gemini');
   assert.strictEqual(doc.els['cfg-speech-engine-bt'].value, 'whisper-local');
 
-  // Change the form and save; threads loaded from batch profile is preserved across both profiles.
+  // Change the form and save; distinct per-profile threads are preserved across realtime and batch.
   doc.els['cfg-speech-engine-rt'].value = 'whisper-local';
   doc.els['cfg-voice-language'].value = 'en-US, ja-JP';
   doc.els['cfg-voice-prompt'].value = 'Syki, Whisper';
@@ -188,7 +188,7 @@ const LEGACY_WHISPER = {
   S.save(out);
   assert.strictEqual(out.voice.realtime.engine, 'whisper-local');
   assert.strictEqual(out.voice.batch.engine, 'whisper-local');
-  assert.strictEqual(out.voice.realtime.whisper.threads, 8);
+  assert.strictEqual(out.voice.realtime.whisper.threads, 2);
   assert.strictEqual(out.voice.batch.whisper.threads, 8);
   assert.strictEqual(out.voice.realtime.whisper.language, 'en');
   assert.strictEqual(out.voice.batch.whisper.language, 'en');
@@ -875,6 +875,115 @@ const LEGACY_WHISPER = {
     assert.strictEqual(started.length, 2, 'new install starts cleanly after previous install canceled');
     assert.strictEqual(started[1].part, 'runtime');
     console.log('speech single-flight install & reqId cancel test passed');
+  }
+
+  // Haas-ja-v1.5 backend-only whisper fields, distinct threads, and per-profile credentials survive save.
+  {
+    const doc = fakeDoc(FORM_IDS);
+    S.init({ t: (k) => k, backend: null, doc });
+    const richVoice = {
+      voice: {
+        model: 'gemini-transcribe-1',
+        apiStyle: 'auto',
+        realtime: {
+          engine: 'whisper-local',
+          model: 'gemini-rt',
+          apiStyle: 'interactions',
+          baseUrl: 'https://rt.example.com',
+          apiKey: 'sk-rt-secret',
+          whisper: {
+            model: 'haas-ja-v1.5-q8_0',
+            threads: 2,
+            transcriptMode: 'intended',
+            focusVoicePath: 'C:\\voice\\rt-focus.wav',
+            binaryPath: 'C:\\bin\\speech.exe'
+          }
+        },
+        batch: {
+          engine: 'whisper-local',
+          model: 'gemini-bt',
+          apiStyle: 'auto',
+          baseUrl: 'https://bt.example.com',
+          apiKey: 'sk-bt-secret',
+          whisper: {
+            model: 'haas-ja-v1.5-q5_k',
+            threads: 8,
+            transcriptMode: 'verbatim',
+            focusVoicePath: 'C:\\voice\\bt-focus.wav'
+          }
+        }
+      }
+    };
+    S.load(richVoice);
+    doc.els['cfg-speech-diarize'].checked = true;
+    const saved = JSON.parse(JSON.stringify(richVoice));
+    S.save(saved);
+    assert.strictEqual(saved.voice.realtime.apiKey, 'sk-rt-secret', 'realtime apiKey preserved');
+    assert.strictEqual(saved.voice.realtime.baseUrl, 'https://rt.example.com', 'realtime baseUrl preserved');
+    assert.strictEqual(saved.voice.realtime.whisper.threads, 2, 'realtime threads preserved');
+    assert.strictEqual(saved.voice.realtime.whisper.transcriptMode, 'intended', 'realtime transcriptMode preserved');
+    assert.strictEqual(saved.voice.realtime.whisper.focusVoicePath, 'C:\\voice\\rt-focus.wav', 'realtime focusVoicePath preserved');
+    assert.strictEqual(saved.voice.realtime.whisper.binaryPath, 'C:\\bin\\speech.exe', 'realtime binaryPath preserved');
+    assert.strictEqual(saved.voice.batch.apiKey, 'sk-bt-secret', 'batch apiKey preserved');
+    assert.strictEqual(saved.voice.batch.baseUrl, 'https://bt.example.com', 'batch baseUrl preserved');
+    assert.strictEqual(saved.voice.batch.whisper.threads, 8, 'batch threads preserved');
+    assert.strictEqual(saved.voice.batch.whisper.transcriptMode, 'verbatim', 'batch transcriptMode preserved');
+    assert.strictEqual(saved.voice.batch.whisper.focusVoicePath, 'C:\\voice\\bt-focus.wav', 'batch focusVoicePath preserved');
+    assert.strictEqual(saved.voice.batch.whisper.diarize, true, 'UI edit still applied');
+  }
+
+  // English speech catalog localizes v0.20.0 runtime and all Haas-ja-v1.5 models without Japanese fallback.
+  {
+    const I18N = loadI18n();
+    const tEn = createTranslator(I18N, 'en');
+    const doc = fakeDoc(FORM_IDS.concat([
+      'speech-runtime-status', 'speech-runtime-note', 'speech-model-note-rt', 'speech-model-note-bt'
+    ]));
+    ['-rt', '-bt'].forEach((sfx) => {
+      const sel = doc.els['cfg-speech-model' + sfx];
+      sel.options = [];
+      sel.remove = (i) => sel.options.splice(i, 1);
+      sel.appendChild = (opt) => sel.options.push(opt);
+    });
+    doc.els['cfg-speech-engine-rt'].value = 'whisper-local';
+    doc.els['cfg-speech-engine-bt'].value = 'whisper-local';
+    const v15Status = {
+      supported: true,
+      defaultModel: 'haas-ja-v1.5-q8_0',
+      runtime: {
+        part: {
+          id: 'speech-runtime-v0.20.0-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)',
+          note: '軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)',
+          size: 21198547
+        },
+        status: { installed: true, size: 21198547 }
+      },
+      models: [
+        { part: { id: 'haas-ja-v1.5-q8_0', title: 'Haas-ja v1.5 量子化版(q8_0・推奨)', note: '日本語', size: 683840800 }, status: { installed: false, size: 0 } },
+        { part: { id: 'haas-ja-v1.5-q5_k', title: 'Haas-ja v1.5 バランス版(q5_k)', note: '日本語', size: 455480608 }, status: { installed: false, size: 0 } },
+        { part: { id: 'haas-ja-v1.5-q4_k', title: 'Haas-ja v1.5 超軽量版(q4_k)', note: '日本語', size: 379360544 }, status: { installed: false, size: 0 } }
+      ],
+      addons: []
+    };
+    const fakeBackend = { getSpeechStatus: () => JSON.stringify(v15Status) };
+    S.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
+    await S.refresh();
+
+    const rtSel = doc.els['cfg-speech-model-rt'];
+    const jpRe = /[\u3040-\u30ff\u4e00-\u9fff]/;
+    const rtTitle = S.catalogTitle(v15Status.runtime.part);
+    const rtNote = S.catalogNote(v15Status.runtime.part);
+    assert.strictEqual(rtTitle, I18N.en.speechCatalogRuntimeSpeechTitle, 'v0.20.0 runtime title localized in EN');
+    assert.strictEqual(rtNote, I18N.en.speechCatalogRuntimeSpeechNote, 'v0.20.0 runtime note localized in EN');
+    assert.ok(!jpRe.test(rtTitle) && !jpRe.test(rtNote), 'v0.20.0 runtime title/note have no Japanese fallback in EN');
+    assert.ok(rtSel.options[0].textContent.includes(I18N.en.speechCatalogModelHaasV15Q8Title), 'haas-ja-v1.5-q8_0 title localized in EN');
+    assert.ok(rtSel.options[1].textContent.includes(I18N.en.speechCatalogModelHaasV15Q5Title), 'haas-ja-v1.5-q5_k title localized in EN');
+    assert.ok(rtSel.options[2].textContent.includes(I18N.en.speechCatalogModelHaasV15Q4Title), 'haas-ja-v1.5-q4_k title localized in EN');
+    assert.ok(!jpRe.test(rtSel.options[0].textContent), 'haas-ja-v1.5-q8_0 option has no Japanese in EN');
+    assert.strictEqual(doc.els['speech-model-note-rt'].textContent, I18N.en.speechCatalogModelHaasV15Q8Note, 'haas-ja-v1.5-q8_0 note localized in EN');
+    assert.strictEqual(S.catalogNote(v15Status.models[1].part), I18N.en.speechCatalogModelHaasV15Q5Note, 'haas-ja-v1.5-q5_k note localized in EN');
+    assert.strictEqual(S.catalogNote(v15Status.models[2].part), I18N.en.speechCatalogModelHaasV15Q4Note, 'haas-ja-v1.5-q4_k note localized in EN');
   }
 
   // Verify VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS is frozen and exposes all 11 reason codes
