@@ -34,6 +34,7 @@ const CORE_SCRIPTS = [
   'js/tab_overflow.js',
   'js/view_layout.js',
   'js/immersive_exit.js',
+  'js/text_wrap.js',
   'js/line_gutter.js',
   'js/appearance.js',
   'js/note_title.js',
@@ -200,6 +201,7 @@ assert.ok(!/setTimeout\(\(\)\s*=>\s*\{\s*ensureDeferredMenusHydrated\(\);/.test(
 
 // 7. VirtualEditor and LineGutter share a single lazily created 1x1 2D measurement canvas via SykiPlatform
 const platformJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'platform.js'), 'utf8');
+const textWrapJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'text_wrap.js'), 'utf8');
 const veJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'virtual_editor.js'), 'utf8');
 const lgJs = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'line_gutter.js'), 'utf8');
 assert.ok(platformJs.includes('__sykiMeasureCanvas'), 'platform.js must manage shared __sykiMeasureCanvas');
@@ -278,6 +280,7 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(platformJs, sandbox);
+  vm.runInContext(textWrapJs, sandbox);
   vm.runInContext(veJs, sandbox);
   vm.runInContext(lgJs, sandbox);
   assert.equal(createdCanvases.length, 0, 'Canvas must be created lazily, not at module load');

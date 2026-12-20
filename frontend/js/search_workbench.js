@@ -817,7 +817,7 @@
           ? t('scrapsSearchPlaceholderMeaning')
           : (formatScrapsSearchPlaceholder
             ? formatScrapsSearchPlaceholder()
-            : (isMac ? t('scrapsSearchPlaceholder').replace('Ctrl+Shift+F', 'Cmd+Shift+F') : t('scrapsSearchPlaceholder')));
+            : t('scrapsSearchPlaceholder'));
       }
       const hint = document.getElementById('scraps-search-hint');
       if (hint) hint.textContent = meaning ? t('scrapsSearchHintMeaning', { mod: mod }) : t('scrapsSearchHint');

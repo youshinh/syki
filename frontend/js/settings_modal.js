@@ -30,6 +30,17 @@
       'cfg-pii-dict-category',
     ]);
 
+    const APPEARANCE_DIRTY_IDS = new Set([
+      'cfg-look',
+      'cfg-theme',
+      'cfg-accent-custom',
+      'cfg-accent-custom-hex',
+      'cfg-editor-font',
+      'cfg-bars',
+      'cfg-auto-hide',
+      'cfg-split-boundary',
+    ]);
+
     const URL_VALIDATION_FIELDS = [
       { id: 'cfg-base-url', pane: 'model', allowedProtocols: ['http:', 'https:', 'syki-lite:'] },
       { id: 'cfg-fast-url', pane: 'model', tier: 'fast', allowedProtocols: ['http:', 'https:', 'syki-lite:'] },
@@ -65,12 +76,18 @@
       return String(el.value == null ? '' : el.value);
     }
 
+    function isBaselineIgnoredId(id) {
+      if (IGNORED_DIRTY_IDS.has(id)) return true;
+      if (typeof deps.isAppearanceDirty === 'function' && APPEARANCE_DIRTY_IDS.has(id)) return true;
+      return false;
+    }
+
     function captureBaselineFromContainer(container, clearExisting) {
       if (clearExisting) baselineFormState.clear();
       if (!container || typeof container.querySelectorAll !== 'function') return;
       const controls = container.querySelectorAll('input, select, textarea');
       controls.forEach((el) => {
-        if (!el || !el.id || IGNORED_DIRTY_IDS.has(el.id)) return;
+        if (!el || !el.id || isBaselineIgnoredId(el.id)) return;
         baselineFormState.set(el.id, readControlValue(el));
       });
     }
@@ -79,7 +96,7 @@
       if (!Array.isArray(ids)) return;
       ids.forEach((rawId) => {
         const id = typeof rawId === 'string' ? rawId.replace(/^#/, '') : '';
-        if (!id || IGNORED_DIRTY_IDS.has(id)) return;
+        if (!id || isBaselineIgnoredId(id)) return;
         const el = doc.getElementById(id);
         if (!el) return;
         baselineFormState.set(id, readControlValue(el));
@@ -89,6 +106,9 @@
 
     function isLiveConfigDirty() {
       if (deps.isPiiDictionaryDirty && deps.isPiiDictionaryDirty()) {
+        return true;
+      }
+      if (deps.isAppearanceDirty && deps.isAppearanceDirty()) {
         return true;
       }
       const snap = deps.getSnapshot ? deps.getSnapshot() : null;
@@ -130,6 +150,13 @@
         hideDiscardBar({ restoreFocus: false });
       }
       return dirty;
+    }
+
+    function notifyUserEdit() {
+      if (isDiscardBarVisible()) {
+        hideDiscardBar({ restoreFocus: false });
+      }
+      return updateDirtyUi();
     }
 
     function showDiscardBar() {
@@ -323,10 +350,7 @@
           if (target.id === 'cfg-fast-provider') clearFieldError(doc.getElementById('cfg-fast-url'));
           if (target.id === 'cfg-thinking-provider') clearFieldError(doc.getElementById('cfg-thinking-url'));
         }
-        if (isDiscardBarVisible()) {
-          hideDiscardBar({ restoreFocus: false });
-        }
-        updateDirtyUi();
+        notifyUserEdit();
       };
       settingsModal.addEventListener('input', handleEdit);
       settingsModal.addEventListener('change', handleEdit);
@@ -869,6 +893,7 @@
       isDirty,
       syncBaselineControls,
       updateDirtyUi,
+      notifyUserEdit,
       showDiscardBar,
       hideDiscardBar,
       isDiscardBarVisible,

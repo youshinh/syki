@@ -309,6 +309,38 @@ const fakeDoc = { createElement: (tag) => makeNode(tag) };
     console.log('PASS: focus restoration, Escape dismissal, aria-labelledby, aria-controls, and polite announcements');
   }
 
+  // 5. Shared A11y delegation: nearby focusable fallback and no local duplicated focus/IME helpers
+  {
+    const fs = require('fs');
+    const path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, 'model_lifecycle.js'), 'utf8');
+    assert.ok(!/function\s+(isImeComposingKey|isVisible|canFocusNode|containsNode)\s*\(/.test(src),
+      'model_lifecycle.js must not define local copies of shared A11y helpers');
+
+    const doc = makeFakeDoc();
+    const section = makeNode('div', doc);
+    const nearbyBtn = makeNode('button', doc);
+    const hiddenOpener = makeNode('button', doc);
+    hiddenOpener.classList.add('hidden');
+    const feedbackEl = makeNode('div', doc);
+    section.appendChild(nearbyBtn);
+    section.appendChild(hiddenOpener);
+    section.appendChild(feedbackEl);
+    doc.body.appendChild(section);
+
+    ModelLifecycle.renderRemoveConfirm(feedbackEl, {
+      name: 'syki-lite',
+      sizeLabel: '~200 MB',
+      returnFocusEl: hiddenOpener,
+      t: makeT('en'),
+      doc
+    });
+    const cancelBtn = findByClass(feedbackEl, 'model-confirm-cancel-btn');
+    cancelBtn.click();
+    assert.strictEqual(doc.activeElement, nearbyBtn, 'when opener is hidden, focus falls back to nearby focusable sibling via A11y.restoreFocus');
+    console.log('PASS: model_lifecycle delegates focus and IME helpers to shared A11y primitives');
+  }
+
   console.log('All model_lifecycle tests passed.');
 })().catch((err) => {
   console.error(err);

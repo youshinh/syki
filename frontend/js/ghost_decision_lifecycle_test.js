@@ -295,12 +295,14 @@ function createHarness(opts = {}) {
       getGhostStatus: async () => ({ installed, installing: false, running: false, totalSize: 212239997 }),
     });
 
-    // Error event from backend
+    // Error event from backend: error strip renders in #ghost-local-feedback while #ghost-local-status refreshes to readiness state
     await h.window.__onGhostInstall('ghost_err', 'model', 'error', 0, 100, 'SHA-256 mismatch');
     const fb = h.elements.get('ghost-local-feedback');
     const statusEl = h.elements.get('ghost-local-status');
     assert.ok(!fb.classList.contains('hidden'), 'error strip stays visible after refreshGhostLocalUi');
-    assert.ok(statusEl.textContent.includes('SHA-256 mismatch'), 'error status text is not overwritten by refreshGhostLocalUi');
+    assert.ok(findByClass(fb, 'model-error-strip-msg').textContent.includes('SHA-256 mismatch'), 'error message renders in #ghost-local-feedback');
+    assert.ok(!statusEl.textContent.includes('SHA-256 mismatch'), 'error message must not be duplicated in #ghost-local-status');
+    assert.ok(statusEl.textContent.includes('Not installed'), '#ghost-local-status refreshes to non-error readiness state');
 
     // Canceled event clears feedback and preserves canceled status text
     await h.window.__onGhostInstall('ghost_cancel', 'model', 'canceled', 10, 100, '');
@@ -440,6 +442,61 @@ function createHarness(opts = {}) {
     assert.strictEqual(await h.exports.applySykiDecisionPreset(true), false);
     assert.strictEqual(syncedCalls.length, 2, 'failed preset saves must not sync baseline');
     console.log('PASS: ghost & decision preset saves sync baseline only when savePersistentConfig succeeds');
+  }
+
+  // 9. Single-region error routing and missing-feedback fallback across status, install, and remove errors
+  {
+    // 9a. Status-fetch error clears stale checking text in *-status and renders only in *-feedback
+    const hStatus = createHarness({
+      getGhostStatus: async () => { throw new Error('IPC status timeout'); },
+      getDecisionStatus: async () => { throw new Error('Decision status unreachable'); },
+    });
+    hStatus.elements.get('ghost-local-status').textContent = I18N.en.localCheckingStatus;
+    hStatus.elements.get('decision-local-status').textContent = I18N.en.localCheckingStatus;
+    await hStatus.exports.refreshGhostLocalUi();
+    await hStatus.exports.refreshDecisionLocalUi();
+    assert.strictEqual(hStatus.elements.get('ghost-local-status').textContent, '', 'ghost status clears checking text when feedback renders error');
+    assert.ok(findByClass(hStatus.elements.get('ghost-local-feedback'), 'model-error-strip-msg').textContent.includes('IPC status timeout'));
+    assert.strictEqual(hStatus.elements.get('decision-local-status').textContent, '', 'decision status clears checking text when feedback renders error');
+    assert.ok(findByClass(hStatus.elements.get('decision-local-feedback'), 'model-error-strip-msg').textContent.includes('Decision status unreachable'));
+
+    // 9b. Install & remove errors restore non-error readiness state in *-status (no stale preparing/removing or duplicate error text)
+    const hOps = createHarness({
+      getGhostStatus: async () => ({ installed: true, installing: false, running: false, totalSize: 212239997 }),
+      installGhostAsync: async () => { throw new Error('Mirror 503'); },
+      removeGhost: async () => { throw new Error('Busy handle'); },
+    });
+    await hOps.exports.startGhostInstall();
+    const ghostStatus = hOps.elements.get('ghost-local-status');
+    const ghostFb = hOps.elements.get('ghost-local-feedback');
+    assert.ok(findByClass(ghostFb, 'model-error-strip-msg').textContent.includes('Mirror 503'));
+    assert.ok(!ghostStatus.textContent.includes('Mirror 503'), 'install rejection not duplicated in ghost-local-status');
+    assert.ok(!ghostStatus.textContent.includes(I18N.en.localDownloadPreparing), 'stale preparing text replaced after install rejection');
+
+    await hOps.exports.executeRemoveGhost();
+    assert.ok(findByClass(ghostFb, 'model-error-strip-msg').textContent.includes('Busy handle'));
+    assert.ok(!ghostStatus.textContent.includes('Busy handle'), 'remove error not duplicated in ghost-local-status');
+    assert.ok(!ghostStatus.textContent.includes(I18N.en.modelRemovingStatus), 'stale removing text replaced after remove failure');
+
+    // 9c. Missing-feedback fallback writes error message to statusEl and preserves it across refresh
+    const hFallback = createHarness({
+      getGhostStatus: async () => ({ installed: false, installing: false, running: false, totalSize: 212239997 }),
+      installGhostAsync: async () => { throw new Error('Fallback install error'); },
+      removeGhost: async () => { throw new Error('Fallback remove error'); },
+    });
+    hFallback.elements.delete('ghost-local-feedback');
+    await hFallback.exports.startGhostInstall();
+    assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback install error'), 'install rejection falls back to statusEl when feedback is absent');
+    await hFallback.window.__onGhostInstall('ghost_fb_err', 'model', 'error', 0, 100, 'Fallback stream error');
+    assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback stream error'), '__onGhostInstall error falls back to statusEl and is preserved when feedback is absent');
+    await hFallback.exports.executeRemoveGhost();
+    assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback remove error'), 'remove error falls back to statusEl when feedback is absent');
+
+    hFallback.backend.getGhostStatus = async () => { throw new Error('Fallback status error'); };
+    await hFallback.exports.refreshGhostLocalUi();
+    assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback status error'), 'status-fetch error falls back to statusEl when feedback is absent');
+
+    console.log('PASS: single-region local model error routing and missing-feedback fallback');
   }
 
   console.log('All ghost_decision_lifecycle tests passed.');

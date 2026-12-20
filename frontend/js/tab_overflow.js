@@ -118,7 +118,7 @@
     const FADE_H_START = 'tabs-fade-left';
     const FADE_H_END = 'tabs-fade-right';
 
-    const state = { count: -1, queued: false, open: false, cursor: -1, panel: null, rows: null, countEl: null, badgeEl: null, hintEl: null, rowEls: [] };
+    const state = { count: -1, queued: false, open: false, cursor: -1, panel: null, rows: null, countEl: null, badgeEl: null, rowEls: [] };
 
     // ---- the strips ----
     function isHorizontal(st) {
@@ -272,9 +272,6 @@
       rows.setAttribute('tabindex', '-1');
       panel.appendChild(rows);
 
-      const hint = el('div', 'scraps-search-hint tab-list-hint');
-      panel.appendChild(hint);
-
       // A click on a row must not take focus from the list first (that would close it before the click lands).
       panel.addEventListener('mousedown', (e) => { if (e.preventDefault) e.preventDefault(); });
       rows.addEventListener('keydown', onListKey);
@@ -288,7 +285,6 @@
       state.rows = rows;
       state.countEl = count;
       state.badgeEl = badge;
-      state.hintEl = hint;
       (doc.body || doc.documentElement).appendChild(panel);
       return panel;
     }
@@ -298,7 +294,6 @@
       state.panel.setAttribute('aria-label', label('allTabsTitle'));
       state.rows.setAttribute('aria-label', label('allTabsTitle'));
       state.badgeEl.textContent = label('allTabsHead');
-      state.hintEl.textContent = label('allTabsHint');
     }
 
     function setCursor(index, scroll) {

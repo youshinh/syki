@@ -1,0 +1,433 @@
+// Unit tests for non-interactive important toast protection, independent expiry timers,
+// close-path synchronization (non-floating hide + btnStatClearMsg), and duplicate coalescing.
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+
+const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+const toastBlockStart = appSrc.indexOf('  const NARROW_CHROME_BREAKPOINT = 900;');
+const toastBlockEnd = appSrc.indexOf('\n  window.showMessage = showMessage;', toastBlockStart);
+assert.ok(toastBlockStart > 0 && toastBlockEnd > toastBlockStart, 'should locate showMessage block in app.js');
+const toastBlockSrc = appSrc.slice(toastBlockStart, toastBlockEnd);
+
+const clearMsgStart = appSrc.indexOf("    const btnStatClearMsg = document.getElementById('stat-ctx-clear-message');");
+const clearMsgEnd = appSrc.indexOf("\n    const btnStatOpenTasks =", clearMsgStart);
+assert.ok(clearMsgStart > 0 && clearMsgEnd > clearMsgStart, 'should locate btnStatClearMsg handler in app.js');
+const clearMsgBlockSrc = appSrc.slice(clearMsgStart, clearMsgEnd);
+
+function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
+  let now = initialNow;
+  const timers = [];
+  const notifyCloseCalls = [];
+  const recalculateCalls = [];
+  const announcements = [];
+  let hideAllContextMenusCalls = 0;
+
+  function makeEl(tagName, id) {
+    const attrs = {};
+    const listeners = {};
+    const children = [];
+    let _textContent = '';
+    let textSetCount = 0;
+    const el = {
+      tagName: String(tagName || 'DIV').toUpperCase(),
+      id: id || '',
+      type: '',
+      title: '',
+      style: {},
+      isConnected: true,
+      disabled: false,
+      classList: createMockClassList(),
+      children,
+      parentNode: null,
+      get textSetCount() { return textSetCount; },
+      get className() { return attrs.class || ''; },
+      set className(v) {
+        attrs.class = String(v);
+        el.classList = createMockClassList(String(v).split(/\s+/).filter(Boolean));
+      },
+      get textContent() { return _textContent; },
+      set textContent(v) {
+        textSetCount++;
+        _textContent = String(v == null ? '' : v);
+        children.length = 0;
+      },
+      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      removeAttribute: (k) => { delete attrs[k]; },
+      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
+      appendChild(child) {
+        child.parentNode = el;
+        children.push(child);
+        return child;
+      },
+      contains(target) {
+        if (!target) return false;
+        if (target === el) return true;
+        return children.some((c) => c === target || (typeof c.contains === 'function' && c.contains(target)));
+      },
+      addEventListener(type, fn) {
+        if (!listeners[type]) listeners[type] = [];
+        listeners[type].push(fn);
+      },
+      dispatchEvent(type, ev) {
+        (listeners[type] || []).forEach((fn) => fn(ev));
+      },
+      click() {
+        doc.activeElement = el;
+        el.dispatchEvent('click', { target: el, preventDefault() {}, stopPropagation() {} });
+      },
+      focus() {
+        doc.activeElement = el;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (node) => {
+          for (const c of node.children) {
+            if (sel.startsWith('.') && c.classList && c.classList.contains(sel.slice(1))) out.push(c);
+            walk(c);
+          }
+        };
+        walk(el);
+        return out;
+      },
+      querySelector(sel) {
+        return el.querySelectorAll(sel)[0] || null;
+      },
+    };
+    return el;
+  }
+
+  const body = makeEl('body');
+  const documentElement = makeEl('html');
+  const editorEl = makeEl('textarea', 'editor');
+  const statMessage = makeEl('span', 'stat-message');
+  statMessage.setAttribute('role', 'status');
+  statMessage.setAttribute('aria-live', 'polite');
+  const floatingToast = makeEl('div', 'floating-toast');
+  floatingToast.classList.add('hidden');
+  floatingToast.setAttribute('aria-hidden', 'true');
+  const btnStatClearMsg = makeEl('button', 'stat-ctx-clear-message');
+
+  const byId = {
+    editor: editorEl,
+    'stat-message': statMessage,
+    'floating-toast': floatingToast,
+    'stat-ctx-clear-message': btnStatClearMsg,
+  };
+
+  const doc = {
+    body,
+    documentElement,
+    activeElement: editorEl,
+    createElement: (tag) => makeEl(tag),
+    getElementById: (id) => byId[id] || null,
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+
+  const win = {
+    innerWidth,
+    innerHeight: 800,
+    A11y: {
+      announce(msg, politeness) { announcements.push({ msg, politeness }); }
+    },
+    ChromeOverlay: {
+      bottomLayout: {
+        notifyClose(id) { notifyCloseCalls.push(id); },
+        recalculate() { recalculateCalls.push(true); },
+      }
+    }
+  };
+
+  const FakeDate = Object.assign(function FakeDate(...args) {
+    return new Date(...args);
+  }, {
+    now: () => now,
+  });
+
+  const sandbox = {
+    Date: FakeDate,
+    document: doc,
+    window: win,
+    floatingToast,
+    statMessage,
+    getActiveEditor: () => editorEl,
+    hideAllContextMenus: () => { hideAllContextMenusCalls++; },
+    t: (k) => k,
+    setTimeout: (fn, ms) => {
+      const entry = { fn, ms, scheduledAt: now, fireAt: now + ms, ran: false };
+      timers.push(entry);
+      return timers.length;
+    },
+  };
+
+  vm.runInNewContext(
+    toastBlockSrc + '\n' + clearMsgBlockSrc +
+    '\nthis.showMessage = showMessage;\nthis.dismissFloatingToast = dismissFloatingToast;\nthis.isInteractiveToastOpen = isInteractiveToastOpen;\nthis.isImportantToastOpen = isImportantToastOpen;',
+    sandbox
+  );
+
+  function advanceTo(targetNow) {
+    now = targetNow;
+    for (const entry of timers) {
+      if (!entry.ran && entry.fireAt <= now) {
+        entry.ran = true;
+        entry.fn();
+      }
+    }
+  }
+
+  return {
+    sandbox,
+    doc,
+    win,
+    statMessage,
+    floatingToast,
+    btnStatClearMsg,
+    timers,
+    notifyCloseCalls,
+    recalculateCalls,
+    announcements,
+    getHideAllContextMenusCalls: () => hideAllContextMenusCalls,
+    setNow: (v) => { now = v; },
+    advanceBy: (ms) => advanceTo(now + ms),
+    advanceTo,
+  };
+}
+
+test('important non-interactive toast is protected from routine and quiet overwrites and expires on its own timer', () => {
+  const h = createToastHarness();
+
+  h.sandbox.showMessage('Save failed: disk full', 5000, { important: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+  assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+  assert.strictEqual(h.sandbox.isImportantToastOpen(), true);
+
+  // Quiet status update arrives at +1000ms
+  h.advanceBy(1000);
+  h.sandbox.showMessage('Saved', 1500, { quiet: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'quiet message must not hide important toast');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+  assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true, 'data-toast-active must stay set during quiet update');
+  assert.strictEqual(h.notifyCloseCalls.length, 0);
+
+  // Routine status update arrives at +1500ms (total 2500ms -> quiet timer expires at 2500ms, then routine runs)
+  h.advanceBy(1500);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'quiet timer expiry must not hide important toast');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true, 'quiet timer expiry must keep data-toast-active while important toast is open');
+  assert.strictEqual(h.notifyCloseCalls.length, 0);
+
+  h.sandbox.showMessage('Copied to clipboard', 1000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'routine message must not hide important toast');
+  assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+
+  // Routine timer expires at +1000ms (total 3500ms) -> important toast still open
+  h.advanceBy(1000);
+  assert.strictEqual(h.statMessage.textContent, '');
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'routine timer expiry must not hide important toast');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true, 'routine timer expiry must preserve data-toast-active');
+  assert.strictEqual(h.notifyCloseCalls.length, 0);
+
+  // Important toast's own 5000ms timer expires at +1500ms (total 5000ms)
+  h.advanceBy(1500);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'important toast must auto-dismiss on its own timer');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), false);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false, 'important toast expiry must clear data-toast-active');
+  assert.strictEqual(h.sandbox.isImportantToastOpen(), false);
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+});
+
+test('important toast expiring before a longer routine message clears floating toast and reveals routine status', () => {
+  const h = createToastHarness();
+
+  h.sandbox.showMessage('Sync error', 3000, { important: true });
+  h.advanceBy(1000);
+  h.sandbox.showMessage('Indexing workspace...', 6000);
+
+  // At +2000ms (total 3000ms), important toast expires while routine message still has 4000ms left
+  h.advanceBy(2000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+  assert.strictEqual(h.statMessage.textContent, 'Indexing workspace...');
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+
+  // At +4000ms (total 7000ms), routine message expires cleanly
+  h.advanceBy(4000);
+  assert.strictEqual(h.statMessage.textContent, '');
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+});
+
+test('newer important toast and interactive toast cleanly replace an active important toast', () => {
+  const h = createToastHarness();
+
+  h.sandbox.showMessage('First error', 4000, { important: true });
+  h.advanceBy(1000);
+  h.sandbox.showMessage('Second error', 5000, { important: true });
+  assert.strictEqual(h.floatingToast.textContent, 'Second error');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+
+  // First error's stale timer at 4000ms must not dismiss Second error
+  h.advanceBy(3000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.floatingToast.textContent, 'Second error');
+  assert.strictEqual(h.notifyCloseCalls.length, 0);
+
+  // Interactive toast replaces Second error
+  let actionClicked = false;
+  h.sandbox.showMessage('Tab closed', 9000, {
+    action: { label: 'Undo', onClick: () => { actionClicked = true; } }
+  });
+  assert.strictEqual(h.sandbox.isImportantToastOpen(), false);
+  assert.strictEqual(h.sandbox.isInteractiveToastOpen(), true);
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-interactive'), true);
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), false);
+
+  // Second error's stale timer at 6000ms must not dismiss the interactive toast
+  h.advanceBy(2500);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.sandbox.isInteractiveToastOpen(), true);
+
+  h.floatingToast.querySelector('.floating-toast-action').click();
+  assert.strictEqual(actionClicked, true);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+});
+
+test('non-floating branch of showMessage notifies bottomLayout once when hiding a previously visible floating toast', () => {
+  const h = createToastHarness({ innerWidth: 800 });
+
+  // Narrow viewport: routine message floats
+  h.sandbox.showMessage('Narrow notice', 5000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.notifyCloseCalls.length, 0);
+
+  // Viewport widens to desktop: next routine message takes non-floating branch and hides #floating-toast
+  h.win.innerWidth = 1280;
+  h.sandbox.showMessage('Desktop notice', 2500);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+
+  // Another routine desktop message while #floating-toast is already hidden must not fire notifyClose again
+  h.sandbox.showMessage('Another desktop notice', 2500);
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+});
+
+test('btnStatClearMsg.onclick dismisses active important and interactive floating toasts and clears all statMessage state', () => {
+  const h = createToastHarness();
+
+  // Case 1: Active important toast
+  h.sandbox.showMessage('Save failed', 5000, { important: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+
+  h.btnStatClearMsg.onclick();
+  assert.strictEqual(h.getHideAllContextMenusCalls(), 1);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.sandbox.isImportantToastOpen(), false);
+  assert.strictEqual(h.statMessage.textContent, '');
+  assert.strictEqual(h.statMessage.title, '');
+  assert.strictEqual(h.statMessage.hasAttribute('data-quiet'), false);
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+
+  // Case 2: Active interactive toast
+  h.sandbox.showMessage('Undo delete?', 9000, {
+    action: { label: 'Undo', onClick: () => {} }
+  });
+  assert.strictEqual(h.sandbox.isInteractiveToastOpen(), true);
+  assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'off');
+
+  h.btnStatClearMsg.onclick();
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.sandbox.isInteractiveToastOpen(), false);
+  assert.strictEqual(h.statMessage.textContent, '');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+  assert.strictEqual(h.statMessage.getAttribute('aria-live'), 'polite', 'clearing interactive toast must restore aria-live');
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast', 'floating-toast']);
+});
+
+test('duplicate non-interactive messages within 1500ms coalesce without rewriting DOM and extend expiry timer', () => {
+  const h = createToastHarness();
+
+  // 1. Important floating toast coalescing
+  h.sandbox.showMessage('Network timeout', 4000, { important: true });
+  const statWritesAfterFirst = h.statMessage.textSetCount;
+  const toastWritesAfterFirst = h.floatingToast.textSetCount;
+
+  h.advanceBy(800);
+  h.sandbox.showMessage('Network timeout', 4000, { important: true });
+  assert.strictEqual(h.statMessage.textSetCount, statWritesAfterFirst, 'coalesced message must not rewrite statMessage.textContent');
+  assert.strictEqual(h.floatingToast.textSetCount, toastWritesAfterFirst, 'coalesced message must not rewrite floatingToast.textContent');
+
+  // Original expiry (4000ms) must not clear the extended toast (extended to 4800ms)
+  h.advanceBy(3200);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'original timer must not clear coalesced toast');
+  assert.strictEqual(h.statMessage.textContent, 'Network timeout');
+
+  // Extended expiry (4800ms) clears both
+  h.advanceBy(800);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.statMessage.textContent, '');
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+
+  // 2. Non-floating routine message coalescing
+  h.sandbox.showMessage('Saved', 2000, { quiet: true });
+  const quietWrites1 = h.statMessage.textSetCount;
+  h.advanceBy(1000);
+  h.sandbox.showMessage('Saved', 2000, { quiet: true });
+  assert.strictEqual(h.statMessage.textSetCount, quietWrites1, 'coalesced quiet message must not rewrite statMessage.textContent');
+
+  // At +1000ms (total 2000ms from first, 1000ms from second), still active
+  h.advanceBy(1000);
+  assert.strictEqual(h.statMessage.textContent, 'Saved');
+
+  // At +1000ms (total 2000ms from second), cleared
+  h.advanceBy(1000);
+  assert.strictEqual(h.statMessage.textContent, '');
+
+  // 3. Different priority flags or >= 1500ms gap are NOT coalesced
+  h.sandbox.showMessage('Saved', 3000, { quiet: true });
+  const quietWrites2 = h.statMessage.textSetCount;
+  h.advanceBy(200);
+  h.sandbox.showMessage('Saved', 3000); // quiet: false differs from quiet: true
+  assert.strictEqual(h.statMessage.textSetCount, quietWrites2 + 1, 'different quiet flag must not coalesce');
+  assert.strictEqual(h.statMessage.hasAttribute('data-quiet'), false);
+
+  const routineWrites = h.statMessage.textSetCount;
+  h.advanceBy(1500); // exactly 1500ms >= TOAST_COALESCE_MS
+  h.sandbox.showMessage('Saved', 3000);
+  assert.strictEqual(h.statMessage.textSetCount, routineWrites + 1, 'message at >= 1500ms must not coalesce');
+});
+
+test('interactive toasts are never coalesced so distinct callbacks and labels are preserved', () => {
+  const h = createToastHarness();
+  const calls = [];
+
+  h.sandbox.showMessage('Item removed', 9000, {
+    action: { label: 'Undo 1', onClick: () => calls.push('first') }
+  });
+  h.advanceBy(100);
+  h.sandbox.showMessage('Item removed', 9000, {
+    action: { label: 'Undo 2', onClick: () => calls.push('second') }
+  });
+
+  const btn = h.floatingToast.querySelector('.floating-toast-action');
+  assert.strictEqual(btn.textContent, 'Undo 2', 'second interactive toast must replace first even within 1500ms');
+  btn.click();
+  assert.deepStrictEqual(calls, ['second'], 'second interactive toast callback must be invoked');
+  assert.strictEqual(h.announcements.length, 2, 'interactive toasts must not be suppressed by coalescing');
+});

@@ -918,7 +918,7 @@
       function setLoadError(reason) {
         state.loadError = reason || '';
         syncErrorUi();
-        if (helpers && typeof helpers.showToast === 'function') {
+        if (!state.editing && helpers && typeof helpers.showToast === 'function') {
           helpers.showToast(reason ? (t('imgDrawLoadFailed') + ': ' + reason) : t('imgDrawLoadFailed'));
         }
       }
