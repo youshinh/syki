@@ -45,6 +45,7 @@ function pane(...children) {
     const walk = (n) => n.children.forEach((c) => {
       if (sel === 'img' && c.tag === 'img') out.push(c);
       if (sel === 'pre.mermaid-card.tone-dark' && c.tag === 'pre' && c.classes.has('mermaid-card') && c.classes.has('tone-dark')) out.push(c);
+      if (sel === 'pre code.language-mermaid' && c.tag === 'code' && c.classes.has('language-mermaid') && c.parent && c.parent.tag === 'pre') out.push(c);
       walk(c);
     });
     walk(p);
@@ -239,6 +240,87 @@ async function testPrepareExitsAndFlushesImageDrawBeforeImagesAndMermaid() {
   }
 }
 
+function pendingMermaid(source) {
+  const pre = new Node('pre');
+  const code = new Node('code');
+  code.classes.add('language-mermaid');
+  code.html = source;
+  pre.appendChild(code);
+  return { pre, code };
+}
+
+async function testPendingMermaidBlocksAreWaitedForAndLightened() {
+  assert.strictEqual(typeof PP.diagramsReady, 'function', 'diagramsReady is exported on PrintPreview');
+  installMermaid(async (id, src) => ({ svg: '<svg>light ' + src + '</svg>' }));
+
+  const pending = pendingMermaid('graph TD; Start-->End');
+  const p = pane(pending.pre);
+  let resets = 0;
+  let prepared = false;
+  const prepPromise = PP.prepare(p, { resetMermaid: () => resets++, diagramWaitMs: 2000 }).then((restore) => {
+    prepared = true;
+    return restore;
+  });
+
+  await new Promise((r) => setTimeout(r, 30));
+  assert.strictEqual(prepared, false, 'prepare waits while pre code.language-mermaid is still pending');
+  assert.strictEqual(mermaidCalls.render.length, 0, 'does not lighten before the diagram finishes rendering');
+
+  // Simulate enhanceRenderedBatch finishing async Mermaid render into a dark card
+  pending.pre.removeChild(pending.code);
+  pending.pre.classes.add('mermaid-card');
+  pending.pre.classes.add('tone-dark');
+  pending.pre.dataset.mermaidSrc = 'graph TD; Start-->End';
+  const darkSvg = new Node('svg');
+  darkSvg.html = 'dark drawing';
+  const btn = new Node('button');
+  btn.addEventListener('click', () => {});
+  pending.pre.appendChild(darkSvg);
+  pending.pre.appendChild(btn);
+
+  const restore = await prepPromise;
+  assert.strictEqual(prepared, true);
+  assert.deepStrictEqual(mermaidCalls.render.map((c) => c[1]), ['graph TD; Start-->End'], 'newly rendered dark card is lightened for print');
+  assert.strictEqual(resets, 1);
+  assert.ok(pending.pre.classes.has('tone-light') && !pending.pre.classes.has('tone-dark'));
+  assert.ok(/light graph TD; Start-->End/.test(pending.pre.children[0].html));
+
+  restore();
+  assert.ok(pending.pre.classes.has('tone-dark') && !pending.pre.classes.has('tone-light'));
+  assert.deepStrictEqual(pending.pre.children, [darkSvg, btn]);
+}
+
+async function testPendingMermaidErrorAndTimeoutDoNotHangPrepare() {
+  installMermaid(async () => ({ svg: '<svg>light</svg>' }));
+
+  // No pending blocks: resolves immediately
+  const tImmediate = Date.now();
+  await PP.diagramsReady(pane(), 2000);
+  assert.ok(Date.now() - tImmediate < 100, 'resolves immediately when no pending Mermaid blocks exist');
+
+  // Syntax/unsupported error replaces code.language-mermaid with .mermaid-error -> resolves before timeout
+  const errored = pendingMermaid('invalid mermaid');
+  const pErr = pane(errored.pre);
+  const tErr = Date.now();
+  setTimeout(() => {
+    errored.pre.removeChild(errored.code);
+    const errDiv = new Node('div');
+    errDiv.classes.add('mermaid-error');
+    errored.pre.appendChild(errDiv);
+  }, 20);
+  await PP.diagramsReady(pErr, 2000);
+  assert.ok(Date.now() - tErr < 500, 'resolves promptly when a pending block is replaced by an error');
+
+  // Stalled block: exits after diagramWaitMs instead of hanging
+  const stalled = pendingMermaid('graph LR; A-->B');
+  const tStall = Date.now();
+  const restore = await PP.prepare(pane(stalled.pre), { diagramWaitMs: 60 });
+  const elapsed = Date.now() - tStall;
+  assert.ok(elapsed >= 50 && elapsed < 1000, `waited about diagramWaitMs and exited (elapsed=${elapsed}ms)`);
+  assert.strictEqual(mermaidCalls.render.length, 0, 'unrendered block is not lightened');
+  restore();
+}
+
 (async () => {
   await testDarkDiagramsAreDrawnAgainInTheLightToneAndPutBack();
   await testPrintPreservesSelectedTextStyleOnLightSurface();
@@ -247,5 +329,7 @@ async function testPrepareExitsAndFlushesImageDrawBeforeImagesAndMermaid() {
   await testAPreviewDrawnAgainMeanwhileIsNotTouchedByRestore();
   await testImagesAreWaitedForButNotForever();
   await testPrepareExitsAndFlushesImageDrawBeforeImagesAndMermaid();
+  await testPendingMermaidBlocksAreWaitedForAndLightened();
+  await testPendingMermaidErrorAndTimeoutDoNotHangPrepare();
   console.log('print_preview tests passed');
 })().catch((e) => { console.error(e); process.exit(1); });
