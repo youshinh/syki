@@ -33,6 +33,7 @@ An instant, featherweight Markdown scratchpad for Windows & macOS (Apple Silicon
 
 1. **Windows:** Download `syki-v<ver>-windows-x64.zip` from Releases, then launch `syki.exe`.
 2. **macOS (Apple Silicon):** Download `syki-v<ver>-macos-arm64.zip` from Releases, unzip `syki.app`, and launch it (build from source with `bash scripts/build_mac.sh`).
+   - Because releases are ad-hoc signed (not Apple notarized), if macOS reports that `syki.app` is "damaged and can't be opened", remove the quarantine attribute once: `xattr -cr /Applications/syki.app` (adjust the path if stored elsewhere).
    - Built-in editor mic input and local STT (**`Haas-ja`** via `speech.cpp` Metal) are supported. For local transcription, install `nyosegawa/speech.cpp` and optionally `brew install ffmpeg`.
    - Windows-only features (global hotkey Quick Capture popup, Win32 tray, WASAPI meeting audio) are not included yet in the macOS shell (`syki-mac`).
 3. **Connect AI:** Add `skills/syki/SKILL.md` to your Agent to configure or extend `syki` via natural language.

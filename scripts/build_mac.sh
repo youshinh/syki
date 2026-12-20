@@ -90,4 +90,13 @@ ${ICON_KEY}
 </plist>
 EOF
 
+CODESIGN_IDENTITY="${SYKI_MAC_CODESIGN_IDENTITY:--}"
+if command -v codesign >/dev/null 2>&1; then
+  echo "[build_mac] Signing $APP_DIR (identity: $CODESIGN_IDENTITY)..."
+  codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP_DIR"
+  codesign --verify --deep --strict --verbose=2 "$APP_DIR"
+else
+  echo "[build_mac] Warning: codesign not found; bundle is unsigned" >&2
+fi
+
 echo "[build_mac] Done: $APP_DIR"

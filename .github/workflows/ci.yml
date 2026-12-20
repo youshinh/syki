@@ -761,5 +761,15 @@ jobs:
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release upload "${tag}" "${zip}" "${mac_zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "${tag}" "${zip}" "${mac_zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --title "syki ${tag}" --generate-notes
+            mac_note="$(printf '%s\n' \
+              '### macOS (Apple Silicon)' \
+              '' \
+              'Because `syki.app` is ad-hoc signed and not yet Apple-notarized, macOS Gatekeeper may show *"is damaged and can'\''t be opened"* on first launch. After moving `syki.app` to `/Applications` (or keeping it in Downloads), run:' \
+              '' \
+              '```bash' \
+              'xattr -cr /Applications/syki.app' \
+              '```' \
+              '' \
+              '---')"
+            gh release create "${tag}" "${zip}" "${mac_zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --title "syki ${tag}" --notes "${mac_note}" --generate-notes
           fi

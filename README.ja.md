@@ -44,6 +44,7 @@ Windows & macOS (Apple Silicon) 向けの超軽量・即起動 Markdown スク�
 
 1. **Windows:** Releases から `syki-v<ver>-windows-x64.zip` をダウンロードして解凍し、`syki.exe` を実行。
 2. **macOS (Apple Silicon):** Releases から `syki-v<ver>-macos-arm64.zip` をダウンロードして解凍し、`syki.app` を起動（ソースからのビルドは `bash scripts/build_mac.sh`）。
+   - リリース版は Apple の公証（Notarization）なしのアドホック署名のため、「壊れているため開けません」と表示された場合は初回のみ `xattr -cr /Applications/syki.app` を実行してください（配置場所に合わせてパスを変更）。
    - ローカル音声認識（`Haas-ja`）を使う場合は `nyosegawa/speech.cpp` をインストールし、WebM/M4A 変換用に `brew install ffmpeg` を入れてください。
    - Quick Capture グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音などの Windows 固有機能は macOS 版では未対応です。
 3. **AI 連携:** `skills/syki/SKILL.md` を AI エージェントに追加し、自然言語で `syki` の設定・スタイル・拡張を指示。
