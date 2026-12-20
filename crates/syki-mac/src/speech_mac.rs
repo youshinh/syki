@@ -552,83 +552,26 @@ pub fn remove_speech_part(
     Ok(())
 }
 
-// --- Pure-Rust Base64 codec (avoids extra crate dependency in offline builds) ---
-
-fn b64_val(b: u8) -> Option<u8> {
-    match b {
-        b'A'..=b'Z' => Some(b - b'A'),
-        b'a'..=b'z' => Some(b - b'a' + 26),
-        b'0'..=b'9' => Some(b - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
-        _ => None,
-    }
-}
-
 pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
-    let clean = input.split(";base64,").last().unwrap_or(input);
-    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    let mut buf = [0u8; 4];
-    let mut len = 0usize;
-    let mut pad = 0usize;
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
 
-    for b in clean.bytes() {
-        if b.is_ascii_whitespace() {
-            continue;
-        }
-        if b == b'=' {
-            buf[len] = 0;
-            len += 1;
-            pad += 1;
-        } else if let Some(v) = b64_val(b) {
-            if pad > 0 {
-                return Err("invalid base64 padding".to_string());
-            }
-            buf[len] = v;
-            len += 1;
-        } else {
-            return Err(format!("invalid base64 byte: 0x{b:02x}"));
-        }
-        if len == 4 {
-            out.push((buf[0] << 2) | (buf[1] >> 4));
-            if pad < 2 {
-                out.push((buf[1] << 4) | (buf[2] >> 2));
-            }
-            if pad < 1 {
-                out.push((buf[2] << 6) | buf[3]);
-            }
-            len = 0;
-            pad = 0;
-        }
+    let clean = input
+        .rsplit_once(";base64,")
+        .map_or(input, |(_, rest)| rest);
+    if clean.bytes().any(|b| b.is_ascii_whitespace()) {
+        let filtered: Vec<u8> = clean.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+        STANDARD.decode(filtered).map_err(|e| e.to_string())
+    } else {
+        STANDARD.decode(clean.as_bytes()).map_err(|e| e.to_string())
     }
-    if len != 0 {
-        return Err("truncated base64 input".to_string());
-    }
-    Ok(out)
 }
 
 pub fn encode_base64(data: &[u8]) -> String {
-    const LUT: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(LUT[((n >> 18) & 63) as usize] as char);
-        out.push(LUT[((n >> 12) & 63) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(LUT[((n >> 6) & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(LUT[(n & 63) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
+
+    STANDARD.encode(data)
 }
 
 fn save_audio_to_temp(audio_b64: &str, mime_type: &str) -> Result<TempFileGuard, String> {
@@ -1662,6 +1605,9 @@ mod tests {
         }
         let dec = decode_base64("data:audio/webm;base64,aGVsbG8=").unwrap();
         assert_eq!(dec, b"hello");
+        let dec_ws = decode_base64("data:audio/webm;base64, aGVs\r\n bG8=\t").unwrap();
+        assert_eq!(dec_ws, b"hello");
+        assert!(decode_base64("not!valid!base64").is_err());
     }
 
     #[test]

@@ -866,12 +866,7 @@ enum PtyBackend {
     },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct SuggestedDir {
-    pub path: String,
-    pub label: String,
-    pub reason: String,
-}
+pub use syki_core::pty_helpers::SuggestedDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -2083,17 +2078,10 @@ fn run_elevated_pty_helper_inner(
 }
 
 fn resolve_work_dir(dir: &str) -> PathBuf {
-    let trimmed = dir.trim();
-    if !trimmed.is_empty() {
-        let p = PathBuf::from(trimmed);
-        if crate::dialogs::validate_local_path(&p).is_ok() && p.is_dir() {
-            return p;
-        }
-    }
-    std::env::var_os("USERPROFILE")
-        .map(PathBuf::from)
-        .filter(|p| crate::dialogs::validate_local_path(p).is_ok() && p.is_dir())
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    syki_core::pty_helpers::resolve_work_dir(dir, home.as_deref(), |p| {
+        crate::dialogs::validate_local_path(p).is_ok()
+    })
 }
 
 fn path_env_dirs() -> Vec<PathBuf> {
@@ -2270,31 +2258,34 @@ fn is_cmd_available() -> bool {
 }
 
 pub fn available_presets() -> Value {
-    json!([
-        { "id": "cc", "label": "Claude Code", "short": "cc", "available": is_command_on_path("claude") },
-        { "id": "codex", "label": "Codex", "short": "codex", "available": is_command_on_path("codex") },
-        { "id": "agy", "label": "Agy", "short": "agy", "available": is_command_on_path("agy") },
-        { "id": "shell", "label": "PS", "short": "ps", "available": is_ps_available() },
-        { "id": "cmd", "label": "CMD", "short": "cmd", "available": is_cmd_available() }
-    ])
+    let mut presets: Vec<syki_core::pty_helpers::PtyPresetInfo> =
+        syki_core::pty_helpers::ai_preset_entries(
+            is_command_on_path("claude"),
+            is_command_on_path("codex"),
+            is_command_on_path("agy"),
+        )
+        .into_iter()
+        .collect();
+    presets.push(syki_core::pty_helpers::PtyPresetInfo {
+        id: "shell",
+        label: "PS",
+        short: "ps",
+        available: is_ps_available(),
+    });
+    presets.push(syki_core::pty_helpers::PtyPresetInfo {
+        id: "cmd",
+        label: "CMD",
+        short: "cmd",
+        available: is_cmd_available(),
+    });
+    serde_json::to_value(presets).unwrap_or_else(|_| json!([]))
 }
 
 /// Detects the primary verification/test command for `dir`.
 pub fn detect_project_gate(dir: &Path) -> &'static str {
-    if crate::dialogs::validate_local_path(dir).is_err() {
-        return "";
-    }
-    if dir.join("Cargo.toml").is_file() {
-        "cargo test"
-    } else if dir.join("package.json").is_file() {
-        "npm test"
-    } else if dir.join("go.mod").is_file() {
-        "go test ./..."
-    } else if dir.join("pyproject.toml").is_file() || dir.join("pytest.ini").is_file() {
-        "pytest"
-    } else {
-        ""
-    }
+    syki_core::pty_helpers::detect_project_gate(dir, |p| {
+        crate::dialogs::validate_local_path(p).is_ok()
+    })
 }
 
 /// Creates an isolated Git worktree if `dir` is a Git repository; otherwise returns `dir`.
@@ -2352,58 +2343,12 @@ pub fn prepare_worktree(dir: &str, id: &str) -> Value {
     json!({ "ok": true, "worktreePath": base.to_string_lossy(), "isWorktree": false })
 }
 
-fn push_suggested_dir(
-    dirs: &mut Vec<SuggestedDir>,
-    seen: &mut HashSet<String>,
-    candidate: &Path,
-    reason: &str,
-) {
-    if crate::dialogs::validate_local_path(candidate).is_err() || !candidate.is_dir() {
-        return;
-    }
-    let path_str = candidate.to_string_lossy().into_owned();
-    let dedup_key = path_str.trim_end_matches(['\\', '/']).to_ascii_lowercase();
-    if dedup_key.is_empty() || !seen.insert(dedup_key) {
-        return;
-    }
-    let label = candidate
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(path_str.as_str())
-        .to_string();
-    dirs.push(SuggestedDir {
-        path: path_str,
-        label,
-        reason: reason.to_string(),
-    });
-}
-
 pub fn suggest_dirs(active_path: Option<&str>) -> Vec<SuggestedDir> {
-    let mut dirs = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(raw) = active_path {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let p = Path::new(trimmed);
-            if crate::dialogs::validate_local_path(p).is_ok() {
-                if p.is_dir() {
-                    push_suggested_dir(&mut dirs, &mut seen, p, "note");
-                } else if let Some(parent) = p.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        push_suggested_dir(&mut dirs, &mut seen, parent, "note");
-                    }
-                }
-            }
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        push_suggested_dir(&mut dirs, &mut seen, &cwd, "cwd");
-    }
-    if let Some(home) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
-        push_suggested_dir(&mut dirs, &mut seen, &home, "home");
-    }
-    dirs
+    let cwd = std::env::current_dir().ok();
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    syki_core::pty_helpers::suggest_dirs(active_path, cwd.as_deref(), home.as_deref(), |p| {
+        crate::dialogs::validate_local_path(p).is_ok()
+    })
 }
 
 #[cfg(test)]

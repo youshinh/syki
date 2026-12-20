@@ -9,6 +9,7 @@ syki-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+base64.workspace = true
 tao = "0.33"
 wry = "0.51"
 muda = { version = "0.22", default-features = false }
