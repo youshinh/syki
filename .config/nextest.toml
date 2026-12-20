@@ -1,3 +1,8 @@
+[test-groups.timing-sensitive]
+# Serialize tests with sub-second wall-clock assertions so parallel nextest workers do not
+# cause spurious scheduler-contention failures on Windows CI runners.
+max-threads = 1
+
 [profile.ci]
 # Print failing tests immediately as they occur, and summarize at the end.
 failure-output = "immediate-final"
@@ -7,6 +12,45 @@ fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 2 }
 # Detect leaked child processes or inherited handles after test exit.
 leak-timeout = "2s"
+
+[[profile.ci.overrides]]
+filter = '''
+(package(syki-core) & (
+  test(=ipc::tests::send_ipc_request_fails_fast_on_missing_pipe)
+  | test(=ipc::tests::is_pipe_available_returns_false_fast_on_missing_pipe)
+  | test(=ipc::tests::is_pipe_available_returns_true_non_blocking_on_busy_pipe)
+  | test(=ipc::tests::named_pipe_server_handles_rapid_back_to_back_and_concurrent_requests)
+  | test(=ipc::tests::send_ipc_request_retries_busy_pipe_without_sleep_and_fails_fast_on_shutdown)
+  | test(=storage::watch::tests::dropping_watcher_exits_debounce_thread_immediately_and_stops_events)
+))
+| (package(syki-win) & (
+  test(=webview_host::tests::blocking_lane_saturation_does_not_stall_fast_rpc)
+  | test(=webview_host::tests::blocking_lane_saturation_does_not_stall_search_rpc)
+  | test(=webview_host::tests::search_lane_saturation_does_not_stall_fast_rpc)
+  | test(=webview_host::tests::io_lane_saturation_does_not_stall_fast_rpc)
+  | test(=webview_host::tests::session_lane_serializes_saves_in_fifo_order_without_stalling_fast_rpc)
+  | test(=webview_host::tests::rpc_worker_pool_shutdown_clears_all_lanes_drains_inflight_and_respawns_on_reattach)
+  | test(=webview_host::tests::reclassified_blocking_rpcs_do_not_stall_fast_interactive_rpcs)
+  | test(=webview_host::tests::search_and_plugin_blocking_rpcs_do_not_stall_fast_interactive_rpcs)
+  | test(=webview_host::tests::newly_reclassified_heavy_rpcs_do_not_stall_fast_interactive_rpcs)
+  | test(=webview_host::tests::resource_worker_pool_offloads_slow_dynamic_routes_and_ignores_stale_detach_completions)
+  | test(=webview_host::tests::resource_worker_pool_shutdown_drains_inflight_and_respawns_lazily)
+  | test(=webview_host::tests::deferred_image_route_benchmark_20mb_reduces_ui_dispatch_and_revalidates_304)
+  | test(=webview_host::tests::wait_for_frontend_ready_returns_immediately_when_already_ready)
+  | test(=webview_host::tests::wait_for_frontend_ready_waits_until_signal_arrives)
+  | test(=webview_host::tests::frontend_ready_signal_wakes_immediately_without_polling_quantum)
+  | test(=llama_sidecar::tests::status_does_not_block_during_slow_startup)
+  | test(=llama_sidecar::tests::stop_during_startup_cancels_and_cleans_up_child)
+  | test(=llama_sidecar::tests::stop_async_returns_immediately_and_allows_immediate_restart)
+  | test(=llama_sidecar::tests::stop_terminates_immediately_even_while_lease_is_held)
+  | test(=llama_sidecar::tests::reap_if_idle_async_terminates_unleased_sidecar_before_idle_timeout)
+  | test(=pty::tests::coalescer_flushes_immediately_after_idle_and_before_pty_exit_on_eof)
+  | test(=quick_capture::tests::async_mic_transcription_dispatch_does_not_block_caller)
+  | test(=quick_capture::tests::run_vision_ocr_jobs_parallel_speeds_up_delayed_http_requests_and_replaces_all_markers)
+  | test(=meeting_audio::tests::start_while_starting_returns_already_active_without_blocking)
+))
+'''
+test-group = "timing-sensitive"
 
 [profile.ci.junit]
 path = "junit.xml"
