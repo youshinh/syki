@@ -6984,10 +6984,18 @@
     if (p.indexOf('\0') !== -1) return true;
     const trimmed = p.trim();
     if (!trimmed) return true;
+    if (trimmed.startsWith('-')) return true;
     if (/^[\\/]{2}|^[\\/]\?\?[\\/]/.test(trimmed)) return true;
     const rest = /^[a-zA-Z]:/.test(trimmed) ? trimmed.slice(2) : trimmed;
     if (rest.indexOf(':') !== -1) return true;
     return false;
+  }
+
+  function isBlockedPreviewExecutablePath(p) {
+    if (window.FileAnchor && typeof window.FileAnchor.isBlockedExecutablePath === 'function') {
+      return window.FileAnchor.isBlockedExecutablePath(p);
+    }
+    return true;
   }
 
   function isPreviewNotePath(filePath) {
@@ -7039,7 +7047,7 @@
           }
           return;
         }
-        if (/^(https?:|vscode:)\/\//i.test(trimmedHref)) {
+        if (/^(?:(?:https?|vscode):\/\/|mailto:)/i.test(trimmedHref)) {
           if (window.backend && window.backend.openExternal) {
             window.backend.openExternal(trimmedHref);
           } else {
@@ -7062,7 +7070,6 @@
             ? (getTab(secondaryTabId) || getActiveTab())
             : getTab(activeTabId))
           : getActiveTab();
-
         let noteDir = '';
         let pathSep = '/';
         if (curTab && curTab.path) {
@@ -7084,6 +7091,10 @@
         }
 
         if (!isPreviewNotePath(cleanPath)) {
+          if (isBlockedPreviewExecutablePath(cleanPath)) {
+            showPreviewLinkError('executable or script file cannot be opened directly');
+            return;
+          }
           if (window.backend && typeof window.backend.openPath === 'function') {
             try {
               await window.backend.openPath(cleanPath, noteDir);

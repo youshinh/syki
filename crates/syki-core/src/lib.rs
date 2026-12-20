@@ -8,6 +8,7 @@
 #[cfg(feature = "full")]
 pub(crate) mod fs_walk;
 pub mod ipc;
+pub mod open_target;
 #[cfg(feature = "full")]
 pub mod plain_text;
 pub mod policy;

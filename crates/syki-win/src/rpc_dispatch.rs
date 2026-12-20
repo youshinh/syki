@@ -4332,38 +4332,8 @@ fn param_value(params: &Value, idx: usize, key: &str) -> Option<Value> {
     }
 }
 
-fn expand_home_tilde(raw: &str) -> PathBuf {
-    let trimmed = raw.trim();
-    if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
-        if let Some(home) = std::env::var_os("USERPROFILE")
-            .or_else(|| std::env::var_os("HOME"))
-            .map(PathBuf::from)
-        {
-            if trimmed.len() <= 2 {
-                return home;
-            }
-            return home.join(&trimmed[2..]);
-        }
-    }
-    PathBuf::from(trimmed)
-}
-
 fn resolve_anchor_path(raw: &str, note_dir: &str) -> Result<PathBuf, String> {
-    dialogs::validate_local_path(Path::new(raw))?;
-    let path = expand_home_tilde(raw);
-    let resolved = if path.is_relative() {
-        let base_trimmed = note_dir.trim();
-        if !base_trimmed.is_empty() {
-            dialogs::validate_local_path(Path::new(base_trimmed))?;
-            expand_home_tilde(base_trimmed).join(path)
-        } else {
-            path
-        }
-    } else {
-        path
-    };
-    dialogs::validate_local_path(&resolved)?;
-    Ok(resolved)
+    syki_core::open_target::resolve_anchor_path(raw, note_dir)
 }
 
 fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {

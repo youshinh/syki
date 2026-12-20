@@ -21,22 +21,11 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 const HRESULT_ERROR_CANCELLED: HRESULT = HRESULT(0x800704C7u32 as i32);
 
-/// Validates that an external URL uses an allowed scheme (`http://`, `https://`, or `vscode://`).
-pub fn validate_external_url(url: &str) -> Result<&str, String> {
-    let trimmed = url.trim();
-    if trimmed.is_empty() {
-        return Err("external url is empty".to_string());
-    }
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("vscode://")
-    {
-        Ok(trimmed)
-    } else {
-        Err(format!("disallowed external url scheme: {trimmed}"))
-    }
-}
+pub use syki_core::open_target::{
+    is_blocked_bundle_extension, is_blocked_executable_extension, validate_external_url,
+    validate_local_path,
+};
+use syki_core::open_target::{resolve_open_target, resolve_reveal_target, RevealTarget};
 
 /// Runs `f` on a thread initialized for Single-Threaded Apartment (STA) COM, as required by
 /// `ShellExecuteW` and Windows shell handlers. If the current thread is already initialized in an
@@ -78,13 +67,6 @@ where
     Err(format!("CoInitializeEx failed: {hr:?}"))
 }
 
-fn is_unc_canonical_path(canon_str: &str) -> bool {
-    canon_str
-        .as_bytes()
-        .get(..8)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(br"\\?\UNC\"))
-}
-
 /// Opens a validated external URL via Win32 `ShellExecuteW`.
 pub fn open_external_url(url: &str) -> Result<(), String> {
     let valid = validate_external_url(url)?.to_string();
@@ -107,225 +89,9 @@ pub fn open_external_url(url: &str) -> Result<(), String> {
     })
 }
 
-const BLOCKED_OPEN_EXTENSIONS: &[&str] = &[
-    "exe",
-    "bat",
-    "cmd",
-    "com",
-    "ps1",
-    "ps2",
-    "psc1",
-    "psc2",
-    "psm1",
-    "psd1",
-    "vbs",
-    "vbe",
-    "js",
-    "jse",
-    "ws",
-    "wsc",
-    "wsf",
-    "wsh",
-    "hta",
-    "lnk",
-    "url",
-    "scr",
-    "msi",
-    "msp",
-    "msix",
-    "msixbundle",
-    "appx",
-    "appxbundle",
-    "pif",
-    "cpl",
-    "msc",
-    "jar",
-    "jnlp",
-    "reg",
-    "scf",
-    "sct",
-    "inf",
-    "chm",
-    "diagcab",
-    "settingcontent-ms",
-    "search-ms",
-    "library-ms",
-    "searchconnector-ms",
-    "appref-ms",
-    "application",
-    "xbap",
-    "gadget",
-    "msu",
-    "iso",
-    "img",
-    "vhd",
-    "vhdx",
-    "py",
-    "pyw",
-];
-
-/// Validates that a path is a safe local filesystem path before any filesystem I/O.
-/// Rejects empty paths, NUL bytes, UNC network paths (`\\host\share`, `//host/share`, mixed
-/// slashes), Win32/NT device prefixes (`\\?\`, `\\.\`, `\??\`), and NTFS alternate data streams.
-pub fn validate_local_path(path: &Path) -> Result<(), String> {
-    let raw = path.to_string_lossy();
-    if raw.contains('\0') {
-        return Err("path contains NUL byte".to_string());
-    }
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err("path is empty".to_string());
-    }
-
-    let bytes = trimmed.as_bytes();
-    if bytes.len() >= 2
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && (bytes[1] == b'\\' || bytes[1] == b'/')
-    {
-        return Err(format!("network or device path is not allowed: {trimmed}"));
-    }
-    if bytes.len() >= 4
-        && (bytes[0] == b'\\' || bytes[0] == b'/')
-        && bytes[1] == b'?'
-        && bytes[2] == b'?'
-        && (bytes[3] == b'\\' || bytes[3] == b'/')
-    {
-        return Err(format!("device path is not allowed: {trimmed}"));
-    }
-
-    // Reject NTFS alternate data streams and unparsed URI schemes: a colon is only valid
-    // as a Windows drive-letter separator at index 1 (e.g. `C:\...`).
-    let rest_after_drive = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
-    {
-        &trimmed[2..]
-    } else {
-        trimmed
-    };
-    if rest_after_drive.contains(':') {
-        return Err(format!(
-            "alternate data stream or URI path is not allowed: {trimmed}"
-        ));
-    }
-
-    Ok(())
-}
-
-/// Returns `true` if `path` has a Windows executable, script, shortcut, or installer extension
-/// (case-insensitive, stripping trailing dots and whitespace).
-pub fn is_blocked_executable_extension(path: &Path) -> bool {
-    let raw = path.to_string_lossy();
-    let trimmed = raw.trim();
-    let file_name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
-    let before_stream = file_name.split(':').next().unwrap_or(file_name);
-    let normalized = before_stream.trim_end_matches(|c: char| c == '.' || c.is_ascii_whitespace());
-    let Some((_, ext)) = normalized.rsplit_once('.') else {
-        return false;
-    };
-    if ext.is_empty() {
-        return false;
-    }
-    let lower = ext.to_ascii_lowercase();
-    BLOCKED_OPEN_EXTENSIONS.contains(&lower.as_str())
-}
-
-fn strip_local_verbatim_prefix(canon: &Path) -> PathBuf {
-    if let Some(rest) = canon.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
-        let bytes = rest.as_bytes();
-        if bytes.len() >= 2
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && (bytes.len() == 2 || bytes[2] == b'\\' || bytes[2] == b'/')
-        {
-            return PathBuf::from(rest);
-        }
-    }
-    canon.to_path_buf()
-}
-
-fn validate_canonical_local_path(canon: &Path, original: &Path) -> Result<PathBuf, String> {
-    let canon_str = canon.to_string_lossy().replace('/', "\\");
-    if is_unc_canonical_path(&canon_str) {
-        return Err(format!(
-            "refused to open network path target: {}",
-            original.display()
-        ));
-    }
-    Ok(strip_local_verbatim_prefix(canon))
-}
-
-fn canonicalize_local_path_with<F>(
-    target: &Path,
-    original: &Path,
-    canonicalize: F,
-) -> Result<PathBuf, String>
-where
-    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
-{
-    let canon = canonicalize(target)
-        .map_err(|e| format!("failed to canonicalize path {}: {e}", original.display()))?;
-    validate_canonical_local_path(&canon, original)
-}
-
-fn resolve_shell_open_target_with<F>(path: &Path, canonicalize: F) -> Result<PathBuf, String>
-where
-    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
-{
-    validate_local_path(path)?;
-    if !path.is_dir() && is_blocked_executable_extension(path) {
-        return Err(format!(
-            "refused to open executable or script file: {}",
-            path.display()
-        ));
-    }
-    if !path.exists() {
-        return Err(format!("path does not exist: {}", path.display()));
-    }
-    let canon = canonicalize_local_path_with(path, path, canonicalize)?;
-    if !canon.is_dir() && is_blocked_executable_extension(&canon) {
-        return Err(format!(
-            "refused to open executable or script target: {}",
-            path.display()
-        ));
-    }
-    Ok(canon)
-}
-
-fn resolve_shell_open_target(path: &Path) -> Result<PathBuf, String> {
-    resolve_shell_open_target_with(path, |p| std::fs::canonicalize(p))
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum RevealTarget {
-    Select(PathBuf),
-    OpenDir(PathBuf),
-}
-
-fn resolve_reveal_target_with<F>(path: &Path, canonicalize: F) -> Result<RevealTarget, String>
-where
-    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
-{
-    validate_local_path(path)?;
-    if path.exists() {
-        let canon = canonicalize_local_path_with(path, path, canonicalize)?;
-        return Ok(RevealTarget::Select(canon));
-    }
-    if let Some(parent) = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty() && p.exists())
-    {
-        let canon_parent = canonicalize_local_path_with(parent, path, canonicalize)?;
-        return Ok(RevealTarget::OpenDir(canon_parent));
-    }
-    Err(format!("path does not exist: {}", path.display()))
-}
-
-fn resolve_reveal_target(path: &Path) -> Result<RevealTarget, String> {
-    resolve_reveal_target_with(path, |p| std::fs::canonicalize(p))
-}
-
 /// Opens an existing local file or folder in the default Windows shell handler.
 pub fn open_path_in_shell(path: &Path) -> Result<(), String> {
-    let path_owned = resolve_shell_open_target(path)?;
+    let path_owned = resolve_open_target(path)?;
     run_with_sta_com(move || {
         let path_h = HSTRING::from(path_owned.as_os_str());
         let res = unsafe {
@@ -635,6 +401,11 @@ pub fn pick_folder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use syki_core::open_target::{
+        is_unc_canonical_path, resolve_open_target as resolve_shell_open_target,
+        resolve_open_target_with as resolve_shell_open_target_with, resolve_reveal_target_with,
+        strip_local_verbatim_prefix,
+    };
 
     #[test]
     fn validate_external_url_allows_only_safe_schemes() {

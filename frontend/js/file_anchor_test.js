@@ -601,7 +601,19 @@ function makeAnchorNode(tag, upperCase = false) {
       'See [SettingContent](./inert-marker.settingcontent-ms) for notes',
       'See [SearchMs](./inert-marker.search-ms) for notes',
       'See [LibraryMs](./inert-marker.library-ms) for notes',
-      'See [SCT](./inert-marker.sct) for notes'
+      'See [SCT](./inert-marker.sct) for notes',
+      'See [Run](./inert-marker.command) for notes',
+      'See [Calc](/System/Applications/Calculator.app) for notes',
+      'See [CalcSlash](/System/Applications/Calculator.app/) for notes',
+      'See [Sh](./inert-marker.sh) for notes',
+      'See [Scpt](./inert-marker.scpt) for notes',
+      'See [Pkg](./inert-marker.pkg) for notes',
+      'See [Dmg](./inert-marker.dmg) for notes',
+      'See [Workflow](./auto.workflow) for notes',
+      'See [Action](./step.action) for notes',
+      'See [Terminal](./profile.terminal) for notes',
+      'See [Flag](-a) for notes',
+      'See [Flag2](--args) for notes'
     ];
 
     for (const dangerousPath of [
@@ -631,7 +643,35 @@ function makeAnchorNode(tag, upperCase = false) {
       './inert-marker.py',
       './inert-marker.pyw',
       'C:\\notes\\INERT.DIAGCAB.',
-      'C:\\notes\\help.CHM..  '
+      'C:\\notes\\help.CHM..  ',
+      '/System/Applications/Calculator.app',
+      '/System/Applications/Calculator.app/',
+      './automator.workflow',
+      './automator.workflow/',
+      './custom.action',
+      './script.scptd',
+      './installer.mpkg',
+      './plugin.bundle',
+      './prefs.prefpane',
+      './preview.qlgenerator',
+      './spot.mdimporter',
+      './ext.osax',
+      './inert-marker.command',
+      './inert-marker.sh',
+      './inert-marker.zsh',
+      './inert-marker.bash',
+      './inert-marker.csh',
+      './inert-marker.ksh',
+      './inert-marker.scpt',
+      './inert-marker.applescript',
+      './inert-marker.pkg',
+      './inert-marker.dmg',
+      './profile.terminal',
+      './link.inetloc',
+      './bookmark.webloc',
+      './alias.fileloc',
+      './runner.tool',
+      './libevil.dylib'
     ]) {
       assert.strictEqual(
         FA.isBlockedExecutablePath(dangerousPath),

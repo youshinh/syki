@@ -976,19 +976,43 @@ mod mac {
             "semanticUpdate" | "cancelSemanticUpdate" => Ok(json!(false)),
             "searchScrapsSemantic" => Ok(json!([])),
 
-            "openExternal" | "openPath" => {
-                let target = param_str(params, 0);
-                if !target.is_empty() {
-                    let _ = Command::new("open").arg(&target).spawn();
-                }
-                Ok(json!(true))
+            "openExternal" => {
+                let raw = param_str(params, 0);
+                syki_core::open_target::validate_external_url(&raw).and_then(|valid| {
+                    Command::new("/usr/bin/open")
+                        .arg("--")
+                        .arg(valid)
+                        .spawn()
+                        .map_err(|e| format!("failed to launch /usr/bin/open: {e}"))?;
+                    Ok(json!(true))
+                })
+            }
+            "openPath" => {
+                let raw = param_str(params, 0);
+                let note_dir = param_str(params, 1);
+                syki_core::open_target::validate_local_open_path(&raw, &note_dir).and_then(
+                    |target| {
+                        Command::new("/usr/bin/open")
+                            .arg("--")
+                            .arg(&target)
+                            .spawn()
+                            .map_err(|e| format!("failed to launch /usr/bin/open: {e}"))?;
+                        Ok(json!(true))
+                    },
+                )
             }
             "revealPath" | "showInFileExplorer" => {
-                let target = param_str(params, 0);
-                if !target.is_empty() {
-                    let _ = Command::new("open").arg("-R").arg(&target).spawn();
-                }
-                Ok(json!(true))
+                let raw = param_str(params, 0);
+                let note_dir = param_str(params, 1);
+                syki_core::open_target::validate_reveal_path(&raw, &note_dir).and_then(|target| {
+                    Command::new("/usr/bin/open")
+                        .arg("-R")
+                        .arg("--")
+                        .arg(target.path())
+                        .spawn()
+                        .map_err(|e| format!("failed to launch /usr/bin/open: {e}"))?;
+                    Ok(json!(true))
+                })
             }
 
             "minimizeWindow" => {

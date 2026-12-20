@@ -76,6 +76,11 @@
   const isNetworkPath = (p) => _plat.isNetworkPath(p);
   const hasParentTraversal = (p) => _plat.hasParentTraversal(p);
 
+  const BLOCKED_BUNDLE_EXTENSIONS = new Set([
+    'app', 'workflow', 'action', 'scptd', 'mpkg', 'bundle',
+    'prefpane', 'qlgenerator', 'mdimporter', 'osax'
+  ]);
+
   const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
     'exe', 'bat', 'cmd', 'com', 'ps1', 'ps2', 'psc1', 'psc2', 'psm1', 'psd1',
     'vbs', 'vbe', 'js', 'jse', 'ws', 'wsc', 'wsf', 'wsh', 'hta',
@@ -83,7 +88,11 @@
     'pif', 'cpl', 'msc', 'jar', 'jnlp', 'reg', 'scf', 'sct', 'inf',
     'chm', 'diagcab', 'settingcontent-ms', 'search-ms', 'library-ms', 'searchconnector-ms',
     'appref-ms', 'application', 'xbap', 'gadget', 'msu',
-    'iso', 'img', 'vhd', 'vhdx', 'py', 'pyw'
+    'iso', 'img', 'vhd', 'vhdx', 'py', 'pyw',
+    'app', 'workflow', 'action', 'scptd', 'mpkg', 'bundle',
+    'prefpane', 'qlgenerator', 'mdimporter', 'osax',
+    'command', 'sh', 'zsh', 'bash', 'csh', 'ksh', 'scpt', 'applescript',
+    'pkg', 'dmg', 'terminal', 'inetloc', 'webloc', 'fileloc', 'tool', 'dylib'
   ]);
 
   function isUnsafeLocalPath(p) {
@@ -91,6 +100,7 @@
     if (p.indexOf('\0') !== -1) return true;
     const trimmed = p.trim();
     if (!trimmed) return true;
+    if (trimmed.startsWith('-')) return true;
     if (isNetworkPath(trimmed)) return true;
     if (/^[\\/]\?\?[\\/]/.test(trimmed)) return true;
     // Reject NTFS alternate data streams and unparsed URI schemes (colon outside drive prefix `C:`).
@@ -99,18 +109,25 @@
     return false;
   }
 
+  function extractNormalizedExt(trimmed, stripTrailingSeps) {
+    const effective = stripTrailingSeps ? trimmed.replace(/[\\/]+$/, '') : trimmed;
+    const sepIdx = Math.max(effective.lastIndexOf('/'), effective.lastIndexOf('\\'));
+    const base = sepIdx >= 0 ? effective.slice(sepIdx + 1) : effective;
+    const beforeStream = base.split(':')[0];
+    const normalized = beforeStream.replace(/[.\s]+$/, '');
+    const dotIdx = normalized.lastIndexOf('.');
+    if (dotIdx <= 0 || dotIdx === normalized.length - 1) return '';
+    return normalized.slice(dotIdx + 1).toLowerCase();
+  }
+
   function isBlockedExecutablePath(p) {
     if (typeof p !== 'string') return false;
     const trimmed = p.trim();
     if (!trimmed) return false;
-    const sepIdx = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-    const base = sepIdx >= 0 ? trimmed.slice(sepIdx + 1) : trimmed;
-    const beforeStream = base.split(':')[0];
-    const normalized = beforeStream.replace(/[.\s]+$/, '');
-    const dotIdx = normalized.lastIndexOf('.');
-    if (dotIdx <= 0 || dotIdx === normalized.length - 1) return false;
-    const ext = normalized.slice(dotIdx + 1).toLowerCase();
-    return BLOCKED_EXECUTABLE_EXTENSIONS.has(ext);
+    const bundleExt = extractNormalizedExt(trimmed, true);
+    if (bundleExt && BLOCKED_BUNDLE_EXTENSIONS.has(bundleExt)) return true;
+    const ext = extractNormalizedExt(trimmed, false);
+    return !!(ext && BLOCKED_EXECUTABLE_EXTENSIONS.has(ext));
   }
 
   function decodeUriComponentSafe(str) {
