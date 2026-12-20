@@ -38,9 +38,8 @@ use windows::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
     InitializeProcThreadAttributeList, ResumeThread, SetEvent, TerminateProcess,
     UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject, CREATE_SUSPENDED,
-    EXTENDED_STARTUPINFO_PRESENT, INFINITE,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE, LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
@@ -768,32 +767,6 @@ fn finalize_session_exit(
     }
 }
 
-fn run_elevated_session_output_loop<R: Read>(
-    reader: R,
-    id: String,
-    sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
-    session: Arc<PtySession>,
-    sender: Option<EventSender>,
-) -> bool {
-    let mut framed = FramedElevatedOutputReader::new(reader);
-    forward_pty_output(
-        &mut framed,
-        id.clone(),
-        Arc::clone(&session.history),
-        sender.clone(),
-    );
-    let exit_code = framed.exit_code().unwrap_or(0);
-    session.close_handles();
-    let removed_current = remove_session_if_current(&sessions, &id, &session);
-    if let Some(tx) = sender {
-        tx(RpcEvent {
-            topic: "pty:exit".to_string(),
-            payload: json!({ "id": id, "code": exit_code, "error": "" }),
-        });
-    }
-    removed_current
-}
-
 fn run_elevated_session_lifecycle<R: Read>(
     reader: R,
     id: String,
@@ -803,13 +776,24 @@ fn run_elevated_session_lifecycle<R: Read>(
     session: Arc<PtySession>,
     sender: Option<EventSender>,
 ) {
-    if run_elevated_session_output_loop(reader, id, sessions, Arc::clone(&session), sender) {
-        upsert_recent_session_in_store(
-            &recent_sessions,
-            recent_sessions_path.as_deref(),
-            session.to_recent_entry("closed"),
-        );
-    }
+    let mut framed = FramedElevatedOutputReader::new(reader);
+    forward_pty_output(
+        &mut framed,
+        id.clone(),
+        Arc::clone(&session.history),
+        sender.clone(),
+    );
+    let exit_code = framed.exit_code().unwrap_or(0);
+    session.close_handles();
+    finalize_session_exit(
+        &id,
+        exit_code,
+        &sessions,
+        &recent_sessions,
+        recent_sessions_path.as_deref(),
+        &session,
+        sender,
+    );
 }
 
 struct LocalConPtyHandles {
@@ -2005,11 +1989,12 @@ fn run_elevated_pty_helper_inner(
     let mut pty_reader = spawned.reader;
 
     let Ok(stop_event) = OwnedEvent::new_manual_reset() else {
-        unsafe {
-            let _ = TerminateProcess(proc_handle, 1);
-            ClosePseudoConsole(hpcon);
-            let _ = CloseHandle(proc_handle);
-        }
+        let mut cleanup = LocalConPtyHandles {
+            hpcon: Some(spawned.hpcon.0),
+            process_handle: Some(proc_raw),
+            job: spawned.job,
+        };
+        cleanup.close_all();
         return 7;
     };
     let stop_event = Arc::new(stop_event);
@@ -3026,7 +3011,7 @@ mod tests {
             events_tx.lock().unwrap().push(ev);
         });
 
-        run_elevated_session_output_loop(
+        run_elevated_session_lifecycle(
             std::io::Cursor::new(wire),
             session_id.to_string(),
             Arc::clone(&mgr.sessions),
@@ -3131,7 +3116,7 @@ mod tests {
         let recent_path_bg = mgr.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let bg = std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 data_r,
                 "elev-exit".to_string(),
                 sessions_bg,
@@ -3319,7 +3304,7 @@ mod tests {
             let session_bg = Arc::clone(&session);
             let id_bg = session_id.clone();
             let bg = std::thread::spawn(move || {
-                run_elevated_session_output_loop(
+                run_elevated_session_lifecycle(
                     data_r,
                     id_bg,
                     sessions_bg,
@@ -3412,7 +3397,7 @@ mod tests {
         let recent_path_bg = mgr.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let bg = std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 data_r,
                 "elev-nat".to_string(),
                 sessions_bg,
@@ -3465,7 +3450,7 @@ mod tests {
         let recent_path_bg = mgr.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let bg = std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 data_r,
                 "elev-sleep".to_string(),
                 sessions_bg,
@@ -3526,7 +3511,7 @@ mod tests {
         let recent_path_bg = mgr.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let bg = std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 data_r,
                 "elev-shut".to_string(),
                 sessions_bg,
@@ -3589,7 +3574,7 @@ mod tests {
         let recent_path_bg1 = mgr.recent_sessions_path.clone();
         let first_bg = Arc::clone(&first);
         let bg1 = std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 data_r1,
                 "elev-shared".to_string(),
                 sessions_bg1,
@@ -3618,7 +3603,7 @@ mod tests {
         let recent_path_bg2 = mgr.recent_sessions_path.clone();
         let second_bg = Arc::clone(&second);
         let bg2 = std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 data_r2,
                 "elev-shared".to_string(),
                 sessions_bg2,

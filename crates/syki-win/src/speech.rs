@@ -6639,7 +6639,6 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&data_dir);
     }
-    }
 
     #[test]
     fn isolated_runtimes_install_without_collisions_and_remove_cleanly() {
