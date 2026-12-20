@@ -119,6 +119,7 @@ const SYNC_BODY_BOOT_JS: &[&str] = &["js/boot_look.js"];
 // Non-editor boot scripts deferred out of /__boot_bundle.js into /__boot_deferred.js and loaded
 // after app_ready (or immediately on demand when a user action targets a deferred feature).
 const DEFERRED_BOOT_JS: &[&str] = &[
+    "js/ime_guardian.js",
     "js/task_manager.js",
     "js/chrome_overlay.js",
     "js/nerve_router.js",
