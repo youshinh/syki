@@ -127,7 +127,7 @@ assert.match(
 );
 assert.match(
   cleanChrome,
-  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-top\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
+  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
   'chrome.css must offset .find-replace-bar below .preview-print-btn and .preview-badge'
 );
 
