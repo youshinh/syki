@@ -21877,6 +21877,7 @@ OUTPUT FORMAT:
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
       isPiiDictionaryDirty: () => isPiiDictionaryDirty(),
+      isAppearanceDirty: () => isAppearanceDirty(),
       applyLanguage: () => applyLanguage(),
       applyTheme: () => applyTheme(),
       applyChromeLayout: () => applyChromeLayout(),
@@ -24987,6 +24988,11 @@ OUTPUT FORMAT:
     }
   }
 
+  function isAppearanceDirty() {
+    if (!window.Appearance || !openedConfigSnapshot) return false;
+    return window.Appearance.signature(readAppearanceControls()) !== window.Appearance.signature(window.Appearance.fromConfig(openedConfigSnapshot));
+  }
+
   // Any control changed: show the result at once. Nothing is saved and config is not touched (Cancel just applies config again).
   function previewAppearance() {
     if (!window.Appearance) return;
@@ -24994,6 +25000,10 @@ OUTPUT FORMAT:
     refreshAppearanceChrome(ap);
     appearancePreviewing = true;
     applyAppearance(ap);
+    const modal = getSettingsModal();
+    if (modal && !modal.classList.contains('hidden') && settingsModalController && typeof settingsModalController.notifyUserEdit === 'function') {
+      settingsModalController.notifyUserEdit();
+    }
   }
 
   // Choosing "your own color" starts from the color that is on screen, so the window does not jump to a color nobody picked.

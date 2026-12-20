@@ -1071,5 +1071,153 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(refineBlock.includes('prevRefine.timeoutSec'), 'saveSettingsFromModal preserves voice.refine.timeoutSec');
   }
 
-  console.log('settings_modal_test: 20 passed');
+  // 21. Appearance dirty state via normalized snapshot port & notifyUserEdit()
+  {
+    const Appearance = require('./appearance.js');
+    const { document, makeControl, settingsModal } = createSettingsControlHarness();
+    const withAttrs = (el, initial = {}) => {
+      const attrs = Object.assign(Object.create(null), initial);
+      el.setAttribute = (k, v) => { attrs[k] = String(v); };
+      el.getAttribute = (k) => (k in attrs ? attrs[k] : null);
+      el.removeAttribute = (k) => { delete attrs[k]; };
+      return el;
+    };
+
+    const footerDefault = makeControl('settings-footer-default', { tagName: 'DIV', type: '' });
+    const dirtyIndicator = makeControl('settings-dirty-indicator', { tagName: 'SPAN', type: '', classes: ['hidden'] });
+    const discardBar = makeControl('settings-discard-bar', { tagName: 'DIV', type: '', classes: ['hidden'] });
+    const keepBtn = makeControl('btn-keep-editing-settings', { tagName: 'BUTTON', type: '' });
+    const saveBtn = makeControl('btn-save-settings', { tagName: 'BUTTON', type: '' });
+    const lookSel = makeControl('cfg-look', { tagName: 'SELECT', type: '', value: 'ink' });
+    const hcBtn = withAttrs(makeControl('cfg-high-contrast', { tagName: 'BUTTON', type: '' }), { 'aria-pressed': 'false' });
+    const themeSel = makeControl('cfg-theme', { tagName: 'SELECT', type: '', value: 'custom' });
+    const accentColor = makeControl('cfg-accent-custom', { tagName: 'INPUT', type: 'color', value: '#556b2f' });
+    const accentHex = makeControl('cfg-accent-custom-hex', { tagName: 'INPUT', type: 'text', value: '#556b2f' });
+    const editorFont = makeControl('cfg-editor-font', { tagName: 'INPUT', type: 'text', value: 'Fira Code' });
+    const barsSel = makeControl('cfg-bars', { tagName: 'SELECT', type: '', value: 'light' });
+    const autoHideCb = makeControl('cfg-auto-hide', { tagName: 'INPUT', type: 'checkbox', checked: true });
+    const splitSel = makeControl('cfg-split-boundary', { tagName: 'SELECT', type: '', value: 'dots' });
+
+    settingsModal.querySelectorAll = (sel) => (
+      sel.includes('input')
+        ? [lookSel, themeSel, accentColor, accentHex, editorFont, barsSel, autoHideCb, splitSel]
+        : []
+    );
+    settingsModal.contains = (el) => el === hcBtn;
+
+    const config = {
+      general: { language: 'en', theme: 'olive' },
+      appearance: {
+        look: 'ink',
+        highContrast: false,
+        accent: 'custom',
+        accentCustom: '#556b2f',
+        editorFont: 'Fira Code',
+        bars: 'light',
+        autoHide: true,
+        splitBoundary: 'dots',
+      },
+      text: {},
+      vision: {},
+    };
+    let snap = null;
+
+    const readAppearanceControls = () => Appearance.normalize({
+      look: lookSel.value,
+      highContrast: hcBtn.getAttribute('aria-pressed') === 'true',
+      accent: themeSel.value,
+      accentCustom: accentHex.value,
+      editorFont: editorFont.value,
+      bars: barsSel.value,
+      autoHide: autoHideCb.checked,
+      splitBoundary: splitSel.value,
+    }, config.general && config.general.theme);
+
+    const modal = SykiSettingsModal.create({
+      document,
+      window: { Appearance },
+      getConfig: () => config,
+      getSnapshot: () => snap,
+      setSnapshot: (s) => { snap = s; },
+      getElements: () => ({ settingsModal }),
+      showAppearanceControls: (ap) => {
+        if (!ap) return;
+        lookSel.value = ap.look;
+        hcBtn.setAttribute('aria-pressed', ap.highContrast ? 'true' : 'false');
+        themeSel.value = ap.accent;
+        accentHex.value = ap.accentCustom;
+        if (ap.accentCustom) accentColor.value = ap.accentCustom;
+        editorFont.value = ap.editorFont;
+        barsSel.value = ap.bars;
+        autoHideCb.checked = ap.autoHide !== false;
+        splitSel.value = ap.splitBoundary;
+      },
+      isAppearanceDirty: () => {
+        if (!snap) return false;
+        return Appearance.signature(readAppearanceControls()) !== Appearance.signature(Appearance.fromConfig(snap));
+      },
+    });
+
+    modal.open();
+    assert.strictEqual(modal.isDirty(), false, 'appearance modal starts clean');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, 'dirty indicator hidden on open');
+
+    // Toggling #cfg-high-contrast marks dirty, shows indicator, and triggers discard bar on requestCancel()
+    hcBtn.setAttribute('aria-pressed', 'true');
+    assert.strictEqual(modal.notifyUserEdit(), true, 'notifyUserEdit returns true when High Contrast changed');
+    assert.strictEqual(modal.isDirty(), true, 'toggling #cfg-high-contrast marks modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, '#settings-dirty-indicator shown after High Contrast toggle');
+    assert.strictEqual(config.appearance.highContrast, false, 'live preview does not mutate config.appearance');
+
+    document.activeElement = hcBtn;
+    hcBtn.isConnected = true;
+    hcBtn.getBoundingClientRect = () => ({ width: 100, height: 28 });
+    assert.strictEqual(modal.requestCancel(), false, 'requestCancel opens discard bar when High Contrast is dirty');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false, '#settings-discard-bar shown');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), true, 'default footer hidden while discard bar visible');
+    assert.strictEqual(keepBtn.focused, true, 'Keep editing focused when discard bar opens');
+
+    // Clicking an accent swatch while discard bar is open calls notifyUserEdit(): hides discard bar without restoring focus
+    hcBtn.focused = false;
+    saveBtn.focused = false;
+    themeSel.value = 'blue';
+    assert.strictEqual(modal.notifyUserEdit(), true, 'swatch edit keeps modal dirty');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, 'notifyUserEdit hides open #settings-discard-bar');
+    assert.strictEqual(footerDefault.classList.contains('hidden'), false, 'default footer restored');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false, 'dirty indicator remains visible');
+    assert.strictEqual(hcBtn.focused, false, 'notifyUserEdit does not restore focus to pre-discard element');
+    assert.strictEqual(saveBtn.focused, false, 'notifyUserEdit does not restore focus to Save button');
+
+    // Reverting #cfg-high-contrast & accent back to baseline clears dirty state and hides open discard bar
+    assert.strictEqual(modal.requestCancel(), false, 'reopen discard bar before revert');
+    assert.strictEqual(discardBar.classList.contains('hidden'), false);
+    hcBtn.setAttribute('aria-pressed', 'false');
+    themeSel.value = 'custom';
+    assert.strictEqual(modal.notifyUserEdit(), false, 'reverting appearance controls restores clean state');
+    assert.strictEqual(modal.isDirty(), false, 'isDirty() false after revert');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true, '#settings-dirty-indicator hidden after revert');
+    assert.strictEqual(discardBar.classList.contains('hidden'), true, '#settings-discard-bar hidden after revert');
+
+    // Clicking #btn-editor-font-default marks dirty when baseline has a font, and normalized equivalents stay clean
+    editorFont.value = '';
+    assert.strictEqual(modal.notifyUserEdit(), true, 'clearing editor font marks modal dirty');
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), false);
+
+    editorFont.value = '  Fira   Code  ';
+    accentHex.value = '#556B2F';
+    assert.strictEqual(modal.notifyUserEdit(), false, 'normalized equivalent font whitespace and uppercase hex do not cause false dirty state');
+    assert.strictEqual(modal.isDirty(), false);
+    assert.strictEqual(dirtyIndicator.classList.contains('hidden'), true);
+
+    // App wiring check: ensureSettingsModal injects isAppearanceDirty and previewAppearance calls notifyUserEdit
+    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    assert.ok(appSrc.includes('isAppearanceDirty: () => isAppearanceDirty()'), 'ensureSettingsModal passes isAppearanceDirty dep');
+    const previewStart = appSrc.indexOf('function previewAppearance()');
+    const previewEnd = appSrc.indexOf('\n  }\n', previewStart) + 4;
+    assert.ok(previewStart > 0 && previewEnd > previewStart, 'previewAppearance found in app.js');
+    const previewBody = appSrc.slice(previewStart, previewEnd);
+    assert.ok(previewBody.includes('settingsModalController.notifyUserEdit()'), 'previewAppearance notifies modal controller when open');
+  }
+
+  console.log('settings_modal_test: 21 passed');
 })();
