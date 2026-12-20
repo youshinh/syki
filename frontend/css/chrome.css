@@ -471,8 +471,22 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     border: 1px solid CanvasText;
   }
 
-  /* The editor. The match the find box is on was a box of tint behind the text; the bars of a result block (the gutter's left edge) and of
-     the rows the AI just changed were fills. A ghost suggestion was told from the text by its colour: now by the grey of disabled text. */
+  /* The editor. The caret and selection were fills that forced colours flatten to Canvas; the match the find box is on was a box of tint
+     behind the text; the bars of a result block (the gutter's left edge) and of the rows the AI just changed were fills. A ghost suggestion
+     was told from the text by its colour: now by the grey of disabled text. */
+  .syki-ve-caret {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+
+  .syki-ve-sel-rect {
+    forced-color-adjust: none;
+    background: Highlight;
+    opacity: 0.35;
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
   .syki-ve-find-rect {
     background: none;
     box-shadow: none;
