@@ -1505,6 +1505,7 @@
     initImmersiveExit();
     makeAskBarFade();
     makeCliBarFade();
+    notifyTabOverflow();
     if (typeof document !== 'undefined') {
       if (deferredMenusHydrated) {
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
@@ -4009,6 +4010,7 @@
   }
   function getTabOverflow() {
     if (tabOverflow === undefined) {
+      if (!window.TabOverflow) return null;
       const rightScroll = document.getElementById('tabs-scroll-right');
       const rightList = document.getElementById('tabs-list-right');
       const isTopBar = () => document.body.classList.contains('tabs-top');
