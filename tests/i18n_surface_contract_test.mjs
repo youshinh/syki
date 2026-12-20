@@ -7,8 +7,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { checkI18nContract } from '../evals/checks/static_contract.mjs';
+
+const require = createRequire(import.meta.url);
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
@@ -369,4 +372,104 @@ function extractFunction(src, headerRe) {
   }
 
   console.log('PASS: checkI18nContract rejects unlocalized strings and test-only/split-dict unreferenced i18n keys');
+}
+
+// 4. Speech catalog i18n coverage contract (Windows speech.rs & macOS speech_mac.rs -> CATALOG_I18N_KEYS + i18n_en/ja)
+{
+  const { loadI18n } = require('./helpers/vm_harness.js');
+  const fullI18N = loadI18n(path.join(REPO_ROOT, 'frontend', 'js'));
+  const SpeechSettings = require(path.join(REPO_ROOT, 'frontend', 'js', 'speech_settings.js'));
+  const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
+
+  function extractRustCatalogIds(src) {
+    const prodSrc = src.split(/#\[cfg\(test\)\]\s*mod\s+tests\b/)[0];
+    const ids = new Set();
+    for (const m of prodSrc.matchAll(/CatalogPart\s*\{[\s\S]*?\bid\s*:\s*"([^"]+)"/g)) {
+      ids.add(m[1]);
+    }
+    for (const m of prodSrc.matchAll(/\bmk\(\s*"([^"]+)"/g)) {
+      ids.add(m[1]);
+    }
+    return [...ids];
+  }
+
+  function validateSpeechCatalogI18nCoverage({ catalogIds, catalogI18nKeys, i18nEn, i18nJa }) {
+    const issues = [];
+    for (const id of catalogIds) {
+      const entry = catalogI18nKeys[id];
+      if (!entry || typeof entry !== 'object') {
+        issues.push(`missing CATALOG_I18N_KEYS entry for ${id}`);
+        continue;
+      }
+      if (!entry.title) {
+        issues.push(`missing title key mapping for ${id}`);
+      } else {
+        if (!i18nEn[entry.title]) issues.push(`missing i18n_en key ${entry.title} for ${id}`);
+        else if (jpRe.test(i18nEn[entry.title])) issues.push(`raw Japanese in i18n_en.${entry.title} for ${id}`);
+        if (!i18nJa[entry.title]) issues.push(`missing i18n_ja key ${entry.title} for ${id}`);
+      }
+      if (id !== 'custom-url') {
+        if (!entry.note) {
+          issues.push(`missing note key mapping for ${id}`);
+        } else {
+          if (!i18nEn[entry.note]) issues.push(`missing i18n_en key ${entry.note} for ${id}`);
+          else if (jpRe.test(i18nEn[entry.note])) issues.push(`raw Japanese in i18n_en.${entry.note} for ${id}`);
+          if (!i18nJa[entry.note]) issues.push(`missing i18n_ja key ${entry.note} for ${id}`);
+        }
+      }
+    }
+    return issues;
+  }
+
+  const winSpeechSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates', 'syki-win', 'src', 'speech.rs'), 'utf8');
+  const macSpeechSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates', 'syki-mac', 'src', 'speech_mac.rs'), 'utf8');
+  const winIds = extractRustCatalogIds(winSpeechSrc);
+  const macIds = extractRustCatalogIds(macSpeechSrc);
+  const allBackendIds = [...new Set([...winIds, ...macIds])];
+
+  assert.ok(winIds.includes('speech-runtime-v0.20.0-win-x64'), 'Windows catalog includes speech-runtime-v0.20.0-win-x64');
+  assert.ok(macIds.includes('speech-runtime-macos-arm64'), 'macOS catalog includes speech-runtime-macos-arm64');
+  for (const id of ['haas-ja-v1.5-q8_0', 'haas-ja-v1.5-q5_k', 'haas-ja-v1.5-q4_k']) {
+    assert.ok(winIds.includes(id), `Windows catalog includes ${id}`);
+    assert.ok(macIds.includes(id), `macOS catalog includes ${id}`);
+  }
+
+  const realIssues = validateSpeechCatalogI18nCoverage({
+    catalogIds: allBackendIds,
+    catalogI18nKeys: SpeechSettings.CATALOG_I18N_KEYS,
+    i18nEn: fullI18N.en,
+    i18nJa: fullI18N.ja,
+  });
+  assert.deepEqual(realIssues, [], `all backend catalog IDs must have EN/JA i18n mappings: ${realIssues.join('; ')}`);
+
+  // Negative checks: missing CATALOG_I18N_KEYS entry, missing EN key, missing JA key must fail
+  const missingMapIssues = validateSpeechCatalogI18nCoverage({
+    catalogIds: ['unmapped-future-runtime'],
+    catalogI18nKeys: SpeechSettings.CATALOG_I18N_KEYS,
+    i18nEn: fullI18N.en,
+    i18nJa: fullI18N.ja,
+  });
+  assert.ok(missingMapIssues.some((s) => s.includes('unmapped-future-runtime')), 'unmapped backend catalog ID must fail');
+
+  const enWithoutMac = { ...fullI18N.en };
+  delete enWithoutMac.speechCatalogRuntimeSpeechMacTitle;
+  const missingEnIssues = validateSpeechCatalogI18nCoverage({
+    catalogIds: ['speech-runtime-macos-arm64'],
+    catalogI18nKeys: SpeechSettings.CATALOG_I18N_KEYS,
+    i18nEn: enWithoutMac,
+    i18nJa: fullI18N.ja,
+  });
+  assert.ok(missingEnIssues.some((s) => s.includes('speechCatalogRuntimeSpeechMacTitle')), 'missing EN key must fail');
+
+  const jaWithoutMac = { ...fullI18N.ja };
+  delete jaWithoutMac.speechCatalogRuntimeSpeechMacNote;
+  const missingJaIssues = validateSpeechCatalogI18nCoverage({
+    catalogIds: ['speech-runtime-macos-arm64'],
+    catalogI18nKeys: SpeechSettings.CATALOG_I18N_KEYS,
+    i18nEn: fullI18N.en,
+    i18nJa: jaWithoutMac,
+  });
+  assert.ok(missingJaIssues.some((s) => s.includes('speechCatalogRuntimeSpeechMacNote')), 'missing JA key must fail');
+
+  console.log(`PASS: speech catalog i18n coverage verified for ${allBackendIds.length} Windows/macOS catalog IDs`);
 }

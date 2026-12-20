@@ -63,17 +63,6 @@ fn append_llama_server_flags(
     }
 }
 
-/// Assembles the base and feature-specific CLI arguments for `llama-server.exe`.
-pub fn build_llama_server_args(
-    model_path: &Path,
-    port: u16,
-    opts: &LlamaServerCommandOptions<'_>,
-) -> Vec<String> {
-    let mut args = vec!["-m".to_string(), model_path.to_string_lossy().to_string()];
-    append_llama_server_flags(&mut args, port, opts);
-    args
-}
-
 /// Builds a `Command` for `llama-server.exe` with working directory set to the runtime's
 /// parent directory and standard + feature-specific flags applied.
 pub fn build_llama_server_command(
@@ -131,7 +120,7 @@ struct SidecarShared {
 ///
 /// While at least one [`SidecarLease`] is alive for the current sidecar instance, model switches
 /// wait for `in_flight` to drain to zero (up to a bounded timeout) and the idle watcher skips
-/// reclamation. Explicit `stop()` / `stop_async()` calls still terminate immediately.
+/// reclamation. Explicit `stop()` calls still terminate immediately.
 pub struct SidecarLease {
     shared: Arc<SidecarShared>,
     url: String,
@@ -663,16 +652,6 @@ impl LlamaSidecar {
         }
     }
 
-    /// Non-blocking variant of [`Self::stop`] for UI-thread teardown paths.
-    ///
-    /// Advances `stop_generation` and clears sidecar state immediately under the mutex,
-    /// then spawns a background thread to kill and reap any running child process.
-    pub fn stop_async(&self) {
-        if let Some(child) = self.take_child_for_stop() {
-            std::thread::spawn(move || terminate_child(child));
-        }
-    }
-
     /// Lease-safe, non-blocking idle reclamation for tray-hide and detach teardown paths.
     ///
     /// If a sidecar child is currently running and unleased (`in_flight == 0`),
@@ -962,13 +941,13 @@ mod tests {
     }
 
     #[test]
-    fn stop_async_returns_immediately_and_allows_immediate_restart() {
+    fn stop_advances_generation_and_allows_immediate_restart() {
         let sidecar = test_sidecar("/completion");
         let _cleanup = StopSidecarOnDrop(Arc::clone(&sidecar));
 
         let lease1 = sidecar
             .ensure_running_with(
-                PathBuf::from("test-stop-async-1.gguf"),
+                PathBuf::from("test-stop-1.gguf"),
                 |_, _| spawn_dummy_child(),
                 |_, _, _| Ok(()),
             )
@@ -977,26 +956,19 @@ mod tests {
         assert!(sidecar.status().0);
         let gen_before = sidecar.stop_generation();
 
-        let t0 = Instant::now();
-        sidecar.stop_async();
-        let elapsed = t0.elapsed();
+        sidecar.stop();
 
-        assert!(
-            elapsed < Duration::from_millis(250),
-            "stop_async() blocked for {:?} (expected < 250ms)",
-            elapsed
-        );
         assert_eq!(sidecar.stop_generation(), gen_before + 1);
         assert_eq!(sidecar.status(), (false, 0));
 
-        // Immediate subsequent startup must not race with the background termination.
+        // Immediate subsequent startup must succeed cleanly after stop.
         let lease2 = sidecar
             .ensure_running_with(
-                PathBuf::from("test-stop-async-2.gguf"),
+                PathBuf::from("test-stop-2.gguf"),
                 |_, _| spawn_dummy_child(),
                 |_, _, _| Ok(()),
             )
-            .expect("immediate restart after stop_async should succeed");
+            .expect("immediate restart after stop should succeed");
         assert!(lease2.url().ends_with("/completion"));
         assert!(sidecar.status().0);
     }
@@ -1151,10 +1123,10 @@ mod tests {
         assert!(sidecar.status().0);
 
         let t0 = Instant::now();
-        sidecar.stop_async();
+        sidecar.stop();
         assert!(
-            t0.elapsed() < Duration::from_millis(250),
-            "stop_async must not wait for active leases (took {:?})",
+            t0.elapsed() < Duration::from_secs(2),
+            "stop must not wait for active leases (took {:?})",
             t0.elapsed()
         );
         assert_eq!(sidecar.status(), (false, 0));
@@ -1389,11 +1361,12 @@ mod tests {
     }
 
     #[test]
-    fn build_llama_server_args_and_command_apply_base_and_optional_flags() {
+    fn build_llama_server_command_applies_base_and_optional_flags() {
         let model = Path::new("C:/models/test.gguf");
         let runtime = Path::new("C:/runtime/llama-server.exe");
 
-        let minimal = build_llama_server_args(
+        let minimal_cmd = build_llama_server_command(
+            runtime,
             model,
             18080,
             &LlamaServerCommandOptions {
@@ -1404,8 +1377,14 @@ mod tests {
                 alias: None,
             },
         );
+        assert_eq!(minimal_cmd.get_program(), runtime);
+        assert_eq!(minimal_cmd.get_current_dir(), Some(Path::new("C:/runtime")));
+        let minimal_args: Vec<String> = minimal_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
         assert_eq!(
-            minimal,
+            minimal_args,
             vec![
                 "-m",
                 "C:/models/test.gguf",
@@ -1436,6 +1415,27 @@ mod tests {
             .get_args()
             .map(|a| a.to_string_lossy().to_string())
             .collect();
-        assert_eq!(cmd_args, build_llama_server_args(model, 19999, &full_opts));
+        assert_eq!(
+            cmd_args,
+            vec![
+                "-m",
+                "C:/models/test.gguf",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "19999",
+                "-ngl",
+                "0",
+                "-t",
+                "8",
+                "-np",
+                "1",
+                "-c",
+                "4096",
+                "--skip-chat-parsing",
+                "--alias",
+                "syki-diagram",
+            ]
+        );
     }
 }

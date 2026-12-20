@@ -30,7 +30,7 @@
       key: 'toolbarLayout',
       containerId: 'header-actions',
       dividerClass: 'header-divider',
-      isItem: (el) => el.tagName === 'BUTTON' && !!el.id && el.id !== 'btn-header-overflow' && el.id !== 'btn-header-more',
+      isItem: (el) => el.tagName === 'BUTTON' && !!el.id && el.id !== 'btn-header-overflow',
       // The way back into the very dialog that customises this: it can be moved but never hidden.
       locked: { 'btn-settings': true },
       label: (el) => stripShortcut(el.getAttribute('title')) || el.id
@@ -239,7 +239,7 @@
   function getOverflowTriggerEl(doc) {
     const d = doc || global.document;
     if (!d || typeof d.getElementById !== 'function') return null;
-    return d.getElementById('btn-header-overflow') || d.getElementById('btn-header-more');
+    return d.getElementById('btn-header-overflow');
   }
 
   function collectToolbarButtons(doc, predicate) {

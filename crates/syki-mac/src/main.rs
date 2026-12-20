@@ -10,6 +10,63 @@ fn main() {
     eprintln!("syki-mac is only supported on macOS.");
 }
 
+#[cfg(any(target_os = "macos", test))]
+mod security {
+    pub(crate) const SYKI_ORIGIN: &str = "syki://localhost";
+    pub(crate) const SVG_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
+
+    /// Returns `true` only for URIs within the trusted `syki://localhost` origin.
+    pub(crate) fn is_allowed_syki_uri(uri: &str) -> bool {
+        let Some(rest) = uri.strip_prefix(SYKI_ORIGIN) else {
+            return false;
+        };
+        rest.is_empty() || rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#')
+    }
+
+    pub(crate) fn content_security_policy() -> &'static str {
+        "default-src 'self' syki://localhost; script-src 'self' syki://localhost; worker-src 'self' syki://localhost; style-src 'self' syki://localhost 'unsafe-inline'; img-src 'self' syki://localhost data: blob:; font-src 'self' syki://localhost data:; connect-src 'self' syki://localhost; object-src 'none'; frame-src 'self' syki://localhost; base-uri 'self';"
+    }
+
+    pub(crate) fn worker_content_security_policy() -> &'static str {
+        "default-src 'none'; script-src 'self' syki://localhost; connect-src 'none'; worker-src 'none'; object-src 'none';"
+    }
+
+    fn is_worker_csp_script(route: &str, mime: &str) -> bool {
+        if route == "js/plugin_worker.js" || route == "js/plugin_rpc_codec.js" {
+            return true;
+        }
+        if route.starts_with("__ext/") {
+            let media_type = mime.split(';').next().unwrap_or("").trim();
+            return media_type.eq_ignore_ascii_case("application/javascript")
+                || media_type.eq_ignore_ascii_case("text/javascript")
+                || route.ends_with(".js")
+                || route.ends_with(".mjs");
+        }
+        false
+    }
+
+    pub(crate) fn csp_for_frontend_asset(rel_path: &str, mime: &str) -> Option<&'static str> {
+        let route = rel_path
+            .split(['?', '#'])
+            .next()
+            .unwrap_or(rel_path)
+            .trim_start_matches('/');
+        if route.is_empty() || route == "index.html" {
+            Some(content_security_policy())
+        } else if mime == "image/svg+xml"
+            || route
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
+        {
+            Some(SVG_CONTENT_SECURITY_POLICY)
+        } else if is_worker_csp_script(route, mime) {
+            Some(worker_content_security_policy())
+        } else {
+            None
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod pty_mac;
 #[cfg(target_os = "macos")]
@@ -18,6 +75,7 @@ mod speech_mac;
 #[cfg(target_os = "macos")]
 mod mac {
     use crate::pty_mac;
+    use crate::security;
     use crate::speech_mac;
     use std::borrow::Cow;
     use std::path::{Component, Path, PathBuf};
@@ -84,7 +142,7 @@ mod mac {
       if (agentReveal.textContent !== next) agentReveal.textContent = next;
     }
 
-    for (const id of ['sendto-section', 'sendto-card', 'filetypes-card']) {
+    for (const id of ['sendto-section', 'sendto-card']) {
       const el = document.getElementById(id);
       if (el && !el.classList.contains('hidden')) {
         el.classList.add('hidden');
@@ -222,7 +280,7 @@ mod mac {
       if (tabReveal) assert(tabReveal.textContent.includes('Finder'), 'tab reveal label should mention Finder, got: ' + tabReveal.textContent);
       const agentReveal = document.querySelector('#agent-ctx-reveal-explorer .menu-label');
       if (agentReveal) assert(agentReveal.textContent.includes('Finder'), 'agent reveal label should mention Finder, got: ' + agentReveal.textContent);
-      for (const id of ['sendto-section', 'sendto-card', 'filetypes-card']) {
+      for (const id of ['sendto-section', 'sendto-card']) {
         const el = document.getElementById(id);
         if (el) assert(el.classList.contains('hidden'), id + ' should be hidden on macOS');
       }
@@ -371,6 +429,7 @@ mod mac {
                     return Response::builder()
                         .status(403)
                         .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                         .body(Cow::Borrowed(b"Forbidden".as_slice()))
                         .unwrap();
                 }
@@ -379,14 +438,22 @@ mod mac {
 
         let target = frontend_root.join(&clean);
         match std::fs::read(&target) {
-            Ok(bytes) => Response::builder()
-                .status(200)
-                .header(header::CONTENT_TYPE, mime_type_for_path(&target))
-                .body(Cow::Owned(bytes))
-                .unwrap(),
+            Ok(bytes) => {
+                let mime = mime_type_for_path(&target);
+                let mut builder = Response::builder()
+                    .status(200)
+                    .header(header::CONTENT_TYPE, mime)
+                    .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+                if let Some(csp) = security::csp_for_frontend_asset(&clean.to_string_lossy(), mime)
+                {
+                    builder = builder.header(header::CONTENT_SECURITY_POLICY, csp);
+                }
+                builder.body(Cow::Owned(bytes)).unwrap()
+            }
             Err(_) => Response::builder()
                 .status(404)
                 .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
                 .body(Cow::Borrowed(b"Not Found".as_slice()))
                 .unwrap(),
         }
@@ -444,7 +511,6 @@ mod mac {
                 "tray": false,
                 "globalHotkey": false,
                 "aiOcr": false,
-                "winrtOcr": false,
             })
         }
 
@@ -619,7 +685,6 @@ mod mac {
 
             "meetingRecordingSupported" => Ok(json!(false)),
             "isSendToShortcutInstalled" => Ok(json!(false)),
-            "fileTypesStatus" => Ok(json!({ "registered": false })),
             "getGhostStatus" | "getDecisionStatus" | "getLiteStatus" | "getPiiModelStatus" => {
                 Ok(json!({ "installed": false, "available": false }))
             }
@@ -769,13 +834,13 @@ mod mac {
                         if let Some(send) = emit {
                             let payload = json!({
                                 "topic": "voice:result",
-                                "payload": {
-                                    "reqId": req_id,
-                                    "text": text,
-                                    "error": error,
-                                    "cachePath": cache_path,
-                                    "refineErr": ""
-                                }
+                                "payload": speech_mac::build_voice_result_payload(
+                                    &req_id,
+                                    &text,
+                                    &error,
+                                    &cache_path,
+                                    "",
+                                )
                             });
                             if let Ok(js_payload) = serde_json::to_string(&payload) {
                                 send(format!("window.__sykiMacReceive && window.__sykiMacReceive({js_payload});"));
@@ -932,6 +997,8 @@ mod mac {
             .with_custom_protocol("syki".to_string(), move |_webview_id, request| {
                 serve_frontend_asset(&frontend_for_proto, request.uri().path())
             })
+            .with_navigation_handler(|url| security::is_allowed_syki_uri(&url))
+            .with_new_window_req_handler(|_| false)
             .with_initialization_script(INIT_SCRIPT);
 
         if e2e_mode {
@@ -940,6 +1007,9 @@ mod mac {
 
         let webview = builder
             .with_ipc_handler(move |request| {
+                if !security::is_allowed_syki_uri(&request.uri().to_string()) {
+                    return;
+                }
                 let body = request.body();
                 let Ok(val) = serde_json::from_str::<Value>(body) else {
                     return;
@@ -986,7 +1056,7 @@ mod mac {
                     state.send_response(resp);
                 });
             })
-            .with_devtools(true)
+            .with_devtools(cfg!(debug_assertions))
             .with_url("syki://localhost/index.html")
             .build(&window)
             .expect("failed to create WKWebView");
@@ -1089,7 +1159,35 @@ mod mac {
                 index.headers().get(header::CONTENT_TYPE).unwrap(),
                 "text/html; charset=utf-8"
             );
+            assert_eq!(
+                index
+                    .headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .unwrap(),
+                security::content_security_policy()
+            );
+            assert_eq!(
+                index.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+                "nosniff"
+            );
             assert!(!index.body().is_empty());
+
+            let worker = serve_frontend_asset(&frontend, "/js/plugin_worker.js");
+            assert_eq!(worker.status(), 200);
+            assert_eq!(
+                worker
+                    .headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .unwrap(),
+                security::worker_content_security_policy()
+            );
+            assert_eq!(
+                worker
+                    .headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .unwrap(),
+                "nosniff"
+            );
 
             let js = serve_frontend_asset(&frontend, "/js/backend_proxy.js");
             assert_eq!(js.status(), 200);
@@ -1097,12 +1195,48 @@ mod mac {
                 js.headers().get(header::CONTENT_TYPE).unwrap(),
                 "text/javascript; charset=utf-8"
             );
+            assert!(js.headers().get(header::CONTENT_SECURITY_POLICY).is_none());
+            assert_eq!(
+                js.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+                "nosniff"
+            );
+
+            let tmp = TempDirGuard::new("svg-asset");
+            std::fs::write(tmp.path().join("icon.svg"), "<svg></svg>").unwrap();
+            let svg = serve_frontend_asset(tmp.path(), "/icon.svg");
+            assert_eq!(svg.status(), 200);
+            assert_eq!(
+                svg.headers().get(header::CONTENT_TYPE).unwrap(),
+                "image/svg+xml"
+            );
+            assert_eq!(
+                svg.headers().get(header::CONTENT_SECURITY_POLICY).unwrap(),
+                security::SVG_CONTENT_SECURITY_POLICY
+            );
+            assert_eq!(
+                svg.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+                "nosniff"
+            );
 
             let missing = serve_frontend_asset(&frontend, "/does-not-exist.js");
             assert_eq!(missing.status(), 404);
+            assert_eq!(
+                missing
+                    .headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .unwrap(),
+                "nosniff"
+            );
 
             let traversal = serve_frontend_asset(&frontend, "/../Cargo.toml");
             assert_eq!(traversal.status(), 403);
+            assert_eq!(
+                traversal
+                    .headers()
+                    .get(header::X_CONTENT_TYPE_OPTIONS)
+                    .unwrap(),
+                "nosniff"
+            );
         }
 
         #[test]
@@ -1240,4 +1374,115 @@ mod mac {
 #[cfg(target_os = "macos")]
 fn main() {
     mac::run();
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::security;
+
+    #[test]
+    fn is_allowed_syki_uri_accepts_only_syki_localhost_origin() {
+        for allowed in [
+            "syki://localhost",
+            "syki://localhost/",
+            "syki://localhost/index.html",
+            "syki://localhost/index.html?v=1",
+            "syki://localhost/index.html#editor",
+            "syki://localhost?v=1",
+            "syki://localhost#editor",
+            "syki://localhost/js/app.js?v=1.6.9",
+        ] {
+            assert!(
+                security::is_allowed_syki_uri(allowed),
+                "expected URI to be allowed: {allowed}"
+            );
+        }
+
+        for rejected in [
+            "",
+            "syki://localhost.evil.com/",
+            "syki://localhost@evil.com/",
+            "syki://localhost:8080/",
+            "syki://localhost\\evil.com",
+            "syki://evil.com/",
+            "https://example.com",
+            "https://localhost/",
+            "http://localhost/",
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "about:blank",
+            "ws://localhost/",
+            "wss://localhost/",
+        ] {
+            assert!(
+                !security::is_allowed_syki_uri(rejected),
+                "expected URI to be rejected: {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn csp_for_frontend_asset_enforces_index_worker_and_svg_policies() {
+        let app_csp = security::content_security_policy();
+        let script_src = app_csp
+            .split(';')
+            .map(str::trim)
+            .find(|d| d.starts_with("script-src "))
+            .expect("app CSP must include script-src");
+        assert!(
+            !script_src.contains("'unsafe-inline'"),
+            "script-src must not allow unsafe-inline: {script_src}"
+        );
+        assert!(app_csp.contains("style-src 'self' syki://localhost 'unsafe-inline'"));
+        assert!(app_csp.contains("img-src 'self' syki://localhost data: blob:"));
+        assert!(app_csp.contains("font-src 'self' syki://localhost data:"));
+        assert!(app_csp.contains("object-src 'none'"));
+
+        assert_eq!(
+            security::csp_for_frontend_asset("", "text/html; charset=utf-8"),
+            Some(app_csp)
+        );
+        assert_eq!(
+            security::csp_for_frontend_asset("/index.html", "text/html; charset=utf-8"),
+            Some(app_csp)
+        );
+
+        let worker_csp = security::worker_content_security_policy();
+        assert!(worker_csp.contains("default-src 'none'"));
+        assert!(worker_csp.contains("script-src 'self' syki://localhost"));
+        assert!(worker_csp.contains("connect-src 'none'"));
+        assert!(worker_csp.contains("worker-src 'none'"));
+        assert!(worker_csp.contains("object-src 'none'"));
+
+        for worker_path in [
+            "js/plugin_worker.js",
+            "/js/plugin_worker.js",
+            "js/plugin_rpc_codec.js",
+            "__ext/r/1/plugins/p1/plugin.js",
+            "__ext/r/1/plugins/p1/plugin.mjs?v=1",
+        ] {
+            assert_eq!(
+                security::csp_for_frontend_asset(worker_path, "text/javascript; charset=utf-8"),
+                Some(worker_csp),
+                "expected worker CSP for {worker_path}"
+            );
+        }
+
+        assert_eq!(
+            security::csp_for_frontend_asset("assets/icon.svg", "image/svg+xml"),
+            Some(security::SVG_CONTENT_SECURITY_POLICY)
+        );
+        assert_eq!(
+            security::csp_for_frontend_asset("assets/ICON.SVG", "application/octet-stream"),
+            Some(security::SVG_CONTENT_SECURITY_POLICY)
+        );
+        assert_eq!(
+            security::csp_for_frontend_asset(
+                "js/backend_proxy.js",
+                "text/javascript; charset=utf-8"
+            ),
+            None
+        );
+    }
 }
