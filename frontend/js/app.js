@@ -20711,11 +20711,43 @@ OUTPUT FORMAT:
       });
     };
 
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+
+    const closeEncodingPopover = (focusTrigger) => {
+      if (encodingPopController) {
+        encodingPopController.close({ focus: !!focusTrigger });
+      } else if (encodingPopover && !encodingPopover.classList.contains('hidden')) {
+        encodingPopover.classList.add('hidden');
+        statEncoding.setAttribute('aria-expanded', 'false');
+        if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('encoding-popover');
+        else syncFloatingToastOffset();
+        if (focusTrigger && statEncoding.focus) statEncoding.focus();
+      }
+    };
+
+    if (bl && typeof bl.register === 'function') {
+      bl.register('encoding-popover', {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => encodingPopover,
+        isOpen: () => !encodingPopover.classList.contains('hidden'),
+        close: () => closeEncodingPopover(false),
+        baseBottom: (liveBottom) => {
+          const r = statEncoding.getBoundingClientRect();
+          const minBottom = (liveBottom || 0) + 6;
+          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+        }
+      });
+    }
+
     const positionEncodingPopover = () => {
       if (!encodingPopover) return;
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statEncoding.getBoundingClientRect();
       encodingPopover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
-      encodingPopover.style.bottom = `${Math.round(window.innerHeight - r.top + 6)}px`;
+      encodingPopover.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
+      if (bl && typeof bl.recalculate === 'function') bl.recalculate();
+      else syncFloatingToastOffset();
     };
 
     if (encodingPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
@@ -20727,7 +20759,14 @@ OUTPUT FORMAT:
           const cur = (tab && tab.encoding) || (statEncoding && statEncoding.textContent) || 'UTF-8';
           return encodingOpts.find((btn) => btn.getAttribute('data-encoding') === cur) || encodingOpts[0] || null;
         },
-        onOpen: () => renderEncodingPopover(),
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('encoding-popover');
+          renderEncodingPopover();
+        },
+        onClose: () => {
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('encoding-popover');
+          else syncFloatingToastOffset();
+        },
         position: positionEncodingPopover
       });
     } else if (encodingPopover) {
@@ -20735,26 +20774,19 @@ OUTPUT FORMAT:
         e.stopPropagation();
         const willOpen = encodingPopover.classList.contains('hidden');
         if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('encoding-popover');
           renderEncodingPopover();
-          positionEncodingPopover();
           encodingPopover.classList.remove('hidden');
           statEncoding.setAttribute('aria-expanded', 'true');
+          positionEncodingPopover();
         } else {
           encodingPopover.classList.add('hidden');
           statEncoding.setAttribute('aria-expanded', 'false');
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('encoding-popover');
+          else syncFloatingToastOffset();
         }
       };
     }
-
-    const closeEncodingPopover = (focusTrigger) => {
-      if (encodingPopController) {
-        encodingPopController.close({ focus: !!focusTrigger });
-      } else if (encodingPopover) {
-        encodingPopover.classList.add('hidden');
-        statEncoding.setAttribute('aria-expanded', 'false');
-        if (focusTrigger && statEncoding.focus) statEncoding.focus();
-      }
-    };
 
     if (encodingPopover) {
       encodingPopover.addEventListener('keydown', (e) => {
@@ -20805,11 +20837,42 @@ OUTPUT FORMAT:
     const zoomPopIn = document.getElementById('zoom-pop-in');
     const zoomPopReset = document.getElementById('zoom-pop-reset');
 
+    const bl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout;
+
+    const closeZoomPopover = () => {
+      if (zoomPopController) {
+        zoomPopController.close({ focus: false });
+      } else if (zoomPopover && !zoomPopover.classList.contains('hidden')) {
+        zoomPopover.classList.add('hidden');
+        statZoom.setAttribute('aria-expanded', 'false');
+        if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('zoom-popover');
+        else syncFloatingToastOffset();
+      }
+    };
+
+    if (bl && typeof bl.register === 'function') {
+      bl.register('zoom-popover', {
+        priority: 20,
+        group: 'right-popover',
+        getEl: () => zoomPopover,
+        isOpen: () => !zoomPopover.classList.contains('hidden'),
+        close: closeZoomPopover,
+        baseBottom: (liveBottom) => {
+          const r = statZoom.getBoundingClientRect();
+          const minBottom = (liveBottom || 0) + 6;
+          return r && r.height > 0 ? Math.max(minBottom, Math.round(window.innerHeight - r.top + 6)) : minBottom;
+        }
+      });
+    }
+
     const positionZoomPopover = () => {
       if (!zoomPopover) return;
+      const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statZoom.getBoundingClientRect();
-      zoomPopover.style.right = `${Math.max(8, window.innerWidth - r.right)}px`;
-      zoomPopover.style.bottom = `${window.innerHeight - r.top + 6}px`;
+      zoomPopover.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      zoomPopover.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
+      if (bl && typeof bl.recalculate === 'function') bl.recalculate();
+      else syncFloatingToastOffset();
     };
 
     if (zoomPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
@@ -20817,7 +20880,15 @@ OUTPUT FORMAT:
         trigger: statZoom,
         popover: zoomPopover,
         initialFocus: zoomPopOut,
-        onOpen: () => { translateDomSubtree(zoomPopover, false); renderZoomStatus(); },
+        onOpen: () => {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('zoom-popover');
+          translateDomSubtree(zoomPopover, false);
+          renderZoomStatus();
+        },
+        onClose: () => {
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('zoom-popover');
+          else syncFloatingToastOffset();
+        },
         position: positionZoomPopover
       });
     } else {
@@ -20826,12 +20897,17 @@ OUTPUT FORMAT:
         if (!zoomPopover) return zoomReset();
         const willOpen = zoomPopover.classList.contains('hidden');
         if (willOpen) {
+          if (bl && typeof bl.notifyOpen === 'function') bl.notifyOpen('zoom-popover');
           translateDomSubtree(zoomPopover, false);
           renderZoomStatus();
-          positionZoomPopover();
           zoomPopover.classList.remove('hidden');
+          statZoom.setAttribute('aria-expanded', 'true');
+          positionZoomPopover();
         } else {
           zoomPopover.classList.add('hidden');
+          statZoom.setAttribute('aria-expanded', 'false');
+          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('zoom-popover');
+          else syncFloatingToastOffset();
         }
       };
     }

@@ -253,8 +253,10 @@ function setup(extra) {
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
-    '#stat-overflow-btn[aria-expanded="true"]'
-  ], 'the six things the status bar says; a quiet message or toast-mirrored message is not one');
+    '#stat-overflow-btn[aria-expanded="true"]',
+    '#stat-zoom[aria-expanded="true"]',
+    '#stat-encoding[aria-expanded="true"]'
+  ], 'the eight things the status bar says; a quiet message or toast-mirrored message is not one');
   // status overflow popover open pins the footer
   const ov = setup();
   ov.footer.pinned.add('#stat-overflow-btn[aria-expanded="true"]');
@@ -515,7 +517,9 @@ function setupZen(extra) {
     '#stat-message[data-important]:not(:empty):not([data-toast-active])',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
-    '#stat-overflow-btn[aria-expanded="true"]'
+    '#stat-overflow-btn[aria-expanded="true"]',
+    '#stat-zoom[aria-expanded="true"]',
+    '#stat-encoding[aria-expanded="true"]'
   ], 'in Zen mode only a non-toast failure, a recording and an open status popover keep the status bar');
   console.log('PASS: the hot zone is the 6px band at the top and the bottom; 150 ms, 700 ms; the Zen pins.');
 }
@@ -910,6 +914,134 @@ function makeLayoutEl(id, rect, hidden) {
   const rescueBottomAfter = parseInt(rescuePill.style.bottom, 10);
   assert.ok(rescueBottomAfter >= 230 + 8 && rescueBottomAfter < rescueBottom, 'rescue pill settles above shorter aiPop');
   console.log('PASS: bottomLayout coordinates right-column popovers, .voice-rescue-pill, and #floating-toast with mutual exclusion.');
+}
+
+// 4. zoom-popover and encoding-popover: bottom-docked bar stacking, mutual exclusion, toast/rescue lift, computeFloatingToastBottom, and status-bar pins
+{
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 1024, top: 696, bottom: 720, width: 1024, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 1024, top: 0, bottom: 38, width: 1024, height: 38 }, false);
+  const inlineBar = makeLayoutEl('inline-prompt-bar', { left: 232, right: 792, top: 594, bottom: 680, width: 560, height: 86 }, false, ['panel-dock-bottom']);
+  const cliBar = makeLayoutEl('cli-filter-bar', { left: 232, right: 792, top: 616, bottom: 680, width: 560, height: 64 }, true);
+  const zoomPop = makeLayoutEl('zoom-popover', { left: 660, right: 860, top: 630, bottom: 690, width: 200, height: 60 }, true);
+  const encodingPop = makeLayoutEl('encoding-popover', { left: 640, right: 840, top: 530, bottom: 690, width: 200, height: 160 }, true);
+  const overflowPop = makeLayoutEl('status-overflow-menu', { left: 680, right: 920, top: 510, bottom: 690, width: 240, height: 180 }, false);
+  const rescuePill = makeLayoutEl('voice-rescue-pill', { left: 660, right: 960, top: 640, bottom: 684, width: 300, height: 44 }, false);
+  const toast = makeLayoutEl('floating-toast', { left: 560, right: 760, top: 650, bottom: 684, width: 200, height: 34 }, false);
+  const els = {
+    'status-bar': statusBar,
+    header,
+    'inline-prompt-bar': inlineBar,
+    'cli-filter-bar': cliBar,
+    'zoom-popover': zoomPop,
+    'encoding-popover': encodingPop,
+    'status-overflow-menu': overflowPop,
+    'voice-rescue-pill': rescuePill,
+    'floating-toast': toast
+  };
+  const doc = {
+    documentElement: { style: { setProperty() {} } },
+    getElementById(id) { return els[id] || null; }
+  };
+  const win = { innerWidth: 1024, innerHeight: 720 };
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+  let overflowClosed = 0;
+  let zoomClosed = 0;
+  let encodingClosed = 0;
+  bl.register('status-overflow-menu', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => overflowPop,
+    isOpen: () => !overflowPop.classList.contains('hidden'),
+    close: () => { overflowClosed++; overflowPop.classList.add('hidden'); },
+    baseBottom: (liveBottom) => liveBottom + 6
+  });
+  bl.register('zoom-popover', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => zoomPop,
+    isOpen: () => !zoomPop.classList.contains('hidden'),
+    close: () => { zoomClosed++; zoomPop.classList.add('hidden'); },
+    baseBottom: (liveBottom) => liveBottom + 6
+  });
+  bl.register('encoding-popover', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => encodingPop,
+    isOpen: () => !encodingPop.classList.contains('hidden'),
+    close: () => { encodingClosed++; encodingPop.classList.add('hidden'); },
+    baseBottom: (liveBottom) => liveBottom + 6
+  });
+
+  // Opening zoom-popover closes competing status-overflow-menu, lifts above bottom-docked inline-prompt-bar,
+  // and lifts rescue pill + floating toast above zoom-popover.
+  zoomPop.classList.remove('hidden');
+  bl.notifyOpen('zoom-popover');
+  assert.strictEqual(overflowClosed, 1, 'opening zoom-popover closes competing status-overflow-menu');
+  assert.strictEqual(overflowPop.classList.contains('hidden'), true);
+  // inlineBar top is 594 -> 720 - 594 = 126px from bottom; OVERLAY_GAP = 8 -> 134px
+  assert.strictEqual(zoomPop.style.bottom, '134px', 'zoom-popover lifts above bottom-docked inline-prompt-bar');
+  const rescueAboveZoom = parseInt(rescuePill.style.bottom, 10);
+  assert.strictEqual(rescueAboveZoom, 134 + 60 + 8, 'voice-rescue-pill lifts above zoom-popover');
+  const toastAboveZoom = parseInt(toast.style.bottom, 10);
+  assert.strictEqual(toastAboveZoom, rescueAboveZoom + 44 + 10, 'floating-toast lifts above rescue pill and zoom-popover');
+
+  // Switch docked bar to cli-filter-bar and open encoding-popover: closes zoom-popover and stacks above cli-filter-bar
+  inlineBar.classList.add('hidden');
+  cliBar.classList.remove('hidden');
+  encodingPop.classList.remove('hidden');
+  bl.notifyOpen('encoding-popover');
+  assert.strictEqual(zoomClosed, 1, 'opening encoding-popover closes competing zoom-popover');
+  assert.strictEqual(zoomPop.classList.contains('hidden'), true);
+  // cliBar top is 616 -> 720 - 616 = 104px from bottom; OVERLAY_GAP = 8 -> 112px
+  assert.strictEqual(encodingPop.style.bottom, '112px', 'encoding-popover lifts above bottom-docked cli-filter-bar');
+  const rescueAboveEncoding = parseInt(rescuePill.style.bottom, 10);
+  assert.strictEqual(rescueAboveEncoding, 112 + 160 + 8, 'voice-rescue-pill lifts above encoding-popover');
+  const toastAboveEncoding = parseInt(toast.style.bottom, 10);
+  assert.strictEqual(toastAboveEncoding, rescueAboveEncoding + 44 + 10, 'floating-toast lifts above rescue pill and encoding-popover');
+
+  // computeFloatingToastBottom accounts for zoom-popover and encoding-popover directly
+  cliBar.classList.add('hidden');
+  rescuePill.classList.add('hidden');
+  encodingPop.setRect({ left: 640, right: 840, top: 530, bottom: 690, width: 200, height: 160 });
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), (720 - 530) + 10, 'computeFloatingToastBottom lifts above encoding-popover');
+
+  zoomPop.classList.remove('hidden');
+  zoomPop.setRect({ left: 660, right: 860, top: 630, bottom: 690, width: 200, height: 60 });
+  bl.notifyOpen('zoom-popover');
+  assert.strictEqual(encodingClosed, 1, 're-opening zoom-popover closes encoding-popover');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), (720 - 630) + 10, 'computeFloatingToastBottom lifts above zoom-popover');
+
+  // Auto-hide (body.chrome-faded) and Zen mode (body.zen-mode) pin #status-bar for #stat-zoom and #stat-encoding
+  for (const sel of ['#stat-zoom[aria-expanded="true"]', '#stat-encoding[aria-expanded="true"]']) {
+    assert.ok(CO.FOOTER_PINS.includes(sel), 'FOOTER_PINS includes ' + sel);
+    assert.ok(CO.ZEN_FOOTER_PINS.includes(sel), 'ZEN_FOOTER_PINS includes ' + sel);
+
+    // Auto-hide mode
+    const ah = setup();
+    ah.c.configure({ autoHide: true });
+    ah.doc.fire('input', { target: ah.editor });
+    assert.ok(ah.faded() && !ah.footer.hasAttribute('data-pin'), 'auto-hide starts unpinned for ' + sel);
+    ah.footer.pinned.add(sel);
+    ah.observers[0].cb();
+    assert.ok(ah.footer.hasAttribute('data-pin'), 'auto-hide pins #status-bar while ' + sel);
+    ah.footer.pinned.delete(sel);
+    ah.observers[0].cb();
+    assert.ok(!ah.footer.hasAttribute('data-pin'), 'auto-hide unpins #status-bar when ' + sel + ' closes');
+
+    // Zen mode
+    const zen = setupZen();
+    zen.c.setZen(true);
+    assert.ok(zen.faded() && !zen.pinned(zen.footer), 'Zen mode starts unpinned for ' + sel);
+    zen.footer.pinned.add(sel);
+    zen.observers[0].cb();
+    assert.ok(zen.pinned(zen.footer), 'Zen mode pins #status-bar while ' + sel);
+    zen.footer.pinned.delete(sel);
+    zen.observers[0].cb();
+    assert.ok(!zen.pinned(zen.footer), 'Zen mode unpins #status-bar when ' + sel + ' closes');
+  }
+
+  console.log('PASS: zoom-popover and encoding-popover coordinate with bottomLayout, toast offsets, and auto-hide/Zen status bar pins.');
 }
 
 // 19. F6 / Shift+F6 visits interactive #floating-toast when visible and skips it when hidden or non-interactive
