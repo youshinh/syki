@@ -985,13 +985,13 @@ mod mac {
                         if let Some(send) = emit {
                             let payload = json!({
                                 "topic": "voice:result",
-                                "payload": {
-                                    "reqId": req_id,
-                                    "text": text,
-                                    "error": error,
-                                    "cachePath": cache_path,
-                                    "refineErr": ""
-                                }
+                                "payload": speech_mac::build_voice_result_payload(
+                                    &req_id,
+                                    &text,
+                                    &error,
+                                    &cache_path,
+                                    "",
+                                )
                             });
                             if let Ok(js_payload) = serde_json::to_string(&payload) {
                                 send(format!("window.__sykiMacReceive && window.__sykiMacReceive({js_payload});"));
