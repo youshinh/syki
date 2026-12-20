@@ -1495,6 +1495,8 @@
     speechReasonCustomUrlUnsupportedArchive: ".tar.bz2 archives are not supported for custom model URLs.",
     speechCatalogRuntimeSpeechTitle: "speech.cpp runtime (v0.20.0 / Windows x64 AVX2/Vulkan)",
     speechCatalogRuntimeSpeechNote: "Lightweight, fast local speech recognition engine (Haas-ja-v1.5 compatible, ~20 MB)",
+    speechCatalogRuntimeSpeechMacTitle: "speech.cpp runtime (macOS arm64 Metal)",
+    speechCatalogRuntimeSpeechMacNote: "Lightweight local speech recognition engine with Apple Silicon Metal support (Haas-ja v1.5 compatible)",
     speechCatalogRuntimeWhisperTitle: "Whisper runtime (whisper.cpp b5130 / Windows x64 CPU)",
     speechCatalogRuntimeWhisperNote: "Compact program that runs speech recognition (~9 MB)",
     speechCatalogRuntimeSherpaTitle: "sherpa-onnx runtime (v2.0.3 / Windows x64 CPU)",

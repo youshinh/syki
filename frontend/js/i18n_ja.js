@@ -1496,6 +1496,8 @@
     speechReasonCustomUrlUnsupportedArchive: "カスタムモデル URL では .tar.bz2 アーカイブを使用できません。",
     speechCatalogRuntimeSpeechTitle: "speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)",
     speechCatalogRuntimeSpeechNote: "軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)",
+    speechCatalogRuntimeSpeechMacTitle: "speech.cpp 実行ファイル (macOS arm64 Metal)",
+    speechCatalogRuntimeSpeechMacNote: "Apple Silicon Metal 対応の軽量ローカル音声認識エンジン（Haas-ja v1.5 対応）",
     speechCatalogRuntimeWhisperTitle: "Whisper 実行ファイル (whisper.cpp b5130 / Windows x64 CPU)",
     speechCatalogRuntimeWhisperNote: "音声認識を実行する小さなプログラム(約9MB)",
     speechCatalogRuntimeSherpaTitle: "sherpa-onnx 実行ファイル (v2.0.3 / Windows x64 CPU)",
