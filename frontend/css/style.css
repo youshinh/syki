@@ -1193,7 +1193,7 @@ body.tab-dock-off .tab-index.dock-live {
 }
 
 .status-overflow-popover {
-  min-width: 240px;
+  min-width: min(240px, calc(100vw - 16px));
   max-width: min(320px, calc(100vw - 16px));
   padding: 8px;
   gap: 4px;

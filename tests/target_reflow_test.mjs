@@ -494,4 +494,11 @@ assert.match(
   'modals.css .pii-confirm-preview must set flex-shrink: 0 while preserving max-height: 160px and overflow-y: auto'
 );
 
+// 20. Status overflow popover width bounds on narrow viewports (<= 520px and < 256px)
+assert.match(
+  cleanStyle,
+  /\.status-overflow-popover\s*\{[^}]*min-width:\s*min\(240px,\s*calc\(100vw\s*-\s*16px\)\)[^}]*max-width:\s*min\(320px,\s*calc\(100vw\s*-\s*16px\)\)/s,
+  'style.css .status-overflow-popover must bound min-width to min(240px, calc(100vw - 16px)) and max-width to min(320px, calc(100vw - 16px))'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

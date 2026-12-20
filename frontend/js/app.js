@@ -21875,6 +21875,13 @@ OUTPUT FORMAT:
   }
 
   let statusOverflowController = null;
+  let onFallbackStatusOverflowResize = null;
+  const detachFallbackStatusOverflowResize = () => {
+    if (onFallbackStatusOverflowResize && typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.removeEventListener('resize', onFallbackStatusOverflowResize);
+    }
+    onFallbackStatusOverflowResize = null;
+  };
   function closeStatusOverflow() {
     if (!statOverflowBtn || !statusOverflowMenu) return;
     if (typeof statusOverflowController !== 'undefined' && statusOverflowController) {
@@ -21882,19 +21889,45 @@ OUTPUT FORMAT:
     } else if (!statusOverflowMenu.classList.contains('hidden')) {
       statusOverflowMenu.classList.add('hidden');
       statOverflowBtn.setAttribute('aria-expanded', 'false');
-      syncFloatingToastOffset();
+      detachFallbackStatusOverflowResize();
+      const bl = getBottomLayout();
+      if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
+      else syncFloatingToastOffset();
     }
   }
   if (statOverflowBtn && statusOverflowMenu) {
     const positionStatusOverflow = () => {
-      if (window.innerWidth > NARROW_CHROME_BREAKPOINT && statusOverflowController) {
-        statusOverflowController.close({ focus: false });
+      const vw = (typeof window !== 'undefined' && window.innerWidth)
+        || (typeof document !== 'undefined' && document.documentElement && document.documentElement.clientWidth)
+        || 320;
+      if (vw > NARROW_CHROME_BREAKPOINT) {
+        if (statusOverflowController || !statusOverflowMenu.classList.contains('hidden')) {
+          closeStatusOverflow();
+        }
         return;
       }
+      const pad = 8;
       const bl = getBottomLayout();
       const liveBottom = bl && typeof bl.getBottomInset === 'function' ? bl.getBottomInset() : 0;
       const r = statOverflowBtn.getBoundingClientRect();
-      statusOverflowMenu.style.right = `${Math.max(8, Math.round(window.innerWidth - r.right))}px`;
+      const menuRect = typeof statusOverflowMenu.getBoundingClientRect === 'function'
+        ? statusOverflowMenu.getBoundingClientRect()
+        : null;
+      const rawMenuWidth = (menuRect && menuRect.width > 0)
+        ? menuRect.width
+        : (statusOverflowMenu.offsetWidth > 0 ? statusOverflowMenu.offsetWidth : 0);
+      const maxAllowedWidth = Math.max(0, vw - pad * 2);
+      const menuWidth = rawMenuWidth > 0
+        ? Math.min(Math.ceil(rawMenuWidth), maxAllowedWidth)
+        : Math.min(240, maxAllowedWidth);
+      const rightPx = Math.max(pad, Math.round(vw - r.right));
+      if (vw - rightPx - menuWidth < pad) {
+        statusOverflowMenu.style.left = `${pad}px`;
+        statusOverflowMenu.style.right = 'auto';
+      } else {
+        statusOverflowMenu.style.left = 'auto';
+        statusOverflowMenu.style.right = `${rightPx}px`;
+      }
       statusOverflowMenu.style.bottom = `${Math.max(liveBottom + 6, Math.round(window.innerHeight - r.top + 6))}px`;
       syncFloatingToastOffset();
     };
@@ -21934,16 +21967,17 @@ OUTPUT FORMAT:
         if (willOpen) {
           notifyStatusOverflowOpen();
           renderStatusOverflowMenu();
-          positionStatusOverflow();
           statusOverflowMenu.classList.remove('hidden');
           statOverflowBtn.setAttribute('aria-expanded', 'true');
-          syncFloatingToastOffset();
+          positionStatusOverflow();
+          if (!statusOverflowMenu.classList.contains('hidden') && !onFallbackStatusOverflowResize && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            onFallbackStatusOverflowResize = () => {
+              if (!statusOverflowMenu.classList.contains('hidden')) positionStatusOverflow();
+            };
+            window.addEventListener('resize', onFallbackStatusOverflowResize);
+          }
         } else {
-          statusOverflowMenu.classList.add('hidden');
-          statOverflowBtn.setAttribute('aria-expanded', 'false');
-          const bl = getBottomLayout();
-          if (bl && typeof bl.notifyClose === 'function') bl.notifyClose('status-overflow-menu');
-          else syncFloatingToastOffset();
+          closeStatusOverflow();
         }
       };
     }

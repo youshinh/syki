@@ -1886,6 +1886,226 @@ console.log('a11y_test: all assertions passed');
     );
   }
 
+  // positionStatusOverflow clamps #status-overflow-menu within [8, innerWidth - 8] on narrow wrapped viewports,
+  // right-aligns when room permits, closes above NARROW_CHROME_BREAKPOINT, and handles fallback click + resize
+  {
+    const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+    const start = appSrc.indexOf('  let statusOverflowController = null;\n  if (statOverflowBtn && statusOverflowMenu) {');
+    const end = appSrc.indexOf('\n  // External Agent / Slot config management', start);
+    assert.ok(start > 0 && end > start, 'should locate statusOverflowController block in app.js');
+    const blockSrc = appSrc.slice(start, end);
+
+    function createOverflowHarness({ withA11y = true, initialWidth = 520, initialHeight = 600, liveBottom = 52 } = {}) {
+      const listeners = new Map();
+      const docListeners = new Map();
+      const addListener = (map, type, fn) => {
+        if (!map.has(type)) map.set(type, new Set());
+        map.get(type).add(fn);
+      };
+      const removeListener = (map, type, fn) => {
+        if (map.has(type)) map.get(type).delete(fn);
+      };
+      const fire = (map, type, ev) => {
+        for (const fn of Array.from(map.get(type) || [])) fn(ev || {});
+      };
+
+      const makeMockEl = (id, initClasses = []) => {
+        const cls = new Set(initClasses);
+        const attrs = new Map();
+        const elListeners = new Map();
+        const el = {
+          id,
+          style: {},
+          offsetWidth: 0,
+          onclick: null,
+          _rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
+          classList: {
+            add: (c) => cls.add(c),
+            remove: (c) => cls.delete(c),
+            contains: (c) => cls.has(c)
+          },
+          getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+          setAttribute: (k, v) => attrs.set(k, String(v)),
+          hasAttribute: (k) => attrs.has(k),
+          addEventListener: (t, fn) => addListener(elListeners, t, fn),
+          removeEventListener: (t, fn) => removeListener(elListeners, t, fn),
+          querySelectorAll: () => [],
+          contains: (n) => n === el,
+          focus: () => { doc.activeElement = el; },
+          getBoundingClientRect: () => (el.classList.contains('hidden')
+            ? { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }
+            : el._rect),
+          triggerClick: () => {
+            const ev = { stopPropagation() {}, preventDefault() {}, target: el };
+            if (typeof el.onclick === 'function') el.onclick(ev);
+            fire(elListeners, 'click', ev);
+          }
+        };
+        return el;
+      };
+
+      const statOverflowBtn = makeMockEl('stat-overflow-btn', []);
+      statOverflowBtn._rect = { left: 8, right: 56, top: initialHeight - 28, bottom: initialHeight - 4, width: 48, height: 24 };
+      const statusOverflowMenu = makeMockEl('status-overflow-menu', ['hidden']);
+      statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+
+      const doc = {
+        activeElement: null,
+        body: { contains: () => true },
+        documentElement: { clientWidth: initialWidth },
+        addEventListener: (t, fn) => addListener(docListeners, t, fn),
+        removeEventListener: (t, fn) => removeListener(docListeners, t, fn)
+      };
+      statOverflowBtn.ownerDocument = doc;
+      statusOverflowMenu.ownerDocument = doc;
+
+      let syncToastCalls = 0;
+      let notifyOpenCalls = 0;
+      let notifyCloseCalls = 0;
+      let renderCalls = 0;
+      let registeredEntry = null;
+
+      const win = {
+        innerWidth: initialWidth,
+        innerHeight: initialHeight,
+        addEventListener: (t, fn) => addListener(listeners, t, fn),
+        removeEventListener: (t, fn) => removeListener(listeners, t, fn),
+        ChromeOverlay: {
+          bottomLayout: {
+            register: (id, entry) => { registeredEntry = { id, entry }; },
+            getBottomInset: () => liveBottom,
+            notifyOpen: () => { notifyOpenCalls += 1; },
+            notifyClose: () => { notifyCloseCalls += 1; }
+          }
+        }
+      };
+      if (withA11y) {
+        win.A11y = {
+          bindPopover: (opts) => A11y.bindPopover(Object.assign({}, opts, { win }))
+        };
+      }
+
+      const ctx = {
+        window: win,
+        document: doc,
+        NARROW_CHROME_BREAKPOINT: 900,
+        statOverflowBtn,
+        statusOverflowMenu,
+        renderStatusOverflowMenu: () => { renderCalls += 1; },
+        syncFloatingToastOffset: () => { syncToastCalls += 1; }
+      };
+      vm.runInNewContext(`${blockSrc}\n;this.__controller = statusOverflowController;`, ctx);
+      return {
+        win,
+        doc,
+        statOverflowBtn,
+        statusOverflowMenu,
+        controller: ctx.__controller,
+        registeredEntry,
+        fireResize: () => fire(listeners, 'resize'),
+        resizeListenerCount: () => (listeners.get('resize') ? listeners.get('resize').size : 0),
+        getStats: () => ({ syncToastCalls, notifyOpenCalls, notifyCloseCalls, renderCalls })
+      };
+    }
+
+    // 1. Narrow viewports (520px, 400px, 320px) with left-aligned trigger clamp to left: 8px, right: auto
+    for (const vw of [520, 400, 320]) {
+      const h = createOverflowHarness({ withA11y: true, initialWidth: vw, initialHeight: 600, liveBottom: 52 });
+      h.statOverflowBtn._rect = { left: 8, right: 56, top: 572, bottom: 596, width: 48, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), false, `menu should open at ${vw}px`);
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', `menu must clamp to left: 8px at ${vw}px`);
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto', `menu must clear right when clamped at ${vw}px`);
+      assert.strictEqual(h.statusOverflowMenu.style.bottom, '58px', `menu bottom must stay above liveBottom + 6 at ${vw}px`);
+      assert.ok(h.getStats().syncToastCalls >= 1, `syncFloatingToastOffset must be called at ${vw}px`);
+      h.controller.close({ focus: false });
+    }
+
+    // 2. Wider narrow-chrome viewport (700px) right-aligns to trigger, and resizing across 520px / >900px updates & closes
+    {
+      const h = createOverflowHarness({ withA11y: true, initialWidth: 700, initialHeight: 600, liveBottom: 24 });
+      h.statOverflowBtn._rect = { left: 644, right: 692, top: 572, bottom: 596, width: 48, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.style.left, 'auto', 'right-aligned menu should set left: auto');
+      assert.strictEqual(h.statusOverflowMenu.style.right, '8px', 'right-aligned menu should anchor to trigger right');
+      assert.strictEqual(h.statusOverflowMenu.style.bottom, '34px', 'bottom should use Math.max(liveBottom + 6, innerHeight - r.top + 6)');
+
+      // Resize down across 520px wrap breakpoint
+      h.win.innerWidth = 400;
+      h.statOverflowBtn._rect = { left: 8, right: 56, top: 572, bottom: 596, width: 48, height: 24 };
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', 'resizing below 520px must clamp to left: 8px');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto', 'resizing below 520px must clear inline right');
+
+      // Resize back above 520px (still <= 900px)
+      h.win.innerWidth = 640;
+      h.statOverflowBtn._rect = { left: 584, right: 632, top: 572, bottom: 596, width: 48, height: 24 };
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.style.left, 'auto', 'resizing above 520px must clear inline left');
+      assert.strictEqual(h.statusOverflowMenu.style.right, '8px', 'resizing above 520px must restore right-alignment');
+
+      // Resize above NARROW_CHROME_BREAKPOINT (900px) closes popover
+      h.win.innerWidth = 960;
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), true, 'resizing above 900px must close menu');
+      assert.strictEqual(h.statOverflowBtn.getAttribute('aria-expanded'), 'false');
+    }
+
+    // 3. Unmeasured width fallback (0 width -> 240px safe default) and offsetWidth fallback still clamp properly
+    {
+      const h = createOverflowHarness({ withA11y: true, initialWidth: 400, initialHeight: 600, liveBottom: 48 });
+      h.statOverflowBtn._rect = { left: 8, right: 120, top: 572, bottom: 596, width: 112, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+      h.statusOverflowMenu.offsetWidth = 0;
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', 'unmeasured menu must fall back to 240px and clamp left');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto');
+      h.controller.close({ focus: false });
+
+      // offsetWidth fallback when rect width is 0
+      h.statOverflowBtn._rect = { left: 200, right: 260, top: 572, bottom: 596, width: 60, height: 24 };
+      h.statusOverflowMenu.offsetWidth = 280;
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px', 'offsetWidth=280 with r.right=260 must clamp left');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto');
+      h.controller.close({ focus: false });
+    }
+
+    // 4. Fallback click path (no A11y.bindPopover) removes hidden before measuring, repositions on resize, and cleans up
+    {
+      const h = createOverflowHarness({ withA11y: false, initialWidth: 400, initialHeight: 600, liveBottom: 48 });
+      let measuredWhileHidden = null;
+      const origRect = h.statusOverflowMenu.getBoundingClientRect;
+      h.statusOverflowMenu.getBoundingClientRect = () => {
+        measuredWhileHidden = h.statusOverflowMenu.classList.contains('hidden');
+        return origRect();
+      };
+      h.statOverflowBtn._rect = { left: 8, right: 56, top: 572, bottom: 596, width: 48, height: 24 };
+      h.statusOverflowMenu._rect = { left: 0, right: 260, top: 0, bottom: 160, width: 260, height: 160 };
+
+      h.statOverflowBtn.triggerClick();
+      assert.strictEqual(measuredWhileHidden, false, 'fallback path must remove hidden before measuring width in positionStatusOverflow');
+      assert.strictEqual(h.statusOverflowMenu.style.left, '8px');
+      assert.strictEqual(h.statusOverflowMenu.style.right, 'auto');
+      assert.strictEqual(h.resizeListenerCount(), 1, 'fallback path must attach resize listener while open');
+
+      // Resize across 520px repositions
+      h.win.innerWidth = 700;
+      h.statOverflowBtn._rect = { left: 644, right: 692, top: 572, bottom: 596, width: 48, height: 24 };
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.style.left, 'auto');
+      assert.strictEqual(h.statusOverflowMenu.style.right, '8px');
+
+      // Resize above 900px closes and detaches resize listener
+      h.win.innerWidth = 960;
+      h.fireResize();
+      assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), true, 'fallback path must close above 900px');
+      assert.strictEqual(h.resizeListenerCount(), 0, 'fallback path must detach resize listener on close');
+    }
+  }
+
   console.log('PASS: Status overflow popover role, bindPopover dialog normalization, and toggle/group labels verified.');
 }
 
