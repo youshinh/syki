@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const { extractFunctionSource, extractSlice } = require('../../tests/helpers/source_extract.js');
 
 const repoRoot = path.resolve(__dirname, '../..');
-const appSrc = fs.readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8') + '\n' + fs.readFileSync(path.join(repoRoot, 'frontend/js/deferred_rpc.js'), 'utf8');
 const printCss = fs.readFileSync(path.join(repoRoot, 'frontend/css/print.css'), 'utf8');
 
 function makePane(id) {
@@ -195,6 +195,7 @@ function loadPrintHarness(opts = {}) {
     };
   `;
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(code, sandbox);
 

@@ -18,7 +18,7 @@ const {
 } = require('../../tests/helpers/mock_dom.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'deferred_rpc.js'), 'utf8');
 
 const FN_SOURCES = [
   'function recordAutoHistory(',
@@ -108,6 +108,7 @@ function createHarness(opts) {
     });
   }
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(FN_SOURCES, sandbox);
 

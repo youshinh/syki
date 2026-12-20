@@ -6,7 +6,7 @@ const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
 const HELPER_SRC = extractFunctionSource(APP_SRC, 'function insertCancellableLLMAnchor(');
 
@@ -103,6 +103,7 @@ function createHarness(initialValue = 'Hello world', opts = {}) {
     }
   };
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(`${HELPER_SRC}\nthis.insertCancellableLLMAnchor = insertCancellableLLMAnchor;`, sandbox);
 

@@ -529,6 +529,24 @@ mod tests {
         assert!(deferred_src.contains("MenuA11y"));
         assert!(deferred_src.contains("A11y"));
         assert!(
+            deferred_src.contains("SykiRpcBridge"),
+            "/__boot_deferred.js must contain rpc_bridge.js"
+        );
+        assert!(
+            deferred_src.contains("__sykiDeferredHost"),
+            "/__boot_deferred.js must register extracted non-boot modules on __sykiDeferredHost"
+        );
+        assert!(
+            resolve_static_asset("/js/rpc_bridge.js").is_none(),
+            "/js/rpc_bridge.js must not be duplicated standalone (folded into /__boot_deferred.js)"
+        );
+        assert!(
+            resolve_static_asset("/js/deferred_rpc.js").is_none()
+                && resolve_static_asset("/js/deferred_llm_bars.js").is_none()
+                && resolve_static_asset("/js/deferred_settings_help.js").is_none(),
+            "deferred non-boot scripts must be folded into /__boot_deferred.js, not duplicated standalone"
+        );
+        assert!(
             resolve_static_asset("/__boot_deferred.css").is_some(),
             "/__boot_deferred.css must remain bundled"
         );
@@ -587,8 +605,8 @@ mod tests {
             "inactive ja locale dictionary must be excluded from /__boot_bundle.js"
         );
         assert!(
-            bundle.len() <= 880_000,
-            "critical /__boot_bundle.js must stay within the 880,000-byte budget (ADR-0004; 1,448,272-byte baseline), got {} bytes",
+            bundle.len() <= 718_963,
+            "critical /__boot_bundle.js must stay within the 718,963-byte budget (150 KB headroom below the 868,963-byte ADR-0004 target), got {} bytes",
             bundle.len()
         );
     }

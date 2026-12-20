@@ -230,9 +230,9 @@ const SD = require('./syki_diagram.js');
 (() => {
   const fs = require('node:fs');
   const path = require('node:path');
-  const appJs = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appJs = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 
-  const clickStart = appJs.indexOf("if (btnInlineDiagramMode) {");
+  const clickStart = appJs.indexOf("if (S.btnInlineDiagramMode) {");
   const clickEnd = appJs.indexOf("async function refreshDiagramLocalUi()", clickStart);
   assert.ok(clickStart !== -1 && clickEnd > clickStart, 'btnInlineDiagramMode handler must exist');
   const clickHandler = appJs.slice(clickStart, clickEnd);
@@ -261,7 +261,7 @@ const SD = require('./syki_diagram.js');
   const path = require('node:path');
   const vm = require('node:vm');
   const LlmError = require('./llm_error.js');
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
   const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
 
   const i18nBox = { window: {}, globalThis: {} };
@@ -406,6 +406,7 @@ const SD = require('./syki_diagram.js');
     sandbox.LlmError = LlmError;
     sandbox.SykiDiagram = SD;
 
+    sandbox.S = sandbox;
     vm.createContext(sandbox);
     vm.runInContext(pieces, sandbox);
     return {
@@ -594,7 +595,7 @@ const SD = require('./syki_diagram.js');
   const path = require('node:path');
   const vm = require('node:vm');
   const ModelLifecycle = require('./model_lifecycle.js');
-  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
   const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
 
@@ -734,6 +735,7 @@ const SD = require('./syki_diagram.js');
     formatStructuredBackendError: (err) => ({ message: String(err), detail: '' }),
   };
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
     `${slice}\nthis.__api = { refreshLiteLocalUi, startLiteInstallFromSettings, executeRemoveLite, refreshDiagramLocalUi, startDiagramInstallFromAskBar, executeRemoveDiagram, bindLiteLocalButtons };`,
@@ -805,8 +807,9 @@ const SD = require('./syki_diagram.js');
   assert.equal(diagBusyNote.classList.contains('hidden'), true, 'busy note must hide after lite download cancels');
 
   // 12d. Defensive routing check exists in Ask bar and convertSelectionToMermaid
-  assert.match(appSrc, /wantsSykiDiagram\s*&&\s*diagramModelInstalled\s*===\s*true/);
-  assert.match(appSrc, /diagramModelInstalled\s*===\s*true\s*&&\s*saveSykiDiagramCb\.checked\s*&&\s*!saveSykiDiagramCb\.disabled/);
+  const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
+  assert.match(llmSrc, /wantsSykiDiagram\s*&&\s*(?:S\.)?diagramModelInstalled\s*===\s*true/);
+  assert.match(appSrc, /(?:S\.)?diagramModelInstalled\s*===\s*true\s*&&\s*saveSykiDiagramCb\.checked\s*&&\s*!saveSykiDiagramCb\.disabled/);
 
   console.log('syki_diagram tests passed');
 })().catch((err) => {

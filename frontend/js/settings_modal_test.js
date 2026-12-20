@@ -1066,8 +1066,9 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(!syncBody.includes('savePersistentConfig()'), 'startup shortcut migration does not call full savePersistentConfig()');
 
     // voice.refine preserves existing timeoutSec in saveSettingsFromModal.
-    const refineStart = appSrc.indexOf("const saveRefineEnabledEl = document.getElementById('cfg-voice-refine-enabled');");
-    const refineBlock = appSrc.slice(refineStart, refineStart + 600);
+    const settingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8').replace(/\r\n/g, '\n');
+    const refineStart = settingsSrc.indexOf("const saveRefineEnabledEl = document.getElementById('cfg-voice-refine-enabled');");
+    const refineBlock = settingsSrc.slice(refineStart, refineStart + 600);
     assert.ok(refineBlock.includes('prevRefine.timeoutSec'), 'saveSettingsFromModal preserves voice.refine.timeoutSec');
   }
 
@@ -1211,11 +1212,12 @@ function makeAutoDocHarness(config, extra = {}) {
 
     // App wiring check: ensureSettingsModal injects isAppearanceDirty and previewAppearance calls notifyUserEdit
     const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const settingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8').replace(/\r\n/g, '\n');
     assert.ok(appSrc.includes('isAppearanceDirty: () => isAppearanceDirty()'), 'ensureSettingsModal passes isAppearanceDirty dep');
-    const previewStart = appSrc.indexOf('function previewAppearance()');
-    const previewEnd = appSrc.indexOf('\n  }\n', previewStart) + 4;
-    assert.ok(previewStart > 0 && previewEnd > previewStart, 'previewAppearance found in app.js');
-    const previewBody = appSrc.slice(previewStart, previewEnd);
+    const previewStart = settingsSrc.indexOf('function previewAppearance()');
+    const previewEnd = settingsSrc.indexOf('\n  }\n', previewStart) + 4;
+    assert.ok(previewStart > 0 && previewEnd > previewStart, 'previewAppearance found in deferred_settings_help.js');
+    const previewBody = settingsSrc.slice(previewStart, previewEnd);
     assert.ok(previewBody.includes('settingsModalController.notifyUserEdit()'), 'previewAppearance notifies modal controller when open');
   }
 
