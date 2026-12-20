@@ -5633,6 +5633,7 @@
     if (typeof bindSecondaryVirtualGutter === 'function') bindSecondaryVirtualGutter();
     if (typeof bindSecondaryHeaderListeners === 'function') bindSecondaryHeaderListeners();
     if (typeof bindSecondaryOverflowAndResize === 'function') bindSecondaryOverflowAndResize();
+    if (typeof bindLayoutContainerScrollGuards === 'function') bindLayoutContainerScrollGuards(true);
     if (typeof applyFontSize === 'function' && typeof currentFontSize === 'number') {
       applyFontSize(currentFontSize, false);
     }
@@ -12118,8 +12119,9 @@
     triggerCursorAuraDebounced();
   });
   let layoutScrollContainers = null;
-  function getLayoutScrollContainers() {
-    if (!layoutScrollContainers) {
+  const boundLayoutScrollContainers = new WeakSet();
+  function getLayoutScrollContainers(refresh) {
+    if (refresh || !layoutScrollContainers) {
       const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
       layoutScrollContainers = [
         appRoot,
@@ -12134,27 +12136,19 @@
     return layoutScrollContainers;
   }
 
-  function resetLayoutContainerScrolls() {
-    const containers = getLayoutScrollContainers();
+  function bindLayoutContainerScrollGuards(refresh) {
+    const containers = getLayoutScrollContainers(refresh);
     for (let i = 0; i < containers.length; i++) {
       const c = containers[i];
-      if (c.scrollTop !== 0) c.scrollTop = 0;
-      if (c.scrollLeft !== 0) c.scrollLeft = 0;
+      if (!c || typeof c.addEventListener !== 'function' || boundLayoutScrollContainers.has(c)) continue;
+      boundLayoutScrollContainers.add(c);
+      c.addEventListener('scroll', () => {
+        if (c.scrollTop !== 0) c.scrollTop = 0;
+        if (c.scrollLeft !== 0) c.scrollLeft = 0;
+      }, { passive: true });
     }
   }
-
-  let resetLayoutScrollsRafId = 0;
-  function scheduleResetLayoutContainerScrolls() {
-    if (resetLayoutScrollsRafId) return;
-    if (typeof requestAnimationFrame === 'function') {
-      resetLayoutScrollsRafId = requestAnimationFrame(() => {
-        resetLayoutScrollsRafId = 0;
-        resetLayoutContainerScrolls();
-      });
-    } else {
-      resetLayoutContainerScrolls();
-    }
-  }
+  bindLayoutContainerScrollGuards();
 
   editorEl.addEventListener('keyup', (e) => {
     if (isComposing) return;
@@ -12195,12 +12189,10 @@
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('select', () => {
-    resetLayoutContainerScrolls();
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('scroll', () => {
-    scheduleResetLayoutContainerScrolls();
     const st = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = st;
     if (!editorEl.__sykiVirtualEditor) {
@@ -12301,7 +12293,6 @@
     });
 
     editorSecondary.addEventListener('scroll', () => {
-      scheduleResetLayoutContainerScrolls();
       const st = editorSecondary.scrollTop || 0;
       cachedSecondaryScrollTop = st;
       if (secondaryLineNumbers && !editorSecondary.__sykiVirtualEditor) {
@@ -12338,7 +12329,6 @@
 
     editorSecondary.addEventListener('keyup', (e) => {
       if (isComposing) return;
-      resetLayoutContainerScrolls();
       activePane = 'secondary';
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
@@ -12350,7 +12340,6 @@
     });
 
     editorSecondary.addEventListener('select', () => {
-      resetLayoutContainerScrolls();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
     });
