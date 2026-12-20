@@ -556,11 +556,6 @@ mod tests {
         assert_eq!(b64_decode("   \r\n\t ").unwrap(), b"");
         assert!(b64_decode("!!!invalid!!!").is_err());
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     fn spawn_sh_session(mgr: &PtyManager, id: &str, script: &str) -> (i32, i32) {
         let mut master_fd: libc::c_int = -1;

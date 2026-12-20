@@ -70,13 +70,18 @@ export default {
 
     t.step('swatch click updates dirty state, aria-pressed, and supports arrow-key navigation');
     await s.ev("document.querySelector('#accent-swatches .accent-swatch[data-accent=\"olive\"]').focus()");
+    await s.waitFor("document.activeElement && document.activeElement.dataset.accent === 'olive'");
     await s.key('ArrowRight');
+    await s.waitFor("document.activeElement && document.activeElement.dataset.accent === 'blue'");
     assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'blue', 'ArrowRight moves focus to blue');
     await s.key('End');
+    await s.waitFor("document.activeElement && document.activeElement.dataset.accent === 'custom'");
     assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'custom', 'End moves focus to custom');
     await s.key('Home');
+    await s.waitFor("document.activeElement && document.activeElement.dataset.accent === 'olive'");
     assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'olive', 'Home moves focus to olive');
     await s.key('ArrowLeft');
+    await s.waitFor("document.activeElement && document.activeElement.dataset.accent === 'custom'");
     assert.equal(await s.ev("document.activeElement && document.activeElement.dataset.accent"), 'custom', 'ArrowLeft wraps focus to custom');
     await s.ev("document.querySelector('#accent-swatches .accent-swatch[data-accent=\"blue\"]').click()");
     assert.equal(await s.ev("document.getElementById('cfg-theme').value"), 'blue', 'swatch click syncs hidden #cfg-theme');

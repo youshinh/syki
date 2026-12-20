@@ -8,7 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
+const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
 use serde_json::{json, Value};
 use syki_core::speech::catalog::{
@@ -21,13 +24,13 @@ pub use syki_core::speech::gemini::is_no_speech_error;
 use syki_core::speech::gemini::{
     build_generate_content_transcription_body, build_generate_content_url,
     build_interactions_transcription_body, build_interactions_url, extract_generate_content_text,
-    extract_interactions_text, resolve_cloud_base_url, should_cloud_fallback,
-    should_use_interactions_api, DEFAULT_GEMINI_HOST, NO_SPEECH_ERROR_MSG,
+    extract_interactions_text, should_cloud_fallback, should_use_interactions_api,
+    DEFAULT_GEMINI_HOST, NO_SPEECH_ERROR_MSG,
 };
 use syki_core::speech::runner::{
     build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
-    parse_speech_json_output, prefetch_largest_model_file, run_command_with_timeout,
-    DEFAULT_FFMPEG_TIMEOUT_SECS, DEFAULT_LOCAL_STT_TIMEOUT_SECS,
+    parse_speech_json_output, prefetch_largest_model_file, DEFAULT_FFMPEG_TIMEOUT_SECS,
+    DEFAULT_LOCAL_STT_TIMEOUT_SECS,
 };
 use syki_core::speech::temp_file::TempFileGuard;
 use syki_core::speech::validation::{

@@ -883,12 +883,18 @@ mod mac {
         }))
     }
 
+    enum DispatchOutcome {
+        Standard(Result<Value, String>),
+        Raw(RpcResponse),
+    }
+
     fn dispatch_supported_rpc(
         state: &MacCoreState,
+        id: &str,
         method: MacRpcMethod,
         params: &Value,
-    ) -> Result<Value, String> {
-        match method {
+    ) -> DispatchOutcome {
+        let res: Result<Value, String> = match method {
             MacRpcMethod::GetAppVersion => Ok(json!(APP_VERSION)),
             MacRpcMethod::GetAppInfo => Ok(json!({
                 "version": APP_VERSION,
@@ -956,9 +962,9 @@ mod mac {
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::OpenFile {
                     locale: state.ui_locale(),
                 });
-                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
                     note_payload_from_path(&path)
-                });
+                }));
             }
             MacRpcMethod::OpenFolder => {
                 let start_dir = dialogs_mac::parse_open_folder_start_dir(params);
@@ -966,9 +972,9 @@ mod mac {
                     locale: state.ui_locale(),
                     start_dir,
                 });
-                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
                     Ok(Value::String(path.to_string_lossy().into_owned()))
-                });
+                }));
             }
             MacRpcMethod::PickFilePath => {
                 let prompt = param_str(params, 0);
@@ -981,9 +987,9 @@ mod mac {
                     locale: state.ui_locale(),
                     prompt,
                 });
-                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
                     Ok(Value::String(path.to_string_lossy().into_owned()))
-                });
+                }));
             }
             MacRpcMethod::ScanFolderFiles => {
                 let dir_str = param_str(params, 0);
@@ -1040,14 +1046,14 @@ mod mac {
                     locale: state.ui_locale(),
                     suggested_path: parsed.suggested_path,
                 });
-                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
                     save_note_checked(
                         &path.to_string_lossy(),
                         &parsed.content,
                         &parsed.encoding,
                         "",
                     )
-                });
+                }));
             }
             MacRpcMethod::CreateNoteInFolder => {
                 let folder = param_str(params, 0);
@@ -1066,10 +1072,10 @@ mod mac {
                     locale: state.ui_locale(),
                     suggested_path: parsed.suggested_path,
                 });
-                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
                     let plain_text = syki_core::plain_text::strip_markdown(&parsed.content);
                     save_note_checked(&path.to_string_lossy(), &plain_text, &parsed.encoding, "")
-                });
+                }));
             }
 
             MacRpcMethod::WatchActiveFile | MacRpcMethod::UnwatchActiveFile => Ok(json!(true)),
@@ -1351,9 +1357,9 @@ mod mac {
                 let outcome = state.run_dialog(dialogs_mac::DialogRequest::PtyPickFolder {
                     locale: state.ui_locale(),
                 });
-                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                return DispatchOutcome::Raw(dialogs_mac::map_dialog_result(id, outcome, |path| {
                     Ok(Value::String(path.to_string_lossy().into_owned()))
-                });
+                }));
             }
             MacRpcMethod::PtyStart => {
                 let preset = param_str(params, 0);
@@ -1423,7 +1429,8 @@ mod mac {
             MacRpcMethod::AppendEditLedger => Ok(json!(true)),
             MacRpcMethod::GetNerveState => Ok(json!("")),
             MacRpcMethod::SaveNerveState => Ok(json!(true)),
-        }
+        };
+        DispatchOutcome::Standard(res)
     }
 
     fn handle_rpc(state: &MacCoreState, req: RpcRequest) -> RpcResponse {
@@ -1431,7 +1438,10 @@ mod mac {
         let params = &req.params;
 
         let res: Result<Value, String> = match MacRpcMethod::from_name(req.method.as_str()) {
-            Some(method) => dispatch_supported_rpc(state, method, params),
+            Some(method) => match dispatch_supported_rpc(state, &id, method, params) {
+                DispatchOutcome::Standard(out) => out,
+                DispatchOutcome::Raw(resp) => return resp,
+            },
             None => match req.method.as_str() {
                 // Legacy silent stubs for Windows-specific / heavy features.
                 // Intentionally excluded from `MacRpcMethod::ALL_NAMES` so `backend_proxy.js`
