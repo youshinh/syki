@@ -1409,6 +1409,99 @@ function makeAnchorNode(tag, upperCase = false) {
       }
     }
 
+    // ---- parseLocalLinkTarget shared parser & security tests ------------------------------------
+    {
+      assert.strictEqual(typeof FA.parseLocalLinkTarget, 'function', 'parseLocalLinkTarget must be exported');
+      assert.strictEqual(typeof global.FileAnchor.parseLocalLinkTarget, 'function', 'global.FileAnchor.parseLocalLinkTarget must be exposed');
+
+      // Fragment & query stripping before URI decoding
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('other.md#section'), {
+        ok: true, filePath: 'other.md', query: '', fragment: 'section', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('./sub/note.md#details'), {
+        ok: true, filePath: './sub/note.md', query: '', fragment: 'details', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('other.md?view=1#section'), {
+        ok: true, filePath: 'other.md', query: 'view=1', fragment: 'section', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('other.md#sec?foo=bar'), {
+        ok: true, filePath: 'other.md', query: '', fragment: 'sec?foo=bar', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('notes/c%23-guide.md#intro'), {
+        ok: true, filePath: 'notes/c#-guide.md', query: '', fragment: 'intro', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('notes/%E6%97%A5%E6%9C%AC%E8%AA%9E.md?mode=read#%E8%A9%B3%E7%B4%B0'), {
+        ok: true, filePath: 'notes/日本語.md', query: 'mode=read', fragment: '詳細', error: '', blockedReason: ''
+      });
+
+      // Windows & POSIX file:// URLs
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('file:///C:/notes/my%20note.md?view=1#top'), {
+        ok: true, filePath: 'C:/notes/my note.md', query: 'view=1', fragment: 'top', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('file://localhost/C:/notes/a.md#h2'), {
+        ok: true, filePath: 'C:/notes/a.md', query: '', fragment: 'h2', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('file://C:/notes/a.md'), {
+        ok: true, filePath: 'C:/notes/a.md', query: '', fragment: '', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('file:///Users/alice/notes/doc.md#details'), {
+        ok: true, filePath: '/Users/alice/notes/doc.md', query: '', fragment: 'details', error: '', blockedReason: ''
+      });
+      assert.deepStrictEqual(FA.parseLocalLinkTarget('file://localhost/Users/alice/my%20doc.md?x=1#sec%201'), {
+        ok: true, filePath: '/Users/alice/my doc.md', query: 'x=1', fragment: 'sec 1', error: '', blockedReason: ''
+      });
+
+      // Unsafe paths must be rejected (including device paths containing '?' like \??\)
+      for (const unsafe of [
+        '',
+        '   ',
+        '//127.0.0.1/share/a.md',
+        '\\\\host\\share\\a.md',
+        '/\\host/share/a.md',
+        '\\/host/share/a.md',
+        '\\\\?\\C:\\doc.md',
+        '\\??\\C:\\doc.md',
+        '\\\\.\\pipe\\test',
+        'C:\\notes\\doc\0.md',
+        'C:\\notes\\doc.md:stream#sec',
+        'file://host/share/a.md',
+        'file://///host/share/a.md',
+        'file:///%5c%5chost/share/a.md',
+        'file://localhost///host/share/a.md',
+        'file:///',
+        'file://localhost/',
+        'javascript:alert(1)'
+      ]) {
+        const res = FA.parseLocalLinkTarget(unsafe);
+        assert.strictEqual(res.ok, false, 'parseLocalLinkTarget must reject unsafe target: ' + JSON.stringify(unsafe));
+        assert.strictEqual(res.blockedReason, 'unsafe');
+      }
+
+      // Blocked executables rejected by default, allowed with { allowExecutable: true }
+      const blockedExe = FA.parseLocalLinkTarget('./payload.exe#anchor');
+      assert.strictEqual(blockedExe.ok, false);
+      assert.strictEqual(blockedExe.blockedReason, 'executable');
+      const allowedExeForReveal = FA.parseLocalLinkTarget('./payload.exe#anchor', { allowExecutable: true });
+      assert.strictEqual(allowedExeForReveal.ok, true);
+      assert.strictEqual(allowedExeForReveal.filePath, './payload.exe');
+      assert.strictEqual(allowedExeForReveal.fragment, 'anchor');
+
+      // openOrReveal strips #fragment and ?query before calling backend.openPath
+      const strippedOpenCalls = [];
+      global.backend = {
+        openPath: async (p, dir) => { strippedOpenCalls.push({ p, dir }); }
+      };
+      global.SykiBridge = {
+        getNoteDir: async () => 'C:\\Users\\alice\\notes',
+        showMessage: () => {}
+      };
+      const fragMd = 'See [Details](other.md?view=1#details) here';
+      const handled = global.FileAnchor.handleEditorClick({ value: fragMd, selectionStart: fragMd.indexOf('[') + 2 }, { ctrlKey: true });
+      assert.strictEqual(handled, true);
+      await new Promise((r) => setImmediate(r));
+      assert.deepStrictEqual(strippedOpenCalls, [{ p: 'other.md', dir: 'C:\\Users\\alice\\notes' }]);
+    }
+
     console.log('file_anchor_test.js: all assertions passed');
   } finally {
     global.backend = prevBackend;

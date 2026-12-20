@@ -27,7 +27,7 @@ const PRUNED_HTML_IDS = [
   'btn-mobile-drop', 'jev-action-panel', 'stat-gitsync', 'pack-modal',
   'mobile-drop-modal', 'cf-bridge-qr-modal', 'tag-pick-modal',
   'deep-search-modal', 'lesson-modal', 'local-ai-card', 'cfg-ocr-on-device',
-  'btn-scraps-deep', 'ctx-new-window',
+  'btn-scraps-deep', 'ctx-new-window', 'filetypes-card',
 ];
 
 const PRUNED_APP_JS_CALLS = [
@@ -38,6 +38,7 @@ const PRUNED_APP_JS_CALLS = [
   'buildFallbackSykiApi', 'isActionPlan', 'getCurrentTabPath', 'getActiveEditorEl',
   'onDeepDialogChange', 'deepDialogOpen', 'closeScrapsSearchModal', 'setScrapsSearchMode',
   'lastCursorAuraPos', '__sykiAgentController', '__testHelper',
+  'fileTypesStatus', 'registerFileTypes', 'unregisterFileTypes',
 ];
 
 const PRUNED_IME_GUARDIAN_SYMBOLS = [
@@ -1498,6 +1499,165 @@ function checkBackendProxyPresent(repoRoot) {
   };
 }
 
+export function checkBackendProxyRpcParity(repoRoot) {
+  const proxyPath = path.join(repoRoot, 'frontend', 'js', 'backend_proxy.js');
+  const rpcPath = path.join(repoRoot, 'crates', 'syki-win', 'src', 'rpc_dispatch.rs');
+  if (!fs.existsSync(proxyPath)) {
+    return { ok: false, status: 'fail', detail: 'missing frontend/js/backend_proxy.js' };
+  }
+  if (!fs.existsSync(rpcPath)) {
+    return { ok: false, status: 'fail', detail: 'missing crates/syki-win/src/rpc_dispatch.rs' };
+  }
+  const proxySrc = fs.readFileSync(proxyPath, 'utf8');
+  const keptMatch = proxySrc.match(/const\s+KEPT_METHODS\s*=\s*Object\.freeze\(\s*\[([\s\S]*?)\]\s*\)/);
+  if (!keptMatch) {
+    return { ok: false, status: 'fail', detail: 'could not locate KEPT_METHODS in frontend/js/backend_proxy.js' };
+  }
+  const keptMethods = [...keptMatch[1].matchAll(/['"]([^'"]+)['"]/g)].map((m) => m[1]);
+  if (keptMethods.length === 0) {
+    return { ok: false, status: 'fail', detail: 'KEPT_METHODS in frontend/js/backend_proxy.js is empty' };
+  }
+
+  const rpcSrc = fs.readFileSync(rpcPath, 'utf8');
+  const dispatchStart = rpcSrc.indexOf('match req.method.as_str()');
+  if (dispatchStart === -1) {
+    return { ok: false, status: 'fail', detail: 'could not locate match req.method.as_str() in crates/syki-win/src/rpc_dispatch.rs' };
+  }
+  const openBrace = rpcSrc.indexOf('{', dispatchStart);
+  if (openBrace === -1) {
+    return { ok: false, status: 'fail', detail: 'malformed match req.method.as_str() block in crates/syki-win/src/rpc_dispatch.rs' };
+  }
+
+  let depth = 0;
+  let endIdx = -1;
+  let inStr = false;
+  let inLineComment = false;
+  let inBlockComment = false;
+  for (let i = openBrace; i < rpcSrc.length; i += 1) {
+    const ch = rpcSrc[i];
+    const next = rpcSrc[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') inLineComment = false;
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inStr) {
+      if (ch === '\\') {
+        i += 1;
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      continue;
+    }
+    if (ch === '{') depth += 1;
+    else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        endIdx = i;
+        break;
+      }
+    }
+  }
+  if (endIdx === -1) {
+    return { ok: false, status: 'fail', detail: 'unterminated match req.method.as_str() block in crates/syki-win/src/rpc_dispatch.rs' };
+  }
+
+  const dispatchBlock = rpcSrc.slice(openBrace + 1, endIdx);
+  let topLevel = '';
+  let subDepth = 0;
+  inStr = false;
+  inLineComment = false;
+  inBlockComment = false;
+  for (let i = 0; i < dispatchBlock.length; i += 1) {
+    const ch = dispatchBlock[i];
+    const next = dispatchBlock[i + 1];
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        if (subDepth === 0) topLevel += '\n';
+      }
+      continue;
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+    if (inStr) {
+      if (subDepth === 0) topLevel += ch;
+      if (ch === '\\') {
+        i += 1;
+        if (subDepth === 0 && i < dispatchBlock.length) topLevel += dispatchBlock[i];
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      if (subDepth === 0) topLevel += ch;
+      continue;
+    }
+    if (ch === '{') {
+      subDepth += 1;
+      continue;
+    }
+    if (ch === '}') {
+      if (subDepth > 0) subDepth -= 1;
+      continue;
+    }
+    if (subDepth === 0) topLevel += ch;
+  }
+
+  const handled = new Set();
+  const armRe = /"([A-Za-z0-9_]+)"\s*(?:\||=>)/g;
+  let armMatch;
+  while ((armMatch = armRe.exec(topLevel)) !== null) {
+    handled.add(armMatch[1]);
+  }
+
+  const missing = keptMethods.filter((name) => !handled.has(name));
+  return {
+    ok: missing.length === 0,
+    status: missing.length === 0 ? 'pass' : 'fail',
+    detail: missing.length === 0
+      ? `all ${keptMethods.length} KEPT_METHODS entries have dispatch arms in crates/syki-win/src/rpc_dispatch.rs`
+      : `missing dispatch arm(s) in crates/syki-win/src/rpc_dispatch.rs (${missing.length}): ${missing.join(', ')}`,
+  };
+}
+
 function checkFixturesValid(repoRoot) {
   const fx = path.join(repoRoot, 'evals', 'fixtures');
   const probs = [];
@@ -2000,6 +2160,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'scripts.js_syntax': checkScriptsJsSyntax(repoRoot),
     'frontend.i18n_contract': checkI18nContract(repoRoot),
     'seam.backend_proxy_present': checkBackendProxyPresent(repoRoot),
+    'seam.backend_proxy_rpc_parity': checkBackendProxyRpcParity(repoRoot),
     'fixtures.v1_valid': checkFixturesValid(repoRoot),
     'rust.workspace_present': checkRustWorkspace(repoRoot),
     'rust.zero_powershell_static': checkRustStaticPattern(repoRoot, /powershell(?:\.exe)?/i, 'powershell'),
