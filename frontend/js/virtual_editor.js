@@ -558,15 +558,24 @@
 
       const selS = clamp(this._mirrorSelStart, 0, prev.length);
       const selE = clamp(this._mirrorSelEnd, selS, prev.length);
+      const crossWindowSel =
+        this._selStart < this._selEnd &&
+        (this._selStart < this._mirrorStart || this._selEnd > this._mirrorEnd);
       const suffixLen = prev.length - selE;
       if (
         next.length >= selS + suffixLen &&
         next.slice(0, selS) === prev.slice(0, selS) &&
         (suffixLen === 0 || next.slice(next.length - suffixLen) === prev.slice(selE))
       ) {
+        let start = this._mirrorStart + selS;
+        let end = this._mirrorStart + selE;
+        if (crossWindowSel) {
+          start = Math.min(this._selStart, start);
+          end = Math.max(this._selEnd, end);
+        }
         return {
-          start: this._mirrorStart + selS,
-          end: this._mirrorStart + selE,
+          start,
+          end,
           inserted: next.slice(selS, next.length - suffixLen)
         };
       }
@@ -599,9 +608,24 @@
         }
       }
 
+      let diffLocalEnd = prev.length - suffix;
+      let start = this._mirrorStart + prefix;
+      let end = this._mirrorStart + diffLocalEnd;
+      if (crossWindowSel && prefix <= selE && diffLocalEnd >= selS) {
+        if (this._selStart < this._mirrorStart) {
+          prefix = Math.min(prefix, selS);
+        }
+        if (this._selEnd > this._mirrorEnd) {
+          suffix = Math.min(suffix, prev.length - selE);
+          diffLocalEnd = prev.length - suffix;
+        }
+        start = Math.min(this._selStart, this._mirrorStart + prefix);
+        end = Math.max(this._selEnd, this._mirrorStart + diffLocalEnd);
+      }
+
       return {
-        start: this._mirrorStart + prefix,
-        end: this._mirrorStart + (prev.length - suffix),
+        start,
+        end,
         inserted: next.slice(prefix, next.length - suffix)
       };
     }

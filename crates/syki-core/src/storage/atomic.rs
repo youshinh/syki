@@ -65,12 +65,28 @@ fn attempt_write_and_rename(
     target: &std::path::Path,
     data: &[u8],
     sync: bool,
+    unix_mode: Option<u32>,
 ) -> Result<(), (std::io::Error, bool)> {
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(tmp_path)
-        .map_err(|err| (err, false))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(mode) = unix_mode {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = unix_mode;
+
+    let mut file = options.open(tmp_path).map_err(|err| (err, false))?;
+
+    #[cfg(unix)]
+    if let Some(mode) = unix_mode {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+            drop(file);
+            return Err((err, false));
+        }
+    }
     let write_result = if sync {
         file.write_all(data).and_then(|_| {
             #[cfg(any(test, feature = "test-helpers"))]
@@ -103,6 +119,7 @@ fn write_atomic_bytes_with_options(
     data: &[u8],
     sync: bool,
     ensure_parent: bool,
+    unix_mode: Option<u32>,
 ) -> Result<(), StorageError> {
     let parent = match path.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
@@ -115,7 +132,7 @@ fn write_atomic_bytes_with_options(
     let mut attempt = 0_usize;
     loop {
         let tmp_path = temp_path_in(&parent, attempt);
-        match attempt_write_and_rename(&tmp_path, path, data, sync) {
+        match attempt_write_and_rename(&tmp_path, path, data, sync, unix_mode) {
             Ok(()) => return Ok(()),
             Err((err, from_rename)) => {
                 let _ = std::fs::remove_file(&tmp_path);
@@ -138,7 +155,7 @@ fn write_atomic_bytes_with_options(
 /// any error the temp file is removed best-effort so the target file is never
 /// corrupted or left half-written.
 pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
-    write_atomic_bytes_with_options(path, data, true, true)
+    write_atomic_bytes_with_options(path, data, true, true, None)
 }
 
 /// Writes `data` to `path` atomically without calling `file.sync_all()`:
@@ -150,7 +167,19 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
 /// files (such as per-PID `ipc-session.json`) that require atomic replacement
 /// without an NTFS flush barrier.
 pub fn write_atomic_bytes_nosync(path: &std::path::Path, data: &[u8]) -> Result<(), StorageError> {
-    write_atomic_bytes_with_options(path, data, false, true)
+    write_atomic_bytes_with_options(path, data, false, true, None)
+}
+
+/// Writes `data` to `path` atomically without `sync_all()`, creating the
+/// temporary file with the specified Unix permission bits (e.g. `0o600`) at
+/// open time and failing closed if permission enforcement fails.
+#[cfg(unix)]
+pub fn write_atomic_bytes_nosync_mode(
+    path: &std::path::Path,
+    data: &[u8],
+    unix_mode: u32,
+) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, false, true, Some(unix_mode))
 }
 
 /// Writes `data` to `path` atomically, creating missing parent directories on
@@ -161,7 +190,7 @@ pub(crate) fn write_atomic_bytes_with_sync(
     data: &[u8],
     sync: bool,
 ) -> Result<(), StorageError> {
-    write_atomic_bytes_with_options(path, data, sync, true)
+    write_atomic_bytes_with_options(path, data, sync, true, None)
 }
 
 /// Writes `data` to `path` atomically assuming its parent directory already
@@ -172,7 +201,7 @@ pub(crate) fn write_atomic_bytes_in_existing_dir(
     data: &[u8],
     sync: bool,
 ) -> Result<(), StorageError> {
-    write_atomic_bytes_with_options(path, data, sync, false)
+    write_atomic_bytes_with_options(path, data, sync, false, None)
 }
 
 #[cfg(test)]
@@ -332,5 +361,24 @@ mod tests {
             |blocked| write_atomic_bytes_nosync(blocked, b"data"),
             "failed nosync write must clean its temp file",
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_bytes_nosync_mode_enforces_0600_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join("ipc-session.json");
+        write_atomic_bytes_nosync_mode(&target, br#"{"token":"secret"}"#, 0o600)
+            .expect("atomic 0600 write");
+
+        let meta = std::fs::symlink_metadata(&target).expect("stat target");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read(&target).expect("read back"),
+            br#"{"token":"secret"}"#
+        );
+        assert_no_syki_tmp_leftovers(dir.path(), "temp files must not survive");
     }
 }

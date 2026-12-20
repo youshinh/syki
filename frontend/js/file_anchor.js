@@ -113,6 +113,74 @@
     return BLOCKED_EXECUTABLE_EXTENSIONS.has(ext);
   }
 
+  function decodeUriComponentSafe(str) {
+    try { return decodeURIComponent(str); } catch (e) { return str; }
+  }
+
+  // Splits a raw local link target into { filePath, query, fragment } BEFORE URI decoding,
+  // decodes file:// URLs (Windows and POSIX) and percent-encoded paths, and applies
+  // isUnsafeLocalPath + isBlockedExecutablePath checks.
+  function parseLocalLinkTarget(rawTarget, opts) {
+    const allowExecutable = !!(opts && opts.allowExecutable);
+    const trimmed = String(rawTarget == null ? '' : rawTarget).trim();
+    if (!trimmed) {
+      return { ok: false, filePath: '', query: '', fragment: '', error: 'network or unsafe path is not allowed', blockedReason: 'unsafe' };
+    }
+    if (trimmed.indexOf('\0') !== -1 || isNetworkPath(trimmed)) {
+      return { ok: false, filePath: '', query: '', fragment: '', error: 'network or device path is not allowed', blockedReason: 'unsafe' };
+    }
+    if (/^file:\/\/[\\/]{2}/i.test(trimmed)) {
+      return { ok: false, filePath: '', query: '', fragment: '', error: 'network or device path is not allowed', blockedReason: 'unsafe' };
+    }
+
+    let pathPart = trimmed;
+    let rawFragment = '';
+    const hashIdx = pathPart.indexOf('#');
+    if (hashIdx !== -1) {
+      rawFragment = pathPart.slice(hashIdx + 1);
+      pathPart = pathPart.slice(0, hashIdx);
+    }
+    let query = '';
+    const queryIdx = pathPart.indexOf('?');
+    if (queryIdx !== -1) {
+      query = pathPart.slice(queryIdx + 1);
+      pathPart = pathPart.slice(0, queryIdx);
+    }
+
+    const fragment = rawFragment ? decodeUriComponentSafe(rawFragment) : '';
+    let filePath = pathPart;
+
+    if (/^file:\/\/\//i.test(filePath)) {
+      const decoded = decodeUriComponentSafe(filePath.slice(8));
+      if (!decoded || /^[a-zA-Z]:[\\/]/.test(decoded) || /^[\\/]/.test(decoded)) {
+        filePath = decoded;
+      } else {
+        filePath = '/' + decoded;
+      }
+    } else if (/^file:\/\/localhost[\\/]/i.test(filePath)) {
+      const decoded = decodeUriComponentSafe(filePath.slice(17));
+      if (!decoded || /^[a-zA-Z]:[\\/]/.test(decoded) || /^[\\/]/.test(decoded)) {
+        filePath = decoded;
+      } else {
+        filePath = '/' + decoded;
+      }
+    } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(filePath)) {
+      filePath = decodeUriComponentSafe(filePath.slice(7));
+    } else if (/^file:\/\//i.test(filePath)) {
+      return { ok: false, filePath: '', query: query, fragment: fragment, error: 'network path is not allowed', blockedReason: 'unsafe' };
+    } else {
+      filePath = decodeUriComponentSafe(filePath);
+    }
+
+    if (isUnsafeLocalPath(filePath)) {
+      return { ok: false, filePath: filePath, query: query, fragment: fragment, error: 'network or unsafe path is not allowed', blockedReason: 'unsafe' };
+    }
+    if (!allowExecutable && isBlockedExecutablePath(filePath)) {
+      return { ok: false, filePath: filePath, query: query, fragment: fragment, error: 'executable or script file cannot be opened directly', blockedReason: 'executable' };
+    }
+    return { ok: true, filePath: filePath, query: query, fragment: fragment, error: '', blockedReason: '' };
+  }
+
   // Bare web addresses in running text. ASCII only: a URL written right before Japanese text
   // ("https://example.com/aです") must not swallow the text after it.
   const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#@!$&*+,;=%]+/g;
@@ -492,31 +560,12 @@
 
   async function openOrReveal(target, wantOpen, bridge, editor) {
     try {
-      let cleanTarget = String(target || '').trim();
-      if (/^file:\/\/[\\/]{2}/i.test(cleanTarget)) {
-        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or device path is not allowed' });
+      const parsed = parseLocalLinkTarget(target, { allowExecutable: !wantOpen });
+      if (!parsed.ok) {
+        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: parsed.error });
         return;
       }
-      if (/^file:\/\/\//i.test(cleanTarget)) {
-        try { cleanTarget = decodeURIComponent(cleanTarget.slice(8)); } catch (e) { cleanTarget = cleanTarget.slice(8); }
-      } else if (/^file:\/\/localhost[\\/]/i.test(cleanTarget)) {
-        try { cleanTarget = decodeURIComponent(cleanTarget.slice(17)); } catch (e) { cleanTarget = cleanTarget.slice(17); }
-      } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(cleanTarget)) {
-        try { cleanTarget = decodeURIComponent(cleanTarget.slice(7)); } catch (e) { cleanTarget = cleanTarget.slice(7); }
-      } else if (/^file:\/\//i.test(cleanTarget)) {
-        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network path is not allowed' });
-        return;
-      } else {
-        try { cleanTarget = decodeURIComponent(cleanTarget); } catch (e) { /* leave as-is */ }
-      }
-      if (isUnsafeLocalPath(cleanTarget)) {
-        toast(bridge, wantOpen ? 'fanchorOpenFailed' : 'fanchorRevealFailed', { error: 'network or unsafe path is not allowed' });
-        return;
-      }
-      if (wantOpen && isBlockedExecutablePath(cleanTarget)) {
-        toast(bridge, 'fanchorOpenFailed', { error: 'executable or script file cannot be opened directly' });
-        return;
-      }
+      const cleanTarget = parsed.filePath;
       const noteDir = await noteDirOf(bridge, editor);
       const isWinAbs = /^[a-zA-Z]:[\\/]/.test(cleanTarget);
       const isUnixAbs = cleanTarget.startsWith('/');
@@ -1567,6 +1616,8 @@
     archivePaths: archivePaths,
     stripHistoryLinks: stripHistoryLinks,
     isUnsafeLocalPath: isUnsafeLocalPath,
+    isBlockedExecutablePath: isBlockedExecutablePath,
+    parseLocalLinkTarget: parseLocalLinkTarget,
     scanLinks: scanLinks,
     segmentText: segmentText,
     // Refresh the link underlines of an editor (or of both, without an argument) once typing pauses;
@@ -1602,6 +1653,7 @@
       isNetworkPath: isNetworkPath,
       isUnsafeLocalPath: isUnsafeLocalPath,
       isBlockedExecutablePath: isBlockedExecutablePath,
+      parseLocalLinkTarget: parseLocalLinkTarget,
       handleEditorClick: handleEditorClick,
       checkHover: checkHover,
       checkHoverLegacy: checkHoverLegacy,

@@ -815,11 +815,6 @@ pub fn stop_decision_server() {
     SIDECAR.stop();
 }
 
-/// Stops the managed `syki-decision` sidecar process asynchronously without blocking the caller.
-pub fn stop_decision_server_async() {
-    SIDECAR.stop_async();
-}
-
 /// Reaps the managed `syki-decision` sidecar asynchronously on tray hide and detach when no lease is active.
 pub fn reap_decision_server_if_idle_async() {
     let _ = SIDECAR.reap_if_idle_async();
