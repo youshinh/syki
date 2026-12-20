@@ -1093,7 +1093,7 @@
   const statLlmText = document.getElementById('stat-llm-text');
   const statMessage = document.getElementById('stat-message');
   const floatingToast = document.getElementById('floating-toast');
-  const btnHeaderOverflow = document.getElementById('btn-header-overflow') || document.getElementById('btn-header-more');
+  const btnHeaderOverflow = document.getElementById('btn-header-overflow');
   const headerOverflowUpdateBadge = document.getElementById('header-overflow-update-badge');
   const headerOverflowMenu = document.getElementById('header-overflow-menu');
   const statOverflowBtn = document.getElementById('stat-overflow-btn');
@@ -6917,22 +6917,29 @@
       });
   }
 
+  let lastPrimaryPreviewRenderPromise = Promise.resolve();
+  let lastSecondaryPreviewRenderPromise = Promise.resolve();
+
   async function renderPreview() {
     clearPreviewFindHighlights();
     flushActiveImageDrawings(previewPane);
     const activeTab = getActiveTab();
     const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
-    if (isTableDocument(tabPath)) {
-      await ensureTablePreviewLibrary();
-      if (window.TablePreview) {
-        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
-        previewPaneTabId = null;
-        window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
-        return;
+    const renderTask = (async () => {
+      if (isTableDocument(tabPath)) {
+        await ensureTablePreviewLibrary();
+        if (window.TablePreview) {
+          if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
+          previewPaneTabId = null;
+          window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
+          return;
+        }
       }
-    }
-    await ensureRendererLibraries();
-    renderMarkdownContentTo(editorEl.value, previewPane, activeTab);
+      await ensureRendererLibraries();
+      renderMarkdownContentTo(editorEl.value, previewPane, activeTab);
+    })();
+    lastPrimaryPreviewRenderPromise = renderTask;
+    return renderTask;
   }
 
   async function renderSecondaryPreview() {
@@ -6942,16 +6949,20 @@
     if (!secTab) return;
     if (typeof syncTabContent === 'function') syncTabContent(secTab);
     const tabPath = secTab.path || secTab.title || '';
-    if (isTableDocument(tabPath)) {
-      await ensureTablePreviewLibrary();
-      if (window.TablePreview) {
-        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
-        window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
-        return;
+    const renderTask = (async () => {
+      if (isTableDocument(tabPath)) {
+        await ensureTablePreviewLibrary();
+        if (window.TablePreview) {
+          if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
+          window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
+          return;
+        }
       }
-    }
-    await ensureRendererLibraries();
-    renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
+      await ensureRendererLibraries();
+      renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
+    })();
+    lastSecondaryPreviewRenderPromise = renderTask;
+    return renderTask;
   }
 
   function isUnsafePreviewLocalPath(p) {
@@ -6968,8 +6979,39 @@
     return false;
   }
 
+  function isPreviewNotePath(filePath) {
+    return /\.(md|markdown|mdown|mkd|mkdn|mdx|txt|text|csv|tsv)$/i.test(String(filePath || '').trim());
+  }
+
+  function showPreviewLinkError(detail) {
+    if (typeof showMessage !== 'function') return;
+    const msg = typeof t === 'function'
+      ? t('fanchorOpenFailed', { error: detail })
+      : `Could not open the file: ${detail}`;
+    showMessage(msg, 4000, { important: true });
+  }
+
+  async function parsePreviewLocalLink(rawHref) {
+    if (!(window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') && typeof ensureFeature === 'function') {
+      try {
+        await ensureFeature('editorTools');
+      } catch (err) {
+        /* fall through to fail-closed check */
+      }
+    }
+    if (window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') {
+      return window.FileAnchor.parseLocalLinkTarget(rawHref);
+    }
+    const trimmed = String(rawHref || '').trim();
+    if (!trimmed || /^file:\/\//i.test(trimmed) || isUnsafePreviewLocalPath(trimmed)) {
+      return { ok: false, filePath: '', query: '', fragment: '', error: 'network or unsafe path is not allowed', blockedReason: 'unsafe' };
+    }
+    return { ok: true, filePath: trimmed, query: '', fragment: '', error: '', blockedReason: '' };
+  }
+
   // Intercept all in-preview link clicks to prevent in-webview navigation
   const boundPreviewLinkPanes = new WeakSet();
+  let previewLinkNavGen = 0;
   function bindPreviewLinkInterceptor(pane) {
     if (!pane || boundPreviewLinkPanes.has(pane)) return;
     boundPreviewLinkPanes.add(pane);
@@ -6995,57 +7037,147 @@
           return;
         }
 
-        // Local or relative file link: parse file:// URLs with the same rules as file_anchor.js
-        // and reject UNC/device/NUL/ADS paths before touching readFileByPath or openExternal.
-        let targetPath = trimmedHref;
-        if (/^file:\/\/[\\/]{2}/i.test(targetPath)) {
+        // Local or relative file link: delegate parsing and safety validation to file_anchor.js.
+        const parsed = await parsePreviewLocalLink(trimmedHref);
+        if (!parsed.ok) {
+          showPreviewLinkError(parsed.error || 'network or unsafe path is not allowed');
           return;
         }
-        if (/^file:\/\/\//i.test(targetPath)) {
-          try { targetPath = decodeURIComponent(targetPath.slice(8)); } catch (err) { targetPath = targetPath.slice(8); }
-        } else if (/^file:\/\/localhost[\\/]/i.test(targetPath)) {
-          try { targetPath = decodeURIComponent(targetPath.slice(17)); } catch (err) { targetPath = targetPath.slice(17); }
-        } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(targetPath)) {
-          try { targetPath = decodeURIComponent(targetPath.slice(7)); } catch (err) { targetPath = targetPath.slice(7); }
-        } else if (/^file:\/\//i.test(targetPath)) {
-          return;
-        } else {
-          try { targetPath = decodeURIComponent(targetPath); } catch (err) { /* leave as-is */ }
-        }
-        if (isUnsafePreviewLocalPath(targetPath)) {
-          return;
-        }
-        // If relative path and clicked pane's tab has a file path, resolve against that tab's folder
+
+        const cleanPath = parsed.filePath;
+        const fragment = parsed.fragment;
         const curTab = typeof getTab === 'function'
           ? (pane === secondaryPreviewPane
             ? (getTab(secondaryTabId) || getActiveTab())
             : getTab(activeTabId))
           : getActiveTab();
-        if (curTab && curTab.path && !targetPath.includes(':') && !targetPath.startsWith('/') && !targetPath.startsWith('\\')) {
-          const sep = curTab.path.includes('\\') ? '\\' : '/';
-          const dir = curTab.path.substring(0, curTab.path.lastIndexOf(sep));
-          if (dir) {
-            targetPath = dir + sep + targetPath.replace(/[\\/]/g, sep);
+
+        let noteDir = '';
+        let pathSep = '/';
+        if (curTab && curTab.path) {
+          pathSep = curTab.path.includes('\\') ? '\\' : '/';
+          const lastSep = curTab.path.lastIndexOf(pathSep);
+          if (lastSep > 0) {
+            noteDir = curTab.path.substring(0, lastSep);
+          } else if (lastSep === 0) {
+            noteDir = pathSep;
           }
         }
-        if (isUnsafePreviewLocalPath(targetPath)) {
+
+        const isWinAbs = /^[a-zA-Z]:[\\/]/.test(cleanPath);
+        const isUnixAbs = cleanPath.startsWith('/');
+        const isRelative = !isWinAbs && !isUnixAbs && !cleanPath.startsWith('\\');
+        if (isRelative && noteDir && isUnsafePreviewLocalPath(noteDir)) {
+          showPreviewLinkError('network or unsafe path is not allowed');
           return;
         }
 
-        if (window.backend && window.backend.readFileByPath) {
-          try {
-            const res = await window.backend.readFileByPath(targetPath);
-            if (res) {
-              createTab(res.title || targetPath.split(/[\\/]/).pop(), res.content, res.path || targetPath, res.encoding);
-              return;
+        if (!isPreviewNotePath(cleanPath)) {
+          if (window.backend && typeof window.backend.openPath === 'function') {
+            try {
+              await window.backend.openPath(cleanPath, noteDir);
+            } catch (err) {
+              showPreviewLinkError(String((err && err.message) || err));
             }
-          } catch (err) {
-            console.warn('Failed to open local link in syki:', err);
+          } else {
+            showPreviewLinkError('openPath is unavailable');
+          }
+          return;
+        }
+
+        let targetPath = cleanPath;
+        if (isRelative && noteDir) {
+          targetPath = (noteDir === pathSep ? pathSep : noteDir + pathSep) + cleanPath.replace(/[\\/]/g, pathSep);
+        }
+        if (isUnsafePreviewLocalPath(targetPath)) {
+          showPreviewLinkError('network or unsafe path is not allowed');
+          return;
+        }
+
+        if (!window.backend || typeof window.backend.readFileByPath !== 'function') {
+          showPreviewLinkError(typeof t === 'function' ? t('errCodeFileNotFound') : 'File not found.');
+          return;
+        }
+
+        const clickGen = ++previewLinkNavGen;
+        let res = null;
+        try {
+          res = await window.backend.readFileByPath(targetPath);
+        } catch (err) {
+          console.warn('Failed to open local link in syki:', err);
+          showPreviewLinkError(String((err && err.message) || err));
+          return;
+        }
+        if (!res) {
+          showPreviewLinkError(typeof t === 'function' ? t('errCodeFileNotFound') : 'File not found.');
+          return;
+        }
+        if (clickGen !== previewLinkNavGen) return;
+
+        const openedTab = createTab(res.title || targetPath.split(/[\\/]/).pop(), res.content, res.path || targetPath, res.encoding);
+        if (!fragment) return;
+
+        const isSecondaryTarget = pane === secondaryPreviewPane;
+        const targetPane = isSecondaryTarget ? secondaryPreviewPane : previewPane;
+        const targetTabId = openedTab && openedTab.id ? openedTab.id : null;
+
+        try {
+          const renderPromise = isSecondaryTarget
+            ? (typeof lastSecondaryPreviewRenderPromise !== 'undefined' ? lastSecondaryPreviewRenderPromise : null)
+            : (typeof lastPrimaryPreviewRenderPromise !== 'undefined' ? lastPrimaryPreviewRenderPromise : null);
+          if (renderPromise) {
+            await renderPromise;
+          }
+        } catch (err) {
+          /* ignore render errors before anchor lookup */
+        }
+
+        if (clickGen !== previewLinkNavGen) return;
+        if (targetTabId) {
+          if (isSecondaryTarget) {
+            if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return;
+          } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
+            return;
           }
         }
-        // Fallback for missing backend or file error
-        if (window.backend && window.backend.openExternal) {
-          window.backend.openExternal(rawHref);
+        if (isSecondaryTarget) {
+          if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode !== 'preview') return;
+        } else if (typeof isPreviewMode !== 'undefined' && !isPreviewMode) {
+          return;
+        }
+
+        const scrolled = typeof scrollPreviewToAnchor === 'function'
+          ? scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: true })
+          : false;
+        if (scrolled && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            if (clickGen !== previewLinkNavGen) return;
+            if (targetTabId) {
+              if (isSecondaryTarget) {
+                if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return;
+              } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
+                return;
+              }
+            }
+            if (typeof scrollPreviewToAnchor === 'function') {
+              scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: false });
+            }
+          });
+        }
+        if (!scrolled) {
+          if (targetPane) {
+            if (typeof targetPane.scrollTo === 'function') {
+              targetPane.scrollTo({ top: 0, behavior: 'auto' });
+            } else {
+              targetPane.scrollTop = 0;
+            }
+          }
+          if (typeof showMessage === 'function') {
+            const notice = typeof t === 'function'
+              ? t('previewAnchorNotFound', { anchor: fragment })
+              : `Heading #${fragment} was not found`;
+            showMessage(notice, 3000);
+          }
         }
       }
     });
@@ -15198,7 +15330,7 @@
           onText: () => { if (cliBarFade && cliBarFade.markTyped) cliBarFade.markTyped(); }
         });
       }
-      window.__barVoiceHandle = (reqId, text, err) => barVoice.handleResult(reqId, text, err);
+      window.__barVoiceHandle = (reqId, text, err, noSpeech) => barVoice.handleResult(reqId, text, err, noSpeech);
       window.__barVoiceBusy = () => barVoice.busy();
     }
     if (window.VoiceInput && window.VoiceInput.onStateChange) {
@@ -21511,7 +21643,6 @@ OUTPUT FORMAT:
       clearShortcutParseCache: () => clearShortcutParseCache(),
       updateShortcutLabels: () => updateShortcutLabels(),
       refreshSendToStatus: () => refreshSendToStatus(),
-      refreshFileTypesStatus: () => refreshFileTypesStatus(),
       refreshPluginsHub: () => refreshPluginsHub(),
       refreshPiiFilterLocalUi: () => refreshPiiFilterLocalUi(),
       syncPiiMaskSettingsUi: () => syncPiiMaskSettingsUi(),
@@ -21572,10 +21703,6 @@ OUTPUT FORMAT:
       // Windows/Linux: normalize Cmd -> Ctrl, Option -> Alt
       return parts.map(p => (p === 'Cmd' || p === 'Command') ? 'Ctrl' : (p === 'Option' ? 'Alt' : normalizeKey(p))).join('+');
     }
-  }
-
-  function getShortcutDisplay(key, fallback) {
-    return formatShortcutForDisplay((config.shortcuts && config.shortcuts[key]) || fallback || '');
   }
 
   // A palette description's "{sc}" is the action's CURRENT binding; an unassigned action drops the empty "()".
@@ -22439,33 +22566,6 @@ OUTPUT FORMAT:
     } catch (e) {
       if (badge) badge.textContent = t('sendToStatusNotInstalled');
     }
-  }
-
-  // Text file types (Windows): syki in "Open with" and in Default apps (filetypes_windows.go). Only where the binding exists.
-  const hasFileTypesBackend = !!(window.backend && window.backend.fileTypesStatus);
-
-  async function refreshFileTypesStatus() {
-    if (!hasFileTypesBackend) return;
-    const badge = document.getElementById('filetypes-status-badge');
-    const btnRegister = document.getElementById('btn-register-filetypes');
-    const btnUnregister = document.getElementById('btn-unregister-filetypes');
-    let state = 'no';
-    try { state = await window.backend.fileTypesStatus(); } catch (e) { state = 'no'; }
-    if (badge) badge.textContent = t(state === 'yes' ? 'fileTypesStatusYes' : (state === 'moved' ? 'fileTypesStatusMoved' : 'fileTypesStatusNo'));
-    if (btnRegister) btnRegister.classList.toggle('hidden', state === 'yes');
-    if (btnUnregister) btnUnregister.classList.toggle('hidden', state === 'no');
-  }
-
-  async function runFileTypesAction(action, doneKey) {
-    const hint = document.getElementById('filetypes-result-hint');
-    if (!window.backend || !window.backend[action]) return;
-    try {
-      await window.backend[action]();
-      if (hint) hint.textContent = doneKey ? t(doneKey) : '';
-    } catch (e) {
-      if (hint) hint.textContent = t('fileTypesFailed', { err: goErr((e && e.message) || e) });
-    }
-    refreshFileTypesStatus();
   }
 
   // Settings Dialog
@@ -25010,13 +25110,6 @@ OUTPUT FORMAT:
       });
     }
 
-    const fileTypesCard = document.getElementById('filetypes-card');
-    if (!hasFileTypesBackend && fileTypesCard) fileTypesCard.classList.add('hidden');
-    const btnRegisterFileTypes = document.getElementById('btn-register-filetypes');
-    if (btnRegisterFileTypes) btnRegisterFileTypes.addEventListener('click', () => runFileTypesAction('registerFileTypes', 'fileTypesRegisteredNote'));
-    const btnUnregisterFileTypes = document.getElementById('btn-unregister-filetypes');
-    if (btnUnregisterFileTypes) btnUnregisterFileTypes.addEventListener('click', () => runFileTypesAction('unregisterFileTypes', ''));
-
     bindGhostLocalButtons();
     bindDecisionLocalButtons();
     bindLiteLocalButtons();
@@ -27230,9 +27323,19 @@ OUTPUT FORMAT:
       hideVoiceBanner('setup');
       await openSettings('media');
       setTimeout(() => {
-        const installBtn = document.getElementById('btn-speech-rt-install') || document.getElementById('btn-speech-batch-install');
-        if (installBtn && !installBtn.disabled && !installBtn.classList.contains('hidden')) {
-          installBtn.click();
+        const candidates = [
+          { btn: document.getElementById('btn-speech-model-install-rt'), panel: document.getElementById('speech-whisper-rt') },
+          { btn: document.getElementById('btn-speech-model-install-bt'), panel: document.getElementById('speech-whisper-bt') }
+        ];
+        const target = candidates.find(({ btn, panel }) => {
+          if (!btn || btn.disabled || btn.classList.contains('hidden')) return false;
+          if (panel && panel.classList.contains('hidden')) return false;
+          if (typeof btn.closest === 'function' && btn.closest('.hidden')) return false;
+          if (typeof btn.checkVisibility === 'function' && !btn.checkVisibility()) return false;
+          return true;
+        });
+        if (target) {
+          target.btn.click();
         }
       }, 120);
     };

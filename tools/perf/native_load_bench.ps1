@@ -129,12 +129,111 @@ function Wait-PerfEvent(
   }
 }
 
-function Stop-GuiAndWait($proc) {
+function Get-RemainingGuiProcessIds([int]$rootPid, [hashtable]$trackedPids, [string]$dataDir) {
+  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, CommandLine)
+  $byParent = @{}
+  $aliveSet = @{}
+  foreach ($p in $procs) {
+    if ($null -eq $p) { continue }
+    $procId = [int]$p.ProcessId
+    if ($procId -le 0) { continue }
+    $parentPid = [int]$p.ParentProcessId
+    $aliveSet[$procId] = $true
+    if (-not $byParent.ContainsKey($parentPid)) { $byParent[$parentPid] = @() }
+    $byParent[$parentPid] += $procId
+  }
+
+  $queue = [System.Collections.Queue]::new()
+  $visited = @{}
+  if ($rootPid -gt 0) {
+    $queue.Enqueue($rootPid)
+  }
+  foreach ($knownPid in @($trackedPids.Keys)) {
+    $knownInt = [int]$knownPid
+    if ($knownInt -gt 0) {
+      $queue.Enqueue($knownInt)
+    }
+  }
+
+  $normalizedDataDir = if ([string]::IsNullOrWhiteSpace($dataDir)) { '' } else { $dataDir.TrimEnd('\', '/') }
+  if (-not [string]::IsNullOrEmpty($normalizedDataDir)) {
+    foreach ($p in $procs) {
+      if ($null -eq $p) { continue }
+      $procId = [int]$p.ProcessId
+      if ($procId -le 0 -or $procId -eq $PID) { continue }
+      $cmd = [string]$p.CommandLine
+      if (-not [string]::IsNullOrEmpty($cmd) -and $cmd.IndexOf($normalizedDataDir, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+        $queue.Enqueue($procId)
+      }
+    }
+  }
+
+  $remaining = @()
+  while ($queue.Count -gt 0) {
+    $cur = [int]$queue.Dequeue()
+    if ($cur -le 0 -or $cur -eq $PID -or $visited.ContainsKey($cur)) { continue }
+    $visited[$cur] = $true
+    $trackedPids[$cur] = $true
+    if ($aliveSet.ContainsKey($cur)) {
+      $remaining += $cur
+    }
+    if ($byParent.ContainsKey($cur)) {
+      foreach ($childPid in $byParent[$cur]) {
+        if (-not $visited.ContainsKey($childPid)) {
+          $queue.Enqueue($childPid)
+        }
+      }
+    }
+  }
+  return @($remaining)
+}
+
+function Stop-GuiAndWait($proc, [string]$dataDir = $tmpData, [int]$timeoutMs = 5000) {
   if ($null -eq $proc) { return }
-  Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-  try {
-    [void]$proc.WaitForExit(5000)
-  } catch {}
+  $rootPid = [int]$proc.Id
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $trackedPids = @{}
+  if ($rootPid -gt 0) {
+    $trackedPids[$rootPid] = $true
+  }
+
+  # Snapshot the full process tree and any $tmpData-referencing processes before killing root.
+  $remaining = @(Get-RemainingGuiProcessIds $rootPid $trackedPids $dataDir)
+  Stop-Process -Id $rootPid -Force -ErrorAction SilentlyContinue
+  foreach ($procId in $remaining) {
+    if ($procId -ne $rootPid) {
+      Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+    }
+  }
+
+  while ($sw.ElapsedMilliseconds -lt $timeoutMs) {
+    $rootExited = $true
+    try {
+      $proc.Refresh()
+      $rootExited = $proc.HasExited
+    } catch {
+      $rootExited = $true
+    }
+
+    $remaining = @(Get-RemainingGuiProcessIds $rootPid $trackedPids $dataDir)
+    if ($rootExited -and $remaining.Count -eq 0) {
+      return
+    }
+
+    foreach ($procId in $remaining) {
+      Stop-Process -Id $procId -Force -ErrorAction SilentlyContinue
+    }
+
+    $remMs = [int]($timeoutMs - $sw.ElapsedMilliseconds)
+    if ($remMs -le 0) { break }
+    if (-not $rootExited) {
+      try {
+        [void]$proc.WaitForExit([Math]::Min(50, $remMs))
+      } catch {}
+    } else {
+      Start-Sleep -Milliseconds ([Math]::Min(50, $remMs))
+    }
+  }
 }
 
 function Invoke-CliUi([string]$phase, [string]$subcmd) {
@@ -204,7 +303,22 @@ try {
   Stop-GuiAndWait $guiProc
   $guiProc = $null
 
-  # 2. Warm-profile app_ready (3 runs, keep the 3rd running)
+  # 2. Warm-profile app_ready (1 discarded warmup + 3 measured runs, keep the 3rd running)
+  [void]$evAppReady.Reset()
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $guiProc = Start-Process -FilePath $gui -PassThru
+  $warmWarmup = Wait-PerfEvent $evAppReady $guiProc 15000 'warm_warmup' $sw
+  if ($warmWarmup.status -eq 'exited' -and $null -eq $processFailure) {
+    $processFailure = [ordered]@{
+      phase = $warmWarmup.phase
+      status = $warmWarmup.status
+      exitCode = $warmWarmup.exitCode
+      exitCodeHex = $warmWarmup.exitCodeHex
+    }
+  }
+  Stop-GuiAndWait $guiProc
+  $guiProc = $null
+
   $warmRuns = @()
   $warmStatus = 'ready'
   for ($i = 0; $i -lt 3; $i++) {
@@ -398,7 +512,7 @@ try {
   }
   $jsonText
 } finally {
-  if ($guiProc -and -not $guiProc.HasExited) {
+  if ($guiProc) {
     Stop-GuiAndWait $guiProc
   }
   if ($evAppReady) { $evAppReady.Dispose() }
