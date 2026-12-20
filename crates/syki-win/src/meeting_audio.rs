@@ -701,7 +701,7 @@ fn emit_meeting_fault(
             topic: "meeting:fault".to_string(),
             payload: syki_core::voice_error::build_meeting_fault_payload(
                 fault.stream.as_str(),
-                &fault.hresult_hex(),
+                fault.hresult_hex().as_deref(),
                 &fault.error,
                 loopback_live,
                 microphone_live,

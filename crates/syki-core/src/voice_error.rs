@@ -429,7 +429,7 @@ pub fn build_voice_result_payload(
 /// Builds a backward-compatible, redacted `meeting:fault` JSON payload with a structured `errorCode`.
 pub fn build_meeting_fault_payload(
     stream: &str,
-    hresult: &str,
+    hresult: Option<&str>,
     error: &str,
     loopback_live: bool,
     microphone_live: bool,
@@ -611,13 +611,14 @@ mod tests {
     fn build_meeting_fault_payload_sets_code_and_redacts_multiline_error() {
         let degraded = build_meeting_fault_payload(
             "microphone",
-            "0x88890004",
+            Some("0x88890004"),
             "device invalidated\nwith sk-proj1234567890abcdef",
             true,
             false,
             false,
             true,
         );
+        assert_eq!(degraded["hresult"], json!("0x88890004"));
         assert_eq!(degraded["errorCode"], MEETING_STREAM_DEGRADED);
         assert_eq!(degraded["degraded"], json!(true));
         assert_eq!(degraded["stopped"], json!(false));
@@ -627,13 +628,14 @@ mod tests {
 
         let stopped = build_meeting_fault_payload(
             "loopback",
-            "0x88890004",
+            None,
             "all devices disconnected",
             false,
             false,
             true,
             true,
         );
+        assert_eq!(stopped["hresult"], Value::Null);
         assert_eq!(stopped["errorCode"], MEETING_STREAM_STOPPED);
         assert_eq!(stopped["degraded"], json!(false));
         assert_eq!(stopped["stopped"], json!(true));
