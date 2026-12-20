@@ -1943,6 +1943,41 @@ export function checkFrontendTestHelperContract(repoRoot) {
   };
 }
 
+const MAX_INDEX_SYNC_SCRIPTS = 34;
+const MAX_INDEX_SCRIPT_BYTES = 2_150_000;
+
+function checkFrontendStartupBudget(repoRoot) {
+  const indexPath = path.join(repoRoot, 'frontend', 'index.html');
+  if (!fs.existsSync(indexPath)) {
+    return { ok: false, status: 'fail', detail: 'missing frontend/index.html' };
+  }
+  const html = fs.readFileSync(indexPath, 'utf8');
+  const scriptRe = /<script\b([^>]*)src=["']([^"']+)["'][^>]*>/gi;
+  let syncCount = 0;
+  let totalBytes = 0;
+  let m;
+  while ((m = scriptRe.exec(html))) {
+    const attrs = m[1] || '';
+    const rawSrc = (m[2] || '').split('?')[0];
+    if (!/\b(?:defer|async)\b/i.test(attrs)) syncCount += 1;
+    const assetPath = path.join(repoRoot, 'frontend', rawSrc);
+    if (fs.existsSync(assetPath)) {
+      totalBytes += fs.statSync(assetPath).size;
+    }
+  }
+  const problems = [];
+  if (syncCount > MAX_INDEX_SYNC_SCRIPTS) {
+    problems.push(`sync <script> count ${syncCount} > ${MAX_INDEX_SYNC_SCRIPTS} (defer new scripts into /__boot_deferred.js or lazy load)`);
+  }
+  if (totalBytes > MAX_INDEX_SCRIPT_BYTES) {
+    problems.push(`startup JS total ${totalBytes} bytes > ${MAX_INDEX_SCRIPT_BYTES} bytes`);
+  }
+  if (problems.length > 0) {
+    return { ok: false, status: 'fail', detail: problems.join('; ') };
+  }
+  return { ok: true, status: 'pass', detail: `${syncCount}/${MAX_INDEX_SYNC_SCRIPTS} sync <script> tag(s), ${totalBytes}/${MAX_INDEX_SCRIPT_BYTES} bytes` };
+}
+
 export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
   const checks = {
     'prune.deleted_js_files': checkDeletedJsFiles(repoRoot),
@@ -1955,6 +1990,7 @@ export function runStaticChecks(repoRoot = DEFAULT_ROOT) {
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.modal_tokens': checkModalTokenContract(repoRoot),
     'frontend.html_assets_resolve': checkHtmlAssetsResolve(repoRoot),
+    'frontend.startup_budget': checkFrontendStartupBudget(repoRoot),
     'frontend.js_referenced': checkFrontendJsReferences(repoRoot),
     'frontend.asset_manifest': checkFrontendAssetManifest(repoRoot),
     'frontend.html_div_balance': checkHtmlDivBalance(repoRoot),
