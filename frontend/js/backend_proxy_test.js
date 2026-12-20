@@ -301,6 +301,72 @@ async function run() {
     backendNoHook.__dispose();
   }
 
+  // 10b. host:flushSession with hide:true and valid token awaits __sykiBeforeQuit and posts __host_hide_ack
+  {
+    const wv = makeMockWebView();
+    let resolveFlush;
+    const targetWindow = {
+      __sykiBeforeQuit() {
+        return new Promise((resolve) => {
+          resolveFlush = resolve;
+        });
+      }
+    };
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow });
+
+    // Hide flush with valid positive integer token waits for async flush before posting __host_hide_ack.
+    wv.emit({ topic: 'host:flushSession', payload: { hide: true, token: 42 } });
+    assert.deepStrictEqual(wv.sent, [], 'hide ack must not be sent before flush resolves');
+    resolveFlush();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wv.sent, [{ __host_hide_ack: true, token: 42 }]);
+
+    // Malformed hide payload (missing or non-positive token) must not emit __host_hide_ack.
+    wv.sent.length = 0;
+    wv.emit({ topic: 'host:flushSession', payload: { hide: true } });
+    resolveFlush();
+    await new Promise((r) => setImmediate(r));
+    wv.emit({ topic: 'host:flushSession', payload: { hide: true, token: 0 } });
+    resolveFlush();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wv.sent, []);
+    backend.__dispose();
+
+    // Rejection, synchronous throw, or missing __sykiBeforeQuit still posts __host_hide_ack.
+    const wvErr = makeMockWebView();
+    const backendErr = createPostMessageBackendProxy({
+      webview: wvErr,
+      targetWindow: {
+        __sykiBeforeQuit() {
+          return Promise.reject(new Error('hide flush failed'));
+        }
+      }
+    });
+    wvErr.emit({ topic: 'host:flushSession', payload: { hide: true, token: 7 } });
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wvErr.sent, [{ __host_hide_ack: true, token: 7 }]);
+    backendErr.__dispose();
+
+    const wvThrow = makeMockWebView();
+    const backendThrow = createPostMessageBackendProxy({
+      webview: wvThrow,
+      targetWindow: {
+        __sykiBeforeQuit() {
+          throw new Error('sync boom');
+        }
+      }
+    });
+    wvThrow.emit({ topic: 'host:flushSession', payload: { hide: true, token: 8 } });
+    assert.deepStrictEqual(wvThrow.sent, [{ __host_hide_ack: true, token: 8 }]);
+    backendThrow.__dispose();
+
+    const wvNoHook = makeMockWebView();
+    const backendNoHook = createPostMessageBackendProxy({ webview: wvNoHook, targetWindow: {} });
+    wvNoHook.emit({ topic: 'host:flushSession', payload: { hide: true, token: 9 } });
+    assert.deepStrictEqual(wvNoHook.sent, [{ __host_hide_ack: true, token: 9 }]);
+    backendNoHook.__dispose();
+  }
+
   // 10. semantic:idleProgress and semantic:idleComplete route to targetWindow.__onSemanticIdleProgress
   {
     const wv = makeMockWebView();

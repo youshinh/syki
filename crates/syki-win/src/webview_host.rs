@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
@@ -84,6 +84,7 @@ const WM_APP_CLOSE_ACK: u32 = WM_APP + 8;
 const WM_APP_CONTROLLER_READY: u32 = WM_APP + 9;
 const WM_APP_POST_WAKE: u32 = WM_APP + 10;
 const WM_APP_ENV_READY: u32 = WM_APP + 11;
+const WM_APP_HIDE_ACK: u32 = WM_APP + 12;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -155,12 +156,15 @@ const PREWARM_QUICK_CAPTURE_DELAY_MS: u32 = 800;
 const TIMER_CLOSE_COMMIT: usize = 4;
 const TIMER_DETACH_TRIM: usize = 5;
 const DETACH_TRIM_DELAY_MS: u32 = 250;
+const TIMER_HIDE_SUSPEND: usize = 6;
 
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
 
 const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
 const MAX_CLOSE_COMMIT_MS: u32 = 1500;
+const DEFAULT_HIDE_COMMIT_MS: u32 = 1500;
+const MAX_HIDE_COMMIT_MS: u32 = 1500;
 
 /// Outcome of requesting a graceful two-phase window close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,6 +232,140 @@ fn is_close_ack_message(raw_json: &str) -> bool {
         .ok()
         .and_then(|v| v.get("__host_close_ack").and_then(|flag| flag.as_bool()))
         .unwrap_or(false)
+}
+
+fn parse_hide_ack_token(raw_json: &str) -> Option<u64> {
+    if !raw_json.contains("__host_hide_ack") {
+        return None;
+    }
+    let v = serde_json::from_str::<serde_json::Value>(raw_json).ok()?;
+    if v.get("__host_hide_ack").and_then(|flag| flag.as_bool()) != Some(true) {
+        return None;
+    }
+    let token = v.get("token").and_then(|t| t.as_u64())?;
+    if token == 0 {
+        return None;
+    }
+    Some(token)
+}
+
+/// Outcome of requesting a tray hide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HideDecision {
+    /// Window is already closing; exit supersedes hide.
+    IgnoreClosing,
+    /// Canvas is already suspended; keep window hidden without re-flushing.
+    AlreadySuspended,
+    /// A hide-save handshake is already in flight; keep waiting for its confirmation.
+    AlreadyPending,
+    /// Hide the desktop window immediately, post `host:flushSession` with `{"hide":true,"token":token}`,
+    /// and arm `TIMER_HIDE_SUSPEND` to defer suspension until confirmation or timeout.
+    StartFlush { token: u64 },
+    /// No live frontend to flush (detached or not yet ready); suspend immediately.
+    SuspendNow,
+}
+
+/// Coordinates deferred hide-save suspension and monotonic suspend generations
+/// so delayed hide acks or stale `TrySuspend` callbacks never disrupt an active window.
+struct HideSuspendCoordinator {
+    next_token: AtomicU64,
+    pending_token: AtomicU64,
+    suspend_generation: Arc<AtomicU64>,
+    timeout_ms: u32,
+}
+
+impl HideSuspendCoordinator {
+    fn new(timeout_ms: u32) -> Self {
+        Self {
+            next_token: AtomicU64::new(1),
+            pending_token: AtomicU64::new(0),
+            suspend_generation: Arc::new(AtomicU64::new(0)),
+            timeout_ms: timeout_ms.clamp(100, MAX_HIDE_COMMIT_MS),
+        }
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+
+    #[cfg(test)]
+    fn pending_token(&self) -> Option<u64> {
+        let t = self.pending_token.load(Ordering::Acquire);
+        if t == 0 {
+            None
+        } else {
+            Some(t)
+        }
+    }
+
+    fn suspend_generation_handle(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.suspend_generation)
+    }
+
+    fn advance_suspend_generation(&self) -> u64 {
+        self.suspend_generation.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn begin(
+        &self,
+        is_closing: bool,
+        has_webview: bool,
+        frontend_ready: bool,
+        canvas_state: CanvasState,
+    ) -> HideDecision {
+        if is_closing {
+            return HideDecision::IgnoreClosing;
+        }
+        if canvas_state == CanvasState::Suspended {
+            return HideDecision::AlreadySuspended;
+        }
+        if self.pending_token.load(Ordering::Acquire) != 0 {
+            return HideDecision::AlreadyPending;
+        }
+        if !has_webview || !frontend_ready {
+            return HideDecision::SuspendNow;
+        }
+        let mut token = self.next_token.fetch_add(1, Ordering::AcqRel);
+        if token == 0 {
+            token = self.next_token.fetch_add(1, Ordering::AcqRel);
+        }
+        if self
+            .pending_token
+            .compare_exchange(0, token, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return HideDecision::AlreadyPending;
+        }
+        self.advance_suspend_generation();
+        HideDecision::StartFlush { token }
+    }
+
+    /// Consumes a matching hide-save confirmation token; returns `true` only when
+    /// `token` matches the currently active hide-save request.
+    fn complete_ack(&self, token: u64) -> bool {
+        if token == 0 {
+            return false;
+        }
+        self.pending_token
+            .compare_exchange(token, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Consumes a pending hide-save request on fallback timeout expiration.
+    fn complete_timeout(&self) -> bool {
+        self.pending_token.swap(0, Ordering::AcqRel) != 0
+    }
+
+    /// Cancels any pending hide-save request and advances the suspend generation
+    /// so stale `TrySuspendCompletedHandler` callbacks cannot trim memory after wake/close.
+    fn cancel(&self) -> bool {
+        self.advance_suspend_generation();
+        self.pending_token.swap(0, Ordering::AcqRel) != 0
+    }
+}
+
+fn should_run_suspend_completion(current_gen: u64, expected_gen: u64) -> bool {
+    current_gen == expected_gen
 }
 
 struct DevToolsRequest {
@@ -1715,6 +1853,7 @@ struct WindowState {
     idle_detach_ms: u32,
     detach_commit_ms: u32,
     close_handshake: CloseHandshake,
+    hide_suspend: HideSuspendCoordinator,
     detach_guard: Option<DetachGuard>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
     task_guard: ActiveTaskGuard,
@@ -3083,19 +3222,32 @@ fn suspend_webview_low_memory(
     wv3: Option<&ICoreWebView2_3>,
     wv19: Option<&ICoreWebView2_19>,
     t0: std::time::Instant,
+    suspend_generation: Arc<AtomicU64>,
+    expected_gen: u64,
 ) {
     set_webview_memory_low(wv19, true);
     if let Some(wv3) = wv3 {
+        let gen_cb = Arc::clone(&suspend_generation);
         let handler = TrySuspendCompletedHandler::create(Box::new(move |_hr, _is_suspended| {
-            trim_working_set_async();
-            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+            if should_run_suspend_completion(gen_cb.load(Ordering::Acquire), expected_gen) {
+                trim_working_set_async();
+                write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+            }
             Ok(())
         }));
-        if unsafe { wv3.TrySuspend(&handler) }.is_err() {
+        if unsafe { wv3.TrySuspend(&handler) }.is_err()
+            && should_run_suspend_completion(
+                suspend_generation.load(Ordering::Acquire),
+                expected_gen,
+            )
+        {
             trim_working_set_async();
             write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
         }
-    } else {
+    } else if should_run_suspend_completion(
+        suspend_generation.load(Ordering::Acquire),
+        expected_gen,
+    ) {
         trim_working_set_async();
         write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
     }
@@ -3187,46 +3339,162 @@ fn reap_local_ai_sidecars_on_hide() {
     crate::lite_sidecar::reap_lite_server_if_idle_async();
 }
 
-fn hide_and_suspend_window(hwnd: HWND, state: Option<&WindowState>) {
+fn commit_hide_suspend(hwnd: HWND, state: &WindowState, t0: std::time::Instant) {
+    if state.close_handshake.is_closing() {
+        return;
+    }
+    unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+    }
+    state.canvas.borrow_mut().suspend();
+    if state.webview.borrow().is_some() {
+        let wv3 = state.webview_3.borrow().clone();
+        let wv19 = state.webview_19.borrow().clone();
+        state.webview_memory_low.set(true);
+        let expected_gen = state.hide_suspend.advance_suspend_generation();
+        let gen_handle = state.hide_suspend.suspend_generation_handle();
+        suspend_webview_low_memory(wv3.as_ref(), wv19.as_ref(), t0, gen_handle, expected_gen);
+    } else {
+        state.webview_memory_low.set(false);
+        trim_working_set_async();
+        write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+    }
+    if state.idle_detach_ms > 0 {
+        unsafe {
+            let _ = SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
+        }
+    }
+}
+
+fn begin_hide_to_tray(hwnd: HWND, state: Option<&WindowState>) {
     let t0 = std::time::Instant::now();
+    let Some(state) = state else {
+        let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
+        reap_local_ai_sidecars_on_hide();
+        write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+        return;
+    };
+    if state.close_handshake.is_closing() {
+        return;
+    }
     let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
     reap_local_ai_sidecars_on_hide();
-    if let Some(state) = state {
-        state.preload.set_visible(false);
-        state.early_input.borrow_mut().clear();
-        state.canvas.borrow_mut().suspend();
-        if let Some(ctrl) = state.controller.borrow().as_ref() {
-            let _ = unsafe { ctrl.SetIsVisible(false) };
+    state.preload.set_visible(false);
+    state.early_input.borrow_mut().clear();
+    if let Some(ctrl) = state.controller.borrow().as_ref() {
+        let _ = unsafe { ctrl.SetIsVisible(false) };
+    }
+
+    let wv_opt = state.webview.borrow().clone();
+    let canvas_state = state.canvas.borrow().state();
+    match state.hide_suspend.begin(
+        state.close_handshake.is_closing(),
+        wv_opt.is_some(),
+        state.frontend_ready.is_ready(),
+        canvas_state,
+    ) {
+        HideDecision::IgnoreClosing
+        | HideDecision::AlreadySuspended
+        | HideDecision::AlreadyPending => {}
+        HideDecision::SuspendNow => {
+            commit_hide_suspend(hwnd, state, t0);
         }
-        if state.webview.borrow().is_some() {
-            let wv3 = state.webview_3.borrow().clone();
-            let wv19 = state.webview_19.borrow().clone();
-            state.webview_memory_low.set(true);
-            suspend_webview_low_memory(wv3.as_ref(), wv19.as_ref(), t0);
-        } else {
-            state.webview_memory_low.set(false);
-            trim_working_set_async();
-            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
-        }
-        if state.idle_detach_ms > 0 {
+        HideDecision::StartFlush { token } => {
             unsafe {
-                let _ = SetTimer(Some(hwnd), TIMER_IDLE_DETACH, state.idle_detach_ms, None);
+                let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+                let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+            }
+            let Some(wv) = wv_opt else {
+                let _ = state.hide_suspend.complete_ack(token);
+                commit_hide_suspend(hwnd, state, t0);
+                write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+                return;
+            };
+            let flush_json = format!(
+                r#"{{"topic":"host:flushSession","payload":{{"hide":true,"token":{token}}}}}"#
+            );
+            let flush_w = CoTaskMemPWSTR::from(flush_json.as_str());
+            if unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) }.is_err() {
+                if state.hide_suspend.complete_ack(token) {
+                    commit_hide_suspend(hwnd, state, t0);
+                }
+            } else {
+                unsafe {
+                    let _ = SetTimer(
+                        Some(hwnd),
+                        TIMER_HIDE_SUSPEND,
+                        state.hide_suspend.timeout_ms(),
+                        None,
+                    );
+                }
             }
         }
     }
     write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GracefulCloseOutcome {
+    AlreadyClosing,
+    DestroyedImmediately,
+    FlushStarted { resumed: bool },
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_graceful_close_step(
+    close_handshake: &CloseHandshake,
+    hide_suspend: &HideSuspendCoordinator,
+    has_webview: bool,
+    canvas: &mut CanvasHostState,
+    webview_memory_low: &Cell<bool>,
+    on_kill_timers: impl FnOnce(),
+    on_resume_webview: impl FnOnce(),
+    on_post_flush_close: impl FnOnce() -> bool,
+    on_arm_close_timer: impl FnOnce(u32),
+    on_destroy_now: impl FnOnce(),
+) -> GracefulCloseOutcome {
+    match close_handshake.begin(has_webview) {
+        CloseDecision::AlreadyClosing => GracefulCloseOutcome::AlreadyClosing,
+        CloseDecision::DestroyNow => {
+            hide_suspend.cancel();
+            on_kill_timers();
+            on_destroy_now();
+            GracefulCloseOutcome::DestroyedImmediately
+        }
+        CloseDecision::StartFlush => {
+            hide_suspend.cancel();
+            on_kill_timers();
+            let prev_canvas = canvas.wake();
+            let was_low = webview_memory_low.replace(false);
+            let resumed = prev_canvas == CanvasState::Suspended || was_low;
+            if resumed {
+                on_resume_webview();
+            }
+            if !on_post_flush_close() {
+                if close_handshake.complete() {
+                    on_destroy_now();
+                }
+                return GracefulCloseOutcome::DestroyedImmediately;
+            }
+            on_arm_close_timer(close_handshake.timeout_ms());
+            GracefulCloseOutcome::FlushStarted { resumed }
+        }
+    }
+}
+
 fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     if let Some(st) = state {
+        st.hide_suspend.cancel();
         if !st.close_handshake.complete() {
             return;
         }
     }
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
+        let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+        let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
         let _ = DestroyWindow(hwnd);
     }
 }
@@ -3240,39 +3508,40 @@ fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     };
 
     let wv_opt = st.webview.borrow().clone();
-    match st.close_handshake.begin(wv_opt.is_some()) {
-        CloseDecision::AlreadyClosing => {}
-        CloseDecision::DestroyNow => unsafe {
+    let wv3_opt = st.webview_3.borrow().clone();
+    let wv19_opt = st.webview_19.borrow().clone();
+    let mut canvas = st.canvas.borrow_mut();
+    run_graceful_close_step(
+        &st.close_handshake,
+        &st.hide_suspend,
+        wv_opt.is_some(),
+        &mut canvas,
+        &st.webview_memory_low,
+        || unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
             let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
             let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
-            let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
-            let _ = DestroyWindow(hwnd);
+            let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
         },
-        CloseDecision::StartFlush => {
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
-                let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
-            }
-            let Some(wv) = wv_opt else {
-                complete_graceful_close(hwnd, Some(st));
-                return;
+        || {
+            resume_webview(wv3_opt.as_ref(), wv19_opt.as_ref());
+        },
+        || {
+            let Some(wv) = wv_opt.as_ref() else {
+                return false;
             };
             let flush_w =
                 CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{"close":true}}"#);
-            if unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) }.is_err() {
-                complete_graceful_close(hwnd, Some(st));
-                return;
-            }
-            unsafe {
-                let _ = SetTimer(
-                    Some(hwnd),
-                    TIMER_CLOSE_COMMIT,
-                    st.close_handshake.timeout_ms(),
-                    None,
-                );
-            }
-        }
-    }
+            unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) }.is_ok()
+        },
+        |timeout_ms| unsafe {
+            let _ = SetTimer(Some(hwnd), TIMER_CLOSE_COMMIT, timeout_ms, None);
+        },
+        || unsafe {
+            let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
+            let _ = DestroyWindow(hwnd);
+        },
+    );
 }
 
 fn should_focus_webview_on_navigate(visible: bool, frontend_ready: bool) -> bool {
@@ -3820,6 +4089,15 @@ fn finish_attach_webview_controller(
                         );
                         return Ok(());
                     }
+                    if let Some(token) = parse_hide_ack_token(&raw_json) {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                            WM_APP_HIDE_ACK,
+                            WPARAM(token as usize),
+                            LPARAM(0),
+                        );
+                        return Ok(());
+                    }
                     if raw_json.contains("\"__perf_trace\"") {
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
@@ -3915,6 +4193,7 @@ fn finish_attach_webview_controller(
 
 fn cancel_detach_timers(hwnd: HWND) {
     unsafe {
+        let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -4286,6 +4565,7 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
+                state.hide_suspend.cancel();
                 let prev_canvas = state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
@@ -4379,6 +4659,7 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
+                state.hide_suspend.cancel();
                 let has_webview = state.webview.borrow().is_some();
                 let mut canvas = state.canvas.borrow_mut();
                 let action = run_ensure_attached_step(
@@ -4417,6 +4698,14 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 if w_param.0 == TIMER_CLOSE_COMMIT {
                     complete_graceful_close(hwnd, Some(state));
+                } else if w_param.0 == TIMER_HIDE_SUSPEND {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                    }
+                    if !state.close_handshake.is_closing() && state.hide_suspend.complete_timeout()
+                    {
+                        commit_hide_suspend(hwnd, state, std::time::Instant::now());
+                    }
                 } else if w_param.0 == TIMER_IDLE_DETACH {
                     unsafe {
                         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
@@ -4433,6 +4722,7 @@ extern "system" fn host_wnd_proc(
                         wv_opt.is_some(),
                         state.idle_detach_ms,
                         || {
+                            state.hide_suspend.advance_suspend_generation();
                             state.webview_memory_low.set(false);
                             resume_webview(wv3_opt.as_ref(), wv19_opt.as_ref());
                         },
@@ -4478,10 +4768,14 @@ extern "system" fn host_wnd_proc(
                             let suspend_t0 = std::time::Instant::now();
                             state.canvas.borrow_mut().suspend();
                             state.webview_memory_low.set(true);
+                            let expected_gen = state.hide_suspend.advance_suspend_generation();
+                            let gen_handle = state.hide_suspend.suspend_generation_handle();
                             suspend_webview_low_memory(
                                 wv3_opt.as_ref(),
                                 wv19_opt.as_ref(),
                                 suspend_t0,
+                                gen_handle,
+                                expected_gen,
                             );
                         },
                         || unsafe {
@@ -4490,6 +4784,10 @@ extern "system" fn host_wnd_proc(
                         },
                         || {
                             let detach_t0 = std::time::Instant::now();
+                            state.hide_suspend.cancel();
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                            }
                             state.preload.invalidate();
                             state.nav_ready.store(false, Ordering::Release);
                             state.frontend_ready.set_ready(false);
@@ -4590,7 +4888,7 @@ extern "system" fn host_wnd_proc(
                     } else {
                         None
                     };
-                    hide_and_suspend_window(hwnd, state);
+                    begin_hide_to_tray(hwnd, state);
                 }
                 WIN_CMD_FORCE_QUIT => {
                     let state = if !ptr.is_null() {
@@ -4739,6 +5037,17 @@ extern "system" fn host_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_APP_HIDE_ACK => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                let token = w_param.0 as u64;
+                if !state.close_handshake.is_closing() && state.hide_suspend.complete_ack(token) {
+                    commit_hide_suspend(hwnd, state, std::time::Instant::now());
+                }
+            }
+            LRESULT(0)
+        }
         WM_CLOSE => {
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             let state_opt = if !ptr.is_null() {
@@ -4748,12 +5057,7 @@ extern "system" fn host_wnd_proc(
             };
             if let Some(state) = state_opt {
                 if state.tray_resident.load(Ordering::Acquire) {
-                    if let Some(wv) = state.webview.borrow().as_ref() {
-                        let flush_w =
-                            CoTaskMemPWSTR::from(r#"{"topic":"host:flushSession","payload":{}}"#);
-                        let _ = unsafe { wv.PostWebMessageAsJson(*flush_w.as_ref().as_pcwstr()) };
-                    }
-                    hide_and_suspend_window(hwnd, Some(state));
+                    begin_hide_to_tray(hwnd, Some(state));
                     return LRESULT(0);
                 }
             }
@@ -4762,6 +5066,11 @@ extern "system" fn host_wnd_proc(
         }
         WM_DESTROY => {
             unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
+                let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
+                let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
+                let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
                 let _ = KillTimer(Some(hwnd), TIMER_PREWARM_QUICK_CAPTURE);
             }
             remove_tray_icon(hwnd);
@@ -4865,6 +5174,12 @@ pub fn run_webview_host_with_handle(
         .and_then(|v| v.as_u64())
         .map(|ms| ms.clamp(100, MAX_CLOSE_COMMIT_MS as u64) as u32)
         .unwrap_or(DEFAULT_CLOSE_COMMIT_MS);
+    let hide_commit_ms = perf_params
+        .as_ref()
+        .and_then(|v| v.pointer("/webview/hideCommitMs"))
+        .and_then(|v| v.as_u64())
+        .map(|ms| ms.clamp(100, MAX_HIDE_COMMIT_MS as u64) as u32)
+        .unwrap_or(DEFAULT_HIDE_COMMIT_MS);
     let data_dir = config
         .user_data_dir
         .parent()
@@ -4936,6 +5251,7 @@ pub fn run_webview_host_with_handle(
         idle_detach_ms,
         detach_commit_ms,
         close_handshake: CloseHandshake::new(close_commit_ms),
+        hide_suspend: HideSuspendCoordinator::new(hide_commit_ms),
         detach_guard: Some(detach_guard_fn),
         on_detach: Arc::clone(&on_detach),
         task_guard,
@@ -7437,12 +7753,289 @@ mod tests {
     }
 
     #[test]
+    fn hide_ack_message_parser_recognizes_valid_tokenized_ack_only() {
+        assert_eq!(
+            parse_hide_ack_token(r#"{"__host_hide_ack":true,"token":1}"#),
+            Some(1)
+        );
+        assert_eq!(
+            parse_hide_ack_token(r#"{"__host_hide_ack":true,"token":42}"#),
+            Some(42)
+        );
+        assert_eq!(
+            parse_hide_ack_token(r#"{"__host_hide_ack":true,"token":0}"#),
+            None
+        );
+        assert_eq!(
+            parse_hide_ack_token(r#"{"__host_hide_ack":false,"token":7}"#),
+            None
+        );
+        assert_eq!(parse_hide_ack_token(r#"{"__host_hide_ack":true}"#), None);
+        assert_eq!(parse_hide_ack_token(r#"{"__host_close_ack":true}"#), None);
+        assert_eq!(parse_hide_ack_token("{not-json"), None);
+    }
+
+    #[test]
+    fn hide_suspend_coordinator_handles_ack_timeout_restore_and_stale_tokens() {
+        // 1) Normal hide-save -> matching token ack completes suspension; duplicate ack is ignored.
+        let coord = HideSuspendCoordinator::new(9999);
+        assert_eq!(
+            coord.timeout_ms(),
+            MAX_HIDE_COMMIT_MS,
+            "hide timeout must be clamped to <= 1500 ms"
+        );
+        let d1 = coord.begin(false, true, true, CanvasState::Attached);
+        let HideDecision::StartFlush { token: t1 } = d1 else {
+            panic!("expected StartFlush, got {d1:?}");
+        };
+        assert_eq!(coord.pending_token(), Some(t1));
+        assert_eq!(
+            coord.begin(false, true, true, CanvasState::Attached),
+            HideDecision::AlreadyPending
+        );
+        assert!(!coord.complete_ack(t1 + 99), "wrong token must be ignored");
+        assert!(coord.complete_ack(t1), "matching token must complete");
+        assert_eq!(coord.pending_token(), None);
+        assert!(!coord.complete_ack(t1), "duplicate ack must be ignored");
+        assert!(
+            !coord.complete_timeout(),
+            "timeout after ack must be ignored"
+        );
+
+        // 2) Fallback timeout completes pending hide-save; late ack after timeout is ignored.
+        let d2 = coord.begin(false, true, true, CanvasState::Attached);
+        let HideDecision::StartFlush { token: t2 } = d2 else {
+            panic!("expected StartFlush, got {d2:?}");
+        };
+        assert!(t2 > t1);
+        assert!(coord.complete_timeout());
+        assert_eq!(coord.pending_token(), None);
+        assert!(
+            !coord.complete_ack(t2),
+            "late ack after timeout must be ignored"
+        );
+
+        // 3) Restore mid-hide cancels pending suspension and ignores late ack & timeout;
+        //    subsequent hide gets a fresh token and rejects the delayed token from the earlier hide.
+        let d3 = coord.begin(false, true, true, CanvasState::Attached);
+        let HideDecision::StartFlush { token: t3 } = d3 else {
+            panic!("expected StartFlush, got {d3:?}");
+        };
+        assert!(coord.cancel(), "restore must cancel pending hide-save");
+        assert_eq!(coord.pending_token(), None);
+        assert!(!coord.complete_ack(t3), "late ack after restore ignored");
+        assert!(
+            !coord.complete_timeout(),
+            "late timeout after restore ignored"
+        );
+
+        let d4 = coord.begin(false, true, true, CanvasState::Attached);
+        let HideDecision::StartFlush { token: t4 } = d4 else {
+            panic!("expected StartFlush, got {d4:?}");
+        };
+        assert!(t4 > t3);
+        assert!(
+            !coord.complete_ack(t3),
+            "delayed token from earlier hide must not suspend newer hide"
+        );
+        assert_eq!(coord.pending_token(), Some(t4));
+        assert!(coord.complete_ack(t4));
+
+        // 4) Closing / already suspended / detached or unready webview edge cases.
+        assert_eq!(
+            coord.begin(true, true, true, CanvasState::Attached),
+            HideDecision::IgnoreClosing
+        );
+        assert_eq!(
+            coord.begin(false, true, true, CanvasState::Suspended),
+            HideDecision::AlreadySuspended
+        );
+        assert_eq!(
+            coord.begin(false, false, false, CanvasState::Detached),
+            HideDecision::SuspendNow
+        );
+        assert_eq!(
+            coord.begin(false, true, false, CanvasState::Attached),
+            HideDecision::SuspendNow
+        );
+    }
+
+    #[test]
+    fn graceful_close_wakes_suspended_webview_and_supersedes_pending_hide() {
+        // 1) Exit while suspended: wakes canvas, clears low-memory flag, resumes strictly before
+        //    posting host:flushSession, and invalidates stale TrySuspend callbacks.
+        let close_hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let hide_coord = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
+        let mut canvas = CanvasHostState::new();
+        assert!(canvas.suspend());
+        let mem_low = Cell::new(true);
+        let stale_gen = hide_coord.advance_suspend_generation();
+        let gen_handle = hide_coord.suspend_generation_handle();
+        let events = RefCell::new(Vec::new());
+
+        let outcome = run_graceful_close_step(
+            &close_hs,
+            &hide_coord,
+            true,
+            &mut canvas,
+            &mem_low,
+            || events.borrow_mut().push("kill_timers"),
+            || events.borrow_mut().push("resume_webview"),
+            || {
+                events.borrow_mut().push("post_flush_close");
+                true
+            },
+            |_| events.borrow_mut().push("arm_close_timer"),
+            || events.borrow_mut().push("destroy_now"),
+        );
+
+        assert_eq!(
+            outcome,
+            GracefulCloseOutcome::FlushStarted { resumed: true }
+        );
+        assert_eq!(canvas.state(), CanvasState::Attached);
+        assert!(!mem_low.get());
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                "kill_timers",
+                "resume_webview",
+                "post_flush_close",
+                "arm_close_timer"
+            ]
+        );
+        assert!(
+            !should_run_suspend_completion(gen_handle.load(Ordering::Acquire), stale_gen),
+            "stale TrySuspend callback from before exit must be skipped"
+        );
+
+        // Duplicate exit request while closing is idempotent.
+        events.borrow_mut().clear();
+        let dup = run_graceful_close_step(
+            &close_hs,
+            &hide_coord,
+            true,
+            &mut canvas,
+            &mem_low,
+            || events.borrow_mut().push("kill_timers"),
+            || events.borrow_mut().push("resume_webview"),
+            || true,
+            |_| events.borrow_mut().push("arm_close_timer"),
+            || events.borrow_mut().push("destroy_now"),
+        );
+        assert_eq!(dup, GracefulCloseOutcome::AlreadyClosing);
+        assert!(events.borrow().is_empty());
+
+        // 2) Exit during in-flight hide-save: cancels pending hide token so late hide ack
+        //    and timeout cannot suspend, and starts close flush without unnecessary Resume.
+        let close_hs2 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let hide_coord2 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
+        let mut canvas2 = CanvasHostState::new();
+        let mem_low2 = Cell::new(false);
+        let HideDecision::StartFlush { token } =
+            hide_coord2.begin(false, true, true, canvas2.state())
+        else {
+            panic!("expected pending hide-save");
+        };
+        events.borrow_mut().clear();
+
+        let outcome2 = run_graceful_close_step(
+            &close_hs2,
+            &hide_coord2,
+            true,
+            &mut canvas2,
+            &mem_low2,
+            || events.borrow_mut().push("kill_timers"),
+            || events.borrow_mut().push("resume_webview"),
+            || {
+                events.borrow_mut().push("post_flush_close");
+                true
+            },
+            |_| events.borrow_mut().push("arm_close_timer"),
+            || events.borrow_mut().push("destroy_now"),
+        );
+
+        assert_eq!(
+            outcome2,
+            GracefulCloseOutcome::FlushStarted { resumed: false }
+        );
+        assert_eq!(hide_coord2.pending_token(), None);
+        assert!(
+            !hide_coord2.complete_ack(token),
+            "late hide ack during exit must be ignored"
+        );
+        assert!(
+            !hide_coord2.complete_timeout(),
+            "late hide timeout during exit must be ignored"
+        );
+        assert_eq!(
+            *events.borrow(),
+            vec!["kill_timers", "post_flush_close", "arm_close_timer"]
+        );
+
+        // 3) Exit when PostWebMessageAsJson fails destroys immediately without stalling.
+        let close_hs3 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let hide_coord3 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
+        let mut canvas3 = CanvasHostState::new();
+        assert!(canvas3.suspend());
+        let mem_low3 = Cell::new(true);
+        events.borrow_mut().clear();
+
+        let outcome3 = run_graceful_close_step(
+            &close_hs3,
+            &hide_coord3,
+            true,
+            &mut canvas3,
+            &mem_low3,
+            || events.borrow_mut().push("kill_timers"),
+            || events.borrow_mut().push("resume_webview"),
+            || {
+                events.borrow_mut().push("post_flush_close_err");
+                false
+            },
+            |_| events.borrow_mut().push("arm_close_timer"),
+            || events.borrow_mut().push("destroy_now"),
+        );
+
+        assert_eq!(outcome3, GracefulCloseOutcome::DestroyedImmediately);
+        assert_eq!(
+            *events.borrow(),
+            vec![
+                "kill_timers",
+                "resume_webview",
+                "post_flush_close_err",
+                "destroy_now"
+            ]
+        );
+    }
+
+    #[test]
+    fn stale_suspend_completion_callback_is_skipped_after_wake() {
+        let coord = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
+        let gen_handle = coord.suspend_generation_handle();
+        let expected_gen = coord.advance_suspend_generation();
+        assert!(should_run_suspend_completion(
+            gen_handle.load(Ordering::Acquire),
+            expected_gen
+        ));
+
+        // Waking (WM_APP_ACTIVATE / WM_APP_ENSURE_ATTACHED) calls cancel(), advancing generation.
+        let _ = coord.cancel();
+        assert!(
+            !should_run_suspend_completion(gen_handle.load(Ordering::Acquire), expected_gen),
+            "stale TrySuspend callback after wake must not trim working set"
+        );
+    }
+
+    #[test]
     fn host_timer_ids_are_distinct_and_nonzero() {
         let ids = [
             TIMER_IDLE_DETACH,
             TIMER_DETACH_COMMIT,
             TIMER_PREWARM_QUICK_CAPTURE,
             TIMER_CLOSE_COMMIT,
+            TIMER_DETACH_TRIM,
+            TIMER_HIDE_SUSPEND,
         ];
         for (i, &id) in ids.iter().enumerate() {
             assert_ne!(id, 0, "Win32 timer ID at index {i} must be non-zero");
