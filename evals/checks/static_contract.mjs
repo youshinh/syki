@@ -580,8 +580,8 @@ export function checkUnusedCssTokens(repoRoot) {
 const Z_INDEX_TIER_ORDER = [
   '--z-chrome',
   '--z-floating',
-  '--z-modal',
   '--z-popover',
+  '--z-modal',
   '--z-toast',
   '--z-critical',
 ];
@@ -592,6 +592,8 @@ const Z_INDEX_KEYWORDS = new Set(['auto', 'inherit', 'initial', 'unset', 'revert
 const EXPECTED_OVERLAY_TIERS = [
   { selector: '.find-replace-bar', tier: '--z-floating' },
   { selector: '.inline-prompt-bar', tier: '--z-floating' },
+  { selector: '.syki-plugin-panel-host', tier: '--z-floating' },
+  { selector: '.skip-link:focus-visible', aboveTier: '--z-floating', belowTier: '--z-popover' },
   { selector: '.modal-backdrop', tier: '--z-modal' },
   { selector: '.quick-pick-modal', tier: '--z-modal' },
   { selector: '#context-menu', tier: '--z-popover' },
@@ -606,7 +608,7 @@ const EXPECTED_OVERLAY_TIERS = [
   { selector: '.tab-list-panel', tier: '--z-popover' },
   { selector: '.chrome-overflow-popover', tier: '--z-popover' },
   { selector: '.mermaid-style-popover', tier: '--z-popover' },
-  { selector: '.context-submenu', aboveTier: '--z-popover', belowTier: '--z-toast' },
+  { selector: '.context-submenu', aboveTier: '--z-popover', belowTier: '--z-modal' },
   { selector: '.drop-overlay', tier: '--z-critical' },
 ];
 

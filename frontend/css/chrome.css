@@ -67,7 +67,7 @@
 }
 
 .skip-link:focus-visible {
-  z-index: calc(var(--z-chrome) + 50);
+  z-index: calc(var(--z-floating) + 50);
   opacity: 1;
   pointer-events: auto;
 }
@@ -206,7 +206,7 @@ body[data-bars="glass"] #status-bar {
 
 /* Everything that was placed "under the header" is placed under the bar. */
 .preview-print-btn {
-  top: calc(var(--ov-top) + 5px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + 5px);
 }
 
 .find-replace-bar {
@@ -214,7 +214,7 @@ body[data-bars="glass"] #status-bar {
 }
 
 .inline-prompt-bar {
-  top: calc(var(--ov-top) + var(--panel-top, 16px));
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--panel-top, 16px));
 }
 
 .inline-prompt-bar.panel-dock-bottom {
@@ -232,7 +232,7 @@ body[data-view="agent"] .inline-prompt-bar:not(.panel-dock-bottom) {
 }
 
 body.dark-theme {
-  --panel-modal-top: calc(var(--ov-top) + 15px);
+  --panel-modal-top: calc(var(--ov-inset-top, var(--ov-top)) + 15px);
 }
 
 .status-ai-pop,

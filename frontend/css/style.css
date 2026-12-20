@@ -2474,7 +2474,7 @@ body:not([data-view="side"]) #btn-secondary-sync {
   position: absolute;
   top: calc(100% + 6px);
   right: 0;
-  z-index: var(--z-popover, 2000);
+  z-index: var(--z-popover, 500);
   width: 296px;
   max-width: calc(100vw - 24px);
   padding: 10px 12px;

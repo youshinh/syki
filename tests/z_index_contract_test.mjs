@@ -20,8 +20,8 @@ const SAMPLE_TOKENS_CSS = `
 :root {
   --z-chrome: 100;
   --z-floating: 250;
+  --z-popover: 500;
   --z-modal: 1000;
-  --z-popover: 2000;
   --z-toast: 9500;
   --z-critical: 10000;
 }
@@ -43,14 +43,17 @@ const SAMPLE_TOKENS_CSS = `
   const good = parseZIndexTokens(SAMPLE_TOKENS_CSS);
   assert.deepEqual(good.errors, []);
   assert.equal(good.tokens.get('--z-chrome'), 100);
+  assert.equal(good.tokens.get('--z-popover'), 500);
+  assert.equal(good.tokens.get('--z-modal'), 1000);
+  assert.ok(good.tokens.get('--z-popover') < good.tokens.get('--z-modal'), '--z-popover must sit strictly below --z-modal');
   assert.equal(good.tokens.get('--z-critical'), 10000);
 
   const inverted = parseZIndexTokens(`
     :root {
       --z-chrome: 100;
       --z-floating: 250;
-      --z-modal: 2000;
-      --z-popover: 1000;
+      --z-popover: 2000;
+      --z-modal: 1000;
       --z-toast: 9500;
       --z-critical: 10000;
     }
@@ -63,9 +66,9 @@ const SAMPLE_TOKENS_CSS = `
   const { tokens } = parseZIndexTokens(SAMPLE_TOKENS_CSS);
   for (const okVal of [
     '-1', '0', '1', '35', '49', 'auto', 'inherit',
-    'var(--z-chrome)', 'var(--z-floating)', 'var(--z-modal)',
-    'var(--z-popover)', 'var(--z-popover, 2000)', 'var(--z-toast)', 'var(--z-critical)',
-    'calc(var(--z-chrome) + 1)', 'calc(var(--z-chrome) + 50)', 'calc(var(--z-popover) + 10)',
+    'var(--z-chrome)', 'var(--z-floating)', 'var(--z-popover)',
+    'var(--z-popover, 500)', 'var(--z-modal)', 'var(--z-toast)', 'var(--z-critical)',
+    'calc(var(--z-chrome) + 1)', 'calc(var(--z-floating) + 50)', 'calc(var(--z-popover) + 10)',
   ]) {
     const res = evaluateZIndexValue(okVal, tokens);
     assert.equal(res.ok, true, `expected "${okVal}" to pass, got: ${res.reason}`);
@@ -73,7 +76,7 @@ const SAMPLE_TOKENS_CSS = `
 
   for (const badVal of [
     '50', '60', '65', '101', '1200', '9999', '10020',
-    'var(--z-unknown)', 'var(--z-popover, 1500)',
+    'var(--z-unknown)', 'var(--z-popover, 2000)',
     'calc(var(--z-popover) - 500)',
     'calc(var(--z-popover) + 500)',
     'calc(var(--z-modal) + 1000)',
@@ -147,6 +150,22 @@ const SAMPLE_TOKENS_CSS = `
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+}
+
+// 7. Real repo checks: skip-link > --z-floating, plugin panel host has positioning & --z-floating, and top-tab overlays anchor to --ov-inset-top.
+{
+  const tokensCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'css', 'tokens.css'), 'utf8');
+  const chromeCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'css', 'chrome.css'), 'utf8');
+  const panelsCss = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'css', 'panels.css'), 'utf8');
+  const { tokens } = parseZIndexTokens(tokensCss);
+
+  assert.ok(tokens.get('--z-popover') < tokens.get('--z-modal'), 'repo --z-popover must be < --z-modal');
+  assert.match(chromeCss, /\.skip-link:focus-visible\s*\{[^}]*z-index:\s*calc\(var\(--z-floating\)\s*\+\s*50\)/);
+  assert.match(chromeCss, /\.preview-print-btn\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*5px\)/);
+  assert.match(chromeCss, /\.inline-prompt-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--panel-top,\s*16px\)\)/);
+  assert.match(chromeCss, /--panel-modal-top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*15px\)/);
+  assert.match(panelsCss, /\.voice-inline-banner\s*\{[^}]*top:\s*var\(--ov-inset-top,\s*var\(--ov-top\)\)/);
+  assert.match(panelsCss, /\.syki-plugin-panel-host\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-floating\)/s);
 }
 
 console.log('z_index_contract_test.mjs: all assertions passed');
