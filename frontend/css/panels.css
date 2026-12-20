@@ -287,7 +287,7 @@
 /* Pending Voice Recovery Bar (AAA) */
 .voice-recovery-bar {
   position: fixed;
-  top: calc(var(--ov-top) + 46px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + 46px);
   left: 50%;
   transform: translateX(-50%);
   width: min(720px, calc(100% - 32px));

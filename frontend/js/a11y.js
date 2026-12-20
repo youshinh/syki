@@ -504,6 +504,76 @@
     return !!(e && (e.isComposing || e.keyCode === 229));
   }
 
+  function containsNode(parent, node) {
+    return !!(parent && node && typeof parent.contains === 'function' && parent.contains(node));
+  }
+
+  function canFocusNode(node, doc) {
+    if (!node || (doc && node === doc.body)) return false;
+    if (node.disabled || node.isConnected === false || typeof node.focus !== 'function') return false;
+    if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('hidden')) return false;
+    if (typeof node.getBoundingClientRect === 'function' && !isVisible(node)) return false;
+    return true;
+  }
+
+  function collectFocusCandidates(input, out) {
+    if (!input) return;
+    if (typeof input === 'function') {
+      collectFocusCandidates(input(), out);
+      return;
+    }
+    if (Array.isArray(input)) {
+      for (let i = 0; i < input.length; i++) {
+        collectFocusCandidates(input[i], out);
+      }
+      return;
+    }
+    out.push(input);
+  }
+
+  function findNearbyFocusable(container, doc) {
+    let scope = container && container.parentElement ? container.parentElement : null;
+    while (scope && scope !== (doc && doc.body)) {
+      if (typeof scope.querySelectorAll === 'function') {
+        const list = scope.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])');
+        for (let i = 0; i < list.length; i++) {
+          const el = list[i];
+          if (!containsNode(container, el) && canFocusNode(el, doc)) return el;
+        }
+      }
+      scope = scope.parentElement;
+    }
+    return null;
+  }
+
+  function restoreFocus(doc, candidates, container, opts) {
+    const ownerDoc = doc || global.document;
+    const list = [];
+    collectFocusCandidates(candidates, list);
+    for (let i = 0; i < list.length; i++) {
+      const target = list[i];
+      if (!containsNode(container, target) && canFocusNode(target, ownerDoc)) {
+        target.focus();
+        return target;
+      }
+    }
+    if (opts && opts.fallback !== undefined) {
+      const fallback = typeof opts.fallback === 'function' ? opts.fallback() : opts.fallback;
+      if (fallback && typeof fallback.focus === 'function') {
+        fallback.focus();
+        return fallback;
+      }
+    }
+    if (opts && opts.findNearby) {
+      const nearby = findNearbyFocusable(container, ownerDoc);
+      if (nearby) {
+        nearby.focus();
+        return nearby;
+      }
+    }
+    return null;
+  }
+
   // Alt+M toggles floating-bar mode without intercepting Tab or Shift+Tab (WCAG 2.2 G90).
   // Uses e.code === 'KeyM' so macOS Option+M (which produces 'µ') still matches cleanly.
   function isFloatingBarModeToggleKey(e) {
@@ -520,32 +590,15 @@
     let opener = null;
 
     function rememberOpener(candidate) {
-      const target = candidate !== undefined ? candidate : (doc ? doc.activeElement : null);
-      if (!target || target === (doc && doc.body)) return;
-      if (barEl && typeof barEl.contains === 'function' && barEl.contains(target)) return;
+      const target = candidate !== undefined ? candidate : captureOpener(doc, null, barEl);
+      if (!target || target === (doc && doc.body) || containsNode(barEl, target)) return;
       opener = target;
     }
 
-    function restoreFocus(fallbackEl) {
+    function restoreBarFocus(fallbackEl) {
       const remembered = opener;
       opener = null;
-      const canFocusOpener = !!(
-        remembered &&
-        remembered.isConnected !== false &&
-        typeof remembered.focus === 'function' &&
-        (!barEl || typeof barEl.contains !== 'function' || !barEl.contains(remembered)) &&
-        (typeof remembered.getBoundingClientRect !== 'function' || isVisible(remembered))
-      );
-      if (canFocusOpener) {
-        remembered.focus();
-        return remembered;
-      }
-      const fallback = typeof fallbackEl === 'function' ? fallbackEl() : fallbackEl;
-      if (fallback && typeof fallback.focus === 'function') {
-        fallback.focus();
-        return fallback;
-      }
-      return null;
+      return restoreFocus(doc, remembered, barEl, { fallback: fallbackEl });
     }
 
     function onKeyDown(e) {
@@ -568,7 +621,7 @@
 
     return {
       rememberOpener: rememberOpener,
-      restoreFocus: restoreFocus,
+      restoreFocus: restoreBarFocus,
       destroy: function () {
         if (barEl && typeof barEl.removeEventListener === 'function') {
           barEl.removeEventListener('keydown', onKeyDown);
@@ -587,10 +640,6 @@
     let opener = null;
     let focusInside = false;
 
-    function containsNode(node) {
-      return !!(node && surfaceEl && typeof surfaceEl.contains === 'function' && surfaceEl.contains(node));
-    }
-
     function resolveFallback(fallbackEl) {
       const candidate = fallbackEl !== undefined ? fallbackEl : o.fallbackFocus;
       if (typeof candidate === 'function') return candidate();
@@ -598,79 +647,60 @@
       return doc && typeof doc.getElementById === 'function' ? doc.getElementById('editor') : null;
     }
 
-    function canFocusNode(node) {
-      if (!node || node.disabled || node.isConnected === false || typeof node.focus !== 'function') return false;
-      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('hidden')) return false;
-      if (typeof node.getBoundingClientRect === 'function' && !isVisible(node)) return false;
-      return true;
-    }
-
     function rememberOpener(candidate) {
-      const target = candidate !== undefined ? candidate : (doc ? doc.activeElement : null);
-      if (!target || target === (doc && doc.body)) return;
-      if (containsNode(target)) return;
+      const target = candidate !== undefined ? candidate : captureOpener(doc, null, surfaceEl);
+      if (!target || target === (doc && doc.body) || containsNode(surfaceEl, target)) return;
       opener = target;
     }
 
-    function restoreFocus(fallbackEl) {
+    function restoreSurfaceFocus(fallbackEl) {
       const remembered = opener;
       const active = doc ? doc.activeElement : null;
-      const shouldRestore = !active || active === (doc && doc.body) || containsNode(active);
+      const shouldRestore = !active || active === (doc && doc.body) || containsNode(surfaceEl, active);
       opener = null;
       focusInside = false;
       if (!shouldRestore) return null;
-
-      const canFocusOpener = !!(
-        remembered &&
-        !containsNode(remembered) &&
-        canFocusNode(remembered)
-      );
-      if (canFocusOpener) {
-        remembered.focus();
-        return remembered;
-      }
-      const fallback = resolveFallback(fallbackEl);
-      if (fallback && typeof fallback.focus === 'function') {
-        fallback.focus();
-        return fallback;
-      }
-      return null;
+      return restoreFocus(doc, remembered, surfaceEl, {
+        fallback: function () { return resolveFallback(fallbackEl); }
+      });
     }
 
     function handoffFocus(preferredTargets, fallbackEl) {
       const active = doc ? doc.activeElement : null;
-      const activeInSurface = containsNode(active);
+      const activeInSurface = containsNode(surfaceEl, active);
       const activeLostToBody = (!active || active === (doc && doc.body)) && focusInside;
       if (!activeInSurface && !activeLostToBody) return null;
-      if (activeInSurface && canFocusNode(active)) return active;
+      if (activeInSurface && canFocusNode(active, doc)) return active;
 
       const list = Array.isArray(preferredTargets) ? preferredTargets : (preferredTargets ? [preferredTargets] : []);
       for (let i = 0; i < list.length; i++) {
         const candidate = typeof list[i] === 'function' ? list[i]() : list[i];
-        if (candidate && containsNode(candidate) && canFocusNode(candidate)) {
+        if (candidate && containsNode(surfaceEl, candidate) && canFocusNode(candidate, doc)) {
           candidate.focus();
           focusInside = true;
           return candidate;
         }
       }
       if (surfaceEl && typeof surfaceEl.querySelectorAll === 'function') {
-        const items = Array.prototype.filter.call(surfaceEl.querySelectorAll(FOCUSABLE), canFocusNode);
+        const items = Array.prototype.filter.call(surfaceEl.querySelectorAll(FOCUSABLE), function (el) {
+          return canFocusNode(el, doc);
+        });
         if (items.length > 0) {
           items[0].focus();
           focusInside = true;
           return items[0];
         }
       }
-      return restoreFocus(fallbackEl);
+      return restoreSurfaceFocus(fallbackEl);
     }
 
     function onFocusIn(e) {
-      if (containsNode(e && e.target)) focusInside = true;
+      if (containsNode(surfaceEl, e && e.target)) focusInside = true;
     }
 
     function onFocusOut(e) {
       const next = e && e.relatedTarget;
-      if (next && !containsNode(next) && next !== (doc && doc.body)) {
+      if (next && !containsNode(surfaceEl, next) && next !== (doc && doc.body)) {
         focusInside = false;
       }
     }
@@ -689,7 +719,7 @@
 
     return {
       rememberOpener: rememberOpener,
-      restoreFocus: restoreFocus,
+      restoreFocus: restoreSurfaceFocus,
       handoffFocus: handoffFocus,
       destroy: function () {
         focusInside = false;
@@ -759,12 +789,22 @@
   }
 
   function isFocusableEnabled(el) {
-    return !!(el && !el.disabled && typeof el.focus === 'function' && isVisible(el));
+    if (!el || el.disabled || typeof el.focus !== 'function') return false;
+    if (el.classList && typeof el.classList.contains === 'function' && el.classList.contains('hidden')) return false;
+    return isVisible(el);
   }
 
-  function captureOpener(doc, explicitOpener) {
-    if (explicitOpener) return explicitOpener;
+  function captureOpener(doc, explicitOpener, container) {
+    if (explicitOpener !== undefined && explicitOpener !== null) {
+      const explicitList = [];
+      collectFocusCandidates(explicitOpener, explicitList);
+      if (explicitList.length > 0) return explicitList[0];
+    }
     const active = doc && doc.activeElement;
+    if (container !== undefined) {
+      if (!active || active === (doc && doc.body) || containsNode(container, active)) return null;
+      return active;
+    }
     if (active && active !== doc.body && !closestDialog(active)) {
       return active;
     }
@@ -970,11 +1010,27 @@
     }
 
     function onPopKey(e) {
-      if (!isOpen) return;
+      if (!isOpen || !e) return;
       if (e.key === 'Escape') {
+        if (isImeComposingKey(e)) return;
         e.preventDefault();
         e.stopPropagation();
         close({ focus: true });
+        return;
+      }
+      if (opts.arrowKeys && !e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        const list = controls();
+        if (!list.length) return;
+        const active = doc.activeElement;
+        const idx = list.indexOf(active);
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        const next = idx < 0
+          ? (delta < 0 ? list.length - 1 : 0)
+          : (idx + delta + list.length) % list.length;
+        if (list[next]) {
+          e.preventDefault();
+          list[next].focus();
+        }
         return;
       }
       if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -1006,7 +1062,7 @@
     }
 
     function onDocKey(e) {
-      if (!isOpen || e.key !== 'Escape') return;
+      if (!isOpen || !e || e.key !== 'Escape' || isImeComposingKey(e)) return;
       e.preventDefault();
       e.stopPropagation();
       const shouldFocus = doc.activeElement === doc.body || (popover.contains && popover.contains(doc.activeElement));
@@ -1019,10 +1075,11 @@
 
     function open() {
       if (isOpen) return;
+      if (typeof opts.canOpen === 'function' && !opts.canOpen()) return;
       if (typeof opts.onOpen === 'function') opts.onOpen();
       popover.classList.remove('hidden');
-      if (typeof opts.position === 'function') opts.position();
       isOpen = true;
+      if (typeof opts.position === 'function') opts.position();
       trigger.setAttribute('aria-expanded', 'true');
       doc.addEventListener('pointerdown', onDocPress, true);
       doc.addEventListener('keydown', onDocKey, true);
@@ -1035,7 +1092,7 @@
         const first = controls()[0];
         if (first) first.focus();
         else {
-          if (typeof popover.setAttribute === 'function' && !popover.hasAttribute('tabindex')) {
+          if (typeof popover.setAttribute === 'function' && (typeof popover.hasAttribute !== 'function' || !popover.hasAttribute('tabindex'))) {
             popover.setAttribute('tabindex', '-1');
           }
           if (typeof popover.focus === 'function') popover.focus();
@@ -1064,7 +1121,10 @@
       else open();
     }
 
-    trigger.addEventListener('click', onTriggerClick);
+    const bindTriggerClick = opts.bindTriggerClick !== false;
+    if (bindTriggerClick) {
+      trigger.addEventListener('click', onTriggerClick);
+    }
     popover.addEventListener('keydown', onPopKey);
     popover.addEventListener('focusout', onFocusOut);
 
@@ -1075,9 +1135,13 @@
       isOpen: function () { return isOpen; },
       destroy: function () {
         close({ focus: false });
-        trigger.removeEventListener('click', onTriggerClick);
-        popover.removeEventListener('keydown', onPopKey);
-        popover.removeEventListener('focusout', onFocusOut);
+        if (bindTriggerClick && typeof trigger.removeEventListener === 'function') {
+          trigger.removeEventListener('click', onTriggerClick);
+        }
+        if (typeof popover.removeEventListener === 'function') {
+          popover.removeEventListener('keydown', onPopKey);
+          popover.removeEventListener('focusout', onFocusOut);
+        }
       }
     };
   }
@@ -1335,6 +1399,12 @@
     nextTrapIndex: nextTrapIndex,
     neighbourIndex: neighbourIndex,
     trapTab: trapTab,
+    isImeComposingKey: isImeComposingKey,
+    isVisible: isVisible,
+    canFocusNode: canFocusNode,
+    containsNode: containsNode,
+    captureOpener: captureOpener,
+    restoreFocus: restoreFocus,
     isFloatingBarModeToggleKey: isFloatingBarModeToggleKey,
     bindFloatingBar: bindFloatingBar,
     bindRecoverySurface: bindRecoverySurface,

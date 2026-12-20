@@ -120,7 +120,6 @@ function createHarness(opts = {}) {
     doc._els.set('confirm-modal-dontsave', dontSave);
     doc._els.set('confirm-modal-ok', ok);
     doc._els.set('confirm-modal-cancel', cancel);
-    doc._els.set('confirm-modal-close', new FakeElement(doc, 'confirm-modal-close', ['btn-icon']));
   }
 
   let hydrateImpl = opts.ensureModalHydrated || (async () => {
@@ -335,7 +334,7 @@ test('whiteSpace is cleaned up after multiline customConfirm before subsequent d
   const p2 = h.confirmSaveDialog('next.md');
   await h.flushMicrotasks();
   assert.equal(h.el('confirm-modal-message').style.whiteSpace, '', 'subsequent confirmSaveDialog sees clean whiteSpace');
-  h.el('confirm-modal-close').click();
+  h.el('confirm-modal-cancel').click();
   assert.equal(await p2, 'cancel');
 });
 
@@ -363,7 +362,7 @@ test('confirmDiskConflict toggles confirm-stacked and btn-secondary and restores
   assert.equal(okBtn.classList.contains('btn-primary'), true);
   assert.equal(okBtn.classList.contains('btn-secondary'), false);
   assert.equal(h.el('confirm-modal-message').style.whiteSpace, '');
-  for (const id of ['confirm-modal-save', 'confirm-modal-dontsave', 'confirm-modal-ok', 'confirm-modal-cancel', 'confirm-modal-close']) {
+  for (const id of ['confirm-modal-save', 'confirm-modal-dontsave', 'confirm-modal-ok', 'confirm-modal-cancel']) {
     assert.equal(h.el(id).onclick, null, `${id}.onclick cleared`);
   }
 });
@@ -401,7 +400,7 @@ test('confirmSaveDialog ignores bare d/n/s keys and enforces grace period for En
   assert.equal(await p2, 'save');
 });
 
-test('customConfirm respects focused Cancel/Close on Enter and ignores modified or repeated Enter', async () => {
+test('customConfirm respects focused Cancel on Enter, Escape dismissal, and ignores modified or repeated Enter', async () => {
   const h = createHarness();
 
   // Enter while Cancel is focused resolves false
@@ -421,11 +420,10 @@ test('customConfirm respects focused Cancel/Close on Enter and ignores modified 
   h.pressKey({ key: 'Enter' });
   assert.equal(await p1, false);
 
-  // Enter while Close button is focused resolves false
+  // Escape resolves false
   const p2 = h.customConfirm('Delete item 2?');
   await h.flushMicrotasks();
-  h.el('confirm-modal-close').focus();
-  h.pressKey({ key: 'Enter' });
+  h.pressKey({ key: 'Escape' });
   assert.equal(await p2, false);
 
   // Enter while OK is focused resolves true

@@ -1193,7 +1193,7 @@ body.tab-dock-off .tab-index.dock-live {
 }
 
 .status-overflow-popover {
-  min-width: 240px;
+  min-width: min(240px, calc(100vw - 16px));
   max-width: min(320px, calc(100vw - 16px));
   padding: 8px;
   gap: 4px;
@@ -3836,6 +3836,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 
 .has-hint { position: relative; }
 .form-group.has-hint > label:first-of-type,
+.form-group.has-hint > .form-group-label:first-of-type,
 .has-hint > .settings-subhead { padding-right: 30px; }
 .has-hint small.hint-collapsed { display: none; }
 .has-hint.hint-open small.hint-collapsed { display: block; }
@@ -3921,7 +3922,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 8px;
+  margin-top: 2px;
 }
 .accent-swatch {
   width: 22px;
@@ -5487,13 +5488,15 @@ body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
 }
 
 .scraps-search-hint {
-  height: 28px;
+  min-height: 28px;
+  height: auto;
   display: flex;
   align-items: center;
-  padding: 0 12px;
+  padding: 4px 12px;
   border-top: 1px solid var(--panel-line);
   color: var(--text-muted);
   font-size: 11px;
+  line-height: 1.45;
   flex-shrink: 0;
 }
 

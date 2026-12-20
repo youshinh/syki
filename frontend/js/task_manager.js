@@ -229,11 +229,6 @@
   let globalListenersBound = false;
   let statTasksFallbackClick = null;
 
-  function getBottomLayout() {
-    const ov = (typeof window !== 'undefined' && window.ChromeOverlay) || global.ChromeOverlay;
-    return ov && ov.bottomLayout ? ov.bottomLayout : null;
-  }
-
   function computePanelBaseBottom(liveBottom) {
     const gap = 6;
     const minBottom = (typeof liveBottom === 'number' && Number.isFinite(liveBottom) ? liveBottom : 0) + gap;
@@ -248,7 +243,9 @@
   }
 
   function registerPanelLayout() {
-    const layout = getBottomLayout();
+    const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+      ? global.SykiPlatform.getBottomLayout(global)
+      : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
     if (!layout || typeof layout.register !== 'function') return;
     layout.register('running-tasks-panel', {
       priority: 20,
@@ -262,7 +259,9 @@
 
   function positionPanel() {
     if (!tasksPanelEl || !tasksPanelEl.style) return;
-    const layout = getBottomLayout();
+    const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+      ? global.SykiPlatform.getBottomLayout(global)
+      : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
     const liveBottom = layout && typeof layout.getBottomInset === 'function' ? layout.getBottomInset() : 24;
     const bottom = computePanelBaseBottom(liveBottom);
     tasksPanelEl.style.bottom = `${bottom}px`;
@@ -298,7 +297,9 @@
         position: positionPanel,
         onOpen: () => {
           registerPanelLayout();
-          const layout = getBottomLayout();
+          const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+            ? global.SykiPlatform.getBottomLayout(global)
+            : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
           if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen('running-tasks-panel');
           if (!priorOpenerEl) capturePriorOpener();
           isPanelVisible = true;
@@ -308,7 +309,9 @@
           const wasOutsidePointer = closingByOutsidePointer;
           closingByOutsidePointer = false;
           isPanelVisible = false;
-          const layout = getBottomLayout();
+          const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+            ? global.SykiPlatform.getBottomLayout(global)
+            : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
           if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('running-tasks-panel');
           if (!suppressAutoRestore && !wasOutsidePointer && !isElementVisible(statTasksEl)) {
             const active = typeof document !== 'undefined' ? document.activeElement : null;
@@ -600,7 +603,9 @@
     }
     capturePriorOpener();
     registerPanelLayout();
-    const layout = getBottomLayout();
+    const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+      ? global.SykiPlatform.getBottomLayout(global)
+      : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
     if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen('running-tasks-panel');
     tasksPanelEl.classList.remove('hidden');
     isPanelVisible = true;
@@ -627,7 +632,9 @@
       } else {
         tasksPanelEl.classList.add('hidden');
         isPanelVisible = false;
-        const layout = getBottomLayout();
+        const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+          ? global.SykiPlatform.getBottomLayout(global)
+          : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
         if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('running-tasks-panel');
       }
       return;
@@ -638,7 +645,9 @@
     if (statTasksEl && typeof statTasksEl.setAttribute === 'function') {
       statTasksEl.setAttribute('aria-expanded', 'false');
     }
-    const layout = getBottomLayout();
+    const layout = (global.SykiPlatform && typeof global.SykiPlatform.getBottomLayout === 'function')
+      ? global.SykiPlatform.getBottomLayout(global)
+      : ((global.ChromeOverlay && global.ChromeOverlay.bottomLayout) || null);
     if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('running-tasks-panel');
     if (wasVisible && shouldRestoreFocus) {
       restoreFallbackCloseFocus();

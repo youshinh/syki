@@ -253,8 +253,10 @@ function setup(extra) {
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
-    '#stat-overflow-btn[aria-expanded="true"]'
-  ], 'the six things the status bar says; a quiet message or toast-mirrored message is not one');
+    '#stat-overflow-btn[aria-expanded="true"]',
+    '#stat-zoom[aria-expanded="true"]',
+    '#stat-encoding[aria-expanded="true"]'
+  ], 'the eight things the status bar says; a quiet message or toast-mirrored message is not one');
   // status overflow popover open pins the footer
   const ov = setup();
   ov.footer.pinned.add('#stat-overflow-btn[aria-expanded="true"]');
@@ -515,7 +517,9 @@ function setupZen(extra) {
     '#stat-message[data-important]:not(:empty):not([data-toast-active])',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
-    '#stat-overflow-btn[aria-expanded="true"]'
+    '#stat-overflow-btn[aria-expanded="true"]',
+    '#stat-zoom[aria-expanded="true"]',
+    '#stat-encoding[aria-expanded="true"]'
   ], 'in Zen mode only a non-toast failure, a recording and an open status popover keep the status bar');
   console.log('PASS: the hot zone is the 6px band at the top and the bottom; 150 ms, 700 ms; the Zen pins.');
 }
@@ -912,6 +916,134 @@ function makeLayoutEl(id, rect, hidden) {
   console.log('PASS: bottomLayout coordinates right-column popovers, .voice-rescue-pill, and #floating-toast with mutual exclusion.');
 }
 
+// 4. zoom-popover and encoding-popover: bottom-docked bar stacking, mutual exclusion, toast/rescue lift, computeFloatingToastBottom, and status-bar pins
+{
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 1024, top: 696, bottom: 720, width: 1024, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 1024, top: 0, bottom: 38, width: 1024, height: 38 }, false);
+  const inlineBar = makeLayoutEl('inline-prompt-bar', { left: 232, right: 792, top: 594, bottom: 680, width: 560, height: 86 }, false, ['panel-dock-bottom']);
+  const cliBar = makeLayoutEl('cli-filter-bar', { left: 232, right: 792, top: 616, bottom: 680, width: 560, height: 64 }, true);
+  const zoomPop = makeLayoutEl('zoom-popover', { left: 660, right: 860, top: 630, bottom: 690, width: 200, height: 60 }, true);
+  const encodingPop = makeLayoutEl('encoding-popover', { left: 640, right: 840, top: 530, bottom: 690, width: 200, height: 160 }, true);
+  const overflowPop = makeLayoutEl('status-overflow-menu', { left: 680, right: 920, top: 510, bottom: 690, width: 240, height: 180 }, false);
+  const rescuePill = makeLayoutEl('voice-rescue-pill', { left: 660, right: 960, top: 640, bottom: 684, width: 300, height: 44 }, false);
+  const toast = makeLayoutEl('floating-toast', { left: 560, right: 760, top: 650, bottom: 684, width: 200, height: 34 }, false);
+  const els = {
+    'status-bar': statusBar,
+    header,
+    'inline-prompt-bar': inlineBar,
+    'cli-filter-bar': cliBar,
+    'zoom-popover': zoomPop,
+    'encoding-popover': encodingPop,
+    'status-overflow-menu': overflowPop,
+    'voice-rescue-pill': rescuePill,
+    'floating-toast': toast
+  };
+  const doc = {
+    documentElement: { style: { setProperty() {} } },
+    getElementById(id) { return els[id] || null; }
+  };
+  const win = { innerWidth: 1024, innerHeight: 720 };
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null });
+
+  let overflowClosed = 0;
+  let zoomClosed = 0;
+  let encodingClosed = 0;
+  bl.register('status-overflow-menu', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => overflowPop,
+    isOpen: () => !overflowPop.classList.contains('hidden'),
+    close: () => { overflowClosed++; overflowPop.classList.add('hidden'); },
+    baseBottom: (liveBottom) => liveBottom + 6
+  });
+  bl.register('zoom-popover', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => zoomPop,
+    isOpen: () => !zoomPop.classList.contains('hidden'),
+    close: () => { zoomClosed++; zoomPop.classList.add('hidden'); },
+    baseBottom: (liveBottom) => liveBottom + 6
+  });
+  bl.register('encoding-popover', {
+    priority: 20,
+    group: 'right-popover',
+    getEl: () => encodingPop,
+    isOpen: () => !encodingPop.classList.contains('hidden'),
+    close: () => { encodingClosed++; encodingPop.classList.add('hidden'); },
+    baseBottom: (liveBottom) => liveBottom + 6
+  });
+
+  // Opening zoom-popover closes competing status-overflow-menu, lifts above bottom-docked inline-prompt-bar,
+  // and lifts rescue pill + floating toast above zoom-popover.
+  zoomPop.classList.remove('hidden');
+  bl.notifyOpen('zoom-popover');
+  assert.strictEqual(overflowClosed, 1, 'opening zoom-popover closes competing status-overflow-menu');
+  assert.strictEqual(overflowPop.classList.contains('hidden'), true);
+  // inlineBar top is 594 -> 720 - 594 = 126px from bottom; OVERLAY_GAP = 8 -> 134px
+  assert.strictEqual(zoomPop.style.bottom, '134px', 'zoom-popover lifts above bottom-docked inline-prompt-bar');
+  const rescueAboveZoom = parseInt(rescuePill.style.bottom, 10);
+  assert.strictEqual(rescueAboveZoom, 134 + 60 + 8, 'voice-rescue-pill lifts above zoom-popover');
+  const toastAboveZoom = parseInt(toast.style.bottom, 10);
+  assert.strictEqual(toastAboveZoom, rescueAboveZoom + 44 + 10, 'floating-toast lifts above rescue pill and zoom-popover');
+
+  // Switch docked bar to cli-filter-bar and open encoding-popover: closes zoom-popover and stacks above cli-filter-bar
+  inlineBar.classList.add('hidden');
+  cliBar.classList.remove('hidden');
+  encodingPop.classList.remove('hidden');
+  bl.notifyOpen('encoding-popover');
+  assert.strictEqual(zoomClosed, 1, 'opening encoding-popover closes competing zoom-popover');
+  assert.strictEqual(zoomPop.classList.contains('hidden'), true);
+  // cliBar top is 616 -> 720 - 616 = 104px from bottom; OVERLAY_GAP = 8 -> 112px
+  assert.strictEqual(encodingPop.style.bottom, '112px', 'encoding-popover lifts above bottom-docked cli-filter-bar');
+  const rescueAboveEncoding = parseInt(rescuePill.style.bottom, 10);
+  assert.strictEqual(rescueAboveEncoding, 112 + 160 + 8, 'voice-rescue-pill lifts above encoding-popover');
+  const toastAboveEncoding = parseInt(toast.style.bottom, 10);
+  assert.strictEqual(toastAboveEncoding, rescueAboveEncoding + 44 + 10, 'floating-toast lifts above rescue pill and encoding-popover');
+
+  // computeFloatingToastBottom accounts for zoom-popover and encoding-popover directly
+  cliBar.classList.add('hidden');
+  rescuePill.classList.add('hidden');
+  encodingPop.setRect({ left: 640, right: 840, top: 530, bottom: 690, width: 200, height: 160 });
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), (720 - 530) + 10, 'computeFloatingToastBottom lifts above encoding-popover');
+
+  zoomPop.classList.remove('hidden');
+  zoomPop.setRect({ left: 660, right: 860, top: 630, bottom: 690, width: 200, height: 60 });
+  bl.notifyOpen('zoom-popover');
+  assert.strictEqual(encodingClosed, 1, 're-opening zoom-popover closes encoding-popover');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), (720 - 630) + 10, 'computeFloatingToastBottom lifts above zoom-popover');
+
+  // Auto-hide (body.chrome-faded) and Zen mode (body.zen-mode) pin #status-bar for #stat-zoom and #stat-encoding
+  for (const sel of ['#stat-zoom[aria-expanded="true"]', '#stat-encoding[aria-expanded="true"]']) {
+    assert.ok(CO.FOOTER_PINS.includes(sel), 'FOOTER_PINS includes ' + sel);
+    assert.ok(CO.ZEN_FOOTER_PINS.includes(sel), 'ZEN_FOOTER_PINS includes ' + sel);
+
+    // Auto-hide mode
+    const ah = setup();
+    ah.c.configure({ autoHide: true });
+    ah.doc.fire('input', { target: ah.editor });
+    assert.ok(ah.faded() && !ah.footer.hasAttribute('data-pin'), 'auto-hide starts unpinned for ' + sel);
+    ah.footer.pinned.add(sel);
+    ah.observers[0].cb();
+    assert.ok(ah.footer.hasAttribute('data-pin'), 'auto-hide pins #status-bar while ' + sel);
+    ah.footer.pinned.delete(sel);
+    ah.observers[0].cb();
+    assert.ok(!ah.footer.hasAttribute('data-pin'), 'auto-hide unpins #status-bar when ' + sel + ' closes');
+
+    // Zen mode
+    const zen = setupZen();
+    zen.c.setZen(true);
+    assert.ok(zen.faded() && !zen.pinned(zen.footer), 'Zen mode starts unpinned for ' + sel);
+    zen.footer.pinned.add(sel);
+    zen.observers[0].cb();
+    assert.ok(zen.pinned(zen.footer), 'Zen mode pins #status-bar while ' + sel);
+    zen.footer.pinned.delete(sel);
+    zen.observers[0].cb();
+    assert.ok(!zen.pinned(zen.footer), 'Zen mode unpins #status-bar when ' + sel + ' closes');
+  }
+
+  console.log('PASS: zoom-popover and encoding-popover coordinate with bottomLayout, toast offsets, and auto-hide/Zen status bar pins.');
+}
+
 // 19. F6 / Shift+F6 visits interactive #floating-toast when visible and skips it when hidden or non-interactive
 {
   const s = setup();
@@ -973,4 +1105,397 @@ function makeLayoutEl(id, rect, hidden) {
   console.log('PASS: F6 / Shift+F6 visits active interactive #floating-toast and skips hidden or non-interactive toasts.');
 }
 
-console.log('\nAll chrome_overlay tests PASSED!');
+// 20. Deferred production boot & synchronous dev idempotency in app.js
+(async () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  function sliceBetween(startMarker, endMarker, label) {
+    const start = appSrc.indexOf(startMarker);
+    const end = appSrc.indexOf(endMarker, start);
+    assert.ok(start > 0 && end > start, `should locate ${label} in app.js`);
+    return appSrc.slice(start, end);
+  }
+
+  const stateAndAppearanceSrc = sliceBetween(
+    '  let chromeOverlay = null;',
+    '\n  // The Dock\'s magnification',
+    'chromeOverlay state & applyAppearance'
+  );
+  const deferredInitSrc = sliceBetween(
+    '  let deferredBootJsPromise = null;',
+    '\n  // 35 on-demand idle feature scripts',
+    'onDeferredBootScriptsLoaded & ensureDeferredBootScripts'
+  );
+  const overlayInitAndZenSrc = sliceBetween(
+    '  function initChromeOverlay() {',
+    '\n  // --- Pinned Index Tabs:',
+    'initChromeOverlay, initBottomLayout, toggleZenMode'
+  );
+  const matchShortcutSrc = sliceBetween(
+    '  const shortcutParseCache = new Map();',
+    '\n  function updateShortcutLabels()',
+    'matchShortcut & matchFocusChromeShortcut'
+  );
+  const escapeAndF6Src = sliceBetween(
+    '      const ov = chromeOverlay || (typeof initChromeOverlay === \'function\' ? initChromeOverlay() : null);\n      if (ov && ov.leaveBar()) {',
+    '    // Full screen (F11 by default).',
+    'Escape leaveBar & F6 focusChrome handler'
+  );
+  const statusOverflowSrc = sliceBetween(
+    '  let statusOverflowController = null;',
+    '\n  // External Agent / Slot config management',
+    'statusOverflowController & positionStatusOverflow'
+  );
+
+  function createAppHarness(opts) {
+    const deferred = !!(opts && opts.deferred);
+    const d = makeDom();
+    d.doc.documentElement.style = { setProperty() {} };
+    d.doc.body.classList.toggle = (c) => {
+      if (d.doc.body.classList.contains(c)) {
+        d.doc.body.classList.remove(c);
+        return false;
+      }
+      d.doc.body.classList.add(c);
+      return true;
+    };
+    // Add closest() support on header focusable for early-Escape check
+    d.helpBtn.closest = (sel) => (sel.includes('#header') ? d.header : null);
+    d.editor.closest = () => null;
+
+    const statusBarRect = { top: 564, bottom: 600, left: 0, right: 800, width: 800, height: 36 };
+    d.footer.getBoundingClientRect = () => statusBarRect;
+    d.header.getBoundingClientRect = () => ({ top: 0, bottom: 38, left: 0, right: 800, width: 800, height: 38 });
+
+    const makeSimpleEl = (id, classes, rect) => {
+      const cls = new Set(classes || []);
+      const attrs = new Map();
+      return {
+        id,
+        style: {},
+        hidden: false,
+        offsetParent: {},
+        classList: {
+          add: (...xs) => xs.forEach((x) => cls.add(x)),
+          remove: (...xs) => xs.forEach((x) => cls.delete(x)),
+          contains: (x) => cls.has(x)
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+        getBoundingClientRect: () => rect || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }
+      };
+    };
+
+    const floatingToast = makeSimpleEl('floating-toast', ['hidden']);
+    const inlinePromptBar = makeSimpleEl('inline-prompt-bar', ['hidden', 'panel-dock-bottom']);
+    const cliFilterBar = makeSimpleEl('cli-filter-bar', ['hidden']);
+    const statOverflowBtn = makeSimpleEl('stat-overflow-btn', [], { top: 572, bottom: 594, left: 740, right: 790, width: 50, height: 22 });
+    const statusOverflowMenu = makeSimpleEl('status-overflow-menu', ['hidden'], { top: 480, bottom: 560, left: 600, right: 792, width: 192, height: 80 });
+
+    const origGetById = d.doc.getElementById;
+    d.doc.getElementById = (id) => {
+      if (id === 'floating-toast') return floatingToast;
+      if (id === 'inline-prompt-bar') return inlinePromptBar;
+      if (id === 'cli-filter-bar') return cliFilterBar;
+      if (id === 'stat-overflow-btn') return statOverflowBtn;
+      if (id === 'status-overflow-menu') return statusOverflowMenu;
+      return origGetById(id);
+    };
+
+    let createCalls = 0;
+    let startCalls = 0;
+    const registeredIds = [];
+    const notifyOpenCalls = [];
+    const notifyCloseCalls = [];
+    let loadScriptCalls = 0;
+    let resolveDeferredLoad = null;
+
+    function makeChromeOverlayGlobal() {
+      const blRaw = CO.createBottomLayout({
+        doc: d.doc,
+        win: fakeWin,
+        footer: d.footer,
+        header: d.header,
+        ResizeObserver: null
+      });
+      const blWrapped = Object.assign({}, blRaw, {
+        start() {
+          startCalls++;
+          return blRaw.start();
+        },
+        register(id, cfg) {
+          registeredIds.push(id);
+          return blRaw.register(id, cfg);
+        },
+        notifyOpen(id) {
+          notifyOpenCalls.push(id);
+          return blRaw.notifyOpen(id);
+        },
+        notifyClose(id) {
+          notifyCloseCalls.push(id);
+          return blRaw.notifyClose(id);
+        }
+      });
+      const apiObj = {
+        current: null,
+        bottomLayout: blWrapped,
+        create(createOpts) {
+          createCalls++;
+          const ctrl = CO.create(Object.assign({
+            doc: d.doc,
+            win: fakeWin,
+            body: d.doc.body,
+            header: d.header,
+            footer: d.footer,
+            setTimeout: (fn) => { d.timers.push(fn); return d.timers.length; },
+            clearTimeout: () => {}
+          }, createOpts));
+          apiObj.current = ctrl;
+          return ctrl;
+        }
+      };
+      return apiObj;
+    }
+
+    const fakeWin = {
+      innerWidth: 500,
+      innerHeight: 600,
+      MutationObserver: d.FakeObserver,
+      addEventListener() {},
+      removeEventListener() {},
+      Appearance: { apply: () => ({ font: false, boundary: false, look: false, accent: false, highContrast: false }) },
+      __bootDeferredURL: deferred ? '/__boot_deferred.js?v=test' : '',
+      __bootDeferredJSLoaded: false
+    };
+
+    if (!deferred) {
+      fakeWin.ChromeOverlay = makeChromeOverlayGlobal();
+    }
+
+    const ctx = {
+      window: fakeWin,
+      document: d.doc,
+      isMac: false,
+      config: { shortcuts: { focusChrome: 'F6', zenMode: 'Shift+F11' } },
+      editorEl: d.editor,
+      editorSecondary: null,
+      previewPane: d.preview,
+      secondaryPreviewPane: null,
+      floatingToast,
+      inlinePromptBar,
+      cliFilterBar,
+      statOverflowBtn,
+      statusOverflowMenu,
+      NARROW_CHROME_BREAKPOINT: 720,
+      appearancePreviewing: false,
+      agentController: null,
+      deferredMenusHydrated: false,
+      renderHighContrastStatus() {},
+      invalidateCharPixelMirrors() {},
+      refreshEditorFontMetrics() {},
+      refreshDiagramsForLook() {},
+      syncQcThemeCacheIfNeeded() {},
+      isInteractiveToastOpen: () => false,
+      getActiveEditor: () => d.editor,
+      initImmersiveExit() {},
+      makeAskBarFade() {},
+      makeCliBarFade() {},
+      formatShortcutForDisplay: (s) => s || 'F6',
+      getEffectiveShortcut: () => 'Shift+F11',
+      showMessage() {},
+      t: (k) => k,
+      syncFloatingToastOffset() {},
+      renderStatusOverflowMenu() {},
+      isDialogOpen: () => false,
+      loadScript() {
+        loadScriptCalls++;
+        return new Promise((resolve) => {
+          resolveDeferredLoad = () => {
+            fakeWin.ChromeOverlay = makeChromeOverlayGlobal();
+            resolve();
+          };
+        });
+      }
+    };
+
+    const harnessCode = [
+      stateAndAppearanceSrc,
+      deferredInitSrc,
+      overlayInitAndZenSrc,
+      matchShortcutSrc,
+      statusOverflowSrc,
+      'function handleEscapeKey(e) { (function () {\n      if (e.key === \'Escape\') {',
+      escapeAndF6Src,
+      '  })(); }',
+      'this.__exports = {',
+      '  applyAppearance,',
+      '  onDeferredBootScriptsLoaded,',
+      '  ensureDeferredBootScripts,',
+      '  initChromeOverlay,',
+      '  initBottomLayout,',
+      '  toggleZenMode,',
+      '  handleEscapeKey,',
+      '  getChromeOverlay: () => chromeOverlay',
+      '};'
+    ].join('\n');
+
+    vm.runInNewContext(harnessCode, ctx);
+    return {
+      d,
+      win: fakeWin,
+      floatingToast,
+      statOverflowBtn,
+      statusOverflowMenu,
+      exports: ctx.__exports,
+      getCreateCalls: () => createCalls,
+      getStartCalls: () => startCalls,
+      getRegisteredIds: () => registeredIds,
+      getNotifyOpenCalls: () => notifyOpenCalls,
+      getNotifyCloseCalls: () => notifyCloseCalls,
+      getLoadScriptCalls: () => loadScriptCalls,
+      finishDeferredLoad: async () => {
+        if (!resolveDeferredLoad) {
+          const p = ctx.__exports.ensureDeferredBootScripts();
+          assert.ok(resolveDeferredLoad, 'ensureDeferredBootScripts should invoke loadScript');
+          resolveDeferredLoad();
+          await p;
+        } else {
+          resolveDeferredLoad();
+          resolveDeferredLoad = null;
+          await new Promise((r) => setImmediate(r));
+        }
+      }
+    };
+  }
+
+  // 20a. Deferred production arrival replays autoHide: true, registers all bottom overlays, and reads live bottom inset
+  {
+    const h = createAppHarness({ deferred: true });
+    assert.strictEqual(h.exports.getChromeOverlay(), null, 'chromeOverlay starts null before deferred boot scripts load');
+    assert.strictEqual(h.win.ChromeOverlay, undefined);
+
+    // Boot applies saved appearance before /__boot_deferred.js arrives
+    h.exports.applyAppearance({ autoHide: true });
+    assert.strictEqual(h.exports.getChromeOverlay(), null);
+
+    // Deferred boot scripts arrive
+    await h.finishDeferredLoad();
+    assert.ok(h.win.ChromeOverlay && h.win.ChromeOverlay.current, 'window.ChromeOverlay.current is non-null after deferred load');
+    assert.strictEqual(h.exports.getChromeOverlay(), h.win.ChromeOverlay.current);
+    assert.strictEqual(h.win.ChromeOverlay.current.isEnabled(), true, 'saved autoHide: true is replayed on lazy init');
+    h.d.doc.fire('input', { target: h.d.editor });
+    assert.strictEqual(h.d.doc.body.classList.contains('chrome-faded'), true, 'auto-hide fades bars during typing after deferred init');
+
+    // All 4 bottom overlays are registered and bottomLayout.start() ran once
+    assert.strictEqual(h.getStartCalls(), 1, 'bottomLayout.start() called once');
+    assert.deepStrictEqual(
+      h.getRegisteredIds().slice().sort(),
+      ['cli-filter-bar', 'floating-toast', 'inline-prompt-bar', 'status-overflow-menu'],
+      'all 4 bottom overlays registered in bottomLayout'
+    );
+
+    // Opening status-overflow-menu reads live bottom inset dynamically
+    h.statOverflowBtn.onclick({ stopPropagation() {} });
+    assert.ok(h.getNotifyOpenCalls().includes('status-overflow-menu'), 'status-overflow-menu notifies bottomLayout on open');
+    assert.strictEqual(h.statusOverflowMenu.style.bottom, '42px', 'positionStatusOverflow uses live bottom inset (36 + 6)');
+  }
+
+  // 20b. Deferred production arrival replays autoHide: false (zero listeners attached)
+  {
+    const h = createAppHarness({ deferred: true });
+    h.exports.applyAppearance({ autoHide: false });
+    await h.finishDeferredLoad();
+    assert.strictEqual(h.win.ChromeOverlay.current.isEnabled(), false, 'saved autoHide: false is replayed');
+    assert.strictEqual(h.win.ChromeOverlay.current.listenerCount(), 0, 'no listeners attached when autoHide is false');
+  }
+
+  // 20c. Early Zen mode toggle before deferred load triggers ensureDeferredBootScripts() and replays setZen(true)
+  {
+    const h = createAppHarness({ deferred: true });
+    h.exports.toggleZenMode();
+    assert.strictEqual(h.d.doc.body.classList.contains('zen-mode'), true);
+    assert.strictEqual(h.getLoadScriptCalls(), 1, 'early toggleZenMode triggers ensureDeferredBootScripts()');
+    await h.finishDeferredLoad();
+    assert.strictEqual(h.win.ChromeOverlay.current.isZen(), true, 'Zen state replayed into chromeOverlay on arrival');
+    assert.strictEqual(h.d.doc.body.classList.contains('chrome-faded'), true, 'Zen mode hides bars permanently');
+  }
+
+  // 20d. Early Zen mode toggled ON then OFF before deferred load stays off after arrival
+  {
+    const h = createAppHarness({ deferred: true });
+    h.exports.toggleZenMode();
+    h.exports.toggleZenMode();
+    assert.strictEqual(h.d.doc.body.classList.contains('zen-mode'), false);
+    await h.finishDeferredLoad();
+    assert.strictEqual(h.win.ChromeOverlay.current.isZen(), false, 'toggling Zen off before arrival leaves Zen off');
+  }
+
+  // 20e. Early F6 triggers deferred load and focuses header, Escape returns focus to editor via leaveBar()
+  {
+    const h = createAppHarness({ deferred: true });
+    let prevented = false;
+    h.exports.handleEscapeKey({ key: 'F6', code: 'F6', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, preventDefault() { prevented = true; } });
+    assert.strictEqual(prevented, true, 'early F6 calls preventDefault');
+    assert.strictEqual(h.getLoadScriptCalls(), 1, 'early F6 triggers ensureDeferredBootScripts()');
+    await h.finishDeferredLoad();
+    assert.strictEqual(h.d.doc.activeElement, h.d.helpBtn, 'F6 focuses header after deferred load completes');
+
+    // Subsequent F6 / Shift+F6 cycle across footer and header
+    h.exports.handleEscapeKey({ key: 'F6', code: 'F6', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, preventDefault() {} });
+    assert.strictEqual(h.d.doc.activeElement, h.d.chip, 'second F6 cycles focus to status bar');
+    h.exports.handleEscapeKey({ key: 'F6', code: 'F6', ctrlKey: false, metaKey: false, altKey: false, shiftKey: true, preventDefault() {} });
+    assert.strictEqual(h.d.doc.activeElement, h.d.helpBtn, 'Shift+F6 cycles focus back to header');
+
+    // Escape returns focus to editor via leaveBar()
+    h.exports.handleEscapeKey({ key: 'Escape', code: 'Escape', preventDefault() {} });
+    assert.strictEqual(h.d.doc.activeElement, h.d.editor, 'Escape returns focus to editor via chromeOverlay.leaveBar()');
+  }
+
+  // 20f. Early Escape while focus is in header triggers deferred load and returns focus to editor
+  {
+    const h = createAppHarness({ deferred: true });
+    h.d.doc.activeElement = h.d.helpBtn;
+    h.exports.handleEscapeKey({ key: 'Escape', code: 'Escape', preventDefault() {} });
+    assert.strictEqual(h.getLoadScriptCalls(), 1, 'early Escape in bar triggers ensureDeferredBootScripts()');
+    await h.finishDeferredLoad();
+    assert.strictEqual(h.d.doc.activeElement, h.d.editor, 'early Escape in bar returns focus to editor once loaded');
+  }
+
+  // 20g. Early status-overflow-menu open before deferred load triggers ensureDeferredBootScripts() and repositions on arrival
+  {
+    const h = createAppHarness({ deferred: true });
+    h.statOverflowBtn.onclick({ stopPropagation() {} });
+    assert.strictEqual(h.getLoadScriptCalls(), 1, 'early status-overflow-menu open triggers ensureDeferredBootScripts()');
+    assert.strictEqual(h.statusOverflowMenu.classList.contains('hidden'), false, 'menu opens immediately');
+    await h.finishDeferredLoad();
+    assert.ok(h.getNotifyOpenCalls().includes('status-overflow-menu'), 'notifyOpen runs once deferred scripts arrive');
+    assert.strictEqual(h.statusOverflowMenu.style.bottom, '42px', 'menu repositions using live bottom inset once loaded');
+  }
+
+  // 20h. Synchronous dev serving is strictly idempotent (no duplicate create/start/register calls)
+  {
+    const h = createAppHarness({ deferred: false });
+    assert.strictEqual(h.getCreateCalls(), 1, 'ChromeOverlay.create called once at boot in dev mode');
+    assert.strictEqual(h.getStartCalls(), 1, 'bottomLayout.start called once at boot in dev mode');
+    assert.strictEqual(h.getRegisteredIds().length, 4, '4 overlays registered at boot in dev mode');
+    h.exports.applyAppearance({ autoHide: true });
+    const countBefore = h.win.ChromeOverlay.current.listenerCount();
+    h.exports.onDeferredBootScriptsLoaded();
+    h.exports.initChromeOverlay();
+    h.exports.initBottomLayout();
+    assert.strictEqual(h.getCreateCalls(), 1, 'idempotent: ChromeOverlay.create never called twice');
+    assert.strictEqual(h.getStartCalls(), 1, 'idempotent: bottomLayout.start never called twice');
+    assert.strictEqual(h.getRegisteredIds().length, 4, 'idempotent: bottomLayout.register never called twice');
+    assert.strictEqual(h.win.ChromeOverlay.current.listenerCount(), countBefore, 'idempotent: no duplicate listeners');
+  }
+
+  console.log('PASS: app.js lazy ChromeOverlay & bottomLayout initialization (deferred boot, early Zen/F6/Escape/overflow, and dev idempotency).');
+  console.log('\nAll chrome_overlay tests PASSED!');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
