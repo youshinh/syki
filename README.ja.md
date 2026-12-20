@@ -8,7 +8,8 @@
 Windows & macOS 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
 
 <p align="center">
-  <img src="img/poster_icon.gif?v=3" width="525" alt="syki">&nbsp;<img src="img/poster_spec.svg" width="305" alt="syki primitives">
+  <img src="img/poster_icon.gif?v=3" width="500" alt="syki">
+  <img src="img/poster_spec.svg" width="500" alt="syki primitives">
 </p>
 
 <p align="center">
