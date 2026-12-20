@@ -1069,8 +1069,7 @@
         info = typeof res === 'string' ? JSON.parse(res || '{}') : (res || {});
       } catch (e) {
         const errText = String((e && e.message) || e || '');
-        toast(bridge, 'voiceMeetingFailed', { error: errText }, ERROR_TOAST_MS);
-        if (typeof bridge.showVoiceBanner === 'function') {
+        if (bridge && typeof bridge.showVoiceBanner === 'function') {
           bridge.showVoiceBanner({
             kind: 'meeting-error',
             text: tr(bridge, 'voiceMeetingFailed', { error: errText }),
@@ -1078,6 +1077,8 @@
             showSettings: true,
             showInstallLocal: false
           });
+        } else {
+          toast(bridge, 'voiceMeetingFailed', { error: errText }, ERROR_TOAST_MS);
         }
         return;
       }
