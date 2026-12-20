@@ -4954,6 +4954,65 @@ console.log('a11y_test: all assertions passed');
       assert.ok(I18N.ja.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.ja.agentMermaidCardRegionLabel must include {index}');
       console.log('PASS: A11y.makeScrollableRegion, #tasks-panel-list focus preservation, and overlay contracts verified.');
     }
+
+    // Accent color picker: hidden #cfg-theme select, span.form-group-label, localized swatch aria-labels,
+    // hint-toggle padding, bubbling change dispatch, and Left/Right/Home/End keyboard navigation.
+    {
+      const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
+      const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+
+      assert.ok(
+        !/<label\b[^>]*\bfor="cfg-theme"/.test(settingsHtml),
+        'settings-modal.html must not render <label for="cfg-theme"> for the hidden select'
+      );
+      assert.match(
+        settingsHtml,
+        /<span\b[^>]*\bid="cfg-theme-label"[^>]*\bclass="form-group-label"[^>]*\bdata-i18n="themeLabel"[^>]*>/,
+        '#cfg-theme-label must use <span class="form-group-label" data-i18n="themeLabel">'
+      );
+      const selectMatch = settingsHtml.match(/<select\b[^>]*\bid="cfg-theme"[^>]*>/);
+      assert.ok(selectMatch, '#cfg-theme select must remain in the DOM');
+      const selectTag = selectMatch[0];
+      assert.ok(/\bclass="[^"]*\bhidden\b[^"]*"/.test(selectTag), '#cfg-theme must have the hidden class');
+      assert.ok(/\bhidden(?:\s|>|=)/.test(selectTag), '#cfg-theme must have the hidden attribute');
+      assert.ok(/\baria-hidden="true"/.test(selectTag), '#cfg-theme must have aria-hidden="true"');
+      assert.ok(/\btabindex="-1"/.test(selectTag), '#cfg-theme must have tabindex="-1"');
+
+      const swatchBlockMatch = settingsHtml.match(/<div\b[^>]*\bid="accent-swatches"[^>]*>([\s\S]*?)<\/div>/);
+      assert.ok(swatchBlockMatch, '#accent-swatches container must exist in settings-modal.html');
+      const swatchButtons = swatchBlockMatch[1].match(/<button\b[^>]*>/g) || [];
+      assert.strictEqual(swatchButtons.length, 6, '#accent-swatches must contain 6 swatch buttons');
+      const expectedKeys = ['themeOlive', 'themeBlue', 'themeForest', 'themeCharcoal', 'themeVermilion', 'themeCustom'];
+      swatchButtons.forEach((btnTag, i) => {
+        const titleM = btnTag.match(/\bdata-i18n-title="([^"]+)"/);
+        const ariaM = btnTag.match(/\bdata-i18n-aria-label="([^"]+)"/);
+        assert.ok(titleM && ariaM, `accent swatch #${i} must declare both data-i18n-title and data-i18n-aria-label`);
+        assert.strictEqual(titleM[1], expectedKeys[i], `accent swatch #${i} data-i18n-title must be ${expectedKeys[i]}`);
+        assert.strictEqual(ariaM[1], titleM[1], `accent swatch #${i} data-i18n-aria-label must match data-i18n-title`);
+        assert.ok(I18N.en[ariaM[1]], `Missing I18N.en.${ariaM[1]}`);
+        assert.ok(I18N.ja[ariaM[1]], `Missing I18N.ja.${ariaM[1]}`);
+      });
+
+      assert.match(
+        cssSrc,
+        /\.form-group\.has-hint\s*>\s*\.form-group-label:first-of-type/,
+        'style.css must reserve hint-toggle right padding for .form-group.has-hint > .form-group-label:first-of-type'
+      );
+      assert.match(
+        appSrc,
+        /themeEl\.dispatchEvent\(new Event\('change',\s*\{\s*bubbles:\s*true\s*\}\)\)/,
+        'app.js swatch click handler must dispatch a bubbling change event on #cfg-theme'
+      );
+      assert.ok(
+        appSrc.includes("e.key === 'ArrowRight'") &&
+        appSrc.includes("e.key === 'ArrowLeft'") &&
+        appSrc.includes("e.key === 'Home'") &&
+        appSrc.includes("e.key === 'End'"),
+        'app.js must wire ArrowLeft, ArrowRight, Home, and End navigation on #accent-swatches'
+      );
+      console.log('PASS: hidden #cfg-theme, span.form-group-label, swatch aria-labels, bubbling change, and arrow-key navigation verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);

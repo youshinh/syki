@@ -24696,11 +24696,29 @@ OUTPUT FORMAT:
         previewAppearance();
       };
     }
-    document.querySelectorAll('#accent-swatches .accent-swatch').forEach((b) => {
+    const swatches = Array.from(document.querySelectorAll('#accent-swatches .accent-swatch'));
+    swatches.forEach((b, idx) => {
       b.onclick = () => {
-        if (!el('cfg-theme')) return;
-        el('cfg-theme').value = b.getAttribute('data-accent');
-        el('cfg-theme').onchange();
+        const themeEl = el('cfg-theme');
+        if (!themeEl) return;
+        themeEl.value = b.getAttribute('data-accent');
+        if (typeof themeEl.dispatchEvent === 'function' && typeof Event === 'function') {
+          themeEl.dispatchEvent(new Event('change', { bubbles: true }));
+        } else if (typeof themeEl.onchange === 'function') {
+          themeEl.onchange();
+        }
+      };
+      b.onkeydown = (e) => {
+        if (!e || e.altKey || e.ctrlKey || e.metaKey) return;
+        let nextIdx = -1;
+        if (e.key === 'ArrowRight') nextIdx = (idx + 1) % swatches.length;
+        else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + swatches.length) % swatches.length;
+        else if (e.key === 'Home') nextIdx = 0;
+        else if (e.key === 'End') nextIdx = swatches.length - 1;
+        if (nextIdx >= 0 && swatches[nextIdx]) {
+          e.preventDefault();
+          swatches[nextIdx].focus();
+        }
       };
     });
     if (el('cfg-accent-custom')) {

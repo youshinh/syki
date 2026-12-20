@@ -3849,6 +3849,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 
 .has-hint { position: relative; }
 .form-group.has-hint > label:first-of-type,
+.form-group.has-hint > .form-group-label:first-of-type,
 .has-hint > .settings-subhead { padding-right: 30px; }
 .has-hint small.hint-collapsed { display: none; }
 .has-hint.hint-open small.hint-collapsed { display: block; }
@@ -3934,7 +3935,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-top: 8px;
+  margin-top: 2px;
 }
 .accent-swatch {
   width: 22px;
