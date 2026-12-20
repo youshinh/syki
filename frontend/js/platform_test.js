@@ -188,6 +188,38 @@ function loadPlatform(env) {
   assert.strictEqual(offGlobal.__sykiMeasureCanvas.ctx, offCtx);
 })();
 
+(function testDetectFlowDirection() {
+  const p = loadPlatform('Windows');
+  assert.strictEqual(p.detectFlowDirection('flowchart TD\n  A --> B'), 'TD');
+  assert.strictEqual(p.detectFlowDirection('graph TB\n  A --> B'), 'TD');
+  assert.strictEqual(p.detectFlowDirection('flowchart LR\n  A --> B'), 'LR');
+  assert.strictEqual(p.detectFlowDirection('flowchart RL\n  A --> B'), 'RL');
+  assert.strictEqual(p.detectFlowDirection('graph BT\n  A --> B'), 'BT');
+  assert.strictEqual(p.detectFlowDirection('flowchart\n  A --> B'), 'TD');
+  assert.strictEqual(p.detectFlowDirection('---\ntitle: Demo\n---\n%% comment\nflowchart LR\n  A --> B'), 'LR');
+  assert.strictEqual(p.detectFlowDirection('sequenceDiagram\n  A->>B: hi'), null);
+  assert.strictEqual(p.detectFlowDirection(''), null);
+})();
+
+(function testGetBottomLayout() {
+  const p = loadPlatform('Windows');
+  const fakeLayout = { register() {} };
+  assert.strictEqual(p.getBottomLayout({ ChromeOverlay: { bottomLayout: fakeLayout } }), fakeLayout);
+  assert.strictEqual(p.getBottomLayout({ window: { ChromeOverlay: { bottomLayout: fakeLayout } } }), fakeLayout);
+  assert.strictEqual(p.getBottomLayout({}), null);
+})();
+
+(function testResolvePreflightReasonCodeKeys() {
+  const p = loadPlatform('Windows');
+  const customKeys = { custom_code: 'customKey' };
+  assert.strictEqual(p.resolvePreflightReasonCodeKeys({ VoiceProfiles: { PREFLIGHT_REASON_CODE_KEYS: customKeys } }), customKeys);
+  assert.strictEqual(Object.keys(p.resolvePreflightReasonCodeKeys({})).length, 0);
+  const direct = require('./platform.js');
+  const fallbackKeys = direct.resolvePreflightReasonCodeKeys({});
+  assert.strictEqual(typeof fallbackKeys, 'object');
+  assert.ok(Object.keys(fallbackKeys).length > 0, 'CommonJS fallback should load VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS');
+})();
+
 (function testNoFirstPartyNavigatorPlatformReads() {
   const files = ['platform.js', 'file_anchor.js', 'search_workbench.js', 'app.js'];
   for (const name of files) {

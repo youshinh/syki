@@ -161,32 +161,7 @@
   }
 
   function detectFlowDirection(mermaidSrc) {
-    const text = String(mermaidSrc || '').replace(/\r\n?/g, '\n');
-    const lines = text.split('\n');
-    let inFrontmatter = false;
-    for (let i = 0; i < lines.length; i++) {
-      const tr = lines[i].trim();
-      if (!tr) continue;
-      if (i === 0 && tr === '---') {
-        inFrontmatter = true;
-        continue;
-      }
-      if (inFrontmatter) {
-        if (tr === '---') inFrontmatter = false;
-        continue;
-      }
-      if (tr.startsWith('%%')) continue;
-      const m = /^(?:flowchart|graph)\s+(TB|TD|BT|RL|LR)\b/i.exec(tr);
-      if (m) {
-        const d = m[1].toUpperCase();
-        return (d === 'TB' || d === 'TD') ? 'TD' : d;
-      }
-      if (/^(?:flowchart|graph)\s*$/i.test(tr)) {
-        return 'TD';
-      }
-      return null;
-    }
-    return null;
+    return _platform && typeof _platform.detectFlowDirection === 'function' ? _platform.detectFlowDirection(mermaidSrc) : null;
   }
 
   const api = {

@@ -28,6 +28,7 @@ const FN_SOURCES = [
   'async function triggerAICorrection(',
   'async function triggerClipboardImageOCR(',
   'function updateStatusBar(',
+  'async function prepareSecondaryPane(',
   'async function openAgentPane('
 ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
 

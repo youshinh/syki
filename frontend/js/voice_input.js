@@ -4,6 +4,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const __perfVoice = (typeof window !== 'undefined' && window.__sykiPreload && window.__sykiPreload.perf && window.__sykiPreload.perf.voice) || {};
   const ID_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
   const RMS_THRESHOLD = 0.015;
@@ -15,6 +17,7 @@
   const DEFAULT_MODEL = 'gemini-transcribe-1';
   const DEFAULT_PROMPT = 'この音声を正確に文字起こししてください。前置きや解説は不要です。句読点を含む自然な日本語テキストのみを出力してください。';
   const CACHE_KEY = 'syki_voice_cache_v1';
+  const MAX_CACHE_ENTRIES = 50;
   // A request that has not answered this long after its own timeout is given up on, so the note never keeps
   // "文字起こし中" for good (a lost callback, or an app restart, would otherwise leave it there for ever).
   const TRANSCRIBE_GRACE_MS = 20000;
@@ -403,7 +406,9 @@
   }
 
   function isMeetingCachePath(p) {
-    return typeof p === 'string' && /(?:^|[/\\])meeting[/\\][^/\\]+_\d{3,}\.wav$/i.test(p);
+    if (typeof p !== 'string') return false;
+    return /(?:^|[/\\])meeting-(?:seg-)?[^/\\]+\.wav$/i.test(p)
+      || /(?:^|[/\\])meeting[/\\][^/\\]+_\d{3,}\.wav$/i.test(p);
   }
 
   // ---- i18n / toast (falls back to a built-in JA/EN table when bridge.t doesn't know the key) --
@@ -563,7 +568,6 @@
     const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
     return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
   }
-
   function formatPreflightSetupMessage(preflight, trFn) {
     const translate = typeof trFn === 'function'
       ? (key, params) => {
@@ -575,7 +579,9 @@
       const code = String(
         (preflight.reasonCode || (preflight.status && preflight.status.local && preflight.status.local.reasonCode)) || ''
       ).trim();
-      const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+      const reasonCodeKeys = _platform && typeof _platform.resolvePreflightReasonCodeKeys === 'function'
+        ? _platform.resolvePreflightReasonCodeKeys(global)
+        : {};
       if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
         const reasonKey = reasonCodeKeys[code];
         const localized = translate(reasonKey);
@@ -634,22 +640,104 @@
     try { if (global.localStorage) global.localStorage.setItem(CACHE_KEY, JSON.stringify(map)); } catch (e) { /* ignore */ }
   }
 
-  function setCachePath(id, cachePath) {
-    if (!id || !cachePath) return;
+  function normalizeCacheEntry(raw) {
+    if (typeof raw === 'string') {
+      return raw ? { path: raw } : null;
+    }
+    if (raw && typeof raw === 'object') {
+      const path = typeof raw.path === 'string' ? raw.path : '';
+      const partial = (typeof raw.partial === 'string' && raw.partial) ? raw.partial : '';
+      const meeting = raw.meeting === true;
+      if (!path && !partial && !meeting) return null;
+      const entry = {};
+      if (path) entry.path = path;
+      if (partial) entry.partial = partial;
+      if (meeting) entry.meeting = true;
+      return entry;
+    }
+    return null;
+  }
+
+  function getCacheEntry(id) {
+    if (!id) return null;
+    return normalizeCacheEntry(loadCacheMap()[id]);
+  }
+
+  function setCacheEntry(id, patch) {
+    if (!id || !patch || typeof patch !== 'object') return;
     const map = loadCacheMap();
-    map[id] = cachePath;
+    const prev = normalizeCacheEntry(map[id]) || {};
+    const next = {};
+    const path = (typeof patch.path === 'string' && patch.path) ? patch.path : (prev.path || '');
+    const partial = (typeof patch.partial === 'string' && patch.partial) ? patch.partial : (prev.partial || '');
+    const meeting = patch.meeting === true || prev.meeting === true;
+    if (path) next.path = path;
+    if (partial) next.partial = partial;
+    if (meeting) next.meeting = true;
+    if (!next.path && !next.partial && !next.meeting) return;
+    if (id in map) delete map[id];
+    map[id] = next;
+    const keys = Object.keys(map);
+    while (keys.length > MAX_CACHE_ENTRIES) {
+      delete map[keys.shift()];
+    }
     saveCacheMap(map);
   }
 
   function getCachePath(id) {
-    if (!id) return null;
-    return loadCacheMap()[id] || null;
+    const entry = getCacheEntry(id);
+    return (entry && entry.path) || null;
   }
 
   function clearCacheEntry(id) {
     if (!id) return;
     const map = loadCacheMap();
     if (id in map) { delete map[id]; saveCacheMap(map); }
+  }
+
+  function readTabText(bridge, tabId) {
+    if (!bridge || tabId == null) return null;
+    if (typeof bridge.getTabText === 'function') {
+      try {
+        const text = bridge.getTabText(tabId);
+        if (typeof text === 'string') return text;
+      } catch (e) { /* ignore */ }
+    }
+    if (typeof bridge.editorForTab === 'function') {
+      try {
+        const ed = bridge.editorForTab(tabId);
+        if (ed && typeof ed.value === 'string') return ed.value;
+      } catch (e) { /* ignore */ }
+    }
+    if (typeof bridge.getActiveEditor === 'function') {
+      try {
+        const ed = bridge.getActiveEditor();
+        if (ed && typeof ed.value === 'string') {
+          if (typeof bridge.getTabIdForEditor !== 'function' || bridge.getTabIdForEditor(ed) === tabId) {
+            return ed.value;
+          }
+        }
+      } catch (e) { /* ignore */ }
+    }
+    return null;
+  }
+
+  function replaceWithPartialFallback(bridge, tabId, prevPartial, waitingAnchor, replacement, opts) {
+    if (tabId == null || !bridge || typeof bridge.replaceAnchor !== 'function') return false;
+    if (prevPartial) {
+      const fullSpan = prevPartial + '\n\n' + waitingAnchor;
+      const tabText = readTabText(bridge, tabId);
+      if (tabText !== null) {
+        if (tabText.indexOf(fullSpan) !== -1) {
+          return bridge.replaceAnchor(tabId, fullSpan, replacement, undefined, opts);
+        }
+        return bridge.replaceAnchor(tabId, waitingAnchor, replacement, undefined, opts);
+      }
+      if (bridge.replaceAnchor(tabId, fullSpan, replacement, undefined, opts)) {
+        return true;
+      }
+    }
+    return bridge.replaceAnchor(tabId, waitingAnchor, replacement, undefined, opts);
   }
 
   // ---- runtime state --------------------------------------------------------------------------
@@ -828,11 +916,6 @@
   const STOP_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="5" width="14" height="14" rx="2"/></svg>';
   const SPLIT_ICON_SVG = '<svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="6" y1="5" x2="6" y2="19"/><polyline points="11 7 18 12 11 17"/></svg>';
 
-  function getBottomLayout() {
-    const ov = global.ChromeOverlay || (global.window && global.window.ChromeOverlay);
-    return ov && ov.bottomLayout ? ov.bottomLayout : null;
-  }
-
   function ensureStyles() {
     if (global.document.getElementById('voice-input-styles')) return;
     const style = global.document.createElement('style');
@@ -971,7 +1054,7 @@
     indicatorStartMs = Date.now();
     updateIndicator();
     indicatorTimer = global.setInterval(updateIndicator, 1000);
-    const layout = getBottomLayout();
+    const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
     if (layout) {
       if (typeof layout.register === 'function') {
         layout.register('voice-indicator', {
@@ -999,7 +1082,7 @@
     if (indicatorEl && indicatorEl.parentNode) indicatorEl.parentNode.removeChild(indicatorEl);
     indicatorEl = null;
     if (hadFallback) {
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
       if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-indicator');
     }
   }
@@ -1015,7 +1098,7 @@
       pill.parentNode.removeChild(pill);
     }
     if (pill) {
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
       if (layout && typeof layout.notifyClose === 'function') layout.notifyClose('voice-rescue-pill');
     }
     if (ctrl) {
@@ -1099,7 +1182,7 @@
       });
       rescuePillA11y.rememberOpener();
     }
-    const layout = getBottomLayout();
+    const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(global) : null;
     if (layout) {
       if (typeof layout.register === 'function') {
         layout.register('voice-rescue-pill', {
@@ -1763,6 +1846,8 @@
     const rescueAnchor = buildRescueAnchor(id);
     const waitingAnchor = (entry && entry.timedOut) ? rescueAnchor : buildTranscribingAnchor(id);
     const failedJob = jobs.get(id);
+    const prevCache = getCacheEntry(id);
+    const prevPartial = (prevCache && prevCache.partial) || '';
     const original = markerReplacement(id);
     const editFailed = !!(refineErr && original);
     const trimmedText = String(text || '').trim();
@@ -1772,13 +1857,20 @@
     const effectiveErr = isNoSpeech ? tr(bridge, 'voiceNoSpeech') : formattedErr;
     if (effectiveErr) {
       const partial = trimmedText;
-      const hasRecovery = !!(cachePath || (audio && audio.base64));
-      if (failedJob && failedJob.meeting && !hasRecovery) {
-        if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-          bridge.replaceAnchor(tabId, waitingAnchor, partial, undefined, partial ? { originalText: original } : { transient: true });
-        }
+      const isMeeting = !!((failedJob && failedJob.meeting) || (prevCache && prevCache.meeting) || isMeetingCachePath(cachePath));
+      const hasRecovery = !!(cachePath || (prevCache && prevCache.path) || (audio && audio.base64));
+      if (isMeeting && !hasRecovery) {
+        replaceWithPartialFallback(
+          bridge,
+          tabId,
+          prevPartial,
+          waitingAnchor,
+          partial,
+          partial ? { originalText: original } : { transient: true }
+        );
         jobs.delete(id);
         dropInflight(id);
+        clearCacheEntry(id);
         hideRescuePill(id);
         if (isNoSpeech) {
           toast(bridge, 'voiceNoSpeech', null, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
@@ -1789,16 +1881,27 @@
       }
       const nextAnchor = partial ? (partial + '\n\n' + rescueAnchor) : rescueAnchor;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function' && (waitingAnchor !== rescueAnchor || partial)) {
-        bridge.replaceAnchor(
-          tabId,
-          waitingAnchor,
-          nextAnchor,
-          undefined,
-          partial ? { originalText: original, transientSuffix: rescueAnchor } : { transient: true }
-        );
+        if (partial) {
+          replaceWithPartialFallback(
+            bridge,
+            tabId,
+            prevPartial,
+            waitingAnchor,
+            nextAnchor,
+            { originalText: original, transientSuffix: rescueAnchor }
+          );
+        } else {
+          bridge.replaceAnchor(
+            tabId,
+            waitingAnchor,
+            nextAnchor,
+            undefined,
+            { transient: true }
+          );
+        }
       }
-      setCachePath(id, cachePath);
-      if (cachePath) {
+      setCacheEntry(id, { path: cachePath, partial: partial, meeting: isMeeting });
+      if (cachePath || (prevCache && prevCache.path)) {
         dropInflight(id); // the backend keeps the audio now
       } else if (entry) {
         clearWatchdogTimer(entry); // it could not: keep the copy in memory so [Retry] (再試行) still has something to send
@@ -1808,9 +1911,9 @@
       const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
       if (!shown) {
         if (isNoSpeech) {
-          toast(bridge, 'voiceNoSpeech', null, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+          toast(bridge, 'voiceNoSpeech', null, isMeeting ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
         } else {
-          toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+          toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, isMeeting ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
         }
       }
     } else {
@@ -1818,7 +1921,11 @@
       // useful to insert then (the transcript is an instruction), so the selection is put back.
       const finalText = editFailed ? original : trimmedText;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-        bridge.replaceAnchor(tabId, waitingAnchor, finalText, undefined, editFailed ? { transient: true } : { originalText: original });
+        if (editFailed) {
+          bridge.replaceAnchor(tabId, waitingAnchor, finalText, undefined, { transient: true });
+        } else {
+          replaceWithPartialFallback(bridge, tabId, prevPartial, waitingAnchor, finalText, { originalText: original });
+        }
       }
       jobs.delete(id);
       dropInflight(id);
@@ -1837,7 +1944,8 @@
     hideRescuePill(id);
 
     if (found.action === 'retry') {
-      const cachePath = getCachePath(id);
+      const cacheEntry = getCacheEntry(id);
+      const cachePath = (cacheEntry && cacheEntry.path) || null;
       const memory = audioBackups.get(id);
       const fromMemory = !cachePath && !!(memory && memory.base64);
       if (!cachePath && !fromMemory) { toast(bridge, 'voiceCacheMissing'); return; }
@@ -1854,7 +1962,7 @@
         return;
       }
       const existingJob = jobs.get(id);
-      const isMeetingRetry = !!((existingJob && existingJob.meeting) || isMeetingCachePath(cachePath));
+      const isMeetingRetry = !!((existingJob && existingJob.meeting) || (cacheEntry && cacheEntry.meeting) || isMeetingCachePath(cachePath));
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, isMeetingRetry ? { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC } : undefined);
       if (fromMemory) {
         rememberWatchdog(id, tabId);
@@ -2037,6 +2145,7 @@
       micErrorKey: micErrorKey,
       start: start,
       idFromReqId: idFromReqId,
+      isMeetingCachePath: isMeetingCachePath,
       RMS_THRESHOLD: RMS_THRESHOLD
     };
   }

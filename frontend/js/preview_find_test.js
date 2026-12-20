@@ -888,6 +888,139 @@ function createMockDocument() {
     assert.strictEqual(barClasses.has('has-scope-badge'), true);
   }
 
+  // 3h. Passive search refresh updates highlights and findCount without scrolling in editor and preview modes
+  {
+    const h = makeHarness({
+      primaryText: 'alpha one alpha two alpha three',
+      query: 'alpha',
+    });
+    let editorScrollCalls = 0;
+    let previewScrollCalls = 0;
+    const editorHighlights = [];
+    h.editorEl.setSearchMatches = (ranges, activeIndex) => {
+      editorHighlights.push({ count: ranges.length, activeIndex });
+    };
+    h.sandbox.scrollEditorMatchIntoView = () => { editorScrollCalls++; };
+    h.sandbox.scrollPreviewMatchIntoView = () => { previewScrollCalls++; };
+
+    // Passive editor refresh does not scroll
+    h.sandbox.searchMatches({ passive: true });
+    assert.strictEqual(h.findCount.textContent, '1/3', 'passive editor refresh updates findCount');
+    assert.deepStrictEqual(editorHighlights[editorHighlights.length - 1], { count: 3, activeIndex: 0 }, 'passive editor refresh updates highlights');
+    assert.strictEqual(editorScrollCalls, 0, 'passive editor refresh does not call scrollEditorMatchIntoView');
+
+    // Explicit editor search still scrolls
+    h.sandbox.searchMatches();
+    assert.strictEqual(editorScrollCalls, 1, 'explicit editor search calls scrollEditorMatchIntoView');
+
+    // Passive preview refresh highlights and updates findCount without scrolling
+    const doc = createMockDocument();
+    const previewRoot = doc.createElement('div');
+    const p = doc.createElement('p');
+    p.appendChild(doc.createTextNode('alpha first and alpha second'));
+    previewRoot.appendChild(p);
+    h.sandbox.previewPane = previewRoot;
+    h.sandbox.isPreviewMode = true;
+    h.sandbox.searchMatches({ passive: true });
+    assert.strictEqual(h.sandbox.previewFindMatches.length, 2, 'passive preview refresh highlights preview matches');
+    assert.strictEqual(h.findCount.textContent, '1/2', 'passive preview refresh updates findCount');
+    assert.strictEqual(previewScrollCalls, 0, 'passive preview refresh does not scroll preview');
+  }
+
+  // 3i. Unified preview pane resolver supports secondaryPreviewPane in split side-preview mode
+  {
+    const previewHelpersCode = [
+      'function getActivePreviewFindPane(',
+      'function isPreviewFindActive(',
+      'function clearPreviewFindHighlights(',
+      'function scrollPreviewMatchIntoView(',
+      'function syncFindScopeIndicator(',
+    ].map((s) => extractFn(appJs, s)).join('\n\n');
+
+    const doc = createMockDocument();
+    const mainPreview = doc.createElement('div');
+    const secPreview = doc.createElement('div');
+    const secP = doc.createElement('p');
+    secP.appendChild(doc.createTextNode('side preview needle and needle again'));
+    secPreview.appendChild(secP);
+    let secScrolledTo = null;
+    secPreview.scrollTop = 0;
+    secPreview.clientHeight = 200;
+    secPreview.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 });
+    secPreview.scrollTo = ({ top }) => { secScrolledTo = top; };
+
+    const badgeClasses = new Set(['hidden']);
+    const barClasses = new Set();
+    const badge = {
+      textContent: '',
+      title: '',
+      setAttribute() {},
+      classList: { toggle(c, f) { if (f) badgeClasses.add(c); else badgeClasses.delete(c); } },
+    };
+    const bar = {
+      classList: {
+        contains: (c) => barClasses.has(c),
+        toggle(c, f) { if (f) barClasses.add(c); else barClasses.delete(c); },
+      },
+      getBoundingClientRect: () => ({ top: 0, bottom: 40, height: 40 }),
+    };
+    const sb = {
+      window: { FindReplaceEngine: Engine, matchMedia: () => ({ matches: true }) },
+      isPreviewMode: false,
+      isSplitMode: true,
+      secondaryViewMode: 'preview',
+      activePane: 'secondary',
+      previewPane: mainPreview,
+      secondaryPreviewPane: secPreview,
+      editorSecondary: {},
+      findScopeBadge: badge,
+      findReplaceBar: bar,
+      previewFindMatches: [],
+      hasPreviewFindHighlights: false,
+      overlayInsets: () => ({ top: 0, bottom: 0 }),
+      t: (k) => (k === 'findScopePreview' ? 'Preview' : k),
+    };
+    vm.createContext(sb);
+    vm.runInContext(
+      `${previewHelpersCode}\nObject.assign(this, { getActivePreviewFindPane, isPreviewFindActive, clearPreviewFindHighlights, scrollPreviewMatchIntoView, syncFindScopeIndicator });`,
+      sb
+    );
+
+    assert.strictEqual(sb.getActivePreviewFindPane(), secPreview, 'resolves secondaryPreviewPane in split side-preview mode');
+    assert.strictEqual(sb.isPreviewFindActive(), true, 'isPreviewFindActive is true when secondaryPreviewPane is active');
+    sb.syncFindScopeIndicator();
+    assert.strictEqual(badgeClasses.has('hidden'), false, 'shows scope badge for active side preview');
+    assert.strictEqual(badge.textContent, 'Preview', 'shows Preview badge text for side preview');
+    assert.strictEqual(barClasses.has('is-preview-scope'), true, 'sets is-preview-scope class for side preview');
+
+    // Highlight, scroll, and clear highlights on secondaryPreviewPane
+    const marks = Engine.highlightPreviewMatches(secPreview, 'needle', {});
+    assert.strictEqual(marks.length, 2);
+    sb.previewFindMatches = marks;
+    sb.hasPreviewFindHighlights = true;
+    marks[1].getBoundingClientRect = () => ({ top: 600, bottom: 624, height: 24 });
+    sb.scrollPreviewMatchIntoView(marks[1]);
+    assert.ok(typeof secScrolledTo === 'number' && secScrolledTo > 0, 'scrollPreviewMatchIntoView scrolls secondaryPreviewPane');
+
+    sb.clearPreviewFindHighlights();
+    assert.strictEqual(secPreview.querySelectorAll('mark.preview-find-match').length, 0, 'clearPreviewFindHighlights clears secondaryPreviewPane marks');
+
+    // Switching focus back to primary pane disables preview find scope
+    sb.activePane = 'primary';
+    assert.strictEqual(sb.getActivePreviewFindPane(), null, 'returns null when primary editor is active in split side-preview mode');
+    assert.strictEqual(sb.isPreviewFindActive(), false);
+  }
+
+  // 3j. Static contracts for passive refresh wiring on focus, input, tab switch, and side preview click
+  {
+    const selectTabSrc = extractFn(appJs, 'function selectTab(');
+    const selectSecTabSrc = extractFn(appJs, 'function selectSecondaryTab(');
+    const onEditorInputSrc = extractFn(appJs, 'function onEditorInput(');
+    assert.ok(selectTabSrc.includes('searchMatches({ passive: true })'), 'selectTab runs passive search refresh');
+    assert.ok(selectSecTabSrc.includes('searchMatches({ passive: true })'), 'selectSecondaryTab runs passive search refresh');
+    assert.ok(onEditorInputSrc.includes('searchMatchesDebounced({ passive: true })'), 'onEditorInput schedules debounced passive search refresh');
+  }
+
   console.log('All Preview Find tests passed.');
 })().catch((err) => {
   console.error(err);

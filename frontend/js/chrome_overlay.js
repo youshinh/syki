@@ -43,7 +43,9 @@
     '#stat-tasks:not(.hidden)',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
-    '#stat-overflow-btn[aria-expanded="true"]'
+    '#stat-overflow-btn[aria-expanded="true"]',
+    '#stat-zoom[aria-expanded="true"]',
+    '#stat-encoding[aria-expanded="true"]'
   ];
   // In Zen mode the status line stays away for everything but a failure (a message shown with { important: true }), a recording and its
   // own open popover: a running task or AI request, an ordinary message and the like do not call it back.
@@ -51,7 +53,9 @@
     '#stat-message[data-important]:not(:empty):not([data-toast-active])',
     '#stat-recording:not(.hidden)',
     '#stat-ai[aria-expanded="true"]',
-    '#stat-overflow-btn[aria-expanded="true"]'
+    '#stat-overflow-btn[aria-expanded="true"]',
+    '#stat-zoom[aria-expanded="true"]',
+    '#stat-encoding[aria-expanded="true"]'
   ];
   // The header stays while one of its menus (Help, All tabs) is open.
   const HEADER_PINS = ['[aria-expanded="true"]'];
@@ -840,8 +844,8 @@
         const toastVisible = isElVisible(toastEl, win);
         const toastRect0 = toastVisible ? rectOf(toastEl) : null;
 
-        // 2. Priority 20 right-column popovers (#running-tasks-panel, #status-ai-pop, #status-overflow-menu)
-        const popoverIds = ['running-tasks-panel', 'status-ai-pop', 'status-overflow-menu'];
+        // 2. Priority 20 right-column popovers (#running-tasks-panel, #status-ai-pop, #status-overflow-menu, #zoom-popover, #encoding-popover)
+        const popoverIds = ['running-tasks-panel', 'status-ai-pop', 'status-overflow-menu', 'zoom-popover', 'encoding-popover'];
         for (let i = 0; i < popoverIds.length; i++) {
           const pid = popoverIds[i];
           const entry = entries.get(pid);
@@ -939,6 +943,8 @@
         ['running-tasks-panel', null],
         ['status-ai-pop', null],
         ['status-overflow-menu', null],
+        ['zoom-popover', null],
+        ['encoding-popover', null],
         ['voice-rescue-pill', '.voice-rescue-pill'],
         ['voice-indicator', '.voice-indicator']
       ];

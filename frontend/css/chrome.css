@@ -210,7 +210,7 @@ body[data-bars="glass"] #status-bar {
 }
 
 .find-replace-bar {
-  top: calc(var(--ov-top) + var(--target-min) + 12px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--target-min) + 12px);
 }
 
 .inline-prompt-bar {
@@ -454,6 +454,10 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
     border: 1px solid ButtonText;
   }
 
+  #status-bar .clickable-badge[data-pii="off"]:not(.status-ai-error)::before {
+    border-style: dashed;
+  }
+
   #status-bar .clickable-badge:hover::before,
   #status-bar .ambient-pill:hover,
   #status-bar .ambient-pill:focus-visible {
@@ -676,7 +680,7 @@ body.zen-mode.high-contrast {
 #status-bar .status-left,
 #status-bar .status-center,
 #status-bar .editor-exit-hint,
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict):not(.is-default-zoom) {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict):not(.is-default-zoom):not([data-pii="off"]) {
   color: var(--text-on-statusbar);
   font-weight: 400;
 }
@@ -686,7 +690,7 @@ body.zen-mode.high-contrast {
   font-weight: 400;
 }
 
-#status-bar :where(.clickable-badge:not(#stat-high-contrast):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict))::before {
+#status-bar :where(.clickable-badge:not(#stat-high-contrast):not(.status-ai-paused):not(.status-autosave-failed):not(.status-autosave-conflict):not([data-pii="off"]))::before {
   border-color: transparent;
 }
 
@@ -694,8 +698,8 @@ body.zen-mode.high-contrast {
   border-color: transparent;
 }
 
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):hover,
-#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):focus-visible {
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):not([data-pii="off"]):hover,
+#status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):not([data-pii="off"]):focus-visible {
   color: var(--text-on-statusbar);
 }
 
@@ -776,12 +780,12 @@ body.high-contrast #workspace .secondary-editor-pane .line-numbers {
 body.high-contrast #status-bar .status-left,
 body.high-contrast #status-bar .status-center,
 body.high-contrast #status-bar .editor-exit-hint,
-body.high-contrast #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict) {
+body.high-contrast #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):not([data-pii="off"]) {
   color: var(--text-on-statusbar);
   opacity: 1;
 }
 
-body.high-contrast #status-bar .clickable-badge::before,
+body.high-contrast #status-bar .clickable-badge:not([data-pii="off"])::before,
 body.high-contrast #status-bar .ambient-pill {
   border: 1px solid var(--text-on-statusbar);
 }
@@ -848,12 +852,12 @@ body.high-contrast .btn-primary:hover {
   #status-bar .status-left,
   #status-bar .status-center,
   #status-bar .editor-exit-hint,
-  #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict) {
+  #status-bar .clickable-badge:not(.status-ai-unset):not(.status-ai-error):not(.status-autosave-failed):not(.status-autosave-conflict):not([data-pii="off"]) {
     color: var(--text-on-statusbar);
     opacity: 1;
   }
 
-  #status-bar .clickable-badge::before,
+  #status-bar .clickable-badge:not([data-pii="off"])::before,
   #status-bar .ambient-pill {
     border: 1px solid var(--text-on-statusbar);
   }
