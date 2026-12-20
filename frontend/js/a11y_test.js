@@ -1006,6 +1006,89 @@ function makeFakeDom(lang) {
     assert.strictEqual(popTrigger.getAttribute('aria-expanded'), 'false');
     assert.strictEqual(env.doc.activeElement, env.editor, 'outside click does not steal focus back to trigger');
 
+    // Exported focus/IME primitives
+    assert.strictEqual(A11y.isImeComposingKey({ isComposing: true }), true);
+    assert.strictEqual(A11y.isImeComposingKey({ keyCode: 229 }), true);
+    assert.strictEqual(A11y.isImeComposingKey({ key: 'Enter', isComposing: false, keyCode: 13 }), false);
+    assert.strictEqual(A11y.isImeComposingKey(null), false);
+
+    const primParent = env.makeNode('DIV', 'prim-parent', []);
+    const primChild = env.makeNode('BUTTON', 'prim-child', []);
+    const primHidden = env.makeNode('BUTTON', 'prim-hidden', ['hidden']);
+    const primDisabled = env.makeNode('BUTTON', 'prim-disabled', []);
+    primDisabled.disabled = true;
+    const primSibling = env.makeNode('BUTTON', 'prim-sibling', []);
+    primParent.appendChild(primChild);
+    primParent.appendChild(primHidden);
+    primParent.appendChild(primDisabled);
+    env.body.appendChild(primParent);
+    env.body.appendChild(primSibling);
+
+    assert.strictEqual(A11y.containsNode(primParent, primChild), true);
+    assert.strictEqual(A11y.containsNode(primParent, primSibling), false);
+    assert.strictEqual(A11y.isVisible(primChild), true);
+    assert.strictEqual(A11y.canFocusNode(primChild, env.doc), true);
+    assert.strictEqual(A11y.canFocusNode(primHidden, env.doc), false);
+    assert.strictEqual(A11y.canFocusNode(primDisabled, env.doc), false);
+    assert.strictEqual(A11y.canFocusNode(env.body, env.doc), false);
+
+    primChild.focus();
+    assert.strictEqual(A11y.captureOpener(env.doc, null, primParent), null);
+    primSibling.focus();
+    assert.strictEqual(A11y.captureOpener(env.doc, null, primParent), primSibling);
+    assert.strictEqual(A11y.captureOpener(env.doc, [primHidden, primSibling], primParent), primHidden);
+
+    primChild.focus();
+    const restored = A11y.restoreFocus(env.doc, [primChild, primHidden, primSibling], primParent);
+    assert.strictEqual(restored, primSibling);
+    assert.strictEqual(env.doc.activeElement, primSibling);
+
+    // bindPopover arrowKeys, bindTriggerClick: false, and canOpen
+    const arrowTrig = env.makeNode('BUTTON', 'arrow-trig', []);
+    const arrowPop = env.makeNode('DIV', 'arrow-pop', ['hidden']);
+    const arrowB1 = env.makeNode('BUTTON', 'arrow-b1', []);
+    const arrowB2 = env.makeNode('BUTTON', 'arrow-b2', []);
+    arrowPop.appendChild(arrowB1);
+    arrowPop.appendChild(arrowB2);
+    env.body.appendChild(arrowTrig);
+    env.body.appendChild(arrowPop);
+
+    let allowOpen = false;
+    const arrowCtrl = A11y.bindPopover({
+      trigger: arrowTrig,
+      popover: arrowPop,
+      doc: env.doc,
+      win: env.win,
+      arrowKeys: true,
+      bindTriggerClick: false,
+      canOpen: () => allowOpen
+    });
+
+    arrowTrig.dispatch('click');
+    assert.strictEqual(arrowCtrl.isOpen(), false, 'bindTriggerClick: false must not attach trigger click handler');
+    arrowCtrl.open();
+    assert.strictEqual(arrowCtrl.isOpen(), false, 'canOpen returning false must block open()');
+
+    allowOpen = true;
+    arrowCtrl.open();
+    assert.strictEqual(arrowCtrl.isOpen(), true);
+    assert.strictEqual(env.doc.activeElement, arrowB1);
+
+    const downEv = arrowPop.dispatch('keydown', { key: 'ArrowDown' });
+    assert.strictEqual(downEv.defaultPrevented, true);
+    assert.strictEqual(env.doc.activeElement, arrowB2);
+
+    const upEv = arrowPop.dispatch('keydown', { key: 'ArrowUp' });
+    assert.strictEqual(upEv.defaultPrevented, true);
+    assert.strictEqual(env.doc.activeElement, arrowB1);
+
+    const imeEsc = arrowPop.dispatch('keydown', { key: 'Escape', isComposing: true });
+    assert.strictEqual(Boolean(imeEsc.defaultPrevented), false);
+    assert.strictEqual(arrowCtrl.isOpen(), true);
+
+    arrowCtrl.destroy();
+    assert.strictEqual(arrowCtrl.isOpen(), false);
+
     console.log('PASS: dynamic modal observation, role normalization, registerDialog, and bindPopover work as expected.');
   } finally {
     if (prevMO === undefined) delete globalThis.MutationObserver;
