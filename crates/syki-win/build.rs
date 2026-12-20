@@ -123,6 +123,7 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/chrome_overlay.js",
     "js/nerve_router.js",
     "js/go_text.js",
+    "js/tab_overflow.js",
     "js/menu_a11y.js",
     "js/combobox_a11y.js",
     "js/a11y.js",

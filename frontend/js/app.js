@@ -1510,6 +1510,9 @@
     initChromeOverlay();
     initBottomLayout();
     initImmersiveExit();
+    if (typeof notifyTabOverflow === 'function' && (typeof bootInitializing === 'undefined' || !bootInitializing)) {
+      notifyTabOverflow();
+    }
     makeAskBarFade();
     makeCliBarFade();
     if (typeof document !== 'undefined') {
@@ -4140,6 +4143,9 @@
   }
   function getTabOverflow() {
     if (tabOverflow === undefined) {
+      if (!window.TabOverflow && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+        return null;
+      }
       const rightScroll = document.getElementById('tabs-scroll-right');
       const rightList = document.getElementById('tabs-list-right');
       const isTopBar = () => document.body.classList.contains('tabs-top');
@@ -16845,7 +16851,14 @@ OUTPUT FORMAT:
         title: t('cmdPaletteAllTabs'),
         desc: t('cmdPaletteAllTabsDesc'),
         iconSvg: icon('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'),
-        action: () => { const overflow = getTabOverflow(); if (overflow) overflow.openList(); }
+        action: () => {
+          if (!window.TabOverflow && typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+            ensureDeferredBootScripts().then(() => { const overflow = getTabOverflow(); if (overflow) overflow.openList(); }).catch(() => {});
+            return;
+          }
+          const overflow = getTabOverflow();
+          if (overflow) overflow.openList();
+        }
       }
     ];
   }
@@ -29000,6 +29013,9 @@ OUTPUT FORMAT:
       case 'settings': await openSettings(); break;
       case 'shortcuts': await openSettings('shortcuts'); break;
       case 'all_tabs': {
+        if (!window.TabOverflow && typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+          await ensureDeferredBootScripts();
+        }
         const overflow = getTabOverflow();
         if (!overflow) rpcFail('not_found', 'the all-tabs list is not available');
         overflow.openList();
