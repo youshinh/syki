@@ -7564,7 +7564,7 @@ mod tests {
         assert_eq!(async_ready.generation, gen);
         assert!(async_ready.script.starts_with("window.__sykiPreload = "));
 
-        // Before vs After hide teardown: synchronous config read + sidecar stop vs cached flag + stop_async.
+        // Before vs After hide teardown: synchronous config read + sidecar stop vs cached flag + reap_if_idle_async.
         let sidecar_before =
             crate::llama_sidecar::LlamaSidecar::new(crate::llama_sidecar::SidecarConfig {
                 label: "bench-before",
@@ -7619,7 +7619,7 @@ mod tests {
         let cached_tray = AtomicBool::new(true);
         let hide_after_t0 = std::time::Instant::now();
         assert!(cached_tray.load(Ordering::Acquire));
-        sidecar_after.stop_async();
+        assert!(sidecar_after.reap_if_idle_async());
         let hide_after_ms = hide_after_t0.elapsed().as_secs_f64() * 1000.0;
         write_perf_trace_event("hide_after_async_teardown", hide_after_ms);
 
