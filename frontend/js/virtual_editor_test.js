@@ -686,6 +686,103 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(inputEl.value, 'replaced', 'window blur must resync inputEl.value to buffer');
 }
 
+// 5h-2. Stale compositionend after blur, window blur, or host.value assignment is suppressed
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  let bubbledCompEnd = 0;
+  let bubbledInput = 0;
+  ed.addEventListener('compositionend', () => { bubbledCompEnd++; });
+  ed.addEventListener('input', () => { bubbledInput++; });
+
+  // (a) Late non-empty compositionend after element blur
+  ed.value = 'hello world';
+  ed.setSelectionRange(11, 11);
+  ed.focus();
+  env.flushRaf();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'hello worldあ';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+
+  // Simulate WebView2 writing late text right before stale compositionend
+  inputEl.value = 'hello worldあ';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
+  assert.equal(ed.value, 'hello world', 'Stale compositionend after blur must not corrupt offset 0');
+  assert.equal(ed.selectionStart, 11, 'Stale compositionend after blur must not jump caret');
+  assert.equal(ed.selectionEnd, 11);
+  assert.equal(inputEl.value, 'hello world', 'Stale compositionend after blur must resync inputEl.value');
+  assert.equal(bubbledCompEnd, 0, 'Stale compositionend after blur must not bubble to host');
+
+  // Trailing input event after suppressed stale compositionend must be a no-op
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertCompositionText', data: 'あ' }));
+  assert.equal(ed.value, 'hello world', 'Trailing input after suppressed compositionend must not mutate buffer');
+  assert.equal(bubbledInput, 0, 'Trailing input after suppressed compositionend must not emit host input');
+
+  // (b) Late non-empty compositionend after window blur
+  ed.focus();
+  ed.setSelectionRange(5, 5);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'helloい world';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'い' }));
+  ve._onWindowBlur();
+
+  inputEl.value = 'helloい world';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'い' }));
+  assert.equal(ed.value, 'hello world', 'Stale compositionend after window blur must not corrupt offset 0');
+  assert.equal(ed.selectionStart, 5, 'Stale compositionend after window blur must preserve selection');
+  assert.equal(ed.selectionEnd, 5);
+  assert.equal(inputEl.value, 'hello world', 'Stale compositionend after window blur must resync inputEl.value');
+  assert.equal(bubbledCompEnd, 0, 'Stale compositionend after window blur must not bubble to host');
+
+  // (c) Late non-empty compositionend after programmatic host.value assignment
+  ed.focus();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'helloう world';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'う' }));
+  ed.value = 'switched tab';
+  assert.equal(ed.selectionStart, 12);
+
+  inputEl.value = 'switched tabう';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'う' }));
+  assert.equal(ed.value, 'switched tab', 'Stale compositionend after host.value assignment must not corrupt offset 0');
+  assert.equal(ed.selectionStart, 12, 'Stale compositionend after host.value assignment must preserve selection');
+  assert.equal(ed.selectionEnd, 12);
+  assert.equal(inputEl.value, 'switched tab', 'Stale compositionend after host.value assignment must resync inputEl.value');
+  assert.equal(bubbledCompEnd, 0, 'Stale compositionend after host.value assignment must not bubble to host');
+
+  // (d) Late empty compositionend after blur must not jump caret to 0
+  ed.value = 'abcdef';
+  ed.setSelectionRange(4, 4);
+  ed.focus();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'abcdえef';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'え' }));
+  inputEl.dispatchEvent(new FakeEvent('blur', { bubbles: false }));
+
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  assert.equal(ed.value, 'abcdef', 'Stale empty compositionend after blur must not mutate buffer');
+  assert.equal(ed.selectionStart, 4, 'Stale empty compositionend after blur must not jump caret to 0');
+  assert.equal(ed.selectionEnd, 4);
+  assert.equal(bubbledCompEnd, 0, 'Stale empty compositionend after blur must not bubble to host');
+
+  // (e) Normal active composition still commits and bubbles normally
+  ed.focus();
+  ed.setSelectionRange(6, 6);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'abcdef漢';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '漢' }));
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '漢' }));
+  assert.equal(ed.value, 'abcdef漢', 'Active compositionend must still commit text normally');
+  assert.equal(ed.selectionStart, 7);
+  assert.equal(bubbledCompEnd, 1, 'Active compositionend must still bubble to host');
+}
+
 // 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
 {
   const env = createFakeEnv();

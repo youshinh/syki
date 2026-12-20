@@ -2091,6 +2091,14 @@
       });
 
       inputEl.addEventListener('compositionend', (e) => {
+        if (!this._isComposing) {
+          if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+          if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+          this._clearCompDedupGuard();
+          this._syncInputMirror(true);
+          this.scheduleRender();
+          return;
+        }
         const committed = (e && typeof e.data === 'string') ? e.data : this._extractCompTextFromInput();
         const cStart = this._compStart;
         const cEnd = this._compEnd;
