@@ -438,34 +438,61 @@ mod mac {
         }
     }
 
-    fn serve_frontend_asset(frontend_root: &Path, uri_path: &str) -> Response<Cow<'static, [u8]>> {
+    fn text_response(status: u16, body: &'static [u8]) -> Response<Cow<'static, [u8]>> {
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .body(Cow::Borrowed(body))
+            .unwrap()
+    }
+
+    fn resolve_confined_asset_path(
+        frontend_root: &Path,
+        uri_path: &str,
+    ) -> Result<(PathBuf, PathBuf), u16> {
         let trimmed = uri_path.trim_start_matches('/');
         let rel = if trimmed.is_empty() {
             "index.html"
         } else {
             trimmed
         };
+        if rel.contains('\0') {
+            return Err(403);
+        }
 
         let mut clean = PathBuf::new();
         for comp in Path::new(rel).components() {
             match comp {
                 Component::Normal(part) => clean.push(part),
                 Component::CurDir => {}
-                _ => {
-                    return Response::builder()
-                        .status(403)
-                        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                        .body(Cow::Borrowed(b"Forbidden".as_slice()))
-                        .unwrap();
-                }
+                _ => return Err(403),
             }
         }
 
-        let target = frontend_root.join(&clean);
-        match std::fs::read(&target) {
+        let frontend_root_canon = std::fs::canonicalize(frontend_root).map_err(|_| 404u16)?;
+        let target = frontend_root_canon.join(&clean);
+        let target_canon = std::fs::canonicalize(&target).map_err(|_| 404u16)?;
+        if !target_canon.starts_with(&frontend_root_canon) {
+            return Err(403);
+        }
+        let meta = std::fs::metadata(&target_canon).map_err(|_| 404u16)?;
+        if !meta.is_file() {
+            return Err(403);
+        }
+        Ok((clean, target_canon))
+    }
+
+    fn serve_frontend_asset(frontend_root: &Path, uri_path: &str) -> Response<Cow<'static, [u8]>> {
+        let (clean, target_canon) = match resolve_confined_asset_path(frontend_root, uri_path) {
+            Ok(resolved) => resolved,
+            Err(403) => return text_response(403, b"Forbidden"),
+            Err(_) => return text_response(404, b"Not Found"),
+        };
+
+        match std::fs::read(&target_canon) {
             Ok(bytes) => {
-                let mime = mime_type_for_path(&target);
+                let mime = mime_type_for_path(&target_canon);
                 let mut builder = Response::builder()
                     .status(200)
                     .header(header::CONTENT_TYPE, mime)
@@ -476,12 +503,7 @@ mod mac {
                 }
                 builder.body(Cow::Owned(bytes)).unwrap()
             }
-            Err(_) => Response::builder()
-                .status(404)
-                .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-                .body(Cow::Borrowed(b"Not Found".as_slice()))
-                .unwrap(),
+            Err(_) => text_response(404, b"Not Found"),
         }
     }
 
@@ -590,6 +612,85 @@ mod mac {
                 "title": name,
                 "snippet": snippet,
             }));
+        }
+    }
+
+    fn is_single_normal_filename(name: &str) -> bool {
+        if name.is_empty() || name.contains('/') || name.contains('\\') || name.contains('\0') {
+            return false;
+        }
+        let mut comps = Path::new(name).components();
+        matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+    }
+
+    fn resolve_confined_note_path(folder: &str, name: &str) -> Result<PathBuf, String> {
+        let folder_trimmed = folder.trim();
+        if folder_trimmed.is_empty() || folder.contains('\0') {
+            return Err("invalid folder path".to_string());
+        }
+        let folder_path = Path::new(folder_trimmed);
+        match std::fs::metadata(folder_path) {
+            Ok(meta) => {
+                if !meta.is_dir() {
+                    return Err(format!(
+                        "folder is not a directory: {}",
+                        folder_path.display()
+                    ));
+                }
+            }
+            Err(_) => {
+                if std::fs::symlink_metadata(folder_path).is_ok() {
+                    return Err(format!(
+                        "folder is not a directory: {}",
+                        folder_path.display()
+                    ));
+                }
+                std::fs::create_dir_all(folder_path)
+                    .map_err(|e| format!("failed to create folder: {e}"))?;
+            }
+        }
+        let canon_folder =
+            std::fs::canonicalize(folder_path).map_err(|e| format!("invalid folder: {e}"))?;
+        if !canon_folder.is_dir() {
+            return Err(format!(
+                "folder is not a directory: {}",
+                canon_folder.display()
+            ));
+        }
+
+        let file_name = if name.trim().is_empty() {
+            if name.contains('\0') {
+                return Err("invalid note name".to_string());
+            }
+            format!("{}.md", chrono::Local::now().format("%Y-%m-%d_%H%M%S"))
+        } else {
+            let trimmed_name = name.trim();
+            if !is_single_normal_filename(trimmed_name) {
+                return Err(format!("invalid note name: {name}"));
+            }
+            let resolved = if trimmed_name.ends_with(".md") || trimmed_name.ends_with(".txt") {
+                trimmed_name.to_string()
+            } else {
+                format!("{trimmed_name}.md")
+            };
+            if !is_single_normal_filename(&resolved) {
+                return Err(format!("invalid note name: {name}"));
+            }
+            resolved
+        };
+
+        let target = canon_folder.join(&file_name);
+        if target.parent() != Some(canon_folder.as_path()) {
+            return Err("invalid target note path".to_string());
+        }
+        match std::fs::symlink_metadata(&target) {
+            Ok(meta) if meta.file_type().is_symlink() => Err(format!(
+                "refusing to write through symlink: {}",
+                target.display()
+            )),
+            Ok(_) => Err(format!("file already exists: {}", target.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(target),
+            Err(e) => Err(format!("failed to inspect target path: {e}")),
         }
     }
 
@@ -798,18 +899,11 @@ mod mac {
                 let folder = param_str(params, 0);
                 let name = param_str(params, 1);
                 let content = param_str(params, 2);
-                let file_name = if name.trim().is_empty() {
-                    format!("{}.md", chrono::Local::now().format("%Y-%m-%d_%H%M%S"))
-                } else if name.ends_with(".md") || name.ends_with(".txt") {
-                    name
-                } else {
-                    format!("{name}.md")
-                };
-                let target = Path::new(&folder).join(&file_name);
-                if target.exists() {
-                    Err(format!("file already exists: {}", target.display()))
-                } else {
-                    save_note_checked(&target.to_string_lossy(), &content, "UTF-8", "")
+                match resolve_confined_note_path(&folder, &name) {
+                    Ok(target) => {
+                        save_note_checked(&target.to_string_lossy(), &content, "UTF-8", "")
+                    }
+                    Err(err) => Err(err),
                 }
             }
             "exportPlainTextAs" => {
@@ -1455,6 +1549,116 @@ mod mac {
                     .unwrap(),
                 "nosniff"
             );
+        }
+
+        #[test]
+        fn serve_frontend_asset_blocks_symlink_escape_and_allows_symlinked_root() {
+            let tmp = TempDirGuard::new("asset-confinement");
+            let root = tmp.path().join("frontend");
+            let outside = tmp.path().join("outside");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+
+            let secret = outside.join("secret.txt");
+            std::fs::write(&secret, "top-secret").unwrap();
+            let index = root.join("index.html");
+            std::fs::write(&index, "<h1>ok</h1>").unwrap();
+            std::fs::create_dir_all(root.join("subdir")).unwrap();
+
+            let escape_link = root.join("escape.txt");
+            std::os::unix::fs::symlink(&secret, &escape_link).unwrap();
+            let broken_link = root.join("broken.txt");
+            std::os::unix::fs::symlink(outside.join("missing.txt"), &broken_link).unwrap();
+            let root_link = tmp.path().join("frontend-link");
+            std::os::unix::fs::symlink(&root, &root_link).unwrap();
+
+            assert_eq!(serve_frontend_asset(&root, "/escape.txt").status(), 403);
+            assert_eq!(serve_frontend_asset(&root, "/subdir").status(), 403);
+            assert_eq!(serve_frontend_asset(&root, "/broken.txt").status(), 404);
+
+            let via_symlinked_root = serve_frontend_asset(&root_link, "/index.html");
+            assert_eq!(via_symlinked_root.status(), 200);
+            assert_eq!(via_symlinked_root.body().as_ref(), b"<h1>ok</h1>");
+        }
+
+        #[test]
+        fn create_note_in_folder_rejects_traversal_invalid_folders_and_symlinks() {
+            let tmp = TempDirGuard::new("create-note-confinement");
+            let state = make_state(tmp.path());
+            let folder = tmp.path().join("notes");
+            std::fs::create_dir_all(&folder).unwrap();
+
+            for bad_name in [
+                "../outside.md",
+                "/tmp/outside.md",
+                "sub/nested.md",
+                "sub\\nested.md",
+                "..",
+                ".",
+                "bad\0name.md",
+            ] {
+                let resp = call(
+                    &state,
+                    "createNoteInFolder",
+                    json!([folder.to_string_lossy(), bad_name, "blocked"]),
+                );
+                assert!(
+                    !resp.ok,
+                    "expected createNoteInFolder to reject name {bad_name:?}"
+                );
+            }
+            assert!(!tmp.path().join("outside.md").exists());
+
+            // Reject empty, NUL-containing, or non-directory folder values.
+            assert!(!call(&state, "createNoteInFolder", json!(["", "ok", "body"])).ok);
+            assert!(
+                !call(
+                    &state,
+                    "createNoteInFolder",
+                    json!(["/tmp/a\0b", "ok", "body"])
+                )
+                .ok
+            );
+            let regular_file = tmp.path().join("not-a-dir.txt");
+            std::fs::write(&regular_file, "file").unwrap();
+            assert!(
+                !call(
+                    &state,
+                    "createNoteInFolder",
+                    json!([regular_file.to_string_lossy(), "ok", "body"])
+                )
+                .ok
+            );
+
+            // Reject pre-existing symlinks (including dangling symlinks) at target path.
+            let outside_target = tmp.path().join("outside-target.md");
+            std::os::unix::fs::symlink(&outside_target, folder.join("dangling.md")).unwrap();
+            let symlink_resp = call(
+                &state,
+                "createNoteInFolder",
+                json!([folder.to_string_lossy(), "dangling.md", "blocked"]),
+            );
+            assert!(!symlink_resp.ok);
+            assert!(!outside_target.exists());
+
+            // Allow newly created and symlinked folders with a valid flat filename.
+            let new_folder = tmp.path().join("new-notes");
+            let created_new = call(
+                &state,
+                "createNoteInFolder",
+                json!([new_folder.to_string_lossy(), "fresh", "hello"]),
+            );
+            assert!(created_new.ok);
+
+            let folder_link = tmp.path().join("notes-link");
+            std::os::unix::fs::symlink(&folder, &folder_link).unwrap();
+            let created_link = call(
+                &state,
+                "createNoteInFolder",
+                json!([folder_link.to_string_lossy(), "via-link.md", "hello"]),
+            );
+            assert!(created_link.ok);
+            assert!(folder.join("via-link.md").is_file());
         }
 
         #[test]
