@@ -210,13 +210,9 @@ fn handle_ipc_envelope(
                 Err(e) => IpcReply::err(req.id, e),
             }
         } else {
-            let raw = match serde_json::to_string(&req.params) {
-                Ok(s) => s,
-                Err(e) => return IpcReply::err(req.id, format!("failed to serialize config: {e}")),
-            };
-            match core.save_config_raw(&raw, Some(handle), true) {
-                Ok(()) => IpcReply::ok(req.id, json!(true)),
-                Err(e) => IpcReply::err(req.id, e.to_string()),
+            match core.merge_config_from_cli(&req.params, Some(handle)) {
+                Ok(_) => IpcReply::ok(req.id, json!(true)),
+                Err(e) => IpcReply::err(req.id, e),
             }
         }
     } else if method == "config.live" {

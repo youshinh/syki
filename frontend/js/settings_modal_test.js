@@ -985,5 +985,92 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(filterSlice.includes('data-i18n="settingsAppliesImmediately"'), '#pii-filter-local-box must scope settingsAppliesImmediately');
   }
 
-  console.log('settings_modal_test: 19 passed');
+  // 20. Lossless unmanaged config preservation, explicit null deletion markers, and targeted shortcut migration patch
+  {
+    const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8').replace(/\r\n/g, '\n');
+    const helpersStart = appSrc.indexOf('const MANAGED_CONFIG_SECTIONS = new Set(');
+    const helpersEnd = appSrc.indexOf('async function savePersistentConfig()', helpersStart);
+    assert.ok(helpersStart > 0 && helpersEnd > helpersStart, 'lossless config helpers found in app.js');
+    const helpersSrc = appSrc.slice(helpersStart, helpersEnd);
+
+    const runHelpers = new Function(`
+      let config = {};
+      let backendConfigLoadFailed = false;
+      let localStorage = {};
+      let window = {};
+      let showMessage = () => {};
+      let t = (k) => k;
+      ${helpersSrc}
+      return {
+        setLastSynced: (v) => { lastSyncedBackendConfig = cloneConfigValue(v); },
+        copyUnmanagedConfigSections,
+        buildPersistentConfigPayload,
+        recordSyncedBackendConfig,
+      };
+    `);
+    const h = runHelpers();
+
+    // Unmanaged and custom top-level sections are copied intact without clobbering managed sections.
+    const dst = { general: { language: 'en' } };
+    h.copyUnmanagedConfigSections({
+      general: { language: 'ja' },
+      ocr: { engine: 'ai' },
+      gitSync: { enabled: true },
+      cfBridge: { token: 'bot-tok' },
+      whisper: { threads: 4, transcriptMode: 'intended' },
+      hostView: { zoom: 1.2 },
+      customUnknown: { nested: [1, 2, 3] },
+      scrap_dir: 'C:\\legacy',
+      max_pipe_size_mb: 10
+    }, dst);
+    assert.strictEqual(dst.general.language, 'en', 'managed sections untouched by copyUnmanagedConfigSections');
+    assert.deepStrictEqual(dst.ocr, { engine: 'ai' });
+    assert.deepStrictEqual(dst.gitSync, { enabled: true });
+    assert.deepStrictEqual(dst.cfBridge, { token: 'bot-tok' });
+    assert.deepStrictEqual(dst.whisper, { threads: 4, transcriptMode: 'intended' });
+    assert.deepStrictEqual(dst.hostView, { zoom: 1.2 });
+    assert.deepStrictEqual(dst.customUnknown, { nested: [1, 2, 3] });
+    assert.ok(!('scrap_dir' in dst) && !('max_pipe_size_mb' in dst), 'legacy scrap keys not copied as unmanaged');
+
+    // Explicit null deletion markers emitted for cleared API keys, revoked cloudConsent, deprecated shortcuts, and legacy keys.
+    h.setLastSynced({
+      scrap_dir: 'C:\\old',
+      max_pipe_size_mb: 12,
+      text: { apiKey: 'sk-old', model: 'gpt-5' },
+      general: { cloudConsent: { 'api.openai.com': '2026-01-01', 'keep.example': '2026-01-02' } },
+      shortcuts: { inlinePrompt: 'Ctrl+K', llmModal: 'Ctrl+L' },
+      voice: { engine: 'whisper-local', whisper: { model: 'kotoba' }, realtime: { whisper: { streaming: true } } },
+      ocr: { engine: 'ai' }
+    });
+    const payload = JSON.parse(h.buildPersistentConfigPayload({
+      text: { apiKey: '', model: 'gpt-5' },
+      general: { cloudConsent: { 'keep.example': '2026-01-02' } },
+      shortcuts: { inlinePrompt: 'Ctrl+L' },
+      voice: { realtime: { whisper: { model: 'haas-ja-v1.5-q8_0' } } },
+      ocr: { engine: 'ai' }
+    }));
+    assert.strictEqual(payload.scrap_dir, null, 'scrap_dir marked for deletion');
+    assert.strictEqual(payload.max_pipe_size_mb, null, 'max_pipe_size_mb marked for deletion');
+    assert.strictEqual(payload.text.apiKey, null, 'cleared text.apiKey marked for deletion');
+    assert.strictEqual(payload.general.cloudConsent['api.openai.com'], null, 'revoked cloudConsent host marked for deletion');
+    assert.strictEqual(payload.general.cloudConsent['keep.example'], '2026-01-02', 'kept cloudConsent host intact');
+    assert.strictEqual(payload.shortcuts.llmModal, null, 'deprecated llmModal shortcut marked for deletion');
+    assert.strictEqual(payload.voice.engine, null, 'legacy voice.engine marked for deletion');
+    assert.strictEqual(payload.voice.whisper, null, 'legacy voice.whisper marked for deletion');
+    assert.strictEqual(payload.voice.realtime.whisper.streaming, null, 'legacy whisper.streaming marked for deletion');
+    assert.deepStrictEqual(payload.ocr, { engine: 'ai' }, 'unmanaged section preserved in payload');
+
+    // Startup shortcut migration uses targeted saveConfigPatch({ shortcuts: shortcutPatch }), not savePersistentConfig().
+    const syncStart = appSrc.indexOf('async function syncBackendConfig()');
+    const syncBody = appSrc.slice(syncStart, appSrc.indexOf('\n  }\n', syncStart));
+    assert.ok(syncBody.includes('saveConfigPatch({ shortcuts: shortcutPatch })'), 'startup shortcut migration sends targeted patch');
+    assert.ok(!syncBody.includes('savePersistentConfig()'), 'startup shortcut migration does not call full savePersistentConfig()');
+
+    // voice.refine preserves existing timeoutSec in saveSettingsFromModal.
+    const refineStart = appSrc.indexOf("const saveRefineEnabledEl = document.getElementById('cfg-voice-refine-enabled');");
+    const refineBlock = appSrc.slice(refineStart, refineStart + 600);
+    assert.ok(refineBlock.includes('prevRefine.timeoutSec'), 'saveSettingsFromModal preserves voice.refine.timeoutSec');
+  }
+
+  console.log('settings_modal_test: 20 passed');
 })();

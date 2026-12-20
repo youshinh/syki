@@ -18735,7 +18735,7 @@ OUTPUT FORMAT:
       const prevAppearance = appearanceSignature();
       const prevMermaid = config.general ? config.general.mermaidTone : undefined;
       const prevMermaidBg = config.general ? config.general.mermaidBgStyle : undefined;
-      for (const grp of ['text', 'autocomplete', 'vision', 'voice', 'cli', 'image', 'scraps', 'action', 'general']) {
+      for (const grp of ['text', 'textFast', 'textThinking', 'autocomplete', 'vision', 'voice', 'cli', 'image', 'scraps', 'action', 'general']) {
         if (next[grp] && typeof next[grp] === 'object' && !Array.isArray(next[grp])) {
           if (!config[grp] || typeof config[grp] !== 'object') config[grp] = {};
           Object.assign(config[grp], next[grp]);
@@ -18748,6 +18748,8 @@ OUTPUT FORMAT:
       if (next.shortcuts && typeof next.shortcuts === 'object') {
         config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS, config.shortcuts || {}, usableShortcuts(next.shortcuts));
       }
+      if (typeof copyUnmanagedConfigSections === 'function') copyUnmanagedConfigSections(next, config);
+      if (typeof recordSyncedBackendConfig === 'function') recordSyncedBackendConfig(next);
       try {
         if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
       } catch (_) {}
@@ -25092,11 +25094,13 @@ OUTPUT FORMAT:
     const saveRefineEnabledEl = document.getElementById('cfg-voice-refine-enabled');
     if (saveRefineEnabledEl) {
       const saveRefineModelEl = document.getElementById('cfg-voice-refine-model');
-      config.voice.refine = {
+      const prevRefine = config.voice.refine && typeof config.voice.refine === 'object' ? config.voice.refine : {};
+      const prevTimeout = Number(prevRefine.timeoutSec);
+      config.voice.refine = Object.assign({}, prevRefine, {
         enabled: saveRefineEnabledEl.checked,
         model: (saveRefineModelEl && saveRefineModelEl.value.trim()) || 'gemini-flash-lite-latest',
-        timeoutSec: 5
-      };
+        timeoutSec: Number.isFinite(prevTimeout) && prevTimeout > 0 ? prevTimeout : 5
+      });
     }
 
     if (!config.cli) config.cli = {};
@@ -25367,6 +25371,141 @@ OUTPUT FORMAT:
 
   // Settings Export/Import (ConfigPack) removed for syki.
 
+  const MANAGED_CONFIG_SECTIONS = new Set([
+    'text', 'textFast', 'textThinking', 'autocomplete', 'vision', 'voice',
+    'cli', 'image', 'scraps', 'semantic', 'action', 'appearance', 'general', 'shortcuts'
+  ]);
+  const API_KEY_CONFIG_SECTIONS = [
+    'text', 'textFast', 'textThinking', 'autocomplete', 'vision', 'action', 'image', 'voice', 'semantic'
+  ];
+  let lastSyncedBackendConfig = null;
+
+  function cloneConfigValue(v) {
+    try {
+      return JSON.parse(JSON.stringify(v));
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function recordSyncedBackendConfig(snapshot) {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    const copy = cloneConfigValue(snapshot);
+    API_KEY_CONFIG_SECTIONS.forEach((sec) => {
+      if (copy[sec] && typeof copy[sec] === 'object' && copy[sec].apiKey === '') {
+        delete copy[sec].apiKey;
+      }
+    });
+    delete copy.scrap_dir;
+    delete copy.max_pipe_size_mb;
+    lastSyncedBackendConfig = copy;
+  }
+
+  function copyUnmanagedConfigSections(src, dst) {
+    if (!src || typeof src !== 'object' || !dst || typeof dst !== 'object') return;
+    Object.keys(src).forEach((k) => {
+      if (
+        MANAGED_CONFIG_SECTIONS.has(k) ||
+        k === '__proto__' || k === 'constructor' || k === 'prototype' ||
+        k === 'scrap_dir' || k === 'max_pipe_size_mb'
+      ) {
+        return;
+      }
+      const val = src[k];
+      if (val === undefined) return;
+      dst[k] = val && typeof val === 'object' ? cloneConfigValue(val) : val;
+    });
+  }
+
+  function buildPersistentConfigPayload(cfg) {
+    const payload = cloneConfigValue(cfg);
+    const prev = lastSyncedBackendConfig;
+    if (prev && typeof prev === 'object') {
+      if (Object.prototype.hasOwnProperty.call(prev, 'scrap_dir')) payload.scrap_dir = null;
+      if (Object.prototype.hasOwnProperty.call(prev, 'max_pipe_size_mb')) payload.max_pipe_size_mb = null;
+      API_KEY_CONFIG_SECTIONS.forEach((sec) => {
+        if (
+          prev[sec] && typeof prev[sec] === 'object' &&
+          Object.prototype.hasOwnProperty.call(prev[sec], 'apiKey') &&
+          payload[sec] && typeof payload[sec] === 'object' &&
+          payload[sec].apiKey === ''
+        ) {
+          payload[sec].apiKey = null;
+        }
+      });
+      if (prev.general && prev.general.cloudConsent && typeof prev.general.cloudConsent === 'object') {
+        if (!payload.general || typeof payload.general !== 'object') payload.general = {};
+        if (!payload.general.cloudConsent || typeof payload.general.cloudConsent !== 'object') payload.general.cloudConsent = {};
+        Object.keys(prev.general.cloudConsent).forEach((host) => {
+          if (!Object.prototype.hasOwnProperty.call(payload.general.cloudConsent, host)) {
+            payload.general.cloudConsent[host] = null;
+          }
+        });
+      }
+      if (
+        prev.semantic && prev.semantic.privacy &&
+        prev.semantic.privacy.cloudConsent && typeof prev.semantic.privacy.cloudConsent === 'object' &&
+        payload.semantic && payload.semantic.privacy &&
+        payload.semantic.privacy.cloudConsent && typeof payload.semantic.privacy.cloudConsent === 'object'
+      ) {
+        Object.keys(prev.semantic.privacy.cloudConsent).forEach((host) => {
+          if (!Object.prototype.hasOwnProperty.call(payload.semantic.privacy.cloudConsent, host)) {
+            payload.semantic.privacy.cloudConsent[host] = null;
+          }
+        });
+      }
+      if (prev.shortcuts && typeof prev.shortcuts === 'object' && payload.shortcuts && typeof payload.shortcuts === 'object') {
+        Object.keys(prev.shortcuts).forEach((k) => {
+          if (!Object.prototype.hasOwnProperty.call(payload.shortcuts, k)) {
+            payload.shortcuts[k] = null;
+          }
+        });
+      }
+      if (prev.voice && typeof prev.voice === 'object' && payload.voice && typeof payload.voice === 'object') {
+        if (Object.prototype.hasOwnProperty.call(prev.voice, 'engine') && !Object.prototype.hasOwnProperty.call(payload.voice, 'engine')) {
+          payload.voice.engine = null;
+        }
+        if (Object.prototype.hasOwnProperty.call(prev.voice, 'whisper') && !Object.prototype.hasOwnProperty.call(payload.voice, 'whisper')) {
+          payload.voice.whisper = null;
+        }
+        ['realtime', 'batch'].forEach((prof) => {
+          if (
+            prev.voice[prof] && prev.voice[prof].whisper &&
+            Object.prototype.hasOwnProperty.call(prev.voice[prof].whisper, 'streaming') &&
+            payload.voice[prof] && payload.voice[prof].whisper &&
+            !Object.prototype.hasOwnProperty.call(payload.voice[prof].whisper, 'streaming')
+          ) {
+            payload.voice[prof].whisper.streaming = null;
+          }
+        });
+      }
+    }
+    return JSON.stringify(payload);
+  }
+
+  async function saveConfigPatch(patch) {
+    try {
+      if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
+    } catch (e) {}
+
+    if (window.backend && window.backend.saveConfig) {
+      if (backendConfigLoadFailed) {
+        showMessage(t('configNotSavedUnreadable'), 8000, { important: true });
+        return false;
+      }
+      try {
+        await window.backend.saveConfig(JSON.stringify(patch));
+        if (typeof recordSyncedBackendConfig === 'function') recordSyncedBackendConfig(config);
+      } catch (e) {
+        console.warn('Failed to save config patch to local file:', e);
+        const why = String((e && e.message) || e || '').replace(/\s+/g, ' ').replace(/^[^:]*[\u3040-\u30ff\u4e00-\u9fff][^:]*:\s*/, '').trim();
+        showMessage(t('configSaveFailed', { err: (why.length > 120 ? why.slice(0, 120) + '…' : why) || t('configSaveFailedUnknown') }), 9000, { important: true });
+        return false;
+      }
+    }
+    return true;
+  }
+
   // Resolves true when config.json took the config (or there is no backend to write to), false when it did not. A failure is
   // said here, in the status bar, every time - not only in the console - so no caller has to remember to (and none can show a
   // "saved" that is not true). It never rejects.
@@ -25388,7 +25527,17 @@ OUTPUT FORMAT:
         return false;
       }
       try {
-        await window.backend.saveConfig(JSON.stringify(config));
+        const payloadJson = typeof buildPersistentConfigPayload === 'function'
+          ? buildPersistentConfigPayload(config)
+          : null;
+        if (payloadJson) {
+          await window.backend.saveConfig(payloadJson);
+        } else {
+          await window.backend.saveConfig(JSON.stringify(config));
+        }
+        if (typeof recordSyncedBackendConfig === 'function') {
+          recordSyncedBackendConfig(config);
+        }
       } catch (e) {
         console.warn('Failed to save config to local file:', e);
         // Go words its error in Japanese ("<sentence>: open C:\...\config.json: Access is denied."): keep what the system said, so the
@@ -25446,12 +25595,16 @@ OUTPUT FORMAT:
           if (!config.action) config.action = {};
           Object.assign(config.action, parsed.action);
         }
+        if (parsed.semantic && typeof parsed.semantic === 'object' && !Array.isArray(parsed.semantic)) {
+          config.semantic = Object.assign({}, config.semantic || {}, parsed.semantic);
+        }
         // The look, accent and editor font (js/appearance.js). A group that is not read here is lost with the next save, which writes
         // the whole config back (the same trap as config.semantic): so it is copied as it is, keys this version does not know included.
         loadAppearanceGroup(parsed);
         if (parsed.general) Object.assign(config.general, parsed.general);
         if (parsed.general && parsed.general.imeGuardian !== undefined) hasPersistedImeGuardianSetting = true;
         if (parsed.shortcuts) config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS, usableShortcuts(parsed.shortcuts));
+        if (typeof copyUnmanagedConfigSections === 'function') copyUnmanagedConfigSections(parsed, config);
         migrateInsertLineShortcuts();
         migrateZenShortcut(false);
         migrateAskShortcuts(false);
@@ -25534,6 +25687,11 @@ OUTPUT FORMAT:
             if (!savedContextLayout || typeof savedContextLayout !== 'object') config.general.contextMenuLayout = { order: [], hidden: [] };
           }
           if (fileConfig.shortcuts) config.shortcuts = Object.assign({}, DEFAULT_SHORTCUTS, config.shortcuts, usableShortcuts(fileConfig.shortcuts));
+          if (typeof copyUnmanagedConfigSections === 'function') copyUnmanagedConfigSections(fileConfig, config);
+          if (typeof lastSyncedBackendConfig !== 'undefined') lastSyncedBackendConfig = cloneConfigValue(fileConfig);
+          shortcutMigrationDirty = false;
+          const shortcutsBeforeMigration = Object.assign({}, config.shortcuts);
+          const hadLlmModalBefore = Object.prototype.hasOwnProperty.call(shortcutsBeforeMigration, 'llmModal');
           migrateInsertLineShortcuts();
           migrateZenShortcut(true);
           migrateAskShortcuts(true);
@@ -25559,7 +25717,18 @@ OUTPUT FORMAT:
           renderImeStatus();
           if (shortcutMigrationDirty) {
             shortcutMigrationDirty = false;
-            savePersistentConfig();
+            const shortcutPatch = {};
+            Object.keys(config.shortcuts).forEach((k) => {
+              if (config.shortcuts[k] !== shortcutsBeforeMigration[k]) {
+                shortcutPatch[k] = config.shortcuts[k];
+              }
+            });
+            if (hadLlmModalBefore && !Object.prototype.hasOwnProperty.call(config.shortcuts, 'llmModal')) {
+              shortcutPatch.llmModal = null;
+            }
+            if (Object.keys(shortcutPatch).length > 0) {
+              saveConfigPatch({ shortcuts: shortcutPatch });
+            }
           }
         }
       } catch (e) {

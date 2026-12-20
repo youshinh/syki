@@ -28,6 +28,10 @@
       title: 'speechCatalogRuntimeSpeechTitle',
       note: 'speechCatalogRuntimeSpeechNote'
     },
+    'speech-runtime-v0.10.1-win-x64': {
+      title: 'speechCatalogRuntimeSpeechTitle',
+      note: 'speechCatalogRuntimeSpeechNote'
+    },
     'whisper-runtime-b5130-win-x64': {
       title: 'speechCatalogRuntimeWhisperTitle',
       note: 'speechCatalogRuntimeWhisperNote'
@@ -154,7 +158,7 @@
   // The saved model id of each profile, used until its <select> has been filled from the backend's catalog (and kept when there is no
   // backend at all, so saving never wipes it).
   const savedModel = { realtime: '', batch: '' };
-  let savedThreads = 0;
+  const savedThreads = { realtime: 0, batch: 0 };
   const installs = { runtime: null, 'model-rt': null, 'model-bt': null };
   const pendingRemovals = {};
 
@@ -201,7 +205,7 @@
         customUrl: get('cfg-speech-model-url' + sfx).trim(),
         customSha256: get('cfg-speech-model-sha' + sfx).trim(),
         language: extractWhisperLanguage(get('cfg-voice-language')),
-        threads: savedThreads,
+        threads: savedThreads[key] || 0,
         prompt: get('cfg-voice-prompt').trim(),
         cloudFallback: checked('cfg-speech-cloud-fallback'),
         diarize: checked('cfg-speech-diarize'),
@@ -227,6 +231,7 @@
       set('cfg-speech-model-url' + p.sfx, w.customUrl);
       set('cfg-speech-model-sha' + p.sfx, w.customSha256);
       savedModel[p.key] = w.model;
+      savedThreads[p.key] = w.threads;
       const sel = $('cfg-speech-model' + p.sfx);
       if (sel && sel.options && sel.options.length > 0) {
         const known = Array.from(sel.options).some((o) => o.value === w.model);
@@ -243,7 +248,6 @@
         : [];
       langEl.value = codes.length > 0 ? codes.join(', ') : (shared.language || '');
     }
-    savedThreads = shared.threads;
     const promptEl = $('cfg-voice-prompt');
     if (promptEl && !String(promptEl.value || '').trim()) {
       promptEl.value = (typeof voice.prompt === 'string' && voice.prompt.trim())
@@ -275,7 +279,12 @@
     PROFILES.forEach((p) => {
       const ui = readUI(p.key);
       const old = config.voice[p.key] && typeof config.voice[p.key] === 'object' ? config.voice[p.key] : {};
-      next[p.key] = Object.assign({}, old, { engine: ui.engine, whisper: ui.whisper });
+      const oldWhisper = (old.whisper && typeof old.whisper === 'object' && !Array.isArray(old.whisper))
+        ? old.whisper
+        : ((config.voice.whisper && typeof config.voice.whisper === 'object' && !Array.isArray(config.voice.whisper)) ? config.voice.whisper : {});
+      const mergedWhisper = Object.assign({}, oldWhisper, ui.whisper);
+      delete mergedWhisper.streaming;
+      next[p.key] = Object.assign({}, old, { engine: ui.engine, whisper: mergedWhisper });
     });
     const VP = global.VoiceProfiles;
     if (VP && typeof VP.writeProfiles === 'function') {
@@ -1002,7 +1011,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, PROFILES };
+  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, catalogTitle, catalogNote, PROFILES };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
