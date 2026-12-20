@@ -661,7 +661,7 @@
 
       const ctx = getMeasureCtx();
       if (ctx) {
-        ctx.font = this._fontSpec;
+        if (ctx.font !== this._fontSpec) ctx.font = this._fontSpec;
         const w = ctx.measureText(' ').width;
         this._charWidth = w > 0 ? w : fs * 0.6;
       } else {
@@ -986,7 +986,7 @@
         }
         return w;
       }
-      ctx.font = this._fontSpec;
+      if (ctx.font !== this._fontSpec) ctx.font = this._fontSpec;
       if (sub.indexOf('\t') === -1) {
         return ctx.measureText(sub).width;
       }
