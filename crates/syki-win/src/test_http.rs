@@ -371,6 +371,101 @@ impl Drop for MockHttpServer {
     }
 }
 
+enum StallBehavior {
+    BeforeHeaders,
+    MidStream {
+        total_len: usize,
+        initial_chunk: Vec<u8>,
+    },
+}
+
+/// RAII loopback HTTP/1.1 server that stalls either before sending response headers
+/// or mid-stream after sending headers and an initial chunk, holding the socket open
+/// until dropped.
+pub(crate) struct StallingHttpServer {
+    base_url: String,
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl StallingHttpServer {
+    pub(crate) fn before_headers() -> Self {
+        Self::spawn(StallBehavior::BeforeHeaders)
+    }
+
+    pub(crate) fn mid_stream(total_len: usize, initial_chunk: impl Into<Vec<u8>>) -> Self {
+        Self::spawn(StallBehavior::MidStream {
+            total_len,
+            initial_chunk: initial_chunk.into(),
+        })
+    }
+
+    fn spawn(behavior: StallBehavior) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind stalling loopback");
+        listener
+            .set_nonblocking(true)
+            .expect("set_nonblocking stalling loopback");
+        let addr = listener.local_addr().expect("local_addr");
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+
+        let handle = std::thread::spawn(move || {
+            let mut stream = loop {
+                if stop_bg.load(Ordering::Acquire) {
+                    return;
+                }
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => return,
+                }
+            };
+            let _ = stream.set_nonblocking(false);
+            let _ = read_http_request_with_stop(&mut stream, Some(&stop_bg));
+            if stop_bg.load(Ordering::Acquire) {
+                return;
+            }
+            if let StallBehavior::MidStream {
+                total_len,
+                initial_chunk,
+            } = behavior
+            {
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {total_len}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&initial_chunk);
+                let _ = stream.flush();
+            }
+            let max_wait = Instant::now() + Duration::from_secs(30);
+            while !stop_bg.load(Ordering::Acquire) && Instant::now() < max_wait {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+
+        Self {
+            base_url: format!("http://{addr}"),
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    pub(crate) fn base_url(&self) -> &str {
+        &self.base_url
+    }
+}
+
+impl Drop for StallingHttpServer {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 /// Spawns a one-shot loopback HTTP/1.1 server that serves `response` and returns `(base_url, join_handle)`
 /// where joining yields the captured raw HTTP request string.
 pub(crate) fn spawn_one_shot_http_server(
