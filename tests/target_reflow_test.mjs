@@ -167,7 +167,7 @@ assert.match(
 assert.match(
   cleanStyle,
   /#header-actions\s+\.header-more-btn\s*\{[^}]*display:\s*none/s,
-  'style.css must hide #btn-header-more on desktop viewports > 900px'
+  'style.css must hide #btn-header-overflow on desktop viewports > 900px'
 );
 assert.match(
   cleanStyle,
