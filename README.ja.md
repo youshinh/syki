@@ -3,11 +3,11 @@
 <p align="center">
   <a href="https://github.com/youshinh/syki/releases/latest"><img src="https://img.shields.io/github/v/release/youshinh/syki?style=flat-square&color=71717a&labelColor=3f3f46" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/youshinh/syki?style=flat-square&color=71717a&labelColor=3f3f46" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-71717a?style=flat-square&labelColor=3f3f46" alt="Platform: Windows">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-71717a?style=flat-square&labelColor=3f3f46" alt="Platform: Windows | macOS">
   <img src="https://img.shields.io/badge/privacy-local--first-71717a?style=flat-square&labelColor=3f3f46" alt="Local-First Privacy">
 </p>
 
-Windows & macOS (Apple Silicon) 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
+Windows & macOS 向けの超軽量・即起動 Markdown スクラッチパッド。 &nbsp;[English](README.md)
 
 <p align="center">
   <img src="img/poster_icon.gif?v=3" width="525" alt="syki">&nbsp;<img src="img/poster_spec.svg" width="305" alt="syki primitives">
@@ -23,45 +23,39 @@ Windows & macOS (Apple Silicon) 向けの超軽量・即起動 Markdown スク�
 
 ### なぜ syki か
 
-- **ロックインゼロ:** プレーンな `.md` ファイル — 閉じた保管庫ではなく軽量の「膜」。
-- **圧倒的な速さ:** Windows で Warm 起動 ~300 ms、トレイ復帰 ~10 ms（Quick Capture ~1 ms）、解放待機時 ~1 MB。macOS でも WKWebView シェルで ~1.5 s 起動。
-- **拡張可能:** Rust コアに `user.css` と `plugins/` で自在にカスタマイズ。
-
----
-
-### 主な機能
-
-- **即時キャプチャ** — Win32 ポップアップ、画面切り抜き、WASAPI + クラウド/ローカル STT、Vision OCR
-- **Markdown スタジオ** — 分割タブ、IME Guardian、KaTeX / Mermaid、PDF エクスポート、内蔵 PTY（Windows ConPTY / macOS POSIX PTY）
-- **ハイブリッド検索** — 全文検索 + `mmap` SIMD 意味検索
-- **ハイブリッド AI** — ローカル/クラウド インライン書き換え、補完、Vision OCR、Gemini 画像生成
-- **macOS 対応 (`syki-mac`)** — WKWebView シェル、POSIX PTY、Finder 連携、エディタ内マイク入力 + ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）
-- **CLI & 拡張性** — `syki-cli` パイプ & RPC、`user.css`、`window.syki` JS プラグイン
+- **ロックインゼロ:** プレーンな `.md` ファイル — 保管庫ではなく「膜」。
+- **高速:** Warm ~300 ms、復帰 ~10 ms、解放待機 ~1 MB（Windows）。
+- **拡張可能:** Rust コア、`user.css`、`plugins/`。
 
 ---
 
 ### クイックスタート
 
-1. **Windows:** Releases から `syki-v<ver>-windows-x64.zip` をダウンロードして解凍し、`syki.exe` を実行。
-2. **macOS (Apple Silicon):** Releases から `syki-v<ver>-macos-arm64.zip` をダウンロードして解凍し、`syki.app` を起動（ソースからのビルドは `bash scripts/build_mac.sh`）。
-   - ローカル音声認識（`Haas-ja`）を使う場合は `nyosegawa/speech.cpp` をインストールし、WebM/M4A 変換用に `brew install ffmpeg` を入れてください。
-   - Quick Capture グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音などの Windows 固有機能は macOS 版では未対応です。
-3. **AI 連携:** `skills/syki/SKILL.md` を AI エージェントに追加し、自然言語で `syki` の設定・スタイル・拡張を指示。
+[Releases](https://github.com/youshinh/syki/releases/latest) からダウンロードして起動。
 
 <details>
-<summary>リリースの検証（SHA-256 & Attestation）</summary>
+<summary>Windows</summary>
+
+`syki-v<ver>-windows-x64.zip` を解凍し、`syki.exe` を実行。
 
 ```powershell
-# Windows: 同じリリースの SHA256SUMS.txt とハッシュを照合
+# SHA-256 検証
 Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
-
-# 任意: GitHub Actions のビルドプロベナンスを検証
 gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 ```
+</details>
+
+<details>
+<summary>macOS (Apple Silicon)</summary>
+
+`syki-v<ver>-macos-arm64.zip` を解凍し、`syki.app` を起動（ソースビルド: `bash scripts/build_mac.sh`）。
+
+- ローカル STT（**`Haas-ja`** / `speech.cpp` Metal）は `nyosegawa/speech.cpp` が必要（任意: `brew install ffmpeg`）。
+- Windows 固有機能（グローバルホットキーポップアップ、システムトレイ常駐、WASAPI 会議録音）は未対応。
 
 ```bash
-# macOS (Apple Silicon)
+# SHA-256 検証
 shasum -a 256 syki-v<ver>-macos-arm64.zip
 grep macos-arm64 SHA256SUMS.txt
 ```
