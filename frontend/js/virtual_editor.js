@@ -24,6 +24,8 @@
 
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
   const WIDE_CHARS = _tw.WIDE_CHARS;
+  // Non-global BMP regex avoids /gu overhead and lastIndex mutations on every hot-path line scan.
+  const WIDE_CHARS_TEST = /[\u2E3A\u2E3B\uFB50-\uFDFF\uFE70-\uFEFF]/;
   const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
   const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
   const isCjkCode = _tw.isCjkCode;
@@ -416,6 +418,10 @@
       this._scrollTopSynced = false;
       this._lastEdit = null;
       this._lastEditConsumed = true;
+      this._estRows = null;
+      this._estMeta = null;
+      this._estDirtyLine = -2;
+      this._estPatch = null;
       this._syntaxVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
@@ -681,6 +687,8 @@
       this._metricsValid = false;
       this._dirtyRows = true;
       this._lastSpacerHeight = -1;
+      this._estDirtyLine = -2;
+      this._estPatch = null;
       this._scrollTopSynced = false;
       this._wrapSliceCache.clear();
       this._wrapSliceKey = '';
@@ -690,6 +698,28 @@
     _getContentWidth() {
       if (!(this._clientWidth > 0)) return 0;
       return Math.max(1, this._clientWidth - this._padLeft - this._padRight);
+    }
+
+    _estimateSingleLineRows(line, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget) {
+      const len = line.length;
+      if (len === 0) return 1;
+      if (!(len > maxSafeChars || line.indexOf('\t') !== -1 || WIDE_CHARS_TEST.test(line))) return 1;
+      if (useFastEstimate) {
+        let estW = 0;
+        for (let j = 0; j < len; ) {
+          const c = line.charCodeAt(j);
+          if (c === 9) {
+            estW = (Math.floor((estW + 1e-6) / tabPx) + 1) * tabPx;
+            j++;
+          } else {
+            const step = isSurrogatePairAt(line, j, len) ? 2 : 1;
+            estW += fallbackGlyphWidth(c, step, this._fontSize, avgCharW);
+            j += step;
+          }
+        }
+        return estW > contentWidth ? Math.max(2, Math.ceil(estW / wrapBudget)) : 1;
+      }
+      return this._getLineWrapSlices(line, contentWidth).length;
     }
 
     _estimateWrappedRows(contentWidth) {
@@ -703,33 +733,83 @@
       const tabPx = this._tabSize * avgCharW;
       const wrapBudget = Math.max(1, contentWidth * 0.94);
 
+      const meta = this._estMeta;
+      const baseMetaMatch = meta &&
+        meta.contentWidth === contentWidth &&
+        meta.avgCharW === avgCharW &&
+        meta.maxSafeChars === maxSafeChars &&
+        meta.useFastEstimate === useFastEstimate &&
+        meta.tabPx === tabPx;
+
+      if (baseMetaMatch && this._estDirtyLine === -3 && this._estPatch) {
+        const p = this._estPatch;
+        if (meta.lineCount - p.removedLineCount + p.insertedLineCount === lineCount) {
+          this._estPatch = null;
+          this._estDirtyLine = -1;
+          const oldLen = meta.lineCount;
+          const nextRows = new Uint32Array(lineCount);
+          const tailOldStart = p.startLine + p.removedLineCount;
+          const tailNewStart = p.startLine + p.insertedLineCount;
+          const oldRows = this._estRows;
+          let anyWrapped = false;
+          if (oldRows) {
+            if (p.startLine > 0) nextRows.set(oldRows.subarray(0, p.startLine), 0);
+            if (tailOldStart < oldLen) nextRows.set(oldRows.subarray(tailOldStart, oldLen), tailNewStart);
+            for (let i = 0; i < p.startLine; i++) {
+              if (nextRows[i] > 1) { anyWrapped = true; break; }
+            }
+            if (!anyWrapped) {
+              for (let i = tailNewStart; i < lineCount; i++) {
+                if (nextRows[i] > 1) { anyWrapped = true; break; }
+              }
+            }
+          } else {
+            nextRows.fill(1, 0, p.startLine);
+            if (tailNewStart < lineCount) nextRows.fill(1, tailNewStart, lineCount);
+          }
+          for (let i = 0; i < p.insertedLineCount; i++) {
+            const idx = p.startLine + i;
+            const r = this._estimateSingleLineRows(lines[idx], contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget);
+            nextRows[idx] = r;
+            if (r > 1) anyWrapped = true;
+          }
+          this._estRows = anyWrapped ? nextRows : null;
+          this._estMeta = { lineCount, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx };
+          return this._estRows;
+        }
+      }
+
+      const metaMatch = baseMetaMatch && meta.lineCount === lineCount;
+
+      if (metaMatch && this._estDirtyLine === -1) {
+        return this._estRows;
+      }
+      if (metaMatch && this._estDirtyLine >= 0 && this._estDirtyLine < lineCount) {
+        const li = this._estDirtyLine;
+        const r = this._estimateSingleLineRows(lines[li], contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget);
+        this._estDirtyLine = -1;
+        if (r > 1) {
+          if (!this._estRows) {
+            this._estRows = new Uint32Array(lineCount);
+            this._estRows.fill(1);
+          }
+          this._estRows[li] = r;
+          return this._estRows;
+        }
+        if (this._estRows && this._estRows[li] !== 1) {
+          this._estRows[li] = 1;
+          for (let i = 0; i < lineCount; i++) {
+            if (this._estRows[i] > 1) return this._estRows;
+          }
+          this._estRows = null;
+        }
+        return this._estRows;
+      }
+
       let rows = null;
       let anyWrapped = false;
       for (let i = 0; i < lineCount; i++) {
-        const line = lines[i];
-        const len = line.length;
-        let r = 1;
-        if (len > 0 && (len > maxSafeChars || line.indexOf('\t') !== -1 || (WIDE_CHARS.lastIndex = 0, WIDE_CHARS.test(line)))) {
-          if (useFastEstimate) {
-            let estW = 0;
-            for (let j = 0; j < len; ) {
-              const c = line.charCodeAt(j);
-              if (c === 9) {
-                estW = (Math.floor((estW + 1e-6) / tabPx) + 1) * tabPx;
-                j++;
-              } else {
-                const step = isSurrogatePairAt(line, j, len) ? 2 : 1;
-                estW += fallbackGlyphWidth(c, step, this._fontSize, avgCharW);
-                j += step;
-              }
-            }
-            if (estW > contentWidth) {
-              r = Math.max(2, Math.ceil(estW / wrapBudget));
-            }
-          } else {
-            r = this._getLineWrapSlices(line, contentWidth).length;
-          }
-        }
+        const r = this._estimateSingleLineRows(lines[i], contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget);
         if (r > 1) {
           if (!rows) {
             rows = new Uint32Array(lineCount);
@@ -741,7 +821,10 @@
           rows[i] = 1;
         }
       }
-      return anyWrapped ? rows : null;
+      this._estRows = anyWrapped ? rows : null;
+      this._estMeta = { lineCount, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx };
+      this._estDirtyLine = -1;
+      return this._estRows;
     }
 
     getViewportState() {
@@ -1873,6 +1956,20 @@
       const prevSelEnd = this._selEnd;
       const removed = s < e ? this.buffer.slice(s, e) : '';
       const res = this.buffer.replaceRange(s, e, replacement);
+      if (res.removedLineCount === 1 && res.insertedLineCount === 1 && (this._estDirtyLine === -1 || this._estDirtyLine === res.startLine)) {
+        this._estDirtyLine = res.startLine;
+        this._estPatch = null;
+      } else if (this._estMeta && this._estDirtyLine === -1) {
+        this._estDirtyLine = -3;
+        this._estPatch = {
+          startLine: res.startLine,
+          removedLineCount: res.removedLineCount,
+          insertedLineCount: res.insertedLineCount
+        };
+      } else {
+        this._estDirtyLine = -2;
+        this._estPatch = null;
+      }
       const nextLen = this.buffer.totalLength;
 
       let nextStart = s + res.normText.length;
@@ -1941,7 +2038,7 @@
       const prevRows = this._lineRowCount(res.startLine);
       const hasTab = editedLine.indexOf('\t') !== -1;
       const isPureAscii = !hasTab && isPureAsciiNoTab(editedLine);
-      const hasWide = !isPureAscii && (WIDE_CHARS.lastIndex = 0, WIDE_CHARS.test(editedLine));
+      const hasWide = !isPureAscii && WIDE_CHARS_TEST.test(editedLine);
       const staysSingleRow =
         !this._dirtyRows &&
         res.removedLineCount === 1 &&
@@ -2644,6 +2741,8 @@
             self._desiredCol = -1;
             self._desiredX = -1;
             self._dirtyRows = true;
+            self._estDirtyLine = -2;
+            self._estPatch = null;
             self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;
