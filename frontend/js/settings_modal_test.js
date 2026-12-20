@@ -1219,5 +1219,30 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(previewBody.includes('settingsModalController.notifyUserEdit()'), 'previewAppearance notifies modal controller when open');
   }
 
-  console.log('settings_modal_test: 21 passed');
+  // 22. open() focuses the active/general tab synchronously and does not steal focus later via a delayed timer
+  await (async () => {
+    const els = makeTabElements();
+    const swatchEl = makeEl();
+    const doc = { getElementById: () => null, activeElement: null };
+    const modal = SykiSettingsModal.create({
+      document: doc,
+      window: {},
+      getConfig: () => ({ general: {}, text: {} }),
+      getElements: () => els,
+    });
+
+    // Opening focuses tabBtnGeneral synchronously
+    els.tabBtnGeneral.focused = false;
+    modal.open();
+    assert.strictEqual(els.tabBtnGeneral.focused, true, 'open() focuses general tab button synchronously');
+
+    // Moving focus to another control (e.g. accent swatch) must not be stolen back after 50ms
+    els.tabBtnGeneral.focused = false;
+    doc.activeElement = swatchEl;
+    await new Promise((r) => setTimeout(r, 70));
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'no delayed timer steals focus back to tab button');
+    assert.strictEqual(doc.activeElement, swatchEl, 'focus remains on swatch after 70ms');
+  })();
+
+  console.log('settings_modal_test: 22 passed');
 })();

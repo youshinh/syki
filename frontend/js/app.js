@@ -1510,6 +1510,7 @@
     initChromeOverlay();
     initBottomLayout();
     initImmersiveExit();
+    if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
     makeCliBarFade();
     if (typeof document !== 'undefined') {
@@ -4139,7 +4140,8 @@
     };
   }
   function getTabOverflow() {
-    if (tabOverflow === undefined) {
+    if (!tabOverflow) {
+      if (!window.TabOverflow) return null;
       const rightScroll = document.getElementById('tabs-scroll-right');
       const rightList = document.getElementById('tabs-list-right');
       const isTopBar = () => document.body.classList.contains('tabs-top');
@@ -4150,7 +4152,7 @@
         axis: () => (isTopBar() ? 'horizontal' : 'vertical')
       }];
       if (rightScroll && rightList) strips.push({ scrollEl: rightScroll, listEl: rightList, getActiveId: () => secondaryTabId, axis: 'vertical' });
-      tabOverflow = window.TabOverflow ? window.TabOverflow.create({
+      tabOverflow = window.TabOverflow.create({
         scrollEl: strips[0].scrollEl,
         listEl: tabsListEl,
         strips,
@@ -4164,7 +4166,7 @@
         // the All tabs button hides itself when the tabs fit: a keyboard user who pressed Esc in the list has the editor, not the page
         focusFallback: () => { const ed = getActiveEditor(); if (ed && ed.focus) ed.focus(); },
         label: (key) => t(key)
-      }) : null;
+      });
     }
     return tabOverflow;
   }
@@ -16845,7 +16847,14 @@ OUTPUT FORMAT:
         title: t('cmdPaletteAllTabs'),
         desc: t('cmdPaletteAllTabsDesc'),
         iconSvg: icon('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'),
-        action: () => { const overflow = getTabOverflow(); if (overflow) overflow.openList(); }
+        action: () => {
+          const openAllTabs = () => { const overflow = getTabOverflow(); if (overflow) overflow.openList(); };
+          if (!window.TabOverflow && typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+            ensureDeferredBootScripts().then(openAllTabs).catch(() => {});
+            return;
+          }
+          openAllTabs();
+        }
       }
     ];
   }
@@ -29000,6 +29009,9 @@ OUTPUT FORMAT:
       case 'settings': await openSettings(); break;
       case 'shortcuts': await openSettings('shortcuts'); break;
       case 'all_tabs': {
+        if (!window.TabOverflow && typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+          await ensureDeferredBootScripts();
+        }
         const overflow = getTabOverflow();
         if (!overflow) rpcFail('not_found', 'the all-tabs list is not available');
         overflow.openList();

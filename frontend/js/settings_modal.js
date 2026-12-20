@@ -791,18 +791,19 @@
 
       resetTabInit();
 
+      const shownTab = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
+        (b) => b && b.classList && b.classList.contains('active')
+      );
+      const initialFocusTarget = shownTab || tabBtnGeneral;
+      if (initialFocusTarget && typeof initialFocusTarget.focus === 'function') {
+        initialFocusTarget.focus();
+      }
+
       setTimeout(() => {
         if (deps.refreshSendToStatus) deps.refreshSendToStatus();
         if (deps.refreshPluginsHub) deps.refreshPluginsHub();
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
-      setTimeout(() => {
-        const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
-          (b) => b && b.classList && b.classList.contains('active')
-        );
-        const target = shown || tabBtnGeneral;
-        if (target) target.focus();
-      }, 50);
     }
 
     function close() {
