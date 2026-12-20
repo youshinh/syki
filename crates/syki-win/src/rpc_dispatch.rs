@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, RwLock, Weak};
 
 use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
@@ -21,10 +21,11 @@ use syki_core::semindex::{
     semantic_status, sync_local_semantic_index_if_stale_with_progress,
     update_local_semantic_index_with_progress, MmapVectorIndex, SEMANTIC_CANCELLED_ERR,
 };
+use syki_core::storage::config::{resolve_config_with_defaults, AutoDetectHints};
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{
-    ActiveFileWatcher, ConfigStore, DecodedNote, JsonConfigStore, NoteFileStore, ScrapStore,
-    SessionStore, StorageError, TextSignature,
+    normalize_fs_path, ActiveFileWatcher, ConfigStore, DecodedNote, JsonConfigStore, NoteFileStore,
+    ScrapStore, SessionStore, StorageError, TextSignature,
 };
 
 use crate::webview_host::HostHandle;
@@ -135,6 +136,7 @@ const IO_RPC_METHODS: &[&str] = &[
     "saveNerveState",
     "saveQcThemeCache",
     "approvePlugin",
+    "revokePlugin",
     "setPluginDevMode",
     "approveProgram",
     "approvePty",
@@ -851,11 +853,42 @@ fn classify_file_io_error(msg: &str, default_code: &'static str) -> &'static str
     }
 }
 
+/// In-memory per-path mutex table for serializing concurrent note writes to the same file
+/// without creating lock files on disk or blocking parallel writes to different files.
+struct PathLockTable {
+    locks: Mutex<HashMap<String, Weak<Mutex<()>>>>,
+}
+
+impl PathLockTable {
+    fn new() -> Self {
+        Self {
+            locks: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn lock_for(&self, path: &Path) -> Arc<Mutex<()>> {
+        let key = normalize_path_key(&normalize_fs_path(path));
+        let mut map = self.locks.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = map.get(&key).and_then(Weak::upgrade) {
+            return existing;
+        }
+        if map.len() > 64 {
+            map.retain(|_, weak| weak.strong_count() > 0);
+        }
+        let lock = Arc::new(Mutex::new(()));
+        map.insert(key, Arc::downgrade(&lock));
+        lock
+    }
+}
+
 /// Shared backend state for the single-window Win32 + WebView2 host.
 pub struct CoreState {
     env: RuntimeEnv,
     config_store: JsonConfigStore,
+    config_write_lock: Mutex<()>,
     session_store: SessionStore,
+    nerve_lock: RwLock<()>,
+    note_path_locks: PathLockTable,
     watcher: Mutex<Option<ActiveFileWatcher>>,
     active_note_dir: Mutex<Option<PathBuf>>,
     authorized_note_dirs: Mutex<HashSet<PathBuf>>,
@@ -868,6 +901,8 @@ pub struct CoreState {
     pty_mgr: pty::PtyManager,
     meeting: meeting_audio::MeetingRecorder,
     policy: Arc<Mutex<PolicyDecisionEngine>>,
+    trust_revision: AtomicU64,
+    trust_persist_lock: Mutex<u64>,
     llm_cancel: Arc<llm::LlmCancelRegistry>,
     semantic_index: Arc<Mutex<SemanticIndexCache>>,
     semantic_cancel: Arc<SemanticCancelRegistry>,
@@ -912,7 +947,10 @@ impl CoreState {
         let state = Self {
             env,
             config_store,
+            config_write_lock: Mutex::new(()),
             session_store,
+            nerve_lock: RwLock::new(()),
+            note_path_locks: PathLockTable::new(),
             watcher: Mutex::new(None),
             active_note_dir: Mutex::new(initial_note_dir),
             authorized_note_dirs: Mutex::new(HashSet::new()),
@@ -925,6 +963,8 @@ impl CoreState {
             pty_mgr,
             meeting: meeting_audio::MeetingRecorder::new(),
             policy: Arc::new(Mutex::new(PolicyDecisionEngine::new(trust_registry))),
+            trust_revision: AtomicU64::new(0),
+            trust_persist_lock: Mutex::new(0),
             llm_cancel: Arc::new(llm::LlmCancelRegistry::new()),
             semantic_index,
             semantic_cancel,
@@ -1141,6 +1181,103 @@ impl CoreState {
             .map_err(|e| format!("failed to save trust registry: {e}"))
     }
 
+    fn bump_trust_revision(&self) {
+        self.trust_revision.fetch_add(1, AtomicOrdering::AcqRel);
+    }
+
+    /// Serializes trust-registry writes to disk without holding `self.policy` during disk I/O,
+    /// always persisting the latest in-memory registry revision so older snapshots cannot
+    /// overwrite newer trust decisions.
+    fn persist_latest_trust_registry(&self) -> Result<(), String> {
+        let mut last_persisted = self
+            .trust_persist_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let (current_rev, snapshot) = {
+            let engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
+            let rev = self.trust_revision.load(AtomicOrdering::Acquire);
+            (rev, engine.registry().clone())
+        };
+        if current_rev <= *last_persisted {
+            return Ok(());
+        }
+        self.save_trust_registry(&snapshot)?;
+        *last_persisted = current_rev;
+        Ok(())
+    }
+
+    pub fn config_store(&self) -> &JsonConfigStore {
+        &self.config_store
+    }
+
+    fn apply_saved_config_behaviors(
+        &self,
+        raw: &str,
+        host_override: Option<&HostHandle>,
+        emit_changed_key: Option<Option<&str>>,
+    ) {
+        self.edit_ledger_enabled
+            .store(parse_edit_ledger_from_json(raw), AtomicOrdering::Release);
+        let tray_resident = crate::webview_host::parse_tray_resident_from_json(raw);
+        let stored_handle = self
+            .host_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(h) = host_override.or(stored_handle.as_ref()) {
+            h.set_tray_resident(tray_resident);
+            h.update_cached_config(raw, self.config_store.path());
+            if let Some(changed_key) = emit_changed_key {
+                let resolved_val =
+                    resolve_config_with_defaults(raw, &AutoDetectHints::from_system());
+                let payload = match changed_key {
+                    Some(k) => json!({ "key": k, "config": resolved_val }),
+                    None => json!({ "config": resolved_val }),
+                };
+                (h.event_sender)(RpcEvent {
+                    topic: "config:changed".to_string(),
+                    payload,
+                });
+            }
+        }
+    }
+
+    /// Serializes a full `config.json` write through the shared config store and keeps
+    /// active app behaviors (`edit_ledger_enabled`, `tray_resident`, cached host config)
+    /// synchronized with disk.
+    pub fn save_config_raw(
+        &self,
+        raw: &str,
+        host_override: Option<&HostHandle>,
+        emit_changed: bool,
+    ) -> Result<(), StorageError> {
+        let _cfg_guard = self
+            .config_write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.config_store.save_raw(raw)?;
+        self.apply_saved_config_behaviors(raw, host_override, emit_changed.then_some(None));
+        Ok(())
+    }
+
+    /// Atomically updates a single config key through the shared config store (failing closed
+    /// on read/parse errors) and keeps active app behaviors synchronized with disk.
+    pub fn set_config_key(
+        &self,
+        key: &str,
+        value: Value,
+        host_override: Option<&HostHandle>,
+        emit_changed: bool,
+    ) -> Result<String, String> {
+        let _cfg_guard = self
+            .config_write_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let next = self.config_store.update_key(key, value)?;
+        self.apply_saved_config_behaviors(&next, host_override, emit_changed.then_some(Some(key)));
+        Ok(next)
+    }
+
     pub fn print_preview_store(&self) -> printing::PrintPreviewStore {
         self.print_preview.clone()
     }
@@ -1325,22 +1462,28 @@ impl CoreState {
     ) -> syki_core::policy::PolicyDecision {
         let sha256 = PolicyDecisionEngine::sha256_plugin_dir(plugin_dir).unwrap_or_default();
         let id = plugin_id.trim();
-        let (decision, invalidated_snapshot) = {
+        let (decision, invalidated) = {
             let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
             let prev_perms = engine.registry().plugin_permissions.get(id).cloned();
             let decision = engine.evaluate_plugin_reload_digest(plugin_id, &sha256);
             let perms_changed = engine.registry().plugin_permissions.get(id) != prev_perms.as_ref();
-            let snapshot = if decision.rule_id == "plugin.reload.hash_changed"
-                || (decision.rule_id == "plugin.reload.dev_mode_allowed" && perms_changed)
-            {
-                Some(engine.registry().clone())
-            } else {
-                None
-            };
-            (decision, snapshot)
+            let changed = decision.rule_id == "plugin.reload.hash_changed"
+                || (decision.rule_id == "plugin.reload.dev_mode_allowed" && perms_changed);
+            if changed {
+                self.bump_trust_revision();
+            }
+            (decision, changed)
         };
-        if let Some(snapshot) = invalidated_snapshot {
-            let _ = self.save_trust_registry(&snapshot);
+        if invalidated {
+            if let Err(err) = self.persist_latest_trust_registry() {
+                eprintln!(
+                    "[syki][policy] failed to persist trust registry during plugin reload ({id}): {err}"
+                );
+                self.policy
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .record_trust_persist_error(id, &err);
+            }
         }
         decision
     }
@@ -1597,23 +1740,8 @@ impl CoreState {
                     Value::String(s) => s,
                     other => serde_json::to_string(&other).unwrap_or_else(|_| "{}".to_string()),
                 };
-                match self.config_store.save_raw(&raw) {
-                    Ok(()) => {
-                        self.edit_ledger_enabled
-                            .store(parse_edit_ledger_from_json(&raw), AtomicOrdering::Release);
-                        let tray_resident =
-                            crate::webview_host::parse_tray_resident_from_json(&raw);
-                        let handle_opt = self
-                            .host_handle
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .clone();
-                        if let Some(h) = handle_opt {
-                            h.set_tray_resident(tray_resident);
-                            h.update_cached_config(&raw, self.config_store.path());
-                        }
-                        RpcResponse::ok(&req.id, json!(true))
-                    }
+                match self.save_config_raw(&raw, None, false) {
+                    Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => rpc_err_coded(
                         &req.id,
                         "CONFIG_SAVE_FAILED",
@@ -1794,6 +1922,8 @@ impl CoreState {
                 if let Err(e) = dialogs::validate_local_path(p) {
                     return RpcResponse::err(&req.id, e);
                 }
+                let path_lock = self.note_path_locks.lock_for(p);
+                let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
                 self.write_note_and_invalidate(
                     &req.id,
                     p,
@@ -1855,6 +1985,7 @@ impl CoreState {
             }
 
             "getNerveState" => {
+                let _nerve_guard = self.nerve_lock.read().unwrap_or_else(|e| e.into_inner());
                 let tsv_path = self.env.data_dir.join("nerve.tsv");
                 let meta_path = self.env.data_dir.join("nerve_meta.json");
                 let tsv_exists = tsv_path.exists();
@@ -1929,6 +2060,7 @@ impl CoreState {
                     }
                 };
 
+                let _nerve_guard = self.nerve_lock.write().unwrap_or_else(|e| e.into_inner());
                 if let Err(e) = std::fs::create_dir_all(&self.env.data_dir) {
                     return RpcResponse::err(&req.id, format!("saveNerveState failed: {e}"));
                 }
@@ -1977,6 +2109,8 @@ impl CoreState {
                 if let Err(e) = dialogs::validate_local_path(p) {
                     return RpcResponse::err(&req.id, e);
                 }
+                let path_lock = self.note_path_locks.lock_for(p);
+                let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
                 let expected = expect_sig.trim();
                 if !expected.is_empty() {
                     match std::fs::metadata(p) {
@@ -2112,14 +2246,18 @@ impl CoreState {
                     dialogs::SaveFileKind::Markdown,
                     self.ui_locale(),
                 ) {
-                    Ok(Some(path)) => self.write_note_and_invalidate(
-                        &req.id,
-                        &path,
-                        &content,
-                        &encoding,
-                        "saveFileAs write failed",
-                        true,
-                    ),
+                    Ok(Some(path)) => {
+                        let path_lock = self.note_path_locks.lock_for(&path);
+                        let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+                        self.write_note_and_invalidate(
+                            &req.id,
+                            &path,
+                            &content,
+                            &encoding,
+                            "saveFileAs write failed",
+                            true,
+                        )
+                    }
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
                     Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
@@ -2146,15 +2284,23 @@ impl CoreState {
                         format!("createNoteInFolder mkdir failed: {e}"),
                     );
                 }
-                let target_path = unique_note_path(&target_dir, &suggested_name);
-                self.write_note_and_invalidate(
-                    &req.id,
-                    &target_path,
-                    &content,
-                    &encoding,
-                    "createNoteInFolder write failed",
-                    false,
-                )
+                loop {
+                    let target_path = unique_note_path(&target_dir, &suggested_name);
+                    let path_lock = self.note_path_locks.lock_for(&target_path);
+                    let _path_guard = path_lock.lock().unwrap_or_else(|e| e.into_inner());
+                    if !target_path.exists()
+                        || unique_note_path(&target_dir, &suggested_name) == target_path
+                    {
+                        break self.write_note_and_invalidate(
+                            &req.id,
+                            &target_path,
+                            &content,
+                            &encoding,
+                            "createNoteInFolder write failed",
+                            false,
+                        );
+                    }
+                }
             }
 
             "exportPlainTextAs" => {
@@ -3191,7 +3337,7 @@ impl CoreState {
                 };
                 let requested_permissions =
                     syki_core::policy::extract_requested_permissions(plugin_dir);
-                let (decision, granted_permissions, invalidated_snapshot) = {
+                let (decision, granted_permissions, invalidated) = {
                     let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     let prev_perms = engine.registry().plugin_permissions.get(id).cloned();
                     let decision = engine.evaluate_plugin_load_digest(id, &sha256);
@@ -3202,31 +3348,40 @@ impl CoreState {
                     };
                     let perms_changed =
                         engine.registry().plugin_permissions.get(id) != prev_perms.as_ref();
-                    let snapshot = if decision.rule_id == "plugin.load.hash_mismatch"
+                    let changed = decision.rule_id == "plugin.load.hash_mismatch"
                         || (decision.rule_id == "plugin.load.dev_mode_hash_changed"
-                            && perms_changed)
-                    {
-                        Some(engine.registry().clone())
-                    } else {
-                        None
-                    };
-                    (decision, granted, snapshot)
+                            && perms_changed);
+                    if changed {
+                        self.bump_trust_revision();
+                    }
+                    (decision, granted, changed)
                 };
-                if let Some(snapshot) = invalidated_snapshot {
-                    let _ = self.save_trust_registry(&snapshot);
+                let mut persist_error: Option<String> = None;
+                if invalidated {
+                    if let Err(err) = self.persist_latest_trust_registry() {
+                        eprintln!(
+                            "[syki][policy] failed to persist trust registry during evaluatePluginLoad ({id}): {err}"
+                        );
+                        self.policy
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .record_trust_persist_error(id, &err);
+                        persist_error = Some(err);
+                    }
                 }
-                RpcResponse::ok(
-                    &req.id,
-                    json!({
-                        "allowed": decision.verdict == PolicyVerdict::Allow,
-                        "verdict": decision.verdict,
-                        "ruleId": decision.rule_id,
-                        "reason": decision.reason,
-                        "sha256": sha256,
-                        "grantedPermissions": granted_permissions,
-                        "requestedPermissions": requested_permissions
-                    }),
-                )
+                let mut payload = json!({
+                    "allowed": decision.verdict == PolicyVerdict::Allow,
+                    "verdict": decision.verdict,
+                    "ruleId": decision.rule_id,
+                    "reason": decision.reason,
+                    "sha256": sha256,
+                    "grantedPermissions": granted_permissions,
+                    "requestedPermissions": requested_permissions
+                });
+                if let (Some(err), Some(obj)) = (persist_error, payload.as_object_mut()) {
+                    obj.insert("persistError".to_string(), Value::String(err));
+                }
+                RpcResponse::ok(&req.id, payload)
             }
 
             "approvePlugin" => {
@@ -3258,12 +3413,12 @@ impl CoreState {
                 if plugin_id.trim().is_empty() || sha256_hex.trim().is_empty() {
                     return RpcResponse::err(&req.id, "pluginId and sha256 are required");
                 }
-                let snapshot = {
-                    let mut engine = self.policy.lock().expect("policy mutex");
+                {
+                    let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     engine.approve_plugin_with_permissions(&plugin_id, &sha256_hex, &permissions);
-                    engine.registry().clone()
-                };
-                match self.save_trust_registry(&snapshot) {
+                    self.bump_trust_revision();
+                }
+                match self.persist_latest_trust_registry() {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -3275,13 +3430,16 @@ impl CoreState {
                 if id.is_empty() {
                     return RpcResponse::err(&req.id, "pluginId is required");
                 }
-                let (changed, snapshot) = {
-                    let mut engine = self.policy.lock().expect("policy mutex");
+                let changed = {
+                    let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     let ok = engine.revoke_plugin(id);
-                    (ok, engine.registry().clone())
+                    if ok {
+                        self.bump_trust_revision();
+                    }
+                    ok
                 };
                 if changed {
-                    if let Err(e) = self.save_trust_registry(&snapshot) {
+                    if let Err(e) = self.persist_latest_trust_registry() {
                         return RpcResponse::err(&req.id, e);
                     }
                 }
@@ -3291,13 +3449,16 @@ impl CoreState {
             "setPluginDevMode" => {
                 let plugin_id = param_str(&req.params, 0, "pluginId").unwrap_or_default();
                 let enabled = param_bool(&req.params, 1, "enabled").unwrap_or(false);
-                let (changed, snapshot) = {
-                    let mut engine = self.policy.lock().expect("policy mutex");
+                let changed = {
+                    let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     let ok = engine.set_dev_mode(&plugin_id, enabled);
-                    (ok, engine.registry().clone())
+                    if ok {
+                        self.bump_trust_revision();
+                    }
+                    ok
                 };
                 if changed {
-                    if let Err(e) = self.save_trust_registry(&snapshot) {
+                    if let Err(e) = self.persist_latest_trust_registry() {
                         return RpcResponse::err(&req.id, e);
                     }
                 }
@@ -3309,24 +3470,24 @@ impl CoreState {
                 if program.trim().is_empty() {
                     return RpcResponse::err(&req.id, "program is required");
                 }
-                let snapshot = {
-                    let mut engine = self.policy.lock().expect("policy mutex");
+                {
+                    let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     engine.approve_program(&program);
-                    engine.registry().clone()
-                };
-                match self.save_trust_registry(&snapshot) {
+                    self.bump_trust_revision();
+                }
+                match self.persist_latest_trust_registry() {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
             }
 
             "approvePty" => {
-                let snapshot = {
+                {
                     let mut engine = self.policy.lock().unwrap_or_else(|e| e.into_inner());
                     engine.approve_pty();
-                    engine.registry().clone()
-                };
-                match self.save_trust_registry(&snapshot) {
+                    self.bump_trust_revision();
+                }
+                match self.persist_latest_trust_registry() {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
@@ -9454,6 +9615,485 @@ mod tests {
         assert_eq!(recent[0]["label"], "auth-fix");
         assert_eq!(recent[0]["cliSessionId"], "cli-42");
         assert_eq!(recent[0]["status"], "dormant");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_same_path_save_file_checked_serializes_conflict_detection_and_leaves_no_lock_files(
+    ) {
+        let (root, state) = temp_env("concurrent-note-same-path");
+        let state = Arc::new(state);
+        let note_dir = root.join("notes");
+        std::fs::create_dir_all(&note_dir).unwrap();
+        let note_path = note_dir.join("shared.md");
+
+        let seed = state.dispatch(&req(
+            "saveFile",
+            json!([note_path.to_string_lossy(), "v0-initial", "UTF-8"]),
+        ));
+        assert!(seed.ok, "seed saveFile failed: {:?}", seed.error);
+        let base_sig = seed.result.as_ref().unwrap()["sig"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        let results: Vec<(String, Value)> = std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for i in 0..4 {
+                let st = Arc::clone(&state);
+                let b = Arc::clone(&barrier);
+                let p = note_path.clone();
+                let sig = base_sig.clone();
+                handles.push(s.spawn(move || {
+                    let body = format!("concurrent-edit-{i}");
+                    b.wait();
+                    let resp = st.dispatch(&req(
+                        "saveFileChecked",
+                        json!([p.to_string_lossy(), body, "UTF-8", sig]),
+                    ));
+                    assert!(resp.ok, "saveFileChecked errored: {:?}", resp.error);
+                    (body, resp.result.unwrap())
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        let winners: Vec<&(String, Value)> = results
+            .iter()
+            .filter(|(_, r)| r["success"] == json!(true) && r["conflict"] == json!(false))
+            .collect();
+        let conflicts: Vec<&(String, Value)> = results
+            .iter()
+            .filter(|(_, r)| r["success"] == json!(false) && r["conflict"] == json!(true))
+            .collect();
+        assert_eq!(
+            winners.len(),
+            1,
+            "exactly one concurrent saveFileChecked with the same expectSig must succeed"
+        );
+        assert_eq!(conflicts.len(), 3);
+
+        let disk_body = std::fs::read_to_string(&note_path).unwrap();
+        assert_eq!(disk_body, winners[0].0);
+
+        let sig_resp = state.dispatch(&req(
+            "checkFilesDiskSig",
+            json!([[note_path.to_string_lossy()]]),
+        ));
+        assert!(sig_resp.ok);
+        let reported_sig = sig_resp.result.as_ref().unwrap()[0]["sig"]
+            .as_str()
+            .unwrap();
+        assert_eq!(reported_sig, cyrb53_utf16_sig(&disk_body));
+
+        // Verify zero lock files were created inside the user note directory.
+        let entries: Vec<String> = std::fs::read_dir(&note_dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(entries, vec!["shared.md".to_string()]);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_create_note_in_folder_assigns_unique_paths_without_overwriting() {
+        let (root, state) = temp_env("concurrent-create-note");
+        let state = Arc::new(state);
+        let note_dir = root.join("notes");
+        std::fs::create_dir_all(&note_dir).unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(6));
+        let created: Vec<(String, PathBuf)> = std::thread::scope(|s| {
+            let mut handles = Vec::new();
+            for i in 0..6 {
+                let st = Arc::clone(&state);
+                let b = Arc::clone(&barrier);
+                let dir = note_dir.clone();
+                handles.push(s.spawn(move || {
+                    let body = format!("unique-note-body-{i}");
+                    b.wait();
+                    let resp = st.dispatch(&req(
+                        "createNoteInFolder",
+                        json!([body, "UTF-8", "draft.md", dir.to_string_lossy()]),
+                    ));
+                    assert!(resp.ok, "createNoteInFolder failed: {:?}", resp.error);
+                    let p = PathBuf::from(resp.result.unwrap()["path"].as_str().unwrap());
+                    (body, p)
+                }));
+            }
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+
+        let mut seen = HashSet::new();
+        for (body, path) in &created {
+            assert!(
+                seen.insert(normalize_path_key(path)),
+                "duplicate path assigned: {}",
+                path.display()
+            );
+            assert_eq!(std::fs::read_to_string(path).unwrap(), *body);
+        }
+
+        // Only the 6 created .md notes exist (no lock files).
+        let file_count = std::fs::read_dir(&note_dir).unwrap().count();
+        assert_eq!(file_count, 6);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn different_note_paths_save_in_parallel_without_cross_file_blocking() {
+        let (root, state) = temp_env("parallel-different-notes");
+        let state = Arc::new(state);
+        let note_dir = root.join("notes");
+        std::fs::create_dir_all(&note_dir).unwrap();
+        let path_a = note_dir.join("note_a.md");
+        let path_b = note_dir.join("note_b.md");
+
+        // Hold the per-path lock for note_a while saving note_b on another thread.
+        let lock_a = state.note_path_locks.lock_for(&path_a);
+        let _guard_a = lock_a.lock().unwrap();
+
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let st = Arc::clone(&state);
+        let p_b = path_b.clone();
+        let worker = std::thread::spawn(move || {
+            let resp = st.dispatch(&req(
+                "saveFile",
+                json!([p_b.to_string_lossy(), "note-b-body", "UTF-8"]),
+            ));
+            let _ = done_tx.send(resp.ok);
+        });
+
+        assert!(
+            done_rx
+                .recv_timeout(std::time::Duration::from_secs(3))
+                .expect("saveFile to a different path must not block on note_a's lock"),
+            "saveFile for note_b must succeed"
+        );
+        worker.join().unwrap();
+        drop(_guard_a);
+        assert_eq!(std::fs::read_to_string(&path_b).unwrap(), "note-b-body");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_nerve_saves_and_reads_never_return_mismatched_pair() {
+        let (root, state) = temp_env("concurrent-nerve-state");
+        let state = Arc::new(state);
+        let done = Arc::new(AtomicBool::new(false));
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+
+        std::thread::scope(|s| {
+            for writer in 0..2 {
+                let st = Arc::clone(&state);
+                let b = Arc::clone(&barrier);
+                s.spawn(move || {
+                    b.wait();
+                    for step in 0..20 {
+                        let rev = writer * 100 + step;
+                        let tsv = format!("rev\t{rev}\n");
+                        let meta = format!(r#"{{"rev":{rev}}}"#);
+                        let resp = st.dispatch(&req("saveNerveState", json!([tsv, meta])));
+                        assert!(resp.ok, "saveNerveState failed: {:?}", resp.error);
+                    }
+                });
+            }
+
+            let mut readers = Vec::new();
+            for _ in 0..2 {
+                let st = Arc::clone(&state);
+                let b = Arc::clone(&barrier);
+                let d = Arc::clone(&done);
+                readers.push(s.spawn(move || {
+                    b.wait();
+                    while !d.load(AtomicOrdering::Acquire) {
+                        let resp = st.dispatch(&req("getNerveState", json!([])));
+                        assert!(resp.ok, "getNerveState failed: {:?}", resp.error);
+                        let res = resp.result.unwrap();
+                        if res["exists"] == json!(true) {
+                            let tsv = res["tsv"].as_str().unwrap();
+                            let meta: Value =
+                                serde_json::from_str(res["metaJson"].as_str().unwrap()).unwrap();
+                            let tsv_rev: usize = tsv
+                                .trim()
+                                .strip_prefix("rev\t")
+                                .expect("valid tsv prefix")
+                                .parse()
+                                .expect("valid rev int");
+                            let meta_rev = meta["rev"].as_u64().unwrap() as usize;
+                            assert_eq!(
+                                tsv_rev, meta_rev,
+                                "nerve.tsv and nerve_meta.json must always match"
+                            );
+                        }
+                    }
+                }));
+            }
+
+            // Let writers finish, then stop readers.
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            done.store(true, AtomicOrdering::Release);
+            for r in readers {
+                r.join().unwrap();
+            }
+        });
+
+        let final_resp = state.dispatch(&req("getNerveState", json!([])));
+        assert!(final_resp.ok);
+        let final_res = final_resp.result.unwrap();
+        assert_eq!(final_res["exists"], json!(true));
+        let tsv_rev: usize = final_res["tsv"]
+            .as_str()
+            .unwrap()
+            .trim()
+            .strip_prefix("rev\t")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let meta: Value = serde_json::from_str(final_res["metaJson"].as_str().unwrap()).unwrap();
+        assert_eq!(tsv_rev, meta["rev"].as_u64().unwrap() as usize);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_save_config_and_set_config_key_stay_synchronized_and_fail_closed() {
+        let (root, state) = temp_env("concurrent-config-sync");
+        let state = Arc::new(state);
+        assert!(
+            state
+                .dispatch(&req(
+                    "saveConfig",
+                    json!([{ "general": { "language": "ja", "editLedger": false } }]),
+                ))
+                .ok
+        );
+
+        let barrier = Arc::new(std::sync::Barrier::new(3));
+        std::thread::scope(|s| {
+            let st1 = Arc::clone(&state);
+            let b1 = Arc::clone(&barrier);
+            s.spawn(move || {
+                b1.wait();
+                for i in 0..10 {
+                    let enabled = i % 2 == 0;
+                    st1.set_config_key("general.editLedger", json!(enabled), None, false)
+                        .expect("set_config_key editLedger");
+                }
+            });
+
+            let st2 = Arc::clone(&state);
+            let b2 = Arc::clone(&barrier);
+            s.spawn(move || {
+                b2.wait();
+                for i in 0..10 {
+                    let resp = st2.dispatch(&req(
+                        "saveConfig",
+                        json!([{ "general": { "language": "ja", "editLedger": i % 2 == 1 } }]),
+                    ));
+                    assert!(resp.ok, "saveConfig failed: {:?}", resp.error);
+                }
+            });
+
+            let st3 = Arc::clone(&state);
+            let b3 = Arc::clone(&barrier);
+            s.spawn(move || {
+                b3.wait();
+                for _ in 0..15 {
+                    let resp = st3.dispatch(&req("getConfig", json!([])));
+                    assert!(resp.ok);
+                }
+            });
+        });
+
+        let disk_raw = std::fs::read_to_string(state.config_store().path()).unwrap();
+        let disk_edit_ledger = parse_edit_ledger_from_json(&disk_raw);
+        assert_eq!(
+            state.edit_ledger_enabled.load(AtomicOrdering::Acquire),
+            disk_edit_ledger,
+            "edit_ledger_enabled must match final config.json on disk"
+        );
+
+        // Malformed config.json fails closed on set_config_key without modifying disk.
+        let malformed = "{broken-json";
+        std::fs::write(state.config_store().path(), malformed).unwrap();
+        assert!(state
+            .set_config_key("general.autoSave", json!(true), None, false)
+            .is_err());
+        assert_eq!(
+            std::fs::read_to_string(state.config_store().path()).unwrap(),
+            malformed
+        );
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn concurrent_plugin_trust_updates_persist_latest_state_and_do_not_block_in_memory_checks() {
+        let (root, state) = temp_env("concurrent-trust-registry");
+        let state = Arc::new(state);
+        assert_eq!(classify_rpc_lane("revokePlugin"), RpcLane::Io);
+
+        // 1. Holding trust_persist_lock (simulating slow disk write) must NOT block in-memory policy checks.
+        let persist_guard = state.trust_persist_lock.lock().unwrap();
+        let (eval_tx, eval_rx) = std::sync::mpsc::channel();
+        let st_eval = Arc::clone(&state);
+        let eval_thread = std::thread::spawn(move || {
+            let decision = st_eval.evaluate_rpc_plugin_run_policy("demo", "demo.cmd", true);
+            let _ = eval_tx.send(decision.verdict);
+        });
+        assert!(
+            eval_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .is_ok(),
+            "in-memory policy check must not block while trust persistence lock is held"
+        );
+        eval_thread.join().unwrap();
+        drop(persist_guard);
+
+        // 2. Rapid concurrent alternating approvals, revocations, dev-mode, program, and PTY approvals.
+        let demo_dir = root.join("plugins").join("demo");
+        std::fs::create_dir_all(&demo_dir).unwrap();
+        std::fs::write(demo_dir.join("plugin.js"), "export default { id: 'demo' };").unwrap();
+        let digest = PolicyDecisionEngine::sha256_plugin_dir(&demo_dir).unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(4));
+        std::thread::scope(|s| {
+            let st1 = Arc::clone(&state);
+            let b1 = Arc::clone(&barrier);
+            let d1 = digest.clone();
+            s.spawn(move || {
+                b1.wait();
+                for _ in 0..12 {
+                    let _ = st1.dispatch(&req("approvePlugin", json!(["demo", d1, ["llm"]])));
+                    let _ = st1.dispatch(&req("setPluginDevMode", json!(["demo", true])));
+                }
+            });
+            let st2 = Arc::clone(&state);
+            let b2 = Arc::clone(&barrier);
+            s.spawn(move || {
+                b2.wait();
+                for _ in 0..12 {
+                    let _ = st2.dispatch(&req("revokePlugin", json!(["demo"])));
+                }
+            });
+            let st3 = Arc::clone(&state);
+            let b3 = Arc::clone(&barrier);
+            s.spawn(move || {
+                b3.wait();
+                for i in 0..10 {
+                    let _ = st3.dispatch(&req("approveProgram", json!([format!("tool{i}")])));
+                }
+            });
+            let st4 = Arc::clone(&state);
+            let b4 = Arc::clone(&barrier);
+            s.spawn(move || {
+                b4.wait();
+                let _ = st4.dispatch(&req("approvePty", json!([])));
+            });
+        });
+
+        // Final explicit revoke after concurrent storm must survive restart.
+        let _ = state.dispatch(&req("approvePlugin", json!(["demo", digest, ["llm"]])));
+        let revoke_resp = state.dispatch(&req("revokePlugin", json!(["demo"])));
+        assert!(revoke_resp.ok);
+
+        let in_memory_json = serde_json::to_value(state.policy.lock().unwrap().registry()).unwrap();
+        let disk_raw = std::fs::read_to_string(root.join("trust-registry.json")).unwrap();
+        let disk_json: Value = serde_json::from_str(&disk_raw).unwrap();
+        assert_eq!(
+            disk_json, in_memory_json,
+            "trust-registry.json on disk must match final in-memory policy state"
+        );
+
+        // Simulate restart: revoked plugin must remain revoked.
+        let restarted = CoreState::new(
+            RuntimeEnv {
+                data_dir: root.clone(),
+                instance_id: "test-restart".to_string(),
+            },
+            None,
+        );
+        let eval_after_restart = restarted.dispatch(&req("evaluatePluginLoad", json!(["demo"])));
+        assert!(eval_after_restart.ok);
+        assert_eq!(eval_after_restart.result.unwrap()["allowed"], json!(false));
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn trust_persistence_failure_during_load_and_reload_is_surfaced_and_audited() {
+        let (root, state) = temp_env("trust-persist-error");
+        let demo_dir = root.join("plugins").join("demo");
+        std::fs::create_dir_all(&demo_dir).unwrap();
+        std::fs::write(demo_dir.join("plugin.js"), "export default { v: 1 };").unwrap();
+        let h1 = PolicyDecisionEngine::sha256_plugin_dir(&demo_dir).unwrap();
+        assert!(
+            state
+                .dispatch(&req("approvePlugin", json!(["demo", h1, ["llm"]])))
+                .ok
+        );
+
+        // Tamper with plugin and make trust-registry.json unwritable by replacing it with a directory.
+        std::fs::write(demo_dir.join("plugin.js"), "export default { v: 2 };").unwrap();
+        let trust_path = root.join("trust-registry.json");
+        let _ = std::fs::remove_file(&trust_path);
+        std::fs::create_dir_all(&trust_path).unwrap();
+
+        let load_resp = state.dispatch(&req("evaluatePluginLoad", json!(["demo"])));
+        assert!(load_resp.ok);
+        let load_res = load_resp.result.unwrap();
+        assert_eq!(load_res["ruleId"], json!("plugin.load.hash_mismatch"));
+        assert!(
+            load_res["persistError"]
+                .as_str()
+                .map(|s| !s.is_empty())
+                .unwrap_or(false),
+            "evaluatePluginLoad must surface persistError on trust write failure: {load_res:?}"
+        );
+        let audit_after_load = state.policy.lock().unwrap().audit_log();
+        assert!(
+            audit_after_load
+                .iter()
+                .any(|d| d.rule_id == "trust.persist.failed"),
+            "audit log must record trust.persist.failed on load"
+        );
+
+        // Re-approve in memory at h2, tamper to v3, and verify reload evaluation also records failure.
+        let h2 = PolicyDecisionEngine::sha256_plugin_dir(&demo_dir).unwrap();
+        {
+            let mut engine = state.policy.lock().unwrap();
+            engine.approve_plugin_with_permissions("demo", &h2, &["llm".to_string()]);
+        }
+        std::fs::write(demo_dir.join("plugin.js"), "export default { v: 3 };").unwrap();
+        let before_count = state
+            .policy
+            .lock()
+            .unwrap()
+            .audit_log()
+            .iter()
+            .filter(|d| d.rule_id == "trust.persist.failed")
+            .count();
+        let reload_decision = state.evaluate_plugin_reload_policy("demo", &demo_dir);
+        assert_eq!(reload_decision.rule_id, "plugin.reload.hash_changed");
+        let after_count = state
+            .policy
+            .lock()
+            .unwrap()
+            .audit_log()
+            .iter()
+            .filter(|d| d.rule_id == "trust.persist.failed")
+            .count();
+        assert_eq!(
+            after_count,
+            before_count + 1,
+            "evaluate_plugin_reload_policy must record trust.persist.failed when save fails"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }
