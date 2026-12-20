@@ -256,15 +256,14 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
     { header: false }, // field 1
     { header: true, basic: false, plain: false, hidden: true }, // #sendto-section (hidden)
     { header: false }, // #sendto-card
-    { header: false }, // #filetypes-card
     { header: true, basic: false, plain: true, hidden: false }, // plain section
     { header: false }, // field 2
   ]);
 
   assert.strictEqual(plan.length, 3);
   assert.deepStrictEqual(plan[0], { start: 1, end: 3, basic: true, plain: false, hidden: false });
-  assert.deepStrictEqual(plan[1], { start: 3, end: 6, basic: false, plain: false, hidden: true });
-  assert.deepStrictEqual(plan[2], { start: 6, end: 8, basic: false, plain: true, hidden: false });
+  assert.deepStrictEqual(plan[1], { start: 3, end: 5, basic: false, plain: false, hidden: true });
+  assert.deepStrictEqual(plan[2], { start: 5, end: 7, basic: false, plain: true, hidden: false });
 
   // Omitting `hidden` defaults cleanly to false
   const legacyPlan = SettingsCompact.planSections([
@@ -287,13 +286,11 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
   const sendToHeader = createEl('div', { id: 'sendto-section', classes: ['settings-section-header', 'hidden'] });
   sendToHeader.appendChild(createEl('h3', { text: 'OS Integration (Send To)', attrs: { 'data-i18n': 'sectionSendTo' } }));
   const sendToCard = createEl('div', { id: 'sendto-card', classes: ['local-ai-card', 'hidden'], text: 'Send To menu' });
-  const fileTypesCard = createEl('div', { id: 'filetypes-card', classes: ['local-ai-card', 'hidden'], text: 'Open text files with syki' });
 
   paneTools.appendChild(cmdHeader);
   paneTools.appendChild(cmdGroup);
   paneTools.appendChild(sendToHeader);
   paneTools.appendChild(sendToCard);
-  paneTools.appendChild(fileTypesCard);
 
   root.appendChild(paneGeneral);
   root.appendChild(paneTools);
@@ -306,10 +303,8 @@ function assembleTierModal({ tierCardTitle, tierSelect, tierTabs, panelStd, pane
   assert.strictEqual(wrappedDetails[0].querySelector('summary .settings-section-header'), cmdHeader);
   assert.strictEqual(wrappedDetails[0].querySelector('#sendto-section'), null, 'hidden #sendto-section must not be inside any <details>');
   assert.strictEqual(wrappedDetails[0].querySelector('#sendto-card'), null, 'trailing #sendto-card must not be folded into previous section');
-  assert.strictEqual(wrappedDetails[0].querySelector('#filetypes-card'), null, 'trailing #filetypes-card must not be folded into previous section');
   assert.strictEqual(sendToHeader.parentElement, paneTools, 'hidden #sendto-section stays directly under #pane-tools');
   assert.strictEqual(sendToCard.parentElement, paneTools, 'trailing #sendto-card stays directly under #pane-tools');
-  assert.strictEqual(fileTypesCard.parentElement, paneTools, 'trailing #filetypes-card stays directly under #pane-tools');
 }
 
 // 3. applySearchFilter ignores hidden details.settings-section elements

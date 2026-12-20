@@ -846,7 +846,6 @@ function makeAutoDocHarness(config, extra = {}) {
       'id="speech-addon-row-enhance"',
       'id="speech-addon-row-vad"',
       'id="sendto-card"',
-      'id="filetypes-card"',
       'id="plugins-section"',
     ];
     for (const marker of immediateGroups) {

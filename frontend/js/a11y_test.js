@@ -1126,7 +1126,7 @@ function makeFakeDom(lang) {
     '<h1 id="workspace-heading" class="visually-hidden"> must appear inside <main id="workspace">'
   );
 
-  // All 13 async status containers expose role="status" and aria-live="polite"
+  // All 11 async status containers expose role="status" and aria-live="polite"
   const liveRegionIds = [
     'inline-prompt-setup',
     'pii-filter-status',
@@ -1139,8 +1139,6 @@ function makeFakeDom(lang) {
     'speech-runtime-status',
     'sendto-status-badge',
     'sendto-result-hint',
-    'filetypes-status-badge',
-    'filetypes-result-hint',
   ];
   for (const id of liveRegionIds) {
     const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + id + '"[^>]*>', 'i');
@@ -1151,7 +1149,7 @@ function makeFakeDom(lang) {
   }
 
   // Short status badges also expose aria-atomic="true"
-  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge', 'filetypes-status-badge']) {
+  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge']) {
     const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + badgeId + '"[^>]*>', 'i');
     const m = combinedHtml.match(tagRe);
     assert.ok(m, 'Missing status badge #' + badgeId);
@@ -3130,7 +3128,7 @@ console.log('a11y_test: all assertions passed');
           window: fakeWindow,
           config: {},
           t: (k) => k,
-          setTimeout,
+          setTimeout: o.setTimeout || setTimeout,
           showMessage: () => {},
           customConfirm: async () => true,
           createTab: () => ({}),
@@ -3153,7 +3151,7 @@ console.log('a11y_test: all assertions passed');
         );
         return {
           dom, sandbox, announcements, settingsCalls,
-          banner, btnBannerSettings, btnBannerClose,
+          banner, btnInstallLocal, btnBannerSettings, btnBannerClose,
           bar, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose
         };
       }
@@ -3196,6 +3194,56 @@ console.log('a11y_test: all assertions passed');
         const noA11y = createRecoveryHarness({ omitA11y: true });
         noA11y.sandbox.showVoiceBanner({ kind: 'setup', text: 'No A11y' });
         noA11y.sandbox.hideVoiceBanner();
+      }
+
+      // Voice inline banner "Install Local Model" clicks active visible speech model install button and skips hidden/disabled panels
+      {
+        const timers = [];
+        const h = createRecoveryHarness({ setTimeout: (fn) => { timers.push(fn); } });
+        const rtPanel = h.dom.makeEl('speech-whisper-rt', 'DIV', []);
+        const rtInstall = h.dom.makeEl('btn-speech-model-install-rt', 'BUTTON', []);
+        const btPanel = h.dom.makeEl('speech-whisper-bt', 'DIV', []);
+        const btInstall = h.dom.makeEl('btn-speech-model-install-bt', 'BUTTON', []);
+        let rtClicks = 0;
+        let btClicks = 0;
+        rtInstall.click = () => { rtClicks += 1; };
+        btInstall.click = () => { btClicks += 1; };
+        rtPanel.appendChild(rtInstall);
+        btPanel.appendChild(btInstall);
+        h.dom.body.appendChild(rtPanel);
+        h.dom.body.appendChild(btPanel);
+
+        // 1. Realtime panel visible -> clicks btn-speech-model-install-rt
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'visible realtime whisper install button should be clicked');
+        assert.strictEqual(btClicks, 0, 'batch install button should not be clicked when realtime is available');
+
+        // 2. Realtime panel hidden (cloud engine) + batch panel visible -> clicks btn-speech-model-install-bt
+        rtPanel.classList.add('hidden');
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'hidden realtime whisper panel must not be clicked');
+        assert.strictEqual(btClicks, 1, 'visible batch whisper install button should be clicked when realtime panel is hidden');
+
+        // 3. Both whisper panels hidden (cloud engine for both) -> clicks neither
+        btPanel.classList.add('hidden');
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1);
+        assert.strictEqual(btClicks, 1, 'hidden batch whisper panel must not be clicked');
+
+        // 4. Visible but disabled -> clicks neither
+        rtPanel.classList.remove('hidden');
+        rtInstall.disabled = true;
+        h.sandbox.showVoiceBanner({ kind: 'setup', text: 'Install local', showInstallLocal: true });
+        await h.btnInstallLocal.onclick();
+        while (timers.length) timers.shift()();
+        assert.strictEqual(rtClicks, 1, 'disabled realtime whisper install button must not be clicked');
+        assert.strictEqual(btClicks, 1);
       }
 
       // Voice recovery bar: idle -> running -> failed focus handoff, Escape/close restore, Settings focus preservation
@@ -5012,6 +5060,40 @@ console.log('a11y_test: all assertions passed');
         'app.js must wire ArrowLeft, ArrowRight, Home, and End navigation on #accent-swatches'
       );
       console.log('PASS: hidden #cfg-theme, span.form-group-label, swatch aria-labels, bubbling change, and arrow-key navigation verified.');
+    }
+
+    // Modal approval width clamping & scoped header close-button inset CSS contracts
+    {
+      const modalsCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+
+      assert.match(
+        modalsCss,
+        /(?:^|\n)\.terminal-approve-card\s*\{[^}]*max-width:\s*min\(420px,\s*90vw\)\s*;/,
+        '.terminal-approve-card must clamp max-width to min(420px, 90vw)'
+      );
+      assert.match(
+        styleCss,
+        /(?:^|\n)\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)\s*;/,
+        '.modal-header must use symmetric padding with --modal-header-pad-y and --modal-pad-x'
+      );
+      assert.match(
+        styleCss,
+        /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/,
+        '.modal-header > .modal-close must apply negative --modal-close-inset to margin-right (Safari 15.6 compat)'
+      );
+      const aboutHeaderMatch = styleCss.match(/(?:^|\n)#about-modal\s+\.modal-header\s*\{([^}]*)\}/);
+      assert.ok(aboutHeaderMatch, '#about-modal .modal-header rule must exist in style.css');
+      assert.ok(
+        !/--modal-close-inset/.test(aboutHeaderMatch[1]) && !/\bpadding\s*:/.test(aboutHeaderMatch[1]),
+        '#about-modal .modal-header must omit redundant padding and --modal-close-inset deduction'
+      );
+      assert.ok(
+        !/#settings-modal\s+\.modal-header\s*\{[^}]*--modal-close-inset/.test(styleCss) &&
+          !/#settings-modal\s+\.modal-header\s*\{[^}]*--modal-close-inset/.test(modalsCss),
+        '#settings-modal .modal-header must not double-subtract --modal-close-inset'
+      );
+      console.log('PASS: .terminal-approve-card width clamp and scoped .modal-header close inset CSS contracts verified.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
