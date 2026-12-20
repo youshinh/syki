@@ -178,8 +178,13 @@ body.dark-theme {
 
   assert.match(
     styleCss,
-    /\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+calc\(var\(--modal-pad-x\)\s*-\s*var\(--modal-close-inset\)\)\s+var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)/s,
-    '.modal-header must compute right padding with --modal-pad-x minus --modal-close-inset',
+    /(?:^|\n)\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)\s*;/s,
+    '.modal-header must use symmetric padding with --modal-header-pad-y and --modal-pad-x',
+  );
+  assert.match(
+    styleCss,
+    /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/s,
+    '.modal-header > .modal-close must apply optical right inset via negative --modal-close-inset margin',
   );
   assert.match(
     styleCss,

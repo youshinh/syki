@@ -2955,7 +2955,445 @@ function rescueAnchor(id) {
     console.log('PASS: startMeetingRecording failure routes to single surface (banner or important toast fallback).');
   }
 
-  // 21. __onMeetingFault routes to single surface: visible #stat-recording .rec-warn (no toast), else important toast fallback when hidden or missing .rec-warn.
+  // 21. Unified voice error formatting: noSpeech / SPEECH_NO_SPEECH localization, secret redaction,
+  //     single-line <= 300 char truncation across __onVoiceResult, __onMeetingFault, startMeeting,
+  //     handleRescueAction keep/discard, fallback without globals, and BarVoice delegation.
+  {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const i18nCtx = {};
+    vm.createContext(i18nCtx);
+    vm.runInContext(
+      ['i18n.js', 'i18n_en.js', 'i18n_ja.js']
+        .map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8'))
+        .join('\n') + '; this.I18N = I18N;',
+      i18nCtx
+    );
+    const I18N = i18nCtx.I18N;
+    const makeTr = (lang) => (key, params) => {
+      let s = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
+      if (params && typeof s === 'string') {
+        Object.keys(params).forEach((k) => { s = s.split('{' + k + '}').join(String(params[k])); });
+      }
+      return s;
+    };
+
+    const CONFIGURED_KEY = 'custom-secret-token-987654';
+    const LEAKY_ERR = [
+      'Upstream failed with https://example.com/v1?key=AIzaSyLeakyQueryKey12345678',
+      'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.supersecret',
+      'openai=sk-proj1234567890abcdefghij',
+      'configured=' + CONFIGURED_KEY,
+      '{\n  "error": {\n    "message": "' + 'Z'.repeat(350) + '"\n  }\n}'
+    ].join('\n');
+
+    // 21a. Direct formatVoiceError helper: redaction, single-line <= 300, Gemini localization, and no-global fallback
+    assert.strictEqual(typeof global.VoiceInput.helpers.formatVoiceError, 'function', 'VoiceInput.helpers.formatVoiceError exported');
+    const formattedDirect = global.VoiceInput.helpers.formatVoiceError(LEAKY_ERR, {
+      config: { general: { language: 'en' }, voice: { apiKey: CONFIGURED_KEY } },
+      t: makeTr('en')
+    });
+    assert.ok(!formattedDirect.includes('AIzaSyLeakyQueryKey12345678'), 'redacts AIza query key');
+    assert.ok(!formattedDirect.includes('eyJhbGciOiJIUzI1NiJ9.supersecret'), 'redacts Bearer token');
+    assert.ok(!formattedDirect.includes('sk-proj1234567890abcdefghij'), 'redacts sk- key');
+    assert.ok(!formattedDirect.includes(CONFIGURED_KEY), 'redacts configured apiKey');
+    assert.ok(!/[\r\n]/.test(formattedDirect), 'collapses multi-line JSON to single line');
+    assert.ok(formattedDirect.length <= 300, 'truncates to <= 300 chars, got ' + formattedDirect.length);
+
+    const formattedFallback = global.VoiceInput.helpers.formatVoiceError(LEAKY_ERR, {
+      config: { general: { language: 'en' }, voice: { apiKey: CONFIGURED_KEY } },
+      t: makeTr('en'),
+      GoText: null,
+      LlmError: null
+    });
+    assert.ok(!formattedFallback.includes('AIzaSyLeakyQueryKey12345678'), 'fallback redacts AIza key without LlmError');
+    assert.ok(!formattedFallback.includes('eyJhbGciOiJIUzI1NiJ9.supersecret'), 'fallback redacts Bearer without LlmError');
+    assert.ok(!formattedFallback.includes('sk-proj1234567890abcdefghij'), 'fallback redacts sk- key without LlmError');
+    assert.ok(!formattedFallback.includes(CONFIGURED_KEY), 'fallback redacts configured apiKey without LlmError');
+    assert.ok(!/[\r\n]/.test(formattedFallback), 'fallback collapses newlines');
+    assert.ok(formattedFallback.length <= 300, 'fallback truncates to <= 300 chars, got ' + formattedFallback.length);
+
+    const formattedGeminiEn = global.VoiceInput.helpers.formatVoiceError('Gemini接続エラー: WinHttpSendRequest timed out', {
+      config: { general: { language: 'en' } },
+      t: makeTr('en')
+    });
+    assert.strictEqual(formattedGeminiEn, I18N.en.errCodeSpeechCloudConnectFailed, 'Gemini connect error localized in English');
+
+    // 21b. __onVoiceResult with noSpeech: true (and Japanese err) renders English "No speech was detected." without prefix
+    {
+      const prevDoc = global.document;
+      const bodyChildren = [];
+      const makeMockEl = (tag) => ({
+        tagName: String(tag || 'DIV').toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        title: '',
+        attributes: {},
+        children: [],
+        parentNode: null,
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        addEventListener() {},
+        appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+        removeChild(c) {
+          const i = this.children.indexOf(c);
+          if (i >= 0) this.children.splice(i, 1);
+          c.parentNode = null;
+          return c;
+        },
+        querySelector() { return null; }
+      });
+      global.document = {
+        head: { appendChild() {} },
+        body: {
+          children: bodyChildren,
+          appendChild(c) { c.parentNode = this; bodyChildren.push(c); return c; },
+          removeChild(c) {
+            const i = bodyChildren.indexOf(c);
+            if (i >= 0) bodyChildren.splice(i, 1);
+            c.parentNode = null;
+            return c;
+          }
+        },
+        createElement: makeMockEl,
+        getElementById: () => null
+      };
+      try {
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        const messages = [];
+        global.SykiBridge = {
+          t: makeTr('en'),
+          showMessage: (text, ms) => messages.push([text, ms]),
+          isEditorVisible: () => true,
+          getActiveEditor: () => editor,
+          getTabIdForEditor: () => 'tab-en-ns',
+          getNoteDir: () => Promise.resolve('C:/notes'),
+          insertTextWithUndo: (text) => { editor.value += text; },
+          replaceAnchor: (_tabId, from, to) => {
+            if (!editor.value.includes(from)) return false;
+            editor.value = editor.value.replace(from, to);
+            return true;
+          },
+          getConfig: () => ({ general: { language: 'en' }, voice: { includeSystemAudio: false, apiKey: CONFIGURED_KEY, timeout: 30, refine: { enabled: false } } })
+        };
+        const sent = [];
+        global.SykiBlob = { blobToBase64: () => Promise.resolve('EN_NOSPEECH') };
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          transcribeAudioAsync: (reqId) => { sent.push(reqId); return Promise.resolve(); },
+          keepVoiceCache: () => Promise.reject(new Error('keep failed ' + LEAKY_ERR)),
+          discardVoiceCache: () => Promise.reject(new Error('discard failed ' + LEAKY_ERR))
+        };
+        setNavigator({
+          mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }
+        });
+        class EnRecorder {
+          constructor() { this.state = 'inactive'; }
+          start() { this.state = 'recording'; }
+          stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
+        }
+        global.MediaRecorder = EnRecorder;
+        global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+
+        await VI.start();
+        global.VoiceInput.toggle();
+        await tick();
+        const reqId1 = sent[0];
+        global.__onVoiceResult(reqId1, '', '話し声が検出されませんでした', 'C:/cache/ns1.wav', '', true);
+        const pill1 = bodyChildren.find((el) => el.id === 'voice-rescue-pill');
+        assert.ok(pill1, 'rescue pill shown for noSpeech: true');
+        const label1 = pill1.children[0].textContent;
+        assert.strictEqual(label1, 'No speech was detected.', 'English rescue pill renders localized voiceNoSpeech without prefix');
+        assert.ok(!label1.includes('話し声'), 'no raw Japanese in English no-speech pill');
+        assert.ok(!label1.includes('Transcription failed'), 'no Transcription failed prefix on no-speech');
+
+        // Also check SPEECH_NO_SPEECH inference when noSpeech flag is omitted
+        await VI.start();
+        global.VoiceInput.toggle();
+        await tick();
+        const reqId2 = sent[1];
+        global.__onVoiceResult(reqId2, '', '話し声が検出されませんでした', 'C:/cache/ns2.wav', '');
+        const pill2 = bodyChildren.find((el) => el.id === 'voice-rescue-pill');
+        assert.strictEqual(pill2.children[0].textContent, 'No speech was detected.', 'SPEECH_NO_SPEECH code maps to voiceNoSpeech even without flag');
+
+        // Leaky cloud transcription error -> redacted, single-line, <= 300 chars in rescue pill
+        await VI.start();
+        global.VoiceInput.toggle();
+        await tick();
+        const reqId3 = sent[2];
+        global.__onVoiceResult(reqId3, '', LEAKY_ERR, 'C:/cache/err3.wav', '', false);
+        const pill3 = bodyChildren.find((el) => el.id === 'voice-rescue-pill');
+        const label3 = pill3.children[0].textContent;
+        assert.ok(!label3.includes('AIzaSyLeakyQueryKey12345678'), 'rescue pill redacts AIza key');
+        assert.ok(!label3.includes('eyJhbGciOiJIUzI1NiJ9.supersecret'), 'rescue pill redacts Bearer token');
+        assert.ok(!label3.includes('sk-proj1234567890abcdefghij'), 'rescue pill redacts sk- key');
+        assert.ok(!label3.includes(CONFIGURED_KEY), 'rescue pill redacts configured apiKey');
+        assert.ok(!/[\r\n]/.test(label3), 'rescue pill error is single line');
+
+        // Leaky refineErr -> redacted single-line toast
+        await VI.start();
+        global.VoiceInput.toggle();
+        await tick();
+        const reqId4 = sent[3];
+        global.__onVoiceResult(reqId4, 'spoken text', '', '', LEAKY_ERR, false);
+        const refineToast = String(messages.at(-1)[0]);
+        assert.ok(!refineToast.includes('AIzaSyLeakyQueryKey12345678'), 'refineErr toast redacts AIza key');
+        assert.ok(!refineToast.includes(CONFIGURED_KEY), 'refineErr toast redacts configured apiKey');
+        assert.ok(!/[\r\n]/.test(refineToast), 'refineErr toast is single line');
+
+        // Toast fallback when rescue pill cannot mount: noSpeech renders without "Transcription failed:" prefix
+        await VI.start();
+        global.VoiceInput.toggle();
+        await tick();
+        const reqId5 = sent[4];
+        const savedDoc = global.document;
+        global.document = { body: null };
+        try {
+          global.__onVoiceResult(reqId5, '', '話し声が検出されませんでした', '', '', true);
+          assert.strictEqual(messages.at(-1)[0], 'No speech was detected.', 'toast fallback for noSpeech omits Transcription failed prefix');
+        } finally {
+          global.document = savedDoc;
+        }
+
+        // handleRescueAction keep & discard catch blocks redact secrets from error params
+        const idKeep = VI.idFromReqId(reqId3);
+        const keepAnchor = VI.buildRescueAnchor(idKeep);
+        editor.value = keepAnchor;
+        const keepIdx = editor.value.indexOf('[Save audio]');
+        const keepPos = (keepIdx >= 0 ? keepIdx : editor.value.indexOf('[音声保存]')) + 2;
+        editor.selectionStart = keepPos;
+        editor.selectionEnd = keepPos;
+        const capturedKeepParams = [];
+        const origT = global.SykiBridge.t;
+        global.SykiBridge.t = (key, params) => {
+          if (key === 'voiceKeepFailed' || key === 'voiceDiscardFailed') capturedKeepParams.push([key, params]);
+          return origT(key, params);
+        };
+        global.VoiceInput.handleEditorClick(editor, {});
+        await tick();
+        const discardIdx = editor.value.indexOf('[Discard]');
+        const discardPos = (discardIdx >= 0 ? discardIdx : editor.value.indexOf('[破棄]')) + 2;
+        editor.selectionStart = discardPos;
+        editor.selectionEnd = discardPos;
+        global.VoiceInput.handleEditorClick(editor, {});
+        await tick();
+        global.SykiBridge.t = origT;
+        assert.strictEqual(capturedKeepParams.length, 2, 'both keep and discard catch handlers ran');
+        for (const [k, p] of capturedKeepParams) {
+          assert.ok(p && typeof p.error === 'string', k + ' passes formatted error param');
+          assert.ok(!p.error.includes('AIzaSyLeakyQueryKey12345678'), k + ' redacts AIza key');
+          assert.ok(!p.error.includes(CONFIGURED_KEY), k + ' redacts configured apiKey');
+          assert.ok(!/[\r\n]/.test(p.error), k + ' collapses newlines');
+          assert.ok(p.error.length <= 300, k + ' truncates to <= 300 chars');
+        }
+      } finally {
+        global.document = prevDoc;
+      }
+    }
+
+    // 21c. startMeeting failure and __onMeetingFault redact secrets and collapse multi-line JSON
+    {
+      const prevSetInterval = global.setInterval;
+      const prevClearInterval = global.clearInterval;
+      global.setInterval = () => 1;
+      global.clearInterval = () => {};
+      const warnEl = { textContent: '' };
+      const indicatorEl = {
+        title: '',
+        innerHTML: '',
+        style: {},
+        classList: { add() {}, remove() {}, toggle() {} },
+        querySelector: (sel) => (sel === '.rec-warn' ? warnEl : null),
+        setAttribute() {},
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        appendChild() {},
+        removeChild() {}
+      };
+      const prevDoc = global.document;
+      global.document = {
+        getElementById: (id) => (id === 'stat-recording' ? indicatorEl : null),
+        createElement: () => ({ className: '', textContent: '', title: '', setAttribute() {}, addEventListener() {}, appendChild() {} }),
+        body: { appendChild() {}, removeChild() {} }
+      };
+      try {
+        const editor = { value: '', selectionStart: 0, selectionEnd: 0 };
+        const messages = [];
+        const banners = [];
+        global.SykiBridge = {
+          t: makeTr('en'),
+          showMessage: (text, ms) => messages.push([text, ms]),
+          showVoiceBanner: (o) => banners.push(o),
+          isEditorVisible: () => true,
+          getActiveEditor: () => editor,
+          getTabIdForEditor: () => 'tab-fault-redact',
+          insertTextWithUndo: (text) => { editor.value += text; },
+          replaceAnchor: (_tabId, from, to) => {
+            if (!editor.value.includes(from)) return false;
+            editor.value = editor.value.replace(from, to);
+            return true;
+          },
+          getConfig: () => ({ general: { language: 'en' }, voice: { includeSystemAudio: true, apiKey: CONFIGURED_KEY, timeout: 30, refine: { enabled: false } } })
+        };
+        global.backend = {
+          getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+          startMeetingRecording: () => Promise.reject(new Error(LEAKY_ERR)),
+          abortMeetingRecording: () => Promise.resolve()
+        };
+        await VI.start();
+        assert.strictEqual(banners.length, 1, 'startMeeting failure renders banner');
+        assert.ok(!banners[0].text.includes('AIzaSyLeakyQueryKey12345678'), 'startMeeting banner redacts AIza key');
+        assert.ok(!banners[0].text.includes(CONFIGURED_KEY), 'startMeeting banner redacts configured apiKey');
+        assert.ok(!/[\r\n]/.test(banners[0].text), 'startMeeting banner is single line');
+
+        global.backend.startMeetingRecording = () => Promise.resolve(JSON.stringify({ loopback: true, microphone: true }));
+        await VI.start();
+        messages.length = 0;
+        global.__onMeetingFault({
+          stream: 'microphone',
+          error: LEAKY_ERR,
+          degraded: true,
+          stopped: false
+        });
+        assert.strictEqual(messages.length, 0, 'visible #stat-recording surfaces fault inline without duplicate toast');
+        assert.ok(!warnEl.textContent.includes('AIzaSyLeakyQueryKey12345678'), 'meeting warning label redacts AIza key');
+        assert.ok(!warnEl.textContent.includes('eyJhbGciOiJIUzI1NiJ9.supersecret'), 'meeting warning label redacts Bearer token');
+        assert.ok(!warnEl.textContent.includes('sk-proj1234567890abcdefghij'), 'meeting warning label redacts sk- key');
+        assert.ok(!warnEl.textContent.includes(CONFIGURED_KEY), 'meeting warning label redacts configured apiKey');
+        assert.ok(!/[\r\n]/.test(warnEl.textContent), 'meeting warning label is single line');
+        assert.ok(!indicatorEl.title.includes(CONFIGURED_KEY), 'meeting warning title redacts configured apiKey');
+
+        indicatorEl.hidden = true;
+        global.__onMeetingFault({
+          stream: 'microphone',
+          error: LEAKY_ERR,
+          degraded: true,
+          stopped: false
+        });
+        assert.strictEqual(messages.length, 1, 'hidden #stat-recording falls back to meeting fault toast');
+        const faultToast = String(messages.at(-1)[0]);
+        assert.ok(!faultToast.includes('AIzaSyLeakyQueryKey12345678'), 'meeting fault toast redacts AIza key');
+        assert.ok(!faultToast.includes('eyJhbGciOiJIUzI1NiJ9.supersecret'), 'meeting fault toast redacts Bearer token');
+        assert.ok(!faultToast.includes('sk-proj1234567890abcdefghij'), 'meeting fault toast redacts sk- key');
+        assert.ok(!faultToast.includes(CONFIGURED_KEY), 'meeting fault toast redacts configured apiKey');
+        assert.ok(!/[\r\n]/.test(faultToast), 'meeting fault toast is single line');
+        global.VoiceInput.abort();
+      } finally {
+        global.document = prevDoc;
+        global.setInterval = prevSetInterval;
+        global.clearInterval = prevClearInterval;
+      }
+    }
+
+    // 21d. BarVoice delegates to VoiceInput.helpers.formatVoiceError and handles noSpeech: true
+    {
+      const BarVoice = require('./bar_voice.js');
+      let delegatedCount = 0;
+      const origFmt = global.VoiceInput.helpers.formatVoiceError;
+      global.VoiceInput.helpers.formatVoiceError = function () {
+        delegatedCount++;
+        return origFmt.apply(this, arguments);
+      };
+      try {
+        const makeEl = (tag) => {
+          const classes = new Set();
+          return {
+            tagName: String(tag || 'div').toUpperCase(),
+            type: '',
+            className: '',
+            textContent: '',
+            innerHTML: '',
+            title: '',
+            disabled: false,
+            value: '',
+            selectionStart: 0,
+            selectionEnd: 0,
+            attributes: {},
+            children: [],
+            parentNode: null,
+            get firstChild() { return this.children[0] || null; },
+            setAttribute(k, v) { this.attributes[k] = String(v); },
+            getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
+            removeAttribute(k) { delete this.attributes[k]; },
+            addEventListener() {},
+            appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+            removeChild(c) {
+              const i = this.children.indexOf(c);
+              if (i >= 0) this.children.splice(i, 1);
+              c.parentNode = null;
+              return c;
+            },
+            insertBefore(c) { c.parentNode = this; this.children.push(c); return c; },
+            setSelectionRange() {},
+            dispatchEvent() {},
+            focus() {},
+            classList: {
+              add(c) { classes.add(c); },
+              remove(c) { classes.delete(c); },
+              toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
+              contains(c) { return classes.has(c); }
+            }
+          };
+        };
+        const barWrap = makeEl('div');
+        const barRow = makeEl('div');
+        barRow.parentNode = barWrap;
+        const inputEl = makeEl('input');
+        class DelegRec {
+          constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
+          start() { this.state = 'recording'; }
+          stop() {
+            this.state = 'inactive';
+            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
+            if (this.onstop) this.onstop();
+          }
+        }
+        let sentReqId = '';
+        const bv = BarVoice.create({
+          document: { activeElement: inputEl, createElement: makeEl },
+          window: global,
+          navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } },
+          VoiceInput: global.VoiceInput,
+          MediaRecorder: DelegRec,
+          Blob: function (p, o) { this.p = p; this.type = o && o.type; },
+          blobToBase64: () => Promise.resolve('DELEG_AUDIO'),
+          t: makeTr('en'),
+          getConfig: () => ({ general: { language: 'en' }, voice: { apiKey: CONFIGURED_KEY, engine: 'gemini' } }),
+          getBackend: () => ({
+            getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
+            transcribeAudioAsync: (reqId) => { sentReqId = reqId; return Promise.resolve(); }
+          }),
+          setTimeout: () => 1,
+          clearTimeout: () => {},
+          setInterval: () => 1,
+          clearInterval: () => {}
+        });
+        bv.attach('ask', { input: inputEl, row: barRow, send: makeEl('button') });
+        await bv.start('ask');
+        bv.toggle('ask');
+        await tick();
+        bv.handleResult(sentReqId, '', LEAKY_ERR, false);
+        assert.strictEqual(delegatedCount, 1, 'BarVoice.formatFailure delegates to VoiceInput.helpers.formatVoiceError');
+        const statusText = barWrap.children[0].children[0].textContent;
+        assert.ok(!statusText.includes(CONFIGURED_KEY), 'BarVoice delegated output redacts configured apiKey');
+
+        // BarVoice handles noSpeech: true cleanly
+        await bv.start('ask');
+        bv.toggle('ask');
+        await tick();
+        bv.handleResult(sentReqId, '', '話し声が検出されませんでした', true);
+        assert.strictEqual(barWrap.children[0].children[0].textContent, I18N.en.barVoiceNoSpeech, 'BarVoice renders barVoiceNoSpeech when noSpeech is true');
+      } finally {
+        global.VoiceInput.helpers.formatVoiceError = origFmt;
+      }
+    }
+
+    console.log('PASS: Unified voice error formatting, noSpeech localization, redaction, truncation, and BarVoice delegation all pass.');
+  }
+
+  // 22. __onMeetingFault routes to single surface: visible #stat-recording .rec-warn (no toast), else important toast fallback when hidden or missing .rec-warn.
   {
     const makeHost = (includeWarn) => {
       const parts = {};
@@ -2986,7 +3424,7 @@ function rescueAnchor(id) {
 
     const realGet = global.document.getElementById;
     try {
-      // 21a. Visible #stat-recording with .rec-warn -> updates inline warning, emits zero toasts.
+      // 22a. Visible #stat-recording with .rec-warn -> updates inline warning, emits zero toasts.
       const visibleHost = makeHost(true);
       global.document.getElementById = (id) => (id === 'stat-recording' ? visibleHost : null);
       const visibleMsgs = [];
@@ -3017,7 +3455,7 @@ function rescueAnchor(id) {
       assert.strictEqual(visibleMsgs.length, 0, 'visible #stat-recording suppresses stopped fault toast');
       global.VoiceInput.abort();
 
-      // 21b. Hidden #stat-recording (.hidden class or hidden property) -> falls back to important toast.
+      // 22b. Hidden #stat-recording (.hidden class or hidden property) -> falls back to important toast.
       const hiddenHost = makeHost(true);
       global.document.getElementById = (id) => (id === 'stat-recording' ? hiddenHost : null);
       const hiddenMsgs = [];
@@ -3043,7 +3481,7 @@ function rescueAnchor(id) {
       assert.strictEqual(hiddenMsgs[1].opts && hiddenMsgs[1].opts.important, true, 'hidden-host stopped toast sets important: true');
       global.VoiceInput.abort();
 
-      // 21c. #stat-recording without .rec-warn -> falls back to important toast.
+      // 22c. #stat-recording without .rec-warn -> falls back to important toast.
       const noWarnHost = makeHost(false);
       global.document.getElementById = (id) => (id === 'stat-recording' ? noWarnHost : null);
       const noWarnMsgs = [];

@@ -1869,6 +1869,111 @@ function parseTranslate3d(transformStr) {
   insertIntoInputEl(inputEl, 'XXXX');
   inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'XXXX' }));
   assert.equal(ve.buffer.getLine(1500), 'Line XXXX: payload text here', 'Windowed input diff must apply at exact global document offset');
+
+  // Cross-window selection: Select All + ASCII insertion on a 44,000-char Japanese note
+  const jpLines = Array.from({ length: 1000 }, (_, i) => `見出し${String(i).padStart(4, '0')}：これは長文日本語ノートのテスト本文です。あいうえお`);
+  const bigJpDoc = jpLines.join('\n');
+  assert.ok(bigJpDoc.length > VirtualEditor.MIRROR_FULL_MAX_CHARS, 'Japanese test doc must exceed full-mirror threshold');
+  ed.value = bigJpDoc;
+  ed.focus();
+  ed.select();
+  assert.ok(inputEl.value.length < bigJpDoc.length, 'Select All must keep mirror window bounded');
+  insertIntoInputEl(inputEl, 'replaced');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'replaced' }));
+  assert.equal(ed.value, 'replaced', 'Select All + ASCII input must replace entire large document');
+  assert.equal(ed.selectionStart, 8);
+  assert.equal(ed.selectionEnd, 8);
+
+  // Cross-window selection: Select All + Japanese insertion (sharing prefix chars with mirror)
+  ed.value = bigJpDoc;
+  ed.select();
+  const sharedJp = '見出し置換テスト';
+  insertIntoInputEl(inputEl, sharedJp);
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: sharedJp }));
+  assert.equal(ed.value, sharedJp, 'Select All + Japanese input must replace entire large document without prefix trimming');
+  assert.equal(ed.selectionStart, sharedJp.length);
+  assert.equal(ed.selectionEnd, sharedJp.length);
+
+  // Cross-window selection: Select All + native deleteContentBackward
+  ed.value = bigJpDoc;
+  ed.select();
+  insertIntoInputEl(inputEl, '');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(ed.value, '', 'Select All + native deleteContentBackward must clear entire large document');
+  assert.equal(ed.selectionStart, 0);
+  assert.equal(ed.selectionEnd, 0);
+
+  // Cross-window selection: Forward partial selection spanning outside mirrorStart
+  ed.value = bigDoc;
+  const fwdStart = ve.buffer.lineColToOffset(10, 5);
+  const fwdEnd = ve.buffer.lineColToOffset(2500, 9);
+  ed.setSelectionRange(fwdStart, fwdEnd, 'forward');
+  assert.ok(ve._selStart < ve._mirrorStart && ve._selEnd <= ve._mirrorEnd, 'Forward selection must start before mirror window');
+  insertIntoInputEl(inputEl, 'FWD_OK');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'FWD_OK' }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, fwdStart) + 'FWD_OK' + bigDoc.slice(fwdEnd),
+    'Forward cross-window selection replacement must replace full [fwdStart, fwdEnd] range'
+  );
+  assert.equal(ed.selectionStart, fwdStart + 6);
+  assert.equal(ed.selectionEnd, fwdStart + 6);
+
+  // Cross-window selection: Backward partial selection spanning outside mirrorEnd
+  ed.value = bigDoc;
+  const bwdStart = ve.buffer.lineColToOffset(10, 5);
+  const bwdEnd = ve.buffer.lineColToOffset(2500, 9);
+  ed.setSelectionRange(bwdStart, bwdEnd, 'backward');
+  assert.ok(ve._selStart >= ve._mirrorStart && ve._selEnd > ve._mirrorEnd, 'Backward selection must end after mirror window');
+  insertIntoInputEl(inputEl, 'BWD_OK');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'BWD_OK' }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, bwdStart) + 'BWD_OK' + bigDoc.slice(bwdEnd),
+    'Backward cross-window selection replacement must replace full [bwdStart, bwdEnd] range'
+  );
+  assert.equal(ed.selectionStart, bwdStart + 6);
+  assert.equal(ed.selectionEnd, bwdStart + 6);
+
+  // Cross-window selection: Backward partial selection + native deleteContentBackward
+  ed.value = bigDoc;
+  ed.setSelectionRange(bwdStart, bwdEnd, 'backward');
+  insertIntoInputEl(inputEl, '');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, bwdStart) + bigDoc.slice(bwdEnd),
+    'Native deleteContentBackward over backward cross-window selection must delete full range'
+  );
+  assert.equal(ed.selectionStart, bwdStart);
+  assert.equal(ed.selectionEnd, bwdStart);
+
+  // Cross-window selection: Fallback diff path (edit extending past selE with shared prefix chars)
+  ed.value = bigDoc;
+  ed.setSelectionRange(fwdStart, fwdEnd, 'forward');
+  const mirrorPrefix = inputEl.value.slice(0, 4);
+  const localEndBefore = inputEl.selectionEnd;
+  inputEl.value = mirrorPrefix + inputEl.value.slice(localEndBefore + 2);
+  inputEl.setSelectionRange(mirrorPrefix.length, mirrorPrefix.length, 'none');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: mirrorPrefix }));
+  assert.equal(
+    ed.value,
+    bigDoc.slice(0, fwdStart) + mirrorPrefix + bigDoc.slice(fwdEnd + 2),
+    'Fallback diff path must expand cross-window start without dropping shared prefix text'
+  );
+
+  // Unchanged in-window typing on a large document keeps bounded mirror and exact local edit
+  ed.value = bigDoc;
+  const inWinPos = ve.buffer.lineColToOffset(1200, 11);
+  ed.setSelectionRange(inWinPos, inWinPos, 'none');
+  assert.ok(inputEl.value.length < bigDoc.length, 'In-window caret must keep mirror bounded');
+  insertIntoInputEl(inputEl, 'ABC');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'ABC' }));
+  assert.equal(
+    ve.buffer.getLine(1200),
+    'Line 1200: ABCpayload text here',
+    'In-window typing on large document must remain unaffected'
+  );
 }
 
 // 26. Focus-identity resolution via VirtualEditor.resolveEditorElement

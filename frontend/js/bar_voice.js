@@ -102,62 +102,30 @@
       return !!(nav && nav.mediaDevices && typeof nav.mediaDevices.getUserMedia === 'function' && MR && b && typeof b.transcribeAudioAsync === 'function' && helpers());
     }
 
-    const KEY_PARAM_RE = /([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi;
-    const GOOGLE_KEY_RE = /AIza[0-9A-Za-z_-]{16,}/g;
-    const BEARER_RE = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-    const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]{16,}/g;
-
-    function collectConfigSecrets(cfg) {
-      const secrets = [];
-      const root = config();
-      Object.keys(root).forEach((group) => {
-        const entry = root[group];
-        if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) secrets.push(entry.apiKey);
-      });
-      if (cfg && typeof cfg.apiKey === 'string' && cfg.apiKey) secrets.push(cfg.apiKey);
-      return secrets;
-    }
-
     function formatFailure(err, cfg) {
-      const raw = (err && typeof err === 'object' && err.message != null)
-        ? String(err.message)
-        : String(err == null ? '' : err);
       if (typeof deps.formatError === 'function') {
         try {
           const out = deps.formatError(err, cfg);
           if (typeof out === 'string' && out.trim()) return out.trim();
-        } catch (e) { /* fall back to local formatters */ }
+        } catch (e) { /* fall back to shared formatter */ }
       }
-      let msg = raw;
-      const goText = deps.GoText || win.GoText || global.GoText;
-      if (goText && typeof goText.formatError === 'function') {
-        try {
-          const lang = (config().general && config().general.language) || 'en';
-          const formatted = goText.formatError(err, lang, t);
-          if (formatted && typeof formatted.message === 'string' && formatted.message.trim()) {
-            msg = formatted.message;
-          }
-        } catch (e) { /* ignore */ }
+      const h = helpers();
+      if (h && typeof h.formatVoiceError === 'function') {
+        return h.formatVoiceError(err, {
+          cfg: cfg,
+          config: config(),
+          lang: (config().general && config().general.language) || 'en',
+          t: t,
+          GoText: deps.GoText || win.GoText || global.GoText,
+          LlmError: deps.LlmError || win.LlmError || global.LlmError,
+          maxLen: 300
+        });
       }
-      const secrets = collectConfigSecrets(cfg);
-      const llmErr = deps.LlmError || win.LlmError || global.LlmError;
-      if (llmErr && typeof llmErr.redact === 'function') {
-        msg = llmErr.redact(msg, secrets);
-      } else {
-        for (let i = 0; i < secrets.length; i++) {
-          if (secrets[i].length >= 6) msg = msg.split(secrets[i]).join('***');
-        }
-        msg = msg
-          .replace(KEY_PARAM_RE, '$1***')
-          .replace(GOOGLE_KEY_RE, '***')
-          .replace(BEARER_RE, '$1***')
-          .replace(SK_KEY_RE, '***');
-      }
-      if (llmErr && typeof llmErr.oneLine === 'function') {
-        return llmErr.oneLine(msg, 300);
-      }
-      const compact = String(msg || '').replace(/\s+/g, ' ').trim();
-      return compact.length > 300 ? compact.slice(0, 300) + '…' : compact;
+      const raw = (err && typeof err === 'object' && err.message != null)
+        ? String(err.message)
+        : String(err == null ? '' : err);
+      const compact = raw.replace(/\s+/g, ' ').trim();
+      return compact.length > 300 ? compact.slice(0, 299) + '…' : compact;
     }
 
     function clearNodeChildren(el) {
@@ -525,10 +493,11 @@
     function phase(id) { return active && (!id || active.id === id) ? active.phase : 'idle'; }
 
     // The answer of the backend (window.__onVoiceResult calls this first). true = it was a bar's request (even one that is thrown away).
-    function handleResult(reqId, text, err) {
+    function handleResult(reqId, text, err, noSpeech) {
       if (typeof reqId !== 'string' || reqId.indexOf('bar_') !== 0) return false;
       const a = active;
       if (!a || a.reqId !== reqId || a.discard) return true; // cancelled, or an old one: ignored
+      if (noSpeech === true) { finish(a.id, t('barVoiceNoSpeech'), 'error', { recovery: true }); return true; }
       if (err) { finish(a.id, t('barVoiceFailed', { error: formatFailure(err, a.cfg) }), 'error', { recovery: true }); return true; }
       const bar = bars[a.id];
       const said = String(text || '').trim();

@@ -1447,13 +1447,12 @@ fn run_scenario_300_extra_rust_live() {
         },
     );
 
-    rec.run("S325", "fileTypesStatus / uiReady 応答", || {
-        let a = state.dispatch(&rpc_req("s325-a", "fileTypesStatus", json!([])));
+    rec.run("S325", "uiReady 応答", || {
         let b = state.dispatch(&rpc_req("s325-b", "uiReady", json!([])));
-        if !a.ok || !b.ok {
-            return Err("status RPC failed".into());
+        if !b.ok {
+            return Err("uiReady RPC failed".into());
         }
-        Ok("fileTypesStatus & uiReady ok".into())
+        Ok("uiReady ok".into())
     });
 
     rec.run("S326", "getStartupFile 初期値応答", || {

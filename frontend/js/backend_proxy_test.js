@@ -389,6 +389,62 @@ async function run() {
     backend.__dispose();
   }
 
+  // 11. voice:result forwards p.noSpeech as 6th argument to __onVoiceResult while staying backward-compatible
+  {
+    const wv = makeMockWebView();
+    const received = [];
+    const backend = createPostMessageBackendProxy({
+      webview: wv,
+      targetWindow: {
+        __onVoiceResult(reqId, text, err, cachePath, refineErr, noSpeech) {
+          received.push({ reqId, text, err, cachePath, refineErr, noSpeech });
+        }
+      }
+    });
+
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ns01',
+        text: '',
+        error: '話し声が検出されませんでした',
+        cachePath: '',
+        refineErr: '',
+        noSpeech: true
+      }
+    });
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ok02',
+        text: 'hello',
+        error: '',
+        cachePath: '',
+        refineErr: ''
+      }
+    });
+
+    assert.deepStrictEqual(received, [
+      {
+        reqId: 'voice_ns01',
+        text: '',
+        err: '話し声が検出されませんでした',
+        cachePath: '',
+        refineErr: '',
+        noSpeech: true
+      },
+      {
+        reqId: 'voice_ok02',
+        text: 'hello',
+        err: '',
+        cachePath: '',
+        refineErr: '',
+        noSpeech: undefined
+      }
+    ]);
+    backend.__dispose();
+  }
+
 }
 
 run().catch((err) => {
