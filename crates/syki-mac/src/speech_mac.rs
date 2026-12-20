@@ -1420,8 +1420,28 @@ pub fn transcribe_local_with_config(
     Ok(text)
 }
 
-fn is_no_speech_error(err: &str) -> bool {
+pub fn is_no_speech_error(err: &str) -> bool {
     err.contains("話し声が検出されませんでした") || err.contains("文字起こし結果が空でした")
+}
+
+pub fn build_voice_result_payload(
+    req_id: &str,
+    text: &str,
+    error: &str,
+    cache_path: &str,
+    refine_err: &str,
+) -> Value {
+    let mut payload = json!({
+        "reqId": req_id,
+        "text": text,
+        "error": error,
+        "cachePath": cache_path,
+        "refineErr": refine_err,
+    });
+    if is_no_speech_error(error) {
+        payload["noSpeech"] = json!(true);
+    }
+    payload
 }
 
 /// Extracts a canonical lowercase host (preserving non-default ports) from a `base_url`,
@@ -2308,13 +2328,7 @@ pub fn transcribe_audio_async(
         emit_rpc_event(
             &emit,
             "voice:result",
-            json!({
-                "reqId": req_id,
-                "text": text,
-                "error": error,
-                "cachePath": cache_path,
-                "refineErr": "",
-            }),
+            build_voice_result_payload(&req_id, &text, &error, &cache_path, ""),
         );
     });
 }
@@ -2408,6 +2422,30 @@ mod tests {
         discard_voice_cache(&dir, &p).unwrap();
         assert!(list_voice_caches(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn voice_result_payload_sets_no_speech_flag_only_for_no_speech_errors() {
+        let empty =
+            build_voice_result_payload("voice_abcd", "", "話し声が検出されませんでした", "", "");
+        assert_eq!(empty["reqId"], "voice_abcd");
+        assert_eq!(empty["noSpeech"], true);
+
+        let cloud_empty =
+            build_voice_result_payload("voice_efgh", "", "文字起こし結果が空でした", "", "");
+        assert_eq!(cloud_empty["noSpeech"], true);
+
+        let ok = build_voice_result_payload("voice_ok01", "hello", "", "", "");
+        assert!(ok.get("noSpeech").is_none());
+
+        let hard_err = build_voice_result_payload(
+            "voice_err1",
+            "",
+            "Gemini APIエラー: 500 internal",
+            "/tmp/cache.wav",
+            "",
+        );
+        assert!(hard_err.get("noSpeech").is_none());
     }
 
     #[test]
