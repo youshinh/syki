@@ -387,6 +387,12 @@ function extractFunction(src, headerRe) {
     for (const m of prodSrc.matchAll(/CatalogPart\s*\{[\s\S]*?\bid\s*:\s*"([^"]+)"/g)) {
       ids.add(m[1]);
     }
+    for (const m of prodSrc.matchAll(/CatalogPart::(?:file_model|addon)\(\s*"([^"]+)"/g)) {
+      ids.add(m[1]);
+    }
+    for (const m of prodSrc.matchAll(/\bmk\(\s*"([^"]+)"/g)) {
+      ids.add(m[1]);
+    }
     for (const m of prodSrc.matchAll(/\bmk\(\s*"([^"]+)"/g)) {
       ids.add(m[1]);
     }
@@ -421,10 +427,12 @@ function extractFunction(src, headerRe) {
     return issues;
   }
 
+  const sharedCatalogSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates', 'syki-core', 'src', 'speech', 'catalog.rs'), 'utf8');
   const winSpeechSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates', 'syki-win', 'src', 'speech.rs'), 'utf8');
   const macSpeechSrc = fs.readFileSync(path.join(REPO_ROOT, 'crates', 'syki-mac', 'src', 'speech_mac.rs'), 'utf8');
-  const winIds = extractRustCatalogIds(winSpeechSrc);
-  const macIds = extractRustCatalogIds(macSpeechSrc);
+  const sharedIds = extractRustCatalogIds(sharedCatalogSrc);
+  const winIds = [...new Set([...sharedIds, ...extractRustCatalogIds(winSpeechSrc)])];
+  const macIds = [...new Set([...sharedIds, ...extractRustCatalogIds(macSpeechSrc)])];
   const allBackendIds = [...new Set([...winIds, ...macIds])];
 
   assert.ok(winIds.includes('speech-runtime-v0.20.0-win-x64'), 'Windows catalog includes speech-runtime-v0.20.0-win-x64');

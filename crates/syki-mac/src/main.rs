@@ -10,6 +10,7 @@ fn main() {
     eprintln!("syki-mac is only supported on macOS.");
 }
 
+#[cfg(target_os = "macos")]
 mod dialogs_mac;
 
 #[cfg(any(target_os = "macos", test))]
@@ -71,10 +72,9 @@ mod security {
 
 #[cfg(target_os = "macos")]
 mod pty_mac;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 mod shutdown;
-#[cfg(any(target_os = "macos", test))]
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg(target_os = "macos")]
 mod speech_mac;
 
 #[cfg(target_os = "macos")]
