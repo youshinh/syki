@@ -14,6 +14,8 @@
 
   // Per-tab/path column widths kept only for the current session.
   const sessionWidthStore = new Map();
+  // Active table state keyed by target pane element for print-time expansion/restore.
+  const paneStateStore = new WeakMap();
 
   function detectDelimiter(filePath) {
     const p = String(filePath || '').trim().toLowerCase();
@@ -400,12 +402,123 @@
       nextOffset: parsed.nextOffset,
       truncated: parsed.truncated,
       widths,
+      wrap,
+      scrollEl: wrap.querySelector('.tp-scroll'),
       colgroupEl: wrap.querySelector('colgroup'),
       theadRow: wrap.querySelector('thead tr'),
       tbodyEl: wrap.querySelector('tbody')
     };
 
+    paneStateStore.set(targetPane, state);
     attachInteractionHandlers(wrap, state, targetPane);
+  }
+
+  function expandAllRowsForPrint(targetPane) {
+    if (!targetPane) return () => {};
+    const state = paneStateStore.get(targetPane);
+    if (!state || !state.truncated || !state.tbodyEl || !state.wrap) return () => {};
+    if (state.wrap.isConnected === false) return () => {};
+    if (typeof targetPane.contains === 'function' && !targetPane.contains(state.wrap)) return () => {};
+
+    const prevLoadedRows = state.loadedRows;
+    const prevNextOffset = state.nextOffset;
+    const prevTruncated = state.truncated;
+    const prevColCount = state.colCount;
+    const prevWidths = state.widths.slice();
+    const prevScrollTop = state.scrollEl ? state.scrollEl.scrollTop : 0;
+    const prevScrollLeft = state.scrollEl ? state.scrollEl.scrollLeft : 0;
+    const prevPaneScrollTop = targetPane.scrollTop || 0;
+    const prevMoreBar = state.wrap.querySelector('.tp-more-bar');
+
+    const next = parseDelimited(state.rawText, state.delimiter, {
+      startOffset: state.nextOffset,
+      maxRows: Number.MAX_SAFE_INTEGER,
+      maxCols: MAX_COLS
+    });
+
+    if (next.colCount > state.colCount) {
+      const oldCount = state.colCount;
+      state.colCount = next.colCount;
+      const extraWidths = computeInitialWidths(next.rows, next.colCount);
+      for (let c = oldCount; c < next.colCount; c++) {
+        state.widths[c] = extraWidths[c];
+      }
+      syncColGroup(state.colgroupEl, state.widths);
+      syncHeaderCols(state.theadRow, state.colCount);
+      const existingRows = state.tbodyEl.rows || state.tbodyEl.children;
+      if (existingRows) {
+        for (let r = 0; r < existingRows.length; r++) {
+          const tr = existingRows[r];
+          for (let c = oldCount; c < state.colCount; c++) {
+            const td = document.createElement('td');
+            td.className = (c % 2 === 0) ? 'tp-col-even' : 'tp-col-odd';
+            tr.appendChild(td);
+          }
+        }
+      }
+    }
+
+    if (next.rows.length > 0) {
+      state.tbodyEl.insertAdjacentHTML('beforeend', buildRowsHtml(next.rows, state.colCount, prevLoadedRows + 1));
+    }
+    state.loadedRows = prevLoadedRows + next.rows.length;
+    state.nextOffset = next.nextOffset;
+    state.truncated = next.truncated;
+
+    if (prevMoreBar && prevMoreBar.parentNode) {
+      prevMoreBar.parentNode.removeChild(prevMoreBar);
+    }
+
+    let restored = false;
+    return function restore() {
+      if (restored) return;
+      restored = true;
+      if (paneStateStore.get(targetPane) !== state) return;
+      if (state.wrap.isConnected === false) return;
+      if (typeof targetPane.contains === 'function' && !targetPane.contains(state.wrap)) return;
+
+      while (state.tbodyEl.children.length > prevLoadedRows) {
+        state.tbodyEl.removeChild(state.tbodyEl.lastElementChild);
+      }
+
+      if (state.colCount > prevColCount) {
+        const remainingRows = state.tbodyEl.rows || state.tbodyEl.children;
+        if (remainingRows) {
+          for (let r = 0; r < remainingRows.length; r++) {
+            const tr = remainingRows[r];
+            while (tr.children.length > prevColCount + 1) {
+              tr.removeChild(tr.lastElementChild);
+            }
+          }
+        }
+        if (state.theadRow) {
+          while (state.theadRow.children.length > prevColCount + 1) {
+            state.theadRow.removeChild(state.theadRow.lastElementChild);
+          }
+        }
+        if (state.colgroupEl) {
+          while (state.colgroupEl.children.length > prevColCount + 1) {
+            state.colgroupEl.removeChild(state.colgroupEl.lastElementChild);
+          }
+        }
+      }
+
+      state.colCount = prevColCount;
+      state.widths = prevWidths.slice();
+      state.loadedRows = prevLoadedRows;
+      state.nextOffset = prevNextOffset;
+      state.truncated = prevTruncated;
+      syncColGroup(state.colgroupEl, state.widths);
+
+      if (prevTruncated && prevMoreBar && state.scrollEl && !prevMoreBar.parentNode) {
+        state.scrollEl.appendChild(prevMoreBar);
+      }
+      if (state.scrollEl) {
+        state.scrollEl.scrollTop = prevScrollTop;
+        state.scrollEl.scrollLeft = prevScrollLeft;
+      }
+      targetPane.scrollTop = prevPaneScrollTop;
+    };
   }
 
   const api = {
@@ -415,7 +528,8 @@
     parseDelimited,
     computeInitialWidths,
     buildRowsHtml,
-    renderTablePreview
+    renderTablePreview,
+    expandAllRowsForPrint
   };
 
   global.TablePreview = api;

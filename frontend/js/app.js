@@ -7062,6 +7062,53 @@
   // Two buttons: the one at the top right of the full preview, and the one in the header of the pane that shows the preview beside the
   // editor (the side preview, which can be another note than the one in the editor). While something is printed from the side pane,
   // <body data-print-pane="secondary"> tells css/print.css to print that pane and not the full preview.
+  // Expand truncated Markdown or CSV/TSV previews in place for printing/PDF export,
+  // returning an idempotent cleanup callback that restores the capped view and scroll position.
+  function expandPreviewForPrint(pane, tab) {
+    if (!pane || pane.classList.contains('html-mode')) return () => {};
+    if (pane.classList.contains('table-mode')) {
+      if (window.TablePreview && typeof window.TablePreview.expandAllRowsForPrint === 'function') {
+        return window.TablePreview.expandAllRowsForPrint(pane);
+      }
+      return () => {};
+    }
+    const rawText = (tab && typeof getTabText === 'function' && tab.id != null)
+      ? getTabText(tab.id)
+      : (pane === previewPane && editorEl ? editorEl.value : (tab && typeof tab.content === 'string' ? tab.content : ''));
+    if (typeof rawText !== 'string') return () => {};
+    const isTruncated = !(tab && tab._fullPreviewAllowed) && (
+      rawText.length > PREVIEW_RESPONSIVE_CHAR_LIMIT ||
+      !!(typeof pane.querySelector === 'function' && pane.querySelector('.preview-large-notice'))
+    );
+    if (!isTruncated) return () => {};
+
+    const prevScrollTop = pane.scrollTop || 0;
+    const prevScrollLeft = pane.scrollLeft || 0;
+    const prevTabId = tab && tab.id != null ? tab.id : null;
+    renderMarkdownContentTo(rawText, pane, tab, { full: true, sync: true });
+    flushPreviewMountIfPending(pane);
+
+    let restored = false;
+    return function restoreExpandedPreview() {
+      if (restored) return;
+      restored = true;
+      if (pane.classList.contains('html-mode') || pane.classList.contains('table-mode')) return;
+      if (tab && tab._fullPreviewAllowed) return;
+      if (prevTabId !== null) {
+        if (pane === previewPane && activeTabId !== prevTabId) return;
+        if (pane === secondaryPreviewPane && (secondaryTabId || activeTabId) !== prevTabId) return;
+      }
+      const restoreText = (tab && typeof getTabText === 'function' && tab.id != null)
+        ? getTabText(tab.id)
+        : rawText;
+      if (typeof restoreText !== 'string') return;
+      renderMarkdownContentTo(restoreText, pane, tab, { sync: true });
+      flushPreviewMountIfPending(pane);
+      pane.scrollTop = prevScrollTop;
+      pane.scrollLeft = prevScrollLeft;
+    };
+  }
+
   let printPanelOpen = false; // the print panel is up (isDialogOpen)
   let rpcPrintBusy = false;   // print.pdf (JSON-RPC) is making a PDF: the buttons wait for it, and a second call is refused
   const btnPreviewPrint = document.getElementById('btn-preview-print');
@@ -7087,24 +7134,28 @@
     // The system's print dialog alone, with the diagrams drawn light for the paper and put back afterwards.
     const printWithSystemDialog = async () => {
       let restore = null;
+      let restoreExpanded = null;
       let ended = false;
       const finish = () => {
         if (ended) return;
         ended = true;
         window.removeEventListener('afterprint', finish);
         if (restore) restore();
+        if (restoreExpanded) restoreExpanded();
         idle();
       };
       try {
         if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
-        flushPreviewMountIfPending(printTarget().pane);
-        restore = await window.PrintPreview.prepare(printTarget().pane, {
+        const target = printTarget();
+        restoreExpanded = expandPreviewForPrint(target.pane, target.tab);
+        flushPreviewMountIfPending(target.pane);
+        restore = await window.PrintPreview.prepare(target.pane, {
           resetMermaid: resetMermaid,
           styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
         });
         if (isMac && window.backend && window.backend.printSystem) {
           // the native dialog; its answer comes when the dialog is closed (printed, saved or cancelled), and no afterprint
-          const tab = printTarget().tab;
+          const tab = target.tab;
           await window.backend.printSystem(tab && tab.title ? String(tab.title).replace(/\.(md|markdown|txt)$/i, '') : '');
           finish();
           return;
@@ -7130,6 +7181,13 @@
         await printWithSystemDialog();
         return;
       }
+      let restoreExpanded = null;
+      const cleanupExpanded = () => {
+        if (!restoreExpanded) return;
+        const fn = restoreExpanded;
+        restoreExpanded = null;
+        fn();
+      };
       try {
         await ensureModalHydrated('print-modal', 'partials/print-modal.html');
         if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
@@ -7139,20 +7197,35 @@
           t: t,
           backend: window.backend,
           note: () => { const tab = printTarget().tab; return { title: tab ? tab.title : '', path: tab ? tab.path : '' }; },
-          prepare: () => {
-            const target = printTarget().pane;
-            flushPreviewMountIfPending(target);
-            return window.PrintPreview.prepare(target, {
-              resetMermaid: resetMermaid,
-              styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
-            });
+          prepare: async () => {
+            const target = printTarget();
+            restoreExpanded = expandPreviewForPrint(target.pane, target.tab);
+            flushPreviewMountIfPending(target.pane);
+            let restoreDiagrams = null;
+            try {
+              restoreDiagrams = await window.PrintPreview.prepare(target.pane, {
+                resetMermaid: resetMermaid,
+                styleOpts: { textStyle: getMermaidStyleOpts().textStyle }
+              });
+            } catch (err) {
+              cleanupExpanded();
+              throw err;
+            }
+            return () => {
+              if (restoreDiagrams) restoreDiagrams();
+              cleanupExpanded();
+            };
           },
           systemPrint: () => window.print(), // the diagrams are already light while the panel is open
           withNativeDialog: withNativeDialog,
           showMessage: showMessage,
-          onClose: idle
+          onClose: () => {
+            cleanupExpanded();
+            idle();
+          }
         });
       } catch (err) {
+        cleanupExpanded();
         idle();
         showMessage(t('previewPrintFailed', { message: oneLineFailure(err, false) }), 6000, { important: true });
       }
@@ -28436,6 +28509,7 @@ OUTPUT FORMAT:
     setPrintButtonsDisabled(true);
     const before = rpcUiState();
     let restoreDiagrams = null;
+    let restoreExpanded = null;
     try {
       if (tab.id !== activeTabId) selectTab(tab.id);
       await setUiStateForRpc({ preview: 'full' });
@@ -28443,6 +28517,7 @@ OUTPUT FORMAT:
       if (previewPane.classList.contains('html-mode')) {
         rpcFail('invalid_params', 'an HTML page has no print layout: only a Markdown note can be saved as a PDF');
       }
+      restoreExpanded = expandPreviewForPrint(previewPane, tab);
       flushPreviewMountIfPending(previewPane);
       if (!window.PrintPreview) await loadScript('js/print_preview.js?v=1.0.1');
       if (!window.PrintPanel) await loadScript('js/print_panel.js?v=1.0.1');
@@ -28459,6 +28534,7 @@ OUTPUT FORMAT:
       return { path: saved.path, bytes: saved.bytes, pages: saved.pages, tab_id: tab.id };
     } finally {
       if (restoreDiagrams) restoreDiagrams();
+      if (restoreExpanded) restoreExpanded();
       try {
         if (before.activeTabId && before.activeTabId !== activeTabId && getTab(before.activeTabId)) selectTab(before.activeTabId);
         if (before.preview !== rpcPreviewState()) await setUiStateForRpc({ preview: before.preview });
