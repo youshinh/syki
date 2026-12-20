@@ -4531,6 +4531,31 @@ console.log('a11y_test: all assertions passed');
       assert.match(cssSrc, /\.markdown-body pre:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .markdown-body pre:focus-visible outline');
       assert.match(cssSrc, /\.markdown-body pre\.mermaid-card \.mermaid-card-body:focus-visible\s*\{[^}]*outline:/, 'style.css must define standalone .mermaid-card-body:focus-visible outline');
       console.log('PASS: Shared preview accessibility helper, iframe IDs/titles, and focus-visible CSS verified.');
+
+      // Ambient pills: native button target sizing and focus-visible rules in style.css and chrome.css
+      const chromeCssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'chrome.css'), 'utf8');
+      const ambientPillRule = cssSrc.match(/\.ambient-pill\s*\{([^}]*)\}/);
+      assert.ok(ambientPillRule, 'style.css must define .ambient-pill rule');
+      assert.match(ambientPillRule[1], /height:\s*var\(--target-min\)/, '.ambient-pill must set height: var(--target-min)');
+      assert.match(ambientPillRule[1], /min-width:\s*var\(--target-min\)/, '.ambient-pill must set min-width: var(--target-min)');
+      assert.match(ambientPillRule[1], /margin:\s*0\b/, '.ambient-pill must reset native button margin');
+      assert.match(ambientPillRule[1], /font-family:\s*inherit/, '.ambient-pill must inherit font-family');
+      assert.match(ambientPillRule[1], /line-height:\s*1\b/, '.ambient-pill must set line-height: 1');
+      assert.match(
+        cssSrc,
+        /\.ambient-pill:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--text-on-statusbar\)[^}]*outline-offset:\s*-2px/,
+        'style.css must define .ambient-pill:focus-visible outline matching .clickable-badge:focus-visible'
+      );
+      assert.ok(
+        chromeCssSrc.includes('#status-bar :where(.ambient-pill:not(:hover):not(:focus-visible))'),
+        'chrome.css quiet chrome must preserve border on .ambient-pill:focus-visible'
+      );
+      assert.match(
+        chromeCssSrc,
+        /@media\s*\(forced-colors:\s*active\)[\s\S]*#status-bar\s+\.ambient-pill:focus-visible\s*\{[^}]*border-color:\s*Highlight/,
+        'chrome.css forced-colors must highlight .ambient-pill:focus-visible'
+      );
+      console.log('PASS: Ambient pill target sizing and focus-visible CSS verified across style.css and chrome.css.');
     }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {

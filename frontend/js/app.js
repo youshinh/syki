@@ -16088,6 +16088,14 @@ OUTPUT FORMAT:
 
   function triggerAmbientContextImmediate() {
     if (!statAmbientContainer) return;
+    if (
+      typeof document !== 'undefined' &&
+      document.activeElement &&
+      typeof statAmbientContainer.contains === 'function' &&
+      statAmbientContainer.contains(document.activeElement)
+    ) {
+      return;
+    }
     if (!workspaceNotes || workspaceNotes.length === 0) {
       statAmbientContainer.classList.add('hidden');
       statAmbientContainer.innerHTML = '';
@@ -16153,10 +16161,11 @@ OUTPUT FORMAT:
 
     statAmbientContainer.innerHTML = '';
     for (const item of topPicks) {
-      const pill = document.createElement('div');
+      const pill = document.createElement('button');
+      pill.type = 'button';
       pill.className = 'ambient-pill';
       pill.title = `${item.note.title} (${item.note.relPath})\n${item.note.snippet}`;
-      pill.innerHTML = `<span class="ambient-pill-icon">✦</span> ${escapeHtml(item.note.title)}`;
+      pill.innerHTML = `<span class="ambient-pill-icon" aria-hidden="true">✦</span> ${escapeHtml(item.note.title)}`;
       pill.onclick = async () => {
         if (window.backend && window.backend.readFileByPath) {
           try {
