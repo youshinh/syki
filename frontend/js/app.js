@@ -6917,22 +6917,29 @@
       });
   }
 
+  let lastPrimaryPreviewRenderPromise = Promise.resolve();
+  let lastSecondaryPreviewRenderPromise = Promise.resolve();
+
   async function renderPreview() {
     clearPreviewFindHighlights();
     flushActiveImageDrawings(previewPane);
     const activeTab = getActiveTab();
     const tabPath = (activeTab && (activeTab.path || activeTab.title)) || '';
-    if (isTableDocument(tabPath)) {
-      await ensureTablePreviewLibrary();
-      if (window.TablePreview) {
-        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
-        previewPaneTabId = null;
-        window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
-        return;
+    const renderTask = (async () => {
+      if (isTableDocument(tabPath)) {
+        await ensureTablePreviewLibrary();
+        if (window.TablePreview) {
+          if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(previewPane);
+          previewPaneTabId = null;
+          window.TablePreview.renderTablePreview(editorEl.value, previewPane, activeTab);
+          return;
+        }
       }
-    }
-    await ensureRendererLibraries();
-    renderMarkdownContentTo(editorEl.value, previewPane, activeTab);
+      await ensureRendererLibraries();
+      renderMarkdownContentTo(editorEl.value, previewPane, activeTab);
+    })();
+    lastPrimaryPreviewRenderPromise = renderTask;
+    return renderTask;
   }
 
   async function renderSecondaryPreview() {
@@ -6942,16 +6949,20 @@
     if (!secTab) return;
     if (typeof syncTabContent === 'function') syncTabContent(secTab);
     const tabPath = secTab.path || secTab.title || '';
-    if (isTableDocument(tabPath)) {
-      await ensureTablePreviewLibrary();
-      if (window.TablePreview) {
-        if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
-        window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
-        return;
+    const renderTask = (async () => {
+      if (isTableDocument(tabPath)) {
+        await ensureTablePreviewLibrary();
+        if (window.TablePreview) {
+          if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
+          window.TablePreview.renderTablePreview(secTab.content, secondaryPreviewPane, secTab);
+          return;
+        }
       }
-    }
-    await ensureRendererLibraries();
-    renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
+      await ensureRendererLibraries();
+      renderMarkdownContentTo(secTab.content, secondaryPreviewPane, secTab);
+    })();
+    lastSecondaryPreviewRenderPromise = renderTask;
+    return renderTask;
   }
 
   function isUnsafePreviewLocalPath(p) {
@@ -6968,8 +6979,39 @@
     return false;
   }
 
+  function isPreviewNotePath(filePath) {
+    return /\.(md|markdown|mdown|mkd|mkdn|mdx|txt|text|csv|tsv)$/i.test(String(filePath || '').trim());
+  }
+
+  function showPreviewLinkError(detail) {
+    if (typeof showMessage !== 'function') return;
+    const msg = typeof t === 'function'
+      ? t('fanchorOpenFailed', { error: detail })
+      : `Could not open the file: ${detail}`;
+    showMessage(msg, 4000, { important: true });
+  }
+
+  async function parsePreviewLocalLink(rawHref) {
+    if (!(window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') && typeof ensureFeature === 'function') {
+      try {
+        await ensureFeature('editorTools');
+      } catch (err) {
+        /* fall through to fail-closed check */
+      }
+    }
+    if (window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') {
+      return window.FileAnchor.parseLocalLinkTarget(rawHref);
+    }
+    const trimmed = String(rawHref || '').trim();
+    if (!trimmed || /^file:\/\//i.test(trimmed) || isUnsafePreviewLocalPath(trimmed)) {
+      return { ok: false, filePath: '', query: '', fragment: '', error: 'network or unsafe path is not allowed', blockedReason: 'unsafe' };
+    }
+    return { ok: true, filePath: trimmed, query: '', fragment: '', error: '', blockedReason: '' };
+  }
+
   // Intercept all in-preview link clicks to prevent in-webview navigation
   const boundPreviewLinkPanes = new WeakSet();
+  let previewLinkNavGen = 0;
   function bindPreviewLinkInterceptor(pane) {
     if (!pane || boundPreviewLinkPanes.has(pane)) return;
     boundPreviewLinkPanes.add(pane);
@@ -6995,57 +7037,147 @@
           return;
         }
 
-        // Local or relative file link: parse file:// URLs with the same rules as file_anchor.js
-        // and reject UNC/device/NUL/ADS paths before touching readFileByPath or openExternal.
-        let targetPath = trimmedHref;
-        if (/^file:\/\/[\\/]{2}/i.test(targetPath)) {
+        // Local or relative file link: delegate parsing and safety validation to file_anchor.js.
+        const parsed = await parsePreviewLocalLink(trimmedHref);
+        if (!parsed.ok) {
+          showPreviewLinkError(parsed.error || 'network or unsafe path is not allowed');
           return;
         }
-        if (/^file:\/\/\//i.test(targetPath)) {
-          try { targetPath = decodeURIComponent(targetPath.slice(8)); } catch (err) { targetPath = targetPath.slice(8); }
-        } else if (/^file:\/\/localhost[\\/]/i.test(targetPath)) {
-          try { targetPath = decodeURIComponent(targetPath.slice(17)); } catch (err) { targetPath = targetPath.slice(17); }
-        } else if (/^file:\/\/[a-zA-Z]:[\\/]/i.test(targetPath)) {
-          try { targetPath = decodeURIComponent(targetPath.slice(7)); } catch (err) { targetPath = targetPath.slice(7); }
-        } else if (/^file:\/\//i.test(targetPath)) {
-          return;
-        } else {
-          try { targetPath = decodeURIComponent(targetPath); } catch (err) { /* leave as-is */ }
-        }
-        if (isUnsafePreviewLocalPath(targetPath)) {
-          return;
-        }
-        // If relative path and clicked pane's tab has a file path, resolve against that tab's folder
+
+        const cleanPath = parsed.filePath;
+        const fragment = parsed.fragment;
         const curTab = typeof getTab === 'function'
           ? (pane === secondaryPreviewPane
             ? (getTab(secondaryTabId) || getActiveTab())
             : getTab(activeTabId))
           : getActiveTab();
-        if (curTab && curTab.path && !targetPath.includes(':') && !targetPath.startsWith('/') && !targetPath.startsWith('\\')) {
-          const sep = curTab.path.includes('\\') ? '\\' : '/';
-          const dir = curTab.path.substring(0, curTab.path.lastIndexOf(sep));
-          if (dir) {
-            targetPath = dir + sep + targetPath.replace(/[\\/]/g, sep);
+
+        let noteDir = '';
+        let pathSep = '/';
+        if (curTab && curTab.path) {
+          pathSep = curTab.path.includes('\\') ? '\\' : '/';
+          const lastSep = curTab.path.lastIndexOf(pathSep);
+          if (lastSep > 0) {
+            noteDir = curTab.path.substring(0, lastSep);
+          } else if (lastSep === 0) {
+            noteDir = pathSep;
           }
         }
-        if (isUnsafePreviewLocalPath(targetPath)) {
+
+        const isWinAbs = /^[a-zA-Z]:[\\/]/.test(cleanPath);
+        const isUnixAbs = cleanPath.startsWith('/');
+        const isRelative = !isWinAbs && !isUnixAbs && !cleanPath.startsWith('\\');
+        if (isRelative && noteDir && isUnsafePreviewLocalPath(noteDir)) {
+          showPreviewLinkError('network or unsafe path is not allowed');
           return;
         }
 
-        if (window.backend && window.backend.readFileByPath) {
-          try {
-            const res = await window.backend.readFileByPath(targetPath);
-            if (res) {
-              createTab(res.title || targetPath.split(/[\\/]/).pop(), res.content, res.path || targetPath, res.encoding);
-              return;
+        if (!isPreviewNotePath(cleanPath)) {
+          if (window.backend && typeof window.backend.openPath === 'function') {
+            try {
+              await window.backend.openPath(cleanPath, noteDir);
+            } catch (err) {
+              showPreviewLinkError(String((err && err.message) || err));
             }
-          } catch (err) {
-            console.warn('Failed to open local link in syki:', err);
+          } else {
+            showPreviewLinkError('openPath is unavailable');
+          }
+          return;
+        }
+
+        let targetPath = cleanPath;
+        if (isRelative && noteDir) {
+          targetPath = (noteDir === pathSep ? pathSep : noteDir + pathSep) + cleanPath.replace(/[\\/]/g, pathSep);
+        }
+        if (isUnsafePreviewLocalPath(targetPath)) {
+          showPreviewLinkError('network or unsafe path is not allowed');
+          return;
+        }
+
+        if (!window.backend || typeof window.backend.readFileByPath !== 'function') {
+          showPreviewLinkError(typeof t === 'function' ? t('errCodeFileNotFound') : 'File not found.');
+          return;
+        }
+
+        const clickGen = ++previewLinkNavGen;
+        let res = null;
+        try {
+          res = await window.backend.readFileByPath(targetPath);
+        } catch (err) {
+          console.warn('Failed to open local link in syki:', err);
+          showPreviewLinkError(String((err && err.message) || err));
+          return;
+        }
+        if (!res) {
+          showPreviewLinkError(typeof t === 'function' ? t('errCodeFileNotFound') : 'File not found.');
+          return;
+        }
+        if (clickGen !== previewLinkNavGen) return;
+
+        const openedTab = createTab(res.title || targetPath.split(/[\\/]/).pop(), res.content, res.path || targetPath, res.encoding);
+        if (!fragment) return;
+
+        const isSecondaryTarget = pane === secondaryPreviewPane;
+        const targetPane = isSecondaryTarget ? secondaryPreviewPane : previewPane;
+        const targetTabId = openedTab && openedTab.id ? openedTab.id : null;
+
+        try {
+          const renderPromise = isSecondaryTarget
+            ? (typeof lastSecondaryPreviewRenderPromise !== 'undefined' ? lastSecondaryPreviewRenderPromise : null)
+            : (typeof lastPrimaryPreviewRenderPromise !== 'undefined' ? lastPrimaryPreviewRenderPromise : null);
+          if (renderPromise) {
+            await renderPromise;
+          }
+        } catch (err) {
+          /* ignore render errors before anchor lookup */
+        }
+
+        if (clickGen !== previewLinkNavGen) return;
+        if (targetTabId) {
+          if (isSecondaryTarget) {
+            if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return;
+          } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
+            return;
           }
         }
-        // Fallback for missing backend or file error
-        if (window.backend && window.backend.openExternal) {
-          window.backend.openExternal(rawHref);
+        if (isSecondaryTarget) {
+          if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode !== 'preview') return;
+        } else if (typeof isPreviewMode !== 'undefined' && !isPreviewMode) {
+          return;
+        }
+
+        const scrolled = typeof scrollPreviewToAnchor === 'function'
+          ? scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: true })
+          : false;
+        if (scrolled && typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            if (clickGen !== previewLinkNavGen) return;
+            if (targetTabId) {
+              if (isSecondaryTarget) {
+                if (typeof secondaryTabId !== 'undefined' && secondaryTabId !== targetTabId) return;
+              } else if (typeof activeTabId !== 'undefined' && activeTabId !== targetTabId) {
+                return;
+              }
+            }
+            if (typeof scrollPreviewToAnchor === 'function') {
+              scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: false });
+            }
+          });
+        }
+        if (!scrolled) {
+          if (targetPane) {
+            if (typeof targetPane.scrollTo === 'function') {
+              targetPane.scrollTo({ top: 0, behavior: 'auto' });
+            } else {
+              targetPane.scrollTop = 0;
+            }
+          }
+          if (typeof showMessage === 'function') {
+            const notice = typeof t === 'function'
+              ? t('previewAnchorNotFound', { anchor: fragment })
+              : `Heading #${fragment} was not found`;
+            showMessage(notice, 3000);
+          }
         }
       }
     });
