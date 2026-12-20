@@ -582,7 +582,7 @@
   // Takes a marker out of the note for good (nothing will answer it) and forgets the dictation.
   function removeMarker(bridge, tabId, anchor, id) {
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-      bridge.replaceAnchor(tabId, anchor, markerReplacement(id));
+      bridge.replaceAnchor(tabId, anchor, markerReplacement(id), undefined, { transient: true });
     }
     jobs.delete(id);
   }
@@ -644,7 +644,7 @@
     const tabId = pending.has(id) ? pending.get(id) : entry.tabId;
     pending.delete(id);
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-      bridge.replaceAnchor(tabId, buildTranscribingAnchor(id), buildRescueAnchor(id));
+      bridge.replaceAnchor(tabId, buildTranscribingAnchor(id), buildRescueAnchor(id), undefined, { transient: true });
     }
     const shown = showRescuePill(bridge, id, tabId, buildRescueAnchor(id), tr(bridge, toastKey));
     if (!shown) toast(bridge, toastKey, null, ERROR_TOAST_MS, voiceSettingsToastOpts(bridge));
@@ -1091,7 +1091,7 @@
       try { editor.setSelectionRange(editor.selectionEnd, editor.selectionEnd); } catch (e) { /* ignore */ }
       const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
       const anchor = buildRecordingAnchor(id);
-      bridge.insertTextWithUndo(anchor, editor);
+      bridge.insertTextWithUndo(anchor, editor, { transient: true });
       rememberJob(id, { refine: false, line: '', selection: '', meeting: true });
       recording = true;
       meetingMode = true;
@@ -1145,7 +1145,7 @@
     if (!id) return;
     const transcribing = buildTranscribingAnchor(id);
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-      bridge.replaceAnchor(tabId, anchorText, transcribing);
+      bridge.replaceAnchor(tabId, anchorText, transcribing, undefined, { transient: true });
     }
     pending.set(id, tabId);
     const backend = global.backend;
@@ -1273,7 +1273,7 @@
       const id = genId();
       const tabId = bridge.getTabIdForEditor ? bridge.getTabIdForEditor(editor) : null;
       const anchor = buildRecordingAnchor(id);
-      bridge.insertTextWithUndo(anchor, editor);
+      bridge.insertTextWithUndo(anchor, editor, { transient: true });
       rememberJob(id, { refine: refineOn, line: context.line, selection: refineOn ? context.selection : '' });
 
       recording = true;
@@ -1326,7 +1326,7 @@
       if (!backend || typeof backend.splitMeetingRecordingAsync !== 'function') return;
       const drainingFault = meetingFaulted;
       if (tabId != null && typeof bridge.replaceAnchor === 'function') {
-        bridge.replaceAnchor(tabId, oldAnchor, drainingFault ? transcribing : (transcribing + '\n' + newAnchor));
+        bridge.replaceAnchor(tabId, oldAnchor, drainingFault ? transcribing : (transcribing + '\n' + newAnchor), undefined, { transient: true });
       }
       pending.set(oldId, tabId);
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {}, { profile: 'batch', timeout: MEETING_REQUEST_TIMEOUT_SEC });
@@ -1378,7 +1378,7 @@
     chunks = [];
 
     if (tabId != null && typeof bridge.replaceAnchor === 'function') {
-      bridge.replaceAnchor(tabId, oldAnchor, transcribing + '\n' + newAnchor);
+      bridge.replaceAnchor(tabId, oldAnchor, transcribing + '\n' + newAnchor, undefined, { transient: true });
     }
 
     currentId = newId;
@@ -1527,7 +1527,7 @@
     if (!id) return;
     const transcribing = buildTranscribingAnchor(id);
     if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-      bridge.replaceAnchor(tabId, anchorText, transcribing);
+      bridge.replaceAnchor(tabId, anchorText, transcribing, undefined, { transient: true });
     }
     pending.set(id, tabId);
 
@@ -1637,7 +1637,7 @@
       const hasRecovery = !!(cachePath || (audio && audio.base64));
       if (failedJob && failedJob.meeting && !hasRecovery) {
         if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-          bridge.replaceAnchor(tabId, waitingAnchor, partial);
+          bridge.replaceAnchor(tabId, waitingAnchor, partial, undefined, partial ? { originalText: original } : { transient: true });
         }
         jobs.delete(id);
         dropInflight(id);
@@ -1647,7 +1647,13 @@
       }
       const nextAnchor = partial ? (partial + '\n\n' + rescueAnchor) : rescueAnchor;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function' && (waitingAnchor !== rescueAnchor || partial)) {
-        bridge.replaceAnchor(tabId, waitingAnchor, nextAnchor);
+        bridge.replaceAnchor(
+          tabId,
+          waitingAnchor,
+          nextAnchor,
+          undefined,
+          partial ? { originalText: original, transientSuffix: rescueAnchor } : { transient: true }
+        );
       }
       setCachePath(id, cachePath);
       if (cachePath) {
@@ -1666,7 +1672,7 @@
       // useful to insert then (the transcript is an instruction), so the selection is put back.
       const finalText = editFailed ? original : trimmedText;
       if (tabId != null && bridge && typeof bridge.replaceAnchor === 'function') {
-        bridge.replaceAnchor(tabId, waitingAnchor, finalText);
+        bridge.replaceAnchor(tabId, waitingAnchor, finalText, undefined, editFailed ? { transient: true } : { originalText: original });
       }
       jobs.delete(id);
       dropInflight(id);
@@ -1687,14 +1693,14 @@
       const fromMemory = !cachePath && !!(memory && memory.base64);
       if (!cachePath && !fromMemory) { toast(bridge, 'voiceCacheMissing'); return; }
       const transcribing = buildTranscribingAnchor(id);
-      const ok = tabId != null && typeof bridge.replaceAnchor === 'function' && bridge.replaceAnchor(tabId, anchorText, transcribing);
+      const ok = tabId != null && typeof bridge.replaceAnchor === 'function' && bridge.replaceAnchor(tabId, anchorText, transcribing, undefined, { transient: true });
       if (!ok) return;
       pending.set(id, tabId);
       const backend = global.backend;
       const method = fromMemory ? 'transcribeAudioAsync' : 'retryVoiceCacheAsync';
       if (!backend || typeof backend[method] !== 'function') {
         pending.delete(id);
-        bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id));
+        bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id), undefined, { transient: true });
         toast(bridge, 'voiceTranscribeUnavailable');
         return;
       }
@@ -1715,7 +1721,7 @@
         try { result = backend.retryVoiceCacheAsync('voice_' + id, cachePath, requestConfigJSON(cfg, null)); } catch (e) {
           dropInflight(id);
           pending.delete(id);
-          bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id));
+          bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id), undefined, { transient: true });
           toast(bridge, 'voiceTranscribeUnavailable');
           return;
         }
@@ -1723,7 +1729,7 @@
           result.catch(() => {
             dropInflight(id);
             pending.delete(id);
-            bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id));
+            bridge.replaceAnchor(tabId, transcribing, buildRescueAnchor(id), undefined, { transient: true });
             toast(bridge, 'voiceTranscribeUnavailable');
           });
         }
@@ -1751,7 +1757,7 @@
           toast(bridge, 'voiceKeepFailed');
           return;
         }
-        if (tabId != null) bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`);
+        if (tabId != null) bridge.replaceAnchor(tabId, anchorText, `[audio](${target})`, undefined, { originalText: markerReplacement(id) });
         clearCacheEntry(id);
         dropInflight(id);
         jobs.delete(id);
@@ -1797,7 +1803,7 @@
     stale.forEach((s) => {
       const memory = audioBackups.get(s.id);
       const recoverable = !!getCachePath(s.id) || !!(memory && memory.base64);
-      bridge.replaceAnchor(tabId, s.text, recoverable ? buildRescueAnchor(s.id) : markerReplacement(s.id));
+      bridge.replaceAnchor(tabId, s.text, recoverable ? buildRescueAnchor(s.id) : markerReplacement(s.id), undefined, { transient: true });
       if (!recoverable) {
         jobs.delete(s.id);
         dropWatchdog(s.id);

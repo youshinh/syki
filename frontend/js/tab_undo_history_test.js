@@ -675,4 +675,171 @@ const TabUndoHistory = require('./tab_undo_history.js');
   sandbox.isComposing = false;
 }
 
+// 15. applyTransientEdit inserts, updates, and removes markers with zero undo entries and preserves redo stack
+{
+  let clock = 1000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  mgr.syncBaseline('tTrans', 'Hello world');
+
+  // Create undo + redo history first
+  mgr.record('tTrans', 'Hello world!', { atomic: true, selBefore: { start: 11, end: 11 }, selAfter: { start: 12, end: 12 } });
+  mgr.record('tTrans', 'Hello world!!', { atomic: true, selBefore: { start: 12, end: 12 }, selAfter: { start: 13, end: 13 } });
+  assert.equal(mgr.undo('tTrans', 'Hello world!!').text, 'Hello world!');
+  assert.equal(mgr.getStats('tTrans').undoCount, 1);
+  assert.equal(mgr.getStats('tTrans').redoCount, 1);
+
+  // Insert transient marker at start (before existing undo/redo entries)
+  const m1 = '[WAIT] ';
+  assert.equal(mgr.applyTransientEdit('tTrans', 0, 0, m1), true);
+  assert.equal(mgr.getLastText('tTrans'), '[WAIT] Hello world!');
+  assert.equal(mgr.getStats('tTrans').undoCount, 1, 'transient insert must not add undo entry');
+  assert.equal(mgr.getStats('tTrans').redoCount, 1, 'transient insert must preserve redo stack');
+
+  // Update transient marker in place (recording -> transcribing)
+  const m2 = '[TRANSCRIBING...] ';
+  assert.equal(mgr.applyTransientEdit('tTrans', 0, m1.length, m2), true);
+  assert.equal(mgr.getLastText('tTrans'), '[TRANSCRIBING...] Hello world!');
+  assert.equal(mgr.getStats('tTrans').undoCount, 1);
+  assert.equal(mgr.getStats('tTrans').redoCount, 1);
+
+  // Redo and undo work cleanly while marker is shifted in front
+  const r = mgr.redo('tTrans', '[TRANSCRIBING...] Hello world!');
+  assert.equal(r.text, '[TRANSCRIBING...] Hello world!!');
+  const u = mgr.undo('tTrans', r.text);
+  assert.equal(u.text, '[TRANSCRIBING...] Hello world!');
+
+  // Remove transient marker (cancel)
+  assert.equal(mgr.applyTransientEdit('tTrans', 0, m2.length, ''), true);
+  assert.equal(mgr.getLastText('tTrans'), 'Hello world!');
+  assert.equal(mgr.getStats('tTrans').undoCount, 1);
+  assert.equal(mgr.getStats('tTrans').redoCount, 1);
+  assert.equal(mgr.undo('tTrans', 'Hello world!').text, 'Hello world');
+}
+
+// 16. commitTransientReplacement records one net undo step and handles mid-flight typing after marker
+{
+  const mgr = TabUndoHistory.createManager();
+  mgr.syncBaseline('tRewrite', 'Hello wrld!');
+
+  // Replace 'wrld' (6..10) with '[AI Correcting...]' (len 18) transiently
+  const marker = '[AI Correcting...]';
+  assert.equal(mgr.applyTransientEdit('tRewrite', 6, 4, marker), true);
+  assert.equal(mgr.getLastText('tRewrite'), 'Hello [AI Correcting...]!');
+  assert.equal(mgr.getStats('tRewrite').undoCount, 0);
+
+  // User types ' Very nice' at end while waiting
+  mgr.record('tRewrite', 'Hello [AI Correcting...]! Very nice', {
+    atomic: true,
+    selBefore: { start: 25, end: 25 },
+    selAfter: { start: 35, end: 35 },
+  });
+  assert.equal(mgr.getStats('tRewrite').undoCount, 1);
+
+  // AI delivers 'world' replacing marker, with originalText = 'wrld'
+  assert.equal(
+    mgr.commitTransientReplacement('tRewrite', 6, marker.length, 'wrld', 'world', {
+      selBefore: { start: 35, end: 35 },
+      selAfter: { start: 22, end: 22 },
+    }),
+    true
+  );
+  assert.equal(mgr.getLastText('tRewrite'), 'Hello world! Very nice');
+  assert.equal(mgr.getStats('tRewrite').undoCount, 2);
+
+  // Undo 1 reverts AI result directly to 'wrld' without showing marker
+  const u1 = mgr.undo('tRewrite', 'Hello world! Very nice');
+  assert.equal(u1.text, 'Hello wrld! Very nice');
+  assert.equal(u1.selStart, 21, 'selBefore shifted from marker space to clean space');
+
+  // Undo 2 reverts user's mid-flight typing
+  const u2 = mgr.undo('tRewrite', u1.text);
+  assert.equal(u2.text, 'Hello wrld!');
+
+  // Redo all the way forward without markers
+  const r1 = mgr.redo('tRewrite', u2.text);
+  assert.equal(r1.text, 'Hello wrld! Very nice');
+  const r2 = mgr.redo('tRewrite', r1.text);
+  assert.equal(r2.text, 'Hello world! Very nice');
+
+  // No-op replacement (replacement === originalText) pushes no undo entry
+  assert.equal(mgr.applyTransientEdit('tRewrite', 6, 5, marker), true);
+  assert.equal(mgr.commitTransientReplacement('tRewrite', 6, marker.length, 'world', 'world'), false);
+  assert.equal(mgr.getLastText('tRewrite'), 'Hello world! Very nice');
+  assert.equal(mgr.getStats('tRewrite').undoCount, 2);
+}
+
+// 17. Concurrent transient markers finishing out of order keep full undo/redo integrity
+{
+  const mgr = TabUndoHistory.createManager();
+  mgr.syncBaseline('tConc', 'Line 1\nLine 2\nLine 3');
+
+  // Prior user edit on Line 1
+  mgr.record('tConc', 'Line 1!\nLine 2\nLine 3', { atomic: true });
+
+  // Task A (Ask) inserts marker after Line 1! (pos 7)
+  const mA = '\n\n[AI Generating: A...]\n';
+  assert.equal(mgr.applyTransientEdit('tConc', 7, 0, mA), true);
+  let doc = mgr.getLastText('tConc');
+  assert.equal(doc, `Line 1!${mA}\nLine 2\nLine 3`);
+
+  // Task B (Rewrite) replaces 'Line 2' with marker
+  const mB = '[AI Correcting...]';
+  const posB = doc.indexOf('Line 2');
+  assert.equal(mgr.applyTransientEdit('tConc', posB, 'Line 2'.length, mB), true);
+  doc = mgr.getLastText('tConc');
+
+  // User types at end of Line 3 while both are pending
+  doc += ' (edited)';
+  mgr.record('tConc', doc, { atomic: true });
+
+  // Task B finishes FIRST
+  const curPosB = doc.indexOf(mB);
+  assert.equal(mgr.commitTransientReplacement('tConc', curPosB, mB.length, 'Line 2', 'Line Two'), true);
+  doc = mgr.getLastText('tConc');
+  assert.equal(doc, `Line 1!${mA}\nLine Two\nLine 3 (edited)`);
+
+  // Task A finishes SECOND
+  const curPosA = doc.indexOf(mA);
+  const ansA = '\n\nAnswer A\n';
+  assert.equal(mgr.commitTransientReplacement('tConc', curPosA, mA.length, '', ansA), true);
+  doc = mgr.getLastText('tConc');
+  assert.equal(doc, `Line 1!${ansA}\nLine Two\nLine 3 (edited)`);
+  assert.equal(mgr.getStats('tConc').undoCount, 4);
+
+  // Undo all 4 steps cleanly without any markers
+  const u1 = mgr.undo('tConc', doc);
+  assert.equal(u1.text, 'Line 1!\nLine Two\nLine 3 (edited)');
+  const u2 = mgr.undo('tConc', u1.text);
+  assert.equal(u2.text, 'Line 1!\nLine 2\nLine 3 (edited)');
+  const u3 = mgr.undo('tConc', u2.text);
+  assert.equal(u3.text, 'Line 1!\nLine 2\nLine 3');
+  const u4 = mgr.undo('tConc', u3.text);
+  assert.equal(u4.text, 'Line 1\nLine 2\nLine 3');
+  assert.equal(mgr.undo('tConc', u4.text), null);
+
+  // Redo all 4 steps cleanly
+  const r1 = mgr.redo('tConc', u4.text);
+  assert.equal(r1.text, 'Line 1!\nLine 2\nLine 3');
+  const r2 = mgr.redo('tConc', r1.text);
+  assert.equal(r2.text, 'Line 1!\nLine 2\nLine 3 (edited)');
+  const r3 = mgr.redo('tConc', r2.text);
+  assert.equal(r3.text, 'Line 1!\nLine Two\nLine 3 (edited)');
+  const r4 = mgr.redo('tConc', r3.text);
+  assert.equal(r4.text, `Line 1!${ansA}\nLine Two\nLine 3 (edited)`);
+}
+
+// 18. Transient edit closes open typing batch so typing after marker never coalesces with typing before it
+{
+  let clock = 2000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  mgr.syncBaseline('tBatch', '');
+
+  mgr.record('tBatch', 'a', { selBefore: { start: 0, end: 0 }, selAfter: { start: 1, end: 1 } });
+  clock += 50;
+  mgr.applyTransientEdit('tBatch', 1, 0, '[M]');
+  clock += 50;
+  mgr.record('tBatch', 'a[M]b', { selBefore: { start: 4, end: 4 }, selAfter: { start: 5, end: 5 } });
+  assert.equal(mgr.getStats('tBatch').undoCount, 2, 'typing after transient marker must start a new undo batch');
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');
