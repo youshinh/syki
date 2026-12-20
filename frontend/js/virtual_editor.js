@@ -84,8 +84,9 @@
     return n < min ? min : (n > max ? max : n);
   }
 
+  const HIGH_SURROGATE_RE = /[\uD800-\uDBFF]/;
   function countSurrogatePairsInStr(str) {
-    if (!str || str.length < 2) return 0;
+    if (!str || str.length < 2 || !HIGH_SURROGATE_RE.test(str)) return 0;
     let pairs = 0;
     for (let i = 0; i < str.length - 1; i++) {
       if ((str.charCodeAt(i) & 0xFC00) === 0xD800 && (str.charCodeAt(i + 1) & 0xFC00) === 0xDC00) {
@@ -1979,7 +1980,20 @@
       if (o.ensureCaretVisible) {
         this._pendingEnsureCaret = true;
       }
-      this._syncInputMirror();
+      if (o.syncMirrorFromInputEl && this.inputEl) {
+        const raw = this.inputEl.value;
+        const winEnd = this._mirrorStart + raw.length;
+        const localStart = clamp(this._selStart - this._mirrorStart, 0, raw.length);
+        const localEnd = clamp(this._selEnd - this._mirrorStart, localStart, raw.length);
+        const localDir = (this._selDir === 'forward' || this._selDir === 'backward') ? this._selDir : 'none';
+        this._mirrorEnd = winEnd;
+        this._mirrorText = raw;
+        this._mirrorSelStart = localStart;
+        this._mirrorSelEnd = localEnd;
+        this._mirrorSelDir = localDir;
+      } else {
+        this._syncInputMirror();
+      }
       this.scheduleRender();
 
       if (o.dispatchInput !== false) {
@@ -2116,10 +2130,19 @@
             return;
           }
         }
+        const rawVal = inputEl.value;
+        const canSkipMirrorSync =
+          !this._isComposing &&
+          rawVal.length <= MIRROR_MAX_WINDOW_CHARS &&
+          diff.inserted.indexOf('\r') === -1 &&
+          diff.start >= this._mirrorStart &&
+          diff.end <= this._mirrorEnd &&
+          (this._mirrorEnd - this._mirrorStart) - (diff.end - diff.start) + diff.inserted.length === rawVal.length;
         this.applyTransaction(diff.start, diff.end, diff.inserted, {
           inputType: inputType || (diff.inserted.length > 0 ? 'insertText' : 'deleteContentBackward'),
           dispatchInput: true,
-          ensureCaretVisible: true
+          ensureCaretVisible: true,
+          syncMirrorFromInputEl: canSkipMirrorSync
         });
       });
 
