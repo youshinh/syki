@@ -455,7 +455,8 @@ body.zen-mode #secondary-pane-header:not(:focus-within):not([data-pin]) {
   }
 
   #status-bar .clickable-badge:hover::before,
-  #status-bar .ambient-pill:hover {
+  #status-bar .ambient-pill:hover,
+  #status-bar .ambient-pill:focus-visible {
     border-color: Highlight;
   }
 
@@ -676,7 +677,7 @@ body.zen-mode.high-contrast {
   border-color: transparent;
 }
 
-#status-bar :where(.ambient-pill:not(:hover)) {
+#status-bar :where(.ambient-pill:not(:hover):not(:focus-visible)) {
   border-color: transparent;
 }
 

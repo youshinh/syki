@@ -654,19 +654,21 @@
   // that is just text too.
   const STRUCTURE_SRC = '<(table|h[1-6]|ul|ol|li|blockquote|hr|img|strong|em|del|s|strike|b|i|a)(?=[\\s>/])';
 
+  function hasAtLeastTwoCells(s) {
+    const cellRe = /<t[dh](?=[\s>/])/gi;
+    return cellRe.exec(s) !== null && cellRe.exec(s) !== null;
+  }
+
   function hasStructure(html) {
     if (!html) return false;
     const s = String(html);
-    let hasTwoCells = null;
+    let multiCell = null;
     const re = new RegExp(STRUCTURE_SRC, 'gi');
     let m;
     while ((m = re.exec(s))) {
       if (m[1].toLowerCase() === 'table') {
-        if (hasTwoCells === null) {
-          const cellRe = /<t[dh](?=[\s>/])/gi;
-          hasTwoCells = cellRe.exec(s) !== null && cellRe.exec(s) !== null;
-        }
-        if (!hasTwoCells) continue;
+        if (multiCell === null) multiCell = hasAtLeastTwoCells(s);
+        if (!multiCell) continue;
       }
       return true;
     }

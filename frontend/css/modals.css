@@ -780,6 +780,65 @@ body.high-contrast .ai-cloud-chip {
   }
 }
 
+/* Short-viewport reflow (WCAG 2.2 SC 1.4.10, C31/C32): scroll the entire Settings card with a sticky footer */
+@media (max-height: 420px) {
+  #settings-modal .modal-card {
+    height: auto;
+    max-height: calc(100vh - 16px);
+    max-height: calc(100dvh - 16px);
+    overflow-x: hidden;
+    overflow-y: auto;
+    scroll-padding-bottom: 64px;
+  }
+
+  #settings-modal .modal-header {
+    height: auto;
+    min-height: 36px;
+    padding: 4px calc(var(--modal-pad-x) - var(--modal-close-inset)) 4px var(--modal-pad-x);
+  }
+
+  #settings-modal .settings-search-bar {
+    padding: 4px var(--modal-pad-x) 6px;
+  }
+
+  #settings-modal .settings-search-label {
+    margin-bottom: 2px;
+  }
+
+  #settings-modal .settings-tabs {
+    height: auto;
+    padding: 4px var(--modal-pad-x);
+    gap: 4px 12px;
+  }
+
+  #settings-modal .modal-body,
+  #settings-modal .modal-body.tab-shortcuts-active {
+    flex: 0 0 auto;
+    overflow: visible;
+    padding: 8px var(--modal-pad-x) 12px;
+  }
+
+  #settings-modal .modal-body.tab-shortcuts-active #pane-shortcuts {
+    flex: 0 0 auto;
+  }
+
+  #settings-modal .shortcuts-table-wrap {
+    flex: 0 0 auto;
+    overflow-x: auto;
+    overflow-y: visible;
+  }
+
+  #settings-modal .modal-footer.settings-modal-footer {
+    position: sticky;
+    bottom: 0;
+    z-index: 2;
+    min-height: 0;
+    padding: 6px var(--modal-pad-x);
+    gap: 4px 10px;
+    background: var(--sheet);
+  }
+}
+
 /* Unified Plugins Hub (Settings > Tools & Search) */
 .plugin-section-count {
   font-size: 11px;

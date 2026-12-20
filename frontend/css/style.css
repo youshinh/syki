@@ -2828,6 +2828,14 @@ span.katex-error {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#stat-message[data-toast-active] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
 
 /* The items on the right of the bar are real <button>s (Tab, Enter / Space, aria-pressed for the on/off ones). Each is the whole
    24px height of the bar, so it is a 24px target, and draws its pill inside (::before), so the look is as it was. */
@@ -5158,11 +5166,16 @@ button.inline-prompt-badge:disabled {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  margin: 0;
   background: var(--shade-25);
   border: 1px solid var(--border-button);
   border-radius: 8px;
-  padding: 1px 8px;
+  padding: 0 8px;
+  font-family: inherit;
   font-size: 11px;
+  line-height: 1;
   color: var(--text-on-statusbar);
   cursor: pointer;
   white-space: nowrap;
@@ -5178,6 +5191,11 @@ button.inline-prompt-badge:disabled {
   color: var(--text-on-accent);
   font-weight: 600;
   border-color: var(--accent-color);
+}
+
+.ambient-pill:focus-visible {
+  outline: 2px solid var(--text-on-statusbar);
+  outline-offset: -2px;
 }
 
 .ambient-pill-icon {

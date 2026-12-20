@@ -1,16 +1,15 @@
 # syki
 
 <p align="center">
-  <a href="https://github.com/youshinh/syki/releases/latest"><img src="https://img.shields.io/github/v/release/youshinh/syki?style=flat-square&color=71717a&labelColor=3f3f46" alt="Latest Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/youshinh/syki?style=flat-square&color=71717a&labelColor=3f3f46" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/platform-Windows-71717a?style=flat-square&labelColor=3f3f46" alt="Platform: Windows">
-  <img src="https://img.shields.io/badge/privacy-local--first-71717a?style=flat-square&labelColor=3f3f46" alt="Local-First Privacy">
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS-71717a?style=flat-square&labelColor=3f3f46" alt="Platform: Windows | macOS">
 </p>
 
-An instant, featherweight Markdown scratchpad for Windows & macOS (Apple Silicon). &nbsp;[日本語](README.ja.md)
+Instant, featherweight Markdown scratchpad for Windows & macOS. &nbsp;[日本語](README.ja.md)
 
 <p align="center">
-  <img src="img/poster_icon.gif?v=3" width="525" alt="syki">&nbsp;<img src="img/poster_spec.svg" width="305" alt="syki primitives">
+  <img src="img/poster_icon.gif?v=3" width="500" alt="syki">
+  <img src="img/poster_spec.svg" width="500" alt="syki primitives">
 </p>
 
 <p align="center">
@@ -24,33 +23,38 @@ An instant, featherweight Markdown scratchpad for Windows & macOS (Apple Silicon
 ### Why syki?
 
 - **Zero lock-in:** Plain `.md` files — a membrane, not a vault.
-- **Extreme speed:** ~300 ms warm start, ~10 ms tray wake (~1 ms QuickCap), ~1 MB detached idle on Windows; ~1.5 s cold WKWebView shell launch on macOS.
-- **Hackable:** Rust core with customizable `user.css` and `plugins/`.
+- **Fast:** ~300 ms warm start, ~10 ms wake, ~1 MB detached idle (Windows).
+- **Hackable:** Rust core, `user.css`, and `plugins/`.
 
 ---
 
 ### Quick Start
 
-1. **Windows:** Download `syki-v<ver>-windows-x64.zip` from Releases, then launch `syki.exe`.
-2. **macOS (Apple Silicon):** Download `syki-v<ver>-macos-arm64.zip` from Releases, unzip `syki.app`, and launch it (build from source with `bash scripts/build_mac.sh`).
-   - Built-in editor mic input and local STT (**`Haas-ja`** via `speech.cpp` Metal) are supported. For local transcription, install `nyosegawa/speech.cpp` and optionally `brew install ffmpeg`.
-   - Windows-only features (global hotkey Quick Capture popup, Win32 tray, WASAPI meeting audio) are not included yet in the macOS shell (`syki-mac`).
-3. **Connect AI:** Add `skills/syki/SKILL.md` to your Agent to configure or extend `syki` via natural language.
+Download from [Releases](https://github.com/youshinh/syki/releases/latest) and launch.
 
 <details>
-<summary>Verify release downloads (SHA-256 & Attestation)</summary>
+<summary>Windows</summary>
+
+Download `syki-v<ver>-windows-x64.zip`, unzip, and run `syki.exe`.
 
 ```powershell
-# Windows: compare against SHA256SUMS.txt from the same release
+# Verify SHA-256
 Get-FileHash .\syki-v<ver>-windows-x64.zip -Algorithm SHA256
 Get-Content .\SHA256SUMS.txt
-
-# Optional: verify GitHub Actions build provenance
 gh attestation verify .\syki-v<ver>-windows-x64.zip --repo youshinh/syki
 ```
+</details>
+
+<details>
+<summary>macOS (Apple Silicon)</summary>
+
+Download `syki-v<ver>-macos-arm64.zip`, unzip `syki.app`, and launch (or build with `bash scripts/build_mac.sh`).
+
+- Local STT (**`Haas-ja`** via `speech.cpp` Metal) requires `nyosegawa/speech.cpp` (optional: `brew install ffmpeg`).
+- Windows-only features (global hotkey popup, Win32 tray, WASAPI meeting audio) are not included in `syki-mac`.
 
 ```bash
-# macOS (Apple Silicon)
+# Verify SHA-256
 shasum -a 256 syki-v<ver>-macos-arm64.zip
 grep macos-arm64 SHA256SUMS.txt
 ```
