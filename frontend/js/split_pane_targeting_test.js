@@ -111,6 +111,7 @@ function createSplitHarness(opts = {}) {
       add(cls) { if (cls === 'hidden') statAmbientContainer.hidden = true; },
       remove(cls) { if (cls === 'hidden') statAmbientContainer.hidden = false; }
     },
+    contains(el) { return ambientChildren.includes(el); },
     appendChild(child) { ambientChildren.push(child); }
   };
 
@@ -151,6 +152,7 @@ function createSplitHarness(opts = {}) {
   };
 
   const sandboxDocument = {
+    activeElement: null,
     querySelector(sel) {
       if (sel === '[data-mermaid-src]') {
         return previewPane.querySelector(sel) || secondaryPreviewPane.querySelector(sel);
@@ -565,9 +567,25 @@ function createSplitHarness(opts = {}) {
 
     assert.equal(h.statAmbientContainer.hidden, false);
     assert.equal(h.ambientChildren.length, 1);
+    assert.equal(h.ambientChildren[0].tagName, 'BUTTON', 'ambient pill must be a native <button>');
+    assert.equal(h.ambientChildren[0].type, 'button', 'ambient pill button must set type="button"');
+    assert.ok(
+      h.ambientChildren[0].innerHTML.includes('<span class="ambient-pill-icon" aria-hidden="true">✦</span>'),
+      'decorative ambient pill icon must set aria-hidden="true"'
+    );
     assert.ok(h.ambientChildren[0].innerHTML.includes('Rust Guide'), 'should match secondary editor keywords');
     assert.ok(!h.ambientChildren[0].innerHTML.includes('Note B Self'), 'must exclude secondary tab path');
     assert.ok(!h.ambientChildren[0].innerHTML.includes('Note A'), 'must not match primary editor keywords');
+
+    // Focusing an ambient pill prevents a pending ambient rebuild from destroying the focused button
+    const focusedPill = h.ambientChildren[0];
+    h.sandbox.document.activeElement = focusedPill;
+    h.editorSecondary.value = 'unrelated text without matches';
+    h.editorSecondary.selectionStart = 10;
+    h.sandbox.triggerAmbientContextImmediate();
+    assert.equal(h.statAmbientContainer.hidden, false, 'focused ambient container must remain visible');
+    assert.equal(h.ambientChildren.length, 1, 'focused ambient container must not be rebuilt');
+    assert.equal(h.ambientChildren[0], focusedPill, 'focused ambient pill node must remain intact');
   }
 
   // 8. summarizeTerminalOutputToLeftNote always targets editorEl and getTab(activeTabId) even when activePane === 'secondary'
