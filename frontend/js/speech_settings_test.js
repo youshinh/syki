@@ -1084,6 +1084,91 @@ const LEGACY_WHISPER = {
     console.log('speech outdated runtime update & Haas-ja-v1.5 localization test passed');
   }
 
+  // Snapshot preservation of transcriptMode, focusVoicePath, and future whisper keys even when save() receives a fresh object.
+  {
+    const doc = fakeDoc(FORM_IDS);
+    S.init({ t: (k) => k, backend: null, doc });
+    const loadedConfig = {
+      voice: {
+        realtime: {
+          engine: 'whisper-local',
+          whisper: {
+            model: 'haas-ja-v1.5-q8_0',
+            threads: 4,
+            transcriptMode: 'intended',
+            focusVoicePath: '/path/to/rt-voice.wav',
+            futureFlag: true,
+            futureNested: { beamSize: 5 },
+            streaming: true
+          }
+        },
+        batch: {
+          engine: 'whisper-local',
+          whisper: {
+            model: 'haas-ja-v1.5-q5_k',
+            threads: 6,
+            transcriptMode: 'verbatim',
+            focusVoicePath: '/path/to/bt-voice.wav',
+            futureBatchOption: 'auto',
+            streaming: true
+          }
+        }
+      }
+    };
+    S.load(loadedConfig);
+    // Simulate save() into a fresh/minimal config object (no pre-populated voice.realtime/batch)
+    const freshOut = {};
+    S.save(freshOut);
+    assert.strictEqual(freshOut.voice.realtime.whisper.transcriptMode, 'intended', 'fresh save preserves realtime transcriptMode');
+    assert.strictEqual(freshOut.voice.realtime.whisper.focusVoicePath, '/path/to/rt-voice.wav', 'fresh save preserves realtime focusVoicePath');
+    assert.strictEqual(freshOut.voice.realtime.whisper.futureFlag, true, 'fresh save preserves arbitrary future realtime whisper key');
+    assert.deepStrictEqual(freshOut.voice.realtime.whisper.futureNested, { beamSize: 5 }, 'fresh save preserves nested future realtime whisper key');
+    assert.strictEqual('streaming' in freshOut.voice.realtime.whisper, false, 'legacy streaming remains stripped on realtime');
+    assert.strictEqual(freshOut.voice.batch.whisper.transcriptMode, 'verbatim', 'fresh save preserves batch transcriptMode');
+    assert.strictEqual(freshOut.voice.batch.whisper.focusVoicePath, '/path/to/bt-voice.wav', 'fresh save preserves batch focusVoicePath');
+    assert.strictEqual(freshOut.voice.batch.whisper.futureBatchOption, 'auto', 'fresh save preserves arbitrary future batch whisper key');
+    assert.strictEqual('streaming' in freshOut.voice.batch.whisper, false, 'legacy streaming remains stripped on batch');
+    // Mutating saved nested object must not mutate internal snapshot
+    freshOut.voice.realtime.whisper.futureNested.beamSize = 99;
+    const secondOut = {};
+    S.save(secondOut);
+    assert.deepStrictEqual(secondOut.voice.realtime.whisper.futureNested, { beamSize: 5 }, 'snapshot is isolated from caller mutations');
+  }
+
+  // EN and JA localization for all five target catalog IDs (Windows v0.20.0, macOS arm64, and Haas-ja v1.5 variants).
+  {
+    const I18N = loadI18n(__dirname);
+    const tEn = createTranslator(I18N, 'en');
+    const tJa = createTranslator(I18N, 'ja');
+    const jpRe = /[\u3040-\u30ff\u4e00-\u9fff]/;
+    const targets = [
+      { id: 'speech-runtime-v0.20.0-win-x64', titleKey: 'speechCatalogRuntimeSpeechTitle', noteKey: 'speechCatalogRuntimeSpeechNote' },
+      { id: 'speech-runtime-macos-arm64', titleKey: 'speechCatalogRuntimeSpeechMacTitle', noteKey: 'speechCatalogRuntimeSpeechMacNote' },
+      { id: 'haas-ja-v1.5-q8_0', titleKey: 'speechCatalogModelHaasV15Q8Title', noteKey: 'speechCatalogModelHaasV15Q8Note' },
+      { id: 'haas-ja-v1.5-q5_k', titleKey: 'speechCatalogModelHaasV15Q5Title', noteKey: 'speechCatalogModelHaasV15Q5Note' },
+      { id: 'haas-ja-v1.5-q4_k', titleKey: 'speechCatalogModelHaasV15Q4Title', noteKey: 'speechCatalogModelHaasV15Q4Note' }
+    ];
+    const doc = fakeDoc(FORM_IDS);
+
+    S.init({ t: tEn, getLang: () => 'en', backend: null, doc });
+    targets.forEach((item) => {
+      const part = { id: item.id, title: '日本語タイトル', note: '日本語ノート' };
+      const title = S.catalogTitle(part);
+      const note = S.catalogNote(part);
+      assert.strictEqual(title, I18N.en[item.titleKey], `${item.id} EN title matches i18n_en`);
+      assert.strictEqual(note, I18N.en[item.noteKey], `${item.id} EN note matches i18n_en`);
+      assert.ok(!jpRe.test(title), `${item.id} EN title has no Japanese fallback`);
+      assert.ok(!jpRe.test(note), `${item.id} EN note has no Japanese fallback`);
+    });
+
+    S.init({ t: tJa, getLang: () => 'ja', backend: null, doc });
+    targets.forEach((item) => {
+      const part = { id: item.id, title: 'fallback-title', note: 'fallback-note' };
+      assert.strictEqual(S.catalogTitle(part), I18N.ja[item.titleKey], `${item.id} JA title matches i18n_ja`);
+      assert.strictEqual(S.catalogNote(part), I18N.ja[item.noteKey], `${item.id} JA note matches i18n_ja`);
+    });
+  }
+
   // Verify VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS is frozen and exposes all 12 reason codes
   assert.ok(global.VoiceProfiles && global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS, 'VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS exported');
   assert.strictEqual(Object.isFrozen(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS), true, 'PREFLIGHT_REASON_CODE_KEYS is frozen');

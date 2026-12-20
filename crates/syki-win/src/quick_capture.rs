@@ -2002,6 +2002,7 @@ fn cleanup_saved_assets(paths: &[PathBuf]) {
 
 /// Appends Quick Capture text and optional PNG snapshots (`./assets/...`) to today's daily scrap
 /// and triggers background Vision AI OCR for snapshots when a vision provider is configured.
+#[cfg(any(test, feature = "test-helpers"))]
 pub fn submit_quick_capture_with_snapshots(
     data_dir: &Path,
     raw_text: &str,
