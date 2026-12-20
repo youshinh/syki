@@ -512,6 +512,17 @@
     );
   }
 
+  const RE_OPENING_PUNCT = /[\p{Ps}\p{Pi}]/u;
+  const RE_CLOSING_PUNCT = /[\p{Pe}\p{Pf}]/u;
+
+  function isOpeningPunct(code) {
+    return RE_OPENING_PUNCT.test(String.fromCharCode(code));
+  }
+
+  function isClosingPunct(code) {
+    return RE_CLOSING_PUNCT.test(String.fromCharCode(code));
+  }
+
   function countUnmatchedOpeners(delimiters, marker) {
     if (!delimiters || delimiters.length === 0) return 0;
     let open = 0;
@@ -612,7 +623,7 @@
       const origCanClose = res.can_close;
       const unmatchedOpen = countUnmatchedOpeners(this.delimiters, marker);
 
-      if (!origCanOpen && !nextIsSpace && openTouchesCjk) {
+      if (!origCanOpen && !nextIsSpace && !isClosingPunct(nextChar) && openTouchesCjk) {
         res.can_open = true;
         // When opening on CJK punctuation (e.g. `あ**「テスト」*い`) with no unmatched opener,
         // clear `can_close` so CommonMark's multiple-of-3 rule does not block asymmetric runs.
@@ -620,13 +631,14 @@
           res.can_close = false;
         }
       }
-      if (!origCanClose && !lastIsSpace && closeTouchesCjk) {
+      if (!origCanClose && !lastIsSpace && !isOpeningPunct(lastChar) && closeTouchesCjk) {
         if (origCanOpen || unmatchedOpen > 0 || (this.delimiters && this.delimiters.length > 0)) {
           res.can_close = true;
-          // If `can_open` came from punctuation before the delimiter (e.g. `」*い`), clear it
-          // when closing an active opener so asymmetric runs like `あ**「テスト」*い` pair cleanly,
-          // while keeping `「テスト」**強調**` (where unmatchedOpen === 0) working as an opener.
-          if (origCanOpen && unmatchedOpen > 0) {
+          // If `can_open` came from closing punctuation before the delimiter (e.g. `」*い`),
+          // clear it when closing an active opener so asymmetric runs like `あ**「テスト」*い`
+          // pair cleanly, while keeping `「テスト」**強調**` (where unmatchedOpen === 0) and inner
+          // openers after terminal punctuation like `。` working as openers.
+          if (origCanOpen && unmatchedOpen > 0 && isClosingPunct(lastChar)) {
             res.can_open = false;
           }
         }
