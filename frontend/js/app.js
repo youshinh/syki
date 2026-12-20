@@ -2413,6 +2413,36 @@
     });
   }
 
+  function recordTransientTabEdit(editor, beforeText, selBefore) {
+    if (!tabUndoHistory || !editor || typeof tabUndoHistory.applyTransientEdit !== 'function') return;
+    if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.consumeLastEdit === 'function') {
+      editor.__sykiVirtualEditor.consumeLastEdit();
+    }
+    const tabId = getTabIdForEditor(editor);
+    const afterText = editor.value;
+    if (!tabId || afterText === beforeText) return;
+    if (tabUndoHistory.getLastText(tabId) === undefined) {
+      tabUndoHistory.syncBaseline(tabId, beforeText);
+    }
+    if (selBefore && typeof selBefore.start === 'number' && typeof selBefore.end === 'number') {
+      const start = Math.max(0, Math.min(selBefore.start, beforeText.length));
+      const end = Math.max(start, Math.min(selBefore.end, beforeText.length));
+      const oldLen = end - start;
+      const insLen = afterText.length - (beforeText.length - oldLen);
+      if (insLen >= 0) {
+        const inserted = afterText.slice(start, start + insLen);
+        if (beforeText.slice(0, start) + inserted + beforeText.slice(end) === afterText) {
+          tabUndoHistory.applyTransientEdit(tabId, start, oldLen, inserted);
+          return;
+        }
+      }
+    }
+    const span = (window.TabUndoHistory && typeof window.TabUndoHistory.changedSpan === 'function')
+      ? window.TabUndoHistory.changedSpan(beforeText, afterText, selBefore)
+      : { from: 0, oldEnd: beforeText.length, newEnd: afterText.length };
+    tabUndoHistory.applyTransientEdit(tabId, span.from, span.oldEnd - span.from, afterText.slice(span.from, span.newEnd));
+  }
+
   function applyTabUndoRedo(editor, direction) {
     if (!tabUndoHistory || !editor) return false;
     const tabId = getTabIdForEditor(editor);
@@ -2569,9 +2599,10 @@
   }
 
   // Undo/Redo Friendly Text Insertion & Range Replacement
-  function insertTextWithUndo(text, targetEditor) {
+  function insertTextWithUndo(text, targetEditor, opts) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return;
+    const isTransient = !!(opts && opts.transient);
     const trackHistory = suppressAutoHistoryDepth === 0;
     const before = trackHistory ? editor.value : '';
     const selBefore = trackHistory ? { start: editor.selectionStart, end: editor.selectionEnd } : null;
@@ -2595,7 +2626,13 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (trackHistory) recordAtomicTabEdit(editor, before, selBefore);
+    if (trackHistory) {
+      if (isTransient) {
+        recordTransientTabEdit(editor, before, selBefore);
+      } else {
+        recordAtomicTabEdit(editor, before, selBefore);
+      }
+    }
   }
 
   // Replaces [from, to) of the editor's text with `text` as ONE undo step and leaves the caret after it. Every edit of a range
@@ -2683,9 +2720,12 @@
     return '\n'.repeat(Math.max(0, 2 - have - (own - surplus))) + body + (body.endsWith('\n') ? '' : '\n');
   }
 
-  function replaceAnchorWithUndo(anchorId, replacementText, targetEditor) {
+  function replaceAnchorWithUndo(anchorId, replacementText, targetEditor, opts) {
     const editor = targetEditor || getActiveEditor();
     if (!editor) return false;
+    const isTransient = !!(opts && opts.transient);
+    const hasOriginal = !!(opts && typeof opts.originalText === 'string');
+    const transientSuffix = (opts && typeof opts.transientSuffix === 'string') ? opts.transientSuffix : '';
 
     // Snapshot BEFORE focus()/setSelectionRange clobber it. The status text
     // promises "typing enabled", so the merge must be invisible to a user who
@@ -2702,12 +2742,15 @@
     const beforeVal = editor.value;
     const selBefore = { start: snap.start, end: snap.end };
     let replacedAnchor = false;
+    let foundAnchorIdx = -1;
+    let actualInserted = '';
     suppressAutoHistoryDepth++;
     try {
-      editor.focus();
       const currentVal = editor.value;
       const anchorIdx = currentVal.indexOf(anchorId);
       if (anchorIdx !== -1) {
+        editor.focus();
+        foundAnchorIdx = anchorIdx;
         replacementText = anchorGap(currentVal, anchorIdx, anchorId, replacementText);
         const anchorEnd = anchorIdx + anchorId.length;
         const delta = replacementText.length - anchorId.length;
@@ -2731,12 +2774,15 @@
           // A function, so that "$&", "$$", "$`" and "$'" in a model's answer stay what they are
           editor.value = currentVal.replace(anchorId, () => replacementText);
         }
+        const insertedLen = Math.max(0, editor.value.length - (currentVal.length - anchorId.length));
+        actualInserted = editor.value.slice(anchorIdx, anchorIdx + insertedLen);
         restoreEditorUserContext(editor, snap, mapOffset(snap.start), mapOffset(snap.end));
         // The length that actually went in: the textarea stores line breaks as \n, so it can differ from replacementText.length.
-        flashGhostDiff(editor, anchorIdx, anchorIdx + Math.max(0, editor.value.length - (currentVal.length - anchorId.length)));
+        if (!isTransient) flashGhostDiff(editor, anchorIdx, anchorIdx + insertedLen);
         replacedAnchor = true;
-      } else {
+      } else if (!isTransient) {
         // If anchor was removed/missing, append to the end
+        editor.focus();
         const appendAt = currentVal.length;
         const insertion = endOfNoteInsertion(currentVal, replacementText);
         editor.setSelectionRange(appendAt, appendAt);
@@ -2749,7 +2795,41 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (trackHistory) recordAtomicTabEdit(editor, beforeVal, selBefore);
+    if (trackHistory) {
+      if (replacedAnchor && (isTransient || hasOriginal) && tabUndoHistory) {
+        if (editor.__sykiVirtualEditor && typeof editor.__sykiVirtualEditor.consumeLastEdit === 'function') {
+          editor.__sykiVirtualEditor.consumeLastEdit();
+        }
+        const tabId = getTabIdForEditor(editor);
+        if (tabId) {
+          if (tabUndoHistory.getLastText(tabId) === undefined) {
+            tabUndoHistory.syncBaseline(tabId, beforeVal);
+          }
+          if (isTransient && typeof tabUndoHistory.applyTransientEdit === 'function') {
+            tabUndoHistory.applyTransientEdit(tabId, foundAnchorIdx, anchorId.length, actualInserted);
+          } else if (hasOriginal && typeof tabUndoHistory.commitTransientReplacement === 'function') {
+            const effectiveOriginal = anchorGap(beforeVal, foundAnchorIdx, anchorId, opts.originalText);
+            const recordOpts = {
+              selBefore: selBefore,
+              selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+              scrollTop: getCachedScrollTop(editor),
+              atomic: true,
+            };
+            if (transientSuffix && actualInserted.endsWith(transientSuffix)) {
+              const committedPart = actualInserted.slice(0, actualInserted.length - transientSuffix.length);
+              tabUndoHistory.commitTransientReplacement(tabId, foundAnchorIdx, anchorId.length, effectiveOriginal, committedPart, recordOpts);
+              if (typeof tabUndoHistory.applyTransientEdit === 'function') {
+                tabUndoHistory.applyTransientEdit(tabId, foundAnchorIdx + committedPart.length, 0, transientSuffix);
+              }
+            } else {
+              tabUndoHistory.commitTransientReplacement(tabId, foundAnchorIdx, anchorId.length, effectiveOriginal, actualInserted, recordOpts);
+            }
+          }
+        }
+      } else if (!isTransient) {
+        recordAtomicTabEdit(editor, beforeVal, selBefore);
+      }
+    }
     return replacedAnchor;
   }
 
@@ -2817,7 +2897,7 @@
   // baseline ({ content, dirty }, optional): the note as it was before the request put its waiting text in, and whether it was
   // modified then. When the replacement brings the note back to exactly that text (a failure, a cancel), it is as unmodified as it
   // was; a note the person changed meanwhile, or whose waiting text moved, stays modified.
-  function applyAnchorReplacement(tabId, anchorId, replacement, baseline) {
+  function applyAnchorReplacement(tabId, anchorId, replacement, baseline, opts) {
     const targetTab = getTab(tabId);
     if (!targetTab) return false;
 
@@ -2825,7 +2905,7 @@
     // band) is drawn where they are looking - not always in the left one. The other pane is brought up to date either way.
     const inSecondaryEditor = isSplitMode && secondaryViewMode === 'editor' && tabId === secondaryTabId && !!editorSecondary;
     if (tabId === activeTabId && !(inSecondaryEditor && getActiveEditor() === editorSecondary)) {
-      replaceAnchorWithUndo(anchorId, replacement, editorEl);
+      replaceAnchorWithUndo(anchorId, replacement, editorEl, opts);
 
       targetTab.content = editorEl.value;
       cachedLineCount = 0;
@@ -2841,7 +2921,7 @@
         }
       }
     } else if (inSecondaryEditor) {
-      replaceAnchorWithUndo(anchorId, replacement, editorSecondary);
+      replaceAnchorWithUndo(anchorId, replacement, editorSecondary, opts);
 
       targetTab.content = editorSecondary.value;
       scheduleUpdateSecondaryLineNumbers();
@@ -2855,13 +2935,43 @@
         if (isPreviewMode) renderPreview();
       }
     } else {
-      const at = targetTab.content.indexOf(anchorId);
+      const prevContent = targetTab.content;
+      const isTransient = !!(opts && opts.transient);
+      const hasOriginal = !!(opts && typeof opts.originalText === 'string');
+      const transientSuffix = (opts && typeof opts.transientSuffix === 'string') ? opts.transientSuffix : '';
+      const at = prevContent.indexOf(anchorId);
       if (at !== -1) {
-        const put = anchorGap(targetTab.content, at, anchorId, replacement);
-        // A function, so that "$&", "$$", "$`" and "$'" in the replacement stay what they are
-        targetTab.content = targetTab.content.replace(anchorId, () => put);
-      } else {
-        targetTab.content += endOfNoteInsertion(targetTab.content, replacement);
+        const put = anchorGap(prevContent, at, anchorId, replacement);
+        targetTab.content = prevContent.slice(0, at) + put + prevContent.slice(at + anchorId.length);
+        if (typeof tabUndoHistory !== 'undefined' && tabUndoHistory) {
+          if (tabUndoHistory.getLastText(tabId) === undefined) {
+            tabUndoHistory.syncBaseline(tabId, prevContent);
+          }
+          if (isTransient && typeof tabUndoHistory.applyTransientEdit === 'function') {
+            tabUndoHistory.applyTransientEdit(tabId, at, anchorId.length, put);
+          } else if (hasOriginal && typeof tabUndoHistory.commitTransientReplacement === 'function') {
+            const effectiveOriginal = anchorGap(prevContent, at, anchorId, opts.originalText);
+            if (transientSuffix && put.endsWith(transientSuffix)) {
+              const committedPart = put.slice(0, put.length - transientSuffix.length);
+              tabUndoHistory.commitTransientReplacement(tabId, at, anchorId.length, effectiveOriginal, committedPart, { atomic: true });
+              if (typeof tabUndoHistory.applyTransientEdit === 'function') {
+                tabUndoHistory.applyTransientEdit(tabId, at + committedPart.length, 0, transientSuffix);
+              }
+            } else {
+              tabUndoHistory.commitTransientReplacement(tabId, at, anchorId.length, effectiveOriginal, put, { atomic: true });
+            }
+          } else {
+            tabUndoHistory.record(tabId, targetTab.content, { prevText: prevContent, atomic: true });
+          }
+        }
+      } else if (!isTransient) {
+        targetTab.content += endOfNoteInsertion(prevContent, replacement);
+        if (typeof tabUndoHistory !== 'undefined' && tabUndoHistory) {
+          if (tabUndoHistory.getLastText(tabId) === undefined) {
+            tabUndoHistory.syncBaseline(tabId, prevContent);
+          }
+          tabUndoHistory.record(tabId, targetTab.content, { prevText: prevContent, atomic: true });
+        }
       }
       // The note is shown only as the right pane's preview: that preview still held the waiting text.
       if (isSplitMode && secondaryViewMode === 'preview' && tabId === secondaryTabId) renderSecondaryPreview();
@@ -8887,7 +8997,7 @@
     if (o.piiMappings === undefined) {
       const masked = await preparePromptWithPiiMaskAsync(effectivePrompt, o.llmCfg || (config && config.text));
       if (masked.cancelled) {
-        applyAnchorReplacement(o.tabId, o.anchorText, o.cancelReplacement || '', o.baseline);
+        applyAnchorReplacement(o.tabId, o.anchorText, o.cancelReplacement || '', o.baseline, { transient: true });
         return null;
       }
       effectivePrompt = masked.prompt;
@@ -8977,7 +9087,7 @@
 
     const text = getTabText(info.tabId);
     if (text !== null && text.indexOf(info.anchorId) !== -1) {
-      applyAnchorReplacement(info.tabId, info.anchorId, info.cancelReplacement || '', info.baseline);
+      applyAnchorReplacement(info.tabId, info.anchorId, info.cancelReplacement || '', info.baseline, { transient: true });
     }
     finishLlmTask(reqId, info, 'canceled');
     if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
@@ -8993,7 +9103,7 @@
 
     const text = getTabText(info.tabId);
     if (text !== null && text.indexOf(info.anchorId) !== -1) {
-      applyAnchorReplacement(info.tabId, info.anchorId, info.originalText, info.baseline);
+      applyAnchorReplacement(info.tabId, info.anchorId, info.originalText, info.baseline, { transient: true });
     }
     finishLlmTask(reqId, info, 'canceled');
     if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
@@ -9042,11 +9152,20 @@
       const target = (res && (res.relPath || res.fileUrl)) || '';
       if (!target) throw new Error('no path');
       const safe = window.FileAnchor && window.FileAnchor.encodeLinkTarget ? window.FileAnchor.encodeLinkTarget(target) : target;
-      applyAnchorReplacement(info.tabId, info.anchorId, `![image](${safe})`, info.baseline);
+      const liveText = getTabText(info.tabId);
+      const imgMd = `![image](${safe})`;
+      const whole = info.persistedText || '';
+      const useWhole = !!(whole && liveText !== null && liveText.indexOf(whole) !== -1 && whole.indexOf(info.anchorId) !== -1);
+      const landOn = useWhole ? whole : info.anchorId;
+      const replacement = useWhole ? whole.replace(info.anchorId, () => imgMd) : imgMd;
+      applyAnchorReplacement(info.tabId, landOn, replacement, info.baseline, { originalText: '' });
       done('completed');
       showMessage(t('pasteImageNoText'), 4000);
     } catch (err) {
-      applyAnchorReplacement(info.tabId, info.anchorId, '', info.baseline); // the waiting text goes, the note is as it was
+      const liveText = getTabText(info.tabId);
+      const whole = info.persistedText || '';
+      const landOn = whole && liveText !== null && liveText.indexOf(whole) !== -1 ? whole : info.anchorId;
+      applyAnchorReplacement(info.tabId, landOn, '', info.baseline, { transient: true }); // the waiting text goes, the note is as it was
       done('failed', String((err && err.message) || err));
       showMessage(t('pasteImageSaveFailed', { error: String((err && err.message) || err) }), 5000, { important: true });
     }
@@ -9079,7 +9198,7 @@
     const insertPos = editor.selectionEnd;
     editor.setSelectionRange(insertPos, insertPos);
     const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion, editor);
+    insertTextWithUndo(insertion, editor, { transient: true });
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
@@ -9129,7 +9248,7 @@
     const text = getTabText(info.tabId);
     const whole = info.persistedText || '';
     const landOn = whole && text !== null && text.indexOf(whole) !== -1 ? whole : info.anchorId;
-    if (text !== null && text.indexOf(landOn) !== -1) applyAnchorReplacement(info.tabId, landOn, '', info.baseline);
+    if (text !== null && text.indexOf(landOn) !== -1) applyAnchorReplacement(info.tabId, landOn, '', info.baseline, { transient: true });
     finishLlmTask(reqId, info, 'canceled');
     if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
@@ -9164,7 +9283,7 @@
     const isSecondary = typeof editorSecondary !== 'undefined' && editorSecondary && editor === editorSecondary;
     const insertion = `${prefix}${anchorId}\n\n`;
     editor.setSelectionRange(selectionStart, selectionEnd);
-    insertTextWithUndo(insertion, editor);
+    insertTextWithUndo(insertion, editor, { transient: true });
 
     tab.content = editor.value;
     tab.isDirty = true;
@@ -9872,8 +9991,18 @@
     // A pure restore (a failed or empty answer puts the person's own text back, or nothing) has nothing to do once the waiting text
     // is gone from the note (Ctrl+Z took it out, and with it the request's reason to write): appending would duplicate the line.
     const restoreOnly = isRollback || (reqInfo.isTask && !!errorText && !!reqInfo.restoreOnError) || shouldRestoreNonTask;
+    if (!restoreOnly && !reqInfo.isTask && !reqInfo.isCorrection && !reqInfo.isRewrite &&
+        reqInfo.persistedText && liveText !== null &&
+        liveText.indexOf(reqInfo.persistedText) !== -1 &&
+        reqInfo.persistedText.indexOf(reqInfo.anchorId) !== -1) {
+      landOn = reqInfo.persistedText;
+      replacement = reqInfo.persistedText.replace(reqInfo.anchorId, () => replacement);
+    }
     const nothingToRestore = restoreOnly && liveText !== null && liveText.indexOf(landOn) === -1;
-    if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline);
+    const replaceOpts = restoreOnly
+      ? { transient: true }
+      : { originalText: typeof reqInfo.persistRestore === 'string' ? reqInfo.persistRestore : (reqInfo.originalText || '') };
+    if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline, replaceOpts);
     if (!nothingToRestore && !errorText && !isRollback && !emptyAnswer && typeof reqInfo.onResultApplied === 'function') {
       try { reqInfo.onResultApplied(replacement); } catch (_) {}
     }
@@ -14154,7 +14283,7 @@
       const preRewriteTitle = (curTab.isAutoTitle && !curTab.path && window.NoteTitle ? window.NoteTitle.deriveTitle(baseline.content) : '') || curTab.title || 'untitled';
 
       editor.setSelectionRange(span.start, span.end);
-      insertTextWithUndo(anchorId, editor);
+      insertTextWithUndo(anchorId, editor, { transient: true });
       curTab.content = editor.value;
       curTab.isDirty = true;
       renderTabs();
@@ -14313,12 +14442,16 @@
     if (editor) {
       const insertPos = Math.min(ctx.insertPos, editor.value.length);
       editor.setSelectionRange(insertPos, insertPos);
-      insertTextWithUndo(anchorText, editor);
+      insertTextWithUndo(anchorText, editor, { transient: true });
       curTab.content = editor.value;
     } else {
       const content = curTab.content || '';
       const insertPos = Math.min(ctx.insertPos, content.length);
       curTab.content = content.substring(0, insertPos) + anchorText + content.substring(insertPos);
+      if (tabUndoHistory && typeof tabUndoHistory.applyTransientEdit === 'function') {
+        if (tabUndoHistory.getLastText(curTab.id) === undefined) tabUndoHistory.syncBaseline(curTab.id, content);
+        tabUndoHistory.applyTransientEdit(curTab.id, insertPos, 0, anchorText);
+      }
     }
     curTab.isDirty = true;
     renderTabs();
@@ -14424,7 +14557,7 @@
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
 
     editor.setSelectionRange(span.start, span.end);
-    insertTextWithUndo(anchorId, editor);
+    insertTextWithUndo(anchorId, editor, { transient: true });
     curTab.content = editor.value;
     curTab.isDirty = true;
     renderTabs();
