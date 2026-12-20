@@ -25,6 +25,7 @@
   const PREFLIGHT_REASON_CODE_KEYS = Object.freeze({
     model_missing: 'speechReasonModelMissing',
     runtime_missing: 'speechReasonRuntimeMissing',
+    runtime_outdated: 'speechReasonRuntimeOutdated',
     custom_sha256_invalid: 'speechReasonCustomSha256Invalid',
     custom_url_empty: 'speechReasonCustomUrlEmpty',
     custom_url_invalid_chars: 'speechReasonCustomUrlInvalidChars',

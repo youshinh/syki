@@ -24,7 +24,7 @@
   }
 
   const CATALOG_I18N_KEYS = {
-    'speech-runtime-v0.10.1-win-x64': {
+    'speech-runtime-v0.20.0-win-x64': {
       title: 'speechCatalogRuntimeSpeechTitle',
       note: 'speechCatalogRuntimeSpeechNote'
     },
@@ -39,6 +39,18 @@
     'nemotron-3.5-asr-ja-dialogue': {
       title: 'speechCatalogModelNemotronDialogueTitle',
       note: 'speechCatalogModelNemotronDialogueNote'
+    },
+    'haas-ja-v1.5-q8_0': {
+      title: 'speechCatalogModelHaasV15Q8Title',
+      note: 'speechCatalogModelHaasV15Q8Note'
+    },
+    'haas-ja-v1.5-q5_k': {
+      title: 'speechCatalogModelHaasV15Q5Title',
+      note: 'speechCatalogModelHaasV15Q5Note'
+    },
+    'haas-ja-v1.5-q4_k': {
+      title: 'speechCatalogModelHaasV15Q4Title',
+      note: 'speechCatalogModelHaasV15Q4Note'
     },
     'haas-ja-v1.0-q8_0': {
       title: 'speechCatalogModelHaasQ8Title',
@@ -463,6 +475,12 @@
       }
       return translateOrFallback('speechReasonRuntimeMissing', null, local.reason || '');
     }
+    if (code === 'runtime_outdated') {
+      if (runtimeBytes > 0) {
+        return translateOrFallback('speechReasonRuntimeOutdatedWithSize', { size: formatSize(runtimeBytes) }, local.reason || '');
+      }
+      return translateOrFallback('speechReasonRuntimeOutdated', null, local.reason || '');
+    }
     const reasonCodeKeys = resolvePreflightReasonCodeKeys();
     if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
       return translateOrFallback(reasonCodeKeys[code], null, local.reason || '');
@@ -507,17 +525,24 @@
     const cancelBtn = $('btn-speech-' + prefix + '-cancel' + idSuffix);
     const progress = $('speech-' + prefix + '-progress' + idSuffix);
     const installed = !!(entry && entry.status && entry.status.installed);
+    const updateRequired = !!(entry && entry.status && entry.status.updateRequired);
     if (statusEl && !downloading) {
       const nextStatus = !entry
         ? ''
-        : (installed
-          ? t('speechInstalled') + ' (' + formatSize(entry.status.size) + ')'
-          : t('speechNotInstalled') + (entry.part.size ? ' (' + formatSize(entry.part.size) + ')' : ''));
+        : (updateRequired
+          ? t('speechUpdateRequired') + (entry.part.size ? ' (' + formatSize(entry.part.size) + ')' : '')
+          : (installed
+            ? t('speechInstalled') + ' (' + formatSize(entry.status.size) + ')'
+            : t('speechNotInstalled') + (entry.part.size ? ' (' + formatSize(entry.part.size) + ')' : '')));
       if (statusEl.textContent !== nextStatus) statusEl.textContent = nextStatus;
     }
-    setHidden(installBtn, downloading || installed || !entry || !supported);
+    if (installBtn) {
+      const nextLabel = updateRequired ? t('speechUpdate') : t('speechDownload');
+      if (installBtn.textContent !== nextLabel) installBtn.textContent = nextLabel;
+    }
+    setHidden(installBtn, downloading || (installed && !updateRequired) || !entry || !supported);
     if (installBtn) installBtn.disabled = !!otherDownloading;
-    setHidden(removeBtn, downloading || !installed);
+    setHidden(removeBtn, downloading || (!installed && !updateRequired));
     setHidden(cancelBtn, !downloading);
     setHidden(progress, !downloading);
   }
@@ -568,6 +593,7 @@
           }
           setHidden(quickBtn, true);
         } else {
+          const isOutdatedRuntime = local.reasonCode === 'runtime_outdated' || !!local.runtimeUpdateRequired;
           const isMissingRuntime = !local.runtimeInstalled && (
             local.reasonCode === 'runtime_missing'
             || (!local.reasonCode && !!local.modelInstalled)
@@ -578,8 +604,13 @@
             hintEl.style.color = 'var(--text-warn-orange)';
             hintEl.style.fontWeight = 'normal';
           }
-          if (quickBtn) quickBtn.textContent = t('speechDownloadEngine') || '音声認識エンジンをダウンロード';
-          setHidden(quickBtn, !isMissingRuntime || !!installs.runtime);
+          if (quickBtn) {
+            const quickLabel = isOutdatedRuntime
+              ? (t('speechUpdateEngine') || '音声認識エンジンを更新')
+              : (t('speechDownloadEngine') || '音声認識エンジンをダウンロード');
+            if (quickBtn.textContent !== quickLabel) quickBtn.textContent = quickLabel;
+          }
+          setHidden(quickBtn, !(isMissingRuntime || isOutdatedRuntime) || !!installs.runtime);
           if (quickBtn) quickBtn.disabled = anyDownloading && !installs.runtime;
         }
       } else {
@@ -689,10 +720,10 @@
       if (state === 'error') {
         showSlotError(slot, errInput, () => startInstall(slot));
       }
-      // Auto-install runtime if a model finished installing successfully but runtime is still missing
+      // Auto-install runtime if a model finished installing successfully but runtime is still missing or outdated
       if (state !== 'error' && state !== 'canceled' && slot.startsWith('model')) {
         const any = lastStatus.realtime || lastStatus.batch;
-        if (any && any.runtime && !any.runtime.status.installed && !installs.runtime) {
+        if (any && any.runtime && (!any.runtime.status.installed || any.runtime.status.updateRequired) && !installs.runtime) {
           startInstall('runtime');
         }
       }
