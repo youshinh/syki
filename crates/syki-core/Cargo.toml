@@ -33,8 +33,8 @@ features = [
     "Win32_Security_Authorization",
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
+    # Required transitively by Win32::System::Pipes::ConnectNamedPipe (OVERLAPPED parameter).
     "Win32_System_IO",
-    "Win32_System_Memory",
     "Win32_System_Threading",
 ]
 
