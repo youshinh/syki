@@ -4466,8 +4466,23 @@ console.log('a11y_test: all assertions passed');
       }
 
       const codePre = makePreviewEl('pre');
-      const mermaidPre = makePreviewEl('pre', { classes: ['mermaid-card'], attrs: { tabindex: '0' } });
+      const mermaidPre = makePreviewEl('pre', {
+        classes: ['mermaid-card'],
+        attrs: { tabindex: '0', role: 'region', 'aria-label': 'Code block' },
+      });
+      const fallbackSvg = makePreviewEl('svg', {
+        attrs: { role: 'img', 'aria-label': 'Mermaid diagram', 'data-syki-fallback-label': '1' },
+      });
+      const authoredSvg = makePreviewEl('svg', {
+        attrs: { role: 'graphics-document document', 'aria-label': 'Custom architecture' },
+      });
       const mermaidBody = makePreviewEl('div', { classes: ['mermaid-card-body'] });
+      mermaidBody.querySelector = (sel) => (sel === 'svg' ? fallbackSvg : null);
+      const linkedMermaidBody = makePreviewEl('div', {
+        classes: ['mermaid-card-body'],
+        attrs: { 'aria-labelledby': 'mermaid-card-caption-1' },
+      });
+      linkedMermaidBody.querySelector = (sel) => (sel === 'svg' ? authoredSvg : null);
       const backref1 = makePreviewEl('a', { classes: ['footnote-backref'], attrs: { href: '#fnref-1' } });
       const backref2 = makePreviewEl('a', { classes: ['footnote-backref'], parentLi: { id: 'fn-2' } });
       const primaryFrame = makePreviewEl('iframe', {
@@ -4484,7 +4499,7 @@ console.log('a11y_test: all assertions passed');
       const primaryPane = {
         querySelectorAll: (sel) => {
           if (sel === 'pre') return [codePre, mermaidPre];
-          if (sel === '.mermaid-card-body') return [mermaidBody];
+          if (sel === '.mermaid-card-body') return [mermaidBody, linkedMermaidBody];
           if (sel === 'a.footnote-backref') return [backref1, backref2];
           if (sel === 'iframe.html-preview-frame') return [primaryFrame];
           return [];
@@ -4505,17 +4520,32 @@ console.log('a11y_test: all assertions passed');
 
       A11y.refreshPreviewAccessibility(fakeDoc);
       assert.strictEqual(codePre.getAttribute('tabindex'), '0', 'standard <pre> receives tabindex="0"');
-      assert.strictEqual(codePre.getAttribute('role'), null, 'standard <pre> preserves native semantics without role="region"');
+      assert.strictEqual(codePre.getAttribute('role'), 'region', 'standard <pre> receives role="region"');
+      assert.strictEqual(codePre.getAttribute('aria-label'), 'Code block', 'standard <pre> receives English aria-label');
       assert.strictEqual(mermaidPre.getAttribute('tabindex'), null, 'promoted pre.mermaid-card removes tabindex to avoid duplicate tab stops');
+      assert.strictEqual(mermaidPre.getAttribute('role'), null, 'promoted pre.mermaid-card removes stale role');
+      assert.strictEqual(mermaidPre.getAttribute('aria-label'), null, 'promoted pre.mermaid-card removes stale aria-label');
       assert.strictEqual(mermaidBody.getAttribute('tabindex'), '0', '.mermaid-card-body receives tabindex="0"');
+      assert.strictEqual(mermaidBody.getAttribute('role'), 'region', '.mermaid-card-body receives role="region"');
+      assert.strictEqual(mermaidBody.getAttribute('aria-label'), 'Mermaid diagram', '.mermaid-card-body without aria-labelledby receives English fallback aria-label');
+      assert.strictEqual(linkedMermaidBody.getAttribute('role'), 'region', 'linked .mermaid-card-body receives role="region"');
+      assert.strictEqual(linkedMermaidBody.getAttribute('aria-labelledby'), 'mermaid-card-caption-1', 'linked .mermaid-card-body keeps aria-labelledby');
+      assert.strictEqual(linkedMermaidBody.getAttribute('aria-label'), null, 'linked .mermaid-card-body omits redundant fallback aria-label');
+      assert.strictEqual(fallbackSvg.getAttribute('aria-label'), 'Mermaid diagram', 'fallback SVG keeps English diagram label');
+      assert.strictEqual(authoredSvg.getAttribute('aria-label'), 'Custom architecture', 'authored SVG keeps custom aria-label');
       assert.strictEqual(backref1.getAttribute('aria-label'), 'Back to footnote reference 1');
       assert.strictEqual(backref2.getAttribute('aria-label'), 'Back to footnote reference 2');
       assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML preview: Report.html');
       assert.strictEqual(secondaryFrame.getAttribute('title'), 'HTML preview');
 
-      // Switching UI language to Japanese updates cached footnote labels and iframe titles via A11y.refresh
+      // Switching UI language to Japanese updates preview region labels, fallback SVG labels, footnote labels, and iframe titles via A11y.refresh
       fakeDoc.documentElement.lang = 'ja';
       A11y.refresh(fakeDoc);
+      assert.strictEqual(codePre.getAttribute('aria-label'), 'コードブロック');
+      assert.strictEqual(mermaidBody.getAttribute('aria-label'), 'Mermaid 図');
+      assert.strictEqual(linkedMermaidBody.getAttribute('aria-label'), null, 'linked .mermaid-card-body still omits fallback aria-label after language refresh');
+      assert.strictEqual(fallbackSvg.getAttribute('aria-label'), 'Mermaid 図', 'fallback SVG label refreshes to Japanese');
+      assert.strictEqual(authoredSvg.getAttribute('aria-label'), 'Custom architecture', 'authored SVG label is untouched on language refresh');
       assert.strictEqual(backref1.getAttribute('aria-label'), '脚注参照 1 に戻る');
       assert.strictEqual(backref2.getAttribute('aria-label'), '脚注参照 2 に戻る');
       assert.strictEqual(primaryFrame.getAttribute('title'), 'HTML プレビュー: Report.html');

@@ -1939,6 +1939,7 @@
       : styleOpts.bgStyle;
     return {
       caption: t('mermaidCardCaption'),
+      diagramLabel: t('mermaidDiagramLabel'),
       styleLabel: t('mermaidStyleBtn'),
       styleTitle: t('mermaidStyleBtnTitle'),
       copyLabel: t('mermaidCopyPngBtn'),
