@@ -92,4 +92,34 @@ assert.match(
   '@media (prefers-contrast: more) must define --text-key-empty: var(--text-soft)'
 );
 
+// 7. Forced-colors rules in chrome.css restore .syki-ve-caret and .syki-ve-sel-rect while keeping find rects distinct
+const forcedColorsBlocks = [...chromeCssNoComments.matchAll(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/g)].map((m) => m[1]);
+assert.ok(forcedColorsBlocks.length > 0, '@media (forced-colors: active) block must exist in chrome.css');
+const forcedColorsCombined = forcedColorsBlocks.join('\n');
+
+const caretRuleMatch = forcedColorsCombined.match(/\.syki-ve-caret\s*\{([^}]*)\}/);
+assert.ok(caretRuleMatch, '@media (forced-colors: active) in chrome.css must define .syki-ve-caret');
+assert.match(caretRuleMatch[1], /forced-color-adjust:\s*none\b/, '.syki-ve-caret forced-colors rule must set forced-color-adjust: none');
+assert.match(caretRuleMatch[1], /background:\s*CanvasText\b/, '.syki-ve-caret forced-colors rule must set background: CanvasText');
+assert.ok(!/\bdisplay\s*:/.test(caretRuleMatch[1]), '.syki-ve-caret forced-colors rule must not set display');
+
+const selRectRuleMatch = forcedColorsCombined.match(/\.syki-ve-sel-rect\s*\{([^}]*)\}/);
+assert.ok(selRectRuleMatch, '@media (forced-colors: active) in chrome.css must define .syki-ve-sel-rect');
+assert.match(selRectRuleMatch[1], /forced-color-adjust:\s*none\b/, '.syki-ve-sel-rect forced-colors rule must set forced-color-adjust: none');
+assert.match(selRectRuleMatch[1], /background:\s*Highlight\b/, '.syki-ve-sel-rect forced-colors rule must set background: Highlight');
+assert.match(selRectRuleMatch[1], /opacity:\s*0\.35\b/, '.syki-ve-sel-rect forced-colors rule must set opacity: 0.35');
+assert.match(selRectRuleMatch[1], /outline:\s*1px\s+solid\s+Highlight\b/, '.syki-ve-sel-rect forced-colors rule must set outline: 1px solid Highlight');
+assert.match(selRectRuleMatch[1], /outline-offset:\s*-1px\b/, '.syki-ve-sel-rect forced-colors rule must set outline-offset: -1px');
+assert.ok(!/\bdisplay\s*:/.test(selRectRuleMatch[1]), '.syki-ve-sel-rect forced-colors rule must not set display');
+
+const findRectRuleMatch = forcedColorsCombined.match(/\.syki-ve-find-rect\s*\{([^}]*)\}/);
+assert.ok(findRectRuleMatch, '@media (forced-colors: active) in chrome.css must keep .syki-ve-find-rect');
+assert.match(findRectRuleMatch[1], /background:\s*none\b/, '.syki-ve-find-rect must remain unfilled');
+assert.match(findRectRuleMatch[1], /outline:\s*1px\s+solid\s+CanvasText\b/, '.syki-ve-find-rect must keep 1px solid CanvasText outline');
+
+const findActiveRuleMatch = forcedColorsCombined.match(/\.syki-ve-find-rect-active[\s\S]*?\{([^}]*)\}/);
+assert.ok(findActiveRuleMatch, '@media (forced-colors: active) in chrome.css must keep .syki-ve-find-rect-active');
+assert.match(findActiveRuleMatch[1], /background:\s*none\b/, '.syki-ve-find-rect-active must remain unfilled');
+assert.match(findActiveRuleMatch[1], /outline:\s*2px\s+solid\s+Highlight\b/, '.syki-ve-find-rect-active must keep 2px solid Highlight outline');
+
 console.log('high contrast tests passed');
