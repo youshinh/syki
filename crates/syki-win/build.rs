@@ -220,7 +220,7 @@ fn validate_manifest_asset_path(rel: &str) -> Result<(), String> {
     }
     if rel
         .split('/')
-        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        .any(|seg| seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.'))
     {
         return Err(format!("invalid path segment in manifest asset: {rel:?}"));
     }
@@ -228,6 +228,39 @@ fn validate_manifest_asset_path(rel: &str) -> Result<(), String> {
         return Err(format!("test file must not be listed in manifest: {rel:?}"));
     }
     Ok(())
+}
+
+/// Deterministically auto-discovers regular files matching `ext` (e.g. `".js"`) under
+/// `frontend_root/<subdir>`, sorted lexicographically by relative path. Rejects hidden files,
+/// `_test.js`, and any path traversal segments.
+fn discover_frontend_assets(frontend_root: &Path, subdir: &str, ext: &str) -> Vec<String> {
+    let dir = frontend_root.join(subdir);
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if name.starts_with('.') || name.ends_with("_test.js") || !name.ends_with(ext) {
+            continue;
+        }
+        let rel = format!("{subdir}/{name}");
+        if validate_manifest_asset_path(&rel).is_err() {
+            continue;
+        }
+        println!("cargo:rerun-if-changed={}", path.display());
+        found.push(rel);
+    }
+    found.sort();
+    found
 }
 
 fn parse_asset_manifest(src: &str) -> Result<Vec<String>, String> {
@@ -436,6 +469,52 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
         out_html.push('\n');
     }
 
+    // Auto-discover standalone domain CSS, i18n JSON bundles, and feature JS modules without
+    // requiring edits to frontend/index.html or frontend/asset_manifest.json.
+    for rel in discover_frontend_assets(frontend_root, "css/components", ".css") {
+        let url_path = format!("/{rel}");
+        if inlined_urls.insert(url_path) {
+            let asset_path = frontend_root.join(&rel);
+            let css = fs::read_to_string(&asset_path).unwrap_or_else(|err| {
+                panic!(
+                    "failed to read auto-discovered stylesheet {rel} ({}): {err}",
+                    asset_path.display()
+                );
+            });
+            deferred_css.push_str(&minify_css(&css));
+        }
+    }
+    for rel in discover_frontend_assets(frontend_root, "i18n", ".json") {
+        let asset_path = frontend_root.join(&rel);
+        let raw_json = fs::read_to_string(&asset_path).unwrap_or_else(|err| {
+            panic!(
+                "failed to read auto-discovered i18n bundle {rel} ({}): {err}",
+                asset_path.display()
+            );
+        });
+        let trimmed_json = raw_json.trim();
+        if !trimmed_json.is_empty() {
+            let escaped = trimmed_json.replace("</script>", "<\\/script>");
+            deferred_js.push_str("window.SykiI18n&&window.SykiI18n.mergeTranslations(");
+            deferred_js.push_str(&escaped);
+            deferred_js.push_str(");\n");
+        }
+    }
+    for rel in discover_frontend_assets(frontend_root, "js/features", ".js") {
+        let url_path = format!("/{rel}");
+        if inlined_urls.insert(url_path) {
+            let asset_path = frontend_root.join(&rel);
+            let js = fs::read_to_string(&asset_path).unwrap_or_else(|err| {
+                panic!(
+                    "failed to read auto-discovered feature script {rel} ({}): {err}",
+                    asset_path.display()
+                );
+            });
+            deferred_js.push_str(&minify_js(&js));
+            deferred_js.push_str(";\n");
+        }
+    }
+
     let deferred_css_hint = if deferred_css.is_empty() {
         ""
     } else {
@@ -514,11 +593,82 @@ fn collect_manifest_assets(
         }
     }
 
+    for rel in discover_frontend_assets(frontend_root, "i18n", ".json") {
+        let url_path = format!("/{rel}");
+        let path = frontend_root.join(&rel);
+        if path.is_file() && seen_urls.insert(url_path.clone()) {
+            out.push((url_path, mime_for_path(&path), clean_abs_path(&path)));
+        }
+    }
+
     out
+}
+
+fn is_valid_rust_ident(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn generate_rpc_domains(manifest_dir: &Path, out_dir: &Path) {
+    let domains_dir = manifest_dir.join("src/rpc_dispatch/domains");
+    println!("cargo:rerun-if-changed={}", domains_dir.display());
+    let mut modules: Vec<(String, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&domains_dir) {
+        for entry in entries {
+            let Ok(entry) = entry else { continue };
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if file_name.starts_with('.') || file_name == "mod.rs" || !file_name.ends_with(".rs") {
+                continue;
+            }
+            let mod_name = file_name.trim_end_matches(".rs").to_string();
+            if !is_valid_rust_ident(&mod_name) {
+                panic!("invalid RPC domain module filename: {file_name:?}");
+            }
+            println!("cargo:rerun-if-changed={}", path.display());
+            modules.push((mod_name, clean_abs_path(&path)));
+        }
+    }
+    modules.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let dest = out_dir.join("rpc_domains.rs");
+    let mut file = fs::File::create(&dest).expect("create rpc_domains.rs");
+    for (mod_name, abs_path) in &modules {
+        assert!(
+            !abs_path.contains('"'),
+            "unexpected quote in RPC domain path: {abs_path}"
+        );
+        writeln!(file, "#[path = r#\"{abs_path}\"#]").unwrap();
+        writeln!(file, "mod {mod_name};").unwrap();
+    }
+    writeln!(file).unwrap();
+    writeln!(
+        file,
+        "pub(super) const DOMAIN_ROUTE_TABLES: &[&[RpcRoute]] = &["
+    )
+    .unwrap();
+    for (mod_name, _) in &modules {
+        writeln!(file, "    {mod_name}::ROUTES,").unwrap();
+    }
+    writeln!(file, "];").unwrap();
 }
 
 fn main() {
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"));
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    generate_rpc_domains(&manifest_dir, &out_dir);
+
     let raw_frontend = manifest_dir.join("../../frontend");
     let frontend_root = fs::canonicalize(&raw_frontend).unwrap_or(raw_frontend);
 
@@ -558,7 +708,6 @@ fn main() {
         ));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     let compressed_dir = out_dir.join("lzma_assets");
     fs::create_dir_all(&compressed_dir).expect("create lzma_assets dir");
 

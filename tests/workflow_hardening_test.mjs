@@ -512,7 +512,7 @@ steps:
     'Checkout',
     'Setup Node.js',
     'Download Perf Artifacts',
-    'Record Perf History via PR',
+    'Record Perf History to perf-data Branch',
   ]) {
     const escaped = gatedStep.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const stepMatch = new RegExp(
@@ -536,41 +536,30 @@ steps:
     /token:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
     'commit-perf-history must pass the GitHub App token to actions/checkout'
   );
-  assert.match(
-    commitPerfBlock,
-    /GH_TOKEN:\s*\$\{\{\s*steps\.app-token\.outputs\.token\s*\}\}/,
-    'commit-perf-history must pass GH_TOKEN from steps.app-token.outputs.token'
-  );
   assert.doesNotMatch(
     commitPerfBlock,
-    /GH_TOKEN:\s*\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}/,
-    'commit-perf-history must not use github.token for bot PR creation'
+    /pull-requests:\s*write/,
+    'commit-perf-history must not request pull-requests: write when decoupled from main'
   );
   assert.doesNotMatch(
     commitPerfBlock,
     /\[skip ci\]/,
     'commit-perf-history must not include [skip ci] in its commit message'
   );
-  for (const guardedFile of [
-    'docs/perf-history.jsonl',
-    'docs/PERF_HISTORY.md',
-    'docs/autotune-history.jsonl',
-    'docs/AUTOTUNE_HISTORY.md',
-  ]) {
-    assert.ok(
-      commitPerfBlock.includes(`'${guardedFile}'`),
-      `commit-perf-history loop guard must cover ${guardedFile}`
-    );
-  }
   assert.match(
     commitPerfBlock,
-    /\$\{?GITHUB_EVENT_NAME\}?"?\s*==\s*"push"/,
-    'commit-perf-history loop guard must scope skipping to push events'
+    /git worktree add --orphan -b perf-data perf-data-wt/,
+    'commit-perf-history must initialize a dedicated perf-data orphan branch'
   );
   assert.match(
     commitPerfBlock,
-    /gh pr merge chore\/perf-history --auto --squash\b/,
-    'commit-perf-history must request squash auto-merge for chore/perf-history'
+    /git -C perf-data-wt push origin perf-data\b/,
+    'commit-perf-history must push exclusively to the perf-data branch'
+  );
+  assert.doesNotMatch(
+    commitPerfBlock,
+    /git\b[^\r\n]*\bpush\b[^\r\n]*(?:\bmain\b|--force\b)|gh pr (?:create|merge)\b/,
+    'commit-perf-history must never push to main, force-push, or open/merge PRs into main'
   );
   assert.match(
     commitPerfBlock,

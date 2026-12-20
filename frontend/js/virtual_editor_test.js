@@ -2104,4 +2104,47 @@ function parseTranslate3d(transformStr) {
   assert.equal(VirtualEditor.resolveEditorElement(env.wrapper), null, 'resolveEditorElement returns null for non-editor elements');
 }
 
+// 27. Decoupled subsystems (LineBuffer, ViewportRenderer, SelectionOverlay, FindOverlay, InputSink) & post-scroll logical-line lookup
+{
+  assert.equal(typeof VirtualEditor.LineBuffer, 'function', 'VirtualEditor.LineBuffer must be exported');
+  assert.equal(typeof VirtualEditor.ViewportRenderer, 'function', 'VirtualEditor.ViewportRenderer must be exported');
+  assert.equal(typeof VirtualEditor.SelectionOverlay, 'function', 'VirtualEditor.SelectionOverlay must be exported');
+  assert.equal(typeof VirtualEditor.FindOverlay, 'function', 'VirtualEditor.FindOverlay must be exported');
+  assert.equal(typeof VirtualEditor.InputSink, 'function', 'VirtualEditor.InputSink must be exported');
+
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  assert.ok(ve.viewport instanceof VirtualEditor.ViewportRenderer);
+  assert.ok(ve.selectionOverlay instanceof VirtualEditor.SelectionOverlay);
+  assert.ok(ve.findOverlay instanceof VirtualEditor.FindOverlay);
+  assert.ok(ve.inputSink instanceof VirtualEditor.InputSink);
+
+  const lines = Array.from({ length: 120 }, (_, i) => `Row ${i} target token`);
+  ed.value = lines.join('\n');
+  env.flushRaf();
+  assert.ok(ve.getRenderedLineEl(0), 'line 0 must be rendered initially');
+  assert.equal(ve.getRenderedLineEl(90), null, 'line 90 must not be rendered before scroll');
+
+  // Scroll down to trigger pool recycling (logical line indices diverge from _linePool positions)
+  ed.scrollTop = 70 * ve._lineHeight;
+  ve.renderNow();
+  const el70 = ve.getRenderedLineEl(70);
+  assert.ok(el70, 'getRenderedLineEl(70) must return rendered DOM node after scroll');
+  assert.equal(el70.textContent, 'Row 70 target token', 'getRenderedLineEl(70) must match logical line 70 after recycling');
+  assert.equal(ve.findOverlay.resolveLineEl(ve.viewport, 70), el70, 'FindOverlay must resolve line via logical-line lookup');
+
+  // Render find highlights on recycled post-scroll line 70
+  const start70 = ve.buffer.lineColToOffset(70, 7);
+  ve.setSearchMatches([{ start: start70, end: start70 + 6 }], 0);
+  const visibleFindRects = ve._findPool.filter((el) => el.style.display !== 'none');
+  assert.ok(visibleFindRects.length >= 1, 'FindOverlay must render highlight rect on post-scroll recycled line');
+  assert.ok(visibleFindRects[0].className.includes('syki-ve-find-rect-active'), 'Active match rect must have active class');
+
+  ve.destroy();
+  assert.equal(ve.getRenderedLineEl(70), null, 'destroy() must clear ViewportRenderer active lines');
+  assert.equal(ve.findOverlay.matches.length, 0, 'destroy() must clear FindOverlay matches');
+  assert.equal(ve.inputSink.inputEl, null, 'destroy() must release InputSink reference');
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');

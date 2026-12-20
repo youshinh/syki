@@ -65,6 +65,39 @@ function loadPerfParams() {
   }
 }
 
+function discoverFrontendSubdir(subdir, ext) {
+  const dir = path.join(FRONTEND, subdir);
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (ent) =>
+        ent.isFile() &&
+        !ent.name.startsWith('.') &&
+        !ent.name.endsWith('_test.js') &&
+        ent.name.endsWith(ext)
+    )
+    .map((ent) => `${subdir}/${ent.name}`)
+    .sort();
+}
+
+function buildAutoDiscoveredHtmlTags() {
+  const cssTags = discoverFrontendSubdir('css/components', '.css')
+    .map((rel) => `  <link rel="stylesheet" href="${rel}">\n`)
+    .join('');
+  const i18nTags = discoverFrontendSubdir('i18n', '.json')
+    .map((rel) => {
+      const raw = fs.readFileSync(path.join(FRONTEND, rel), 'utf8').trim();
+      if (!raw) return '';
+      return `  <script>window.SykiI18n&&window.SykiI18n.mergeTranslations(${raw.replace(/<\/script>/gi, '<\\/script>')});</script>\n`;
+    })
+    .join('');
+  const featureTags = discoverFrontendSubdir('js/features', '.js')
+    .map((rel) => `  <script defer src="${rel}"></script>\n`)
+    .join('');
+  return { cssTags, bodyTags: i18nTags + featureTags };
+}
+
 export function startServer({ title = 'syki' } = {}) {
   const indexPath = path.join(FRONTEND, 'index.html');
   let indexTemplateCache = null;
@@ -109,6 +142,9 @@ export function startServer({ title = 'syki' } = {}) {
       let html = getIndexTemplate();
       html = html.replace(/<title>[^<]*<\/title>/, '<title>' + escapeHtml(pageTitle) + '</title>');
       html = html.replace('<head>', '<head>\n' + inject);
+      const discovered = buildAutoDiscoveredHtmlTags();
+      if (discovered.cssTags) html = html.replace('</head>', discovered.cssTags + '</head>');
+      if (discovered.bodyTags) html = html.replace('</body>', discovered.bodyTags + '</body>');
       return send(res, 200, MIME['.html'], html, 'no-store');
     }
 
