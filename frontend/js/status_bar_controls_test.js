@@ -49,6 +49,7 @@ function makeFakeDom() {
         el.classList = makeClassList(String(v || '').split(/\s+/).filter(Boolean));
       },
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      hasAttribute: (k) => (k in attrs),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       removeAttribute: (k) => { delete attrs[k]; },
       appendChild: (c) => {
@@ -80,8 +81,9 @@ function makeFakeDom() {
         const walk = (n) => {
           for (const c of n.children) {
             if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
-            if (sel === '[role=switch]' && c.getAttribute('role') === 'switch') out.push(c);
-            if (sel === '.status-ai-esc' && c.classList.contains('status-ai-esc')) out.push(c);
+            else if (sel === '[role=switch]' && c.getAttribute('role') === 'switch') out.push(c);
+            else if (sel === '.status-ai-esc' && c.classList.contains('status-ai-esc')) out.push(c);
+            else if (sel && sel.includes('button:not([disabled])') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
             walk(c);
           }
         };
@@ -89,10 +91,23 @@ function makeFakeDom() {
         return out;
       },
       addEventListener: (t, fn) => { (handlers[t] = handlers[t] || []).push(fn); },
+      removeEventListener: (t, fn) => {
+        if (!handlers[t]) return;
+        handlers[t] = handlers[t].filter((f) => f !== fn);
+      },
       fire: (t, ev) => (handlers[t] || []).forEach((fn) => fn(ev)),
       click: () => (handlers.click || []).forEach((fn) => fn({ target: el })),
       focus: () => { doc.activeElement = el; },
-      getBoundingClientRect: () => ({ left: 1000, right: 1100, top: 760, bottom: 786, width: 100, height: 26 })
+      getBoundingClientRect: () => {
+        let cur = el;
+        while (cur) {
+          if (cur.classList && cur.classList.contains('hidden')) {
+            return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+          }
+          cur = cur.parentNode;
+        }
+        return { left: 1000, right: 1100, top: 760, bottom: 786, width: 100, height: 26 };
+      }
     };
     if (id) byId.set(id, el);
     return el;
@@ -368,6 +383,93 @@ function makeFakeDom() {
     assert.ok(piiBtn.parentNode.classList.contains('hidden'), 'paused explanation hides when cleared');
 
     console.log('PASS: StatusAI paused state renders neutral badge, popover explanation, and PII settings button');
+  }
+
+  // 5. StatusAI delegates popover keyboard navigation, Tab wrapping, Escape focus restoration, and outside click to A11y.bindPopover
+  {
+    const { doc, win, trigger } = makeFakeDom();
+    const cfg = {
+      text: { baseUrl: 'http://localhost:11434', model: 'gemma4:latest', apiKey: '' },
+      autocomplete: { enabled: true },
+      voice: { refine: { enabled: true } }
+    };
+    const ctrl = StatusAI.create({
+      doc,
+      win,
+      t: (k) => k,
+      getConfig: () => cfg,
+      isConfigured: () => true,
+      actions: {
+        prediction: () => {},
+        voice: () => {},
+        openSettings: () => {}
+      }
+    });
+
+    ctrl.refresh();
+    ctrl.open();
+    const pop = doc.getElementById('status-ai-pop');
+    const predBtn = doc.getElementById('stat-autocomplete');
+    const voiceBtn = doc.getElementById('stat-voice-refine');
+    const settingsBtn = doc.getElementById('btn-status-ai-settings');
+    assert.strictEqual(doc.activeElement, predBtn, 'opening popover focuses first visible control via A11y.bindPopover');
+
+    function fireKey(target, props) {
+      let prevented = false;
+      let stopped = false;
+      const ev = Object.assign({
+        key: '',
+        shiftKey: false,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault() { prevented = true; },
+        stopPropagation() { stopped = true; }
+      }, props);
+      target.fire('keydown', ev);
+      return { prevented, stopped };
+    }
+
+    // ArrowDown cycles through visible buttons and skips hidden ones
+    assert.strictEqual(fireKey(pop, { key: 'ArrowDown' }).prevented, true);
+    assert.strictEqual(doc.activeElement, voiceBtn);
+    assert.strictEqual(fireKey(pop, { key: 'ArrowDown' }).prevented, true);
+    assert.strictEqual(doc.activeElement, settingsBtn);
+    assert.strictEqual(fireKey(pop, { key: 'ArrowDown' }).prevented, true);
+    assert.strictEqual(doc.activeElement, predBtn, 'ArrowDown wraps from last visible button back to first');
+
+    // ArrowUp wraps backwards to last visible button
+    assert.strictEqual(fireKey(pop, { key: 'ArrowUp' }).prevented, true);
+    assert.strictEqual(doc.activeElement, settingsBtn, 'ArrowUp wraps from first visible button to last');
+
+    // Tab wraps from last visible button back to first
+    assert.strictEqual(fireKey(pop, { key: 'Tab', shiftKey: false }).prevented, true);
+    assert.strictEqual(doc.activeElement, predBtn, 'Tab wraps from last visible button back to first');
+
+    // Escape closes popover and restores focus to trigger
+    const esc = fireKey(pop, { key: 'Escape' });
+    assert.strictEqual(esc.prevented, true);
+    assert.strictEqual(esc.stopped, true);
+    assert.strictEqual(ctrl.isOpen(), false);
+    assert.strictEqual(trigger.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(doc.activeElement, trigger, 'Escape restores focus to #stat-ai');
+
+    // Outside click closes popover without stealing focus
+    ctrl.open();
+    const outside = doc.createElement('div');
+    doc.body.appendChild(outside);
+    outside.focus();
+    doc.fire('pointerdown', { target: outside });
+    assert.strictEqual(ctrl.isOpen(), false);
+    assert.strictEqual(doc.activeElement, outside, 'outside click does not steal focus back to #stat-ai');
+
+    // Static check: status_ai.js must not duplicate bindPopover handlers locally
+    const statusAiSrc = fs.readFileSync(path.join(__dirname, 'status_ai.js'), 'utf8');
+    assert.ok(!/function\s+(onPopKey|onFocusOut|onDocPress|onDocKey|onResize)\s*\(/.test(statusAiSrc),
+      'status_ai.js must not define local popover lifecycle handlers');
+    assert.match(statusAiSrc, /bindPopover\(/, 'status_ai.js must delegate to A11y.bindPopover');
+
+    console.log('PASS: StatusAI popover delegates keyboard, Escape, and outside-click lifecycle to A11y.bindPopover');
   }
 
   console.log('\nAll status bar controls tests PASSED!');

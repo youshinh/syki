@@ -387,7 +387,8 @@ function createShortcutHarness({ isMac = false, lang = 'en', shortcutOverrides =
     macEn.sandbox.updateShortcutLabels();
     assert.ok(macEn.els.editorEl.placeholder.includes('Cmd+L'), `macOS editor placeholder should show Cmd+L: ${macEn.els.editorEl.placeholder}`);
     assert.ok(!macEn.els.editorEl.placeholder.includes('Ctrl+L'), 'macOS editor placeholder must not show Ctrl+L');
-    assert.ok(macEn.els.scrapsSearchInput.placeholder.includes('Cmd+Shift+F'), `macOS scraps placeholder should show Cmd+Shift+F: ${macEn.els.scrapsSearchInput.placeholder}`);
+    assert.strictEqual(macEn.els.scrapsSearchInput.placeholder, I18N.en.scrapsSearchPlaceholder);
+    assert.ok(!macEn.els.scrapsSearchInput.placeholder.includes('Cmd+Shift+F') && !macEn.els.scrapsSearchInput.placeholder.includes('Ctrl+Shift+F') && !macEn.els.scrapsSearchInput.placeholder.includes('Esc'), `macOS scraps placeholder should omit open/close shortcuts: ${macEn.els.scrapsSearchInput.placeholder}`);
     assert.strictEqual(macEn.els.btnToggleReplace.title, 'Toggle replace (Cmd+Option+F)');
     assert.strictEqual(macEn.els.btnFindCase.title, 'Match case (Option+C)');
     assert.strictEqual(macEn.els.btnFindWord.title, 'Match whole word (Option+W)');
@@ -404,6 +405,7 @@ function createShortcutHarness({ isMac = false, lang = 'en', shortcutOverrides =
     winEn.sandbox.updateShortcutLabels();
     assert.strictEqual(winEn.els.editorEl.placeholder, I18N.en.editorPlaceholder);
     assert.strictEqual(winEn.els.scrapsSearchInput.placeholder, I18N.en.scrapsSearchPlaceholder);
+    assert.ok(!winEn.els.scrapsSearchInput.placeholder.includes('Ctrl+Shift+F') && !winEn.els.scrapsSearchInput.placeholder.includes('Esc'), `Windows scraps placeholder should omit open/close shortcuts: ${winEn.els.scrapsSearchInput.placeholder}`);
     assert.strictEqual(winEn.els.btnToggleReplace.title, 'Toggle replace (Ctrl+H)');
     assert.strictEqual(winEn.els.btnFindCase.title, 'Match case (Alt+C)');
     assert.strictEqual(winEn.els.btnFindWord.title, 'Match whole word (Alt+W)');

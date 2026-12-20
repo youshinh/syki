@@ -3,17 +3,23 @@
 //! Uses `\\.\pipe\syki-<instance_id>` with a per-session random auth token
 //! stored atomically in `<data_dir>/ipc-session.json`.
 
+#[cfg(all(windows, feature = "full"))]
+use std::collections::VecDeque;
 #[cfg(windows)]
 use std::fs::OpenOptions;
 #[cfg(all(windows, feature = "full"))]
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
 #[cfg(all(windows, feature = "full"))]
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(all(windows, feature = "full"))]
 use std::sync::Arc;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -277,11 +283,51 @@ fn allow_set_foreground_with(pid: u32, mut grant: impl FnMut(u32) -> bool) {
     let _ = grant(ASFW_ANY);
 }
 
+/// Computes the retry delay after an `ERROR_PIPE_BUSY` collision on `send_ipc_request`.
+///
+/// - On the first `WaitNamedPipeW` wake (`attempt == 0 && wait_ready`), returns `None` so the
+///   single-waiter path retries immediately with zero added sleep.
+/// - On repeated `ERROR_PIPE_BUSY` collisions (`attempt >= 1`) or `WaitNamedPipeW` timeouts,
+///   returns a short bounded backoff with deterministic-free jitter to break thundering-herd
+///   races across concurrent clients.
+#[cfg(any(windows, test))]
+fn busy_retry_backoff(attempt: usize, wait_ready: bool, jitter_seed: u64) -> Option<Duration> {
+    if wait_ready && attempt == 0 {
+        return None;
+    }
+    let jitter_ms = jitter_seed % 4;
+    let delay_ms = if wait_ready {
+        let base_ms = 1u64 << (attempt - 1).min(3);
+        (base_ms + jitter_ms).min(12)
+    } else {
+        let base_ms = 2u64 + attempt.min(4) as u64;
+        (base_ms + jitter_ms).min(10)
+    };
+    Some(Duration::from_millis(delay_ms))
+}
+
+#[cfg(windows)]
+fn next_retry_jitter_seed(attempt: usize) -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = seq.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+        ^ (std::process::id() as u64).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+        ^ (attempt as u64).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x ^= x >> 27;
+    x
+}
+
 /// Sends a single [`IpcEnvelope`] over the Windows Named Pipe and waits for [`IpcReply`].
 #[cfg(windows)]
 pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, String> {
-    const MAX_CONNECT_ATTEMPTS: usize = 5;
+    const MAX_CONNECT_ATTEMPTS: usize = 32;
+    const MAX_CONNECT_WAIT: Duration = Duration::from_secs(2);
+    const MAX_WAIT_SLICE_MS: u128 = 150;
+
     let pipe_h = HSTRING::from(pipe_name);
+    let connect_start = Instant::now();
     let mut file = None;
     for attempt in 0..MAX_CONNECT_ATTEMPTS {
         match OpenOptions::new().read(true).write(true).open(pipe_name) {
@@ -299,22 +345,47 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
                 if attempt == MAX_CONNECT_ATTEMPTS - 1 {
                     return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
                 }
-                let ready = unsafe { WaitNamedPipeW(&pipe_h, 150).as_bool() };
+                let Some(remaining) = MAX_CONNECT_WAIT.checked_sub(connect_start.elapsed()) else {
+                    return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
+                };
+                if remaining.is_zero() {
+                    return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
+                }
+                let wait_ms = remaining.as_millis().clamp(1, MAX_WAIT_SLICE_MS) as u32;
+                let ready = unsafe { WaitNamedPipeW(&pipe_h, wait_ms).as_bool() };
                 if !ready {
                     let wait_err = unsafe { GetLastError() };
                     if wait_err == ERROR_FILE_NOT_FOUND {
                         return Err(format!("failed to connect to pipe {pipe_name}: {e}"));
                     }
-                    // Short bounded backoff only when WaitNamedPipeW timed out / failed transiently.
-                    std::thread::sleep(Duration::from_millis(2));
                 }
-                // When WaitNamedPipeW returns TRUE, retry OpenOptions::open immediately (zero sleep).
+                if let Some(backoff) =
+                    busy_retry_backoff(attempt, ready, next_retry_jitter_seed(attempt))
+                {
+                    if let Some(rem_after_wait) =
+                        MAX_CONNECT_WAIT.checked_sub(connect_start.elapsed())
+                    {
+                        let sleep_for = backoff.min(rem_after_wait);
+                        if !sleep_for.is_zero() {
+                            std::thread::sleep(sleep_for);
+                        }
+                    }
+                }
+                // When WaitNamedPipeW returns TRUE on attempt 0, retry OpenOptions::open immediately (zero sleep).
             }
         }
     }
     let stream = file.ok_or_else(|| format!("pipe unavailable: {pipe_name}"))?;
     common::exchange_ipc_line(stream, env)
 }
+
+#[cfg(all(windows, feature = "full"))]
+const MAX_PIPE_INSTANCES: u32 = 32;
+
+/// Number of pre-created spare listening pipe instances kept ready in the kernel
+/// alongside the active `ConnectNamedPipe` handle (well within `MAX_PIPE_INSTANCES`).
+#[cfg(all(windows, feature = "full"))]
+const SPARE_PIPE_POOL_SIZE: usize = 8;
 
 #[cfg(all(windows, feature = "full"))]
 fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) -> Option<HANDLE> {
@@ -324,7 +395,7 @@ fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) ->
             pipe_h,
             PIPE_ACCESS_DUPLEX,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-            32,
+            MAX_PIPE_INSTANCES,
             64 * 1024,
             64 * 1024,
             0,
@@ -335,6 +406,21 @@ fn create_pipe_instance(pipe_h: &HSTRING, pipe_sec: &CurrentUserPipeSecurity) ->
         None
     } else {
         Some(h)
+    }
+}
+
+#[cfg(all(windows, feature = "full"))]
+fn refill_spare_pipes(
+    spare_handles: &mut VecDeque<HANDLE>,
+    pipe_h: &HSTRING,
+    pipe_sec: &CurrentUserPipeSecurity,
+    stop_bg: &AtomicBool,
+) {
+    while spare_handles.len() < SPARE_PIPE_POOL_SIZE && !stop_bg.load(Ordering::Acquire) {
+        let Some(h) = create_pipe_instance(pipe_h, pipe_sec) else {
+            break;
+        };
+        spare_handles.push_back(h);
     }
 }
 
@@ -403,12 +489,15 @@ impl IpcPipeServer {
         let join = std::thread::spawn(move || {
             let pipe_h = HSTRING::from(pipe_bg.as_str());
             let token_arc = Arc::new(token);
-            let mut next_handle: Option<HANDLE> =
-                pending_first_handle.take().map(|raw| HANDLE(raw as *mut _));
+            let mut spare_handles: VecDeque<HANDLE> =
+                VecDeque::with_capacity(SPARE_PIPE_POOL_SIZE + 1);
+            if let Some(raw) = pending_first_handle.take() {
+                spare_handles.push_back(HANDLE(raw as *mut _));
+            }
 
             while !stop_bg.load(Ordering::Acquire) {
-                let Some(raw_handle) = next_handle
-                    .take()
+                let Some(raw_handle) = spare_handles
+                    .pop_front()
                     .or_else(|| create_pipe_instance(&pipe_h, &pipe_sec))
                 else {
                     std::thread::sleep(Duration::from_millis(20));
@@ -421,11 +510,9 @@ impl IpcPipeServer {
                     break;
                 }
 
-                // Keep a spare listening pipe instance pre-created in the kernel so
-                // back-to-back and concurrent CLI calls do not hit an accept gap.
-                if next_handle.is_none() {
-                    next_handle = create_pipe_instance(&pipe_h, &pipe_sec);
-                }
+                // Keep a small pool of spare listening pipe instances pre-created in the kernel so
+                // back-to-back and concurrent CLI bursts connect without hitting ERROR_PIPE_BUSY.
+                refill_spare_pipes(&mut spare_handles, &pipe_h, &pipe_sec, &stop_bg);
 
                 let connected = unsafe {
                     let res = ConnectNamedPipe(raw_handle, None);
@@ -442,14 +529,12 @@ impl IpcPipeServer {
                     continue;
                 }
 
-                // Ensure the next listening instance is ready before spawning the worker thread
-                // in case the earlier pre-creation failed transiently.
-                if next_handle.is_none() {
-                    next_handle = create_pipe_instance(&pipe_h, &pipe_sec);
-                }
+                // Replenish spare listening instances before spawning the worker thread in case
+                // an earlier pre-creation hit the instance cap transiently.
+                refill_spare_pipes(&mut spare_handles, &pipe_h, &pipe_sec, &stop_bg);
 
                 // Offload request handling to a worker thread so the accept loop immediately
-                // moves on to the pre-created listening pipe instance.
+                // moves on to the next pre-created listening pipe instance.
                 let raw_usize = raw_handle.0 as usize;
                 let handler_bg = Arc::clone(&handler);
                 let token_bg = Arc::clone(&token_arc);
@@ -464,7 +549,7 @@ impl IpcPipeServer {
                     // `file` owns `h` and closes it on drop.
                 });
             }
-            if let Some(spare) = next_handle.take() {
+            while let Some(spare) = spare_handles.pop_front() {
                 unsafe {
                     let _ = DisconnectNamedPipe(spare);
                     let _ = CloseHandle(spare);
@@ -561,6 +646,37 @@ pub fn build_plugin_rpc_envelope(
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
         headless,
+    }
+}
+
+#[cfg(test)]
+mod retry_backoff_tests {
+    use super::*;
+
+    #[test]
+    fn busy_retry_backoff_zero_sleeps_on_first_wake_and_bounds_repeated_collisions() {
+        // First WaitNamedPipeW wake must retry immediately with zero sleep.
+        assert_eq!(busy_retry_backoff(0, true, 0), None);
+        assert_eq!(busy_retry_backoff(0, true, 3), None);
+
+        // Repeated collisions after WaitNamedPipeW wake apply short bounded backoff with jitter.
+        let mut seen = std::collections::BTreeSet::new();
+        for seed in 0..4u64 {
+            let d = busy_retry_backoff(1, true, seed).expect("backoff after repeated busy");
+            assert!(d >= Duration::from_millis(1) && d <= Duration::from_millis(12));
+            seen.insert(d);
+        }
+        assert!(seen.len() > 1, "jitter should vary retry delays");
+
+        // Higher attempts remain bounded.
+        let capped = busy_retry_backoff(20, true, 3).expect("capped backoff");
+        assert!(capped <= Duration::from_millis(12));
+
+        // WaitNamedPipeW timeout / transient failure also applies short bounded backoff.
+        let on_timeout = busy_retry_backoff(0, false, 2).expect("timeout backoff");
+        assert!(on_timeout >= Duration::from_millis(2) && on_timeout <= Duration::from_millis(10));
+        let capped_timeout = busy_retry_backoff(20, false, 3).expect("capped timeout backoff");
+        assert!(capped_timeout <= Duration::from_millis(10));
     }
 }
 
