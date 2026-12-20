@@ -425,6 +425,16 @@ async function run() {
         refineErrorCode: 'SPEECH_REFINE_TIMEOUT'
       }
     });
+    wv.emit({
+      topic: 'voice:result',
+      payload: {
+        reqId: 'voice_ok02',
+        text: 'hello',
+        error: '',
+        cachePath: '',
+        refineErr: ''
+      }
+    });
 
     assert.deepStrictEqual(voiceCalls, [
       {
@@ -442,6 +452,14 @@ async function run() {
         cachePath: '',
         refineErr: 'timed out',
         meta: { noSpeech: false, errorCode: '', refineErrorCode: 'SPEECH_REFINE_TIMEOUT' }
+      },
+      {
+        reqId: 'voice_ok02',
+        text: 'hello',
+        err: '',
+        cachePath: '',
+        refineErr: '',
+        meta: { noSpeech: false, errorCode: '', refineErrorCode: '' }
       }
     ]);
     backend.__dispose();

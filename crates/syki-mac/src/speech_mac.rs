@@ -1936,4 +1936,28 @@ mod tests {
             .unwrap()
             .contains("tok_1234567890"));
     }
+
+    #[test]
+    fn voice_result_payload_sets_no_speech_flag_only_for_no_speech_errors() {
+        let empty =
+            build_voice_result_payload("voice_abcd", "", "話し声が検出されませんでした", "", "");
+        assert_eq!(empty["reqId"], "voice_abcd");
+        assert_eq!(empty["noSpeech"], true);
+
+        let cloud_empty =
+            build_voice_result_payload("voice_efgh", "", "文字起こし結果が空でした", "", "");
+        assert_eq!(cloud_empty["noSpeech"], true);
+
+        let ok = build_voice_result_payload("voice_ok01", "hello", "", "", "");
+        assert!(ok.get("noSpeech").is_none());
+
+        let hard_err = build_voice_result_payload(
+            "voice_err1",
+            "",
+            "Gemini APIエラー: 500 internal",
+            "/tmp/cache.wav",
+            "",
+        );
+        assert!(hard_err.get("noSpeech").is_none());
+    }
 }

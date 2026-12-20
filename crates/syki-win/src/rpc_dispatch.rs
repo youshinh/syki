@@ -158,7 +158,7 @@ const SEARCH_RPC_METHODS: &[&str] = &[
 /// unclassified methods) defaults to [`RpcLane::Blocking`] so it cannot starve
 /// the 4-thread fast worker pool.
 const FAST_RPC_METHODS: &[&str] = &[
-    // App metadata, startup, config, session, and workspace state (13)
+    // App metadata, startup, config, session, and workspace state (12)
     "getAppVersion",
     "getAppInfo",
     "getPlatformCapabilities",
@@ -168,7 +168,6 @@ const FAST_RPC_METHODS: &[&str] = &[
     "getStartupFile",
     "getScrapDir",
     "getNerveState",
-    "fileTypesStatus",
     "getPolicyAuditLog",
     "getAvailableSkillsJSON",
     "getSkillInstruction",
@@ -1776,8 +1775,7 @@ impl CoreState {
                     "nativeImeSwitch": true,
                     "tray": true,
                     "globalHotkey": true,
-                    "aiOcr": true,
-                    "winrtOcr": false
+                    "aiOcr": true
                 }),
             ),
             "uiReady" => {
@@ -3132,7 +3130,6 @@ impl CoreState {
                 }
                 None => RpcResponse::err(&req.id, "APPDATA not set"),
             },
-            "fileTypesStatus" => RpcResponse::ok(&req.id, json!({ "registered": false })),
 
             "printPreview" => {
                 let opts_val = param_value(&req.params, 0, "options").unwrap_or_else(|| json!({}));

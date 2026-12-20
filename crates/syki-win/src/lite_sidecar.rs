@@ -10,8 +10,8 @@ use serde_json::{json, Value};
 
 pub use crate::llama_sidecar::SidecarLease;
 use crate::llama_sidecar::{
-    build_llama_server_args, build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar,
-    SidecarConfig, CREATE_NO_WINDOW,
+    build_llama_server_command, LlamaServerCommandOptions, LlamaSidecar, SidecarConfig,
+    CREATE_NO_WINDOW,
 };
 use crate::model_installer::{self, InstallState, LlamaRuntimeStep, LLAMA_RUNTIME_SIZE};
 use crate::rpc_dispatch::EventSender;
@@ -90,19 +90,6 @@ fn sidecar_for_model(model: &str, model_path: &Path) -> &'static LlamaSidecar {
     } else {
         &LITE_SIDECAR
     }
-}
-
-/// Returns `true` when the config targets the managed `syki-lite://local` or `syki-diagram://local` sidecar.
-pub fn is_syki_lite_target(provider: &str, base_url: &str) -> bool {
-    let p = provider.trim().to_ascii_lowercase();
-    if p == "syki-lite" || p == "syki-diagram" {
-        return true;
-    }
-    let b = base_url.trim().to_ascii_lowercase();
-    b == LITE_PRESET_BASE_URL
-        || b.starts_with("syki-lite://")
-        || b == DIAGRAM_PRESET_BASE_URL
-        || b.starts_with("syki-diagram://")
 }
 
 /// Returns candidate GGUF filenames in preference order for the requested model identifier.
@@ -246,12 +233,6 @@ fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'
     }
 }
 
-/// Builds low-RAM CPU-friendly arguments for `llama-server.exe`.
-pub fn build_server_args(model_path: &Path, port: u16) -> Vec<String> {
-    let opts = lite_server_command_options(model_path);
-    build_llama_server_args(model_path, port, &opts)
-}
-
 /// Ensures the managed `syki-lite` or `syki-diagram` sidecar server is running for `model`
 /// and returns an active [`SidecarLease`] for its OpenAI `/v1` base URL.
 pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<SidecarLease, String> {
@@ -281,12 +262,6 @@ pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<Sideca
 pub fn stop_lite_server() {
     LITE_SIDECAR.stop();
     DIAGRAM_SIDECAR.stop();
-}
-
-/// Non-blocking variant of [`stop_lite_server`] for explicit teardown paths.
-pub fn stop_lite_server_async() {
-    LITE_SIDECAR.stop_async();
-    DIAGRAM_SIDECAR.stop_async();
 }
 
 /// Non-blocking, lease-safe idle reclamation for both `syki-lite` and `syki-diagram` on tray hide and detach.
@@ -564,15 +539,6 @@ mod tests {
     use crate::test_support::spawn_dummy_child;
 
     #[test]
-    fn target_detection_matches_provider_and_scheme() {
-        assert!(is_syki_lite_target("syki-lite", ""));
-        assert!(is_syki_lite_target("custom", "syki-lite://local"));
-        assert!(is_syki_lite_target("syki-diagram", ""));
-        assert!(is_syki_lite_target("custom", "syki-diagram://local"));
-        assert!(!is_syki_lite_target("ollama", "http://localhost:11434"));
-    }
-
-    #[test]
     fn model_candidates_prioritize_requested_version() {
         let v5 = model_filename_candidates("syki-lite-v5");
         assert_eq!(v5[0], "syki-lite-v5-qwen3-Q4_K_M.gguf");
@@ -584,16 +550,26 @@ mod tests {
 
     #[test]
     fn server_args_enforce_low_ram_and_skip_chat_parsing() {
-        let args = build_server_args(Path::new("C:/models/syki-lite-v3-Q4_K_M.gguf"), 19999);
+        let runtime = Path::new("C:/runtime/llama-server.exe");
+        let lite_model = Path::new("C:/models/syki-lite-v3-Q4_K_M.gguf");
+        let lite_opts = lite_server_command_options(lite_model);
+        let lite_cmd = build_llama_server_command(runtime, lite_model, 19999, &lite_opts);
+        let args: Vec<String> = lite_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
         assert!(args.windows(2).any(|w| w == ["-np", "1"]));
         assert!(args.windows(2).any(|w| w == ["-c", "2048"]));
         assert!(args.windows(2).any(|w| w == ["-ngl", "0"]));
         assert!(args.contains(&"--skip-chat-parsing".to_string()));
 
-        let diag_args = build_server_args(
-            Path::new("C:/models/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf"),
-            19999,
-        );
+        let diag_model = Path::new("C:/models/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf");
+        let diag_opts = lite_server_command_options(diag_model);
+        let diag_cmd = build_llama_server_command(runtime, diag_model, 19999, &diag_opts);
+        let diag_args: Vec<String> = diag_cmd
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
         assert!(diag_args.windows(2).any(|w| w == ["-c", "4096"]));
         assert!(diag_args
             .windows(2)
@@ -765,14 +741,14 @@ mod tests {
             Some(true)
         );
 
-        stop_lite_server_async();
+        drop(lease_async);
+        reap_lite_server_if_idle_async();
         assert_eq!(
             get_lite_status(None)
                 .get("running")
                 .and_then(|v| v.as_bool()),
             Some(false)
         );
-        drop(lease_async);
     }
 
     #[test]

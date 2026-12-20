@@ -58,6 +58,10 @@
       voiceSetupLocalMissing: 'ローカル Whisper モデルがまだインストールされていません。',
       voiceOpenSettings: '音声設定',
       voiceMeetingPlaybackOnly: '再生音のみ',
+      voiceMeetingFailed: '会議の録音を始められませんでした: {error}',
+      voiceMeetingFaultDegraded: '音声ストリームが中断されました（{error}）。残りのストリームで録音を続けます。',
+      voiceMeetingFaultStopped: '音声デバイスが切断されました（{error}）。停止または分割で録音済み音声を回収できます。',
+      voiceNoSpeech: '話し声が検出されませんでした。',
       voiceEngineLocalReady: '音声エンジン: Whisper ローカル（準備完了）',
       voiceEngineCloudReady: '音声エンジン: クラウド',
       voiceRescuePillRegion: '文字起こし失敗の復元操作',
@@ -93,6 +97,10 @@
       voiceSetupLocalMissing: 'Local Whisper model is not installed yet.',
       voiceOpenSettings: 'Voice Settings',
       voiceMeetingPlaybackOnly: 'Playback only',
+      voiceMeetingFailed: 'Could not start the meeting recording: {error}',
+      voiceMeetingFaultDegraded: 'Audio stream interrupted ({error}). Continuing on the remaining stream.',
+      voiceMeetingFaultStopped: 'Audio device disconnected ({error}). Stop or split to recover the buffered audio.',
+      voiceNoSpeech: 'No speech was detected.',
       voiceEngineLocalReady: 'Speech engine: Whisper Local (Ready)',
       voiceEngineCloudReady: 'Speech engine: Cloud',
       voiceRescuePillRegion: 'Transcription recovery actions',
@@ -429,6 +437,125 @@
         onClick: () => bridge.openVoiceSettings()
       }
     };
+  }
+
+  const KEY_PARAM_RE = /([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi;
+  const GOOGLE_KEY_RE = /AIza[0-9A-Za-z_-]{16,}/g;
+  const BEARER_RE = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
+  const SK_KEY_RE = /\bsk-[A-Za-z0-9_-]{16,}/g;
+
+  function resolveGoText() {
+    if (global.GoText) return global.GoText;
+    if (global.window && global.window.GoText) return global.window.GoText;
+    try { return typeof require === 'function' ? require('./go_text.js') : null; } catch (e) { return null; }
+  }
+
+  function resolveLlmError() {
+    if (global.LlmError) return global.LlmError;
+    if (global.window && global.window.LlmError) return global.window.LlmError;
+    try { return typeof require === 'function' ? require('./llm_error.js') : null; } catch (e) { return null; }
+  }
+
+  function collectVoiceErrorSecrets(rootCfg, cfg) {
+    const secrets = [];
+    const pushKey = (obj) => {
+      if (obj && typeof obj === 'object' && typeof obj.apiKey === 'string' && obj.apiKey) {
+        secrets.push(obj.apiKey);
+      }
+    };
+    if (rootCfg && typeof rootCfg === 'object') {
+      Object.keys(rootCfg).forEach((group) => {
+        const entry = rootCfg[group];
+        pushKey(entry);
+        if (entry && typeof entry === 'object') {
+          pushKey(entry.realtime);
+          pushKey(entry.batch);
+          pushKey(entry.refine);
+        }
+      });
+    }
+    pushKey(cfg);
+    if (cfg && typeof cfg === 'object') pushKey(cfg.refine);
+    return secrets;
+  }
+
+  function resolveVoiceErrorLang(rootCfg, opts) {
+    if (opts && typeof opts.lang === 'string' && opts.lang) return opts.lang;
+    if (rootCfg && rootCfg.general && typeof rootCfg.general.language === 'string' && rootCfg.general.language) {
+      return rootCfg.general.language;
+    }
+    const i18n = resolveI18n();
+    if (i18n && typeof i18n.getUILang === 'function') {
+      return i18n.getUILang({ doc: global.document, defaultLang: 'en' });
+    }
+    return 'en';
+  }
+
+  function resolveVoiceErrorCode(err, opts) {
+    const o = opts || {};
+    const goText = o.GoText !== undefined ? o.GoText : resolveGoText();
+    if (!goText || typeof goText.formatError !== 'function') return '';
+    const bridge = o.bridge || null;
+    const rootCfg = o.config || (bridge && typeof bridge.getConfig === 'function' ? bridge.getConfig() : null) || {};
+    const trFn = typeof o.t === 'function' ? o.t : (k, p) => tr(bridge, k, p);
+    try {
+      const formatted = goText.formatError(err, resolveVoiceErrorLang(rootCfg, o), trFn);
+      return (formatted && typeof formatted.code === 'string') ? formatted.code : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  // Shared voice error formatter used by note dictation, meeting recording, and bar voice (js/bar_voice.js).
+  // Applies GoText.formatError, LlmError.redact (with configured API keys), and LlmError.oneLine(..., 300),
+  // with inline regex redaction and single-line fallback when optional globals are absent.
+  function formatVoiceError(err, opts) {
+    const o = opts || {};
+    const raw = (err && typeof err === 'object' && err.message != null)
+      ? String(err.message)
+      : String(err == null ? '' : err);
+    const hasStructuredCode = !!(err && typeof err === 'object' && (err.code || (err.detail && err.detail.code)));
+    if (!raw.trim() && !hasStructuredCode) return '';
+
+    const bridge = o.bridge || null;
+    const rootCfg = o.config || (bridge && typeof bridge.getConfig === 'function' ? bridge.getConfig() : null) || {};
+    const trFn = typeof o.t === 'function' ? o.t : (k, p) => tr(bridge, k, p);
+    const lang = resolveVoiceErrorLang(rootCfg, o);
+    const limit = (typeof o.maxLen === 'number' && o.maxLen > 0) ? o.maxLen : 300;
+
+    let msg = raw;
+    const goText = o.GoText !== undefined ? o.GoText : resolveGoText();
+    if (goText && typeof goText.formatError === 'function') {
+      try {
+        const formatted = goText.formatError(err, lang, trFn);
+        if (formatted && typeof formatted.message === 'string' && formatted.message.trim()) {
+          msg = formatted.message;
+        }
+      } catch (e) { /* ignore */ }
+    }
+
+    const secrets = collectVoiceErrorSecrets(rootCfg, o.cfg);
+    const llmErr = o.LlmError !== undefined ? o.LlmError : resolveLlmError();
+    if (llmErr && typeof llmErr.redact === 'function') {
+      msg = llmErr.redact(msg, secrets);
+    } else {
+      for (let i = 0; i < secrets.length; i++) {
+        if (secrets[i].length >= 6) msg = msg.split(secrets[i]).join('***');
+      }
+      msg = msg
+        .replace(KEY_PARAM_RE, '$1***')
+        .replace(GOOGLE_KEY_RE, '***')
+        .replace(BEARER_RE, '$1***')
+        .replace(SK_KEY_RE, '***');
+    }
+
+    if (llmErr && typeof llmErr.oneLine === 'function') {
+      const out = llmErr.oneLine(msg, limit);
+      if (out.length > limit) return out.slice(0, Math.max(0, limit - 1)) + '…';
+      return out;
+    }
+    const compact = String(msg || '').replace(/\s+/g, ' ').trim();
+    return compact.length > limit ? compact.slice(0, Math.max(0, limit - 1)) + '…' : compact;
   }
 
   function resolvePreflightReasonCodeKeys() {
@@ -1071,7 +1198,7 @@
         const res = await backend.startMeetingRecording('voice_' + id, true);
         info = typeof res === 'string' ? JSON.parse(res || '{}') : (res || {});
       } catch (e) {
-        const errText = String((e && e.message) || e || '');
+        const errText = formatVoiceError(e, { bridge: bridge, cfg: cfgBatch });
         if (bridge && typeof bridge.showVoiceBanner === 'function') {
           bridge.showVoiceBanner({
             kind: 'meeting-error',
@@ -1575,66 +1702,13 @@
     if (recording) stop(); else start(opts);
   }
 
-  const VOICE_KEY_PARAM_RE = /([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi;
-  const VOICE_GOOGLE_KEY_RE = /AIza[0-9A-Za-z_-]{16,}/g;
-  const VOICE_BEARER_RE = /(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi;
-  const VOICE_SK_KEY_RE = /\bsk-[A-Za-z0-9_-]{16,}/g;
-
-  function collectVoiceSecrets(bridge) {
-    const secrets = [];
-    const cfg = bridge && typeof bridge.getConfig === 'function' ? (bridge.getConfig() || {}) : {};
-    Object.keys(cfg).forEach((group) => {
-      const entry = cfg[group];
-      if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) {
-        secrets.push(entry.apiKey);
-      }
-    });
-    return secrets;
-  }
-
-  function formatVoiceError(bridge, rawErr, errorCode) {
-    const raw = String(rawErr == null ? '' : rawErr);
-    const code = String(errorCode || '').trim();
-    let msg = raw;
-    const goText = global.GoText;
-    if (goText && typeof goText.formatError === 'function' && (code || raw)) {
-      try {
-        const cfg = bridge && typeof bridge.getConfig === 'function' ? (bridge.getConfig() || {}) : {};
-        const lang = (cfg.general && cfg.general.language) || 'en';
-        const input = code ? { code: code, message: raw } : raw;
-        const formatted = goText.formatError(input, lang, (k) => tr(bridge, k));
-        if (formatted && typeof formatted.message === 'string' && formatted.message.trim()) {
-          msg = formatted.message;
-        }
-      } catch (e) { /* fall back to redacted raw message */ }
-    }
-    const secrets = collectVoiceSecrets(bridge);
-    const llmErr = global.LlmError;
-    if (llmErr && typeof llmErr.redact === 'function') {
-      msg = llmErr.redact(msg, secrets);
-    } else {
-      for (let i = 0; i < secrets.length; i++) {
-        if (secrets[i].length >= 6) msg = msg.split(secrets[i]).join('***');
-      }
-      msg = msg
-        .replace(VOICE_KEY_PARAM_RE, '$1***')
-        .replace(VOICE_GOOGLE_KEY_RE, '***')
-        .replace(VOICE_BEARER_RE, '$1***')
-        .replace(VOICE_SK_KEY_RE, '***');
-    }
-    if (llmErr && typeof llmErr.oneLine === 'function') {
-      return llmErr.oneLine(msg, 300);
-    }
-    const compact = String(msg || '').replace(/\s+/g, ' ').trim();
-    return compact.length > 300 ? compact.slice(0, 300) + '…' : compact;
-  }
-
   global.__onMeetingFault = function (payload) {
     if (!payload || !recording || !meetingMode) return;
     const bridge = global.SykiBridge;
     const rawDetail = String(payload.error || payload.stream || payload.hresult || '');
-    const errorCode = String(payload.errorCode || '');
-    const detail = formatVoiceError(bridge, rawDetail, errorCode);
+    const errorCode = String(payload.errorCode || '').trim();
+    const faultInput = errorCode ? { code: errorCode, message: rawDetail } : rawDetail;
+    const detail = formatVoiceError(faultInput, { bridge: bridge });
     const stopped = !!payload.stopped;
     const degraded = !!payload.degraded;
     if (payload.microphoneLive === false) meetingNoMic = true;
@@ -1673,7 +1747,7 @@
   // ---- __onVoiceResult callback + rescue click handling ----------------------------------------
 
   // refineErr: the reason the second stage failed ("" = it worked or was not asked for). text is then the
-  // transcript as spoken. meta: optional structured metadata { noSpeech, errorCode, refineErrorCode }.
+  // transcript as spoken. meta: optional structured metadata { noSpeech, errorCode, refineErrorCode } or boolean noSpeech.
   global.__onVoiceResult = function (reqId, text, err, cachePath, refineErr, meta) {
     // The answer to a bar's voice button goes into that bar's box, not into the note (js/bar_voice.js).
     if (typeof global.__barVoiceHandle === 'function' && global.__barVoiceHandle(reqId, text, err, meta)) return;
@@ -1692,15 +1766,20 @@
     const waitingAnchor = (entry && entry.timedOut) ? rescueAnchor : buildTranscribingAnchor(id);
     const failedJob = jobs.get(id);
     const original = markerReplacement(id);
-    const formattedRefineErr = (refineErr || refineErrorCode) ? formatVoiceError(bridge, refineErr, refineErrorCode) : '';
+    const refineInput = refineErrorCode ? { code: refineErrorCode, message: refineErr || '' } : refineErr;
+    const formattedRefineErr = (refineErr || refineErrorCode) ? formatVoiceError(refineInput, { bridge: bridge }) : '';
     const editFailed = !!(formattedRefineErr && original);
     const trimmedText = String(text || '').trim();
-    const explicitNoSpeech = m.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH';
-    const isNoSpeech = !editFailed && !trimmedText && (explicitNoSpeech || !err);
-    const hasCodedNoSpeech = isNoSpeech && errorCode && global.GoText && global.GoText.CODE_KEYS && global.GoText.CODE_KEYS[errorCode];
+    const inferredCode = (!errorCode && err) ? resolveVoiceErrorCode(err, { bridge: bridge }) : '';
+    const explicitNoSpeech = meta === true || m.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH' || inferredCode === 'SPEECH_NO_SPEECH';
+    const isNoSpeech = !editFailed && !trimmedText && (explicitNoSpeech || (!err && !errorCode));
+    const goText = resolveGoText();
+    const hasCodedNoSpeech = !!(isNoSpeech && errorCode && goText && goText.CODE_KEYS && goText.CODE_KEYS[errorCode]);
+    const noSpeechKey = hasCodedNoSpeech ? goText.CODE_KEYS[errorCode] : 'voiceNoSpeech';
+    const errInput = errorCode ? { code: errorCode, message: err || '' } : err;
     const effectiveErr = isNoSpeech
-      ? (hasCodedNoSpeech ? formatVoiceError(bridge, '', errorCode) : tr(bridge, 'voiceNoSpeech'))
-      : ((err || errorCode) ? formatVoiceError(bridge, err, errorCode) : '');
+      ? (hasCodedNoSpeech ? formatVoiceError({ code: errorCode, message: '' }, { bridge: bridge }) : tr(bridge, 'voiceNoSpeech'))
+      : ((err || errorCode) ? formatVoiceError(errInput, { bridge: bridge }) : '');
     if (effectiveErr) {
       const partial = trimmedText;
       const hasRecovery = !!(cachePath || (audio && audio.base64));
@@ -1711,7 +1790,11 @@
         jobs.delete(id);
         dropInflight(id);
         hideRescuePill(id);
-        toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
+        if (isNoSpeech) {
+          toast(bridge, noSpeechKey, null, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
+        } else {
+          toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, ERROR_TOAST_MS * 2, voiceSettingsToastOpts(bridge));
+        }
         return;
       }
       const nextAnchor = partial ? (partial + '\n\n' + rescueAnchor) : rescueAnchor;
@@ -1734,7 +1817,11 @@
       const failMsg = isNoSpeech ? effectiveErr : tr(bridge, 'voiceTranscribeFailed', { error: effectiveErr });
       const shown = showRescuePill(bridge, id, tabId, rescueAnchor, failMsg);
       if (!shown) {
-        toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+        if (isNoSpeech) {
+          toast(bridge, noSpeechKey, null, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+        } else {
+          toast(bridge, 'voiceTranscribeFailed', { error: effectiveErr }, (failedJob && failedJob.meeting) ? ERROR_TOAST_MS * 2 : undefined, voiceSettingsToastOpts(bridge));
+        }
       }
     } else {
       // A plain dictation whose second stage failed keeps the transcript. A spoken rewrite has nothing
@@ -1831,7 +1918,7 @@
         dropInflight(id);
         jobs.delete(id);
       } catch (e) {
-        toast(bridge, 'voiceKeepFailed', { error: String((e && e.message) || e) });
+        toast(bridge, 'voiceKeepFailed', { error: formatVoiceError(e, { bridge: bridge }) });
       }
       return;
     }
@@ -1847,7 +1934,7 @@
         dropInflight(id);
         clearCacheEntry(id);
       } catch (e) {
-        toast(bridge, 'voiceDiscardFailed', { error: String((e && e.message) || e) });
+        toast(bridge, 'voiceDiscardFailed', { error: formatVoiceError(e, { bridge: bridge }) });
       }
     }
   }
@@ -1926,7 +2013,7 @@
       resolveVoiceConfig: resolveVoiceConfig, requestConfigJSON: requestConfigJSON, chooseMimeType: chooseMimeType,
       micErrorKey: micErrorKey, watchdogMs: watchdogMs, RMS_THRESHOLD: RMS_THRESHOLD,
       checkSpeechPreflight: checkSpeechPreflight, hasCloudCredentials: hasCloudCredentials,
-      formatPreflightSetupMessage: formatPreflightSetupMessage
+      formatPreflightSetupMessage: formatPreflightSetupMessage, formatVoiceError: formatVoiceError
     },
     handleEditorClick: handleEditorClick,
     handleKeydown: handleKeydown
@@ -1950,6 +2037,7 @@
       configJSON: configJSON,
       checkSpeechPreflight: checkSpeechPreflight,
       formatPreflightSetupMessage: formatPreflightSetupMessage,
+      formatVoiceError: formatVoiceError,
       hasCloudCredentials: hasCloudCredentials,
       onStateChange: onStateChange,
       notifyState: notifyState,

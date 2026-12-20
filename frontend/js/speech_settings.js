@@ -28,6 +28,10 @@
       title: 'speechCatalogRuntimeSpeechTitle',
       note: 'speechCatalogRuntimeSpeechNote'
     },
+    'speech-runtime-macos-arm64': {
+      title: 'speechCatalogRuntimeSpeechMacTitle',
+      note: 'speechCatalogRuntimeSpeechMacNote'
+    },
     'speech-runtime-v0.10.1-win-x64': {
       title: 'speechCatalogRuntimeSpeechTitle',
       note: 'speechCatalogRuntimeSpeechNote'
@@ -155,10 +159,43 @@
   let refreshTimer = null;
   let bound = false;
   let loaded = false;
+  const UI_WHISPER_KEYS = new Set([
+    'model', 'modelPath', 'customUrl', 'customSha256', 'language',
+    'threads', 'prompt', 'cloudFallback', 'diarize', 'enhance', 'timestamps'
+  ]);
+  const OBSOLETE_WHISPER_KEYS = new Set(['streaming']);
+
+  function clonePlain(val) {
+    if (val === null || typeof val !== 'object') return val;
+    try { return JSON.parse(JSON.stringify(val)); } catch (_) { return val; }
+  }
+
+  function extractExtraWhisper(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+    Object.keys(raw).forEach((k) => {
+      if (UI_WHISPER_KEYS.has(k) || OBSOLETE_WHISPER_KEYS.has(k)) return;
+      if (raw[k] !== undefined) out[k] = clonePlain(raw[k]);
+    });
+    return out;
+  }
+
+  function rawWhisperOfConfig(voice, key) {
+    const VP = global.VoiceProfiles;
+    if (VP && typeof VP.resolve === 'function') {
+      const r = VP.resolve(voice, key);
+      return (r && r.whisper && typeof r.whisper === 'object' && !Array.isArray(r.whisper)) ? r.whisper : {};
+    }
+    const prof = voice && voice[key] && typeof voice[key] === 'object' ? voice[key] : null;
+    if (prof && prof.whisper && typeof prof.whisper === 'object' && !Array.isArray(prof.whisper)) return prof.whisper;
+    return (voice && voice.whisper && typeof voice.whisper === 'object' && !Array.isArray(voice.whisper)) ? voice.whisper : {};
+  }
+
   // The saved model id of each profile, used until its <select> has been filled from the backend's catalog (and kept when there is no
   // backend at all, so saving never wipes it).
   const savedModel = { realtime: '', batch: '' };
   const savedThreads = { realtime: 0, batch: 0 };
+  const savedExtraWhisper = { realtime: {}, batch: {} };
   const installs = { runtime: null, 'model-rt': null, 'model-bt': null };
   const pendingRemovals = {};
 
@@ -232,6 +269,7 @@
       set('cfg-speech-model-sha' + p.sfx, w.customSha256);
       savedModel[p.key] = w.model;
       savedThreads[p.key] = w.threads;
+      savedExtraWhisper[p.key] = extractExtraWhisper(rawWhisperOfConfig(voice, p.key));
       const sel = $('cfg-speech-model' + p.sfx);
       if (sel && sel.options && sel.options.length > 0) {
         const known = Array.from(sel.options).some((o) => o.value === w.model);
@@ -282,8 +320,8 @@
       const oldWhisper = (old.whisper && typeof old.whisper === 'object' && !Array.isArray(old.whisper))
         ? old.whisper
         : ((config.voice.whisper && typeof config.voice.whisper === 'object' && !Array.isArray(config.voice.whisper)) ? config.voice.whisper : {});
-      const mergedWhisper = Object.assign({}, oldWhisper, ui.whisper);
-      delete mergedWhisper.streaming;
+      const mergedWhisper = Object.assign({}, clonePlain(savedExtraWhisper[p.key]), oldWhisper, ui.whisper);
+      OBSOLETE_WHISPER_KEYS.forEach((k) => { delete mergedWhisper[k]; });
       next[p.key] = Object.assign({}, old, { engine: ui.engine, whisper: mergedWhisper });
     });
     const VP = global.VoiceProfiles;
@@ -1011,7 +1049,7 @@
     updatePanelVisibility();
   }
 
-  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, catalogTitle, catalogNote, PROFILES };
+  const api = { init, load, save, reset, refresh, onInstallEvent, removePart, executeRemovePart, formatSize, percent, normalizeWhisper, normalizeEngine, catalogTitle, catalogNote, PROFILES, CATALOG_I18N_KEYS };
   global.SpeechSettings = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
