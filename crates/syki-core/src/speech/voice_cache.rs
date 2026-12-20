@@ -1,0 +1,374 @@
+//! Voice cache directory management, audio MIME sniffing, and path confinement.
+
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use chrono::Local;
+use serde::{Deserialize, Serialize};
+
+use crate::speech::temp_file::TempFileGuard;
+use crate::storage::atomic::write_atomic_bytes;
+
+static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Metadata for a cached audio recording in `voice-cache/`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceCacheEntry {
+    pub path: String,
+    pub filename: String,
+    pub timestamp: String,
+    pub size_str: String,
+    pub size_bytes: u64,
+    pub kind: String,
+    pub kept: bool,
+}
+
+pub fn speech_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("speech")
+}
+
+pub fn voice_cache_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("voice-cache")
+}
+
+pub fn audio_ext_for_mime(mime_type: &str) -> &'static str {
+    if mime_type.contains("wav") {
+        "wav"
+    } else if mime_type.contains("ogg") {
+        "ogg"
+    } else if mime_type.contains("m4a") || mime_type.contains("mp4") {
+        "m4a"
+    } else {
+        "webm"
+    }
+}
+
+pub fn sniff_audio_mime(bytes: &[u8], path: Option<&Path>) -> &'static str {
+    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        return "audio/mp4";
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
+        return "audio/ogg";
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return "audio/wav";
+    }
+    if let Some(ext) = path.and_then(|p| p.extension()).and_then(|e| e.to_str()) {
+        match ext.to_ascii_lowercase().as_str() {
+            "wav" => return "audio/wav",
+            "ogg" => return "audio/ogg",
+            "m4a" | "mp4" => return "audio/mp4",
+            _ => {}
+        }
+    }
+    "audio/webm"
+}
+
+pub fn format_byte_size(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.1} MB", (bytes as f64) / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{} KB", bytes / 1024)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// Formats a cache entry timestamp from its filename (`voice-YYYYMMDD-HHMMSS...` or
+/// `YYYY-MM-DD-HHMMSS...`), falling back to file modification time or current local time.
+pub fn format_cache_timestamp(name: &str, meta: Option<&std::fs::Metadata>) -> String {
+    if let Some(rest) = name.strip_prefix("voice-") {
+        if rest.len() >= 15 && rest.as_bytes()[8] == b'-' {
+            let d = &rest[0..8];
+            let t = &rest[9..15];
+            if d.bytes().all(|b| b.is_ascii_digit()) && t.bytes().all(|b| b.is_ascii_digit()) {
+                return format!(
+                    "{}/{}/{} {}:{}:{}",
+                    &d[0..4],
+                    &d[4..6],
+                    &d[6..8],
+                    &t[0..2],
+                    &t[2..4],
+                    &t[4..6]
+                );
+            }
+        }
+    }
+    if name.len() >= 17
+        && name.as_bytes()[4] == b'-'
+        && name.as_bytes()[7] == b'-'
+        && name.as_bytes()[10] == b'-'
+    {
+        let y = &name[0..4];
+        let m = &name[5..7];
+        let d = &name[8..10];
+        let t = &name[11..17];
+        if [y, m, d, t]
+            .iter()
+            .all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return format!("{y}/{m}/{d} {}:{}:{}", &t[0..2], &t[2..4], &t[4..6]);
+        }
+    }
+    if let Some(m) = meta {
+        if let Ok(modified) = m.modified() {
+            let dt: chrono::DateTime<Local> = modified.into();
+            return dt.format("%Y/%m/%d %H:%M:%S").to_string();
+        }
+    }
+    Local::now().format("%Y/%m/%d %H:%M:%S").to_string()
+}
+
+/// Writes decoded audio bytes to a process-unique temporary file guarded by `TempFileGuard`.
+pub fn save_audio_bytes_to_temp(bytes: &[u8], mime_type: &str) -> Result<TempFileGuard, String> {
+    let ext = audio_ext_for_mime(mime_type);
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
+    let path = std::env::temp_dir().join(format!("syki-voice-tmp-{pid}-{stamp}-{seq}.{ext}"));
+    write_atomic_bytes(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(TempFileGuard::new(path))
+}
+
+/// Writes decoded audio bytes into `voice_cache_dir(data_dir)` atomically.
+pub fn save_audio_bytes_to_cache(
+    data_dir: &Path,
+    bytes: &[u8],
+    mime_type: &str,
+) -> Result<PathBuf, String> {
+    let ext = audio_ext_for_mime(mime_type);
+    let dir = voice_cache_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
+    let path = dir.join(format!("voice-{stamp}.{ext}"));
+    write_atomic_bytes(&path, bytes).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+/// Lists cached audio files in `voice_cache_dir(data_dir)` plus any optional `(subdir, kind)`
+/// pairs (e.g. `&[("meetings", "meeting")]` on Windows), sorted newest-first.
+pub fn list_voice_caches(data_dir: &Path, extra_subdirs: &[(&str, &str)]) -> Vec<VoiceCacheEntry> {
+    let dir = voice_cache_dir(data_dir);
+    let mut out = Vec::new();
+    let scan = |target_dir: &Path, kind: &str, out: &mut Vec<VoiceCacheEntry>| {
+        let Ok(rd) = std::fs::read_dir(target_dir) else {
+            return;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "wav" | "webm" | "ogg" | "m4a" | "mp4"
+            ) {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            if size_bytes == 0 {
+                continue;
+            }
+            let filename = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string();
+            let timestamp = format_cache_timestamp(&filename, meta.as_ref());
+            let size_str = format_byte_size(size_bytes);
+            let kept = p.with_extension("kept").exists();
+            out.push(VoiceCacheEntry {
+                path: p.to_string_lossy().into_owned(),
+                filename,
+                timestamp,
+                size_str,
+                size_bytes,
+                kind: kind.to_string(),
+                kept,
+            });
+        }
+    };
+    scan(&dir, "voice", &mut out);
+    for &(subdir, kind) in extra_subdirs {
+        let sub_path = dir.join(subdir);
+        if sub_path.is_dir() {
+            scan(&sub_path, kind, &mut out);
+        }
+    }
+    out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+    out
+}
+
+/// Optional platform-specific path validator (e.g. Win32 UNC/device path check).
+pub type PathValidator<'a> = &'a dyn Fn(&Path) -> Result<(), String>;
+
+/// Validates that `cache_path` is confined inside canonical `voice_cache_dir(data_dir)`
+/// (including subdirectories such as `meetings`).
+///
+/// Accepts an optional platform-specific `path_validator` (e.g. Win32 UNC/device path check).
+/// For missing files, resolves the parent directory canonically and requires a single
+/// `Component::Normal` filename inside the canonical cache directory so callers such as
+/// `discard_voice_cache` can safely handle already-removed files while rejecting escapes.
+pub fn resolve_confined_voice_cache_path(
+    data_dir: &Path,
+    cache_path: &Path,
+    path_validator: Option<PathValidator<'_>>,
+) -> Result<PathBuf, String> {
+    if let Some(validate) = path_validator {
+        validate(cache_path)?;
+    }
+    let cache_dir = voice_cache_dir(data_dir);
+    let canon_cache_dir = std::fs::canonicalize(&cache_dir)
+        .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
+
+    match std::fs::canonicalize(cache_path) {
+        Ok(canon_path) => {
+            if canon_path.starts_with(&canon_cache_dir) && canon_path != canon_cache_dir {
+                Ok(canon_path)
+            } else {
+                Err("voice cache path is outside the voice cache directory".to_string())
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let Some(Component::Normal(file_name)) = cache_path.components().next_back() else {
+                return Err("voice cache path is outside the voice cache directory".to_string());
+            };
+            let Some(parent) = cache_path.parent() else {
+                return Err("voice cache path is outside the voice cache directory".to_string());
+            };
+            let canon_parent = std::fs::canonicalize(parent)
+                .map_err(|_| "voice cache path is outside the voice cache directory".to_string())?;
+            if canon_parent.starts_with(&canon_cache_dir) {
+                Ok(canon_parent.join(file_name))
+            } else {
+                Err("voice cache path is outside the voice cache directory".to_string())
+            }
+        }
+        Err(_) => Err("voice cache path is outside the voice cache directory".to_string()),
+    }
+}
+
+pub fn keep_voice_cache(
+    data_dir: &Path,
+    cache_path: &Path,
+    path_validator: Option<PathValidator<'_>>,
+) -> Result<(), String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path, path_validator)?;
+    if !confined.is_file() {
+        return Err("cache file not found".to_string());
+    }
+    write_atomic_bytes(&confined.with_extension("kept"), b"1").map_err(|e| e.to_string())
+}
+
+pub fn discard_voice_cache(
+    data_dir: &Path,
+    cache_path: &Path,
+    path_validator: Option<PathValidator<'_>>,
+) -> Result<(), String> {
+    let confined = resolve_confined_voice_cache_path(data_dir, cache_path, path_validator)?;
+    if confined.is_dir() {
+        return Err("voice cache path is a directory".to_string());
+    }
+    if confined.exists() {
+        std::fs::remove_file(&confined).map_err(|e| e.to_string())?;
+    }
+    let kept = confined.with_extension("kept");
+    if kept.exists() {
+        let _ = std::fs::remove_file(kept);
+    }
+    Ok(())
+}
+
+pub fn discard_all_voice_caches(data_dir: &Path) -> Result<(), String> {
+    let dir = voice_cache_dir(data_dir);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_ext_and_sniff_mime_cover_magic_bytes_and_extensions() {
+        assert_eq!(audio_ext_for_mime("audio/wav"), "wav");
+        assert_eq!(audio_ext_for_mime("audio/ogg; codecs=opus"), "ogg");
+        assert_eq!(audio_ext_for_mime("audio/mp4"), "m4a");
+        assert_eq!(audio_ext_for_mime("audio/m4a"), "m4a");
+        assert_eq!(audio_ext_for_mime("audio/webm"), "webm");
+
+        assert_eq!(
+            sniff_audio_mime(b"\x00\x00\x00\x20ftypisom", None),
+            "audio/mp4"
+        );
+        assert_eq!(sniff_audio_mime(b"OggS\x00\x02", None), "audio/ogg");
+        assert_eq!(
+            sniff_audio_mime(b"RIFF\x24\x00\x00\x00WAVE", None),
+            "audio/wav"
+        );
+        assert_eq!(
+            sniff_audio_mime(b"unknown", Some(Path::new("clip.m4a"))),
+            "audio/mp4"
+        );
+        assert_eq!(sniff_audio_mime(b"unknown", None), "audio/webm");
+    }
+
+    #[test]
+    fn format_byte_size_formats_b_kb_mb() {
+        assert_eq!(format_byte_size(512), "512 B");
+        assert_eq!(format_byte_size(2048), "2 KB");
+        assert_eq!(format_byte_size(3 * 1024 * 1024 / 2), "1.5 MB");
+    }
+
+    #[test]
+    fn list_keep_discard_and_confinement_enforce_cache_boundary() {
+        let dir = tempfile::tempdir().unwrap();
+        let saved = save_audio_bytes_to_cache(dir.path(), b"RIFF1234WAVE", "audio/wav").unwrap();
+        assert!(saved.is_file());
+
+        let meeting_dir = voice_cache_dir(dir.path()).join("meetings");
+        std::fs::create_dir_all(&meeting_dir).unwrap();
+        let meeting_file = meeting_dir.join("2026-12-20-101500.wav");
+        std::fs::write(&meeting_file, b"RIFF1234WAVE").unwrap();
+
+        keep_voice_cache(dir.path(), &saved, None).unwrap();
+
+        let mac_list = list_voice_caches(dir.path(), &[]);
+        assert_eq!(mac_list.len(), 1);
+        assert_eq!(mac_list[0].kind, "voice");
+        assert!(mac_list[0].kept);
+
+        let win_list = list_voice_caches(dir.path(), &[("meetings", "meeting")]);
+        assert_eq!(win_list.len(), 2);
+        assert!(win_list.iter().any(|e| e.kind == "meeting"));
+
+        // Outside path must be rejected.
+        let outside = dir.path().join("outside.wav");
+        std::fs::write(&outside, b"no").unwrap();
+        assert!(resolve_confined_voice_cache_path(dir.path(), &outside, None).is_err());
+        assert!(discard_voice_cache(dir.path(), &outside, None).is_err());
+        assert!(outside.is_file());
+
+        // Custom platform validator error propagates.
+        let reject_all = |_p: &Path| Err("platform rejected".to_string());
+        let err =
+            resolve_confined_voice_cache_path(dir.path(), &saved, Some(&reject_all)).unwrap_err();
+        assert_eq!(err, "platform rejected");
+
+        // Discard removes both audio file and .kept sidecar.
+        discard_voice_cache(dir.path(), &saved, None).unwrap();
+        assert!(!saved.exists());
+        assert!(!saved.with_extension("kept").exists());
+
+        // Already-deleted path inside cache dir is allowed to resolve and discard idempotently.
+        assert!(discard_voice_cache(dir.path(), &saved, None).is_ok());
+
+        discard_all_voice_caches(dir.path()).unwrap();
+        assert!(!voice_cache_dir(dir.path()).exists());
+    }
+}
