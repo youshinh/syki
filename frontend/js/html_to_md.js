@@ -662,8 +662,8 @@
   function hasStructure(html) {
     if (!html) return false;
     const s = String(html);
-    const re = new RegExp(STRUCTURE_SRC, 'gi');
     let multiCell = null;
+    const re = new RegExp(STRUCTURE_SRC, 'gi');
     let m;
     while ((m = re.exec(s))) {
       if (m[1].toLowerCase() === 'table') {

@@ -10,6 +10,8 @@
   'use strict';
 
   const IMAGE_WAIT_MS = 6000;
+  const DIAGRAM_WAIT_MS = 4000;
+  const DIAGRAM_POLL_MS = 50;
 
   // Resolves when every image of the pane has loaded (or failed), or after waitMs (IMAGE_WAIT_MS): a picture that never arrives does not
   // stop the printing.
@@ -25,6 +27,25 @@
     let timer = null;
     const timeout = new Promise(function (resolve) { timer = setTimeout(resolve, waitMs > 0 ? waitMs : IMAGE_WAIT_MS); });
     return Promise.race([loaded, timeout]).finally(function () { if (timer !== null) clearTimeout(timer); });
+  }
+
+  // Resolves when the pane has no diagram left to draw (a Mermaid block is a <pre><code class="language-mermaid"> until it is drawn
+  // or replaced with an error), or after waitMs (DIAGRAM_WAIT_MS): a diagram that never arrives does not stop the printing.
+  function diagramsReady(pane, waitMs) {
+    if (!pane || !pane.querySelectorAll('pre code.language-mermaid').length) return Promise.resolve();
+    const budget = waitMs > 0 ? waitMs : DIAGRAM_WAIT_MS;
+    const until = Date.now() + budget;
+    return new Promise(function (resolve) {
+      function check() {
+        const remaining = until - Date.now();
+        if (!pane.querySelectorAll('pre code.language-mermaid').length || remaining <= 0) {
+          resolve();
+          return;
+        }
+        setTimeout(check, Math.min(DIAGRAM_POLL_MS, remaining));
+      }
+      setTimeout(check, Math.min(DIAGRAM_POLL_MS, budget));
+    });
   }
 
   // Draws one diagram again in the light tone, in place. Returns what restore() needs, or null when it could not be done (the
@@ -46,7 +67,8 @@
   }
 
   // Gets the pane ready for paper and returns restore(). host.resetMermaid() puts Mermaid's own configuration back to the tone of the
-  // settings (it is called as soon as the light diagrams are drawn, not at restore()); host.imageWaitMs shortens the wait for images.
+  // settings (it is called as soon as the light diagrams are drawn, not at restore()); host.imageWaitMs and host.diagramWaitMs shorten
+  // the waits for images and pending Mermaid diagrams.
   async function prepare(pane, host) {
     if (global.ImageDraw) {
       if (typeof global.ImageDraw.exitActiveSession === 'function') {
@@ -56,7 +78,10 @@
         try { await global.ImageDraw.flushActiveDrawings(pane); } catch (e) { /* continue preparing print */ }
       }
     }
-    await imagesReady(pane, host && host.imageWaitMs);
+    await Promise.all([
+      imagesReady(pane, host && host.imageWaitMs),
+      diagramsReady(pane, host && host.diagramWaitMs)
+    ]);
     const cards = Array.prototype.slice.call(pane.querySelectorAll('pre.mermaid-card.tone-dark'));
     const done = [];
     if (cards.length && global.mermaid && global.MermaidTone) {
@@ -90,7 +115,7 @@
     };
   }
 
-  const api = { prepare: prepare, imagesReady: imagesReady };
+  const api = { prepare: prepare, imagesReady: imagesReady, diagramsReady: diagramsReady };
   global.PrintPreview = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);
