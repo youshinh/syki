@@ -3,7 +3,7 @@
 // an older version understands, and a colour of one's own is computed (and taken off again). Judged on the classes of <body> and the
 // custom properties, not on a picture. Nothing persists across a page load in this harness (the mock seeds the storage again), so
 // "the next start" is covered by tests/appearance_roundtrip_test.mjs and the real app.
-import { assert, click, lastSavedConfig, backendCalls, liveConfig, waitHidden, waitShown } from './lib.mjs';
+import { assert, click, lastSavedConfig, backendCalls, liveConfig, waitFocus, waitHidden, waitShown } from './lib.mjs';
 
 const body = (s) => s.ev(`({ cls: document.body.className, html: document.documentElement.className, bg: getComputedStyle(document.body).getPropertyValue('--bg-main').trim(),
   accent: getComputedStyle(document.body).getPropertyValue('--accent-color').trim(), inline: document.body.style.length,
@@ -15,6 +15,7 @@ const pick = (s, id, value) => s.ev(`(function () { var e = document.getElementB
 async function openSettings(s) {
   await s.key(',', { ctrl: true });
   await waitShown(s, 'settings-modal');
+  await waitFocus(s, 'tab-btn-general');
   await s.waitFor(`document.getElementById('cfg-look').getBoundingClientRect().width > 0`);
 }
 
