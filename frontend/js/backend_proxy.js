@@ -307,7 +307,7 @@
         if (typeof win.__onDroppedMedia === 'function') win.__onDroppedMedia(p.reqId, p.text, p.error);
         break;
       case 'voice:result':
-        if (typeof win.__onVoiceResult === 'function') win.__onVoiceResult(p.reqId, p.text, p.error, p.cachePath, p.refineErr);
+        if (typeof win.__onVoiceResult === 'function') win.__onVoiceResult(p.reqId, p.text, p.error, p.cachePath, p.refineErr, p.noSpeech);
         break;
       case 'speech:install':
         if (typeof win.__onSpeechInstall === 'function') win.__onSpeechInstall(p.reqId, p.state, p.done, p.total, p.message, p.code);
