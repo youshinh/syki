@@ -1126,7 +1126,7 @@ function makeFakeDom(lang) {
     '<h1 id="workspace-heading" class="visually-hidden"> must appear inside <main id="workspace">'
   );
 
-  // All 13 async status containers expose role="status" and aria-live="polite"
+  // All 11 async status containers expose role="status" and aria-live="polite"
   const liveRegionIds = [
     'inline-prompt-setup',
     'pii-filter-status',
@@ -1139,8 +1139,6 @@ function makeFakeDom(lang) {
     'speech-runtime-status',
     'sendto-status-badge',
     'sendto-result-hint',
-    'filetypes-status-badge',
-    'filetypes-result-hint',
   ];
   for (const id of liveRegionIds) {
     const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + id + '"[^>]*>', 'i');
@@ -1151,7 +1149,7 @@ function makeFakeDom(lang) {
   }
 
   // Short status badges also expose aria-atomic="true"
-  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge', 'filetypes-status-badge']) {
+  for (const badgeId of ['pii-filter-status', 'speech-model-status-rt', 'speech-model-status-bt', 'speech-runtime-status', 'sendto-status-badge']) {
     const tagRe = new RegExp('<[a-z]+\\b[^>]*\\bid="' + badgeId + '"[^>]*>', 'i');
     const m = combinedHtml.match(tagRe);
     assert.ok(m, 'Missing status badge #' + badgeId);

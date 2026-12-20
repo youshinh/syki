@@ -31,9 +31,6 @@
     'isSendToShortcutInstalled',
     'installSendToShortcut',
     'uninstallSendToShortcut',
-    'fileTypesStatus',
-    'registerFileTypes',
-    'unregisterFileTypes',
 
     // F01 Editor files, watch & dialogs
     'openFile',
