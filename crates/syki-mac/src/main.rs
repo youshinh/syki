@@ -10,6 +10,7 @@ fn main() {
     eprintln!("syki-mac is only supported on macOS.");
 }
 
+mod dialogs_mac;
 #[cfg(target_os = "macos")]
 mod pty_mac;
 #[cfg(target_os = "macos")]
@@ -17,12 +18,15 @@ mod speech_mac;
 
 #[cfg(target_os = "macos")]
 mod mac {
+    use crate::dialogs_mac;
     use crate::pty_mac;
     use crate::speech_mac;
     use std::borrow::Cow;
     use std::path::{Component, Path, PathBuf};
     use std::process::Command;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{mpsc, Arc, Mutex};
+
+    use muda::{Menu, PredefinedMenuItem, Submenu};
 
     use serde_json::{json, Value};
     use syki_core::rpc::{RpcRequest, RpcResponse, RuntimeEnv};
@@ -252,6 +256,10 @@ mod mac {
     enum UserEvent {
         EvalJs(String),
         WindowAction(WindowAction),
+        RunDialog {
+            request: dialogs_mac::DialogRequest,
+            reply: mpsc::SyncSender<Result<Option<PathBuf>, String>>,
+        },
     }
 
     enum WindowAction {
@@ -297,6 +305,25 @@ mod mac {
             if let Some(proxy) = &self.proxy {
                 let _ = proxy.send_event(UserEvent::WindowAction(action));
             }
+        }
+
+        fn ui_locale(&self) -> dialogs_mac::UiLocale {
+            dialogs_mac::UiLocale::load_from_data_dir(&self.env.data_dir)
+        }
+
+        fn run_dialog(
+            &self,
+            request: dialogs_mac::DialogRequest,
+        ) -> Result<Option<PathBuf>, String> {
+            let Some(proxy) = &self.proxy else {
+                return Err("dialog dispatch failed: event loop proxy unavailable".to_string());
+            };
+            let (tx, rx) = mpsc::sync_channel(1);
+            proxy
+                .send_event(UserEvent::RunDialog { request, reply: tx })
+                .map_err(|_| "dialog dispatch failed: event loop closed".to_string())?;
+            rx.recv()
+                .map_err(|_| "dialog dispatch failed: reply channel closed".to_string())?
         }
 
         fn speech_emit(&self) -> Option<speech_mac::EmitJs> {
@@ -452,27 +479,6 @@ mod mac {
             "encoding": decoded.encoding_name,
             "sig": sig,
         }))
-    }
-
-    fn osascript(script: &str) -> Option<String> {
-        let out = Command::new("osascript")
-            .arg("-e")
-            .arg(script)
-            .output()
-            .ok()?;
-        if !out.status.success() {
-            return None;
-        }
-        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if s.is_empty() {
-            None
-        } else {
-            Some(s)
-        }
-    }
-
-    fn escape_applescript_str(s: &str) -> String {
-        s.replace('\\', "\\\\").replace('"', "\\\"")
     }
 
     fn scan_folder_recursive(root: &Path, dir: &Path, out: &mut Vec<Value>, limit: usize) {
@@ -646,24 +652,37 @@ mod mac {
             }
 
             "openFile" => {
-                let script = r#"POSIX path of (choose file with prompt "Open note file")"#;
-                match osascript(script) {
-                    Some(p) => note_payload_from_path(Path::new(&p)),
-                    None => Ok(Value::Null),
-                }
+                let outcome = state.run_dialog(dialogs_mac::DialogRequest::OpenFile {
+                    locale: state.ui_locale(),
+                });
+                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                    note_payload_from_path(&path)
+                });
             }
             "openFolder" => {
-                let script = r#"POSIX path of (choose folder with prompt "Open folder")"#;
-                Ok(osascript(script).map(Value::String).unwrap_or(Value::Null))
+                let start_dir = dialogs_mac::parse_open_folder_start_dir(params);
+                let outcome = state.run_dialog(dialogs_mac::DialogRequest::OpenFolder {
+                    locale: state.ui_locale(),
+                    start_dir,
+                });
+                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                    Ok(Value::String(path.to_string_lossy().into_owned()))
+                });
             }
             "pickFilePath" => {
-                let prompt = escape_applescript_str(&param_str(params, 0));
-                let script = if prompt.is_empty() {
-                    r#"POSIX path of (choose file)"#.to_string()
+                let prompt = param_str(params, 0);
+                let prompt = if prompt.trim().is_empty() {
+                    None
                 } else {
-                    format!(r#"POSIX path of (choose file with prompt "{prompt}")"#)
+                    Some(prompt)
                 };
-                Ok(osascript(&script).map(Value::String).unwrap_or(Value::Null))
+                let outcome = state.run_dialog(dialogs_mac::DialogRequest::PickFilePath {
+                    locale: state.ui_locale(),
+                    prompt,
+                });
+                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                    Ok(Value::String(path.to_string_lossy().into_owned()))
+                });
             }
             "scanFolderFiles" => {
                 let dir_str = param_str(params, 0);
@@ -715,18 +734,19 @@ mod mac {
                 save_note_checked(&path_str, &content, &encoding, &expected_sig)
             }
             "saveFileAs" => {
-                let suggested = escape_applescript_str(&param_str(params, 0));
-                let content = param_str(params, 1);
-                let encoding = param_str(params, 2);
-                let script = if suggested.is_empty() {
-                    r#"POSIX path of (choose file name default name "Untitled.md")"#.to_string()
-                } else {
-                    format!(r#"POSIX path of (choose file name default name "{suggested}")"#)
-                };
-                match osascript(&script) {
-                    Some(path_str) => save_note_checked(&path_str, &content, &encoding, ""),
-                    None => Ok(Value::Null),
-                }
+                let parsed = dialogs_mac::parse_save_file_as_params(params);
+                let outcome = state.run_dialog(dialogs_mac::DialogRequest::SaveFileAs {
+                    locale: state.ui_locale(),
+                    suggested_path: parsed.suggested_path,
+                });
+                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                    save_note_checked(
+                        &path.to_string_lossy(),
+                        &parsed.content,
+                        &parsed.encoding,
+                        "",
+                    )
+                });
             }
             "createNoteInFolder" => {
                 let folder = param_str(params, 0);
@@ -747,17 +767,15 @@ mod mac {
                 }
             }
             "exportPlainTextAs" => {
-                let suggested = escape_applescript_str(&param_str(params, 0));
-                let content = param_str(params, 1);
-                let script = if suggested.is_empty() {
-                    r#"POSIX path of (choose file name default name "export.txt")"#.to_string()
-                } else {
-                    format!(r#"POSIX path of (choose file name default name "{suggested}")"#)
-                };
-                match osascript(&script) {
-                    Some(path_str) => save_note_checked(&path_str, &content, "UTF-8", ""),
-                    None => Ok(Value::Null),
-                }
+                let parsed = dialogs_mac::parse_export_plain_text_params(params);
+                let outcome = state.run_dialog(dialogs_mac::DialogRequest::ExportPlainTextAs {
+                    locale: state.ui_locale(),
+                    suggested_path: parsed.suggested_path,
+                });
+                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                    let plain_text = syki_core::plain_text::strip_markdown(&parsed.content);
+                    save_note_checked(&path.to_string_lossy(), &plain_text, &parsed.encoding, "")
+                });
             }
 
             "watchActiveFile" | "unwatchActiveFile" => Ok(json!(true)),
@@ -1023,8 +1041,12 @@ mod mac {
                 params, 0
             )))),
             "ptyPickFolder" => {
-                let script = r#"POSIX path of (choose folder with prompt "Choose working folder")"#;
-                Ok(osascript(script).map(Value::String).unwrap_or(Value::Null))
+                let outcome = state.run_dialog(dialogs_mac::DialogRequest::PtyPickFolder {
+                    locale: state.ui_locale(),
+                });
+                return dialogs_mac::map_dialog_result(id, outcome, |path| {
+                    Ok(Value::String(path.to_string_lossy().into_owned()))
+                });
             }
             "ptyStart" => {
                 let preset = param_str(params, 0);
@@ -1117,6 +1139,41 @@ mod mac {
             .ok()
     }
 
+    fn init_macos_menu_bar() -> Result<Menu, muda::Error> {
+        let app_menu = Submenu::with_items(
+            "syki",
+            true,
+            &[
+                &PredefinedMenuItem::about(None, None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::hide(None),
+                &PredefinedMenuItem::hide_others(None),
+                &PredefinedMenuItem::show_all(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::quit(None),
+            ],
+        )?;
+
+        let edit_menu = Submenu::with_items(
+            "Edit",
+            true,
+            &[
+                &PredefinedMenuItem::undo(None),
+                &PredefinedMenuItem::redo(None),
+                &PredefinedMenuItem::separator(),
+                &PredefinedMenuItem::cut(None),
+                &PredefinedMenuItem::copy(None),
+                &PredefinedMenuItem::paste(None),
+                &PredefinedMenuItem::select_all(None),
+            ],
+        )?;
+
+        let menu_bar = Menu::new();
+        menu_bar.append_items(&[&app_menu, &edit_menu])?;
+        menu_bar.init_for_nsapp();
+        Ok(menu_bar)
+    }
+
     pub fn run() {
         let start_instant = std::time::Instant::now();
         let e2e_mode = std::env::var("SYKI_E2E_TEST").as_deref() == Ok("1");
@@ -1128,6 +1185,14 @@ mod mac {
             .with_inner_size(tao::dpi::LogicalSize::new(1280.0, 820.0))
             .build(&event_loop)
             .expect("failed to create macOS window");
+
+        let menu_bar = match init_macos_menu_bar() {
+            Ok(menu) => Some(menu),
+            Err(err) => {
+                eprintln!("[syki-mac] failed to initialize macOS menu bar: {err}");
+                None
+            }
+        };
 
         let env = resolve_mac_runtime_env();
         let frontend_dir = find_frontend_dir();
@@ -1213,10 +1278,15 @@ mod mac {
 
         let e2e_exit_for_loop = Arc::clone(&e2e_exit_code);
         event_loop.run(move |event, _, control_flow| {
+            let _keep_menu_bar = &menu_bar;
             *control_flow = ControlFlow::Wait;
             match event {
                 Event::UserEvent(UserEvent::EvalJs(js)) => {
                     let _ = webview.evaluate_script(&js);
+                }
+                Event::UserEvent(UserEvent::RunDialog { request, reply }) => {
+                    let result = dialogs_mac::run_dialog(&window, request);
+                    let _ = reply.send(result);
                 }
                 Event::UserEvent(UserEvent::WindowAction(action)) => match action {
                     WindowAction::Minimize => window.set_minimized(true),
@@ -1451,6 +1521,32 @@ mod mac {
             );
             let unknown = call(&state, "totallyUnknownMethod", json!([]));
             assert!(!unknown.ok);
+        }
+
+        #[test]
+        fn rpc_file_dialogs_return_coded_error_when_proxy_unavailable() {
+            let tmp = TempDirGuard::new("dialog-err");
+            let state = make_state(tmp.path());
+
+            for (method, params) in [
+                ("openFile", json!([])),
+                ("openFolder", json!([])),
+                ("pickFilePath", json!(["Select file"])),
+                ("saveFileAs", json!(["# body", "UTF-8", "draft.md"])),
+                ("exportPlainTextAs", json!(["# body", "UTF-8", "draft.txt"])),
+                ("ptyPickFolder", json!([])),
+            ] {
+                let resp = call(&state, method, params);
+                assert!(!resp.ok, "{method} should fail without event loop proxy");
+                let detail = resp
+                    .result
+                    .unwrap_or_else(|| panic!("{method} should include structured error detail"));
+                assert_eq!(
+                    detail["code"],
+                    dialogs_mac::FILE_DIALOG_FAILED_CODE,
+                    "{method} should return FILE_DIALOG_FAILED"
+                );
+            }
         }
     }
 }
