@@ -648,11 +648,6 @@ steps:
   );
 
   // build-macos job and scripts/build_mac.sh enforce --locked, [workspace.package] version parity, and Info.plist verification.
-  const buildMacosMatch = /^  build-macos:\r?\n([\s\S]*?)(?=\r?\n  [a-z0-9-]+:|(?![\s\S]))/m.exec(
-    preWriteBlock
-  );
-  assert.ok(buildMacosMatch, 'ci.yml must define build-macos job');
-  const buildMacosBlock = buildMacosMatch[1];
   assert.match(
     buildMacosBlock,
     /bash scripts\/build_mac\.sh --version "\$\{VER\}"/,
@@ -706,7 +701,10 @@ steps:
     /Version mismatch:/,
     'scripts/build_mac.sh must reject mismatched --version values'
   );
-  const bashSyntax = spawnSync('bash', ['-n', macScriptPath], { encoding: 'utf8' });
+  const bashSyntax = spawnSync('bash', ['-n', 'scripts/build_mac.sh'], {
+    cwd: REPO_ROOT,
+    encoding: 'utf8',
+  });
   if (!(bashSyntax.error && bashSyntax.error.code === 'ENOENT' && process.platform === 'win32')) {
     assert.equal(
       bashSyntax.error,
