@@ -186,11 +186,29 @@
     const isLocalFn = deps.isLocal || (global.LlmError && global.LlmError.isLocal) || null;
 
     let pop = null;
+    let popCtrl = null;
     let parts = null; // the popover's parts, once built
-    let open = false;
     let predict = { state: 'ok', message: '' };
     let view = null;
     let lastKey = '';
+
+    function resolveA11y() {
+      if (win && win.A11y && typeof win.A11y.bindPopover === 'function') return win.A11y;
+      if (global && global.A11y && typeof global.A11y.bindPopover === 'function') return global.A11y;
+      if (typeof require === 'function') {
+        const prevA11y = global ? global.A11y : undefined;
+        try {
+          return require('./a11y.js');
+        } catch (_) { /* ignore */ } finally {
+          if (global && prevA11y !== undefined) global.A11y = prevA11y;
+        }
+      }
+      return null;
+    }
+
+    function isOpen() {
+      return !!(popCtrl && popCtrl.isOpen());
+    }
 
     function state() {
       const dl = typeof deps.getDownload === 'function' ? deps.getDownload() : null;
@@ -218,7 +236,7 @@
       const isDownloading = view.level === 'downloading';
       const pctKey = isDownloading ? String(st.pct) : '';
       const piiKey = view.pii || '';
-      const key = [view.level, view.labelKey, label, title, ariaLabel, piiKey, open, predict.state === 'busy', pctKey].join('|');
+      const key = [view.level, view.labelKey, label, title, ariaLabel, piiKey, isOpen(), predict.state === 'busy', pctKey].join('|');
       if (key !== lastKey) {
         lastKey = key;
         setText(trigger, label);
@@ -239,7 +257,7 @@
         // Not set up or downloading: a click opens Settings or Ask Bar progress, so it is a plain button; otherwise it opens the popover.
         if (view.opensSettings || view.opensDownload) trigger.removeAttribute('aria-haspopup');
         else setAttr(trigger, 'aria-haspopup', 'dialog');
-        setAttr(trigger, 'aria-expanded', open ? 'true' : 'false');
+        setAttr(trigger, 'aria-expanded', isOpen() ? 'true' : 'false');
       }
       return st;
     }
@@ -353,10 +371,33 @@
         close({ focus: false });
         if (typeof actions.openHistory === 'function') actions.openHistory();
       });
-      pop.addEventListener('keydown', onPopKey);
-      pop.addEventListener('focusout', onFocusOut);
 
       parts = { body: body, label: label, chip: chip, prediction: prediction, voice: voice, pii: pii, error: error, pausedBox: pausedBox, pausedText: pausedText, pausedBtn: pausedBtn, settings: settings, historyBtn: historyBtn };
+
+      const a11y = resolveA11y();
+      if (a11y && typeof a11y.bindPopover === 'function') {
+        popCtrl = a11y.bindPopover({
+          trigger: trigger,
+          popover: pop,
+          doc: doc,
+          win: win,
+          arrowKeys: true,
+          bindTriggerClick: false,
+          onOpen: function () {
+            registerWithLayout();
+            const layout = getBottomLayout();
+            if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen(POP_ID);
+            drawPop();
+          },
+          position: position,
+          onClose: function () {
+            lastKey = '';
+            drawItem();
+            const layout = getBottomLayout();
+            if (layout && typeof layout.notifyClose === 'function') layout.notifyClose(POP_ID);
+          }
+        });
+      }
     }
 
     function drawSwitch(row, on, name, hintText) {
@@ -409,54 +450,10 @@
       }
     }
 
-    function controls() {
-      if (!pop) return [];
-      return Array.prototype.filter.call(pop.querySelectorAll('button'), function (b) {
-        return !b.disabled && !b.classList.contains('hidden');
-      });
-    }
-
-    function onPopKey(e) {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        close({ focus: true });
-        return;
-      }
-      const isTab = e.key === 'Tab';
-      if (!isTab && e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
-      const list = controls();
-      const at = list.indexOf(doc.activeElement);
-      const delta = isTab ? (e.shiftKey ? -1 : 1) : (e.key === 'ArrowDown' ? 1 : -1);
-      const next = nextIndex(list.length, at, delta);
-      if (next >= 0 && list[next]) {
-        e.preventDefault();
-        list[next].focus();
-      }
-    }
-
-    // Focus moved to something outside the popover (Tab cannot: it wraps; a click on another control can).
-    function onFocusOut(e) {
-      const to = e.relatedTarget;
-      if (!open || !to) return; // a click on plain background or the window losing focus: the press handler decides
-      if (pop.contains(to) || to === trigger) return;
-      close({ focus: false });
-    }
-
-    // A press anywhere else closes it (the press itself still goes through). The trigger toggles on its own.
-    function onDocPress(e) {
-      const target = e.target;
-      if (!open || !target) return;
-      if ((pop && pop.contains(target)) || trigger.contains(target)) return;
-      close({ focus: false });
-    }
-
-    // Esc from anywhere while it is open (focus may be back in the note after a click), before the note's own Esc handling.
-    function onDocKey(e) {
-      if (e.key !== 'Escape' || !open) return;
-      e.preventDefault();
-      e.stopPropagation();
-      close({ focus: doc.activeElement === doc.body || (pop && pop.contains(doc.activeElement)) });
+    function getBottomLayout() {
+      if (_platform && typeof _platform.getBottomLayout === 'function') return _platform.getBottomLayout(win);
+      const ov = (win && win.ChromeOverlay) || global.ChromeOverlay;
+      return ov && ov.bottomLayout ? ov.bottomLayout : null;
     }
 
     function registerWithLayout() {
@@ -466,7 +463,7 @@
         priority: 20,
         group: 'right-popover',
         getEl: function () { return pop; },
-        isOpen: function () { return open; },
+        isOpen: isOpen,
         close: function () { close({ focus: false }); },
         baseBottom: function (liveBottom) {
           if (!win || !trigger || typeof trigger.getBoundingClientRect !== 'function') {
@@ -477,10 +474,6 @@
           return box.bottom;
         }
       });
-    }
-
-    function onResize() {
-      if (open) position();
     }
 
     function position() {
@@ -496,7 +489,7 @@
     }
 
     function openPop() {
-      if (open) return;
+      if (isOpen()) return;
       const st = state();
       if (st.kind === 'downloading') {
         if (deps.actions && typeof deps.actions.openDownloadProgress === 'function') deps.actions.openDownloadProgress(st.downloadKind);
@@ -507,38 +500,20 @@
         return;
       }
       if (!pop) build();
-      registerWithLayout();
-      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
-      if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen(POP_ID);
-      drawPop();
-      pop.classList.remove('hidden');
-      open = true;
-      position();
-      lastKey = '';
-      drawItem();
-      doc.addEventListener('pointerdown', onDocPress, true);
-      doc.addEventListener('keydown', onDocKey, true);
-      if (win && win.addEventListener) win.addEventListener('resize', onResize);
-      const first = controls()[0];
-      if (first) first.focus();
+      if (popCtrl) {
+        popCtrl.open();
+        lastKey = '';
+        drawItem();
+      }
     }
 
     function close(opts) {
-      if (!open) return;
-      open = false;
-      if (pop) pop.classList.add('hidden');
-      doc.removeEventListener('pointerdown', onDocPress, true);
-      doc.removeEventListener('keydown', onDocKey, true);
-      if (win && win.removeEventListener) win.removeEventListener('resize', onResize);
-      lastKey = '';
-      drawItem();
-      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
-      if (layout && typeof layout.notifyClose === 'function') layout.notifyClose(POP_ID);
-      if (opts && opts.focus && trigger.focus) trigger.focus();
+      if (popCtrl) popCtrl.close(opts);
     }
 
-    trigger.addEventListener('click', function () {
-      if (open) close({ focus: true });
+    trigger.addEventListener('click', function (e) {
+      if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+      if (isOpen()) close({ focus: true });
       else openPop();
     });
 
@@ -546,13 +521,13 @@
       // Redraw from the config: the label, and the popover if it has been built.
       refresh: function () {
         const st = drawItem();
-        if (open && (st.kind === 'unset' || st.kind === 'downloading')) close({ focus: false });
+        if (isOpen() && (st.kind === 'unset' || st.kind === 'downloading')) close({ focus: false });
         drawPop();
       },
       open: openPop,
       close: close,
-      toggle: function () { if (open) close({ focus: true }); else openPop(); },
-      isOpen: function () { return open; },
+      toggle: function () { if (isOpen()) close({ focus: true }); else openPop(); },
+      isOpen: isOpen,
       // The last text prediction: 'busy' while a request is out, 'error' with a message, 'paused' when held by PII ask mode, 'ok' otherwise.
       setPredict: function (stateName, message) {
         const nextState = (stateName === 'busy' || stateName === 'error' || stateName === 'paused') ? stateName : 'ok';

@@ -193,7 +193,7 @@ function harness(opts = {}) {
   const selected = [];
   const observers = [];
   function FakeRO(cb) { this.cb = cb; this.targets = []; observers.push(this); this.observe = (t) => this.targets.push(t); }
-  const labels = { allTabsTitle: 'All tabs', allTabsHead: 'Tabs', allTabsUnsaved: 'Unsaved changes', allTabsHint: 'hint' };
+  const labels = { allTabsTitle: 'All tabs', allTabsHead: 'Tabs', allTabsUnsaved: 'Unsaved changes' };
   const controller = TO.create({
     doc, win, ResizeObserver: opts.noObserver ? undefined : FakeRO,
     strips: opts.two
@@ -379,6 +379,7 @@ check('the list opens on the button: rows for every tab, the open one marked, un
   assert.strictEqual(h.doc.activeElement, rows, 'the keyboard goes to the list');
   assert.strictEqual(h.allBtn.attrs['aria-expanded'], 'true');
   assert.strictEqual(panel.children[0].children[1].textContent, '12', 'the count chip');
+  assert.ok(!panel.children.some((c) => c.classList.contains('tab-list-hint') || c.classList.contains('scraps-search-hint')), 'popover omits the static navigation hint footer');
   assert.strictEqual(rows.children[4].classList.contains('is-cursor'), true, 'the highlight starts on the open tab');
   assert.ok(rows.children[4].scrolledIntoView >= 1, 'and is scrolled into view');
 });
