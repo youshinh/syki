@@ -11,4 +11,6 @@ serde_json.workspace = true
 chrono.workspace = true
 tao = "0.33"
 wry = "0.51"
+muda = { version = "0.22", default-features = false }
+rfd = { version = "0.18", default-features = false }
 libc = "0.2.191"
