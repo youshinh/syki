@@ -539,6 +539,273 @@ function buildHarness(options = {}) {
     );
   }
 
+  // 8. Cross-note anchor navigation, already-open note focus, stale jump cancellation,
+  // missing heading notice, missing file error toast (no openExternal), blocked executable toast,
+  // and non-note local file routing via openPath.
+  {
+    function buildFullPreviewHarness(opts = {}) {
+      const listeners = new Map();
+      function makePane(id) {
+        return {
+          id,
+          scrollTop: 250,
+          scrollCalls: [],
+          scrollTo(scrollOpts) {
+            this.scrollCalls.push(scrollOpts);
+            if (scrollOpts && typeof scrollOpts.top === 'number') this.scrollTop = scrollOpts.top;
+          },
+          addEventListener(type, fn) {
+            listeners.set(id + ':' + type, fn);
+          }
+        };
+      }
+      const previewPane = makePane('preview-pane');
+      const secondaryPreviewPane = makePane('secondary-preview-pane');
+
+      const calls = [];
+      const toasts = [];
+      const anchorCalls = [];
+      const tabs = (opts.tabs || [
+        { id: 'tab-index', title: 'index.md', path: 'C:\\notes\\index.md', content: '# Index' }
+      ]).map((t) => ({ ...t }));
+
+      let activeTabId = opts.activeTabId || tabs[0].id;
+      let secondaryTabId = opts.secondaryTabId || tabs[0].id;
+      let isPreviewMode = opts.isPreviewMode !== undefined ? opts.isPreviewMode : true;
+      let secondaryViewMode = opts.secondaryViewMode || 'preview';
+      let primaryRenderDeferred = null;
+      let secondaryRenderDeferred = null;
+
+      function makeDeferred() {
+        let resolve;
+        const promise = new Promise((r) => { resolve = r; });
+        return { promise, resolve };
+      }
+
+      const I18N = {
+        fanchorOpenFailed: 'Could not open the file: {error}',
+        errCodeFileNotFound: 'File not found.',
+        previewAnchorNotFound: 'Heading #{anchor} was not found'
+      };
+
+      const ctx = vm.createContext({
+        window: {
+          FileAnchor: global.FileAnchor,
+          backend: {
+            readFileByPath: async (p) => {
+              calls.push({ fn: 'readFileByPath', args: [p] });
+              if (opts.onReadFile) return opts.onReadFile(p);
+              return { title: p.split(/[\\/]/).pop(), content: '# Target\n\n## Section', path: p, encoding: 'UTF-8' };
+            },
+            openPath: async (p, dir) => {
+              calls.push({ fn: 'openPath', args: [p, dir] });
+              if (opts.onOpenPath) return opts.onOpenPath(p, dir);
+            },
+            openExternal: (url) => {
+              calls.push({ fn: 'openExternal', args: [url] });
+            }
+          },
+          open: (url) => {
+            calls.push({ fn: 'window.open', args: [url] });
+          }
+        },
+        previewPane,
+        secondaryPreviewPane,
+        activeTabId,
+        secondaryTabId,
+        isPreviewMode,
+        secondaryViewMode,
+        lastPrimaryPreviewRenderPromise: Promise.resolve(),
+        lastSecondaryPreviewRenderPromise: Promise.resolve(),
+        getTab: (id) => tabs.find((tab) => tab.id === id) || null,
+        getActiveTab: () => tabs.find((tab) => tab.id === ctx.activeTabId) || null,
+        createTab: (title, content, filePath, encoding) => {
+          calls.push({ fn: 'createTab', args: [title, filePath] });
+          let tab = tabs.find((existing) => existing.path === filePath);
+          if (!tab) {
+            tab = { id: 'tab_' + (tabs.length + 1), title, content, path: filePath, encoding };
+            tabs.push(tab);
+          }
+          ctx.activeTabId = tab.id;
+          ctx.secondaryTabId = tab.id;
+          if (opts.deferRender) {
+            primaryRenderDeferred = makeDeferred();
+            secondaryRenderDeferred = makeDeferred();
+            ctx.lastPrimaryPreviewRenderPromise = primaryRenderDeferred.promise;
+            ctx.lastSecondaryPreviewRenderPromise = secondaryRenderDeferred.promise;
+          } else {
+            ctx.lastPrimaryPreviewRenderPromise = Promise.resolve();
+            ctx.lastSecondaryPreviewRenderPromise = Promise.resolve();
+          }
+          return tab;
+        },
+        scrollPreviewToAnchor: (pane, targetId, scrollOpts) => {
+          anchorCalls.push({ paneId: pane && pane.id, targetId, opts: scrollOpts ? { ...scrollOpts } : scrollOpts });
+          if (opts.anchorFound === false) return false;
+          return true;
+        },
+        t: (key, params) => {
+          let str = I18N[key] || key;
+          if (params) {
+            for (const [k, v] of Object.entries(params)) {
+              str = str.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v));
+            }
+          }
+          return str;
+        },
+        showMessage: (msg, duration, msgOpts) => {
+          toasts.push({ msg, duration, opts: msgOpts ? { ...msgOpts } : msgOpts });
+        },
+        console
+      });
+
+      vm.runInContext(handlerBlock, ctx, { filename: 'app.js (full preview link handler)' });
+
+      async function clickLink(href, paneId = 'preview-pane') {
+        const handler = listeners.get(paneId + ':click');
+        assert.strictEqual(typeof handler, 'function');
+        const linkEl = { href, getAttribute: (name) => (name === 'href' ? href : null) };
+        await handler({
+          preventDefault() {},
+          target: { closest: (sel) => (sel === 'a' ? linkEl : null) }
+        });
+      }
+
+      return {
+        ctx,
+        calls,
+        toasts,
+        anchorCalls,
+        previewPane,
+        secondaryPreviewPane,
+        clickLink,
+        resolvePrimaryRender: () => primaryRenderDeferred && primaryRenderDeferred.resolve(),
+        resolveSecondaryRender: () => secondaryRenderDeferred && secondaryRenderDeferred.resolve()
+      };
+    }
+
+    // 8a. Cross-note links with #fragment and ?query#fragment in both preview panes
+    for (const paneId of ['preview-pane', 'secondary-preview-pane']) {
+      const h = buildFullPreviewHarness();
+      const cases = [
+        ['other.md#section', 'C:\\notes\\other.md', 'section'],
+        ['./sub/note.md#section', 'C:\\notes\\.\\sub\\note.md', 'section'],
+        ['other.md?view=1#section', 'C:\\notes\\other.md', 'section'],
+        ['file:///Users/alice/notes/doc.md#details', '/Users/alice/notes/doc.md', 'details'],
+        ['file:///C:/notes/my%20note.md#my%20heading', 'C:/notes/my note.md', 'my heading']
+      ];
+      for (const [href, expectedPath, expectedAnchor] of cases) {
+        h.calls.length = 0;
+        h.anchorCalls.length = 0;
+        h.ctx.activeTabId = 'tab-index';
+        h.ctx.secondaryTabId = 'tab-index';
+        await h.clickLink(href, paneId);
+        assert.deepStrictEqual(
+          h.calls.filter((c) => c.fn === 'readFileByPath'),
+          [{ fn: 'readFileByPath', args: [expectedPath] }],
+          `${paneId}: ${href} must strip query/fragment before readFileByPath`
+        );
+        assert.deepStrictEqual(h.anchorCalls, [
+          { paneId, targetId: expectedAnchor, opts: { smooth: false, focusTarget: true } }
+        ]);
+      }
+    }
+
+    // 8b. Already-open note with #section focuses that tab and scrolls to #section
+    {
+      const h = buildFullPreviewHarness({
+        tabs: [
+          { id: 'tab-index', title: 'index.md', path: 'C:\\notes\\index.md', content: '# Index' },
+          { id: 'tab-other', title: 'other.md', path: 'C:\\notes\\other.md', content: '# Other\n\n## Section' }
+        ]
+      });
+      await h.clickLink('other.md#section', 'preview-pane');
+      assert.strictEqual(h.ctx.activeTabId, 'tab-other');
+      assert.deepStrictEqual(h.anchorCalls, [
+        { paneId: 'preview-pane', targetId: 'section', opts: { smooth: false, focusTarget: true } }
+      ]);
+    }
+
+    // 8c. Waits for render promise and cancels stale anchor jump if user switches tabs first
+    {
+      const h = buildFullPreviewHarness({ deferRender: true });
+      const pendingClick = h.clickLink('other.md#details', 'preview-pane');
+      await new Promise((r) => setImmediate(r));
+      assert.strictEqual(h.anchorCalls.length, 0, 'must wait for preview render before calling scrollPreviewToAnchor');
+      // User switches back to index tab before render completes
+      h.ctx.activeTabId = 'tab-index';
+      h.resolvePrimaryRender();
+      await pendingClick;
+      assert.strictEqual(h.anchorCalls.length, 0, 'stale anchor jump must be cancelled after tab switch');
+    }
+
+    // 8d. Missing #fragment heading keeps note open at top and shows localized notice
+    {
+      const h = buildFullPreviewHarness({ anchorFound: false });
+      h.previewPane.scrollTop = 400;
+      await h.clickLink('other.md#missing-heading', 'preview-pane');
+      assert.strictEqual(h.previewPane.scrollTop, 0, 'pane must scroll to top when target heading is missing');
+      assert.strictEqual(h.toasts.length, 1);
+      assert.strictEqual(h.toasts[0].msg, 'Heading #missing-heading was not found');
+    }
+
+    // 8e. Missing local .md file does NOT call openExternal and shows important localized toast
+    for (const mode of ['reject', 'empty']) {
+      const h = buildFullPreviewHarness({
+        onReadFile: async () => {
+          if (mode === 'reject') throw new Error('ENOENT: no such file');
+          return null;
+        }
+      });
+      await h.clickLink('missing.md#intro', 'preview-pane');
+      assert.strictEqual(h.calls.some((c) => c.fn === 'openExternal'), false, 'openExternal must never be called for missing local files');
+      assert.strictEqual(h.toasts.length, 1);
+      assert.strictEqual(h.toasts[0].duration, 4000);
+      assert.deepStrictEqual(h.toasts[0].opts, { important: true });
+      assert.ok(h.toasts[0].msg.startsWith('Could not open the file: '), `unexpected toast: ${h.toasts[0].msg}`);
+    }
+
+    // 8f. Unsafe path and blocked executable extension in preview are blocked with important localized toast
+    {
+      const h = buildFullPreviewHarness();
+      for (const badHref of ['//127.0.0.1/share/doc.md', './payload.exe', './script.ps1#sec']) {
+        h.calls.length = 0;
+        h.toasts.length = 0;
+        await h.clickLink(badHref, 'preview-pane');
+        assert.strictEqual(h.calls.length, 0, `no backend calls allowed for ${badHref}`);
+        assert.strictEqual(h.toasts.length, 1);
+        assert.strictEqual(h.toasts[0].duration, 4000);
+        assert.deepStrictEqual(h.toasts[0].opts, { important: true });
+        assert.ok(h.toasts[0].msg.startsWith('Could not open the file: '));
+      }
+    }
+
+    // 8g. Safe non-note local file routes through openPath(cleanPath, noteDir) and reports OS errors
+    {
+      const h = buildFullPreviewHarness({
+        tabs: [
+          { id: 'tab-a', title: 'a.md', path: 'C:\\notes\\primary\\a.md' },
+          { id: 'tab-b', title: 'b.md', path: 'C:\\notes\\secondary\\b.md' }
+        ],
+        activeTabId: 'tab-a',
+        secondaryTabId: 'tab-b'
+      });
+      await h.clickLink('./report.pdf#page=2', 'secondary-preview-pane');
+      assert.deepStrictEqual(h.calls, [{ fn: 'openPath', args: ['./report.pdf', 'C:\\notes\\secondary'] }]);
+      assert.strictEqual(h.toasts.length, 0);
+
+      const hErr = buildFullPreviewHarness({
+        onOpenPath: async () => { throw new Error('OS open failed'); }
+      });
+      await hErr.clickLink('./photo.png', 'preview-pane');
+      assert.strictEqual(hErr.calls.some((c) => c.fn === 'openExternal'), false);
+      assert.strictEqual(hErr.toasts.length, 1);
+      assert.strictEqual(hErr.toasts[0].duration, 4000);
+      assert.deepStrictEqual(hErr.toasts[0].opts, { important: true });
+      assert.strictEqual(hErr.toasts[0].msg, 'Could not open the file: OS open failed');
+    }
+  }
+
   console.log('preview_link_safety_test.js: all assertions passed');
 })().catch((err) => {
   console.error(err);

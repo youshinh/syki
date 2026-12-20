@@ -996,6 +996,7 @@
     fanchorHintLocal: "{mod}+クリックで開く / Alt+クリックで場所を表示",
     fanchorHintRemote: "{mod}+クリックでブラウザで開く",
     fanchorImagePreviewAlt: "画像プレビュー",
+    previewAnchorNotFound: "見出し #{anchor} が見つかりませんでした",
 
     // General Tab
     lookLabel: "見た目:",

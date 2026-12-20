@@ -995,6 +995,7 @@
     fanchorHintLocal: "{mod}+click to open / Alt+click to show its location",
     fanchorHintRemote: "{mod}+click to open in the browser",
     fanchorImagePreviewAlt: "Image preview",
+    previewAnchorNotFound: "Heading #{anchor} was not found",
 
     // General Tab
     lookLabel: "Look:",
