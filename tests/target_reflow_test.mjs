@@ -428,4 +428,27 @@ assert.match(
   'modals.css must pin #settings-modal .modal-footer.settings-modal-footer as a compact sticky footer below 420px height'
 );
 
+// 17. PII settings dictionary remove button and confirm preview toggle target sizes (WCAG 2.2 SC 2.5.8 / C42)
+assert.ok(
+  !/\.pii-dict-item-remove\s*\{[^}]*(?:width:\s*18px|height:\s*18px)/s.test(cleanStyle),
+  '.pii-dict-item-remove must not clamp width or height to 18px'
+);
+assert.match(
+  cleanStyle,
+  /\.pii-dict-item-remove\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  '.pii-dict-item-remove must set width, height, min-width, and min-height to var(--target-min)'
+);
+assert.match(
+  cleanModals,
+  /#btn-pii-confirm-preview-toggle\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
+  'modals.css #btn-pii-confirm-preview-toggle must set min-width and min-height to var(--target-min)'
+);
+const piiConfirmModalHtml = readFileSync(path.join(repoRoot, 'frontend/partials/pii-confirm-modal.html'), 'utf8');
+const previewToggleTag = piiConfirmModalHtml.match(/<button\b[^>]*id="btn-pii-confirm-preview-toggle"[^>]*>/);
+assert.ok(previewToggleTag, 'pii-confirm-modal.html must contain #btn-pii-confirm-preview-toggle');
+assert.ok(
+  !/\bstyle\s*=/i.test(previewToggleTag[0]),
+  '#btn-pii-confirm-preview-toggle must not use an inline style attribute that overrides min target height'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
