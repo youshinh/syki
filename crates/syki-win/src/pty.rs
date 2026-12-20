@@ -8,7 +8,7 @@ use std::os::windows::io::{FromRawHandle, IntoRawHandle};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64::engine::general_purpose::STANDARD;
@@ -36,14 +36,16 @@ use windows::Win32::System::Pipes::{
 };
 use windows::Win32::System::Threading::{
     CreateEventW, CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
-    InitializeProcThreadAttributeList, SetEvent, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForMultipleObjects, WaitForSingleObject, EXTENDED_STARTUPINFO_PRESENT, INFINITE,
+    InitializeProcThreadAttributeList, ResumeThread, SetEvent, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForMultipleObjects, WaitForSingleObject, CREATE_SUSPENDED,
+    EXTENDED_STARTUPINFO_PRESENT, INFINITE,
     LPPROC_THREAD_ATTRIBUTE_LIST, PROCESS_INFORMATION, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
     STARTF_USESTDHANDLES, STARTUPINFOEXW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 
 use crate::rpc_dispatch::EventSender;
+use crate::win_job::ProcessJobGuard;
 
 const MAX_HISTORY_BYTES: usize = 256 * 1024;
 pub const MAX_RECENT_SESSIONS: usize = 20;
@@ -770,11 +772,9 @@ fn run_elevated_session_output_loop<R: Read>(
     reader: R,
     id: String,
     sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
-    recent_sessions: Arc<Mutex<Vec<RecentSessionEntry>>>,
-    recent_sessions_path: Option<PathBuf>,
     session: Arc<PtySession>,
     sender: Option<EventSender>,
-) {
+) -> bool {
     let mut framed = FramedElevatedOutputReader::new(reader);
     forward_pty_output(
         &mut framed,
@@ -784,24 +784,45 @@ fn run_elevated_session_output_loop<R: Read>(
     );
     let exit_code = framed.exit_code().unwrap_or(0);
     session.close_handles();
-    finalize_session_exit(
-        &id,
-        exit_code,
-        &sessions,
-        &recent_sessions,
-        recent_sessions_path.as_deref(),
-        &session,
-        sender,
-    );
+    let removed_current = remove_session_if_current(&sessions, &id, &session);
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "pty:exit".to_string(),
+            payload: json!({ "id": id, "code": exit_code, "error": "" }),
+        });
+    }
+    removed_current
+}
+
+fn run_elevated_session_lifecycle<R: Read>(
+    reader: R,
+    id: String,
+    sessions: Arc<Mutex<HashMap<String, Arc<PtySession>>>>,
+    recent_sessions: Arc<Mutex<Vec<RecentSessionEntry>>>,
+    recent_sessions_path: Option<PathBuf>,
+    session: Arc<PtySession>,
+    sender: Option<EventSender>,
+) {
+    if run_elevated_session_output_loop(reader, id, sessions, Arc::clone(&session), sender) {
+        upsert_recent_session_in_store(
+            &recent_sessions,
+            recent_sessions_path.as_deref(),
+            session.to_recent_entry("closed"),
+        );
+    }
 }
 
 struct LocalConPtyHandles {
     hpcon: Option<isize>,
     process_handle: Option<isize>,
+    job: Option<ProcessJobGuard>,
 }
 
 impl LocalConPtyHandles {
     fn close_all(&mut self) {
+        if let Some(job) = self.job.take() {
+            job.terminate(1);
+        }
         if let Some(hpcon) = self.hpcon.take() {
             unsafe {
                 ClosePseudoConsole(HPCON(hpcon));
@@ -978,6 +999,9 @@ impl PtySession {
                     let mut guard = handles
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if let Some(job) = guard.job.take() {
+                        job.terminate(1);
+                    }
                     if let Some(hproc) = guard.process_handle {
                         unsafe {
                             let _ = TerminateProcess(HANDLE(hproc as *mut _), 1);
@@ -1168,8 +1192,9 @@ impl PtyManager {
             );
         }
 
-        let (hpcon, proc_handle, writer, reader) =
-            spawn_conpty_process(preset, &work_dir, cols, rows)?;
+        let spawned = spawn_conpty_process(preset, &work_dir, cols, rows)?;
+        let proc_raw = spawned.process_handle.0 as isize;
+        let reader = spawned.reader;
         let history = Arc::new(Mutex::new(VecDeque::new()));
         let closed = Arc::new(AtomicBool::new(false));
         let lbl = if label.trim().is_empty() {
@@ -1187,10 +1212,11 @@ impl PtyManager {
             cli_session_id: cli_session_id.trim().to_string(),
             backend: PtyBackend::Local {
                 handles: Mutex::new(LocalConPtyHandles {
-                    hpcon: Some(hpcon.0),
-                    process_handle: Some(proc_handle.0 as isize),
+                    hpcon: Some(spawned.hpcon.0),
+                    process_handle: Some(proc_raw),
+                    job: spawned.job,
                 }),
-                writer: Mutex::new(writer),
+                writer: Mutex::new(spawned.writer),
             },
             history: Arc::clone(&history),
             closed: Arc::clone(&closed),
@@ -1212,7 +1238,6 @@ impl PtyManager {
         let recent_path_bg = self.recent_sessions_path.clone();
         let session_bg = Arc::clone(&session);
         let session_waiter = Arc::clone(&session);
-        let proc_raw = proc_handle.0 as isize;
 
         // Wait on the child process in a dedicated thread so that when the shell
         // exits naturally, we close HPCON (which flushes and closes ConPTY's
@@ -1422,46 +1447,7 @@ impl PtyManager {
         let auth_token = generate_token();
         let pid = std::process::id();
         let pipe_base = format!(r"\\.\pipe\syki-elev-pty-{pid}-{pipe_nonce}");
-        let in_pipe_name = format!("{pipe_base}-in");
-        let out_pipe_name = format!("{pipe_base}-out");
-
-        let pipe_sec = CurrentUserPipeSecurity::new()?;
-        let in_sa = pipe_sec.as_security_attributes();
-        let in_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(in_pipe_name.as_str()),
-                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&in_sa),
-            )
-        };
-        if in_h == INVALID_HANDLE_VALUE {
-            return Err("CreateNamedPipeW(in) failed".to_string());
-        }
-
-        let out_sa = pipe_sec.as_security_attributes();
-        let out_h = unsafe {
-            CreateNamedPipeW(
-                &HSTRING::from(out_pipe_name.as_str()),
-                PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
-                1,
-                65536,
-                65536,
-                0,
-                Some(&out_sa),
-            )
-        };
-        if out_h == INVALID_HANDLE_VALUE {
-            unsafe {
-                let _ = CloseHandle(in_h);
-            }
-            return Err("CreateNamedPipeW(out) failed".to_string());
-        }
+        let (mut ctrl_writer, mut reader) = create_elevated_pipe_pair(&pipe_base)?;
 
         let exe_path = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
         let args =
@@ -1473,10 +1459,6 @@ impl PtyManager {
         let res = unsafe { ShellExecuteW(None, w!("runas"), &exe_h, &args_h, &dir_h, SW_HIDE) };
         let code = res.0 as isize;
         if code <= 32 {
-            unsafe {
-                let _ = CloseHandle(in_h);
-                let _ = CloseHandle(out_h);
-            }
             if code == 5 || code == 1223 {
                 return Err("管理者権限での起動がキャンセルされました".to_string());
             }
@@ -1485,26 +1467,11 @@ impl PtyManager {
 
         // Wait for the elevated helper to connect to both pipes within a shared 15-second deadline.
         let deadline = Instant::now() + ELEVATED_PIPE_CONNECT_TIMEOUT;
-        let connected = connect_named_pipe_with_deadline(in_h, deadline)
-            .and_then(|()| connect_named_pipe_with_deadline(out_h, deadline));
-        if connected.is_err() {
-            unsafe {
-                let _ = CloseHandle(in_h);
-                let _ = CloseHandle(out_h);
-            }
-            return Err("管理者ターミナルヘルパーとの接続に失敗しました".to_string());
-        }
+        connect_named_pipe_with_deadline(ctrl_writer.raw(), deadline)
+            .and_then(|()| connect_named_pipe_with_deadline(reader.raw(), deadline))
+            .map_err(|_| "管理者ターミナルヘルパーとの接続に失敗しました".to_string())?;
 
-        if let Err(err) = verify_elevated_pipe_client_pids(in_h, out_h) {
-            unsafe {
-                let _ = CloseHandle(in_h);
-                let _ = CloseHandle(out_h);
-            }
-            return Err(err);
-        }
-
-        let mut ctrl_writer = OverlappedPipeHandle::from_raw(in_h);
-        let mut reader = OverlappedPipeHandle::from_raw(out_h);
+        verify_elevated_pipe_client_pids(ctrl_writer.raw(), reader.raw())?;
 
         if verify_auth_handshake(&mut reader, &auth_token).is_err() {
             return Err("管理者ターミナルヘルパーの認証に失敗しました".to_string());
@@ -1552,7 +1519,7 @@ impl PtyManager {
         let session_bg = Arc::clone(&session);
 
         std::thread::spawn(move || {
-            run_elevated_session_output_loop(
+            run_elevated_session_lifecycle(
                 reader,
                 id_bg,
                 sessions_bg,
@@ -1572,116 +1539,299 @@ impl PtyManager {
     }
 }
 
+fn create_elevated_pipe_pair(
+    pipe_base: &str,
+) -> Result<(OverlappedPipeHandle, OverlappedPipeHandle), String> {
+    let in_pipe_name = format!("{pipe_base}-in");
+    let out_pipe_name = format!("{pipe_base}-out");
+
+    let pipe_sec = CurrentUserPipeSecurity::new()?;
+    let in_sa = pipe_sec.as_security_attributes();
+    let in_h = unsafe {
+        CreateNamedPipeW(
+            &HSTRING::from(in_pipe_name.as_str()),
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            65536,
+            65536,
+            0,
+            Some(&in_sa),
+        )
+    };
+    if in_h == INVALID_HANDLE_VALUE {
+        return Err("CreateNamedPipeW(in) failed".to_string());
+    }
+    let ctrl_writer = OverlappedPipeHandle::from_raw(in_h);
+
+    let out_sa = pipe_sec.as_security_attributes();
+    let out_h = unsafe {
+        CreateNamedPipeW(
+            &HSTRING::from(out_pipe_name.as_str()),
+            PIPE_ACCESS_INBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+            1,
+            65536,
+            65536,
+            0,
+            Some(&out_sa),
+        )
+    };
+    if out_h == INVALID_HANDLE_VALUE {
+        return Err("CreateNamedPipeW(out) failed".to_string());
+    }
+    let reader = OverlappedPipeHandle::from_raw(out_h);
+    Ok((ctrl_writer, reader))
+}
+
+struct OwnedHandle(Option<HANDLE>);
+
+impl OwnedHandle {
+    fn from_raw(handle: HANDLE) -> Self {
+        Self(Some(handle))
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0.expect("OwnedHandle already taken")
+    }
+
+    fn into_raw(mut self) -> HANDLE {
+        self.0.take().expect("OwnedHandle already taken")
+    }
+}
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            unsafe {
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+}
+
+struct OwnedPseudoConsole(Option<HPCON>);
+
+impl OwnedPseudoConsole {
+    fn from_raw(hpcon: HPCON) -> Self {
+        Self(Some(hpcon))
+    }
+
+    fn raw(&self) -> HPCON {
+        self.0.expect("OwnedPseudoConsole already taken")
+    }
+
+    fn into_raw(mut self) -> HPCON {
+        self.0.take().expect("OwnedPseudoConsole already taken")
+    }
+}
+
+impl Drop for OwnedPseudoConsole {
+    fn drop(&mut self) {
+        if let Some(hpcon) = self.0.take() {
+            unsafe {
+                ClosePseudoConsole(hpcon);
+            }
+        }
+    }
+}
+
+struct OwnedProcessGuard(Option<HANDLE>);
+
+impl OwnedProcessGuard {
+    fn from_raw(handle: HANDLE) -> Self {
+        Self(Some(handle))
+    }
+
+    fn raw(&self) -> HANDLE {
+        self.0.expect("OwnedProcessGuard already taken")
+    }
+
+    fn into_raw(mut self) -> HANDLE {
+        self.0.take().expect("OwnedProcessGuard already taken")
+    }
+}
+
+impl Drop for OwnedProcessGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            unsafe {
+                let _ = TerminateProcess(handle, 1);
+                let _ = CloseHandle(handle);
+            }
+        }
+    }
+}
+
+struct ProcThreadAttrList {
+    buf: Vec<u64>,
+}
+
+impl ProcThreadAttrList {
+    fn initialize(attribute_count: u32) -> Result<Self, String> {
+        let mut attr_size: usize = 0;
+        unsafe {
+            let _ =
+                InitializeProcThreadAttributeList(None, attribute_count, Some(0), &mut attr_size);
+        }
+        let mut buf = vec![0u64; attr_size.max(64).div_ceil(8)];
+        let attr_list = LPPROC_THREAD_ATTRIBUTE_LIST(buf.as_mut_ptr().cast());
+        unsafe {
+            InitializeProcThreadAttributeList(
+                Some(attr_list),
+                attribute_count,
+                Some(0),
+                &mut attr_size,
+            )
+            .map_err(|e| format!("InitializeProcThreadAttributeList failed: {e}"))?;
+        }
+        Ok(Self { buf })
+    }
+
+    fn as_raw(&mut self) -> LPPROC_THREAD_ATTRIBUTE_LIST {
+        LPPROC_THREAD_ATTRIBUTE_LIST(self.buf.as_mut_ptr().cast())
+    }
+
+    fn update_attribute(
+        &mut self,
+        attribute: usize,
+        value: *const std::ffi::c_void,
+        size: usize,
+    ) -> Result<(), String> {
+        let attr_list = self.as_raw();
+        unsafe {
+            UpdateProcThreadAttribute(attr_list, 0, attribute, Some(value), size, None, None)
+                .map_err(|e| format!("UpdateProcThreadAttribute failed: {e}"))
+        }
+    }
+}
+
+impl Drop for ProcThreadAttrList {
+    fn drop(&mut self) {
+        let attr_list = self.as_raw();
+        unsafe {
+            DeleteProcThreadAttributeList(attr_list);
+        }
+    }
+}
+
+struct SpawnedConPty {
+    hpcon: HPCON,
+    process_handle: HANDLE,
+    job: Option<ProcessJobGuard>,
+    writer: File,
+    reader: File,
+}
+
 fn spawn_conpty_process(
     preset: &str,
     work_dir: &Path,
     cols: u16,
     rows: u16,
-) -> Result<(HPCON, HANDLE, File, File), String> {
+) -> Result<SpawnedConPty, String> {
     let cmd_line = command_for_preset(preset);
+    spawn_conpty_process_with_command(&cmd_line, work_dir, cols, rows)
+}
 
-    let mut in_read = HANDLE::default();
-    let mut in_write = HANDLE::default();
-    let mut out_read = HANDLE::default();
-    let mut out_write = HANDLE::default();
-
+fn spawn_conpty_process_with_command(
+    cmd_line: &str,
+    work_dir: &Path,
+    cols: u16,
+    rows: u16,
+) -> Result<SpawnedConPty, String> {
+    let mut in_read_raw = HANDLE::default();
+    let mut in_write_raw = HANDLE::default();
     unsafe {
-        CreatePipe(&mut in_read, &mut in_write, None, 0)
+        CreatePipe(&mut in_read_raw, &mut in_write_raw, None, 0)
             .map_err(|e| format!("CreatePipe(in) failed: {e}"))?;
-        if let Err(e) = CreatePipe(&mut out_read, &mut out_write, None, 0) {
-            let _ = CloseHandle(in_read);
-            let _ = CloseHandle(in_write);
-            return Err(format!("CreatePipe(out) failed: {e}"));
-        }
     }
+    let in_read = OwnedHandle::from_raw(in_read_raw);
+    let in_write = OwnedHandle::from_raw(in_write_raw);
+
+    let mut out_read_raw = HANDLE::default();
+    let mut out_write_raw = HANDLE::default();
+    unsafe {
+        CreatePipe(&mut out_read_raw, &mut out_write_raw, None, 0)
+            .map_err(|e| format!("CreatePipe(out) failed: {e}"))?;
+    }
+    let out_read = OwnedHandle::from_raw(out_read_raw);
+    let out_write = OwnedHandle::from_raw(out_write_raw);
 
     let size = COORD {
         X: cols.max(10) as i16,
         Y: rows.max(4) as i16,
     };
-    let hpcon: HPCON = match unsafe { CreatePseudoConsole(size, in_read, out_write, 0) } {
-        Ok(h) => h,
-        Err(e) => {
-            unsafe {
-                let _ = CloseHandle(in_read);
-                let _ = CloseHandle(in_write);
-                let _ = CloseHandle(out_read);
-                let _ = CloseHandle(out_write);
-            }
-            return Err(format!("CreatePseudoConsole failed: {e}"));
-        }
-    };
+    let hpcon_raw = unsafe { CreatePseudoConsole(size, in_read.raw(), out_write.raw(), 0) }
+        .map_err(|e| format!("CreatePseudoConsole failed: {e}"))?;
+    let hpcon = OwnedPseudoConsole::from_raw(hpcon_raw);
 
-    unsafe {
-        let _ = CloseHandle(in_read);
-        let _ = CloseHandle(out_write);
-    }
+    // ConPTY duplicated its pipe ends; release the local duplicates immediately.
+    drop(in_read);
+    drop(out_write);
 
-    let mut attr_size: usize = 0;
-    unsafe {
-        let _ = InitializeProcThreadAttributeList(None, 1, Some(0), &mut attr_size);
-    }
-    let mut attr_buf = vec![0u64; attr_size.max(64).div_ceil(8)];
-    let attr_list = LPPROC_THREAD_ATTRIBUTE_LIST(attr_buf.as_mut_ptr() as *mut _);
-    unsafe {
-        InitializeProcThreadAttributeList(Some(attr_list), 1, Some(0), &mut attr_size)
-            .map_err(|e| format!("InitializeProcThreadAttributeList failed: {e}"))?;
-        UpdateProcThreadAttribute(
-            attr_list,
-            0,
-            PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
-            Some(hpcon.0 as *const _),
-            std::mem::size_of::<HPCON>(),
-            None,
-            None,
-        )
-        .map_err(|e| format!("UpdateProcThreadAttribute failed: {e}"))?;
-    }
+    let mut attr_list = ProcThreadAttrList::initialize(1)?;
+    attr_list.update_attribute(
+        PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE as usize,
+        hpcon.raw().0 as *const _,
+        std::mem::size_of::<HPCON>(),
+    )?;
 
     let mut si = STARTUPINFOEXW::default();
     si.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    si.lpAttributeList = attr_list;
+    si.lpAttributeList = attr_list.as_raw();
+
+    let job_candidate = ProcessJobGuard::new().ok();
 
     let mut cmd_utf16: Vec<u16> = cmd_line.encode_utf16().chain(std::iter::once(0)).collect();
     let cwd_h = HSTRING::from(work_dir.as_os_str());
     let mut pi = PROCESS_INFORMATION::default();
 
-    let created = unsafe {
+    unsafe {
         CreateProcessW(
             None,
             Some(PWSTR(cmd_utf16.as_mut_ptr())),
             None,
             None,
             false,
-            EXTENDED_STARTUPINFO_PRESENT,
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED,
             None,
             &cwd_h,
             &si.StartupInfo,
             &mut pi,
         )
-    };
-
-    unsafe {
-        DeleteProcThreadAttributeList(attr_list);
+        .map_err(|e| format!("CreateProcessW failed: {e}"))?;
     }
+    drop(attr_list);
 
-    if let Err(e) = created {
-        unsafe {
-            ClosePseudoConsole(hpcon);
-            let _ = CloseHandle(in_write);
-            let _ = CloseHandle(out_read);
-        }
-        return Err(format!("CreateProcessW failed: {e}"));
+    let proc_guard = OwnedProcessGuard::from_raw(pi.hProcess);
+    let thread_handle = OwnedHandle::from_raw(pi.hThread);
+
+    // Bind the suspended child to its dedicated Job Object before its first instruction
+    // runs so fast-spawning grandchildren cannot escape containment.
+    let job = job_candidate.and_then(|guard| {
+        guard
+            .assign_raw_handle(proc_guard.raw().0)
+            .ok()
+            .map(|()| guard)
+    });
+
+    let prev_suspend_count = unsafe { ResumeThread(thread_handle.raw()) };
+    if prev_suspend_count == u32::MAX {
+        let err = std::io::Error::last_os_error();
+        return Err(format!("ResumeThread failed: {err}"));
     }
+    drop(thread_handle);
 
-    unsafe {
-        let _ = CloseHandle(pi.hThread);
-    }
-
-    let writer = unsafe { File::from_raw_handle(in_write.0 as *mut _) };
-    let reader = unsafe { File::from_raw_handle(out_read.0 as *mut _) };
-    Ok((hpcon, pi.hProcess, writer, reader))
+    let writer = unsafe { File::from_raw_handle(in_write.into_raw().0 as *mut _) };
+    let reader = unsafe { File::from_raw_handle(out_read.into_raw().0 as *mut _) };
+    Ok(SpawnedConPty {
+        hpcon: hpcon.into_raw(),
+        process_handle: proc_guard.into_raw(),
+        job,
+        writer,
+        reader,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1847,11 +1997,12 @@ fn run_elevated_pty_helper_inner(
     }
 
     let work_dir = resolve_work_dir(dir);
-    let Ok((hpcon, proc_handle, mut pty_writer, mut pty_reader)) =
-        spawn_conpty_process(preset, &work_dir, cols, rows)
-    else {
+    let Ok(spawned) = spawn_conpty_process(preset, &work_dir, cols, rows) else {
         return 4;
     };
+    let proc_raw = spawned.process_handle.0 as isize;
+    let mut pty_writer = spawned.writer;
+    let mut pty_reader = spawned.reader;
 
     let Ok(stop_event) = OwnedEvent::new_manual_reset() else {
         unsafe {
@@ -1864,10 +2015,10 @@ fn run_elevated_pty_helper_inner(
     let stop_event = Arc::new(stop_event);
 
     let handles = Arc::new(Mutex::new(LocalConPtyHandles {
-        hpcon: Some(hpcon.0),
-        process_handle: Some(proc_handle.0 as isize),
+        hpcon: Some(spawned.hpcon.0),
+        process_handle: Some(proc_raw),
+        job: spawned.job,
     }));
-    let proc_raw = proc_handle.0 as isize;
 
     let handles_waiter = Arc::clone(&handles);
     let stop_event_waiter = Arc::clone(&stop_event);
@@ -1924,6 +2075,9 @@ fn run_elevated_pty_helper_inner(
         let mut guard = handles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(job) = guard.job.take() {
+            job.terminate(1);
+        }
         if let Some(hproc_raw) = guard.process_handle {
             unsafe {
                 let _ = TerminateProcess(HANDLE(hproc_raw as *mut _), 1);
@@ -1957,38 +2111,125 @@ fn resolve_work_dir(dir: &str) -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
-fn resolve_ps_exe() -> &'static str {
-    static PS_EXE: OnceLock<&'static str> = OnceLock::new();
-    PS_EXE.get_or_init(|| {
-        if let Ok(pf) = std::env::var("ProgramFiles") {
-            let pwsh = Path::new(&pf)
-                .join(concat!("Power", "Shell"))
-                .join("7")
-                .join("pwsh.exe");
-            if pwsh.is_file() {
-                return "pwsh.exe";
-            }
+fn path_env_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default()
+}
+
+fn find_exact_exe_in_dirs(exe_name: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
         }
-        if let Ok(path_var) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                if dir.join("pwsh.exe").is_file() {
-                    return "pwsh.exe";
-                }
-            }
+        let candidate = dir.join(exe_name);
+        if candidate.is_file() {
+            return Some(candidate);
         }
-        concat!("power", "shell.exe")
-    })
+    }
+    None
+}
+
+fn format_exe_arg(exe: &Path) -> String {
+    let raw = exe.to_string_lossy();
+    if raw.is_empty() || raw.chars().any(|c| c.is_whitespace() || c == '"') {
+        quote_windows_arg(&raw)
+    } else {
+        raw.into_owned()
+    }
+}
+
+fn resolve_ps_exe_in_env(
+    program_files: Option<&Path>,
+    system_root: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if let Some(pf) = program_files {
+        let pwsh = pf
+            .join(concat!("Power", "Shell"))
+            .join("7")
+            .join("pwsh.exe");
+        if pwsh.is_file() {
+            return Some(pwsh);
+        }
+    }
+    if let Some(pwsh) = find_exact_exe_in_dirs("pwsh.exe", path_dirs) {
+        return Some(pwsh);
+    }
+    if let Some(ps) = find_exact_exe_in_dirs(concat!("power", "shell.exe"), path_dirs) {
+        return Some(ps);
+    }
+    if let Some(sr) = system_root {
+        let ps = sr
+            .join("System32")
+            .join(concat!("WindowsPower", "Shell"))
+            .join("v1.0")
+            .join(concat!("power", "shell.exe"));
+        if ps.is_file() {
+            return Some(ps);
+        }
+    }
+    None
+}
+
+fn resolve_ps_exe_path() -> Option<PathBuf> {
+    let pf = std::env::var_os("ProgramFiles").map(PathBuf::from);
+    let sr = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let dirs = path_env_dirs();
+    resolve_ps_exe_in_env(pf.as_deref(), sr.as_deref(), &dirs)
+}
+
+fn resolve_ps_exe() -> PathBuf {
+    resolve_ps_exe_path().unwrap_or_else(|| PathBuf::from(concat!("power", "shell.exe")))
+}
+
+fn resolve_cmd_exe_in_env(
+    comspec: Option<&Path>,
+    system_root: Option<&Path>,
+    path_dirs: &[PathBuf],
+) -> Option<PathBuf> {
+    if find_exact_exe_in_dirs("cmd.exe", path_dirs).is_some() {
+        return Some(PathBuf::from("cmd.exe"));
+    }
+    if let Some(cs) = comspec {
+        if cs.is_file() {
+            return Some(cs.to_path_buf());
+        }
+    }
+    if let Some(sr) = system_root {
+        let cmd = sr.join("System32").join("cmd.exe");
+        if cmd.is_file() {
+            return Some(cmd);
+        }
+    }
+    None
+}
+
+fn resolve_cmd_exe_path() -> Option<PathBuf> {
+    let comspec = std::env::var_os("ComSpec").map(PathBuf::from);
+    let sr = std::env::var_os("SystemRoot").map(PathBuf::from);
+    let dirs = path_env_dirs();
+    resolve_cmd_exe_in_env(comspec.as_deref(), sr.as_deref(), &dirs)
+}
+
+fn resolve_cmd_exe() -> PathBuf {
+    resolve_cmd_exe_path().unwrap_or_else(|| PathBuf::from("cmd.exe"))
+}
+
+fn command_for_preset_with_shells(preset: &str, cmd_exe: &Path, ps_exe: &Path) -> String {
+    let cmd = format_exe_arg(cmd_exe);
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "cc" | "claude" | "claude-code" => format!("{cmd} /k claude"),
+        "codex" => format!("{cmd} /k codex"),
+        "agy" | "antigravity" => format!("{cmd} /k agy"),
+        "gemini" => format!("{cmd} /k gemini"),
+        "cmd" => cmd,
+        _ => format!("{} -NoLogo", format_exe_arg(ps_exe)),
+    }
 }
 
 fn command_for_preset(preset: &str) -> String {
-    match preset.trim().to_ascii_lowercase().as_str() {
-        "cc" | "claude" | "claude-code" => "cmd.exe /k claude".to_string(),
-        "codex" => "cmd.exe /k codex".to_string(),
-        "agy" | "antigravity" => "cmd.exe /k agy".to_string(),
-        "gemini" => "cmd.exe /k gemini".to_string(),
-        "cmd" => "cmd.exe".to_string(),
-        _ => format!("{} -NoLogo", resolve_ps_exe()),
-    }
+    command_for_preset_with_shells(preset, &resolve_cmd_exe(), &resolve_ps_exe())
 }
 
 fn has_command_in_dirs(cmd: &str, dirs: &[PathBuf], pathext: &[String]) -> bool {
@@ -2024,9 +2265,7 @@ fn has_command_in_dirs(cmd: &str, dirs: &[PathBuf], pathext: &[String]) -> bool 
 }
 
 fn is_command_on_path(cmd: &str) -> bool {
-    let dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).collect())
-        .unwrap_or_default();
+    let dirs = path_env_dirs();
     let pathext_raw =
         std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD;.PS1".to_string());
     let pathext: Vec<String> = pathext_raw
@@ -2038,48 +2277,11 @@ fn is_command_on_path(cmd: &str) -> bool {
 }
 
 fn is_ps_available() -> bool {
-    if is_command_on_path("pwsh.exe") || is_command_on_path(concat!("power", "shell.exe")) {
-        return true;
-    }
-    if let Ok(pf) = std::env::var("ProgramFiles") {
-        if Path::new(&pf)
-            .join(concat!("Power", "Shell"))
-            .join("7")
-            .join("pwsh.exe")
-            .is_file()
-        {
-            return true;
-        }
-    }
-    if let Ok(sr) = std::env::var("SystemRoot") {
-        if Path::new(&sr)
-            .join("System32")
-            .join(concat!("WindowsPower", "Shell"))
-            .join("v1.0")
-            .join(concat!("power", "shell.exe"))
-            .is_file()
-        {
-            return true;
-        }
-    }
-    false
+    resolve_ps_exe_path().is_some()
 }
 
 fn is_cmd_available() -> bool {
-    if let Ok(comspec) = std::env::var("ComSpec") {
-        if Path::new(&comspec).is_file() {
-            return true;
-        }
-    }
-    if is_command_on_path("cmd.exe") {
-        return true;
-    }
-    if let Ok(sr) = std::env::var("SystemRoot") {
-        if Path::new(&sr).join("System32").join("cmd.exe").is_file() {
-            return true;
-        }
-    }
-    false
+    resolve_cmd_exe_path().is_some()
 }
 
 pub fn available_presets() -> Value {
@@ -2333,6 +2535,10 @@ mod tests {
                     guard.process_handle.is_none(),
                     "expected process_handle to be cleared after teardown"
                 );
+                assert!(
+                    guard.job.is_none(),
+                    "expected Job Object guard to be cleared after teardown"
+                );
             }
             PtyBackend::ElevatedBridge { .. } => panic!("expected Local backend"),
         }
@@ -2585,6 +2791,7 @@ mod tests {
                 handles: Mutex::new(LocalConPtyHandles {
                     hpcon: None,
                     process_handle: None,
+                    job: None,
                 }),
                 writer: Mutex::new(file),
             },
@@ -2718,9 +2925,10 @@ mod tests {
         h
     }
 
-    fn spawn_test_elevated_bridge(
+    fn spawn_test_elevated_bridge_in_dir(
         prefix: &str,
         overlapped: bool,
+        dir: &str,
     ) -> (String, HANDLE, HANDLE, std::thread::JoinHandle<i32>) {
         let pipe_nonce = generate_token();
         let auth_token = generate_token();
@@ -2745,10 +2953,18 @@ mod tests {
         );
         let base_clone = pipe_base.clone();
         let auth_clone = auth_token.clone();
+        let dir_owned = dir.to_string();
         let helper = std::thread::spawn(move || {
-            run_elevated_pty_helper_inner(&base_clone, "cmd", ".", 80, 24, &auth_clone)
+            run_elevated_pty_helper_inner(&base_clone, "cmd", &dir_owned, 80, 24, &auth_clone)
         });
         (auth_token, in_h, out_h, helper)
+    }
+
+    fn spawn_test_elevated_bridge(
+        prefix: &str,
+        overlapped: bool,
+    ) -> (String, HANDLE, HANDLE, std::thread::JoinHandle<i32>) {
+        spawn_test_elevated_bridge_in_dir(prefix, overlapped, ".")
     }
 
     fn create_test_elevated_session(
@@ -4194,5 +4410,443 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    fn open_waitable_handles_for_pids(pids: &[u32]) -> Vec<OwnedHandle> {
+        use windows::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        };
+        pids.iter()
+            .filter_map(|&pid| {
+                unsafe {
+                    OpenProcess(
+                        PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+                        false,
+                        pid,
+                    )
+                }
+                .ok()
+                .map(OwnedHandle::from_raw)
+            })
+            .collect()
+    }
+
+    fn wait_for_job_pids(session: &PtySession, min_count: usize, timeout: Duration) -> Vec<u32> {
+        let deadline = Instant::now() + timeout;
+        let mut last = Vec::new();
+        while Instant::now() < deadline {
+            if let PtyBackend::Local { handles, .. } = &session.backend {
+                let guard = handles.lock().expect("pty handles mutex");
+                if let Some(job) = guard.job.as_ref() {
+                    if let Ok(pids) = job.process_ids() {
+                        if pids.len() >= min_count {
+                            return pids;
+                        }
+                        last = pids;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!(
+            "timed out waiting for at least {min_count} processes in Job Object; last pids={last:?}"
+        );
+    }
+
+    fn wait_for_file_locked(path: &Path, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if path.exists() && std::fs::remove_file(path).is_err() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("timed out waiting for grandchild to hold lock on {path:?}");
+    }
+
+    fn wait_for_file_removable(path: &Path, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if !path.exists() || std::fs::remove_file(path).is_ok() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("grandchild still holding lock on {path:?} after teardown");
+    }
+
+    #[test]
+    fn conpty_close_and_sleep_terminate_nested_grandchild_processes() {
+        for (session_id, use_sleep, expected_status) in [
+            ("job-close-pty", false, "closed"),
+            ("job-sleep-pty", true, "dormant"),
+        ] {
+            let mgr = PtyManager::new();
+            let (tx, rx) = mpsc::channel::<RpcEvent>();
+            mgr.start_session_with_size_and_guard(
+                session_id,
+                "cmd",
+                ".",
+                "Job Containment Test",
+                80,
+                24,
+                Some(Arc::new(move |ev| {
+                    let _ = tx.send(ev);
+                })),
+                None,
+            )
+            .expect("start ConPTY");
+
+            let session = mgr
+                .sessions
+                .lock()
+                .expect("pty sessions mutex")
+                .get(session_id)
+                .cloned()
+                .expect("session present");
+
+            std::thread::sleep(Duration::from_millis(300));
+            mgr.write(
+                session_id,
+                "start /b cmd /c \"ping -n 60 127.0.0.1 >nul\"\r\n",
+            )
+            .expect("spawn nested grandchild");
+
+            let pids = wait_for_job_pids(&session, 2, Duration::from_secs(6));
+            let proc_handles = open_waitable_handles_for_pids(&pids);
+            assert!(
+                proc_handles.len() >= 2,
+                "expected handles for shell and nested grandchild, got {}",
+                proc_handles.len()
+            );
+
+            if use_sleep {
+                assert!(mgr.sleep(session_id));
+            } else {
+                assert!(mgr.close(session_id));
+            }
+
+            for h in &proc_handles {
+                let status = unsafe { WaitForSingleObject(h.raw(), 5_000) };
+                assert_eq!(
+                    status, WAIT_OBJECT_0,
+                    "expected all contained processes to terminate promptly"
+                );
+            }
+
+            wait_for_pty_exit(&rx, session_id, Duration::from_secs(10));
+            assert_local_handles_cleared(&session);
+
+            let recent = mgr.recent_sessions();
+            let entry = recent
+                .iter()
+                .find(|e| e.id == session_id)
+                .expect("recent session recorded");
+            assert_eq!(entry.status, expected_status);
+        }
+    }
+
+    #[test]
+    fn conpty_suspended_spawn_captures_immediate_startup_grandchild() {
+        let tmp_dir = std::env::temp_dir();
+        let lock_name = format!("syki-startup-grandchild-{}.tmp", generate_token());
+        let lock_file = tmp_dir.join(&lock_name);
+        let cmd_line = format!(
+            "cmd.exe /c \"start /b ping -n 60 127.0.0.1 > {lock_name} & ping -n 60 127.0.0.1 >nul\""
+        );
+        let spawned = spawn_conpty_process_with_command(&cmd_line, &tmp_dir, 80, 24)
+            .expect("spawn immediate-grandchild ConPTY");
+        let job = spawned
+            .job
+            .expect("expected per-session ProcessJobGuard to be attached");
+
+        wait_for_file_locked(&lock_file, Duration::from_secs(6));
+        let pids = job.process_ids().expect("query job pids");
+        assert!(
+            pids.len() >= 2,
+            "expected shell and immediate grandchild in Job Object, got {pids:?}"
+        );
+        let proc_handles = open_waitable_handles_for_pids(&pids);
+
+        job.terminate(1);
+        drop(job);
+        unsafe {
+            ClosePseudoConsole(spawned.hpcon);
+            let _ = CloseHandle(spawned.process_handle);
+        }
+        drop(spawned.writer);
+        drop(spawned.reader);
+
+        for h in &proc_handles {
+            let status = unsafe { WaitForSingleObject(h.raw(), 5_000) };
+            assert_eq!(status, WAIT_OBJECT_0);
+        }
+        wait_for_file_removable(&lock_file, Duration::from_secs(5));
+    }
+
+    #[test]
+    fn elevated_helper_disconnect_and_close_terminate_nested_grandchildren() {
+        let tmp_dir = std::env::temp_dir();
+        let tmp_dir_str = tmp_dir.to_string_lossy().into_owned();
+        for send_close_frame in [false, true] {
+            let prefix = if send_close_frame {
+                "syki-test-elev-close-tree"
+            } else {
+                "syki-test-elev-drop-tree"
+            };
+            let lock_name = format!("{prefix}-{}.tmp", generate_token());
+            let lock_file = tmp_dir.join(&lock_name);
+            let (auth_token, in_h, out_h, helper) =
+                spawn_test_elevated_bridge_in_dir(prefix, true, &tmp_dir_str);
+
+            let deadline = Instant::now() + Duration::from_secs(10);
+            connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
+            connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
+
+            let mut ctrl_w = OverlappedPipeHandle::from_raw(in_h);
+            let mut data_r = OverlappedPipeHandle::from_raw(out_h);
+
+            verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
+            write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
+
+            std::thread::sleep(Duration::from_millis(300));
+            let cmd = format!("start \"\" /b cmd /c \"ping -n 60 127.0.0.1 > {lock_name}\"\r\n");
+            write_ctrl_frame(&mut ctrl_w, CTRL_TAG_STDIN, cmd.as_bytes()).expect("send stdin");
+
+            wait_for_file_locked(&lock_file, Duration::from_secs(6));
+
+            if send_close_frame {
+                let _ = write_ctrl_frame(&mut ctrl_w, CTRL_TAG_CLOSE, &[]);
+            }
+            drop(ctrl_w);
+            drop(data_r);
+
+            assert_eq!(helper.join().expect("helper thread panicked"), 0);
+            wait_for_file_removable(&lock_file, Duration::from_secs(5));
+        }
+    }
+
+    #[test]
+    fn startup_failure_paths_release_conpty_and_elevated_resources() {
+        // 1. ProcThreadAttrList must return Err on invalid attribute update and still clean up on Drop.
+        let mut attr_list = ProcThreadAttrList::initialize(1).expect("init attr list");
+        let attr_err = attr_list.update_attribute(0, std::ptr::null(), 0);
+        assert!(
+            attr_err.is_err(),
+            "expected invalid attribute update to fail"
+        );
+        drop(attr_list);
+
+        // 2. spawn_conpty_process_with_command failure at CreateProcessW must release all RAII guards.
+        let missing_cmd = format!(
+            r"C:\nonexistent-syki-dir-{}\missing-shell.exe",
+            generate_token()
+        );
+        let spawn_err = spawn_conpty_process_with_command(&missing_cmd, Path::new("."), 80, 24);
+        assert!(
+            spawn_err.is_err(),
+            "expected missing executable to fail CreateProcessW"
+        );
+
+        // 3. Administrator pipe pair dropped on connect timeout must release both handles so
+        //    FILE_FLAG_FIRST_PIPE_INSTANCE succeeds immediately on the same pipe names.
+        let pipe_base = format!(r"\\.\pipe\syki-test-pipe-cleanup-{}", generate_token());
+        {
+            let (ctrl_writer, _reader) =
+                create_elevated_pipe_pair(&pipe_base).expect("create initial pipe pair");
+            let err = connect_named_pipe_with_deadline(
+                ctrl_writer.raw(),
+                Instant::now() + Duration::from_millis(50),
+            );
+            assert!(err.is_err(), "expected unconnected pipe to time out");
+        }
+        let recreated = create_elevated_pipe_pair(&pipe_base);
+        assert!(
+            recreated.is_ok(),
+            "expected pipe handles to be released on startup failure so FIRST_PIPE_INSTANCE succeeds: {:?}",
+            recreated.err()
+        );
+
+        // 4. Elevated startup validation failure releases ActiveTaskGuard immediately.
+        let mgr = PtyManager::new();
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let res = mgr.start_session_with_size_and_guard(
+            "bad-admin",
+            "admin:not-a-valid-preset",
+            ".",
+            "Bad Admin",
+            80,
+            24,
+            None,
+            Some(guard.acquire()),
+        );
+        assert!(res.is_err());
+        assert_eq!(guard.active_count(), 0);
+    }
+
+    #[test]
+    fn elevated_session_sleep_and_close_all_preserve_dormant_status() {
+        let data_dir = std::env::temp_dir().join(format!("syki-elev-dormant-{}", generate_token()));
+        std::fs::create_dir_all(&data_dir).unwrap();
+
+        let make_connected_pipe = |suffix: &str| -> OverlappedPipeHandle {
+            let pipe_name = format!(r"\\.\pipe\syki-test-dormant-{suffix}-{}", generate_token());
+            let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+            let h = create_test_named_pipe(
+                &pipe_name,
+                PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                4096,
+                &pipe_sec,
+            );
+            OverlappedPipeHandle::from_raw(h)
+        };
+
+        let mgr = PtyManager::with_data_dir(&data_dir);
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+
+        // Case 1: sleep() preserves "dormant" even after output loop finishes.
+        let s_sleep = create_test_elevated_session("elev-sleep", make_connected_pipe("s"), &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-sleep".to_string(), Arc::clone(&s_sleep));
+        mgr.record_recent_session(s_sleep.to_recent_entry("dormant"));
+        assert!(mgr.sleep("elev-sleep"));
+        run_elevated_session_lifecycle(
+            std::io::Cursor::new(Vec::<u8>::new()),
+            "elev-sleep".to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&mgr.recent_sessions),
+            mgr.recent_sessions_path.clone(),
+            Arc::clone(&s_sleep),
+            None,
+        );
+        let sleep_entry = mgr
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-sleep")
+            .expect("sleep entry present");
+        assert_eq!(sleep_entry.status, "dormant");
+
+        // Case 2: close_all() (app shutdown) preserves "dormant" even after output loop finishes.
+        let s_exit =
+            create_test_elevated_session("elev-exit-all", make_connected_pipe("a"), &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-exit-all".to_string(), Arc::clone(&s_exit));
+        mgr.record_recent_session(s_exit.to_recent_entry("dormant"));
+        mgr.close_all();
+        run_elevated_session_lifecycle(
+            std::io::Cursor::new(Vec::<u8>::new()),
+            "elev-exit-all".to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&mgr.recent_sessions),
+            mgr.recent_sessions_path.clone(),
+            Arc::clone(&s_exit),
+            None,
+        );
+        let close_all_entry = mgr
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-exit-all")
+            .expect("close_all entry present");
+        assert_eq!(close_all_entry.status, "dormant");
+
+        // Case 3: natural exit (still active in sessions map) records "closed".
+        let s_nat = create_test_elevated_session("elev-natural", make_connected_pipe("n"), &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert("elev-natural".to_string(), Arc::clone(&s_nat));
+        mgr.record_recent_session(s_nat.to_recent_entry("dormant"));
+        run_elevated_session_lifecycle(
+            std::io::Cursor::new(Vec::<u8>::new()),
+            "elev-natural".to_string(),
+            Arc::clone(&mgr.sessions),
+            Arc::clone(&mgr.recent_sessions),
+            mgr.recent_sessions_path.clone(),
+            Arc::clone(&s_nat),
+            None,
+        );
+        let nat_entry = mgr
+            .recent_sessions()
+            .into_iter()
+            .find(|e| e.id == "elev-natural")
+            .expect("natural exit entry present");
+        assert_eq!(nat_entry.status, "closed");
+
+        let _ = std::fs::remove_dir_all(data_dir);
+    }
+
+    #[test]
+    fn unified_shell_resolution_finds_pwsh7_and_builtin_shells_outside_path() {
+        let root = std::env::temp_dir().join(format!("syki-shell-res-{}", generate_token()));
+        let pf = root.join("Program Files");
+        let pwsh_dir = pf.join(concat!("Power", "Shell")).join("7");
+        let pwsh_path = pwsh_dir.join("pwsh.exe");
+        let sr = root.join("Windows");
+        let win_ps_dir = sr
+            .join("System32")
+            .join(concat!("WindowsPower", "Shell"))
+            .join("v1.0");
+        let win_ps_path = win_ps_dir.join(concat!("power", "shell.exe"));
+        let sys32_cmd = sr.join("System32").join("cmd.exe");
+        let path_dir = root.join("PathBin");
+        let custom_comspec = root.join("Custom Shell").join("cmd.exe");
+
+        std::fs::create_dir_all(&pwsh_dir).unwrap();
+        std::fs::create_dir_all(&win_ps_dir).unwrap();
+        std::fs::create_dir_all(&path_dir).unwrap();
+        std::fs::create_dir_all(custom_comspec.parent().unwrap()).unwrap();
+        std::fs::write(&pwsh_path, b"").unwrap();
+        std::fs::write(&win_ps_path, b"").unwrap();
+        std::fs::write(&sys32_cmd, b"").unwrap();
+        std::fs::write(&custom_comspec, b"").unwrap();
+
+        // 1. Program Files pwsh.exe is returned as full path even when PATH is empty.
+        assert_eq!(
+            resolve_ps_exe_in_env(Some(&pf), Some(&sr), &[]),
+            Some(pwsh_path.clone())
+        );
+        let shell_cmd = command_for_preset_with_shells("shell", Path::new("cmd.exe"), &pwsh_path);
+        assert_eq!(shell_cmd, format!("\"{}\" -NoLogo", pwsh_path.display()));
+
+        // 2. Without Program Files pwsh, falls back to PATH pwsh.exe, then SystemRoot ps.
+        let path_pwsh = path_dir.join("pwsh.exe");
+        std::fs::write(&path_pwsh, b"").unwrap();
+        assert_eq!(
+            resolve_ps_exe_in_env(None, Some(&sr), std::slice::from_ref(&path_dir)),
+            Some(path_pwsh)
+        );
+        assert_eq!(
+            resolve_ps_exe_in_env(None, Some(&sr), &[]),
+            Some(win_ps_path)
+        );
+        assert_eq!(resolve_ps_exe_in_env(None, None, &[]), None);
+
+        // 3. cmd.exe resolution outside PATH uses ComSpec or SystemRoot\System32\cmd.exe.
+        assert_eq!(
+            resolve_cmd_exe_in_env(Some(&custom_comspec), Some(&sr), &[]),
+            Some(custom_comspec.clone())
+        );
+        assert_eq!(
+            command_for_preset_with_shells("cc", &custom_comspec, &pwsh_path),
+            format!("\"{}\" /k claude", custom_comspec.display())
+        );
+        assert_eq!(
+            resolve_cmd_exe_in_env(None, Some(&sr), &[]),
+            Some(sys32_cmd)
+        );
+        assert_eq!(resolve_cmd_exe_in_env(None, None, &[]), None);
+
+        // 4. When cmd.exe is on PATH, preserves bare "cmd.exe".
+        std::fs::write(path_dir.join("cmd.exe"), b"").unwrap();
+        assert_eq!(
+            resolve_cmd_exe_in_env(Some(&custom_comspec), Some(&sr), &[path_dir]),
+            Some(PathBuf::from("cmd.exe"))
+        );
+
+        let _ = std::fs::remove_dir_all(root);
     }
 }
