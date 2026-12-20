@@ -352,13 +352,50 @@ for (const m of cleanChromeCss.matchAll(/([^{}@]+)\{([^{}]+)\}/g)) {
       /:where\([^)]*#status-bar\s+\.clickable-badge/.test(sel) ||
       (sel.includes(':not(.status-ai-unset)') &&
         sel.includes(':not(.status-ai-error)') &&
-        sel.includes(':not(.status-autosave-failed)'));
+        sel.includes(':not(.status-autosave-failed)') &&
+        sel.includes(':not([data-pii="off"])'));
     assert.ok(
       isIsolated,
-      `chrome.css status-bar color rule "${sel}" must isolate alert states (.status-ai-unset, .status-ai-error, .status-autosave-failed)`,
+      `chrome.css status-bar color rule "${sel}" must isolate alert states (.status-ai-unset, .status-ai-error, .status-autosave-failed, [data-pii="off"])`,
     );
   }
 }
+
+// 2d-i. Guardrail: status-bar ::before border rules in default, body.high-contrast, and prefers-contrast: more
+// isolate [data-pii="off"], and forced-colors preserves border-style: dashed for [data-pii="off"]:not(.status-ai-error).
+assert.ok(
+  /#status-bar\s+:where\([^;{]*\.clickable-badge[^;{]*:not\(\[data-pii="off"\]\)[^;{]*\)::before\s*\{[^}]*border-color:\s*transparent/s.test(
+    cleanChromeCss,
+  ),
+  'chrome.css default #status-bar .clickable-badge::before transparent border rule must isolate :not([data-pii="off"])',
+);
+assert.ok(
+  /body\.high-contrast\s+#status-bar\s+\.clickable-badge:not\(\[data-pii="off"\]\)::before\b[^{]*\{[^}]*border\s*:/s.test(
+    cleanChromeCss,
+  ) &&
+    !/body\.high-contrast\s+#status-bar\s+\.clickable-badge::before\b/.test(cleanChromeCss),
+  'chrome.css body.high-contrast #status-bar .clickable-badge::before border rule must isolate :not([data-pii="off"])',
+);
+const prefersContrastBlocks = [
+  ...cleanChromeCss.matchAll(/@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/g),
+].map((m) => m[1]);
+const prefersContrastCombined = prefersContrastBlocks.join('\n');
+assert.ok(
+  /#status-bar\s+\.clickable-badge:not\(\[data-pii="off"\]\)::before\b[^{]*\{[^}]*border\s*:/s.test(
+    prefersContrastCombined,
+  ) && !/#status-bar\s+\.clickable-badge::before\b/.test(prefersContrastCombined),
+  'chrome.css @media (prefers-contrast: more) #status-bar .clickable-badge::before border rule must isolate :not([data-pii="off"])',
+);
+const forcedColorsBlocks = [
+  ...cleanChromeCss.matchAll(/@media\s*\(forced-colors:\s*active\)\s*\{([\s\S]*?)\n\}/g),
+].map((m) => m[1]);
+const forcedColorsCombined = forcedColorsBlocks.join('\n');
+assert.ok(
+  /#status-bar\s+\.clickable-badge\[data-pii="off"\]:not\(\.status-ai-error\)::before\s*\{[^}]*border-style:\s*dashed/s.test(
+    forcedColorsCombined,
+  ),
+  'chrome.css @media (forced-colors: active) must preserve border-style: dashed for [data-pii="off"]:not(.status-ai-error)::before',
+);
 
 // 2d-ii. Guardrail: opacity-free status bar muted states.
 assert.ok(
