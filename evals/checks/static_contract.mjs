@@ -1943,7 +1943,7 @@ export function checkFrontendTestHelperContract(repoRoot) {
   };
 }
 
-const MAX_INDEX_SYNC_SCRIPTS = 34;
+const MAX_INDEX_SYNC_SCRIPTS = 35;
 const MAX_INDEX_SCRIPT_BYTES = 2_150_000;
 
 function checkFrontendStartupBudget(repoRoot) {

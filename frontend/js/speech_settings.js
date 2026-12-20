@@ -7,6 +7,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const LOCAL_ENGINE = 'whisper-local';
   const MODEL_CUSTOM_PATH = 'custom-path';
   const MODEL_CUSTOM_URL = 'custom-url';
@@ -17,11 +19,6 @@
     { key: 'enhance', id: 're-use', controlId: 'cfg-speech-enhance' },
     { key: 'vad', id: 'silero-vad', controlIds: ['cfg-speech-diarize', 'cfg-speech-timestamps'] }
   ];
-
-  function resolvePreflightReasonCodeKeys() {
-    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
-    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
-  }
 
   const CATALOG_I18N_KEYS = {
     'speech-runtime-v0.20.0-win-x64': {
@@ -490,7 +487,9 @@
       }
       return translateOrFallback('speechReasonRuntimeOutdated', null, local.reason || '');
     }
-    const reasonCodeKeys = resolvePreflightReasonCodeKeys();
+    const reasonCodeKeys = _platform && typeof _platform.resolvePreflightReasonCodeKeys === 'function'
+      ? _platform.resolvePreflightReasonCodeKeys(global)
+      : {};
     if (code && Object.prototype.hasOwnProperty.call(reasonCodeKeys, code)) {
       return translateOrFallback(reasonCodeKeys[code], null, local.reason || '');
     }

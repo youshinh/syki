@@ -5688,13 +5688,11 @@
     saveSessionDebounced();
   }
 
-  // Open Preview to the Side (Right Pane) with Smart Sync Scroll
-  async function openPreviewToSide(tabId, opts) {
+  async function prepareSecondaryPane() {
     const seq = ++secondaryPaneSeq;
-    const o = opts || {};
     clearGhostText();
     await ensureSecondaryPaneHydrated();
-    if (seq !== secondaryPaneSeq || !secondaryPane) return;
+    if (seq !== secondaryPaneSeq || !secondaryPane) return 0;
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
       if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
@@ -5702,6 +5700,14 @@
         prevSecTab.cursorPos = editorSecondary.selectionStart;
       }
     }
+    return seq;
+  }
+
+  // Open Preview to the Side (Right Pane) with Smart Sync Scroll
+  async function openPreviewToSide(tabId, opts) {
+    const seq = await prepareSecondaryPane();
+    if (!seq) return;
+    const o = opts || {};
     const targetTabId = tabId || activeTabId;
     secondaryTabId = targetTabId;
     secondaryViewMode = 'preview';
@@ -5831,18 +5837,9 @@
   }
 
   async function openAgentPane(opts) {
-    const seq = ++secondaryPaneSeq;
+    const seq = await prepareSecondaryPane();
+    if (!seq) return;
     const o = opts || {};
-    clearGhostText();
-    await ensureSecondaryPaneHydrated();
-    if (seq !== secondaryPaneSeq || !secondaryPane) return;
-    if (isSplitMode && secondaryTabId) {
-      const prevSecTab = getTab(secondaryTabId);
-      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
-        prevSecTab.content = editorSecondary.value;
-        prevSecTab.cursorPos = editorSecondary.selectionStart;
-      }
-    }
     secondaryViewMode = 'agent';
     isSplitMode = true;
 
@@ -6904,17 +6901,7 @@
     if (window.MermaidTone && typeof window.MermaidTone.sanitizeSource === 'function') {
       return window.MermaidTone.sanitizeSource(src);
     }
-    let idx = 0;
-    return String(src || '')
-      .replace(/^([ \t]*)sub[- ]?graph([ \t]+)/gim, '$1subgraph$2')
-      .replace(/^(\s*subgraph\s+)(.+)$/gm, (full, prefix, rest) => {
-        const title = rest.trim();
-        if (!title || title.startsWith('"') || /\[.*\]/.test(title)) return full;
-        if (!/[（）()「」【】]/.test(title)) return full;
-        idx += 1;
-        const escaped = title.replace(/"/g, '\\"');
-        return `${prefix}sg_${idx}["${escaped}"]`;
-      });
+    return String(src || '');
   }
 
   async function renderPreview() {

@@ -20,6 +20,8 @@
 (function (global) {
   'use strict';
 
+  const _platform = (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+
   const TRIGGER_ID = 'stat-ai';
   const POP_ID = 'status-ai-pop';
   const POP_WIDTH = 320;
@@ -457,13 +459,8 @@
       close({ focus: doc.activeElement === doc.body || (pop && pop.contains(doc.activeElement)) });
     }
 
-    function getBottomLayout() {
-      const ov = (win && win.ChromeOverlay) || global.ChromeOverlay;
-      return ov && ov.bottomLayout ? ov.bottomLayout : null;
-    }
-
     function registerWithLayout() {
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
       if (!layout || typeof layout.register !== 'function') return;
       layout.register(POP_ID, {
         priority: 20,
@@ -488,7 +485,7 @@
 
     function position() {
       if (!pop || !win) return;
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
       const liveBottom = layout && typeof layout.getBottomInset === 'function' ? layout.getBottomInset() : 0;
       const rect = trigger.getBoundingClientRect();
       const box = place(rect, { width: win.innerWidth, height: win.innerHeight }, POP_WIDTH, { minBottom: liveBottom + GAP });
@@ -511,7 +508,7 @@
       }
       if (!pop) build();
       registerWithLayout();
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
       if (layout && typeof layout.notifyOpen === 'function') layout.notifyOpen(POP_ID);
       drawPop();
       pop.classList.remove('hidden');
@@ -535,7 +532,7 @@
       if (win && win.removeEventListener) win.removeEventListener('resize', onResize);
       lastKey = '';
       drawItem();
-      const layout = getBottomLayout();
+      const layout = _platform && typeof _platform.getBottomLayout === 'function' ? _platform.getBottomLayout(win) : null;
       if (layout && typeof layout.notifyClose === 'function') layout.notifyClose(POP_ID);
       if (opts && opts.focus && trigger.focus) trigger.focus();
     }

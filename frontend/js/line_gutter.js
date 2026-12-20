@@ -26,29 +26,24 @@
     return Math.floor(contentWidth / fontSize);
   }
 
+  const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
+  const WIDE_CHARS = _tw.WIDE_CHARS;
+  const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
+  const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
+  const isCjkCode = _tw.isCjkCode;
+  const isSurrogatePairAt = _tw.isSurrogatePairAt;
+  const fallbackGlyphWidth = _tw.fallbackGlyphWidth;
+  const scanNonCjkWordRun = _tw.scanNonCjkWordRun;
+
   // The few characters that are several em wide on their own: the two- and three-em dashes and the Arabic ligatures
   // (U+FDFD is about seven em). The one-em rule above does not hold for them, so each counts as WIDE_EXTRA more units
   // (over-counting only costs a measurement), or 40 of them on a short line wrapped without the gutter noticing.
-  const WIDE_CHARS = /[\u{2E3A}\u{2E3B}\u{FB50}-\u{FDFF}\u{FE70}-\u{FEFF}]/gu;
   const WIDE_EXTRA = 7;
 
   // Characters whose layout cannot be reliably predicted by additive Canvas 2D glyph advances:
   // WIDE_CHARS, Unicode combining marks, RTL/bidi scripts & controls, surrogate pairs (emoji/astral),
   // ZWJ / ZWNJ / variation selectors, and complex shaping scripts (Indic, Thai, Lao, Khmer, Myanmar, Tibetan).
   const COMPLEX_LINE_RE = /[\u{2E3A}\u{2E3B}\u{FB50}-\u{FDFF}\u{FE70}-\u{FEFF}\u0590-\u08FF\u0900-\u109F\u1780-\u17FF\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFE00-\uFE0F\u{10000}-\u{10FFFF}]|\p{M}/u;
-
-  // CJK / fullwidth characters that allow line breaking before and after (subject to Kinsoku rules).
-  function isCjkCode(code) {
-    return (
-      (code >= 0x3040 && code <= 0x30FF) || // Hiragana, Katakana
-      (code >= 0x3400 && code <= 0x4DBF) || // CJK Unified Ideographs Ext A
-      (code >= 0x4E00 && code <= 0x9FFF) || // CJK Unified Ideographs
-      (code >= 0xF900 && code <= 0xFAFF) || // CJK Compatibility Ideographs
-      (code >= 0xFF00 && code <= 0xFFEF) || // Halfwidth & Fullwidth Forms
-      (code >= 0x3000 && code <= 0x303F) || // CJK Symbols & Punctuation
-      (code >= 0xAC00 && code <= 0xD7AF)    // Hangul Syllables
-    );
-  }
 
   // Unicode script buckets for fullwidth CJK / Kana / Hangul / fullwidth-ASCII glyphs.
   // Each bucket is probed independently in ensureCanvasFont so mixed fallback fonts
@@ -83,16 +78,6 @@
   function isFullwidthCjkCode(code) {
     return cjkScriptBucket(code) >= 0;
   }
-
-  // Kinsoku: characters that should not start a wrapped line (no break before).
-  const NO_BREAK_BEFORE = new Set(Array.from(
-    '、。，．・：；？！゛゜ゝゞヽヾ々ー）〕］｝〉》」』】ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ' +
-    '｡｣､･ｧｨｩｪｫｬｭｮｯｰﾞﾟ' +
-    '.,;:!?)]}'
-  ));
-
-  // Kinsoku: opening brackets that should not end a wrapped line (no break after).
-  const NO_BREAK_AFTER = new Set(Array.from('（〔［｛〈《「『【｢([{'));
 
   function isZeroLetterSpacing(ls) {
     if (!ls || ls === 'normal' || ls === '0px' || ls === '0') return true;
@@ -418,23 +403,6 @@
     return w;
   }
 
-  function isSurrogatePairAt(str, idx, end) {
-    return (
-      idx + 1 < end &&
-      (str.charCodeAt(idx) & 0xFC00) === 0xD800 &&
-      (str.charCodeAt(idx + 1) & 0xFC00) === 0xDC00
-    );
-  }
-
-  function fallbackGlyphWidth(code, step, fontSize, spaceW) {
-    if (step === 2) return fontSize;
-    if (code >= 0xFF61 && code <= 0xFF9F) return spaceW;
-    if (code >= 0xFF00 && code <= 0xFFEF && !(code >= 0xFF01 && code <= 0xFF60) && !(code >= 0xFFE0 && code <= 0xFFE6)) {
-      return spaceW;
-    }
-    return code >= 0x1100 ? fontSize : spaceW;
-  }
-
   // Core soft-wrap layout shared by LineGutter (`measureLineCanvas`) and VirtualEditor (`measureLineSegments`).
   // Matches CSS `white-space: pre-wrap; overflow-wrap: break-word; word-break: normal`.
   // When `collectSegments` is false, allocates no segment array and returns `{ rows, uncertain }`.
@@ -553,39 +521,14 @@
           }
         }
         if (attachedNonCjk) {
-          while (segEnd < len) {
-            const nc = line.charCodeAt(segEnd);
-            if (nc === 32 || nc === 9) break;
-            const nch = line.charAt(segEnd);
-            if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(line.charAt(segEnd - 1))) {
-              break;
-            }
-            const step = isSurrogatePairAt(line, segEnd, len) ? 2 : 1;
-            segEnd += step;
-            if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
-              break;
-            }
-          }
+          segEnd = scanNonCjkWordRun(line, segEnd, len);
         }
         // Closing punctuation / small kana attaches to preceding char.
         while (segEnd < len && NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
           segEnd++;
         }
       } else {
-        while (segEnd < len) {
-          const nc = line.charCodeAt(segEnd);
-          if (nc === 32 || nc === 9) break;
-          const nch = line.charAt(segEnd);
-          if (isCjkCode(nc) && !NO_BREAK_BEFORE.has(nch) && !NO_BREAK_AFTER.has(line.charAt(segEnd - 1))) {
-            break;
-          }
-          const step = isSurrogatePairAt(line, segEnd, len) ? 2 : 1;
-          segEnd += step;
-          // Break opportunity after hyphen if followed by non-closing char.
-          if (nc === 45 && segEnd < len && !NO_BREAK_BEFORE.has(line.charAt(segEnd))) {
-            break;
-          }
-        }
+        segEnd = scanNonCjkWordRun(line, segEnd, len);
       }
 
       // Measure the segment width.
