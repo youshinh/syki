@@ -44,7 +44,7 @@ use syki_core::speech::voice_cache::{
 pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, voice_cache_dir, VoiceCacheEntry,
 };
-use syki_core::storage::atomic::write_atomic_bytes;
+use syki_core::storage::atomic::{copy_file_atomic, write_atomic_bytes};
 use syki_core::voice_error;
 
 use crate::llm::normalize_api_host;
@@ -1828,8 +1828,7 @@ pub fn keep_voice_cache_to_note_dir(
         .and_then(|n| n.to_str())
         .unwrap_or("voice.wav");
     let (dest_path, dest_name) = unique_saved_audio_path(&canon_assets, orig_name);
-    let bytes = std::fs::read(&confined).map_err(|e| e.to_string())?;
-    write_atomic_bytes(&dest_path, &bytes).map_err(|e| e.to_string())?;
+    copy_file_atomic(&confined, &dest_path).map_err(|e| e.to_string())?;
     Ok(KeepVoiceCacheResult {
         rel_path: format!("./assets/{dest_name}"),
         file_url: crate::assets_store::file_url_from_path(&dest_path),
@@ -5469,6 +5468,10 @@ mod tests {
         assert!(copied.file_url.starts_with("file://"));
         let copied_file = note_dir.join(copied.rel_path.trim_start_matches("./"));
         assert!(copied_file.is_file());
+        assert_eq!(std::fs::read(&copied_file).unwrap(), wav);
+        // Source voice cache file must remain intact and readable.
+        assert!(cached.is_file());
+        assert_eq!(std::fs::read(&cached).unwrap(), wav);
 
         // With untrusted noteDir: rejected.
         let err = keep_voice_cache_to_note_dir(

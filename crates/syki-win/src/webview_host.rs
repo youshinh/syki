@@ -806,6 +806,18 @@ impl HostHandle {
         self.tray_resident.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn cached_session_preview(&self) -> (String, String) {
+        let cache = self
+            .reattach_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (
+            cache.boot_membrane.title.clone(),
+            cache.boot_membrane.content.clone(),
+        )
+    }
+
     fn post_win_cmd(&self, cmd: usize) {
         unsafe {
             let _ = PostMessageW(
