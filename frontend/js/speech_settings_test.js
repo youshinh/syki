@@ -448,9 +448,9 @@ const LEGACY_WHISPER = {
       defaultModel: 'haas-ja-v1.0-q8_0',
       runtime: {
         part: {
-          id: 'speech-runtime-v0.10.1-win-x64',
-          title: 'speech.cpp 実行ファイル (v0.10.1 / Windows x64 AVX2/Vulkan)',
-          note: '軽量・高速なローカル音声認識エンジン(約28MB)',
+          id: 'speech-runtime-v0.20.0-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)',
+          note: '軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)',
           size: 29548632
         },
         status: { installed: false, size: 0 }
@@ -539,7 +539,7 @@ const LEGACY_WHISPER = {
 
     // 3. describeSlotTarget translates runtime title and falls back to '?' when size is 0
     statusPayload.runtime = {
-      part: { id: 'speech-runtime-v0.10.1-win-x64', title: 'speech.cpp 実行ファイル', size: 0 },
+      part: { id: 'speech-runtime-v0.20.0-win-x64', title: 'speech.cpp 実行ファイル', size: 0 },
       status: { installed: true, size: 0 }
     };
     await S4.refresh();
@@ -877,10 +877,109 @@ const LEGACY_WHISPER = {
     console.log('speech single-flight install & reqId cancel test passed');
   }
 
-  // Verify VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS is frozen and exposes all 11 reason codes
+  // Outdated runtime Update flow + v0.20.0 / Haas-ja-v1.5 catalog localization
+  {
+    const I18N = loadI18n(__dirname);
+    const tEn = createTranslator(I18N, 'en');
+    const tJa = createTranslator(I18N, 'ja');
+
+    delete require.cache[require.resolve('./speech_settings.js')];
+    const S9 = require('./speech_settings.js');
+    const doc = fakeDoc(FORM_IDS.concat([
+      'speech-storage-dir', 'speech-unsupported',
+      'speech-runtime-status', 'speech-runtime-progress', 'speech-runtime-hint', 'speech-runtime-feedback',
+      'btn-speech-runtime-install', 'btn-speech-runtime-cancel', 'btn-speech-runtime-remove',
+      'speech-model-status-rt', 'speech-model-note-rt', 'speech-ready-hint-rt', 'speech-model-progress-rt',
+      'btn-speech-model-install-rt', 'btn-speech-model-cancel-rt', 'btn-speech-model-remove-rt', 'btn-speech-quick-runtime-rt'
+    ]));
+    const els = doc.els;
+    els['cfg-speech-engine-rt'].value = 'whisper-local';
+
+    let startedReqId = null;
+    let statusPayload = {
+      supported: true,
+      defaultModel: 'haas-ja-v1.5-q8_0',
+      runtime: {
+        part: {
+          id: 'speech-runtime-v0.20.0-win-x64',
+          title: 'speech.cpp 実行ファイル (v0.20.0 / Windows x64 AVX2/Vulkan)',
+          note: '軽量・高速なローカル音声認識エンジン(Haas-ja-v1.5対応、約20MB)',
+          size: 21198547
+        },
+        status: { installed: false, updateRequired: true, installedVersion: 'legacy', size: 28000000 }
+      },
+      models: [
+        { part: { id: 'haas-ja-v1.5-q8_0', title: 'raw q8', note: 'raw q8 note', size: 683840800 }, status: { installed: true, size: 683840800 } },
+        { part: { id: 'haas-ja-v1.5-q5_k', title: 'raw q5', note: 'raw q5 note', size: 455480608 }, status: { installed: false, size: 0 } },
+        { part: { id: 'haas-ja-v1.5-q4_k', title: 'raw q4', note: 'raw q4 note', size: 379360544 }, status: { installed: false, size: 0 } }
+      ],
+      addons: [],
+      local: {
+        ready: false,
+        runtimeInstalled: false,
+        runtimeUpdateRequired: true,
+        modelInstalled: true,
+        reason: 'raw outdated',
+        reasonCode: 'runtime_outdated',
+        modelWarning: ''
+      }
+    };
+
+    const fakeBackend = {
+      getSpeechStatus: () => JSON.stringify(statusPayload),
+      installSpeechPartAsync: (reqId) => {
+        startedReqId = reqId;
+        return Promise.resolve();
+      },
+      cancelSpeechInstall: () => Promise.resolve()
+    };
+
+    S9.init({ t: tEn, getLang: () => 'en', backend: fakeBackend, doc });
+    await S9.refresh();
+
+    // Update button & Remove button both visible for outdated runtime
+    assert.strictEqual(els['btn-speech-runtime-install'].classList.contains('hidden'), false, 'Update button shown for outdated runtime');
+    assert.strictEqual(els['btn-speech-runtime-install'].textContent, I18N.en.speechUpdate, 'Runtime button labeled Update');
+    assert.strictEqual(els['btn-speech-runtime-remove'].classList.contains('hidden'), false, 'Remove button remains visible alongside Update');
+    assert.ok(els['speech-runtime-status'].textContent.includes(I18N.en.speechUpdateRequired), 'Runtime status shows Update required');
+    assert.ok(els['speech-ready-hint-rt'].textContent.includes('20 MB'), 'Outdated hint includes dynamic runtime size');
+    assert.strictEqual(els['btn-speech-quick-runtime-rt'].classList.contains('hidden'), false, 'Quick runtime update button visible');
+    assert.strictEqual(els['btn-speech-quick-runtime-rt'].textContent, I18N.en.speechUpdateEngine, 'Quick button labeled Update Speech Engine');
+
+    // Haas-ja-v1.5 catalog titles & notes localized in EN
+    const rtSel = els['cfg-speech-model-rt'];
+    assert.ok(rtSel.options[0].textContent.includes(I18N.en.speechCatalogModelHaasV15Q8Title));
+    assert.ok(rtSel.options[1].textContent.includes(I18N.en.speechCatalogModelHaasV15Q5Title));
+    assert.ok(rtSel.options[2].textContent.includes(I18N.en.speechCatalogModelHaasV15Q4Title));
+    assert.strictEqual(els['speech-model-note-rt'].textContent, I18N.en.speechCatalogModelHaasV15Q8Note);
+    assert.ok(I18N.en.speechCatalogRuntimeSpeechTitle.includes('v0.20.0'));
+    assert.ok(I18N.ja.speechCatalogRuntimeSpeechTitle.includes('v0.20.0'));
+    assert.ok(tJa('speechCatalogModelHaasV15Q8Title').includes('Haas-ja v1.5'));
+
+    // Clicking Update shows progress + cancel and hides Update & Remove while downloading
+    els['btn-speech-runtime-install'].click();
+    assert.ok(startedReqId, 'Clicking Update starts runtime install');
+    assert.strictEqual(els['btn-speech-runtime-install'].classList.contains('hidden'), true);
+    assert.strictEqual(els['btn-speech-runtime-remove'].classList.contains('hidden'), true);
+    assert.strictEqual(els['btn-speech-runtime-cancel'].classList.contains('hidden'), false);
+    assert.strictEqual(els['speech-runtime-progress'].classList.contains('hidden'), false);
+
+    // Completing update transitions runtime row to Installed + Ready
+    statusPayload.runtime.status = { installed: true, updateRequired: false, installedVersion: 'speech-runtime-v0.20.0-win-x64', size: 21198547 };
+    statusPayload.local = { ready: true, runtimeInstalled: true, runtimeUpdateRequired: false, modelInstalled: true, reason: '', reasonCode: '', modelWarning: '' };
+    S9.onInstallEvent(startedReqId, 'done', 21198547, 21198547, '');
+    await new Promise((r) => setTimeout(r, 15));
+    assert.strictEqual(els['btn-speech-runtime-install'].classList.contains('hidden'), true, 'Update button hidden once up-to-date');
+    assert.strictEqual(els['btn-speech-runtime-remove'].classList.contains('hidden'), false, 'Remove button visible once up-to-date');
+    assert.ok(els['speech-ready-hint-rt'].textContent.includes(I18N.en.speechReady), 'Profile shows Ready after runtime update');
+    console.log('speech outdated runtime update & Haas-ja-v1.5 localization test passed');
+  }
+
+  // Verify VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS is frozen and exposes all 12 reason codes
   assert.ok(global.VoiceProfiles && global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS, 'VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS exported');
   assert.strictEqual(Object.isFrozen(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS), true, 'PREFLIGHT_REASON_CODE_KEYS is frozen');
-  assert.strictEqual(Object.keys(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS).length, 11, 'PREFLIGHT_REASON_CODE_KEYS has 11 entries');
+  assert.strictEqual(Object.keys(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS).length, 12, 'PREFLIGHT_REASON_CODE_KEYS has 12 entries');
+  assert.strictEqual(global.VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS.runtime_outdated, 'speechReasonRuntimeOutdated');
 
   console.log('speech_settings tests passed');
 })().catch((err) => {

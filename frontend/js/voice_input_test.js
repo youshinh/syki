@@ -1806,6 +1806,12 @@ function rescueAnchor(id) {
           expectedText: 'T:speechReasonRuntimeMissing'
         },
         {
+          name: 'runtime_outdated',
+          local: { ready: false, reasonCode: 'runtime_outdated', reason: 'raw runtime outdated' },
+          expectedCode: 'runtime_outdated',
+          expectedText: 'T:speechReasonRuntimeOutdated'
+        },
+        {
           name: 'custom_url_https_only',
           local: { ready: false, reasonCode: 'custom_url_https_only', reason: 'raw https only' },
           expectedCode: 'custom_url_https_only',
