@@ -1973,7 +1973,7 @@ console.log('a11y_test: all assertions passed');
   // right-aligns when room permits, closes above NARROW_CHROME_BREAKPOINT, and handles fallback click + resize
   {
     const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
-    const start = appSrc.indexOf('  let statusOverflowController = null;\n  if (statOverflowBtn && statusOverflowMenu) {');
+    const start = appSrc.indexOf('  let statusOverflowController = null;');
     const end = appSrc.indexOf('\n  // External Agent / Slot config management', start);
     assert.ok(start > 0 && end > start, 'should locate statusOverflowController block in app.js');
     const blockSrc = appSrc.slice(start, end);
@@ -2075,7 +2075,8 @@ console.log('a11y_test: all assertions passed');
         statOverflowBtn,
         statusOverflowMenu,
         renderStatusOverflowMenu: () => { renderCalls += 1; },
-        syncFloatingToastOffset: () => { syncToastCalls += 1; }
+        syncFloatingToastOffset: () => { syncToastCalls += 1; },
+        getBottomLayout: () => win.ChromeOverlay.bottomLayout
       };
       vm.runInNewContext(`${blockSrc}\n;this.__controller = statusOverflowController;`, ctx);
       return {
