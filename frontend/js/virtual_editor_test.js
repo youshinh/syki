@@ -1730,17 +1730,35 @@ function parseTranslate3d(transformStr) {
   assert.ok(ve._findPool.length <= maxExpectedVisible, `Find pool must stay bounded after scroll: ${ve._findPool.length}`);
   assert.equal(visibleRectsMid.filter((el) => el.className.includes('syki-ve-find-rect-active')).length, 1);
 
-  // Buffer mutation clears stale find highlights
+  // Buffer mutation shifts unaffected find highlights by edit delta and drops only overlapping ranges
+  const match0Before = Object.assign({}, matches[0]);
+  const match1505Before = Object.assign({}, matches[1505]);
   ve.applyTransaction(0, 0, '!', { dispatchInput: false });
   env.flushRaf();
-  assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'Buffer edit clears stale find highlights');
-  assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
+  assert.equal(ve._findMatches.length, 3000, 'Non-overlapping prefix insert preserves all 3,000 matches');
+  assert.equal(ve._findMatches[0].start, match0Before.start + 1, 'Match 0 start shifts by +1');
+  assert.equal(ve._findMatches[0].end, match0Before.end + 1, 'Match 0 end shifts by +1');
+  assert.equal(ve._findMatches[1505].start, match1505Before.start + 1, 'Active match start shifts by +1');
+  assert.equal(ve._findActiveIndex, 1505, 'Active match index preserved when active match is unaffected');
+  assert.ok(ve._findPool.filter((el) => el.style.display !== 'none').length >= 20, 'Unaffected highlights stay rendered without blank flash');
+
+  // Overlapping edit on active match drops only that match, preserves earlier matches, and shifts later matches
+  const activeStart = ve._findMatches[1505].start;
+  const nextMatchBefore = Object.assign({}, ve._findMatches[1506]);
+  ve.applyTransaction(activeStart + 1, activeStart + 3, 'ZZZ', { dispatchInput: false }); // delta = +1
+  env.flushRaf();
+  assert.equal(ve._findMatches.length, 2999, 'Overlapping edit drops only the edited match');
+  assert.equal(ve._findActiveIndex, -1, 'Dropping active match resets _findActiveIndex to -1');
+  assert.equal(ve._findMatches[0].start, match0Before.start + 1, 'Earlier match before edited span is unchanged');
+  assert.equal(ve._findMatches[1505].start, nextMatchBefore.start + 1, 'Subsequent match shifts by edit delta (+1)');
+  assert.equal(ve._findMatches[1505].end, nextMatchBefore.end + 1, 'Subsequent match end shifts by edit delta (+1)');
 
   // Re-apply and clear via setSearchMatches([], -1)
   ed.setSearchMatches(matches, 1505);
   assert.ok(ve._findPool.filter((el) => el.style.display !== 'none').length > 0);
   ed.setSearchMatches([], -1);
   assert.equal(ve._findPool.filter((el) => el.style.display !== 'none').length, 0, 'setSearchMatches([], -1) clears all match highlights');
+  assert.equal(ve._findPool.filter((el) => el.className.includes('find-match-rect')).length, 0, 'Hidden pooled nodes do not retain .find-match-rect');
 }
 
 // 23. Light-DOM ARIA links: label[for] -> aria-labelledby, host.setAttribute/removeAttribute forwarding, and A11y.ensureEditorDescribedBy
