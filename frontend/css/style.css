@@ -3737,9 +3737,12 @@ span.katex-error {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: var(--modal-header-pad-y) calc(var(--modal-pad-x) - var(--modal-close-inset)) var(--modal-header-pad-y) var(--modal-pad-x);
+  padding: var(--modal-header-pad-y) var(--modal-pad-x);
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
+}
+.modal-header > .modal-close {
+  margin-right: calc(-1 * var(--modal-close-inset));
 }
 .modal-header h2 {
   margin: 0;
@@ -4267,7 +4270,6 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 
 #settings-modal .modal-header {
   height: 48px;
-  padding: var(--modal-header-pad-y) calc(var(--modal-pad-x) - var(--modal-close-inset)) var(--modal-header-pad-y) var(--modal-pad-x);
   gap: 16px;
   flex-shrink: 0;
 }
@@ -6256,7 +6258,6 @@ mark.preview-find-match.active {
   flex: none;
   box-sizing: border-box;
   height: 48px;
-  padding: var(--modal-header-pad-y) calc(var(--modal-pad-x) - var(--modal-close-inset)) var(--modal-header-pad-y) var(--modal-pad-x);
 }
 #about-modal .modal-header h2 {
   margin: 0;

@@ -4954,6 +4954,40 @@ console.log('a11y_test: all assertions passed');
       assert.ok(I18N.ja.agentMermaidCardRegionLabel.includes('{index}'), 'I18N.ja.agentMermaidCardRegionLabel must include {index}');
       console.log('PASS: A11y.makeScrollableRegion, #tasks-panel-list focus preservation, and overlay contracts verified.');
     }
+
+    // Modal approval width clamping & scoped header close-button inset CSS contracts
+    {
+      const modalsCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
+      const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+
+      assert.match(
+        modalsCss,
+        /(?:^|\n)\.terminal-approve-card\s*\{[^}]*max-width:\s*min\(420px,\s*90vw\)\s*;/,
+        '.terminal-approve-card must clamp max-width to min(420px, 90vw)'
+      );
+      assert.match(
+        styleCss,
+        /(?:^|\n)\.modal-header\s*\{[^}]*padding:\s*var\(--modal-header-pad-y\)\s+var\(--modal-pad-x\)\s*;/,
+        '.modal-header must use symmetric padding with --modal-header-pad-y and --modal-pad-x'
+      );
+      assert.match(
+        styleCss,
+        /(?:^|\n)\.modal-header\s*>\s*\.modal-close\s*\{[^}]*margin-right:\s*calc\(-1\s*\*\s*var\(--modal-close-inset\)\)\s*;/,
+        '.modal-header > .modal-close must apply negative --modal-close-inset to margin-right (Safari 15.6 compat)'
+      );
+      const aboutHeaderMatch = styleCss.match(/(?:^|\n)#about-modal\s+\.modal-header\s*\{([^}]*)\}/);
+      assert.ok(aboutHeaderMatch, '#about-modal .modal-header rule must exist in style.css');
+      assert.ok(
+        !/--modal-close-inset/.test(aboutHeaderMatch[1]) && !/\bpadding\s*:/.test(aboutHeaderMatch[1]),
+        '#about-modal .modal-header must omit redundant padding and --modal-close-inset deduction'
+      );
+      assert.ok(
+        !/#settings-modal\s+\.modal-header\s*\{[^}]*--modal-close-inset/.test(styleCss) &&
+          !/#settings-modal\s+\.modal-header\s*\{[^}]*--modal-close-inset/.test(modalsCss),
+        '#settings-modal .modal-header must not double-subtract --modal-close-inset'
+      );
+      console.log('PASS: .terminal-approve-card width clamp and scoped .modal-header close inset CSS contracts verified.');
+    }
     console.log('a11y_test: all assertions passed');
   })().catch((err) => {
     console.error(err);
