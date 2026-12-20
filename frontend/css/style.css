@@ -1033,12 +1033,12 @@ body.tab-dock-off .tab-index.dock-live {
 
 .floating-toast-action:focus-visible,
 .floating-toast-close:focus-visible {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
 .settings-focus-highlight {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
   border-radius: 4px;
   background: var(--veil-07);
@@ -1100,9 +1100,10 @@ body.tab-dock-off .tab-index.dock-live {
 .overflow-menu-item:focus,
 .overflow-menu-item:focus-visible {
   background: var(--accent-active-bg);
-  border-color: var(--accent-color);
+  border-color: transparent;
   color: var(--text-active);
-  outline: none;
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 
 .overflow-menu-item.active {
@@ -1872,7 +1873,7 @@ body[data-view="pair"] .secondary-editor-pane {
 
 #editor-pane:focus-within,
 #secondary-editor-pane:focus-within {
-  outline: 2px solid var(--accent-color);
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -2086,8 +2087,11 @@ body:not([data-view="side"]) #btn-secondary-sync {
 .preview-print-btn:hover,
 .preview-print-btn:focus-visible {
   opacity: 1;
-  border-color: var(--accent-hover);
   background: var(--veil-06);
+}
+
+.preview-print-btn:hover {
+  border-color: var(--accent-hover);
 }
 
 .preview-print-btn:disabled {
@@ -3501,7 +3505,7 @@ span.katex-error {
 }
 
 .menu-item:focus-visible {
-  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -3598,7 +3602,7 @@ span.katex-error {
 }
 
 .submenu-item:focus-visible {
-  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline: 2px solid var(--focus-ring);
   outline-offset: -2px;
 }
 
@@ -3811,7 +3815,7 @@ details.settings-section > summary .settings-section-header {
 }
 details.settings-section > summary:hover h3 { color: var(--accent-hover, var(--accent-color)); }
 details.settings-section > summary:focus-visible {
-  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 details.settings-section:not([open]) > summary .settings-section-header { margin-bottom: 0; border-bottom-color: transparent; }
@@ -3848,7 +3852,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   border-color: var(--accent-hover, var(--accent-color));
 }
 .hint-toggle:focus-visible {
-  outline: 2px solid var(--accent-hover, var(--accent-color));
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .visually-hidden {
@@ -3894,7 +3898,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   line-height: 1.2;
   text-decoration: none;
   box-shadow: var(--shadow-button);
-  outline: 2px solid var(--accent-label, var(--accent-color));
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 
@@ -3925,7 +3929,7 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   outline-offset: 2px;
 }
 .accent-swatch:focus-visible {
-  outline: 2px solid var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 .accent-custom-row {
@@ -4847,7 +4851,7 @@ button.inline-prompt-badge:hover:not(:disabled) {
   text-underline-offset: 3px;
 }
 button.inline-prompt-badge:focus-visible {
-  outline: 2px solid var(--accent-hover);
+  outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
 button.inline-prompt-badge:disabled {
