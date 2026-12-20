@@ -911,4 +911,65 @@ function makeLayoutEl(id, rect, hidden) {
   console.log('PASS: bottomLayout coordinates right-column popovers, .voice-rescue-pill, and #floating-toast with mutual exclusion.');
 }
 
+// 19. F6 / Shift+F6 visits interactive #floating-toast when visible and skips it when hidden or non-interactive
+{
+  const s = setup();
+  const makeToast = () => {
+    const classes = new Set(['floating-toast', 'floating-toast-interactive']);
+    const attrs = { 'aria-hidden': 'false' };
+    const btn = {
+      name: 'toast-action',
+      focused: 0,
+      disabled: false,
+      offsetParent: {},
+      getAttribute: () => null,
+      focus() { btn.focused++; s.doc.activeElement = btn; }
+    };
+    const toast = {
+      id: 'floating-toast',
+      hidden: false,
+      offsetParent: {},
+      classList: {
+        add: (...c) => c.forEach((x) => classes.add(x)),
+        remove: (...c) => c.forEach((x) => classes.delete(x)),
+        contains: (c) => classes.has(c)
+      },
+      getAttribute: (k) => (k in attrs ? attrs[k] : null),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      contains: (n) => n === toast || n === btn,
+      querySelectorAll: () => [btn]
+    };
+    return { toast, btn };
+  };
+  const { toast, btn } = makeToast();
+  const c = CO.create({
+    doc: s.doc, win: { MutationObserver: s.FakeObserver }, body: s.doc.body, header: s.header, footer: s.footer,
+    toast: () => toast,
+    isEditor: (n) => n === s.editor, scrollers: () => [s.editor],
+    focusNote: () => { s.noteFocus.push(1); s.editor.focus(); },
+    setTimeout: (fn) => { s.timers.push(fn); return s.timers.length; }
+  });
+
+  s.doc.activeElement = s.editor;
+  assert.deepStrictEqual([1, 1, 1, 1].map(() => c.focusBar(1)), ['header', 'footer', 'toast', 'note'], 'F6 visits interactive toast after footer');
+  assert.strictEqual(btn.focused, 1, 'toast stop focuses the first interactive toast button');
+
+  assert.strictEqual(c.focusBar(-1), 'toast', 'Shift+F6 from note jumps directly to active interactive toast');
+  assert.strictEqual(c.focusInBar(), true, 'focusInBar recognizes focus inside active interactive toast');
+  assert.deepStrictEqual([-1, -1, -1].map(() => c.focusBar(-1)), ['footer', 'header', 'note']);
+
+  // Hidden toast is skipped
+  toast.classList.add('hidden');
+  s.doc.activeElement = s.editor;
+  assert.deepStrictEqual([1, 1, 1].map(() => c.focusBar(1)), ['header', 'footer', 'note'], 'hidden toast is skipped by F6');
+
+  // Non-interactive visible toast is skipped
+  toast.classList.remove('hidden');
+  toast.classList.remove('floating-toast-interactive');
+  s.doc.activeElement = s.editor;
+  assert.deepStrictEqual([1, 1, 1].map(() => c.focusBar(1)), ['header', 'footer', 'note'], 'non-interactive toast is skipped by F6');
+  assert.strictEqual(c.focusInBar(), false);
+  console.log('PASS: F6 / Shift+F6 visits active interactive #floating-toast and skips hidden or non-interactive toasts.');
+}
+
 console.log('\nAll chrome_overlay tests PASSED!');

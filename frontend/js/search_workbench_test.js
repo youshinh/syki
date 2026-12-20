@@ -1677,6 +1677,39 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
   }
 });
 
+test('close invokes optional deps.onClose hook after hiding #scraps-search-modal', () => {
+  const { deps } = makeDeps();
+  const classes = new Set(['hidden']);
+  const modal = {
+    classList: {
+      add: (c) => classes.add(c),
+      remove: (c) => classes.delete(c),
+      contains: (c) => classes.has(c)
+    },
+    addEventListener: () => {}
+  };
+  deps.dom.scrapsSearchModal = modal;
+  let closeCalls = 0;
+  let wasHiddenAtCallback = false;
+  deps.onClose = () => {
+    closeCalls++;
+    wasHiddenAtCallback = classes.has('hidden');
+  };
+  const prevWin = global.window;
+  global.window = {};
+  try {
+    const wb = SykiSearchWorkbench.create(deps);
+    wb.open();
+    assert.strictEqual(classes.has('hidden'), false);
+    wb.close();
+    assert.strictEqual(closeCalls, 1, 'onClose must be called when modal closes');
+    assert.strictEqual(wasHiddenAtCallback, true, 'modal must already be hidden when onClose runs');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
 (async () => {
   let passed = 0;
   for (const t of tests) {

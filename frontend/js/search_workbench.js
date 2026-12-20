@@ -31,6 +31,7 @@
     const getWorkspaceRootPath = typeof deps.getWorkspaceRootPath === 'function'
       ? deps.getWorkspaceRootPath
       : () => '';
+    const onClose = typeof deps.onClose === 'function' ? deps.onClose : null;
     const dom = deps.dom || {};
     const isMac = typeof deps.isMac === 'function'
       ? !!deps.isMac()
@@ -367,6 +368,7 @@
       clearScrapsExtras();
       if (scrapsCombobox) scrapsCombobox.setExpanded(false);
       scrapsSearchModal.classList.add('hidden');
+      if (onClose) onClose();
       const editor = getActiveEditor();
       if (editor) editor.focus();
     }

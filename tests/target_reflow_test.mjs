@@ -405,4 +405,26 @@ assert.match(
   'style.css must allow .rec-mode and .rec-warn to shrink and wrap below 520px'
 );
 
+// 16. Interactive floating toast narrow-viewport reflow and 24px minimum action target size (WCAG 2.2 SC 1.4.10 / SC 2.5.8)
+assert.match(
+  cleanStyle,
+  /\.floating-toast\.floating-toast-interactive\s*\{[^}]*flex-wrap:\s*wrap[^}]*max-height:\s*calc\(100vh\s*-\s*24px\)[^}]*overflow-y:\s*auto/s,
+  'style.css must enable flex-wrap: wrap, max-height: calc(100vh - 24px), and overflow-y: auto on .floating-toast.floating-toast-interactive'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast-text\s*\{[^}]*flex:\s*1\s+1\s+160px[^}]*min-width:\s*0/s,
+  'style.css must give .floating-toast-text a flexible basis with min-width: 0'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast-actions\s*\{[^}]*flex-wrap:\s*wrap[^}]*max-width:\s*100%/s,
+  'style.css must enable flex-wrap: wrap and max-width: 100% on .floating-toast-actions'
+);
+assert.match(
+  cleanStyle,
+  /\.floating-toast-action\s*\{[^}]*min-width:\s*var\(--target-min,\s*24px\)[^}]*min-height:\s*var\(--target-min,\s*24px\)/s,
+  'style.css must set min-width and min-height to var(--target-min, 24px) on .floating-toast-action'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

@@ -703,17 +703,48 @@
     };
   }
 
+  function activeInteractiveToast(doc) {
+    if (!doc || typeof doc.getElementById !== 'function') return null;
+    const toast = doc.getElementById('floating-toast');
+    if (!toast || !toast.classList) return null;
+    if (toast.classList.contains('hidden')) return null;
+    if (!toast.classList.contains('floating-toast-interactive')) return null;
+    if (typeof toast.getAttribute === 'function' && toast.getAttribute('aria-hidden') === 'true') return null;
+    if (typeof toast.closest === 'function' && toast.closest('.hidden')) return null;
+    return toast;
+  }
+
   function trapTab(doc, e) {
     if (e.key !== 'Tab' || e.altKey || e.ctrlKey || e.metaKey) return;
     const dialogs = openDialogs(doc);
     if (!dialogs.length) return;
     const top = dialogs[dialogs.length - 1];
-    const items = Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isVisible);
+    const modalItems = top.querySelectorAll ? Array.prototype.filter.call(top.querySelectorAll(FOCUSABLE), isVisible) : [];
+    const toast = activeInteractiveToast(doc);
+    const toastItems = (toast && toast !== top && !(top.contains && top.contains(toast)) && typeof toast.querySelectorAll === 'function')
+      ? Array.prototype.filter.call(toast.querySelectorAll(FOCUSABLE), isVisible)
+      : [];
+    const items = toastItems.length ? modalItems.concat(toastItems) : modalItems;
+    if (!items.length) return;
     const active = doc.activeElement;
     const idx = items.indexOf(active);
-    const next = (idx < 0 && active && active !== top && top.contains(active))
-      ? neighbourIndex(items, active, e.shiftKey)
-      : nextTrapIndex(items.length, idx, e.shiftKey);
+    let next = null;
+    if (toastItems.length && modalItems.length && idx >= 0) {
+      if (!e.shiftKey && idx === modalItems.length - 1) {
+        next = modalItems.length;
+      } else if (e.shiftKey && idx === modalItems.length) {
+        next = modalItems.length - 1;
+      } else {
+        next = nextTrapIndex(items.length, idx, e.shiftKey);
+      }
+    } else if (idx < 0 && active && active !== top && top.contains && top.contains(active)) {
+      next = neighbourIndex(modalItems.length ? modalItems : items, active, e.shiftKey);
+    } else if (idx < 0 && toast && active && active !== toast && toast.contains && toast.contains(active)) {
+      const localNext = neighbourIndex(toastItems, active, e.shiftKey);
+      next = localNext !== null ? modalItems.length + localNext : null;
+    } else {
+      next = nextTrapIndex(items.length, idx, e.shiftKey);
+    }
     if (next !== null) {
       e.preventDefault();
       items[next].focus();
@@ -903,7 +934,8 @@
   function watchDialogs(doc) {
     doc.addEventListener('focusin', function (e) {
       const t = e.target;
-      if (t && !closestDialog(t)) lastOutside = t;
+      const toast = activeInteractiveToast(doc);
+      if (t && !closestDialog(t) && !(toast && toast.contains && toast.contains(t))) lastOutside = t;
     });
     doc.addEventListener('keydown', function (e) { trapTab(doc, e); }, true);
     watchNewDialogs(doc);

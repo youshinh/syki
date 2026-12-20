@@ -11112,6 +11112,7 @@
   let interactiveToastOpener = null;
   let interactiveToastStatLiveBackup = null;
   let interactiveToastText = '';
+  let interactiveToastTag = '';
   let floatingToastListenersBound = false;
 
   function isInteractiveToastOpen() {
@@ -11157,7 +11158,50 @@
     return true;
   }
 
+  function getTopOpenModal() {
+    if (!document) return null;
+    if (typeof document.querySelectorAll === 'function') {
+      const list = Array.prototype.filter.call(
+        document.querySelectorAll('.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)'),
+        (el) => el && !(typeof el.closest === 'function' && el.closest('.hidden'))
+      );
+      if (list.length > 0) return list[list.length - 1];
+    }
+    if (typeof document.querySelector === 'function') {
+      return document.querySelector('.modal-backdrop:not(.hidden)');
+    }
+    return null;
+  }
+
+  function findModalFocusTarget(modal) {
+    if (!modal) return null;
+    const selector = (typeof window !== 'undefined' && window.A11y && window.A11y.FOCUSABLE)
+      || 'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), details > summary:first-of-type, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])';
+    if (typeof modal.querySelectorAll === 'function') {
+      const items = modal.querySelectorAll(selector);
+      for (let i = 0; i < items.length; i++) {
+        if (canRestoreFocusTo(items[i])) return items[i];
+      }
+    }
+    const card = typeof modal.querySelector === 'function' ? modal.querySelector('.modal-card') : null;
+    if (canRestoreFocusTo(card)) return card;
+    return canRestoreFocusTo(modal) ? modal : null;
+  }
+
   function restoreToastFocus(preferredEl) {
+    const topModal = getTopOpenModal();
+    if (topModal) {
+      if (preferredEl && typeof topModal.contains === 'function' && topModal.contains(preferredEl) && canRestoreFocusTo(preferredEl)) {
+        preferredEl.focus();
+        return preferredEl;
+      }
+      const modalTarget = findModalFocusTarget(topModal);
+      if (modalTarget && typeof modalTarget.focus === 'function') {
+        modalTarget.focus();
+        return modalTarget;
+      }
+      return null;
+    }
     if (canRestoreFocusTo(preferredEl)) {
       preferredEl.focus();
       return preferredEl;
@@ -11188,6 +11232,7 @@
     interactiveToastActive = false;
     interactiveToastOpener = null;
     interactiveToastText = '';
+    interactiveToastTag = '';
 
     if (floatingToast) {
       floatingToast.textContent = '';
@@ -11210,6 +11255,12 @@
     if (opts && opts.restoreFocus && (hadFocus || !document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement)) {
       restoreToastFocus(opener);
     }
+  }
+
+  function dismissFloatingToastByTag(tag) {
+    if (!tag || !isInteractiveToastOpen() || interactiveToastTag !== tag) return false;
+    dismissFloatingToast({ restoreFocus: false });
+    return true;
   }
 
   function ensureFloatingToastListeners() {
@@ -11262,6 +11313,7 @@
       interactiveToastActive = false;
       interactiveToastOpener = null;
       interactiveToastText = '';
+      interactiveToastTag = '';
       restoreStatMessageLive();
     }
 
@@ -11284,6 +11336,7 @@
           rememberToastOpener();
           interactiveToastActive = true;
           interactiveToastText = text;
+          interactiveToastTag = (opts && typeof opts.tag === 'string') ? opts.tag : '';
           const span = document.createElement('span');
           span.className = 'floating-toast-text';
           span.textContent = text;
@@ -12376,6 +12429,7 @@
     // F6 stops at the strips of the index tabs on the way from the header to the status bar (the right one only while it is there), and at the
     // divider between two pages (the editors keep Tab for indenting, so Tab never reaches it; it takes the stop only while there are two pages)
     strips: () => ['tab-index-left', 'tab-index-right', 'pane-resizer'].map((id) => document.getElementById(id)).filter((el) => el && !el.hidden),
+    toast: () => (isInteractiveToastOpen() ? floatingToast : null),
     focusNote: () => { const ed = getActiveEditor(); if (ed) ed.focus(); }
   }) : null;
 
@@ -13833,6 +13887,7 @@
           const canMeaning = routed.route === 'search_semantic' && !!(config && config.semantic && config.semantic.enabled);
           if (wb) wb.openForRpc({ mode: canMeaning ? 'meaning' : 'exact', query: routed.query || rawInstruction });
           showMessage(t(canMeaning ? 'intentRoutedSearchSemantic' : 'intentRoutedSearchGrep'), 0, {
+            tag: 'search-route-override',
             action: {
               label: t('intentOverrideAskAi'),
               onClick: () => runIntentOverride(routed.historyId, routed.route, () => {
@@ -18449,6 +18504,7 @@ OUTPUT FORMAT:
       openAiModelsSettings: openAiModelsSettings,
       formatScrapsSearchPlaceholder: formatScrapsSearchPlaceholder,
       rememberCloudConsent: rememberCloudConsent,
+      onClose: function () { dismissFloatingToastByTag('search-route-override'); },
       dom: {
         scrapsSearchModal: getScrapsSearchModal(),
         scrapsSearchInput: getScrapsSearchInput(),
