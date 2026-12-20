@@ -382,7 +382,7 @@ function extractFunction(src, headerRe) {
   const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
 
   function extractRustCatalogIds(src) {
-    const prodSrc = src.split(/#\[cfg\(test\)\]/)[0];
+    const prodSrc = src.split(/#\[cfg\(test\)\]\s*(?:#\[[^\]]*\]\s*)*mod\s+\w+\s*\{/)[0];
     const ids = new Set();
     for (const m of prodSrc.matchAll(/CatalogPart\s*\{[\s\S]*?\bid\s*:\s*"([^"]+)"/g)) {
       ids.add(m[1]);
