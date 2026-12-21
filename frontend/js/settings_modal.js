@@ -537,7 +537,7 @@
       // A second open of a dialog that is already up (Ctrl+, again, the gear button) only brings the focus back: reading every field
       // from the config again would wipe what was typed, and the new snapshot would make Cancel keep a language or theme tried since.
       if (settingsModal && !settingsModal.classList.contains('hidden') && !refreshRequested) {
-        if (tabBtnGeneral && !settingsModal.contains(doc.activeElement)) tabBtnGeneral.focus();
+        if (!settingsModal.contains(doc.activeElement)) focusActiveTab();
         return;
       }
 
@@ -790,25 +790,13 @@
       updateDirtyUi();
 
       resetTabInit();
+      focusActiveTab();
 
       setTimeout(() => {
         if (deps.refreshSendToStatus) deps.refreshSendToStatus();
         if (deps.refreshPluginsHub) deps.refreshPluginsHub();
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
-      const focusInitialTab = () => {
-        if (settingsModal && settingsModal.classList && settingsModal.classList.contains('hidden')) return;
-        const shown = [tabBtnGeneral, tabBtnModel, tabBtnMedia, tabBtnTools, tabBtnShortcuts].find(
-          (b) => b && b.classList && b.classList.contains('active')
-        );
-        const target = shown || tabBtnGeneral;
-        if (target && typeof target.focus === 'function') target.focus();
-      };
-      if (typeof queueMicrotask === 'function') {
-        queueMicrotask(focusInitialTab);
-      } else {
-        Promise.resolve().then(focusInitialTab);
-      }
     }
 
     function close() {
@@ -889,8 +877,24 @@
       return true;
     }
 
+    function focusActiveTab() {
+      const els = deps.getElements ? deps.getElements() : {};
+      const shownTab = [
+        els.tabBtnGeneral,
+        els.tabBtnModel,
+        els.tabBtnMedia,
+        els.tabBtnTools,
+        els.tabBtnShortcuts,
+      ].find((b) => b && b.classList && b.classList.contains('active'));
+      const target = shownTab || els.tabBtnGeneral;
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+      }
+    }
+
     return {
       switchTab,
+      focusActiveTab,
       open,
       close,
       restoreLiveConfigFromSnapshot,

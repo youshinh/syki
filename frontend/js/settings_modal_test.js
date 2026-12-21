@@ -1221,79 +1221,28 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(previewBody.includes('settingsModalController.notifyUserEdit()'), 'previewAppearance notifies modal controller when open');
   }
 
-  // 22. Initial tab focus on open() settles via microtask (no 50ms delayed focus steal)
+  // 22. open() focuses the active tab synchronously and does not later steal focus via a delayed timer
   {
-    const flushMicrotasks = () => new Promise((r) => setTimeout(r, 0));
-    const wait65 = () => new Promise((r) => setTimeout(r, 65));
-
-    // Case A: after open() settles, moving focus to a swatch inside settingsModal is never stolen by a delayed timer
-    {
-      const { document, makeControl, settingsModal } = createSettingsControlHarness();
-      const tabBtnGeneral = makeControl('tab-btn-general', { tagName: 'BUTTON', type: '' });
-      tabBtnGeneral.classList.add('active');
-      const oliveSwatch = makeControl('accent-swatch-olive', { tagName: 'BUTTON', type: '' });
-      settingsModal.contains = (el) => el === oliveSwatch || el === tabBtnGeneral;
-      const modal = SykiSettingsModal.create({
-        document,
-        window: {},
-        getConfig: () => ({ general: {}, text: {}, vision: {} }),
-        getElements: () => ({ settingsModal, tabBtnGeneral }),
-      });
-
-      modal.open();
-      await flushMicrotasks();
-      assert.strictEqual(tabBtnGeneral.focused, true, 'active tab button receives initial focus immediately via microtask');
-
-      document.activeElement = oliveSwatch;
-      tabBtnGeneral.focused = false;
-      await wait65();
-      assert.strictEqual(tabBtnGeneral.focused, false, 'no delayed 50ms timer steals focus back to tabBtnGeneral');
-      assert.strictEqual(document.activeElement, oliveSwatch, 'activeElement remains on olive swatch');
-    }
-
-    // Case B: modal closed synchronously before microtask runs -> does not focus hidden tab button
-    {
-      const { document, makeControl, settingsModal } = createSettingsControlHarness();
-      const tabBtnGeneral = makeControl('tab-btn-general', { tagName: 'BUTTON', type: '' });
-      tabBtnGeneral.classList.add('active');
-      settingsModal.contains = () => false;
-      const modal = SykiSettingsModal.create({
-        document,
-        window: {},
-        getConfig: () => ({ general: {}, text: {}, vision: {} }),
-        getElements: () => ({ settingsModal, tabBtnGeneral }),
-      });
-
-      modal.open();
-      modal.close();
-      tabBtnGeneral.focused = false;
-      await flushMicrotasks();
-      assert.strictEqual(tabBtnGeneral.focused, false, 'microtask does not focus tab button after modal is closed');
-    }
-
-    // Case C: synchronous switchTab() right after open() -> microtask focuses the newly active tab
-    {
-      const { document, makeControl, settingsModal } = createSettingsControlHarness();
-      const tabBtnGeneral = makeControl('tab-btn-general', { tagName: 'BUTTON', type: '' });
-      const tabBtnModel = makeControl('tab-btn-model', { tagName: 'BUTTON', type: '' });
-      const paneGeneral = makeControl('pane-general', { tagName: 'DIV', type: '' });
-      const paneModel = makeControl('pane-model', { tagName: 'DIV', type: '' });
-      settingsModal.contains = () => false;
-      const modal = SykiSettingsModal.create({
-        document,
-        window: {},
-        getConfig: () => ({ general: {}, text: {}, vision: {} }),
-        getElements: () => ({ settingsModal, tabBtnGeneral, tabBtnModel, paneGeneral, paneModel }),
-      });
-
-      modal.open();
-      modal.switchTab('model');
-      tabBtnGeneral.focused = false;
-      tabBtnModel.focused = false;
-      await flushMicrotasks();
-      assert.strictEqual(tabBtnModel.focused, true, 'microtask focuses active tab after synchronous switchTab("model")');
-      assert.strictEqual(tabBtnGeneral.focused, false, 'inactive general tab is not focused');
-    }
+    const els = makeTabElements();
+    const doc = { getElementById: () => null, activeElement: null, body: makeEl() };
+    const modal = SykiSettingsModal.create({
+      document: doc,
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getSnapshot: () => null,
+      setSnapshot: () => {},
+      getElements: () => els,
+    });
+    modal.open();
+    assert.strictEqual(els.tabBtnGeneral.focused, true, 'open() focuses the active tab synchronously');
+    els.tabBtnGeneral.focused = false;
+    modal.switchTab('model');
+    modal.focusActiveTab();
+    assert.strictEqual(els.tabBtnModel.focused, true, 'focusActiveTab() focuses the switched-to tab synchronously');
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'focusActiveTab() does not focus General when Model is active');
+    els.tabBtnModel.focused = false;
+    await new Promise((r) => setTimeout(r, 70));
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'no delayed timer steals focus back to General after open()');
+    assert.strictEqual(els.tabBtnModel.focused, false, 'no delayed timer re-focuses Model after open()');
   }
 
   console.log('settings_modal_test: 22 passed');

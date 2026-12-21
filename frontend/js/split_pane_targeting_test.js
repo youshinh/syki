@@ -1406,8 +1406,6 @@ function createSplitHarness(opts = {}) {
         scheduleMemoryTrim() {},
         triggerCursorAuraDebounced() { cursorAuraCalls++; },
         hideCursorAura() {},
-        scheduleResetLayoutContainerScrolls() {},
-        resetLayoutContainerScrolls() {},
         updatePaneFocusClasses() {},
         searchMatches() {},
         warmEditorToolsLazily() {},
@@ -1490,6 +1488,247 @@ function createSplitHarness(opts = {}) {
       h.dispatch('keyup', { key: 'ArrowRight' });
       assert.equal(h.imeSyncCalls.length, 9, 'composing keyup must not call syncCodeBlockIMEMode');
     }
+  }
+
+  // 18. Layout container scroll guards: bind passive scroll listeners per container, never touch ancestor scrolls on editor scroll/select/keyup
+  {
+    const makeTrackedContainer = (id) => {
+      let _scrollTop = 0;
+      let _scrollLeft = 0;
+      const listeners = [];
+      const container = {
+        id,
+        reads: 0,
+        writes: 0,
+        listeners,
+        addEventListener(type, fn, opts) {
+          listeners.push({ type, fn, opts });
+        },
+        setRawScroll(top, left) {
+          _scrollTop = top;
+          _scrollLeft = left;
+        },
+        getRawScroll() {
+          return { top: _scrollTop, left: _scrollLeft };
+        },
+        dispatchScroll() {
+          for (const entry of listeners) {
+            if (entry.type === 'scroll') entry.fn({});
+          }
+        }
+      };
+      Object.defineProperty(container, 'scrollTop', {
+        get() {
+          container.reads++;
+          return _scrollTop;
+        },
+        set(v) {
+          container.writes++;
+          _scrollTop = v;
+        }
+      });
+      Object.defineProperty(container, 'scrollLeft', {
+        get() {
+          container.reads++;
+          return _scrollLeft;
+        },
+        set(v) {
+          container.writes++;
+          _scrollLeft = v;
+        }
+      });
+      return container;
+    };
+
+    const guardSources = [
+      'function getLayoutScrollContainers(',
+      'function bindLayoutContainerScrollGuards(',
+      'function bindSecondaryPaneOnce(',
+      'function bindSecondaryEditorListeners('
+    ].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
+
+    // Extract primary editor select & scroll listener registration block directly from app.js
+    const primarySelectIdx = APP_SRC.indexOf("editorEl.addEventListener('select', () => {");
+    const primaryFocusIdx = APP_SRC.indexOf("editorEl.addEventListener('focus', () => {", primarySelectIdx);
+    assert.ok(primarySelectIdx > 0 && primaryFocusIdx > primarySelectIdx, 'primary select/scroll listeners must exist in app.js');
+    const primarySelectScrollSrc = APP_SRC.slice(primarySelectIdx, primaryFocusIdx);
+
+    const appRoot = makeTrackedContainer('app');
+    const workspaceEl = makeTrackedContainer('workspace');
+    const editorPane = makeTrackedContainer('editor-pane');
+    const editorWrapper = makeTrackedContainer('editor-wrapper');
+    const secondaryPaneEl = makeTrackedContainer('secondary-pane');
+    const secondaryEditorPaneEl = makeTrackedContainer('secondary-editor-pane');
+    const secondaryWrapper = makeTrackedContainer('secondary-editor-wrapper');
+
+    const primaryListeners = new Map();
+    const editorEl = Object.assign(makeEditor('line1\nline2', 0, 0), {
+      parentElement: editorWrapper,
+      scrollTop: 120,
+      __sykiVirtualEditor: true,
+      addEventListener(type, fn, opts) {
+        if (!primaryListeners.has(type)) primaryListeners.set(type, []);
+        primaryListeners.get(type).push({ fn, opts });
+      }
+    });
+
+    const secondaryListeners = new Map();
+    const rawSecondaryEditor = Object.assign(makeEditor('sec1\nsec2', 0, 0), {
+      parentElement: secondaryWrapper,
+      scrollTop: 240,
+      __sykiVirtualEditor: true,
+      addEventListener(type, fn, opts) {
+        if (!secondaryListeners.has(type)) secondaryListeners.set(type, []);
+        secondaryListeners.get(type).push({ fn, opts });
+      }
+    });
+
+    const domMap = new Map([
+      ['app', appRoot],
+      ['secondary-pane', null],
+      ['secondary-editor-pane', null],
+      ['editor-secondary', null]
+    ]);
+
+    const ctx = vm.createContext({
+      document: {
+        getElementById(id) {
+          return domMap.get(id) || null;
+        }
+      },
+      window: {},
+      workspaceEl,
+      editorPane,
+      editorEl,
+      lineNumbersEl: { scrollTop: 0 },
+      secondaryPane: null,
+      secondaryPaneHeader: null,
+      secondaryPaneTitle: null,
+      btnSecondarySync: null,
+      btnSecondaryMode: null,
+      btnSecondaryAgent: null,
+      btnSecondaryPrint: null,
+      btnSecondaryOverflow: null,
+      btnSecondaryClose: null,
+      secondaryEditorPane: null,
+      secondaryLineNumbers: null,
+      editorSecondary: null,
+      secondaryPreviewPane: null,
+      secondaryAgentPane: null,
+      secondaryPaneBound: false,
+      gutterResizeObserver: null,
+      isComposing: false,
+      isApplyingUndoRedo: false,
+      isMirroringEditor: false,
+      isPreviewMode: false,
+      activePane: 'primary',
+      activeTabId: 't1',
+      secondaryTabId: 't2',
+      cachedPrimaryScrollTop: 0,
+      cachedSecondaryScrollTop: 0,
+      lastSyncedPrimaryGutterScrollTop: 0,
+      lastSyncedSecondaryGutterScrollTop: 0,
+      ghostSuggestion: null,
+      findReplaceBar: null,
+      tabUndoHistory: null,
+      agentBridge: null,
+      pendingCompositionSnap: new WeakMap(),
+      suppressAutoHistoryDepth: 0,
+      layoutScrollContainers: null,
+      boundLayoutScrollContainers: new WeakSet(),
+      scheduleUpdateStatusBar() {},
+      triggerCursorAuraDebounced() {},
+      hideCursorAura() {},
+      syncGhostScroll() {},
+      syncCodeBlockIMEMode() {},
+      updatePaneFocusClasses() {},
+      searchMatches() {},
+      warmEditorToolsLazily() {},
+      captureBeforeInputHint() {},
+      handleZenkakuGuardOnCompositionEnd: () => false,
+      onEditorInput() {},
+      updateImeGuardianFenceCacheOnInput() {},
+      getTab: () => null,
+      handleUndoRedoKeydown: () => false,
+      handleEditorSmartKeydown: () => false,
+      applyTabIndent() {},
+      handleEditorPaste() {}
+    });
+
+    vm.runInContext(`${guardSources}\nbindLayoutContainerScrollGuards();\n${primarySelectScrollSrc}`, ctx);
+
+    const primaryContainers = [appRoot, workspaceEl, editorPane, editorWrapper];
+    const secondaryContainers = [secondaryPaneEl, secondaryEditorPaneEl, secondaryWrapper];
+    const allContainers = [...primaryContainers, ...secondaryContainers];
+
+    // 18a. Initial boot binds passive scroll guards once on primary containers only
+    for (const c of primaryContainers) {
+      assert.equal(c.listeners.length, 1, `${c.id} must have 1 scroll listener bound at boot`);
+      assert.equal(c.listeners[0].type, 'scroll');
+      assert.equal(c.listeners[0].opts && c.listeners[0].opts.passive, true);
+      assert.equal(c.reads, 0, `${c.id} scroll offsets must not be read during bind`);
+    }
+    for (const c of secondaryContainers) {
+      assert.equal(c.listeners.length, 0, `${c.id} must not be bound before secondary pane mounts`);
+    }
+
+    // 18b. Primary editor scroll and select do not read or write any ancestor container scrollTop/scrollLeft
+    for (const entry of (primaryListeners.get('scroll') || [])) entry.fn({});
+    for (const entry of (primaryListeners.get('select') || [])) entry.fn({});
+    assert.equal(ctx.cachedPrimaryScrollTop, 120, 'primary scroll must still update cachedPrimaryScrollTop');
+    for (const c of allContainers) {
+      assert.equal(c.reads, 0, `primary editor scroll/select must not read ${c.id} scroll offsets`);
+      assert.equal(c.writes, 0, `primary editor scroll/select must not write ${c.id} scroll offsets`);
+    }
+
+    // 18c. Lazily mounting secondary pane via bindSecondaryPaneOnce refreshes and binds secondary containers without re-binding primary
+    domMap.set('secondary-pane', secondaryPaneEl);
+    domMap.set('secondary-editor-pane', secondaryEditorPaneEl);
+    domMap.set('editor-secondary', rawSecondaryEditor);
+    vm.runInContext('bindSecondaryPaneOnce();', ctx);
+
+    for (const c of allContainers) {
+      assert.equal(c.listeners.length, 1, `${c.id} must have exactly 1 passive scroll guard after bindSecondaryPaneOnce`);
+      assert.equal(c.listeners[0].type, 'scroll');
+      assert.equal(c.listeners[0].opts && c.listeners[0].opts.passive, true);
+      assert.equal(c.reads, 0, `${c.id} scroll offsets must not be read during secondary bind`);
+    }
+
+    // 18d. Secondary editor scroll, keyup, and select do not read or write any ancestor container scrollTop/scrollLeft
+    for (const entry of (secondaryListeners.get('scroll') || [])) entry.fn({});
+    for (const entry of (secondaryListeners.get('keyup') || [])) entry.fn({ key: 'ArrowDown' });
+    for (const entry of (secondaryListeners.get('select') || [])) entry.fn({});
+    assert.equal(ctx.cachedSecondaryScrollTop, 240, 'secondary scroll must still update cachedSecondaryScrollTop');
+    for (const c of allContainers) {
+      assert.equal(c.reads, 0, `secondary editor scroll/keyup/select must not read ${c.id} scroll offsets`);
+      assert.equal(c.writes, 0, `secondary editor scroll/keyup/select must not write ${c.id} scroll offsets`);
+    }
+
+    // 18e. A scroll event on an outer layout container resets only that container's scrollTop/scrollLeft to 0
+    editorWrapper.setRawScroll(48, 12);
+    secondaryPaneEl.setRawScroll(30, 5);
+    editorWrapper.dispatchScroll();
+
+    assert.deepEqual(editorWrapper.getRawScroll(), { top: 0, left: 0 }, 'scrolled layout container must reset to 0,0');
+    assert.deepEqual(secondaryPaneEl.getRawScroll(), { top: 30, left: 5 }, 'other layout containers must not be touched');
+    for (const c of allContainers) {
+      if (c === editorWrapper) continue;
+      assert.equal(c.reads, 0, `scrolling editor-wrapper must not read ${c.id} scroll offsets`);
+      assert.equal(c.writes, 0, `scrolling editor-wrapper must not write ${c.id} scroll offsets`);
+    }
+
+    secondaryPaneEl.dispatchScroll();
+    assert.deepEqual(secondaryPaneEl.getRawScroll(), { top: 0, left: 0 }, 'secondary layout container must reset on its own scroll event');
+
+    // 18f. Repeated refresh binds do not duplicate listeners
+    vm.runInContext('bindLayoutContainerScrollGuards(true);', ctx);
+    for (const c of allContainers) {
+      assert.equal(c.listeners.length, 1, `${c.id} must remain bound once via WeakSet`);
+    }
+
+    // 18g. Legacy rAF reset hooks are completely removed from app.js
+    assert.ok(!APP_SRC.includes('scheduleResetLayoutContainerScrolls'), 'scheduleResetLayoutContainerScrolls must be removed from app.js');
+    assert.ok(!APP_SRC.includes('resetLayoutContainerScrolls'), 'resetLayoutContainerScrolls must be removed from app.js');
   }
 
   console.log('All split-pane targeting regression tests passed.');

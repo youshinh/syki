@@ -1367,7 +1367,10 @@
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
-    if (initialTab) switchSettingsTab(initialTab);
+    if (initialTab) {
+      switchSettingsTab(initialTab);
+      if (ctrl && typeof ctrl.focusActiveTab === 'function') ctrl.focusActiveTab();
+    }
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();

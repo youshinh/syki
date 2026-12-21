@@ -132,7 +132,7 @@ pub enum RpcLane {
 /// Session persistence RPC methods routed to the single-worker FIFO [`RpcLane::Session`].
 const SESSION_RPC_METHODS: &[&str] = &["saveSessionDelta", "saveSessionDeltaSync"];
 
-/// Persistence, config, trust-registry, and note-save RPC methods routed to [`RpcLane::Io`].
+/// Persistence, config, trust-registry, shortcut, voice-cache, and note-save RPC methods routed to [`RpcLane::Io`].
 const IO_RPC_METHODS: &[&str] = &[
     "appendEditLedger",
     "saveFile",
@@ -147,6 +147,10 @@ const IO_RPC_METHODS: &[&str] = &[
     "setPluginDevMode",
     "approveProgram",
     "approvePty",
+    "installSendToShortcut",
+    "uninstallSendToShortcut",
+    "keepVoiceCache",
+    "discardVoiceCache",
 ];
 
 /// Interactive query and disk-freshness RPC methods routed to [`RpcLane::Search`].
@@ -187,7 +191,7 @@ const FAST_RPC_METHODS: &[&str] = &[
     "loadImageDrawing",
     "setIMEMode",
     "processDroppedMedia",
-    // Window, tray, shortcut, and print preview teardown operations (13)
+    // Window, tray, shortcut, and print preview teardown operations (11)
     "trimMemory",
     "minimizeWindow",
     "toggleMaximize",
@@ -198,8 +202,6 @@ const FAST_RPC_METHODS: &[&str] = &[
     "updateGlobalShortcut",
     "updateQuickCaptureShortcut",
     "isSendToShortcutInstalled",
-    "installSendToShortcut",
-    "uninstallSendToShortcut",
     "printPreviewClose",
     // Interactive PTY operations (11)
     "ptyAvailablePresets",
@@ -213,7 +215,7 @@ const FAST_RPC_METHODS: &[&str] = &[
     "ptyRecentSessions",
     "ptyDetectGate",
     "ptySuggestDirs",
-    // Non-blocking async-spawning RPCs, status queries, and cancellations (38)
+    // Non-blocking async-spawning RPCs, status queries, and cancellations (36)
     "retypeWithImeAsync",
     "runCommandFilterAsync",
     "cancelCommandFilter",
@@ -246,8 +248,6 @@ const FAST_RPC_METHODS: &[&str] = &[
     "transcribeAudioAsync",
     "retryVoiceCacheAsync",
     "listVoiceCaches",
-    "keepVoiceCache",
-    "discardVoiceCache",
     "meetingRecordingSupported",
     "checkMeetingAudioAsync",
     "stopMeetingRecordingAsync",
@@ -3841,16 +3841,17 @@ impl PlatformRpcHost for CoreState {
         self.record_authorized_note_dirs_from_session_json(raw);
     }
 
-    fn on_session_saved(&self) {
+    fn session_preview_max_bytes(&self) -> Option<usize> {
+        Some(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES)
+    }
+
+    fn on_session_saved(&self, preview: Option<(String, String)>) {
         let handle_opt = self
             .host_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(h) = handle_opt {
-            let preview = self
-                .session_store
-                .load_active_tab_preview(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
             h.update_cached_session_preview(preview, self.session_store.path());
         }
     }
@@ -4781,13 +4782,24 @@ mod tests {
             .contains("Quantum espresso"));
         assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 2);
 
-        // 4. External file change invalidates cache and triggers reload on next search.
+        // 4. External generation swap invalidates cache and triggers reload on next search
+        // without mutating the live memory-mapped chunks.jsonl in-place (which Windows forbids).
         let index_dir = state.env.data_dir.join("semindex");
         let active = resolve_active_index_info(&index_dir).expect("active generation");
-        let chunks_path = active.chunks_path;
-        let mut raw_jsonl = std::fs::read_to_string(&chunks_path).unwrap();
+        let prev_gen_dir = active.dir.clone();
+        let ext_gen_id = "gen-external-refresh-test";
+        let ext_gen_dir = index_dir.join(ext_gen_id);
+        std::fs::create_dir_all(&ext_gen_dir).unwrap();
+        std::fs::copy(&active.vectors_path, ext_gen_dir.join("vectors.bin")).unwrap();
+        std::fs::copy(&active.manifest_path, ext_gen_dir.join("manifest.json")).unwrap();
+        let mut raw_jsonl = std::fs::read_to_string(&active.chunks_path).unwrap();
         raw_jsonl = raw_jsonl.replace("Quantum espresso", "External refreshed espresso");
-        std::fs::write(&chunks_path, raw_jsonl).unwrap();
+        std::fs::write(ext_gen_dir.join("chunks.jsonl"), raw_jsonl).unwrap();
+        std::fs::write(
+            index_dir.join("current.json"),
+            format!("{{\"version\":1,\"generation\":\"{ext_gen_id}\"}}"),
+        )
+        .unwrap();
 
         let hit4 = state.dispatch(&req("searchScrapsSemantic", json!(["Quantum espresso", 5])));
         assert!(hit4.ok);
@@ -4800,15 +4812,24 @@ mod tests {
         assert_eq!(
             state.semantic_index_loads.load(Ordering::SeqCst),
             3,
-            "external chunks.jsonl modification must invalidate cache"
+            "external generation swap must invalidate cache"
         );
 
-        // 5. trimMemory evicts the cached MmapVectorIndex; next search reloads.
+        // 5. trimMemory evicts the cached MmapVectorIndex; superseded generation can be pruned cleanly and next search reloads.
         let trim = state.dispatch(&req("trimMemory", json!([])));
         assert!(trim.ok);
         assert!(
             state.semantic_index.lock().unwrap().is_none(),
             "trimMemory must evict cached MmapVectorIndex"
+        );
+        prune_all_semantic_index_generations(&state.env.data_dir);
+        assert!(
+            !prev_gen_dir.exists(),
+            "evicted superseded generation directory must be pruned cleanly"
+        );
+        assert!(
+            ext_gen_dir.exists(),
+            "active generation directory must remain after prune"
         );
 
         let hit5 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));
@@ -6830,6 +6851,10 @@ mod tests {
             "setPluginDevMode",
             "approveProgram",
             "approvePty",
+            "installSendToShortcut",
+            "uninstallSendToShortcut",
+            "keepVoiceCache",
+            "discardVoiceCache",
         ];
         for method in disk_write_io_methods {
             assert_eq!(
@@ -8297,6 +8322,82 @@ mod tests {
             format!("content-rev-{max_rev}")
         );
         assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn save_session_delta_updates_cached_preview_in_memory_and_ignores_stale_deltas() {
+        let (root, state) = temp_env("session-preview-in-memory");
+        let task_guard = host_lifecycle::ActiveTaskGuard::new();
+        let handle = HostHandle::new_for_test(Arc::new(|_| {}), task_guard);
+        state.set_host_handle(handle.clone());
+
+        let fresh_delta = json!({
+            "saveSeq": 2,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-active",
+                "tabs": [
+                    {
+                        "id": "tab-active",
+                        "title": "fresh.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 2
+                    }
+                ]
+            },
+            "buffers": { "tab-active": "latest body" },
+            "bufferRevs": { "tab-active": 2 },
+            "removeBuffers": []
+        });
+        let fresh_resp = state.dispatch(&req("saveSessionDelta", json!([fresh_delta.to_string()])));
+        assert!(
+            fresh_resp.ok,
+            "saveSessionDelta failed: {:?}",
+            fresh_resp.error
+        );
+        assert_eq!(
+            handle.cached_session_preview(),
+            ("fresh.md".to_string(), "latest body".to_string())
+        );
+
+        let stale_delta = json!({
+            "saveSeq": 1,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-active",
+                "tabs": [
+                    {
+                        "id": "tab-active",
+                        "title": "stale.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    }
+                ]
+            },
+            "buffers": { "tab-active": "stale body" },
+            "bufferRevs": { "tab-active": 1 },
+            "removeBuffers": []
+        });
+        let stale_resp = state.dispatch(&req(
+            "saveSessionDeltaSync",
+            json!([stale_delta.to_string()]),
+        ));
+        assert!(
+            stale_resp.ok,
+            "stale saveSessionDeltaSync failed: {:?}",
+            stale_resp.error
+        );
+        // Stale delta must leave the cached boot-membrane preview untouched.
+        assert_eq!(
+            handle.cached_session_preview(),
+            ("fresh.md".to_string(), "latest body".to_string())
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }

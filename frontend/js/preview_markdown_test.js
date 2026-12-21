@@ -526,6 +526,18 @@ class MockDocument {
   assert.strictEqual(md.renderInline('「テスト」**強調**「別」'), '「テスト」<strong>強調</strong>「別」');
   assert.strictEqual(md.renderInline('あ**「太字」と*「斜体」*の混在**い'), 'あ<strong>「太字」と<em>「斜体」</em>の混在</strong>い');
 
+  // Nested CJK emphasis across opening/closing punctuation, stray-asterisk, and terminal punctuation
+  assert.strictEqual(md.renderInline('あ*外側（**内側**）*い'), 'あ<em>外側（<strong>内側</strong>）</em>い');
+  assert.strictEqual(md.renderInline('あ**外側（*内側*）**い'), 'あ<strong>外側（<em>内側</em>）</strong>い');
+  assert.strictEqual(md.renderInline('あ*外側「**内側**」*い'), 'あ<em>外側「<strong>内側</strong>」</em>い');
+  assert.strictEqual(md.renderInline('あ**外側「*内側*」**い'), 'あ<strong>外側「<em>内側</em>」</strong>い');
+  assert.strictEqual(md.renderInline('あ**外側(*内側*)**い'), 'あ<strong>外側(<em>内側</em>)</strong>い');
+  assert.strictEqual(md.renderInline('注*参照（**太字**）'), '注*参照（<strong>太字</strong>）');
+  assert.strictEqual(md.renderInline('あ_外側（__内側__）_い'), 'あ<em>外側（<strong>内側</strong>）</em>い');
+  assert.strictEqual(md.renderInline('あ__外側「_内側_」__い'), 'あ<strong>外側「<em>内側</em>」</strong>い');
+  assert.strictEqual(md.renderInline('注*参照。**太字**'), '注*参照。<strong>太字</strong>');
+  assert.strictEqual(md.renderInline('あ**文一。*斜体*文二。**い'), 'あ<strong>文一。<em>斜体</em>文二。</strong>い');
+
   // Negative checks: ASCII snake_case, mixed CJK+ASCII snake_case, spaces, and U+3000 full-width spaces
   assert.strictEqual(md.renderInline('foo_bar_baz'), 'foo_bar_baz');
   assert.strictEqual(md.renderInline('日本語_foo_bar_日本語'), '日本語_foo_bar_日本語');

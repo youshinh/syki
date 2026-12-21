@@ -178,8 +178,10 @@
   // ---- closed-tab reopen stack & recent files -----------------------------------------------------------------------------------
 
   // Both lists are capped at 20 entries and deduplicated by normalized path (Windows drive/UNC paths compared case-insensitively).
-  // File-backed entries store metadata only (no `content`) so session.json stays compact.
+  // File-backed entries store metadata only (no `content`) so session.json stays compact; untitled entries are byte-capped.
   const HISTORY_MAX = 20;
+  const CLOSED_ENTRY_BYTES = 262144;
+  const CLOSED_TOTAL_BYTES = 1048576;
 
   const _platform = (global && global.SykiPlatform) || (typeof require === 'function' && typeof module !== 'undefined' && module.exports ? require('./platform.js') : null);
 
@@ -190,6 +192,23 @@
   function historyLimit(max) {
     const n = Number(max);
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : HISTORY_MAX;
+  }
+
+  function closedBudget(v, fallback) {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+  }
+
+  function trimClosedBytes(list, maxTotal) {
+    let total = 0;
+    for (let i = 0; i < list.length; i++) if (!list[i].path && list[i].content) total += list[i].content.length * 2;
+    if (total <= maxTotal) return list;
+    const out = list.slice();
+    for (let i = 0; i < out.length && total > maxTotal; ) {
+      const b = !out[i].path && out[i].content ? out[i].content.length * 2 : 0;
+      if (b > 0) { out.splice(i, 1); total -= b; } else i++;
+    }
+    return out;
   }
 
   function historyBasename(p) {
@@ -209,7 +228,7 @@
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
   }
 
-  function sanitizeClosedTabEntry(raw) {
+  function sanitizeClosedTabEntry(raw, maxEntry) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
     const path = typeof raw.path === 'string' ? raw.path.trim() : '';
     const encoding = (typeof raw.encoding === 'string' && raw.encoding.trim()) || 'UTF-8';
@@ -224,6 +243,7 @@
       };
     }
     if (typeof raw.content !== 'string' || raw.content.trim().length === 0) return null;
+    if (raw.content.length * 2 > (maxEntry || CLOSED_ENTRY_BYTES)) return null;
     return {
       path: '',
       title: (typeof raw.title === 'string' && raw.title.trim()) || 'untitled.md',
@@ -248,13 +268,14 @@
   }
 
   // Normalizes a persisted closedTabs array (oldest -> newest, stack top is the last element).
-  // Deduplicates file-backed entries by pathKey keeping the newest occurrence, and caps to `max` (default 20).
-  function normalizeClosedTabs(raw, max) {
+  function normalizeClosedTabs(raw, max, opts) {
     if (!Array.isArray(raw)) return [];
     const limit = historyLimit(max);
+    const maxTotal = closedBudget(opts?.maxTotalBytes, CLOSED_TOTAL_BYTES);
+    const maxEntry = Math.min(maxTotal, closedBudget(opts?.maxEntryBytes, CLOSED_ENTRY_BYTES));
     const out = [];
     for (let i = 0; i < raw.length; i++) {
-      const entry = sanitizeClosedTabEntry(raw[i]);
+      const entry = sanitizeClosedTabEntry(raw[i], maxEntry);
       if (!entry) continue;
       if (entry.path) {
         const key = historyPathKey(entry.path);
@@ -264,14 +285,16 @@
       }
       out.push(entry);
     }
-    return out.length > limit ? out.slice(out.length - limit) : out;
+    return trimClosedBytes(out.length > limit ? out.slice(out.length - limit) : out, maxTotal);
   }
 
   // Pushes a closed tab onto the LIFO stack (returns a new array; does not mutate `list`).
-  function pushClosedTab(list, entry, max) {
+  function pushClosedTab(list, entry, max, opts) {
     const limit = historyLimit(max);
-    const base = normalizeClosedTabs(list, limit);
-    const clean = sanitizeClosedTabEntry(entry);
+    const maxTotal = closedBudget(opts?.maxTotalBytes, CLOSED_TOTAL_BYTES);
+    const maxEntry = Math.min(maxTotal, closedBudget(opts?.maxEntryBytes, CLOSED_ENTRY_BYTES));
+    const base = normalizeClosedTabs(list, limit, opts);
+    const clean = sanitizeClosedTabEntry(entry, maxEntry);
     if (!clean) return base;
     if (clean.path) {
       const key = historyPathKey(clean.path);
@@ -280,7 +303,7 @@
       }
     }
     base.push(clean);
-    return base.length > limit ? base.slice(base.length - limit) : base;
+    return trimClosedBytes(base.length > limit ? base.slice(base.length - limit) : base, maxTotal);
   }
 
   // Pops the most recently closed tab from the LIFO stack -> { item, list } (does not mutate `list`).

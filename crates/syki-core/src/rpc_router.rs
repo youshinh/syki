@@ -20,8 +20,8 @@ use crate::search::{
 };
 use crate::storage::note::cyrb53_utf16_sig;
 use crate::storage::{
-    ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore, SessionSaveDurability, SessionStore,
-    StorageError,
+    ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore, SessionDeltaSaveOutcome,
+    SessionSaveDurability, SessionStore, StorageError,
 };
 use crate::APP_VERSION;
 
@@ -168,8 +168,15 @@ pub trait PlatformRpcHost {
     /// Called after `getSession` loads raw session JSON.
     fn on_session_loaded(&self, _raw: &str) {}
 
-    /// Called after `saveSessionDelta` / `saveSessionDeltaSync` persists cleanly.
-    fn on_session_saved(&self) {}
+    /// When `Some(max_bytes)`, `saveSessionDelta` / `saveSessionDeltaSync` derives
+    /// the active-tab preview in memory during commit and passes it to
+    /// [`Self::on_session_saved`].
+    fn session_preview_max_bytes(&self) -> Option<usize> {
+        None
+    }
+
+    /// Called after `saveSessionDelta` / `saveSessionDeltaSync` commits a non-stale delta.
+    fn on_session_saved(&self, _preview: Option<(String, String)>) {}
 
     /// Returns the startup file path (if any) for `getStartupFile`.
     fn take_startup_file(&self) -> Option<PathBuf> {
@@ -388,12 +395,16 @@ pub fn dispatch_core_rpc<H: PlatformRpcHost>(host: &H, req: &RpcRequest) -> Opti
             };
             match host
                 .session_store()
-                .save_delta_raw_with_durability(&raw, durability)
-            {
-                Ok(()) => {
-                    host.on_session_saved();
+                .save_delta_raw_with_durability_and_preview(
+                    &raw,
+                    durability,
+                    host.session_preview_max_bytes(),
+                ) {
+                Ok(SessionDeltaSaveOutcome::Committed { preview }) => {
+                    host.on_session_saved(preview);
                     RpcResponse::ok(id, json!(true))
                 }
+                Ok(SessionDeltaSaveOutcome::Stale) => RpcResponse::ok(id, json!(true)),
                 Err(e) => host.format_coded_error(
                     id,
                     "SESSION_SAVE_FAILED",
@@ -773,5 +784,90 @@ mod tests {
         assert_eq!(host.window_calls.load(Ordering::Relaxed), 1);
 
         assert!(dispatch_core_rpc(&host, &req("platformOnlyMethod", json!([]))).is_none());
+    }
+
+    #[test]
+    fn save_session_delta_passes_in_memory_preview_and_skips_stale_callback() {
+        use std::sync::Mutex;
+
+        struct PreviewHost {
+            config: JsonConfigStore,
+            session: SessionStore,
+            saved_previews: Mutex<Vec<Option<(String, String)>>>,
+        }
+
+        impl PlatformRpcHost for PreviewHost {
+            fn config_store(&self) -> &JsonConfigStore {
+                &self.config
+            }
+
+            fn session_store(&self) -> &SessionStore {
+                &self.session
+            }
+
+            fn app_info(&self) -> Value {
+                json!({})
+            }
+
+            fn platform_capabilities(&self) -> Value {
+                json!({})
+            }
+
+            fn session_preview_max_bytes(&self) -> Option<usize> {
+                Some(16)
+            }
+
+            fn on_session_saved(&self, preview: Option<(String, String)>) {
+                self.saved_previews.lock().unwrap().push(preview);
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let host = PreviewHost {
+            config: JsonConfigStore::new(dir.path().join("config.json")),
+            session: SessionStore::new(dir.path().join("session.json")),
+            saved_previews: Mutex::new(Vec::new()),
+        };
+
+        let delta_new = json!({
+            "saveSeq": 2,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t1",
+                "tabs": [{ "id": "t1", "title": "active.md", "hasBuffer": true, "contentRev": 2 }]
+            },
+            "buffers": { "t1": "hello preview world" }
+        });
+        let resp = dispatch_core_rpc(
+            &host,
+            &req("saveSessionDelta", json!([delta_new.to_string()])),
+        )
+        .unwrap();
+        assert!(resp.ok);
+        assert_eq!(
+            *host.saved_previews.lock().unwrap(),
+            vec![Some((
+                "active.md".to_string(),
+                "hello preview wo".to_string()
+            ))]
+        );
+
+        let delta_stale = json!({
+            "saveSeq": 1,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t1",
+                "tabs": [{ "id": "t1", "title": "stale.md", "hasBuffer": true, "contentRev": 1 }]
+            },
+            "buffers": { "t1": "stale body" }
+        });
+        let stale_resp = dispatch_core_rpc(
+            &host,
+            &req("saveSessionDeltaSync", json!([delta_stale.to_string()])),
+        )
+        .unwrap();
+        assert!(stale_resp.ok);
+        // Stale delta must NOT invoke on_session_saved.
+        assert_eq!(host.saved_previews.lock().unwrap().len(), 1);
     }
 }

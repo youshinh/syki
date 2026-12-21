@@ -235,6 +235,24 @@
         }
         break;
       }
+      case 'host:trimMemory': {
+        const tok = Number.isSafeInteger(p.token) && p.token > 0 ? p.token : 0;
+        const ack = () => {
+          try { (webview || win.chrome?.webview)?.postMessage(tok ? { __host_trim_ack: true, token: tok } : { __host_trim_ack: true }); } catch (_) {}
+        };
+        const trimBackend = () => {
+          if (typeof win.backend?.trimMemory === 'function') {
+            try { return Promise.resolve(win.backend.trimMemory()).then(ack, ack); } catch (_) {}
+          }
+          ack();
+        };
+        if (typeof win.__sykiTrimMemory === 'function') {
+          let r;
+          try { r = win.__sykiTrimMemory(p); } catch (_) { trimBackend(); break; }
+          r?.then ? r.then(trimBackend, trimBackend) : trimBackend();
+        } else trimBackend();
+        break;
+      }
       case 'llm:result':
         if (typeof win.__onLLMResult === 'function') win.__onLLMResult(p.reqId, p.result, p.error);
         break;
