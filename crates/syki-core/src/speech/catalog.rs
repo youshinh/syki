@@ -266,6 +266,38 @@ pub fn part_view_json(dir: &Path, part: &CatalogPart) -> Value {
     part_view_json_with_status(part, part_status_json(dir, part))
 }
 
+/// Maps a slice of catalog parts into their RPC view JSON representations.
+pub fn part_views_json(dir: &Path, parts: &[CatalogPart]) -> Vec<Value> {
+    parts.iter().map(|part| part_view_json(dir, part)).collect()
+}
+
+/// Pre-rendered RPC view collections for models, addons, and an optional custom URL model.
+pub struct CatalogViews {
+    pub models: Vec<Value>,
+    pub addons: Vec<Value>,
+    pub custom: Option<Value>,
+}
+
+/// Renders RPC views for `models`, `addons`, and (when `"custom-url"` is selected) the custom model.
+pub fn build_catalog_views(
+    dir: &Path,
+    cfg: &Value,
+    models: &[CatalogPart],
+    addons: &[CatalogPart],
+    default_model: &str,
+) -> CatalogViews {
+    let custom = if selected_model_id(cfg, default_model) == "custom-url" {
+        resolve_model_part(cfg, models, default_model).map(|part| part_view_json(dir, &part))
+    } else {
+        None
+    };
+    CatalogViews {
+        models: part_views_json(dir, models),
+        addons: part_views_json(dir, addons),
+        custom,
+    }
+}
+
 /// Resolves a catalog part by request kind (`"runtime"`, `"model"`, or `"addon:<id>"`).
 pub fn resolve_catalog_part(
     which: &str,
@@ -413,5 +445,41 @@ mod tests {
         let present = part_status_json(dir.path(), part);
         assert_eq!(present["installed"], true);
         assert_eq!(present["size"], 10);
+    }
+
+    #[test]
+    fn build_catalog_views_maps_models_addons_and_optional_custom_url() {
+        let dir = tempfile::tempdir().unwrap();
+        let models = haas_asr_models();
+        let addons = shared_addons();
+
+        let standard = build_catalog_views(
+            dir.path(),
+            &json!({}),
+            &models,
+            &addons,
+            DEFAULT_MODEL_MACOS,
+        );
+        assert_eq!(standard.models.len(), models.len());
+        assert_eq!(standard.addons.len(), addons.len());
+        assert!(standard.custom.is_none());
+
+        let custom_cfg = json!({
+            "whisper": {
+                "model": "custom-url",
+                "customUrl": "https://example.com/models/custom.gguf"
+            }
+        });
+        let with_custom = build_catalog_views(
+            dir.path(),
+            &custom_cfg,
+            &models,
+            &addons,
+            DEFAULT_MODEL_WINDOWS,
+        );
+        assert_eq!(
+            with_custom.custom.as_ref().unwrap()["part"]["id"],
+            "custom-url"
+        );
     }
 }

@@ -53,6 +53,24 @@ export default {
     assert.equal(await statusText(), '', 'no message');
     assert.equal(await s.ev("document.getElementById('print-summary').textContent"), `A4 · ${await phrase(s, 'printPortrait')} · ${await phrase(s, 'printPageCount', { n: 4 })}`);
     assert.equal(await s.ev("document.querySelector('.print-card h2').textContent"), await phrase(s, 'printTitle'));
+    const footerJustify = await s.ev("getComputedStyle(document.querySelector('#print-modal .modal-footer.print-footer')).justifyContent");
+    assert.ok(
+      footerJustify === 'flex-start' || footerJustify === 'flow-start',
+      `print footer uses justify-content: flex-start so .print-spacer separates secondary and primary actions (got ${footerJustify})`
+    );
+
+    t.step('narrow viewport (<= 760px) stacks the settings below the preview with top border only');
+    const cdp = s.page.cdp;
+    try {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: 760, height: s.viewport.h, deviceScaleFactor: 1, mobile: false });
+      const narrow = await s.ev("(function () { var body = getComputedStyle(document.querySelector('#print-modal .print-body')), side = getComputedStyle(document.querySelector('#print-modal .print-side')); return { flexDirection: body.flexDirection, flexBasis: side.flexBasis, borderLeftWidth: side.borderLeftWidth, borderTopWidth: side.borderTopWidth }; })()");
+      assert.equal(narrow.flexDirection, 'column', 'print body stacks vertically at 760px width');
+      assert.equal(narrow.flexBasis, 'auto', 'print side uses flex-basis: auto at 760px width');
+      assert.equal(narrow.borderLeftWidth, '0px', 'print side removes left border at 760px width');
+      assert.equal(narrow.borderTopWidth, '1px', 'print side shows top border at 760px width');
+    } finally {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width: s.viewport.w, height: s.viewport.h, deviceScaleFactor: 1, mobile: false });
+    }
 
     t.step('every change asks for a new preview: orientation, paper, margins, scale; a range after a pause, once; the header and footer');
     await click(s, 'print-landscape');
