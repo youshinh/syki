@@ -1,6 +1,7 @@
 // Unit tests for appearance.js: the setting (normalized, unknown keys kept, the old general.theme as the accent), the colour maths of a
 // self-chosen accent (contrast on both looks), the font name guard, and apply() (a fake DOM that counts its writes: the default look writes nothing).
 const assert = require('assert');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 global.window = global;
 const A = require('./appearance.js');
@@ -285,15 +286,16 @@ function makeDoc(opts) {
   const log = [];
   const mkEl = (name, classes, attrsInit) => {
     const set = new Set(classes || []);
+    const cl = createMockClassList(classes || []);
+    const origAdd = cl.add;
+    const origRemove = cl.remove;
+    cl.add = (...cs) => { origAdd(...cs); cs.forEach((c) => { set.add(c); log.push(name + '+' + c); }); };
+    cl.remove = (...cs) => { origRemove(...cs); cs.forEach((c) => { set.delete(c); log.push(name + '-' + c); }); };
     const props = new Map();
     const attrs = new Map(attrsInit || []);
     return {
       name,
-      classList: {
-        contains: (c) => set.has(c),
-        add: (c) => { set.add(c); log.push(name + '+' + c); },
-        remove: (c) => { set.delete(c); log.push(name + '-' + c); }
-      },
+      classList: cl,
       style: {
         setProperty: (k, v) => { props.set(k, v); log.push(name + ' set ' + k); },
         removeProperty: (k) => { props.delete(k); log.push(name + ' unset ' + k); },
@@ -438,7 +440,7 @@ function makeDoc(opts) {
   assert.strictEqual(attr(), 'line');
   assert.ok(doc.body._classes.has('theme-blue'));
   // a body that cannot take attributes is left alone (the hand-made DOMs of the app's own tests)
-  const bare = { body: { classList: { contains: () => false, add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } }, documentElement: { classList: { contains: () => false, add() {}, remove() {} }, style: { setProperty() {}, removeProperty() {} } } };
+  const bare = { body: { classList: createMockClassList(), style: { setProperty() {}, removeProperty() {} } }, documentElement: { classList: createMockClassList(), style: { setProperty() {}, removeProperty() {} } } };
   assert.doesNotThrow(() => A2.apply(bare, A2.normalize({ splitBoundary: 'line' })));
 })();
 

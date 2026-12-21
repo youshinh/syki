@@ -242,6 +242,18 @@ async function runTests() {
     platform.dispose();
   });
 
+  function makeRegisterAction(actions) {
+    return function registerAction(action) {
+      const record = Object.assign({}, action);
+      actions.set(action.id, record);
+      return {
+        id: action.id,
+        update(patch) { Object.assign(record, patch); },
+        dispose() { actions.delete(action.id); },
+      };
+    };
+  }
+
   // 2. Real Plugin Integration: translate-bar
   await test('real plugin translate-bar: dynamic import(), init(syki), settings:change, and action run', async () => {
     const editor = createFakeEditor('こんにちは世界\n残りの行', 'こんにちは世界');
@@ -252,15 +264,7 @@ async function runTests() {
 
     const platform = createSykiPlatform({
       editorAdapter: editor,
-      registerAction(action) {
-        const record = Object.assign({}, action);
-        actions.set(action.id, record);
-        return {
-          id: action.id,
-          update(patch) { Object.assign(record, patch); },
-          dispose() { actions.delete(action.id); },
-        };
-      },
+      registerAction: makeRegisterAction(actions),
       ghostDiff: async (before, after, opts) => {
         diffCalls.push({ before, after, opts });
         return true;
@@ -313,15 +317,7 @@ async function runTests() {
     const platform = createSykiPlatform({
       editorAdapter: editor,
       getTheme: () => 'ink',
-      registerAction(action) {
-        const record = Object.assign({}, action);
-        actions.set(action.id, record);
-        return {
-          id: action.id,
-          update(patch) { Object.assign(record, patch); },
-          dispose() { actions.delete(action.id); },
-        };
-      },
+      registerAction: makeRegisterAction(actions),
       recordVoice: async () => 'クライアントがAPIへリクエストし、DBから結果を返す',
       review: async (text) => `${text}（確認済）`,
       queryDecisionModel: async () => 'sequence',
@@ -376,15 +372,7 @@ async function runTests() {
 
       const platform = createSykiPlatform({
         editorAdapter: editor,
-        registerAction(action) {
-          const record = Object.assign({}, action);
-          actions.set(action.id, record);
-          return {
-            id: action.id,
-            update(patch) { Object.assign(record, patch); },
-            dispose() { actions.delete(action.id); },
-          };
-        },
+        registerAction: makeRegisterAction(actions),
         mountPanel(slot, opts) {
           assert.strictEqual(slot, 'side-panel');
           mountedRoot = fakeDom.createShadowRoot();

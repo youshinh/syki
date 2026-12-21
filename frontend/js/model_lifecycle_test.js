@@ -1,7 +1,7 @@
 // Unit tests for model_lifecycle.js: clearContainer, inline error strip (message, Details toggle, Retry),
 // and inline two-step removal confirmation (without window.confirm).
 const assert = require('assert');
-const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createMockClassList, createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
 const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
@@ -54,9 +54,12 @@ const fakeDoc = { createElement: (tag) => makeNode(tag) };
     assert.ok(elWithoutReplace.classList.contains('hidden'), 'fallback container hidden after clearContainer');
 
     const addedClasses = [];
+    const plainCl = createMockClassList();
+    const origPlainAdd = plainCl.add;
+    plainCl.add = (...cs) => { origPlainAdd(...cs); addedClasses.push(...cs); };
     const plainEl = {
       innerHTML: '<span>stale</span>',
-      classList: { add(c) { addedClasses.push(c); } }
+      classList: plainCl
     };
     ModelLifecycle.clearContainer(plainEl);
     assert.strictEqual(plainEl.innerHTML, '');

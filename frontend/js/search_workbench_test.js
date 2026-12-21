@@ -74,23 +74,41 @@ const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 function makeSearchUiDom(opts = {}) {
   const inputListeners = {};
+  const initialHidden = opts.initialHidden !== false;
   const modal = {
-    hidden: opts.initialHidden !== false,
+    hidden: initialHidden,
     addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; },
-    },
   };
+  modal.classList = createMockClassList(initialHidden ? ['hidden'] : [], {
+    onChange(set) { modal.hidden = set.has('hidden'); },
+  });
   const input = {
     value: '',
     addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
-    focus() {},
+    focus() { if (opts.onInputFocus) opts.onInputFocus(input); },
     select() {},
   };
   const results = { innerHTML: '', insertAdjacentHTML() {}, querySelector() { return null; }, querySelectorAll() { return []; } };
   return { modal, input, results, inputListeners };
+}
+
+function makeToggleBtn(id, onFocus) {
+  const attrs = {};
+  const listeners = {};
+  const classList = createMockClassList();
+  const el = {
+    id,
+    attrs,
+    classes: { has: (c) => classList.contains(c) },
+    addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+    click() { (listeners.click || []).forEach((fn) => fn()); },
+    dispatchClick(detail) { (listeners.click || []).forEach((fn) => fn({ detail })); },
+    setAttribute(k, v) { attrs[k] = String(v); },
+    getAttribute(k) { return attrs[k] || null; },
+    focus() { if (onFocus) onFocus(el); },
+    classList,
+  };
+  return el;
 }
 
 function fireShiftEnter(inputListeners) {
@@ -242,7 +260,7 @@ test('onScrapsFilterClick returns focus to input only on pointer clicks and pres
   const filterBtnAttrs = {};
   const filterBtn = {
     id: 'btn-scraps-filter',
-    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } },
+    classList: createMockClassList(),
     setAttribute(k, v) { filterBtnAttrs[k] = String(v); },
     getAttribute(k) { return filterBtnAttrs[k] || null; },
     hasAttribute(k) { return k === 'data-filter-toggle'; },
@@ -280,16 +298,16 @@ test('onScrapsFilterClick returns focus to input only on pointer clicks and pres
       const attr = sel.replace(/^\[|\]$/g, '');
       return chipNodes.filter((n) => n.hasAttribute(attr));
     },
-    classList: { toggle() {}, add() {}, remove() {}, contains() { return false; } }
+    classList: createMockClassList()
   };
 
   const filterBox = {
-    classList: { add() {}, remove() {}, contains() { return false; } },
+    classList: createMockClassList(),
     addEventListener(type, fn) { if (type === 'click') filterClickHandler = fn; }
   };
   const modal = {
     addEventListener() {},
-    classList: { remove() {}, add() {}, contains() { return false; } }
+    classList: createMockClassList()
   };
   const results = { innerHTML: '', insertAdjacentHTML() {}, querySelectorAll() { return []; } };
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results, scrapsFilterBox: filterBox };
@@ -362,25 +380,6 @@ test('workspace folder scope defaults to Folder, passes roots, supports Scraps/A
   const searchCalls = [];
   let workspaceRoot = '/vault/notes-vault';
   deps.getWorkspaceRootPath = () => workspaceRoot;
-
-  function makeToggleBtn(id) {
-    const attrs = {};
-    const listeners = {};
-    const classes = new Set();
-    return {
-      id,
-      attrs,
-      classes,
-      addEventListener(type, fn) { listeners[type] = fn; },
-      click() { if (listeners.click) listeners.click(); },
-      setAttribute(k, v) { attrs[k] = String(v); },
-      getAttribute(k) { return attrs[k] || null; },
-      classList: {
-        toggle(c, force) { if (force) classes.add(c); else classes.delete(c); },
-        contains(c) { return classes.has(c); }
-      }
-    };
-  }
 
   const scopeBar = makeToggleBtn('scraps-search-scope');
   const btnFolder = makeToggleBtn('scraps-scope-folder');
@@ -563,7 +562,6 @@ test('jumpToScrap ignores stale rejection when a newer jump supersedes it', asyn
 
 test('runScrapsSearch clears stale results on failure, syncs combobox, and wires retry button', async () => {
   const { deps, events } = makeDeps();
-  const inputListeners = {};
   let inputFocusCount = 0;
   const comboboxCalls = [];
   let retryBtn = null;
@@ -577,21 +575,9 @@ test('runScrapsSearch clears stale results on failure, syncs combobox, and wires
     return tab;
   };
 
-  const modal = {
-    hidden: true,
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
-  };
-  const input = {
-    value: '',
-    addEventListener(type, fn) { (inputListeners[type] = inputListeners[type] || []).push(fn); },
-    focus() { inputFocusCount++; },
-    select() {}
-  };
+  const { modal, input, inputListeners } = makeSearchUiDom({
+    onInputFocus() { inputFocusCount++; }
+  });
   const results = {
     _html: '',
     get innerHTML() { return this._html; },
@@ -770,19 +756,13 @@ test('ranked/semantic notes and Show more render outside #scraps-search-results 
 
   function mkFakeEl(id) {
     const attrs = {};
-    const cls = new Set(['hidden']);
     let html = '';
     return {
       id,
       value: '',
       textContent: '',
       ownerDocument: { documentElement: { lang: 'en' } },
-      classList: {
-        add: (c) => cls.add(c),
-        remove: (c) => cls.delete(c),
-        toggle: (c, f) => (f ? cls.add(c) : cls.delete(c)),
-        contains: (c) => cls.has(c)
-      },
+      classList: createMockClassList(['hidden']),
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       removeAttribute: (k) => { delete attrs[k]; },
@@ -947,7 +927,7 @@ test('isMac fallback resolves SykiPlatform, userAgentData.platform, userAgent, a
   function getMeaningModLabel() {
     const hint = { textContent: '' };
     const bar = {
-      classList: { toggle() {} },
+      classList: createMockClassList(),
       setAttribute() {}
     };
     global.document = {
@@ -1012,20 +992,11 @@ test('Scraps Search arrow/Home/End navigation performs O(1) active-index updates
 
   const makeMockOption = (idx) => {
     const attrs = { 'data-idx': String(idx) };
-    const classes = new Set(idx === 0 ? ['scraps-match-item', 'active'] : ['scraps-match-item']);
     return {
       id: '',
       onclick: null,
       scrollIntoViewCalls: 0,
-      classList: {
-        add(c) { classes.add(c); },
-        remove(c) { classes.delete(c); },
-        contains(c) { return classes.has(c); },
-        toggle(c, force) {
-          if (force) classes.add(c);
-          else classes.delete(c);
-        }
-      },
+      classList: createMockClassList(idx === 0 ? ['scraps-match-item', 'active'] : ['scraps-match-item']),
       getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? String(attrs[k]) : null; },
       setAttribute(k, v) { attrs[k] = String(v); },
       removeAttribute(k) { delete attrs[k]; },
@@ -1069,15 +1040,7 @@ test('Scraps Search arrow/Home/End navigation performs O(1) active-index updates
       return [];
     }
   };
-  const modal = {
-    hidden: true,
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
-  };
+  const { modal } = makeSearchUiDom();
 
   const { deps } = makeDeps();
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
@@ -1343,34 +1306,14 @@ test('mode and scope toggles preserve keyboard focus (detail === 0), return focu
   let activeEl = null;
   let inputFocusCount = 0;
 
-  function makeToggleBtn(id) {
-    const attrs = {};
-    const listeners = {};
-    const classes = new Set();
-    const el = {
-      id,
-      attrs,
-      classes,
-      addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
-      dispatchClick(detail) { (listeners.click || []).forEach((fn) => fn({ detail })); },
-      setAttribute(k, v) { attrs[k] = String(v); },
-      getAttribute(k) { return attrs[k] || null; },
-      focus() { activeEl = el; },
-      classList: {
-        toggle(c, force) { if (force) classes.add(c); else classes.delete(c); },
-        contains(c) { return classes.has(c); }
-      }
-    };
-    return el;
-  }
-
-  const modeBar = makeToggleBtn('scraps-search-mode');
-  const btnExact = makeToggleBtn('scraps-mode-exact');
-  const btnMeaning = makeToggleBtn('scraps-mode-meaning');
-  const scopeBar = makeToggleBtn('scraps-search-scope');
-  const btnFolder = makeToggleBtn('scraps-scope-folder');
-  const btnScraps = makeToggleBtn('scraps-scope-scraps');
-  const btnAll = makeToggleBtn('scraps-scope-all');
+  const setActive = (el) => { activeEl = el; };
+  const modeBar = makeToggleBtn('scraps-search-mode', setActive);
+  const btnExact = makeToggleBtn('scraps-mode-exact', setActive);
+  const btnMeaning = makeToggleBtn('scraps-mode-meaning', setActive);
+  const scopeBar = makeToggleBtn('scraps-search-scope', setActive);
+  const btnFolder = makeToggleBtn('scraps-scope-folder', setActive);
+  const btnScraps = makeToggleBtn('scraps-scope-scraps', setActive);
+  const btnAll = makeToggleBtn('scraps-scope-all', setActive);
   const hint = { textContent: '' };
   const exactRecoveryBtn = { onclick: null };
 
@@ -1386,21 +1329,9 @@ test('mode and scope toggles preserve keyboard focus (detail === 0), return focu
     'btn-scraps-meaning-exact': exactRecoveryBtn
   };
 
-  const modal = {
-    hidden: true,
-    addEventListener() {},
-    classList: {
-      remove(c) { if (c === 'hidden') modal.hidden = false; },
-      add(c) { if (c === 'hidden') modal.hidden = true; },
-      contains(c) { return c === 'hidden' ? modal.hidden : false; }
-    }
-  };
-  const input = {
-    value: '',
-    addEventListener() {},
-    focus() { inputFocusCount++; activeEl = input; },
-    select() {}
-  };
+  const { modal, input } = makeSearchUiDom({
+    onInputFocus(el) { inputFocusCount++; activeEl = el; }
+  });
   const results = {
     innerHTML: '',
     querySelector(sel) { return sel === '#btn-scraps-meaning-exact' ? exactRecoveryBtn : null; },
@@ -1479,12 +1410,8 @@ test('__onSemanticIdleProgress announces start transition politely via A11y.anno
   deps.t = (k, p) => (p ? `${k}:${p.files}/${p.filesTotal}` : k);
 
   const { modal, input, results } = makeSearchUiDom();
-  const statusClasses = new Set(['hidden']);
   const statusBox = {
-    classList: {
-      toggle(c, on) { if (on) statusClasses.add(c); else statusClasses.delete(c); },
-      contains(c) { return statusClasses.has(c); }
-    }
+    classList: createMockClassList(['hidden'])
   };
   const statusText = { textContent: '' };
   deps.dom = { scrapsSearchModal: modal, scrapsSearchInput: input, scrapsSearchResults: results };
@@ -1607,11 +1534,11 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
 
   const prevWin = global.window;
   const prevDoc = global.document;
-  global.document = { getElementById() { return null; }, activeElement: input };
+  global.document = Object.assign({ activeElement: input }, { getElementById: () => null });
   global.window = Object.assign({}, prevWin || {}, {
     ScrapQuote: require('./scrap_quote.js'),
     backend: {
-      searchScraps: () => Promise.resolve([
+      searchScraps: async () => ([
         { filePath: '/scraps/2026-10-03.md', fileName: '2026-10-03.md', matches: [{ lineNumber: 1, lineText: 'quoted line' }] }
       ])
     }
@@ -1679,13 +1606,10 @@ test('quoteScrapLine resolves owning tab from captured scrapsSearchTarget via ge
 
 test('close invokes optional deps.onClose hook after hiding #scraps-search-modal', () => {
   const { deps } = makeDeps();
-  const classes = new Set(['hidden']);
+  const modalClassList = createMockClassList(['hidden']);
+  const classes = { has: (c) => modalClassList.contains(c) };
   const modal = {
-    classList: {
-      add: (c) => classes.add(c),
-      remove: (c) => classes.delete(c),
-      contains: (c) => classes.has(c)
-    },
+    classList: modalClassList,
     addEventListener: () => {}
   };
   deps.dom.scrapsSearchModal = modal;

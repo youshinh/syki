@@ -1,5 +1,6 @@
 // Unit tests for tab_overflow.js (the columns of tabs: fixed "+" and All tabs button, edge fade, reveal, the tab list beside the strip).
 const assert = require('assert');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 const TO = require('./tab_overflow.js');
 
@@ -98,41 +99,34 @@ check('panelPosition: placement side hangs the list at the right of the strip, t
 });
 
 // ---- a minimal DOM: what the controller touches ------------------------------------------------------
-function makeEl(tag, doc) {
-  const el = {
-    tagName: String(tag).toUpperCase(), id: '', children: [], parentNode: null, attrs: {}, handlers: {}, dataset: {}, style: {},
-    _classes: new Set(), _text: '', _html: '', title: '', focused: false, rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
-    scrollTop: 0, clientHeight: 0, scrollHeight: 0,
-    scrollLeft: 0, clientWidth: 0, scrollWidth: 0
-  };
-  Object.defineProperty(el, 'parentElement', { get: () => el.parentNode });
-  el.classList = {
-    add: (...n) => n.forEach((x) => el._classes.add(x)),
-    remove: (...n) => n.forEach((x) => el._classes.delete(x)),
-    contains: (n) => el._classes.has(n),
-    toggle: (n, force) => { const on = force === undefined ? !el._classes.has(n) : !!force; if (on) el._classes.add(n); else el._classes.delete(n); return on; }
-  };
-  Object.defineProperty(el, 'className', {
-    get: () => Array.from(el._classes).join(' '),
-    set: (v) => { el._classes = new Set(String(v).split(/\s+/).filter(Boolean)); }
+function createNode(tag, doc) {
+  const el = createMockNode(tag, doc, {
+    clearChildrenOnTextContent: true,
+    onFocus(node) { node.focused = true; },
+    props: {
+      focused: false,
+      rect: { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 },
+      scrollTop: 0, clientHeight: 0, scrollHeight: 0,
+      scrollLeft: 0, clientWidth: 0, scrollWidth: 0,
+    },
+  });
+  let _text = '';
+  el._html = '';
+  Object.defineProperty(el, 'innerHTML', {
+    configurable: true,
+    get: () => el._html,
+    set: (v) => { el._html = String(v); },
   });
   Object.defineProperty(el, 'textContent', {
-    get: () => el._text + el.children.map((c) => c.textContent).join(''),
-    set: (v) => { el._text = String(v); el.children.forEach((c) => { c.parentNode = null; }); el.children = []; }
+    configurable: true,
+    get: () => _text + el.children.map((c) => c.textContent).join(''),
+    set: (v) => { _text = String(v); el.children.forEach((c) => { c.parentNode = null; }); el.children.length = 0; },
   });
-  Object.defineProperty(el, 'innerHTML', { get: () => el._html, set: (v) => { el._html = String(v); } });
-  el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
-  el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
-  el.appendChild = (c) => { if (c.parentNode) c.parentNode.children.splice(c.parentNode.children.indexOf(c), 1); c.parentNode = el; el.children.push(c); return c; };
-  el.contains = (n) => { for (let x = n; x; x = x.parentNode) if (x === el) return true; return false; };
-  el.addEventListener = (type, fn) => { (el.handlers[type] = el.handlers[type] || []).push(fn); };
-  el.removeEventListener = (type, fn) => { el.handlers[type] = (el.handlers[type] || []).filter((f) => f !== fn); };
   el.fire = (type, ev) => {
     const e = Object.assign({ target: el, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } }, ev);
-    (el.handlers[type] || []).slice().forEach((fn) => fn(e));
+    (el.listeners[type] || []).slice().forEach((fn) => fn(e));
     return e;
   };
-  el.focus = () => { el.focused = true; doc.activeElement = el; };
   el.scrollIntoView = () => { el.scrolledIntoView = (el.scrolledIntoView || 0) + 1; };
   el.getBoundingClientRect = () => el.rect;
   return el;
@@ -146,12 +140,12 @@ function makeDocAndWin() {
   const doc = {
     activeElement: null,
     handlers: {},
-    createElement: (tag) => makeEl(tag, doc),
+    createElement: (tag) => createNode(tag, doc),
     addEventListener: (type, fn) => { (doc.handlers[type] = doc.handlers[type] || []).push(fn); },
     removeEventListener: (type, fn) => { doc.handlers[type] = (doc.handlers[type] || []).filter((f) => f !== fn); },
     fire: (type, ev) => (doc.handlers[type] || []).slice().forEach((fn) => fn(ev)),
   };
-  doc.body = makeEl('body', doc);
+  doc.body = createNode('body', doc);
   const win = {
     innerWidth: 1120, innerHeight: 720, handlers: {},
     addEventListener: (type, fn) => { (win.handlers[type] = win.handlers[type] || []).push(fn); },
@@ -167,13 +161,13 @@ function harness(opts = {}) {
   const tabs = opts.tabs || [];
   const viewH = opts.viewH || 150;
   const mkStrip = () => {
-    const scrollEl = makeEl('div', doc);
+    const scrollEl = createNode('div', doc);
     scrollEl.rect = { left: 0, top: TOP, right: 200, bottom: TOP + viewH, width: 200, height: viewH };
     scrollEl.clientHeight = viewH;
     scrollEl.scrollHeight = opts.scrollHeight !== undefined ? opts.scrollHeight : Math.max(viewH, tabs.length * ROW);
-    const listEl = makeEl('div', doc);
+    const listEl = createNode('div', doc);
     tabs.forEach((t, i) => {
-      const tabEl = makeEl('div', doc);
+      const tabEl = createNode('div', doc);
       tabEl.dataset.tabId = t.id;
       tabEl.getBoundingClientRect = () => ({ top: TOP + i * ROW - scrollEl.scrollTop, height: ROW, left: 0, width: 200 });
       listEl.appendChild(tabEl);
@@ -182,11 +176,11 @@ function harness(opts = {}) {
   };
   const a = mkStrip();
   const b = opts.two ? mkStrip() : null;
-  const newBtn = makeEl('button', doc);
-  const allBtn = makeEl('button', doc);
+  const newBtn = createNode('button', doc);
+  const allBtn = createNode('button', doc);
   allBtn.classList.add('hidden');
   allBtn.rect = { left: 0, top: 690, right: 12, bottom: 720, width: 12, height: 30 };
-  const strip = makeEl('div', doc);
+  const strip = createNode('div', doc);
   strip.rect = { left: 0, top: TOP, right: 12, bottom: 700, width: 12, height: 660 };
   let activeId = opts.activeId !== undefined ? opts.activeId : (tabs[0] && tabs[0].id) || null;
   const active = { a: activeId, b: opts.activeIdB !== undefined ? opts.activeIdB : activeId };
@@ -546,15 +540,15 @@ function horizHarness(opts = {}) {
   const viewW = opts.viewW || 400;
   let axisMode = opts.axis !== undefined ? opts.axis : 'horizontal';
 
-  const scrollEl = makeEl('div', doc);
+  const scrollEl = createNode('div', doc);
   scrollEl.rect = { left: LEFT, top: 38, right: LEFT + viewW, bottom: 72, width: viewW, height: 34 };
   scrollEl.clientWidth = viewW;
   scrollEl.scrollWidth = opts.scrollWidth !== undefined ? opts.scrollWidth : Math.max(viewW, tabs.length * COL);
   scrollEl.clientHeight = 34;
   scrollEl.scrollHeight = 34;
-  const listEl = makeEl('div', doc);
+  const listEl = createNode('div', doc);
   tabs.forEach((t, i) => {
-    const tabEl = makeEl('div', doc);
+    const tabEl = createNode('div', doc);
     tabEl.dataset.tabId = t.id;
     tabEl.getBoundingClientRect = () => (axisMode === 'horizontal'
       ? { left: LEFT + i * COL - scrollEl.scrollLeft, width: COL, top: 38, height: 34 }
@@ -565,16 +559,16 @@ function horizHarness(opts = {}) {
   // Optional second strip (strictly vertical, matching Agent split view)
   let right = null;
   if (opts.withRightVertical) {
-    const rScroll = makeEl('div', doc);
+    const rScroll = createNode('div', doc);
     const viewH = opts.viewH || 150;
     rScroll.rect = { left: 920, top: TOP, right: 1120, bottom: TOP + viewH, width: 200, height: viewH };
     rScroll.clientHeight = viewH;
     rScroll.scrollHeight = Math.max(viewH, tabs.length * ROW);
     rScroll.clientWidth = 200;
     rScroll.scrollWidth = 200;
-    const rList = makeEl('div', doc);
+    const rList = createNode('div', doc);
     tabs.forEach((t, i) => {
-      const tabEl = makeEl('div', doc);
+      const tabEl = createNode('div', doc);
       tabEl.dataset.tabId = t.id;
       tabEl.getBoundingClientRect = () => ({ top: TOP + i * ROW - rScroll.scrollTop, height: ROW, left: 920, width: 200 });
       rList.appendChild(tabEl);
@@ -582,15 +576,15 @@ function horizHarness(opts = {}) {
     right = { scrollEl: rScroll, listEl: rList };
   }
 
-  const foot = makeEl('div', doc);
-  const allBtn = makeEl('button', doc);
+  const foot = createNode('div', doc);
+  const allBtn = createNode('button', doc);
   allBtn.classList.add('hidden');
   allBtn.rect = opts.allBtnRect || { left: 1084, top: 41, right: 1112, bottom: 69, width: 28, height: 28 };
   foot.appendChild(allBtn);
 
-  const topBar = makeEl('div', doc);
+  const topBar = createNode('div', doc);
   topBar.rect = { left: 0, top: 38, right: 1120, bottom: 72, width: 1120, height: 34 };
-  const sideBar = makeEl('div', doc);
+  const sideBar = createNode('div', doc);
   sideBar.rect = { left: 0, top: 38, right: 200, bottom: 720, width: 200, height: 682 };
 
   const active = { a: opts.activeId || (tabs[0] && tabs[0].id) || null, b: opts.activeIdB || (tabs[0] && tabs[0].id) || null };

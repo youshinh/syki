@@ -7,6 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
@@ -46,7 +47,7 @@ function makeEditor(value, selStart = 0, selEnd = 0) {
 
 function makePreviewPane(mermaidSrc) {
   return {
-    classList: { add() {}, remove() {} },
+    classList: createMockClassList(),
     querySelector(sel) {
       if (sel === '[data-mermaid-src]' && mermaidSrc) {
         return { dataset: { mermaidSrc } };
@@ -98,20 +99,18 @@ function createSplitHarness(opts = {}) {
   const statSelection = {
     textContent: '',
     hidden: true,
-    classList: {
-      add(cls) { if (cls === 'hidden') statSelection.hidden = true; },
-      remove(cls) { if (cls === 'hidden') statSelection.hidden = false; }
-    }
+    classList: createMockClassList(['hidden'], {
+      onChange(set) { statSelection.hidden = set.has('hidden'); },
+    }),
   };
   const statEncoding = { textContent: '' };
 
   const statAmbientContainer = {
     hidden: true,
     innerHTML: '',
-    classList: {
-      add(cls) { if (cls === 'hidden') statAmbientContainer.hidden = true; },
-      remove(cls) { if (cls === 'hidden') statAmbientContainer.hidden = false; }
-    },
+    classList: createMockClassList(['hidden'], {
+      onChange(set) { statAmbientContainer.hidden = set.has('hidden'); },
+    }),
     contains(el) { return ambientChildren.includes(el); },
     appendChild(child) { ambientChildren.push(child); }
   };
@@ -283,14 +282,14 @@ function createSplitHarness(opts = {}) {
       return Array.from(text).length;
     },
     secondaryPaneSeq: 0,
-    workspaceEl: { classList: { add() {}, remove() {} } },
-    secondaryPane: { classList: { add() {}, remove() {} } },
-    paneResizer: { classList: { add() {}, remove() {} } },
-    btnToggleSplit: { classList: { add() {}, remove() {} } },
-    btnTogglePreview: { classList: { add() {}, remove() {} } },
-    editorPane: { classList: { add() {}, remove() {} } },
-    secondaryEditorPane: { classList: { add() {}, remove() {} } },
-    secondaryAgentPane: { classList: { add() {}, remove() {} } },
+    workspaceEl: { classList: createMockClassList() },
+    secondaryPane: { classList: createMockClassList() },
+    paneResizer: { classList: createMockClassList() },
+    btnToggleSplit: { classList: createMockClassList() },
+    btnTogglePreview: { classList: createMockClassList() },
+    editorPane: { classList: createMockClassList() },
+    secondaryEditorPane: { classList: createMockClassList() },
+    secondaryAgentPane: { classList: createMockClassList() },
     applyViewMode() { calls.push(['applyViewMode']); },
     updateSecondaryPane() { calls.push(['updateSecondaryPane']); },
     updatePaneFocusClasses() { calls.push(['updatePaneFocusClasses']); },
@@ -1075,7 +1074,7 @@ function createSplitHarness(opts = {}) {
 
       const elements = new Map();
       const makeBtn = (id) => {
-        const el = { id, onclick: null, classList: { add() {}, remove() {}, contains: () => false } };
+        const el = { id, onclick: null, classList: createMockClassList() };
         elements.set(id, el);
         return el;
       };
@@ -1089,7 +1088,7 @@ function createSplitHarness(opts = {}) {
 
       const contextMenu = {
         __sykiCtxBound: false,
-        classList: { add() {}, remove() {}, contains: () => false }
+        classList: createMockClassList()
       };
 
       const copiedTexts = [];

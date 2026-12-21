@@ -1,20 +1,34 @@
 'use strict';
 
-function createMockClassList(initial = []) {
-  const classes = new Set(Array.isArray(initial) ? initial : String(initial || '').split(/\s+/).filter(Boolean));
+function createMockClassList(initial = [], opts = {}) {
+  const classes = initial instanceof Set
+    ? new Set(initial)
+    : new Set(Array.isArray(initial) ? initial : String(initial || '').split(/\s+/).filter(Boolean));
+  const notify = opts && typeof opts.onChange === 'function' ? opts.onChange : null;
   return {
     _set: classes,
-    add: (...cs) => cs.forEach((c) => { if (c) classes.add(c); }),
-    remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-    toggle: (c, force) => {
-      if (force === undefined) {
-        if (classes.has(c)) { classes.delete(c); return false; }
+    add: (...cs) => cs.forEach((c) => {
+      if (c) {
         classes.add(c);
-        return true;
+        if (notify) notify(classes, 'add', c);
       }
-      if (force) classes.add(c);
-      else classes.delete(c);
-      return !!force;
+    }),
+    remove: (...cs) => cs.forEach((c) => {
+      classes.delete(c);
+      if (notify) notify(classes, 'remove', c);
+    }),
+    toggle: (c, force) => {
+      let next;
+      if (force === undefined) {
+        if (classes.has(c)) { classes.delete(c); next = false; }
+        else { classes.add(c); next = true; }
+      } else {
+        if (force) classes.add(c);
+        else classes.delete(c);
+        next = !!force;
+      }
+      if (notify) notify(classes, 'toggle', c);
+      return next;
     },
     contains: (c) => classes.has(c),
   };
@@ -101,6 +115,7 @@ function createMockNode(tag, doc, opts = {}) {
   const counters = opts.counters || null;
   let rectBox = opts.rect || { left: 0, top: 0, width: 400, height: 300 };
   let innerHtmlValue = '';
+  let textContentValue = typeof opts.textContent === 'string' ? opts.textContent : '';
   const children = [];
 
   const node = {
@@ -128,7 +143,11 @@ function createMockNode(tag, doc, opts = {}) {
     listeners,
     handlers,
     dataset: Object.create(null),
-    style: Object.create(null),
+    style: Object.defineProperties(Object.create(null), {
+      setProperty: { value(k, v) { this[k] = String(v); }, writable: true, configurable: true },
+      removeProperty: { value(k) { const prev = this[k] || ''; delete this[k]; return prev; }, writable: true, configurable: true },
+      getPropertyValue: { value(k) { return this[k] || ''; }, writable: true, configurable: true },
+    }),
     isConnected: true,
     complete: true,
     naturalWidth: 400,
@@ -136,10 +155,26 @@ function createMockNode(tag, doc, opts = {}) {
     clientWidth: 400,
     clientHeight: 300,
     value: '',
+    selectionStart: 0,
+    selectionEnd: 0,
     checked: false,
+    type: opts.type || '',
     title: '',
     placeholder: '',
-    textContent: '',
+    get textContent() { return textContentValue; },
+    set textContent(v) {
+      textContentValue = String(v == null ? '' : v);
+      if (opts.clearChildrenOnTextContent || typeof opts.onSetTextContent === 'function') {
+        for (const ch of node.children) {
+          if (ch && typeof ch === 'object') ch.parentNode = null;
+        }
+        node.children.length = 0;
+        node.options.length = 0;
+      }
+      if (typeof opts.onSetTextContent === 'function') {
+        opts.onSetTextContent(textContentValue, node);
+      }
+    },
     disabled: false,
     hidden: false,
     focused: 0,
@@ -336,6 +371,7 @@ function createMockNode(tag, doc, opts = {}) {
     },
     onclick: null,
     click: () => {
+      if (opts.focusOnClick && doc) doc.activeElement = node;
       const results = [];
       if (typeof node.onclick === 'function') results.push(node.onclick());
       for (const fn of (listeners.click || []).slice()) {
@@ -353,9 +389,14 @@ function createMockNode(tag, doc, opts = {}) {
       if (results.some((r) => r && typeof r.then === 'function')) return Promise.all(results);
       return results;
     },
+    setSelectionRange: (start, end) => {
+      node.selectionStart = start;
+      node.selectionEnd = end;
+    },
     focus: () => {
       node.focused++;
       if (doc) doc.activeElement = node;
+      if (typeof opts.onFocus === 'function') opts.onFocus(node);
     },
     blur: () => {
       if (doc && doc.activeElement === node) doc.activeElement = null;
@@ -558,6 +599,68 @@ function createSettingsControlHarness() {
   return { docEls, document, makeControl, settingsModal };
 }
 
+function createToastDomFixture(opts = {}) {
+  const textSetCounts = new WeakMap();
+  const nodeOpts = {
+    clearChildrenOnTextContent: true,
+    focusOnClick: true,
+    onSetTextContent: (val, node) => {
+      textSetCounts.set(node, (textSetCounts.get(node) || 0) + 1);
+      if (typeof node._onTextSet === 'function') node._onTextSet(val, node);
+      if (typeof opts.onSetTextContent === 'function') opts.onSetTextContent(val, node);
+    },
+    onFocus: typeof opts.onFocus === 'function' ? opts.onFocus : undefined,
+  };
+  const doc = createMockDocument({
+    nodeOpts,
+    onCreateElement: (el) => {
+      Object.defineProperty(el, 'textSetCount', {
+        get: () => textSetCounts.get(el) || 0,
+        enumerable: true,
+        configurable: true,
+      });
+    },
+  });
+  doc.documentElement = doc.createElement('html');
+
+  const createRegistered = (tag, id) => {
+    const el = doc.createElement(tag);
+    if (id) doc.registerElement(id, el);
+    return el;
+  };
+
+  const editorEl = createRegistered('textarea', 'editor');
+  const statMessage = createRegistered('span', 'stat-message');
+  statMessage.setAttribute('role', 'status');
+  statMessage.setAttribute('aria-live', 'polite');
+
+  const floatingToast = createRegistered('div', 'floating-toast');
+  floatingToast.classList.add('hidden');
+  floatingToast.setAttribute('aria-hidden', 'true');
+
+  const extras = Object.create(null);
+  if (opts.extraElements && typeof opts.extraElements === 'object') {
+    for (const [id, tag] of Object.entries(opts.extraElements)) {
+      extras[id] = createRegistered(tag, id);
+    }
+  }
+
+  doc.activeElement = opts.initialActiveElementId
+    ? (doc.getElementById(opts.initialActiveElementId) || editorEl)
+    : editorEl;
+
+  return {
+    doc,
+    body: doc.body,
+    documentElement: doc.documentElement,
+    editorEl,
+    statMessage,
+    floatingToast,
+    extras,
+    createElement: (tag, id) => createRegistered(tag, id),
+  };
+}
+
 module.exports = {
   FakeEvent,
   FakeInputEvent,
@@ -567,5 +670,6 @@ module.exports = {
   createMockNode,
   createMockTextarea,
   createSettingsControlHarness,
+  createToastDomFixture,
   matchesSimpleSelector,
 };

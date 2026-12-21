@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { createToastDomFixture } = require('../../tests/helpers/mock_dom.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
@@ -30,108 +30,11 @@ function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
   const announcements = [];
   let hideAllContextMenusCalls = 0;
 
-  function makeEl(tagName, id) {
-    const attrs = {};
-    const listeners = {};
-    const children = [];
-    let _textContent = '';
-    let textSetCount = 0;
-    const el = {
-      tagName: String(tagName || 'DIV').toUpperCase(),
-      id: id || '',
-      type: '',
-      title: '',
-      style: {},
-      isConnected: true,
-      disabled: false,
-      classList: createMockClassList(),
-      children,
-      parentNode: null,
-      get textSetCount() { return textSetCount; },
-      get className() { return attrs.class || ''; },
-      set className(v) {
-        attrs.class = String(v);
-        el.classList = createMockClassList(String(v).split(/\s+/).filter(Boolean));
-      },
-      get textContent() { return _textContent; },
-      set textContent(v) {
-        textSetCount++;
-        _textContent = String(v == null ? '' : v);
-        children.length = 0;
-      },
-      getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
-      setAttribute: (k, v) => { attrs[k] = String(v); },
-      removeAttribute: (k) => { delete attrs[k]; },
-      hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
-      appendChild(child) {
-        child.parentNode = el;
-        children.push(child);
-        return child;
-      },
-      contains(target) {
-        if (!target) return false;
-        if (target === el) return true;
-        return children.some((c) => c === target || (typeof c.contains === 'function' && c.contains(target)));
-      },
-      addEventListener(type, fn) {
-        if (!listeners[type]) listeners[type] = [];
-        listeners[type].push(fn);
-      },
-      dispatchEvent(type, ev) {
-        (listeners[type] || []).forEach((fn) => fn(ev));
-      },
-      click() {
-        doc.activeElement = el;
-        el.dispatchEvent('click', { target: el, preventDefault() {}, stopPropagation() {} });
-      },
-      focus() {
-        doc.activeElement = el;
-      },
-      querySelectorAll(sel) {
-        const out = [];
-        const walk = (node) => {
-          for (const c of node.children) {
-            if (sel.startsWith('.') && c.classList && c.classList.contains(sel.slice(1))) out.push(c);
-            walk(c);
-          }
-        };
-        walk(el);
-        return out;
-      },
-      querySelector(sel) {
-        return el.querySelectorAll(sel)[0] || null;
-      },
-    };
-    return el;
-  }
-
-  const body = makeEl('body');
-  const documentElement = makeEl('html');
-  const editorEl = makeEl('textarea', 'editor');
-  const statMessage = makeEl('span', 'stat-message');
-  statMessage.setAttribute('role', 'status');
-  statMessage.setAttribute('aria-live', 'polite');
-  const floatingToast = makeEl('div', 'floating-toast');
-  floatingToast.classList.add('hidden');
-  floatingToast.setAttribute('aria-hidden', 'true');
-  const btnStatClearMsg = makeEl('button', 'stat-ctx-clear-message');
-
-  const byId = {
-    editor: editorEl,
-    'stat-message': statMessage,
-    'floating-toast': floatingToast,
-    'stat-ctx-clear-message': btnStatClearMsg,
-  };
-
-  const doc = {
-    body,
-    documentElement,
-    activeElement: editorEl,
-    createElement: (tag) => makeEl(tag),
-    getElementById: (id) => byId[id] || null,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  };
+  const fixture = createToastDomFixture({
+    extraElements: { 'stat-ctx-clear-message': 'button' },
+  });
+  const { doc, body, documentElement, editorEl, statMessage, floatingToast } = fixture;
+  const btnStatClearMsg = fixture.extras['stat-ctx-clear-message'];
 
   const win = {
     innerWidth,

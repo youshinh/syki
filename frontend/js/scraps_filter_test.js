@@ -3,17 +3,20 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
 const SF = require('./scraps_filter.js');
 
 // A "t" like the app's: the table of the language, {name} filled in.
-const I18N = new Function(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '\nreturn I18N;')();
-const tr = (lang) => (key, params) => {
-  let s = I18N[lang][key];
-  assert.ok(typeof s === 'string', `${lang} has no string for ${key}`);
-  Object.keys(params || {}).forEach((k) => { s = s.split('{' + k + '}').join(String(params[k])); });
-  return s;
+const I18N = loadI18n(__dirname);
+const tr = (lang) => {
+  const base = createTranslator(I18N, lang);
+  return (key, params) => {
+    const raw = base(key);
+    assert.ok(raw !== key, `${lang} has no string for ${key}`);
+    return base(key, params);
+  };
 };
 const tEn = tr('en');
 const tJa = tr('ja');

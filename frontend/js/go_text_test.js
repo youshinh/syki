@@ -1,15 +1,10 @@
 // Tests for go_text.js: structured Rust RPC error formatting, i18n key coverage, detail sanitization, and plain-string fallback.
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 const GoText = require('./go_text.js');
 
-const ctx = {};
-vm.createContext(ctx);
-vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', ctx);
-const I18N = ctx.I18N;
-const tr = (lang) => (key) => (I18N[lang][key] !== undefined ? I18N[lang][key] : key);
+const I18N = loadI18n(__dirname);
+const tr = (lang) => createTranslator(I18N, lang);
 const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/;
 
 let failed = 0;

@@ -1,6 +1,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 const Engine = require('./find_replace_engine.js');
 
 console.log('=== Preview Find Tests ===');
@@ -585,16 +586,14 @@ function createMockDocument() {
       focus() { editorFocusCalls.push('secondary'); },
     };
     const previewPane = {
-      classList: { contains: () => false },
+      classList: createMockClassList(),
       focus() { previewFocusCalls.push('preview'); },
     };
     const findReplaceBar = {
       hidden: false,
-      classList: {
-        add(c) { if (c === 'hidden') findReplaceBar.hidden = true; },
-        remove(c) { if (c === 'hidden') findReplaceBar.hidden = false; },
-        contains(c) { return c === 'hidden' ? findReplaceBar.hidden : false; },
-      },
+      classList: createMockClassList([], {
+        onChange(set) { findReplaceBar.hidden = set.has('hidden'); },
+      }),
     };
     const sandbox = {
       Object, String, Boolean, Math, RegExp, console,
@@ -812,23 +811,17 @@ function createMockDocument() {
   {
     const scopeCode = extractFn(appJs, 'function syncFindScopeIndicator(');
     const badgeAttrs = {};
-    const badgeClasses = new Set(['hidden']);
-    const barClasses = new Set();
     const badge = {
       textContent: '',
       title: '',
       setAttribute(k, v) { badgeAttrs[k] = String(v); },
-      classList: {
-        toggle(c, force) { if (force) badgeClasses.add(c); else badgeClasses.delete(c); },
-        contains(c) { return badgeClasses.has(c); },
-      },
+      classList: createMockClassList(['hidden']),
     };
     const bar = {
-      classList: {
-        toggle(c, force) { if (force) barClasses.add(c); else barClasses.delete(c); },
-        contains(c) { return barClasses.has(c); },
-      },
+      classList: createMockClassList(),
     };
+    const badgeClasses = badge.classList._set;
+    const barClasses = bar.classList._set;
     const dict = {
       findScopePreview: 'Preview',
       findScopePreviewTitle: 'Searching rendered preview.',
@@ -949,21 +942,18 @@ function createMockDocument() {
     secPreview.getBoundingClientRect = () => ({ top: 0, bottom: 200, height: 200 });
     secPreview.scrollTo = ({ top }) => { secScrolledTo = top; };
 
-    const badgeClasses = new Set(['hidden']);
-    const barClasses = new Set();
     const badge = {
       textContent: '',
       title: '',
       setAttribute() {},
-      classList: { toggle(c, f) { if (f) badgeClasses.add(c); else badgeClasses.delete(c); } },
+      classList: createMockClassList(['hidden']),
     };
     const bar = {
-      classList: {
-        contains: (c) => barClasses.has(c),
-        toggle(c, f) { if (f) barClasses.add(c); else barClasses.delete(c); },
-      },
+      classList: createMockClassList(),
       getBoundingClientRect: () => ({ top: 0, bottom: 40, height: 40 }),
     };
+    const badgeClasses = badge.classList._set;
+    const barClasses = bar.classList._set;
     const sb = {
       window: { FindReplaceEngine: Engine, matchMedia: () => ({ matches: true }) },
       isPreviewMode: false,

@@ -1,6 +1,6 @@
 // Unit tests for speech_settings.js: pure helpers and the config <-> form round trip of the two profiles (realtime -rt, batch -bt).
 const assert = require('assert');
-const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createMockClassList, createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
 const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 global.window = global;
@@ -593,7 +593,6 @@ const LEGACY_WHISPER = {
     const S5 = require('./speech_settings.js');
 
     function trackedEl() {
-      const classes = new Set();
       let _text = '';
       let writeCount = 0;
       const el = {
@@ -601,10 +600,7 @@ const LEGACY_WHISPER = {
         checked: false,
         options: [],
         style: {},
-        classList: {
-          toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-          contains: (c) => classes.has(c)
-        },
+        classList: createMockClassList(),
         addEventListener() {},
         appendChild(child) { el.options.push(child); },
         remove(idx) { el.options.splice(idx, 1); },

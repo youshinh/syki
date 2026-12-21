@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const DiskSync = require('./disk_sync.js');
 
@@ -424,19 +425,12 @@ test('handleAutosaveStatusClick routes conflicted tab to saveTab without togglin
 
 test('renderAutosaveStatus displays paused conflict label and class, with saveFailed taking precedence', async () => {
   function makeBadge() {
-    const classes = new Set();
     const attrs = {};
     return {
       textContent: '',
       title: '',
       style: {},
-      classList: {
-        toggle(name, force) {
-          if (force) classes.add(name);
-          else classes.delete(name);
-        },
-        contains(name) { return classes.has(name); }
-      },
+      classList: createMockClassList(),
       setAttribute(k, v) { attrs[k] = String(v); },
       getAttribute(k) { return attrs[k]; }
     };

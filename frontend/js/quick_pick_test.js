@@ -6,6 +6,7 @@ const path = require('path');
 const vm = require('vm');
 const ComboboxA11y = require('./combobox_a11y.js');
 const DocOutline = require('./doc_outline.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 console.log('=== quick_pick (app.js) ===');
 
@@ -23,7 +24,8 @@ function extractQuickPickSlice(src) {
 function makeFakeElement(tag, id = '', classes = []) {
   const attrs = {};
   const listeners = {};
-  const classSet = new Set(classes);
+  const classList = createMockClassList(classes);
+  const classSet = classList._set;
   const el = {
     tagName: String(tag || 'div').toUpperCase(),
     id,
@@ -37,19 +39,7 @@ function makeFakeElement(tag, id = '', classes = []) {
     selectCalls: 0,
     appendChildCalls: 0,
     ownerDocument: { documentElement: { lang: 'en' } },
-    classList: {
-      add(c) { classSet.add(c); },
-      remove(c) { classSet.delete(c); },
-      contains(c) { return classSet.has(c); },
-      toggle(c, force) {
-        if (force === undefined) {
-          if (classSet.has(c)) { classSet.delete(c); return false; }
-          classSet.add(c); return true;
-        }
-        if (force) { classSet.add(c); return true; }
-        classSet.delete(c); return false;
-      }
-    },
+    classList,
     get className() {
       return Array.from(classSet).join(' ');
     },

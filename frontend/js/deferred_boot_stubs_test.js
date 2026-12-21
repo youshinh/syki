@@ -13,6 +13,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const appSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'app.js'), 'utf8');
@@ -59,7 +60,7 @@ async function testRpcProxyStubOnDemandLoad() {
     Date,
     setTimeout,
     clearTimeout,
-    document: { body: { classList: { contains: () => false } } },
+    document: { body: { classList: createMockClassList() } },
     window: {},
     ensureDeferredBootScripts: async () => {
       deferredLoadCalls++;

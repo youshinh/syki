@@ -1,11 +1,44 @@
 // Unit tests for voice_input.js pure helpers (anchor parsing, silence state machine, mime/config).
 const assert = require('assert');
+const { createMockClassList, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator, createMockMediaRecorder } = require('../../tests/helpers/vm_harness.js');
+
+const OpusRecorder = createMockMediaRecorder({
+  mimeType: '',
+  chunk: null,
+  isTypeSupported: (type) => type === 'audio/webm;codecs=opus'
+});
+const SilentWebmRecorder = createMockMediaRecorder({ mimeType: 'audio/webm', chunk: null });
+const ChunkWebmRecorder = createMockMediaRecorder({ mimeType: 'audio/webm', chunkSize: 4, includeChunkType: false });
+
+function createRecordingHost(includeWarn = true) {
+  const parts = {};
+  const part = (sel) => {
+    if (!includeWarn && sel === '.rec-warn') return null;
+    return parts[sel] || (parts[sel] = {
+      textContent: '', title: '', attrs: {}, listeners: {},
+      setAttribute(k, v) { this.attrs[k] = v; },
+      addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
+    });
+  };
+  const classList = createMockClassList(['hidden']);
+  const host = {
+    hidden: false,
+    classes: classList._set, title: '', attrs: {}, listeners: {}, recWired: false,
+    classList,
+    setAttribute: (k, v) => { host.attrs[k] = v; },
+    addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
+    querySelector: (sel) => part(sel),
+    part
+  };
+  return host;
+}
 
 global.window = global;
 global.document = {
   documentElement: { lang: 'ja' },
   getElementById: () => null,
-  createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {}, querySelector: () => null }),
+  createElement: (tag) => createMockNode(tag, null),
   head: { appendChild() {} },
   body: { appendChild() {} }
 };
@@ -501,13 +534,7 @@ function rescueAnchor(id) {
     const { log } = makeBridge();
     const states = [];
     VI.onStateChange((recording) => states.push(recording));
-    class FakeRecorder {
-      constructor(stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || ''; }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported(type) { return type === 'audio/webm;codecs=opus'; }
-    }
-    global.MediaRecorder = FakeRecorder;
+    global.MediaRecorder = OpusRecorder;
     setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
 
     await VI.start();
@@ -561,13 +588,7 @@ function rescueAnchor(id) {
     global.document.body = { appendChild(el) { el.parentNode = this; }, removeChild(el) { el.parentNode = null; } };
 
     const { log } = makeBridge();
-    class FakeRecorder {
-      constructor(stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || ''; }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported(type) { return type === 'audio/webm;codecs=opus'; }
-    }
-    global.MediaRecorder = FakeRecorder;
+    global.MediaRecorder = OpusRecorder;
     global.backend = {};
     setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
 
@@ -601,15 +622,9 @@ function rescueAnchor(id) {
     class FakeFileReader {
       readAsDataURL() { Promise.resolve().then(() => { this.result = 'data:audio/webm;base64,QUJD'; if (this.onload) this.onload(); }); }
     }
-    class FakeRecorder {
-      constructor(stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || ''; }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported(type) { return type === 'audio/webm;codecs=opus'; }
-    }
     const realReader = global.FileReader;
     global.FileReader = FakeFileReader;
-    global.MediaRecorder = FakeRecorder;
+    global.MediaRecorder = OpusRecorder;
     setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
 
     // records once and returns the request id the backend was given
@@ -641,10 +656,7 @@ function rescueAnchor(id) {
       const realBodyAppend = global.document.body.appendChild;
       const realCreate7a = global.document.createElement;
       const appended7a = [];
-      global.document.createElement = () => {
-        const el = { id: '', className: '', textContent: '', style: {}, children: [], classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); }, querySelector: () => null };
-        return el;
-      };
+      global.document.createElement = (tag) => createMockNode(tag, null);
       global.document.body.appendChild = (el) => { appended7a.push(el); };
       dog.fn();
       global.document.body.appendChild = realBodyAppend;
@@ -695,7 +707,7 @@ function rescueAnchor(id) {
       const realBodyAppend = global.document.body.appendChild;
       const realCreate7c = global.document.createElement;
       const appended7c = [];
-      global.document.createElement = () => ({ id: '', className: '', textContent: '', style: {}, children: [], classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, appendChild(c) { this.children.push(c); }, querySelector: () => null });
+      global.document.createElement = (tag) => createMockNode(tag, null);
       global.document.body.appendChild = (el) => { appended7c.push(el); };
       const id = await recordOnce();
       await tick();
@@ -1041,13 +1053,7 @@ function rescueAnchor(id) {
 
     // the switch off: the ordinary microphone path, untouched
     cfg.voice.includeSystemAudio = false;
-    class PlainRecorder {
-      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported() { return true; }
-    }
-    global.MediaRecorder = PlainRecorder;
+    global.MediaRecorder = SilentWebmRecorder;
     await VI.start();
     assert.strictEqual(micAsked, 1, 'with the switch off the microphone is opened by the page as before');
     global.VoiceInput.abort();
@@ -1057,31 +1063,12 @@ function rescueAnchor(id) {
 
   // 10. The recording shows in the status bar: one real button (red blinking dot, time, what is recorded, Stop); a click stops it.
   {
-    const makeHost = () => {
-      const parts = {};
-      const part = (sel) => parts[sel] || (parts[sel] = { textContent: '', title: '', attrs: {}, listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); } });
-      const host = {
-        classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
-        classList: { add: (c) => host.classes.add(c), remove: (c) => host.classes.delete(c), contains: (c) => host.classes.has(c) },
-        setAttribute: (k, v) => { host.attrs[k] = v; },
-        addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
-        querySelector: (sel) => part(sel),
-        part
-      };
-      return host;
-    };
-    const host = makeHost();
+    const host = createRecordingHost(true);
     const realGet = global.document.getElementById;
     global.document.getElementById = (id) => (id === 'stat-recording' ? host : null);
     const cfg = { voice: { includeSystemAudio: false } };
     const { log } = makeBridge({ getConfig: () => cfg });
-    class FooterRecorder {
-      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported() { return true; }
-    }
-    global.MediaRecorder = FooterRecorder;
+    global.MediaRecorder = SilentWebmRecorder;
     global.backend = {};
     setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
 
@@ -1200,13 +1187,7 @@ function rescueAnchor(id) {
 
     try {
       makeBridge();
-      class FakeRecorder {
-        constructor(stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || ''; }
-        start() { this.state = 'recording'; }
-        stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-        static isTypeSupported(type) { return type === 'audio/webm;codecs=opus'; }
-      }
-      global.MediaRecorder = FakeRecorder;
+      global.MediaRecorder = OpusRecorder;
       global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
       global.backend = {};
       setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
@@ -1296,21 +1277,8 @@ function rescueAnchor(id) {
     // BarVoice.start never calls getUserMedia when unconfigured and invokes onSetupNeeded
     let barMicCalls = 0;
     const barSetupEvents = [];
-    const makeEl = () => ({
-      className: '', textContent: '', innerHTML: '', title: '', disabled: false,
-      attrs: {}, classes: new Set(),
-      setAttribute(k, v) { this.attrs[k] = v; },
-      addEventListener() {},
-      insertBefore() {},
-      classList: {
-        add(c) { this._s.add(c); },
-        remove(c) { this._s.delete(c); },
-        toggle(c, f) { if (f === undefined) { if (this._s.has(c)) this._s.delete(c); else this._s.add(c); } else if (f) this._s.add(c); else this._s.delete(c); },
-        contains(c) { return this._s.has(c); }
-      }
-    });
-    const makeTrackedEl = () => { const el = makeEl(); el.classList._s = el.classes; return el; };
-    const fakeDoc = { createElement: () => makeTrackedEl() };
+    const makeTrackedEl = (tag) => createMockNode(tag || 'div', null);
+    const fakeDoc = { createElement: (tag) => makeTrackedEl(tag) };
     const barRow = makeTrackedEl();
     barRow.parentNode = makeTrackedEl();
     const bv = BarVoice.create({
@@ -1338,21 +1306,7 @@ function rescueAnchor(id) {
 
   // 13. Meeting no-mic warning persists inside #stat-recording and inline banner; failure shows Check audio devices banner.
   {
-    const parts = {};
-    const part = (sel) => parts[sel] || (parts[sel] = { textContent: '', title: '', attrs: {}, listeners: {}, setAttribute(k, v) { this.attrs[k] = v; }, addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); } });
-    const host = {
-      classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
-      classList: {
-        add: (c) => host.classes.add(c),
-        remove: (c) => host.classes.delete(c),
-        toggle: (c, f) => { if (f) host.classes.add(c); else host.classes.delete(c); },
-        contains: (c) => host.classes.has(c)
-      },
-      setAttribute: (k, v) => { host.attrs[k] = v; },
-      addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
-      querySelector: (sel) => part(sel),
-      part
-    };
+    const host = createRecordingHost(true);
     const realGet = global.document.getElementById;
     global.document.getElementById = (id) => (id === 'stat-recording' ? host : null);
     const banners = [];
@@ -1416,23 +1370,17 @@ function rescueAnchor(id) {
       showMessage: (text, ms, opts) => toastCalls.push({ text, ms, opts }),
       openVoiceSettings: () => { settingsOpened++; }
     });
-    class BasicTestRecorder {
-      constructor(_stream, opts) {
-        this.state = 'inactive';
-        this.mimeType = (opts && opts.mimeType) || 'audio/webm';
-      }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported() { return true; }
-    }
-    global.MediaRecorder = BasicTestRecorder;
-    global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
-    global.FileReader = function () {
-      this.readAsDataURL = () => {
-        this.result = 'data:audio/webm;base64,AAAA';
-        if (this.onload) this.onload();
+    const installSimpleWebmRecorder = () => {
+      global.MediaRecorder = SilentWebmRecorder;
+      global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+      global.FileReader = function () {
+        this.readAsDataURL = () => {
+          this.result = 'data:audio/webm;base64,AAAA';
+          if (this.onload) this.onload();
+        };
       };
     };
+    installSimpleWebmRecorder();
     let lastReqId = '';
     global.backend = {
       getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
@@ -1531,15 +1479,10 @@ function rescueAnchor(id) {
       getConfig: () => ({ voice: { includeSystemAudio: false, apiKey: 'AIza-key' } }),
       openVoiceSettings: () => { settingsField.focus(); }
     });
-    global.MediaRecorder = class PillFocusRecorder {
-      constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
-      start() { this.state = 'recording'; }
-      stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-      static isTypeSupported() { return true; }
-    };
-    global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+    global.MediaRecorder = SilentWebmRecorder;
+    global.Blob = function (parts, opts) { Object.assign(this, { parts, type: opts && opts.type }); };
     global.FileReader = function () {
-      this.readAsDataURL = () => { this.result = 'data:audio/webm;base64,AAAA'; if (this.onload) this.onload(); };
+      this.readAsDataURL = () => { this.result = 'data:audio/webm;base64,AAAA'; this.onload && this.onload(); };
     };
     global.backend = {
       getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
@@ -1615,22 +1558,13 @@ function rescueAnchor(id) {
     const seenVoiceConfigs = [];
 
     function makeMimeTrackingRecorder(sink) {
-      return class MimeTrackingRecorder {
-        constructor(_stream, opts) {
-          this.state = 'inactive';
-          this.mimeType = (opts && opts.mimeType) || '';
-          sink.push(this.mimeType);
-        }
-        start() { this.state = 'recording'; }
-        stop() {
-          this.state = 'inactive';
-          if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-          if (this.onstop) this.onstop();
-        }
-        static isTypeSupported(t) {
-          return t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus';
-        }
-      };
+      return createMockMediaRecorder({
+        mimeType: '',
+        chunkSize: 4,
+        includeChunkType: false,
+        onConstruct: (rec) => { sink.push(rec.mimeType); },
+        isTypeSupported: (t) => t === 'audio/mp4;codecs=mp4a.40.2' || t === 'audio/webm;codecs=opus'
+      });
     }
 
     global.MediaRecorder = makeMimeTrackingRecorder(seenVoiceMimes);
@@ -1680,25 +1614,9 @@ function rescueAnchor(id) {
     const barMimes = [];
     const barConfigs = [];
     const BarTrackingRecorder = makeMimeTrackingRecorder(barMimes);
-    const makeEl = () => {
-      const classes = new Set();
-      return {
-        className: '', textContent: '', innerHTML: '', title: '', disabled: false,
-        attrs: {}, classes,
-        setAttribute(k, v) { this.attrs[k] = v; },
-        addEventListener() {},
-        insertBefore() {},
-        classList: {
-          add(c) { classes.add(c); },
-          remove(c) { classes.delete(c); },
-          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
-          contains(c) { return classes.has(c); }
-        }
-      };
-    };
-    const fakeDoc = { createElement: () => makeEl() };
-    const barRow = makeEl();
-    barRow.parentNode = makeEl();
+    const fakeDoc = { createElement: (tag) => createMockNode(tag, null) };
+    const barRow = createMockNode('div', null);
+    barRow.parentNode = createMockNode('div', null);
     let barLocalReady = false;
     const bv = BarVoice.create({
       document: fakeDoc,
@@ -1722,7 +1640,7 @@ function rescueAnchor(id) {
       setInterval: () => 1,
       clearInterval: () => {}
     });
-    bv.attach('ask', { input: makeEl(), row: barRow, send: makeEl() });
+    bv.attach('ask', { input: createMockNode('input', null), row: barRow, send: createMockNode('button', null) });
     bv.toggle('ask');
     await tick();
     assert.strictEqual(barMimes.at(-1), 'audio/webm;codecs=opus', 'BarVoice selects webm/opus when preflight falls back to cloud');
@@ -1895,45 +1813,6 @@ function rescueAnchor(id) {
     global.VoiceProfiles = require('./voice_profiles.js');
 
     try {
-      const makeDomEl = (tag) => {
-        const classes = new Set();
-        const el = {
-          tag: tag || 'div',
-          className: '',
-          textContent: '',
-          innerHTML: '',
-          title: '',
-          disabled: false,
-          value: '',
-          attrs: {},
-          classes,
-          children: [],
-          listeners: {},
-          parentNode: null,
-          get firstChild() { return this.children[0] || null; },
-          setAttribute(k, v) { this.attrs[k] = v; },
-          getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
-          addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
-          appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
-          removeChild(child) { child.parentNode = null; this.children = this.children.filter((c) => c !== child); return child; },
-          insertBefore(child) { child.parentNode = this; this.children.push(child); return child; },
-          click() {
-            const ev = { preventDefault() {}, stopPropagation() {} };
-            (this.listeners.click || []).slice().forEach((fn) => fn(ev));
-          },
-          dispatchEvent() {},
-          setSelectionRange() {},
-          focus() {},
-          classList: {
-            add(c) { classes.add(c); },
-            remove(c) { classes.delete(c); },
-            toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
-            contains(c) { return classes.has(c); }
-          }
-        };
-        return el;
-      };
-
       const tr = (k, p) => {
         if (k === 'barVoiceFailed' && p && p.error !== undefined) return 'FAILED:' + p.error;
         return 'T:' + k;
@@ -1941,27 +1820,17 @@ function rescueAnchor(id) {
 
       // 17a. Cancel during starting (pending getUserMedia) and writing (in-flight transcription) preserves typed text and ignores late results.
       {
-        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
-        const barRow = makeDomEl('div');
-        const barWrap = makeDomEl('div');
+        const fakeDoc = { createElement: (tag) => createMockNode(tag, null), activeElement: null };
+        const barRow = createMockNode('div', null);
+        const barWrap = createMockNode('div', null);
         barRow.parentNode = barWrap;
-        const barInput = makeDomEl('input');
+        const barInput = createMockNode('input', null);
         barInput.value = 'typed before voice';
 
         let resolveMic = null;
         let tracksStopped = 0;
         let lastReqId = '';
-        class BasicTestRecorder {
-          constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
-          start() { this.state = 'recording'; }
-          stop() {
-            this.state = 'inactive';
-            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-            if (this.onstop) this.onstop();
-          }
-          static isTypeSupported() { return true; }
-        }
-        const CancelTestRecorder = BasicTestRecorder;
+        const CancelTestRecorder = ChunkWebmRecorder;
         const bv = BarVoice.create({
           document: fakeDoc,
           window: global,
@@ -1987,7 +1856,7 @@ function rescueAnchor(id) {
           setInterval: () => 1,
           clearInterval: () => {}
         });
-        bv.attach('ask', { input: barInput, row: barRow, send: makeDomEl('button') });
+        bv.attach('ask', { input: barInput, row: barRow, send: createMockNode('button', null) });
         const btn = barRow.children[0];
         const statusEl = barWrap.children[0];
 
@@ -2035,11 +1904,11 @@ function rescueAnchor(id) {
 
       // 17b. Failure formatting (redacting API keys + localizing GoText speech errors) and Retry / Voice Settings buttons.
       {
-        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
-        const barRow = makeDomEl('div');
-        const barWrap = makeDomEl('div');
+        const fakeDoc = { createElement: (tag) => createMockNode(tag, null), activeElement: null };
+        const barRow = createMockNode('div', null);
+        const barWrap = createMockNode('div', null);
         barRow.parentNode = barWrap;
-        const barInput = makeDomEl('input');
+        const barInput = createMockNode('input', null);
 
         let settingsOpened = 0;
         let encodeShouldFail = false;
@@ -2047,16 +1916,7 @@ function rescueAnchor(id) {
         const timers = [];
         let micStarts = 0;
 
-        const RecoveryRecorder = class extends Object {
-          constructor(_stream, opts) { super(); this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
-          start() { this.state = 'recording'; }
-          stop() {
-            this.state = 'inactive';
-            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-            if (this.onstop) this.onstop();
-          }
-          static isTypeSupported() { return true; }
-        };
+        const RecoveryRecorder = ChunkWebmRecorder;
 
         const bv = BarVoice.create({
           document: fakeDoc,
@@ -2090,7 +1950,7 @@ function rescueAnchor(id) {
           setInterval: () => 1,
           clearInterval: () => {}
         });
-        bv.attach('ask', { input: barInput, row: barRow, send: makeDomEl('button') });
+        bv.attach('ask', { input: barInput, row: barRow, send: createMockNode('button', null) });
         const statusEl = barWrap.children[0];
 
         // Case 1: handleResult error with leaked API key -> redacted + Retry & Voice Settings rendered
@@ -2158,8 +2018,8 @@ function rescueAnchor(id) {
         bv.cancel('ask');
 
         // Case 5: BarVoice preflight failure renders formatted diagnostic in status
-        const pfBarRow = makeDomEl('div');
-        const pfBarWrap = makeDomEl('div');
+        const pfBarRow = createMockNode('div', null);
+        const pfBarWrap = createMockNode('div', null);
         pfBarRow.parentNode = pfBarWrap;
         const pfBv = BarVoice.create({
           document: fakeDoc,
@@ -2174,7 +2034,7 @@ function rescueAnchor(id) {
           }),
           t: tr
         });
-        pfBv.attach('ask', { input: makeDomEl('input'), row: pfBarRow, send: makeDomEl('button') });
+        pfBv.attach('ask', { input: createMockNode('input', null), row: pfBarRow, send: createMockNode('button', null) });
         pfBv.toggle('ask');
         await tick();
         assert.strictEqual(pfBarWrap.children[0].textContent, 'T:speechReasonRuntimeMissing', 'BarVoice preflight status shows formatted diagnostic');
@@ -2195,54 +2055,7 @@ function rescueAnchor(id) {
     const prevSykiBlob = global.SykiBlob;
     global.VoiceProfiles = require('./voice_profiles.js');
 
-    const makeDomEl = (tag) => {
-      const classes = new Set();
-      return {
-        tag: tag || 'div',
-        className: '',
-        textContent: '',
-        innerHTML: '',
-        title: '',
-        disabled: false,
-        value: '',
-        attrs: {},
-        classes,
-        children: [],
-        listeners: {},
-        parentNode: null,
-        get firstChild() { return this.children[0] || null; },
-        setAttribute(k, v) { this.attrs[k] = v; },
-        getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; },
-        addEventListener(type, fn) { (this.listeners[type] = this.listeners[type] || []).push(fn); },
-        appendChild(child) { child.parentNode = this; this.children.push(child); return child; },
-        removeChild(child) { child.parentNode = null; this.children = this.children.filter((c) => c !== child); return child; },
-        insertBefore(child) { child.parentNode = this; this.children.push(child); return child; },
-        click() {
-          const ev = { preventDefault() {}, stopPropagation() {} };
-          (this.listeners.click || []).slice().forEach((fn) => fn(ev));
-        },
-        dispatchEvent() {},
-        setSelectionRange() {},
-        focus() {},
-        classList: {
-          add(c) { classes.add(c); },
-          remove(c) { classes.delete(c); },
-          toggle(c, f) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
-          contains(c) { return classes.has(c); }
-        }
-      };
-    };
-
-    class LockTestRecorder {
-      constructor(_stream, opts) { this.state = 'inactive'; this.mimeType = (opts && opts.mimeType) || 'audio/webm'; }
-      start() { this.state = 'recording'; }
-      stop() {
-        this.state = 'inactive';
-        if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-        if (this.onstop) this.onstop();
-      }
-      static isTypeSupported() { return true; }
-    }
+    const LockTestRecorder = ChunkWebmRecorder;
 
     try {
       // 18a. Rapid double VoiceInput.start() before checkSpeechPreflight resolves (dictation) opens one mic and inserts one anchor; preflight failure clears starting.
@@ -2329,9 +2142,9 @@ function rescueAnchor(id) {
 
       // 18c. Rapid double BarVoice.start(id) before checkSpeechPreflight resolves + BarVoice.cancel(id) during preflight.
       {
-        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
-        const barRow = makeDomEl('div');
-        const barWrap = makeDomEl('div');
+        const fakeDoc = { createElement: (tag) => createMockNode(tag, null), activeElement: null };
+        const barRow = createMockNode('div', null);
+        const barWrap = createMockNode('div', null);
         barRow.parentNode = barWrap;
         let resolvePreflight = null;
         let micCalls = 0;
@@ -2366,7 +2179,7 @@ function rescueAnchor(id) {
           setInterval: () => { const id = nextTimerId++; activeIntervals.add(id); return id; },
           clearInterval: (id) => { activeIntervals.delete(id); }
         });
-        bv.attach('ask', { input: makeDomEl('input'), row: barRow, send: makeDomEl('button') });
+        bv.attach('ask', { input: createMockNode('input', null), row: barRow, send: createMockNode('button', null) });
 
         const bp1 = bv.start('ask');
         assert.strictEqual(bv.busy('ask'), true, 'BarVoice.busy() is synchronously true during preflight');
@@ -2395,9 +2208,9 @@ function rescueAnchor(id) {
 
       // 18d. Cross-surface rejection during preflight (BarVoice during VoiceInput preflight, and VoiceInput during BarVoice preflight).
       {
-        const fakeDoc = { createElement: (tag) => makeDomEl(tag), activeElement: null };
-        const barRow = makeDomEl('div');
-        const barWrap = makeDomEl('div');
+        const fakeDoc = { createElement: (tag) => createMockNode(tag, null), activeElement: null };
+        const barRow = createMockNode('div', null);
+        const barWrap = createMockNode('div', null);
         barRow.parentNode = barWrap;
         let resolveEditorPreflight = null;
         let resolveBarPreflight = null;
@@ -2438,7 +2251,7 @@ function rescueAnchor(id) {
           setInterval: () => 1,
           clearInterval: () => {}
         });
-        bv.attach('ask', { input: makeDomEl('input'), row: barRow, send: makeDomEl('button') });
+        bv.attach('ask', { input: createMockNode('input', null), row: barRow, send: createMockNode('button', null) });
         global.__barVoiceBusy = () => bv.busy();
 
         // Editor in preflight -> BarVoice.start rejected as busy
@@ -2653,12 +2466,7 @@ function rescueAnchor(id) {
         setNavigator({
           mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }
         });
-        class NoSpeechRecorder {
-          constructor() { this.state = 'inactive'; }
-          start() { this.state = 'recording'; }
-          stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-        }
-        global.MediaRecorder = NoSpeechRecorder;
+        global.MediaRecorder = SilentWebmRecorder;
         global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
 
         await VI.start();
@@ -2804,63 +2612,14 @@ function rescueAnchor(id) {
     // 19d. BarVoice retains { recovery: true } on empty text and inserts CJK/full-width text without extra ASCII spaces.
     {
       const BarVoice = require('./bar_voice.js');
-      const makeEl = (tag) => {
-        const classes = new Set();
-        return {
-          tagName: String(tag || 'div').toUpperCase(),
-          type: '',
-          className: '',
-          textContent: '',
-          innerHTML: '',
-          title: '',
-          disabled: false,
-          value: '',
-          selectionStart: 0,
-          selectionEnd: 0,
-          attributes: {},
-          children: [],
-          parentNode: null,
-          get firstChild() { return this.children[0] || null; },
-          setAttribute(k, v) { this.attributes[k] = String(v); },
-          getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
-          removeAttribute(k) { delete this.attributes[k]; },
-          addEventListener() {},
-          appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
-          removeChild(c) {
-            const idx = this.children.indexOf(c);
-            if (idx >= 0) this.children.splice(idx, 1);
-            c.parentNode = null;
-            return c;
-          },
-          insertBefore(c) { c.parentNode = this; this.children.push(c); return c; },
-          setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
-          dispatchEvent() {},
-          focus() {},
-          classList: {
-            add(c) { classes.add(c); },
-            remove(c) { classes.delete(c); },
-            toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-            contains(c) { return classes.has(c); }
-          }
-        };
-      };
-      const barWrap = makeEl('div');
-      const barRow = makeEl('div');
+      const barWrap = createMockNode('div', null);
+      const barRow = createMockNode('div', null);
       barRow.parentNode = barWrap;
-      const inputEl = makeEl('input');
+      const inputEl = createMockNode('input', null);
       const mockDoc = {
         activeElement: inputEl,
-        createElement: makeEl
+        createElement: (tag) => createMockNode(tag, null)
       };
-      class FakeMediaRecorder {
-        constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
-        start() { this.state = 'recording'; }
-        stop() {
-          this.state = 'inactive';
-          if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-          if (this.onstop) this.onstop();
-        }
-      }
       let sentReqId = '';
       const bv = BarVoice.create({
         document: mockDoc,
@@ -2869,7 +2628,7 @@ function rescueAnchor(id) {
           mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }
         },
         VoiceInput: global.VoiceInput,
-        MediaRecorder: FakeMediaRecorder,
+        MediaRecorder: ChunkWebmRecorder,
         Blob: function (p, o) { this.p = p; this.type = o && o.type; },
         blobToBase64: () => Promise.resolve('BAR_AUDIO'),
         t: (k) => 'T:' + k,
@@ -2884,7 +2643,7 @@ function rescueAnchor(id) {
         setInterval: () => 1,
         clearInterval: () => {}
       });
-      bv.attach('ask', { input: inputEl, row: barRow, send: makeEl('button') });
+      bv.attach('ask', { input: inputEl, row: barRow, send: createMockNode('button', null) });
       const statusEl = barWrap.children[0];
       await bv.start('ask');
       bv.toggle('ask'); // stop -> dispatch
@@ -2961,20 +2720,9 @@ function rescueAnchor(id) {
 
   // 21. Structured voice and meeting error codes localize in EN/JA without CJK leakage and redact secrets.
   {
-    const fs = require('node:fs');
-    const path = require('node:path');
-    const vm = require('node:vm');
     const GoText = require('./go_text.js');
     const LlmError = require('./llm_error.js');
-    const i18nCtx = {};
-    vm.createContext(i18nCtx);
-    vm.runInContext(
-      ['i18n.js', 'i18n_en.js', 'i18n_ja.js']
-        .map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8'))
-        .join('\n') + '; this.I18N = I18N;',
-      i18nCtx
-    );
-    const I18N = i18nCtx.I18N;
+    const I18N = loadI18n();
     const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/;
     const prevGoText = global.GoText;
     const prevLlmError = global.LlmError;
@@ -2987,15 +2735,7 @@ function rescueAnchor(id) {
       const toasts = [];
       const pills = [];
       const editor = { value: '', selectionStart: 0, selectionEnd: 0, focus() {} };
-      const t = (key, params) => {
-        let s = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
-        if (params) {
-          for (const k of Object.keys(params)) {
-            s = s.split('{' + k + '}').join(String(params[k]));
-          }
-        }
-        return s;
-      };
+      const t = createTranslator(I18N, lang);
       const bridge = {
         getActiveTabId: () => 'tab-i18n',
         getActiveEditor: () => editor,
@@ -3031,7 +2771,7 @@ function rescueAnchor(id) {
           { noSpeech: true, errorCode: 'SPEECH_NO_SPEECH', refineErrorCode: '' }
         );
         const msg = toasts.at(-1) || '';
-        assert.ok(msg.includes(I18N[lang].errCodeSpeechNoSpeech), lang + ' no-speech should resolve from errorCode, got: ' + msg);
+        assert.ok(msg.includes(createTranslator(I18N, lang)('errCodeSpeechNoSpeech')), lang + ' no-speech should resolve from errorCode, got: ' + msg);
         if (lang === 'en') {
           assert.ok(!CJK_RE.test(msg), 'English no-speech message must not contain Japanese: ' + msg);
         }
@@ -3147,13 +2887,7 @@ function rescueAnchor(id) {
     // 22. Unified voice error formatting: noSpeech / SPEECH_NO_SPEECH localization, secret redaction,
     //     single-line <= 300 char truncation across __onVoiceResult, __onMeetingFault, startMeeting,
     //     handleRescueAction keep/discard, fallback without globals, and BarVoice delegation.
-    const makeTr = (lang) => (key, params) => {
-      let s = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
-      if (params && typeof s === 'string') {
-        Object.keys(params).forEach((k) => { s = s.split('{' + k + '}').join(String(params[k])); });
-      }
-      return s;
-    };
+    const makeTr = (lang) => createTranslator(I18N, lang);
 
     const CONFIGURED_KEY = 'custom-secret-token-987654';
     const LEAKY_ERR = [
@@ -3200,26 +2934,6 @@ function rescueAnchor(id) {
     {
       const prevDoc = global.document;
       const bodyChildren = [];
-      const makeMockEl = (tag) => ({
-        tagName: String(tag || 'DIV').toUpperCase(),
-        id: '',
-        className: '',
-        textContent: '',
-        title: '',
-        attributes: {},
-        children: [],
-        parentNode: null,
-        setAttribute(k, v) { this.attributes[k] = String(v); },
-        addEventListener() {},
-        appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
-        removeChild(c) {
-          const i = this.children.indexOf(c);
-          if (i >= 0) this.children.splice(i, 1);
-          c.parentNode = null;
-          return c;
-        },
-        querySelector() { return null; }
-      });
       global.document = {
         head: { appendChild() {} },
         body: {
@@ -3232,7 +2946,7 @@ function rescueAnchor(id) {
             return c;
           }
         },
-        createElement: makeMockEl,
+        createElement: (tag) => createMockNode(tag, null),
         getElementById: () => null
       };
       try {
@@ -3261,16 +2975,9 @@ function rescueAnchor(id) {
           keepVoiceCache: () => Promise.reject(new Error('keep failed ' + LEAKY_ERR)),
           discardVoiceCache: () => Promise.reject(new Error('discard failed ' + LEAKY_ERR))
         };
-        setNavigator({
-          mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) }
-        });
-        class EnRecorder {
-          constructor() { this.state = 'inactive'; }
-          start() { this.state = 'recording'; }
-          stop() { this.state = 'inactive'; if (this.onstop) this.onstop(); }
-        }
-        global.MediaRecorder = EnRecorder;
-        global.Blob = function (parts, opts) { this.parts = parts; this.type = opts && opts.type; };
+        setNavigator({ mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } });
+        global.MediaRecorder = SilentWebmRecorder;
+        global.Blob = function (parts, opts) { Object.assign(this, { parts, type: opts && opts.type }); };
 
         await VI.start();
         global.VoiceInput.toggle();
@@ -3375,19 +3082,9 @@ function rescueAnchor(id) {
       global.setInterval = () => 1;
       global.clearInterval = () => {};
       const warnEl = { textContent: '' };
-      const indicatorEl = {
-        title: '',
-        innerHTML: '',
-        style: {},
-        classList: { add() {}, remove() {}, toggle() {} },
-        querySelector: (sel) => (sel === '.rec-warn' ? warnEl : null),
-        setAttribute() {},
-        removeAttribute() {},
-        addEventListener() {},
-        removeEventListener() {},
-        appendChild() {},
-        removeChild() {}
-      };
+      const indicatorEl = Object.assign(createMockNode('div', null), {
+        querySelector: (sel) => (sel === '.rec-warn' ? warnEl : null)
+      });
       const prevDoc = global.document;
       global.document = {
         getElementById: (id) => (id === 'stat-recording' ? indicatorEl : null),
@@ -3458,66 +3155,17 @@ function rescueAnchor(id) {
         return origFmt.apply(this, arguments);
       };
       try {
-        const makeEl = (tag) => {
-          const classes = new Set();
-          return {
-            tagName: String(tag || 'div').toUpperCase(),
-            type: '',
-            className: '',
-            textContent: '',
-            innerHTML: '',
-            title: '',
-            disabled: false,
-            value: '',
-            selectionStart: 0,
-            selectionEnd: 0,
-            attributes: {},
-            children: [],
-            parentNode: null,
-            get firstChild() { return this.children[0] || null; },
-            setAttribute(k, v) { this.attributes[k] = String(v); },
-            getAttribute(k) { return k in this.attributes ? this.attributes[k] : null; },
-            removeAttribute(k) { delete this.attributes[k]; },
-            addEventListener() {},
-            appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
-            removeChild(c) {
-              const i = this.children.indexOf(c);
-              if (i >= 0) this.children.splice(i, 1);
-              c.parentNode = null;
-              return c;
-            },
-            insertBefore(c) { c.parentNode = this; this.children.push(c); return c; },
-            setSelectionRange() {},
-            dispatchEvent() {},
-            focus() {},
-            classList: {
-              add(c) { classes.add(c); },
-              remove(c) { classes.delete(c); },
-              toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-              contains(c) { return classes.has(c); }
-            }
-          };
-        };
-        const barWrap = makeEl('div');
-        const barRow = makeEl('div');
+        const barWrap = createMockNode('div', null);
+        const barRow = createMockNode('div', null);
         barRow.parentNode = barWrap;
-        const inputEl = makeEl('input');
-        class DelegRec {
-          constructor() { this.state = 'inactive'; this.mimeType = 'audio/webm'; }
-          start() { this.state = 'recording'; }
-          stop() {
-            this.state = 'inactive';
-            if (this.ondataavailable) this.ondataavailable({ data: { size: 4 } });
-            if (this.onstop) this.onstop();
-          }
-        }
+        const inputEl = createMockNode('input', null);
         let sentReqId = '';
         const bv = BarVoice.create({
-          document: { activeElement: inputEl, createElement: makeEl },
+          document: { activeElement: inputEl, createElement: (tag) => createMockNode(tag, null) },
           window: global,
           navigator: { mediaDevices: { getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] }) } },
           VoiceInput: global.VoiceInput,
-          MediaRecorder: DelegRec,
+          MediaRecorder: ChunkWebmRecorder,
           Blob: function (p, o) { this.p = p; this.type = o && o.type; },
           blobToBase64: () => Promise.resolve('DELEG_AUDIO'),
           t: makeTr('en'),
@@ -3531,7 +3179,7 @@ function rescueAnchor(id) {
           setInterval: () => 1,
           clearInterval: () => {}
         });
-        bv.attach('ask', { input: inputEl, row: barRow, send: makeEl('button') });
+        bv.attach('ask', { input: inputEl, row: barRow, send: createMockNode('button', null) });
         await bv.start('ask');
         bv.toggle('ask');
         await tick();
@@ -3588,16 +3236,14 @@ function rescueAnchor(id) {
       replaceAnchor: (tabId, from, to) => {
         if (replaceLog) replaceLog.push([tabId, from, to]);
         if (!editor.value.includes(from)) return false;
-        editor.value = editor.value.split(from).join(to);
+        editor.value = editor.value.replaceAll(from, to);
         return true;
       },
       getConfig: () => ({
-        voice: {
-          includeSystemAudio: true,
-          refine: { enabled: true },
+        voice: Object.assign({ includeSystemAudio: true, refine: { enabled: true } }, {
           realtime: { engine: 'gemini', model: 'gemini-3.5-transcribe' },
           batch: { engine: 'gemini', model: 'qwen3-omni', apiStyle: 'openai' }
-        }
+        })
       })
     });
 
@@ -3794,37 +3440,10 @@ function rescueAnchor(id) {
 
   // 23. __onMeetingFault routes to single surface: visible #stat-recording .rec-warn (no toast), else important toast fallback when hidden or missing .rec-warn.
   {
-    const makeHost = (includeWarn) => {
-      const parts = {};
-      const part = (sel) => {
-        if (!includeWarn && sel === '.rec-warn') return null;
-        return parts[sel] || (parts[sel] = {
-          textContent: '', title: '', attrs: {}, listeners: {},
-          setAttribute(k, v) { this.attrs[k] = v; },
-          addEventListener(t, fn) { (this.listeners[t] = this.listeners[t] || []).push(fn); }
-        });
-      };
-      const host = {
-        hidden: false,
-        classes: new Set(['hidden']), title: '', attrs: {}, listeners: {}, recWired: false,
-        classList: {
-          add: (c) => host.classes.add(c),
-          remove: (c) => host.classes.delete(c),
-          toggle: (c, f) => { if (f) host.classes.add(c); else host.classes.delete(c); },
-          contains: (c) => host.classes.has(c)
-        },
-        setAttribute: (k, v) => { host.attrs[k] = v; },
-        addEventListener: (type, fn) => { (host.listeners[type] = host.listeners[type] || []).push(fn); },
-        querySelector: (sel) => part(sel),
-        part
-      };
-      return host;
-    };
-
     const realGet = global.document.getElementById;
     try {
       // 21a. Visible #stat-recording with .rec-warn -> updates inline warning, emits zero toasts.
-      const visibleHost = makeHost(true);
+      const visibleHost = createRecordingHost(true);
       global.document.getElementById = (id) => (id === 'stat-recording' ? visibleHost : null);
       const visibleMsgs = [];
       makeBridge({
@@ -3855,7 +3474,7 @@ function rescueAnchor(id) {
       global.VoiceInput.abort();
 
       // 21b. Hidden #stat-recording (.hidden class or hidden property) -> falls back to important toast.
-      const hiddenHost = makeHost(true);
+      const hiddenHost = createRecordingHost(true);
       global.document.getElementById = (id) => (id === 'stat-recording' ? hiddenHost : null);
       const hiddenMsgs = [];
       makeBridge({
@@ -3881,7 +3500,7 @@ function rescueAnchor(id) {
       global.VoiceInput.abort();
 
       // 21c. #stat-recording without .rec-warn -> falls back to important toast.
-      const noWarnHost = makeHost(false);
+      const noWarnHost = createRecordingHost(false);
       global.document.getElementById = (id) => (id === 'stat-recording' ? noWarnHost : null);
       const noWarnMsgs = [];
       makeBridge({

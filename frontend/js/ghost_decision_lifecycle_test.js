@@ -6,27 +6,14 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 const MODAL_HTML = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
 const ModelLifecycle = require('./model_lifecycle.js');
 
-const i18nCtx = {};
-vm.createContext(i18nCtx);
-vm.runInContext(['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n') + '; this.I18N = I18N;', i18nCtx);
-const I18N = i18nCtx.I18N;
-
-function makeT(lang) {
-  return (key, params) => {
-    let s = I18N[lang] && I18N[lang][key] !== undefined ? I18N[lang][key] : key;
-    if (params && typeof params === 'object') {
-      for (const k of Object.keys(params)) {
-        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-      }
-    }
-    return s;
-  };
-}
+const I18N = loadI18n(__dirname);
+const makeT = (lang) => createTranslator(I18N, lang);
 
 const GHOST_AND_DECISION_SRC = extractSlice(
   APP_SRC,

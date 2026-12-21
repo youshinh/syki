@@ -9,6 +9,7 @@ const vm = require('vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n, createTranslator, createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const I18N = loadI18n();
@@ -394,20 +395,12 @@ async function runRoutedScenario(opts) {
 
   // 4. refreshStatusAI handles unconfigured, cloud-default, and local configs cleanly on #stat-ai
   {
-    const classes = new Set();
     const attrs = {};
     const statAi = {
       title: '',
       textContent: '',
       style: { setProperty() {}, removeProperty() {} },
-      classList: {
-        add: (...names) => names.forEach((n) => classes.add(n)),
-        remove: (...names) => names.forEach((n) => classes.delete(n)),
-        toggle: (name, force) => {
-          if (force) classes.add(name);
-          else classes.delete(name);
-        }
-      },
+      classList: createMockClassList(),
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       removeAttribute: (k) => { delete attrs[k]; }
@@ -473,11 +466,7 @@ async function runRoutedScenario(opts) {
     let maskTextCalls = 0;
     let reqSeq = 0;
 
-    const storageMap = new Map();
-    const localStorage = {
-      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-      setItem: (k, v) => { storageMap.set(k, String(v)); }
-    };
+    const localStorage = createMemoryStorage();
     if (opts.maskSettings) {
       PiiMasker.saveMaskSettings(localStorage, opts.maskSettings);
     }
@@ -588,6 +577,17 @@ async function runRoutedScenario(opts) {
   }
 
   // 3. Cloud autocomplete masks prefix & suffix (auto mode) and unmasks ghost suggestion
+  const autoMaskNoEntities = {
+    enabled: true,
+    confirmMode: 'auto',
+    groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
+  };
+  const autoMaskWithEntities = {
+    enabled: true,
+    confirmMode: 'auto',
+    groups: { key: true, entities: true, contact: true, id: true, fin: false, tech: false }
+  };
+
   {
     const line1 = 'Contact: alice@example.com, API_KEY=sk-test123456789012 ';
     const line2 = '\nBackup: bob@example.com';
@@ -595,11 +595,7 @@ async function runRoutedScenario(opts) {
       editorValue: line1 + line2,
       cursor: line1.length,
       autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-      maskSettings: {
-        enabled: true,
-        confirmMode: 'auto',
-        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
-      }
+      maskSettings: autoMaskNoEntities
     });
 
     ctx.sandbox.triggerAutocompleteDebounced();
@@ -635,11 +631,7 @@ async function runRoutedScenario(opts) {
       editorValue: line1,
       cursor: line1.length,
       autocompleteCfg: { baseUrl: '', model: 'gpt-4o-mini' },
-      maskSettings: {
-        enabled: true,
-        confirmMode: 'auto',
-        groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
-      }
+      maskSettings: autoMaskNoEntities
     });
 
     ctx.sandbox.triggerAutocompleteDebounced();
@@ -657,11 +649,7 @@ async function runRoutedScenario(opts) {
       editorValue: line1,
       cursor: line1.length,
       autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-      maskSettings: {
-        enabled: true,
-        confirmMode: 'auto',
-        groups: { key: true, entities: true, contact: true, id: true, fin: false, tech: false }
-      },
+      maskSettings: autoMaskWithEntities,
       extractPiiSpans: () => Promise.reject(new Error('ONNX model missing'))
     });
 
@@ -718,11 +706,7 @@ async function runRoutedScenario(opts) {
       editorValue: line1,
       cursor: line1.length,
       autocompleteCfg: { baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-      maskSettings: {
-        enabled: true,
-        confirmMode: 'auto',
-        groups: { key: true, entities: true, contact: true, id: true, fin: false, tech: false }
-      },
+      maskSettings: autoMaskWithEntities,
       extractPiiSpans: async (_raw, sb) => {
         sb.setCurrentAutocompleteReqId('ac_newer');
         return [];
@@ -827,11 +811,7 @@ async function runRoutedScenario(opts) {
     let confirmModalCalls = 0;
     let reqSeq = 0;
 
-    const storageMap = new Map();
-    const localStorage = {
-      getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-      setItem: (k, v) => { storageMap.set(k, String(v)); }
-    };
+    const localStorage = createMemoryStorage();
     if (o.maskSettings) {
       PiiMasker.saveMaskSettings(localStorage, o.maskSettings);
     }
@@ -1022,23 +1002,26 @@ async function runRoutedScenario(opts) {
     console.log('PASS: resolveEffectiveDecisionConfig handles cloud, fallback, disabled, and local configs');
   }
 
+  const decisionAutoMask = {
+    enabled: true,
+    confirmMode: 'auto',
+    groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
+  };
+  const runDecisionIntent = (ctx) => IntentRouter.routeIntent({
+    input: INSTRUCTION,
+    uiState: { hasSelection: true, selectionPreview: INPUT_TEXT.slice(0, 60) },
+    enabled: true,
+    queryDecision: ctx.sandbox.queryDecisionModel,
+    stripSecrets: SecretStrip.stripURLSecrets
+  });
+
   // 7. IntentRouter.routeIntent masks email and API key markers before cloud queryDecisionAsync (auto mode)
   {
     const ctx = createDecisionSandbox({
       actionCfg: { enabled: true, baseUrl: 'https://openrouter.ai/api/v1', model: 'gemini-decision-1', apiKey: 'sk-or-test' },
-      maskSettings: {
-        enabled: true,
-        confirmMode: 'auto',
-        groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
-      }
+      maskSettings: decisionAutoMask
     });
-    await IntentRouter.routeIntent({
-      input: INSTRUCTION,
-      uiState: { hasSelection: true, selectionPreview: INPUT_TEXT.slice(0, 60) },
-      enabled: true,
-      queryDecision: ctx.sandbox.queryDecisionModel,
-      stripSecrets: SecretStrip.stripURLSecrets
-    });
+    await runDecisionIntent(ctx);
     assert.strictEqual(ctx.decisionCalls.length, 1, 'auto mode should dispatch masked cloud decision request');
     assert.ok(!ctx.decisionCalls[0].input.includes(EMAIL_MARKER), 'cloud decision input must mask email marker');
     assert.ok(!ctx.decisionCalls[0].input.includes(KEY_MARKER), 'cloud decision input must mask API key marker');
@@ -1055,19 +1038,9 @@ async function runRoutedScenario(opts) {
       const autoCtx = createDecisionSandbox({
         actionCfg,
         textCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o', apiKey: 'sk-test' },
-        maskSettings: {
-          enabled: true,
-          confirmMode: 'auto',
-          groups: { key: true, contact: true, entities: false, id: true, fin: true, tech: true }
-        }
+        maskSettings: decisionAutoMask
       });
-      await IntentRouter.routeIntent({
-        input: INSTRUCTION,
-        uiState: { hasSelection: true, selectionPreview: INPUT_TEXT.slice(0, 60) },
-        enabled: true,
-        queryDecision: autoCtx.sandbox.queryDecisionModel,
-        stripSecrets: SecretStrip.stripURLSecrets
-      });
+      await runDecisionIntent(autoCtx);
       assert.strictEqual(autoCtx.decisionCalls.length, 1, 'fallback cloud config.text should dispatch masked request in auto mode');
       assert.ok(!autoCtx.decisionCalls[0].input.includes(EMAIL_MARKER), 'fallback cloud text must mask email marker');
       assert.ok(!autoCtx.decisionCalls[0].input.includes(KEY_MARKER), 'fallback cloud text must mask API key marker');
@@ -1449,17 +1422,20 @@ async function runRoutedScenario(opts) {
         },
         console: { warn: () => {}, log: () => {}, error: () => {} }
       };
-      sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
-      sandbox.S = sandbox;
-      vm.createContext(sandbox);
-      vm.runInContext([
-        fnIsCloudEndpoint,
-        fnGetActivePii,
-        fnExtractL2,
-        fnShowNotice,
-        fnPrepare,
-        fnDispatch
-      ].join('\n'), sandbox);
+      const bootPiiSandbox = (sandbox, llmResults, extraFn) => {
+        sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
+        sandbox.S = sandbox;
+        vm.createContext(sandbox);
+        vm.runInContext([
+          fnIsCloudEndpoint,
+          fnGetActivePii,
+          fnExtractL2,
+          fnShowNotice,
+          fnPrepare,
+          extraFn
+        ].join('\n'), sandbox);
+      };
+      bootPiiSandbox(sandbox, llmResults, fnDispatch);
 
       const directRes = await sandbox.preparePromptWithPiiMaskAsync('Email alice@example.com', cloudCfg);
       assert.strictEqual(directRes.cancelled, true, `${confirmMode}: hash mismatch cancels`);
@@ -1525,14 +1501,7 @@ async function runRoutedScenario(opts) {
       sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
       sandbox.S = sandbox;
       vm.createContext(sandbox);
-      vm.runInContext([
-        fnIsCloudEndpoint,
-        fnGetActivePii,
-        fnExtractL2,
-        fnShowNotice,
-        fnPrepare,
-        fnGenerateImage
-      ].join('\n'), sandbox);
+      vm.runInContext([fnIsCloudEndpoint, fnGetActivePii, fnExtractL2, fnShowNotice, fnPrepare, fnGenerateImage].join('\n'), sandbox);
 
       await sandbox.generateImageFromMermaid();
       await new Promise((r) => setTimeout(r, 20));

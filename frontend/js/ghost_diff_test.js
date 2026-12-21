@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const { createMockDocument } = require('../../tests/helpers/mock_dom.js');
 const GHOST_DIFF_SRC = fs.readFileSync(path.join(__dirname, 'ghost_diff.js'), 'utf8');
 
 function createDomEnv(opts = {}) {
@@ -17,34 +18,8 @@ function createDomEnv(opts = {}) {
   const intervals = new Map();
   let nextIntervalId = 1;
 
-  function makeEl(tag) {
-    const el = {
-      tagName: String(tag || 'DIV').toUpperCase(),
-      className: '',
-      attrs: {},
-      style: {
-        props: {},
-        setProperty(k, v) { this.props[k] = v; },
-      },
-      children: [],
-      parentNode: null,
-      setAttribute(k, v) { this.attrs[k] = String(v); },
-      appendChild(child) {
-        child.parentNode = el;
-        el.children.push(child);
-        return child;
-      },
-      removeChild(child) {
-        const idx = el.children.indexOf(child);
-        if (idx >= 0) el.children.splice(idx, 1);
-        child.parentNode = null;
-        return child;
-      },
-    };
-    return el;
-  }
-
-  const wrap = makeEl('div');
+  const doc = createMockDocument();
+  const wrap = doc.createElement('div');
   const listeners = { scroll: [], input: [] };
   let scrollHeightReads = 0;
   let scrollHeightVal = opts.scrollHeight || 400;
@@ -87,7 +62,7 @@ function createDomEnv(opts = {}) {
     isFinite,
     isNaN,
     parseFloat,
-    document: { createElement: makeEl },
+    document: doc,
     getComputedStyle: () => ({ position: 'relative', lineHeight: '22px', fontSize: '14px' }),
     setTimeout(fn) {
       const id = nextTimeoutId++;

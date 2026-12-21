@@ -7,6 +7,7 @@ const {
   createMockControl: makeEl,
   createSettingsControlHarness,
 } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 function makeTabElements() {
   return {
@@ -858,33 +859,19 @@ function makeAutoDocHarness(config, extra = {}) {
       );
     }
 
-    const i18nSrc = [
-      fs.readFileSync(path.join(__dirname, 'i18n.js'), 'utf8'),
-      fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8'),
-      fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8'),
-    ].join('\n');
-    const i18nCtx = {};
-    require('vm').runInNewContext(i18nSrc + '\nthis.I18N = I18N;', i18nCtx);
+    const i18nDicts = loadI18n(__dirname);
     for (const lang of ['en', 'ja']) {
-      const dict = i18nCtx.I18N[lang];
-      assert.ok(dict.sectionDiagrams && dict.sectionDiagrams.trim().length > 0, `${lang}.sectionDiagrams must be non-empty`);
-      assert.strictEqual(/ggml/i.test(dict.speechModelPathLabel), false, `${lang}.speechModelPathLabel must not contain ggml`);
-      assert.strictEqual(/SHA-?256/i.test(dict.speechModelShaLabel), false, `${lang}.speechModelShaLabel must not contain SHA-256`);
-      assert.strictEqual(/360\s*ms|output tokens|出力トークン/i.test(dict.actionIntentRouterHint), false, `${lang}.actionIntentRouterHint must not contain token/ms jargon`);
+      const tr = createTranslator(i18nDicts, lang);
+      assert.ok(tr('sectionDiagrams') && tr('sectionDiagrams').trim().length > 0, `${lang}.sectionDiagrams must be non-empty`);
+      assert.strictEqual(/ggml/i.test(tr('speechModelPathLabel')), false, `${lang}.speechModelPathLabel must not contain ggml`);
+      assert.strictEqual(/SHA-?256/i.test(tr('speechModelShaLabel')), false, `${lang}.speechModelShaLabel must not contain SHA-256`);
+      assert.strictEqual(/360\s*ms|output tokens|出力トークン/i.test(tr('actionIntentRouterHint')), false, `${lang}.actionIntentRouterHint must not contain token/ms jargon`);
     }
 
-    const makeStubEl = (id) => {
-      const classes = new Set();
-      return {
-        id,
-        classList: {
-          add: (c) => classes.add(c),
-          remove: (c) => classes.delete(c),
-          toggle: (c, on) => { if (on === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (on) classes.add(c); else classes.delete(c); },
-          contains: (c) => classes.has(c),
-        },
-      };
-    };
+    const makeStubEl = (id) => ({
+      id,
+      classList: makeClassList(),
+    });
     const paneGeneral = makeStubEl('pane-general');
     const paneMedia = makeStubEl('pane-media');
     const tabBtnGeneral = makeStubEl('tab-btn-general');

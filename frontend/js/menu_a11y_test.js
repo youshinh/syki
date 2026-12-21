@@ -1,24 +1,13 @@
 // Unit tests for frontend/js/menu_a11y.js (shared accessible context menu & submenu controller).
 const assert = require('assert');
 const MenuA11y = require('./menu_a11y.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 let passed = 0;
 function test(name, fn) {
   fn();
   passed++;
   console.log('PASS:', name);
-}
-
-class ClassList {
-  constructor(initial = []) { this.set = new Set(initial); }
-  add(...names) { names.forEach((n) => this.set.add(n)); }
-  remove(...names) { names.forEach((n) => this.set.delete(n)); }
-  contains(n) { return this.set.has(n); }
-  toggle(n, force) {
-    const want = force === undefined ? !this.set.has(n) : !!force;
-    if (want) this.set.add(n); else this.set.delete(n);
-    return want;
-  }
 }
 
 function makeFakeDoc(lang = 'en') {
@@ -30,42 +19,26 @@ function makeFakeDoc(lang = 'en') {
     register(el) { if (el.id) byId.set(el.id, el); return el; }
   };
 
-  function makeEl(tag, id = '', opts = {}) {
-    const el = {
-      tagName: tag.toUpperCase(),
+  function createNode(tag, id = '', opts = {}) {
+    const el = createMockNode(tag, doc, {
       id,
-      children: [],
-      parentNode: null,
-      attrs: Object.assign({}, opts.attrs || {}),
-      handlers: {},
-      isConnected: true,
-      hidden: !!opts.hidden,
-      disabled: !!opts.disabled,
+      classes: opts.classes || [],
+      attrs: opts.attrs || {},
       textContent: opts.text || '',
-      clicked: 0,
-      classList: new ClassList(opts.classes || [])
-    };
-    el.getAttribute = (k) => (k in el.attrs ? String(el.attrs[k]) : null);
-    el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
-    el.removeAttribute = (k) => { delete el.attrs[k]; };
+      rect: opts.rect || { left: 100, top: 200, right: 200, bottom: 230, width: 100, height: 30 },
+      props: {
+        hidden: !!opts.hidden,
+        disabled: !!opts.disabled,
+        clicked: 0,
+      },
+    });
+    const origAppend = el.appendChild.bind(el);
     el.appendChild = (child) => {
-      child.parentNode = el;
-      el.children.push(child);
+      origAppend(child);
       if (child.id) doc.register(child);
       return child;
     };
-    el.contains = (node) => {
-      let cur = node;
-      while (cur) {
-        if (cur === el) return true;
-        cur = cur.parentNode;
-      }
-      return false;
-    };
-    el.focus = () => { doc.activeElement = el; };
     el.click = () => { el.clicked++; };
-    el.getBoundingClientRect = () => (opts.rect || { left: 100, top: 200, right: 200, bottom: 230, width: 100, height: 30 });
-    el.addEventListener = (type, fn) => { (el.handlers[type] = el.handlers[type] || []).push(fn); };
     el.dispatchKey = (key, extra = {}) => {
       let prevented = false;
       let stopped = false;
@@ -75,29 +48,14 @@ function makeFakeDoc(lang = 'en') {
         preventDefault() { prevented = true; },
         stopPropagation() { stopped = true; }
       }, extra);
-      (el.handlers.keydown || []).forEach((fn) => fn(evt));
+      el.dispatch('keydown', evt);
       return { prevented, stopped };
     };
-    el.querySelectorAll = (sel) => {
-      const selectors = sel.split(',').map((s) => s.trim());
-      const out = [];
-      const walk = (node) => {
-        for (const c of node.children) {
-          if (selectors.some((s) => s.startsWith('.') && c.classList.contains(s.slice(1)))) {
-            out.push(c);
-          }
-          walk(c);
-        }
-      };
-      walk(el);
-      return out;
-    };
-    el.querySelector = (sel) => el.querySelectorAll(sel)[0] || null;
     if (id) doc.register(el);
     return el;
   }
 
-  doc.makeEl = makeEl;
+  doc.makeEl = createNode;
   return doc;
 }
 

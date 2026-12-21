@@ -1,18 +1,15 @@
 // Unit tests for terminal_pane.js (pure helpers and session controller without DOM/PTY).
 const assert = require('assert');
-const { loadI18n } = require('../../tests/helpers/vm_harness.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
+const { createMockClassList, createMockNode } = require('../../tests/helpers/mock_dom.js');
 const TP = require('./terminal_pane.js');
 
 const TEST_I18N = loadI18n();
 function makeI18nT(lang) {
+  const tr = createTranslator(TEST_I18N, lang);
   return (key, fallback, params) => {
-    let text = (TEST_I18N[lang] && TEST_I18N[lang][key]) || fallback || key;
-    if (params && typeof params === 'object') {
-      for (const [k, v] of Object.entries(params)) {
-        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
-      }
-    }
-    return text;
+    const val = tr(key, params);
+    return val === key ? (fallback || key) : val;
   };
 }
 
@@ -227,31 +224,12 @@ check('loading the module starts nothing and exposes TerminalPane', () => {
 });
 
 function makeMockEnv() {
-  function makeEl(tag) {
-    const el = {
-      tagName: tag,
-      className: '',
-      children: [],
-      parentElement: null,
-      _attrs: {},
-      setAttribute: (k, v) => { el._attrs[k] = v; },
-      _classes: new Set(),
-      classList: {
-        add: (c) => el._classes.add(c),
-        remove: (c) => el._classes.delete(c),
-        toggle: (c, f) => (f === undefined ? (el._classes.has(c) ? el._classes.delete(c) : el._classes.add(c)) : (f ? el._classes.add(c) : el._classes.delete(c))),
-        contains: (c) => el._classes.has(c)
-      },
-      appendChild: (c) => { c.parentElement = el; el.children.push(c); return c; },
-      removeChild: (c) => {
-        const i = el.children.indexOf(c);
-        if (i >= 0) el.children.splice(i, 1);
-        c.parentElement = null;
-      }
-    };
+  function createNode(tag) {
+    const el = createMockNode(tag, null, { props: { tagName: tag } });
+    el._attrs = el.attrs;
     return el;
   }
-  const doc = { createElement: (t) => makeEl(t), body: makeEl('body') };
+  const doc = { createElement: (t) => createNode(t), body: createNode('body') };
   const disposed = [];
   function MockTerm() {
     this.cols = 80;
@@ -265,7 +243,7 @@ function makeMockEnv() {
   }
   function MockFit() { this.fit = () => {}; }
   const win = { Terminal: MockTerm, FitAddon: MockFit };
-  return { doc, win, root: makeEl('div'), disposed };
+  return { doc, win, root: createNode('div'), disposed };
 }
 
 (async () => {
@@ -706,8 +684,8 @@ function makeMockEnv() {
       setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; },
       addEventListener() {}
     };
-    const mockCtxStart = { classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, toggle(c, f) { if (f) this._s.add(c); else this._s.delete(c); } } };
-    const mockCtxStop = { classList: { _s: new Set(), add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); }, toggle(c, f) { if (f) this._s.add(c); else this._s.delete(c); } } };
+    const mockCtxStart = { classList: createMockClassList() };
+    const mockCtxStop = { classList: createMockClassList() };
     const bridgeDoc = {
       getElementById(id) {
         if (id === 'ctx-harness-start') return mockCtxStart;
@@ -910,7 +888,7 @@ function makeMockEnv() {
     const ctxHandlers = {};
     const makeBtn = (id) => ({
       id,
-      classList: { toggle() {}, add() {}, remove() {} },
+      classList: createMockClassList(),
       addEventListener(ev, fn) { ctxHandlers[id + ':' + ev] = fn; }
     });
     const startBtn = makeBtn('ctx-harness-start');
@@ -1201,18 +1179,10 @@ function makeMockEnv() {
     };
 
     const menuItems = {};
-    const makeMenuItem = () => {
-      const cls = new Set();
-      return {
-        classList: {
-          add: (c) => cls.add(c),
-          remove: (c) => cls.delete(c),
-          toggle: (c, force) => (force === undefined ? (cls.has(c) ? cls.delete(c) : cls.add(c)) : (force ? cls.add(c) : cls.delete(c))),
-          contains: (c) => cls.has(c)
-        },
-        onclick: null
-      };
-    };
+    const makeMenuItem = () => ({
+      classList: createMockClassList(),
+      onclick: null
+    });
     menuItems['agent-ctx-copy'] = makeMenuItem();
     menuItems['agent-ctx-paste'] = makeMenuItem();
     const origGetById = envCp.doc.getElementById;
@@ -1758,12 +1728,11 @@ function makeMockEnv() {
 
   // Test: classifyStartupError maps approval cancel, missing CLI, UAC cancel, xterm load, backend unavailable, and generic errors in EN & JA
   {
-    const I18N = TEST_I18N;
     for (const lang of ['en', 'ja']) {
       const tr = makeI18nT(lang);
       const c1 = TP.classifyStartupError(new Error('PTY denied by policy (Ask): requires explicit user approval'), 'cc', tr);
       assert.strictEqual(c1.code, 'approval_canceled');
-      assert.strictEqual(c1.message, I18N[lang].agentErrApprovalCanceled);
+      assert.strictEqual(c1.message, tr('agentErrApprovalCanceled'));
 
       const c2 = TP.classifyStartupError(new Error('CreateProcessW failed: The system cannot find the file specified (os error 2)'), 'cc', tr);
       assert.strictEqual(c2.code, 'missing_cli');
@@ -1771,15 +1740,15 @@ function makeMockEnv() {
 
       const c3 = TP.classifyStartupError(new Error('管理者権限での起動がキャンセルされました'), 'admin:shell', tr);
       assert.strictEqual(c3.code, 'uac_canceled');
-      assert.strictEqual(c3.message, I18N[lang].agentErrUacCanceled);
+      assert.strictEqual(c3.message, tr('agentErrUacCanceled'));
 
       const c4 = TP.classifyStartupError(new Error('Failed to load xterm.js'), 'codex', tr);
       assert.strictEqual(c4.code, 'xterm_load');
-      assert.strictEqual(c4.message, I18N[lang].agentErrXtermLoad);
+      assert.strictEqual(c4.message, tr('agentErrXtermLoad'));
 
       const c5 = TP.classifyStartupError(new Error('PTY backend unavailable'), 'shell', tr);
       assert.strictEqual(c5.code, 'backend_unavailable');
-      assert.strictEqual(c5.message, I18N[lang].agentErrBackendUnavailable);
+      assert.strictEqual(c5.message, tr('agentErrBackendUnavailable'));
 
       const c6 = TP.classifyStartupError(new Error('Unexpected pipe failure'), 'agy', tr);
       assert.strictEqual(c6.code, 'generic');
@@ -2049,13 +2018,13 @@ function makeMockEnv() {
   {
     const env = makeMockEnv();
     const byId = {};
-    const makeEl = (id) => {
+    const addBtn = (id) => {
       const el = env.doc.createElement('button');
       el.id = id;
       byId[id] = el;
       return el;
     };
-    ['agent-ctx-admin-shell', 'agent-ctx-review'].forEach(makeEl);
+    ['agent-ctx-admin-shell', 'agent-ctx-review'].forEach(addBtn);
     env.doc.getElementById = (id) => byId[id] || null;
 
     const toasts = [];
@@ -2674,7 +2643,7 @@ function makeMockEnv() {
         'ctx-session-review'
       ];
       for (const id of ids) {
-        btns[id] = { id, onclick: null, classList: { toggle() {}, add() {}, remove() {} } };
+        btns[id] = { id, onclick: null, classList: createMockClassList() };
       }
       const fakeDoc = {
         documentElement: { lang },
@@ -3012,24 +2981,7 @@ function makeMockEnv() {
 
   // Test: updateHeaderUI announces discrete loop transitions via A11y.announce and keeps #btn-pty-loop-stop ARIA labels synced
   {
-    const makeHeaderEl = (id) => {
-      const attrs = {};
-      const classes = new Set(['hidden']);
-      return {
-        id,
-        title: '',
-        textContent: '',
-        getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
-        setAttribute: (k, v) => { attrs[k] = String(v); },
-        hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
-        classList: {
-          add: (c) => classes.add(c),
-          remove: (c) => classes.delete(c),
-          toggle: (c, f) => (f === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (f ? classes.add(c) : classes.delete(c))),
-          contains: (c) => classes.has(c)
-        }
-      };
-    };
+    const makeHeaderEl = (id) => createMockNode('div', null, { id, classes: ['hidden'] });
 
     const byId = {
       'pty-loop-badge': makeHeaderEl('pty-loop-badge'),
@@ -4065,13 +4017,13 @@ function makeMockEnv() {
   {
     const env = makeMockEnv();
     const byId = {};
-    const makeEl = (id) => {
+    const addBtn = (id) => {
       const el = env.doc.createElement('button');
       el.id = id;
       byId[id] = el;
       return el;
     };
-    ['agent-ctx-link-note', 'agent-ctx-done-next', 'agent-ctx-relay'].forEach(makeEl);
+    ['agent-ctx-link-note', 'agent-ctx-done-next', 'agent-ctx-relay'].forEach(addBtn);
     env.doc.getElementById = (id) => byId[id] || null;
 
     const inserted = [];
@@ -4079,22 +4031,18 @@ function makeMockEnv() {
     const writes = [];
     const termLines = ['Build succeeded: 42 tests passed'];
     env.win.Terminal = function MockCtxTerm() {
-      this.cols = 80;
-      this.rows = 24;
-      this.loadAddon = () => {};
-      this.open = () => {};
-      this.onData = () => {};
-      this.focus = () => {};
-      this.write = () => {};
-      this.dispose = () => env.disposed.push(this);
-      this.hasSelection = () => false;
-      this.getSelection = () => '';
-      this.buffer = {
-        active: {
-          get length() { return termLines.length; },
-          getLine: (i) => ({ translateToString: () => termLines[i] || '' })
+      Object.assign(this, {
+        cols: 80, rows: 24,
+        loadAddon: () => {}, open: () => {}, onData: () => {}, focus: () => {}, write: () => {},
+        dispose: () => env.disposed.push(this),
+        hasSelection: () => false, getSelection: () => '',
+        buffer: {
+          active: {
+            get length() { return termLines.length; },
+            getLine: (i) => ({ translateToString: () => termLines[i] || '' })
+          }
         }
-      };
+      });
     };
     let sessionSeq = 0;
     const backend = {
@@ -4247,14 +4195,10 @@ function makeMockEnv() {
       ptyResize: async () => {}
     };
     let seenLoopId = '';
-    const ctrl = TP.createController({
-      doc: env.doc,
-      win: env.win,
-      backend,
-      startupReadyTimeoutMs: 5000,
-      submitDelayMs: 10,
-      onLoopStateChanged: (meta) => { if (!seenLoopId && meta && meta.id) seenLoopId = meta.id; }
-    });
+    const ctrl = TP.createController(Object.assign({
+      doc: env.doc, win: env.win, backend,
+      startupReadyTimeoutMs: 5000, submitDelayMs: 10
+    }, { onLoopStateChanged: (m) => { if (!seenLoopId && m && m.id) seenLoopId = m.id; } }));
     await ctrl.openPane(env.root, { skipLauncher: true });
 
     const t0 = Date.now();

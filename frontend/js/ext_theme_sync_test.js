@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('assert');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 const {
   normalizeCssColorToHex,
   extractQcThemeSnapshot,
@@ -16,13 +17,8 @@ function makeStyle(vars) {
 }
 
 function makeWindow({ hasUserCss = true, safeMode = false, isPaper = false, vars = {} } = {}) {
-  const classes = new Set(isPaper ? ['look-paper'] : ['dark-theme']);
   const body = {
-    classList: {
-      contains(cls) {
-        return classes.has(cls);
-      },
-    },
+    classList: createMockClassList(isPaper ? ['look-paper'] : ['dark-theme']),
   };
   return {
     __sykiPreload: { ext: { hasUserCss, safeMode } },
@@ -131,12 +127,12 @@ assert.strictEqual(normalizeCssColorToHex(''), null);
 
   // Runtime check: canceling a preview back to initial Ink tokens writes nothing; committing Paper writes once
   const vars = { '--bg-modal': '#252526', '--accent-color': '#556b2f', '--text-main': '#dcdde3' };
-  const classes = new Set(['dark-theme']);
+  const classes = createMockClassList(['dark-theme']);
   const win = {
     __sykiPreload: { ext: { hasUserCss: true, safeMode: false } },
     document: {
-      body: { classList: { contains: (c) => classes.has(c) } },
-      documentElement: { classList: { contains: (c) => classes.has(c) } },
+      body: { classList: classes },
+      documentElement: { classList: classes },
     },
     getComputedStyle: () => makeStyle(vars),
   };

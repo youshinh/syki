@@ -1,6 +1,7 @@
 // Unit tests for frontend/js/combobox_a11y.js (shared accessible combobox controller).
 const assert = require('assert');
 const ComboboxA11y = require('./combobox_a11y.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 let passed = 0;
 function test(name, fn) {
@@ -9,40 +10,9 @@ function test(name, fn) {
   console.log('PASS:', name);
 }
 
-function makeEl(tag, id = '', classes = []) {
-  const el = {
-    tagName: tag.toUpperCase(),
-    id,
-    attrs: {},
-    children: [],
-    textContent: '',
-    ownerDocument: { documentElement: { lang: 'en' } },
-    classList: {
-      set: new Set(classes),
-      contains(c) { return this.set.has(c); }
-    }
-  };
-  el.getAttribute = (k) => (k in el.attrs ? String(el.attrs[k]) : null);
-  el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
-  el.removeAttribute = (k) => { delete el.attrs[k]; };
-  el.appendChild = (c) => { el.children.push(c); return c; };
-  el.querySelectorAll = (sel) => {
-    const parts = sel.split(',').map((s) => s.trim());
-    const out = [];
-    const walk = (node) => {
-      for (const c of node.children) {
-        const hit = parts.some((p) => {
-          if (p.startsWith('.')) return c.classList.contains(p.slice(1));
-          return c.tagName.toLowerCase() === p.toLowerCase();
-        });
-        if (hit) out.push(c);
-        walk(c);
-      }
-    };
-    walk(el);
-    return out;
-  };
-  return el;
+const mockOwnerDoc = { documentElement: { lang: 'en' } };
+function buildNode(tag, id = '', classes = []) {
+  return createMockNode(tag, mockOwnerDoc, { id, classes });
 }
 
 test('pure helpers: optionId, nextActiveIndex, and formatResultCount', () => {
@@ -63,9 +33,9 @@ test('pure helpers: optionId, nextActiveIndex, and formatResultCount', () => {
 });
 
 test('createController initializes combobox, non-listbox container, scrollable tabindex, and live status region', () => {
-  const input = makeEl('input', 'quick-pick-input');
-  const listbox = makeEl('div', 'quick-pick-list');
-  const statusEl = makeEl('div', 'quick-pick-status');
+  const input = buildNode('input', 'quick-pick-input');
+  const listbox = buildNode('div', 'quick-pick-list');
+  const statusEl = buildNode('div', 'quick-pick-status');
 
   const ctrl = ComboboxA11y.createController({
     input,
@@ -91,14 +61,14 @@ test('createController initializes combobox, non-listbox container, scrollable t
 });
 
 test('syncOptions assigns role=option, unique IDs, aria-selected, aria-activedescendant, and polite announcements', () => {
-  const input = makeEl('input', 'quick-pick-input');
-  const listbox = makeEl('div', 'quick-pick-list');
-  const statusEl = makeEl('div', 'quick-pick-status');
+  const input = buildNode('input', 'quick-pick-input');
+  const listbox = buildNode('div', 'quick-pick-list');
+  const statusEl = buildNode('div', 'quick-pick-status');
 
-  const opt0 = makeEl('div', '', ['quick-pick-item']);
-  opt0.appendChild(makeEl('span', '', ['quick-pick-item-icon']));
-  const opt1 = makeEl('div', '', ['quick-pick-item']);
-  const opt2 = makeEl('div', '', ['quick-pick-item']);
+  const opt0 = buildNode('div', '', ['quick-pick-item']);
+  opt0.appendChild(buildNode('span', '', ['quick-pick-item-icon']));
+  const opt1 = buildNode('div', '', ['quick-pick-item']);
+  const opt2 = buildNode('div', '', ['quick-pick-item']);
   listbox.appendChild(opt0);
   listbox.appendChild(opt1);
   listbox.appendChild(opt2);
@@ -150,14 +120,14 @@ test('syncOptions assigns role=option, unique IDs, aria-selected, aria-activedes
 });
 
 test('setActiveIndex updates aria-selected and aria-activedescendant with zero querySelectorAll calls after syncOptions', () => {
-  const input = makeEl('input', 'quick-pick-input');
-  const listbox = makeEl('div', 'quick-pick-list');
-  const statusEl = makeEl('div', 'quick-pick-status');
+  const input = buildNode('input', 'quick-pick-input');
+  const listbox = buildNode('div', 'quick-pick-list');
+  const statusEl = buildNode('div', 'quick-pick-status');
 
-  const opt0 = makeEl('div', '', ['quick-pick-item']);
-  opt0.appendChild(makeEl('span', '', ['quick-pick-item-icon']));
-  const opt1 = makeEl('div', '', ['quick-pick-item']);
-  const opt2 = makeEl('div', '', ['quick-pick-item']);
+  const opt0 = buildNode('div', '', ['quick-pick-item']);
+  opt0.appendChild(buildNode('span', '', ['quick-pick-item-icon']));
+  const opt1 = buildNode('div', '', ['quick-pick-item']);
+  const opt2 = buildNode('div', '', ['quick-pick-item']);
   listbox.appendChild(opt0);
   listbox.appendChild(opt1);
   listbox.appendChild(opt2);
