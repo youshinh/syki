@@ -5,42 +5,12 @@
 
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use syki_core::rpc::RpcResponse;
+pub use syki_core::ui_locale::UiLocale;
 
 /// Error code returned when a native file/folder dialog fails to dispatch or open.
 pub const FILE_DIALOG_FAILED_CODE: &str = "FILE_DIALOG_FAILED";
-
-/// UI locale resolved from `<data_dir>/config.json` (`general.language`),
-/// matching `crates/syki-win/src/ui_locale.rs`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UiLocale {
-    Ja,
-    En,
-}
-
-impl UiLocale {
-    /// Resolves a configured language tag (`general.language`) into a native UI locale.
-    pub fn from_language_tag(tag: Option<&str>) -> Self {
-        match tag.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
-            Some(s) if s.starts_with("en") => Self::En,
-            _ => Self::Ja,
-        }
-    }
-
-    /// Loads `general.language` from `<data_dir>/config.json`, falling back to `UiLocale::Ja`.
-    pub fn load_from_data_dir(data_dir: &Path) -> Self {
-        let lang = std::fs::read_to_string(data_dir.join("config.json"))
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .and_then(|v| {
-                v.pointer("/general/language")
-                    .and_then(|l| l.as_str())
-                    .map(|s| s.trim().to_ascii_lowercase())
-            });
-        Self::from_language_tag(lang.as_deref())
-    }
-}
 
 /// Supported save dialog file kinds, matching `crates/syki-win/src/dialogs.rs`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -294,21 +264,6 @@ pub fn split_suggested_path(
     (dir, file_name)
 }
 
-/// Builds a coded RPC error response matching `crates/syki-win/src/rpc_dispatch.rs::rpc_err_coded`.
-pub fn rpc_err_coded(id: impl Into<String>, code: &str, message: impl Into<String>) -> RpcResponse {
-    let msg = message.into();
-    let compact: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
-    let detail: String = compact.chars().take(240).collect();
-    RpcResponse::err_with_detail(
-        id,
-        msg,
-        json!({
-            "code": code,
-            "detail": detail,
-        }),
-    )
-}
-
 /// Maps a native dialog result (`Result<Option<PathBuf>, String>`) to an [`RpcResponse`]:
 /// - `Ok(Some(path))` -> invokes `on_selected(path)` (returning `RpcResponse::ok` or `RpcResponse::err`)
 /// - `Ok(None)` -> user cancelled -> `RpcResponse::ok(id, Value::Null)`
@@ -328,8 +283,33 @@ where
             Err(err) => RpcResponse::err(id, err),
         },
         Ok(None) => RpcResponse::ok(id, Value::Null),
-        Err(err) => rpc_err_coded(id, FILE_DIALOG_FAILED_CODE, err),
+        Err(err) => RpcResponse::err_coded(id, FILE_DIALOG_FAILED_CODE, err),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_save_file_dialog(
+    window: &tao::window::Window,
+    title: &str,
+    locale: UiLocale,
+    kind: SaveFileKind,
+    suggested_path: Option<&str>,
+    default_name: &str,
+) -> Option<PathBuf> {
+    let (dir, file_name) = split_suggested_path(suggested_path, default_name);
+    let (filters, _default_ext) = save_file_filter_specs(kind, locale);
+    let mut dialog = rfd::FileDialog::new()
+        .set_parent(window)
+        .set_title(title)
+        .set_format_label(save_format_label(locale))
+        .set_file_name(&file_name);
+    if let Some(dir) = dir {
+        dialog = dialog.set_directory(dir);
+    }
+    for filter in filters {
+        dialog = dialog.add_filter(filter.name, filter.extensions);
+    }
+    dialog.save_file()
 }
 
 /// Runs a native macOS `rfd::FileDialog` attached to `window` on the main AppKit thread.
@@ -361,41 +341,25 @@ pub fn run_dialog(
         DialogRequest::SaveFileAs {
             locale,
             suggested_path,
-        } => {
-            let (dir, file_name) = split_suggested_path(suggested_path.as_deref(), "Untitled.md");
-            let (filters, _default_ext) = save_file_filter_specs(SaveFileKind::Markdown, locale);
-            let mut dialog = rfd::FileDialog::new()
-                .set_parent(window)
-                .set_title(&title)
-                .set_format_label(save_format_label(locale))
-                .set_file_name(&file_name);
-            if let Some(dir) = dir {
-                dialog = dialog.set_directory(dir);
-            }
-            for filter in filters {
-                dialog = dialog.add_filter(filter.name, filter.extensions);
-            }
-            dialog.save_file()
-        }
+        } => run_save_file_dialog(
+            window,
+            &title,
+            locale,
+            SaveFileKind::Markdown,
+            suggested_path.as_deref(),
+            "Untitled.md",
+        ),
         DialogRequest::ExportPlainTextAs {
             locale,
             suggested_path,
-        } => {
-            let (dir, file_name) = split_suggested_path(suggested_path.as_deref(), "export.txt");
-            let (filters, _default_ext) = save_file_filter_specs(SaveFileKind::PlainText, locale);
-            let mut dialog = rfd::FileDialog::new()
-                .set_parent(window)
-                .set_title(&title)
-                .set_format_label(save_format_label(locale))
-                .set_file_name(&file_name);
-            if let Some(dir) = dir {
-                dialog = dialog.set_directory(dir);
-            }
-            for filter in filters {
-                dialog = dialog.add_filter(filter.name, filter.extensions);
-            }
-            dialog.save_file()
-        }
+        } => run_save_file_dialog(
+            window,
+            &title,
+            locale,
+            SaveFileKind::PlainText,
+            suggested_path.as_deref(),
+            "export.txt",
+        ),
         DialogRequest::PtyPickFolder { .. } => rfd::FileDialog::new()
             .set_parent(window)
             .set_title(&title)
@@ -418,42 +382,8 @@ pub fn run_dialog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
     use std::time::{SystemTime, UNIX_EPOCH};
-
-    #[test]
-    fn locale_resolution_maps_en_and_defaults_to_ja() {
-        assert_eq!(UiLocale::from_language_tag(Some("en")), UiLocale::En);
-        assert_eq!(UiLocale::from_language_tag(Some("EN-US")), UiLocale::En);
-        assert_eq!(UiLocale::from_language_tag(Some("  en  ")), UiLocale::En);
-        assert_eq!(UiLocale::from_language_tag(Some("ja")), UiLocale::Ja);
-        assert_eq!(UiLocale::from_language_tag(Some("ja-JP")), UiLocale::Ja);
-        assert_eq!(UiLocale::from_language_tag(None), UiLocale::Ja);
-        assert_eq!(UiLocale::from_language_tag(Some("")), UiLocale::Ja);
-    }
-
-    #[test]
-    fn locale_load_from_data_dir_reads_config_json() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("syki-mac-locale-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-
-        assert_eq!(UiLocale::load_from_data_dir(&dir), UiLocale::Ja);
-
-        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"en"}}"#).unwrap();
-        assert_eq!(UiLocale::load_from_data_dir(&dir), UiLocale::En);
-
-        std::fs::write(
-            dir.join("config.json"),
-            r#"{"general":{"language":"ja-JP"}}"#,
-        )
-        .unwrap();
-        assert_eq!(UiLocale::load_from_data_dir(&dir), UiLocale::Ja);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     #[test]
     fn open_and_save_filter_specs_match_en_and_ja_locales() {

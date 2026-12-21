@@ -652,20 +652,6 @@ pub(super) fn read_semantic_index_stamp(index_dir: &Path) -> Option<SemanticInde
     })
 }
 
-pub(super) fn rpc_err_coded(id: &str, code: &str, message: impl Into<String>) -> RpcResponse {
-    let msg = message.into();
-    let compact: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
-    let detail: String = compact.chars().take(240).collect();
-    RpcResponse::err_with_detail(
-        id,
-        msg,
-        json!({
-            "code": code,
-            "detail": detail,
-        }),
-    )
-}
-
 pub(super) fn classify_file_io_error(msg: &str, default_code: &'static str) -> &'static str {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("access is denied")
@@ -1588,7 +1574,7 @@ impl CoreState {
                             classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED")
                         }
                     };
-                    rpc_err_coded(req_id, code, msg)
+                    RpcResponse::err_coded(req_id, code, msg)
                 } else {
                     RpcResponse::err(req_id, msg)
                 }
@@ -1994,7 +1980,7 @@ impl PlatformRpcHost for CoreState {
                                     &storage_err,
                                     p,
                                 );
-                                return rpc_err_coded(
+                                return RpcResponse::err_coded(
                                     id,
                                     classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
                                     msg,
@@ -2025,7 +2011,7 @@ impl PlatformRpcHost for CoreState {
                                     &storage_err,
                                     p,
                                 );
-                                return rpc_err_coded(
+                                return RpcResponse::err_coded(
                                     id,
                                     classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
                                     msg,
@@ -2048,7 +2034,7 @@ impl PlatformRpcHost for CoreState {
                     let raw_msg = format!("saveFileChecked read failed: {storage_err}");
                     let msg =
                         format_save_error_for_path("saveFileChecked read failed", &storage_err, p);
-                    return rpc_err_coded(
+                    return RpcResponse::err_coded(
                         id,
                         classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
                         msg,
@@ -2176,12 +2162,12 @@ impl PlatformRpcHost for CoreState {
     }
 
     fn format_coded_error(&self, id: &str, code: &str, message: String) -> RpcResponse {
-        rpc_err_coded(id, code, message)
+        RpcResponse::err_coded(id, code, message)
     }
 
     fn format_file_read_error(&self, id: &str, prefix: &str, err: &StorageError) -> RpcResponse {
         let msg = format!("{prefix}: {err}");
-        rpc_err_coded(id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
+        RpcResponse::err_coded(id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
     }
 }
 
@@ -2329,7 +2315,7 @@ pub(super) fn write_exported_plain_text(
                     classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED")
                 }
             };
-            rpc_err_coded(req_id, code, msg)
+            RpcResponse::err_coded(req_id, code, msg)
         }
     }
 }

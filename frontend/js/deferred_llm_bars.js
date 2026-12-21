@@ -2206,6 +2206,10 @@
     if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating) {
       closeCliFilterBar();
     }
+    if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
+      S.suspendedAskBarForFind = false;
+      closeFindBar();
+    }
 
     if (S.askBarFade) S.askBarFade.reset();
     const wasAskOpen = isAskBarOpen();
@@ -2707,6 +2711,7 @@
   }
 
   function closeInlinePromptBar() {
+    S.suspendedAskBarForFind = false;
     if (S.barVoice) S.barVoice.cancel('ask'); // Esc / closing: the recording and an answer on its way are thrown away
     if (S.askBarFade) S.askBarFade.cancel();
     setInlinePromptConsent(false);
@@ -3495,6 +3500,9 @@
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
       const model = (preset && preset.defaultModel) || 'syki-lite-v5';
       if (window.backend && window.backend.installLiteAsync) {
+        if (!window.LocalModelController && typeof ensureFeature === 'function') {
+          await ensureFeature('settings');
+        }
         S.liteInstallReqId = 'lite_' + Date.now();
         S.liteDownloading = true;
         S.liteDownloadPct = 0;
@@ -3848,6 +3856,7 @@
       closeInlinePromptBar();
     }
     if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
+      S.suspendedAskBarForFind = false;
       closeFindBar();
     }
 

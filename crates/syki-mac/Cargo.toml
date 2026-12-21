@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 description = "Minimal macOS WKWebView shell for syki (Phase 1 editor port)."
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[dependencies]
 syki-core.workspace = true
+[target.'cfg(target_os = "macos")'.dependencies]
 serde_json.workspace = true
 chrono.workspace = true
 base64.workspace = true

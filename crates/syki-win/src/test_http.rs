@@ -248,11 +248,17 @@ impl MockHttpServer {
         })
     }
 
-    /// Spawns a callback-driven server that handles up to `expected_requests`
-    /// connections, invoking `handler(index, &captured_request)` for each.
-    pub(crate) fn with_handler<F>(expected_requests: usize, mut handler: F) -> Self
+    fn spawn_accept_loop<F>(max_requests: Option<usize>, mut on_stream: F) -> Self
     where
-        F: FnMut(usize, &CapturedHttpRequest) -> MockHttpResponse + Send + 'static,
+        F: FnMut(
+                TcpStream,
+                usize,
+                &Arc<AtomicUsize>,
+                &Arc<Mutex<Vec<CapturedHttpRequest>>>,
+                &Arc<AtomicBool>,
+            ) -> bool
+            + Send
+            + 'static,
     {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
         listener
@@ -260,7 +266,9 @@ impl MockHttpServer {
             .expect("set_nonblocking loopback");
         let addr = listener.local_addr().expect("local_addr");
         let hits = Arc::new(AtomicUsize::new(0));
-        let captured = Arc::new(Mutex::new(Vec::with_capacity(expected_requests)));
+        let captured = Arc::new(Mutex::new(Vec::with_capacity(
+            max_requests.unwrap_or_default(),
+        )));
         let stop = Arc::new(AtomicBool::new(false));
 
         let hits_bg = Arc::clone(&hits);
@@ -268,22 +276,14 @@ impl MockHttpServer {
         let stop_bg = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
             let mut handled = 0usize;
-            while handled < expected_requests && !stop_bg.load(Ordering::Acquire) {
+            while max_requests.is_none_or(|limit| handled < limit)
+                && !stop_bg.load(Ordering::Acquire)
+            {
                 match listener.accept() {
-                    Ok((mut stream, _)) => {
-                        let _ = stream.set_nonblocking(false);
-                        let raw = read_http_request_with_stop(&mut stream, Some(&stop_bg))
-                            .unwrap_or_default();
-                        if stop_bg.load(Ordering::Acquire) && raw.is_empty() {
+                    Ok((stream, _)) => {
+                        if !on_stream(stream, handled, &hits_bg, &captured_bg, &stop_bg) {
                             break;
                         }
-                        let req = CapturedHttpRequest::new(raw);
-                        hits_bg.fetch_add(1, Ordering::SeqCst);
-                        if let Ok(mut guard) = captured_bg.lock() {
-                            guard.push(req.clone());
-                        }
-                        let resp = handler(handled, &req);
-                        write_http_response(&mut stream, &resp, Some(&stop_bg));
                         handled += 1;
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -303,41 +303,39 @@ impl MockHttpServer {
         }
     }
 
+    /// Spawns a callback-driven server that handles up to `expected_requests`
+    /// connections, invoking `handler(index, &captured_request)` for each.
+    pub(crate) fn with_handler<F>(expected_requests: usize, mut handler: F) -> Self
+    where
+        F: FnMut(usize, &CapturedHttpRequest) -> MockHttpResponse + Send + 'static,
+    {
+        Self::spawn_accept_loop(
+            Some(expected_requests),
+            move |mut stream, handled, hits, captured, stop| {
+                let _ = stream.set_nonblocking(false);
+                let raw = read_http_request_with_stop(&mut stream, Some(stop)).unwrap_or_default();
+                if stop.load(Ordering::Acquire) && raw.is_empty() {
+                    return false;
+                }
+                let req = CapturedHttpRequest::new(raw);
+                hits.fetch_add(1, Ordering::SeqCst);
+                if let Ok(mut guard) = captured.lock() {
+                    guard.push(req.clone());
+                }
+                let resp = handler(handled, &req);
+                write_http_response(&mut stream, &resp, Some(stop));
+                true
+            },
+        )
+    }
+
     /// Spawns a guard server that accepts connections, counts hits, and closes
     /// them immediately so tests can assert zero network traffic occurred.
     pub(crate) fn zero_hit_guard() -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind guard server");
-        listener
-            .set_nonblocking(true)
-            .expect("set nonblocking guard listener");
-        let addr = listener.local_addr().expect("local_addr");
-        let hits = Arc::new(AtomicUsize::new(0));
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-
-        let hits_bg = Arc::clone(&hits);
-        let stop_bg = Arc::clone(&stop);
-        let handle = std::thread::spawn(move || {
-            while !stop_bg.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((_stream, _)) => {
-                        hits_bg.fetch_add(1, Ordering::SeqCst);
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(_) => break,
-                }
-            }
-        });
-
-        Self {
-            base_url: format!("http://{addr}"),
-            hits,
-            captured,
-            stop,
-            handle: Some(handle),
-        }
+        Self::spawn_accept_loop(None, |_stream, _handled, hits, _captured, _stop| {
+            hits.fetch_add(1, Ordering::SeqCst);
+            true
+        })
     }
 
     pub(crate) fn base_url(&self) -> &str {

@@ -68,6 +68,22 @@ impl RpcResponse {
             error: Some(error.into()),
         }
     }
+
+    /// Failed reply carrying a machine-readable error `code` and a
+    /// whitespace-compacted `detail` preview (capped at 240 characters).
+    pub fn err_coded(id: impl Into<String>, code: &str, message: impl Into<String>) -> Self {
+        let msg = message.into();
+        let compact: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+        let detail: String = compact.chars().take(240).collect();
+        Self::err_with_detail(
+            id,
+            msg,
+            serde_json::json!({
+                "code": code,
+                "detail": detail,
+            }),
+        )
+    }
 }
 
 /// A topic-tagged notification pushed from the runtime to subscribers.
@@ -204,6 +220,34 @@ mod tests {
         let wire = serde_json::to_string(&resp).expect("detail response serialises");
         let back: RpcResponse = serde_json::from_str(&wire).expect("detail response deserialises");
         assert_eq!(resp, back);
+    }
+
+    #[test]
+    fn rpc_response_err_coded_compacts_whitespace_and_truncates_detail_to_240_chars() {
+        let resp = RpcResponse::err_coded(
+            "r4",
+            "FILE_READ_FAILED",
+            "  readFileByPath\n\tfailed:\r\n  not   found  ",
+        );
+        assert!(!resp.ok);
+        assert_eq!(
+            resp.error.as_deref(),
+            Some("  readFileByPath\n\tfailed:\r\n  not   found  ")
+        );
+        let result = resp.result.expect("structured detail must be present");
+        assert_eq!(result["code"], "FILE_READ_FAILED");
+        assert_eq!(result["detail"], "readFileByPath failed: not found");
+
+        let long_msg = "あ".repeat(300);
+        let truncated = RpcResponse::err_coded("r5", "FILE_DIALOG_FAILED", long_msg.clone());
+        assert_eq!(truncated.error.as_deref(), Some(long_msg.as_str()));
+        let truncated_result = truncated.result.expect("structured detail must be present");
+        assert_eq!(truncated_result["code"], "FILE_DIALOG_FAILED");
+        let detail_str = truncated_result["detail"]
+            .as_str()
+            .expect("detail must be a string");
+        assert_eq!(detail_str.chars().count(), 240);
+        assert_eq!(detail_str, "あ".repeat(240));
     }
 
     #[test]
