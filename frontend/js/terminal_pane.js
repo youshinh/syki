@@ -3715,8 +3715,13 @@
     let liveLoopSyncTimer = null;
     let agentContextMenuTargetId = null;
 
-    function toast(msg, ms) {
-      if (msg && typeof cfg.showToast === 'function') cfg.showToast(msg, ms || 3500);
+    function toast(msg, ms, opts) {
+      if (!msg) return;
+      if (typeof cfg.showMessage === 'function') {
+        cfg.showMessage(msg, ms || 3500, opts);
+      } else if (typeof cfg.showToast === 'function') {
+        cfg.showToast(msg, ms || 3500, opts);
+      }
     }
 
     function getCtrl() {
@@ -3753,11 +3758,7 @@
       const classified = classifyStartupError(err, presetId, t);
       const hasActive = !!(ctrl && typeof ctrl.hasRunningSession === 'function' && ctrl.hasRunningSession());
       if (hasActive) {
-        if (typeof cfg.showToast === 'function') {
-          toast(classified.message, 4500);
-        } else {
-          notifyMessage(classified.message, 4500, { important: true });
-        }
+        toast(classified.message, 4500, { important: true });
         return;
       }
       if (ctrl && typeof ctrl.showLauncher === 'function' && cfg.secondaryAgentPane) {
@@ -3768,11 +3769,7 @@
         });
         return;
       }
-      if (typeof cfg.showToast === 'function') {
-        toast(classified.message, 4500);
-      } else {
-        notifyMessage(classified.message, 4500, { important: true });
-      }
+      toast(classified.message, 4500, { important: true });
     }
 
     function captureEditorSelection() {
@@ -4793,10 +4790,10 @@
             preserveFocus: true
           });
           if (res && res.phase === 'failed' && res.statusText) {
-            toast(res.statusText, 5000);
+            toast(res.statusText, 5000, { important: true });
           }
         } catch (err) {
-          toast(t('agentLoopStartFailed', 'Loop start failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
+          toast(t('agentLoopStartFailed', 'Loop start failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
         }
       });
       bindCtx('ctx-harness-stop', () => {
@@ -4833,7 +4830,7 @@
           }
           ctrl.sendToSession(target.id, text, { submit: true, select: true, preserveFocus: true });
         } catch (err) {
-          toast(t('agentSessionDispatchFailed', 'Session dispatch failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
+          toast(t('agentSessionDispatchFailed', 'Session dispatch failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
         }
       });
       bindCtx('ctx-session-continue-existing', async () => {
@@ -4867,7 +4864,7 @@
             ctrl.sendToSession(targetId, prompt, { submit: true, select: true, preserveFocus: true });
           }
         } catch (err) {
-          toast(t('agentSessionContinueFailed', 'Session continue failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
+          toast(t('agentSessionContinueFailed', 'Session continue failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
         }
       });
       bindCtx('ctx-session-continue-new', async () => {
@@ -4893,7 +4890,7 @@
           }
           ctrl.sendToSession(fresh.id, prompt, { submit: true, select: true, preserveFocus: true });
         } catch (err) {
-          toast(t('agentNewSessionFailed', 'New session failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
+          toast(t('agentNewSessionFailed', 'New session failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
         }
       });
       bindCtx('ctx-session-review', async () => {
@@ -4937,7 +4934,7 @@
           const prompt = buildCheckerPrompt(block, gateCmd, '', 1, 1, getBridgeLang());
           ctrl.sendToSession(revSess.id, prompt, { submit: true, select: true, preserveFocus: true });
         } catch (err) {
-          toast(t('agentReviewSessionFailed', 'Review session failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000);
+          toast(t('agentReviewSessionFailed', 'Review session failed: {err}', { err: err && err.message ? err.message : String(err) }), 5000, { important: true });
         }
       });
     }
