@@ -215,7 +215,7 @@ fn handle_save_file_as(state: &CoreState, req: &RpcRequest) -> RpcResponse {
                         )
                     }
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
+                    Err(e) => RpcResponse::err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
             }
 }
@@ -275,7 +275,7 @@ fn handle_export_plain_text_as(state: &CoreState, req: &RpcRequest) -> RpcRespon
                         write_exported_plain_text(&req.id, &path, &content, &encoding)
                     }
                     Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                    Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
+                    Err(e) => RpcResponse::err_coded(&req.id, "FILE_DIALOG_FAILED", e),
                 }
             }
 }
@@ -471,7 +471,7 @@ fn handle_pick_file_path(state: &CoreState, req: &RpcRequest) -> RpcResponse {
     match dialogs::pick_open_file(None, None, state.ui_locale()) {
                 Ok(Some(p)) => RpcResponse::ok(&req.id, json!(p.to_string_lossy())),
                 Ok(None) => RpcResponse::ok(&req.id, Value::Null),
-                Err(e) => rpc_err_coded(&req.id, "FILE_DIALOG_FAILED", e),
+                Err(e) => RpcResponse::err_coded(&req.id, "FILE_DIALOG_FAILED", e),
             }
 }
 
