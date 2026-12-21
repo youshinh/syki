@@ -1481,18 +1481,14 @@
     return promise;
   }
 
-  function loadStylesheet(href, insertBeforeEl) {
+  function loadStylesheet(href, before) {
     return new Promise((resolve) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = href;
-      link.onload = resolve;
-      link.onerror = resolve;
-      if (insertBeforeEl && insertBeforeEl.parentNode === document.head) {
-        document.head.insertBefore(link, insertBeforeEl);
-      } else {
-        document.head.appendChild(link);
-      }
+      link.onload = link.onerror = resolve;
+      if (before && before.parentNode === document.head) document.head.insertBefore(link, before);
+      else document.head.appendChild(link);
     });
   }
 
@@ -1500,15 +1496,18 @@
   function ensureDeferredBootCss() {
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     if (!cssUrl || window.__bootDeferredCSSLoaded) return Promise.resolve();
-    if (deferredBootCssPromise) return deferredBootCssPromise;
-    window.__bootDeferredCSSLoaded = true;
-    // Insert before #syki-chrome-css (and #syki-user-css) so chrome.css and user.css
-    // keep exact cascade precedence over /__boot_deferred.css.
-    const anchor = typeof document !== 'undefined' && typeof document.getElementById === 'function'
-      ? (document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css'))
-      : null;
-    deferredBootCssPromise = loadStylesheet(cssUrl, anchor);
+    if (!deferredBootCssPromise) {
+      window.__bootDeferredCSSLoaded = true;
+      deferredBootCssPromise = loadStylesheet(
+        cssUrl,
+        document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css')
+      );
+    }
     return deferredBootCssPromise;
+  }
+
+  function ensureDeferredBoot() {
+    return Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()]);
   }
 
   let deferredBootJsPromise = null;
@@ -1527,15 +1526,15 @@
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
         if (typeof bindDeferredFormatSubmenu === 'function') bindDeferredFormatSubmenu();
       }
-      if (window.A11y) {
-        if (typeof window.A11y.init === 'function') window.A11y.init(document);
-        if (typeof window.A11y.refresh === 'function') window.A11y.refresh();
-        if (typeof window.A11y.syncEditorExitHint === 'function') {
-          const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
-          window.A11y.syncEditorExitHint(document, exitKey);
+      const a11y = window.A11y;
+      if (a11y) {
+        a11y.init?.(document);
+        a11y.refresh?.();
+        if (typeof a11y.syncEditorExitHint === 'function') {
+          a11y.syncEditorExitHint(document, formatShortcutForDisplay(config?.shortcuts?.focusChrome || 'F6'));
         }
-      } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
-        window.MenuA11y.refresh(document);
+      } else {
+        window.MenuA11y?.refresh?.(document);
       }
     }
   }
@@ -1631,17 +1630,15 @@
     const scripts = FEATURE_SCRIPTS[featureName];
     if (!scripts || scripts.length === 0) return Promise.resolve();
     const promise = (async () => {
-      await Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()]);
+      await ensureDeferredBoot();
       for (let i = 0; i < scripts.length; i++) {
         await loadScript(scripts[i]);
       }
       if (featureName === 'ai') {
         initStatusAI();
       } else if (featureName === 'editorTools') {
-        if (window.FileAnchor) {
-          if (typeof window.FileAnchor.init === 'function') window.FileAnchor.init();
-          if (typeof window.FileAnchor.scheduleMarks === 'function') window.FileAnchor.scheduleMarks();
-        }
+        window.FileAnchor?.init?.();
+        window.FileAnchor?.scheduleMarks?.();
       }
     })().catch((err) => {
       featureLoadPromises.delete(featureName);
@@ -1656,10 +1653,7 @@
     const existing = document.getElementById(modalId);
     if (existing) {
       if (typeof onHydrated === 'function') onHydrated(existing);
-      if (typeof window !== 'undefined' && window.__bootDeferredCSS && !window.__bootDeferredCSSLoaded) {
-        return ensureDeferredBootCss().then(() => existing);
-      }
-      return Promise.resolve(existing);
+      return ensureDeferredBootCss().then(() => existing);
     }
     if (modalHydrationPromises.has(modalId)) return modalHydrationPromises.get(modalId);
     const opts = options || {};
@@ -2236,7 +2230,7 @@
     lastMemoryTrimScheduledAt = now;
     memoryTrimTimer = setTimeout(() => {
       memoryTrimTimer = null;
-      if (!document.hidden || isVoiceRecordingNow()) return;
+      if (isVoiceRecordingNow()) return;
       triggerMemoryTrimNow();
     }, delayMs);
   }
@@ -2244,8 +2238,11 @@
   let lastStatusText = null;
   let lastStatusCharCount = 0;
 
-  function triggerMemoryTrimNow() {
-    clearTimeout(memoryTrimTimer);
+  function triggerMemoryTrimNow(opts) {
+    if (memoryTrimTimer) {
+      clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
+    }
     if (isVoiceRecordingNow()) return;
     lastStatusText = null;
     if (typeof htmlPreviewImgCache !== 'undefined' && htmlPreviewImgCache.clear) {
@@ -2257,30 +2254,39 @@
     if (agentBridge && typeof agentBridge.trimIdleMemory === 'function') {
       agentBridge.trimIdleMemory();
     }
+    if (tabUndoHistory?.trimIdleMemory) {
+      tabUndoHistory.trimIdleMemory({
+        activeTabIds: [activeTabId, isSplitMode && secondaryViewMode === 'editor' ? secondaryTabId : 0].filter(Boolean)
+      });
+    }
     if (!isPreviewMode && typeof previewPane !== 'undefined' && previewPane && previewPane.childNodes && previewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
       clearHiddenPreviewPane(previewPane);
     }
     if ((!isSplitMode || secondaryViewMode !== 'preview') && typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.childNodes && secondaryPreviewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
       clearHiddenPreviewPane(secondaryPreviewPane);
     }
-    if (window.backend && window.backend.trimMemory) {
+    if (!(opts && opts.skipBackend) && window.backend && window.backend.trimMemory) {
       try {
         window.backend.trimMemory();
       } catch (_) {}
     }
   }
 
-  // Only schedule trimming when the window is actually hidden (tray/minimized), never on transient blur,
-  // and cancel immediately when returning so warm standby summon stays instant.
+  // Schedule hidden-window trim as a fallback and cancel pending timers on return
+  // so warm standby summon stays instant.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       scheduleMemoryTrim(60000);
-    } else {
+    } else if (memoryTrimTimer) {
       clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
     }
   });
   window.addEventListener('focus', () => {
-    clearTimeout(memoryTrimTimer);
+    if (memoryTrimTimer) {
+      clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
+    }
   });
 
   // Per-tab undo/redo history manager (js/tab_undo_history.js).
@@ -5646,6 +5652,7 @@
     if (typeof bindSecondaryVirtualGutter === 'function') bindSecondaryVirtualGutter();
     if (typeof bindSecondaryHeaderListeners === 'function') bindSecondaryHeaderListeners();
     if (typeof bindSecondaryOverflowAndResize === 'function') bindSecondaryOverflowAndResize();
+    if (typeof bindLayoutContainerScrollGuards === 'function') bindLayoutContainerScrollGuards(true);
     if (typeof applyFontSize === 'function' && typeof currentFontSize === 'number') {
       applyFontSize(currentFontSize, false);
     }
@@ -12133,8 +12140,9 @@
     triggerCursorAuraDebounced();
   });
   let layoutScrollContainers = null;
-  function getLayoutScrollContainers() {
-    if (!layoutScrollContainers) {
+  const boundLayoutScrollContainers = new WeakSet();
+  function getLayoutScrollContainers(refresh) {
+    if (refresh || !layoutScrollContainers) {
       const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
       layoutScrollContainers = [
         appRoot,
@@ -12149,27 +12157,19 @@
     return layoutScrollContainers;
   }
 
-  function resetLayoutContainerScrolls() {
-    const containers = getLayoutScrollContainers();
+  function bindLayoutContainerScrollGuards(refresh) {
+    const containers = getLayoutScrollContainers(refresh);
     for (let i = 0; i < containers.length; i++) {
       const c = containers[i];
-      if (c.scrollTop !== 0) c.scrollTop = 0;
-      if (c.scrollLeft !== 0) c.scrollLeft = 0;
+      if (!c || typeof c.addEventListener !== 'function' || boundLayoutScrollContainers.has(c)) continue;
+      boundLayoutScrollContainers.add(c);
+      c.addEventListener('scroll', () => {
+        if (c.scrollTop !== 0) c.scrollTop = 0;
+        if (c.scrollLeft !== 0) c.scrollLeft = 0;
+      }, { passive: true });
     }
   }
-
-  let resetLayoutScrollsRafId = 0;
-  function scheduleResetLayoutContainerScrolls() {
-    if (resetLayoutScrollsRafId) return;
-    if (typeof requestAnimationFrame === 'function') {
-      resetLayoutScrollsRafId = requestAnimationFrame(() => {
-        resetLayoutScrollsRafId = 0;
-        resetLayoutContainerScrolls();
-      });
-    } else {
-      resetLayoutContainerScrolls();
-    }
-  }
+  bindLayoutContainerScrollGuards();
 
   editorEl.addEventListener('keyup', (e) => {
     if (isComposing) return;
@@ -12210,12 +12210,10 @@
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('select', () => {
-    resetLayoutContainerScrolls();
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('scroll', () => {
-    scheduleResetLayoutContainerScrolls();
     const st = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = st;
     if (!editorEl.__sykiVirtualEditor) {
@@ -12316,7 +12314,6 @@
     });
 
     editorSecondary.addEventListener('scroll', () => {
-      scheduleResetLayoutContainerScrolls();
       const st = editorSecondary.scrollTop || 0;
       cachedSecondaryScrollTop = st;
       if (secondaryLineNumbers && !editorSecondary.__sykiVirtualEditor) {
@@ -12353,7 +12350,6 @@
 
     editorSecondary.addEventListener('keyup', (e) => {
       if (isComposing) return;
-      resetLayoutContainerScrolls();
       activePane = 'secondary';
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
@@ -12365,7 +12361,6 @@
     });
 
     editorSecondary.addEventListener('select', () => {
-      resetLayoutContainerScrolls();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
     });
@@ -24374,7 +24369,10 @@ OUTPUT FORMAT:
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
-    if (initialTab) switchSettingsTab(initialTab);
+    if (initialTab) {
+      switchSettingsTab(initialTab);
+      if (ctrl && typeof ctrl.focusActiveTab === 'function') ctrl.focusActiveTab();
+    }
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
@@ -26790,6 +26788,7 @@ OUTPUT FORMAT:
   }
 
   window.__sykiBeforeQuit = flushSessionSaveSync;
+  window.__sykiTrimMemory = () => triggerMemoryTrimNow({ skipBackend: true });
 
   async function hydrateTabFromDisk(tab) {
     if (!tab || !tab.needsDiskHydration || !tab.path) return false;
@@ -29421,18 +29420,14 @@ OUTPUT FORMAT:
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     const jsUrl = typeof window !== 'undefined' ? window.__bootDeferredURL : '';
     if (jsUrl && !window.__bootDeferredJSLoaded && typeof document !== 'undefined') {
+      const openDeferredTasks = () => {
+        ensureDeferredBoot().then(() => window.TaskManager?.togglePanel?.()).catch(() => {});
+      };
       const statTasksEl = document.getElementById('stat-tasks');
       if (statTasksEl && !statTasksEl.dataset.deferredTaskHook) {
         statTasksEl.dataset.deferredTaskHook = '1';
         statTasksEl.addEventListener('click', () => {
-          if (window.TaskManager) return;
-          Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()])
-            .then(() => {
-              if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
-                window.TaskManager.togglePanel();
-              }
-            })
-            .catch(() => {});
+          if (!window.TaskManager) openDeferredTasks();
         });
       }
       if (!window.__sykiDeferredAltTHook) {
@@ -29441,13 +29436,7 @@ OUTPUT FORMAT:
           if (window.TaskManager) return;
           if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
             e.preventDefault();
-            Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()])
-              .then(() => {
-                if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
-                  window.TaskManager.togglePanel();
-                }
-              })
-              .catch(() => {});
+            openDeferredTasks();
           }
         });
       }

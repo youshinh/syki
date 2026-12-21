@@ -36,6 +36,7 @@ body.dark-theme {
   height: 100%;
   width: 100%;
   overflow: hidden;
+  overflow: clip;
 }
 
 /* Header & Tabs. The header and the status bar are overlays that the text scrolls under: their position, height, tint and fade are in
@@ -1338,6 +1339,7 @@ body.tab-dock-off .tab-index.dock-live {
   display: flex;
   flex: 1;
   overflow: hidden;
+  overflow: clip;
   position: relative;
 }
 
@@ -1463,6 +1465,7 @@ body[data-boundary="line"] .pane-resizer {
   flex-direction: column;
   min-width: 150px;
   overflow: hidden;
+  overflow: clip;
   background: var(--bg-editor);
   height: 100%;
 }
@@ -1663,6 +1666,7 @@ body[data-view="side"] .pane-header {
   background: var(--bg-editor);
   position: relative;
   overflow: hidden;
+  overflow: clip;
 }
 
 .secondary-editor-pane .editor-wrapper {
@@ -1670,6 +1674,7 @@ body[data-view="side"] .pane-header {
   flex: 1;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   background: var(--bg-editor);
 }
 
@@ -1727,6 +1732,7 @@ body[data-view="side"] .secondary-preview-pane.html-mode {
   background: var(--bg-editor);
   position: relative;
   overflow: hidden;
+  overflow: clip;
 }
 
 /* The secondary pane's editor has the name band (.pane-header) above it, so it keeps room for it.
@@ -1789,6 +1795,7 @@ body[data-view="pair"] .secondary-editor-pane {
   flex: 1;
   height: 100%;
   overflow: hidden;
+  overflow: clip;
   background: var(--bg-editor);
 }
 

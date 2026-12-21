@@ -13,7 +13,6 @@
     const win = deps.window || global;
 
     let settingsTabTaskTimer = null;
-    let openFocusTimer = null;
     let modelTabInitialized = false;
     let mediaTabInitialized = false;
     let toolsTabInitialized = false;
@@ -538,7 +537,7 @@
       // A second open of a dialog that is already up (Ctrl+, again, the gear button) only brings the focus back: reading every field
       // from the config again would wipe what was typed, and the new snapshot would make Cancel keep a language or theme tried since.
       if (settingsModal && !settingsModal.classList.contains('hidden') && !refreshRequested) {
-        if (tabBtnGeneral && !settingsModal.contains(doc.activeElement)) tabBtnGeneral.focus();
+        if (!settingsModal.contains(doc.activeElement)) focusActiveTab();
         return;
       }
 
@@ -804,32 +803,16 @@
       updateDirtyUi();
 
       resetTabInit();
+      focusActiveTab();
 
       setTimeout(() => {
         if (deps.refreshSendToStatus) deps.refreshSendToStatus();
         if (deps.refreshPluginsHub) deps.refreshPluginsHub();
         if (deps.updateShortcutLabels) deps.updateShortcutLabels();
       }, 20);
-      if (openFocusTimer) clearTimeout(openFocusTimer);
-      openFocusTimer = setTimeout(() => {
-        openFocusTimer = null;
-        if (!settingsModal || (settingsModal.classList && settingsModal.classList.contains('hidden'))) {
-          return;
-        }
-        const activeNow = doc && doc.activeElement;
-        if (activeNow && typeof settingsModal.contains === 'function' && settingsModal.contains(activeNow)) {
-          return;
-        }
-        const target = findActiveTabTarget();
-        if (target) target.focus();
-      }, 50);
     }
 
     function close() {
-      if (openFocusTimer) {
-        clearTimeout(openFocusTimer);
-        openFocusTimer = null;
-      }
       if (deps.clearRecordingAction) deps.clearRecordingAction();
       clearValidationErrors();
       hideDiscardBar({ restoreFocus: false });
@@ -907,8 +890,24 @@
       return true;
     }
 
+    function focusActiveTab() {
+      const els = deps.getElements ? deps.getElements() : {};
+      const shownTab = [
+        els.tabBtnGeneral,
+        els.tabBtnModel,
+        els.tabBtnMedia,
+        els.tabBtnTools,
+        els.tabBtnShortcuts,
+      ].find((b) => b && b.classList && b.classList.contains('active'));
+      const target = shownTab || els.tabBtnGeneral;
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+      }
+    }
+
     return {
       switchTab,
+      focusActiveTab,
       open,
       close,
       restoreLiveConfigFromSnapshot,

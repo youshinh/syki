@@ -1219,51 +1219,28 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(previewBody.includes('settingsModalController.notifyUserEdit()'), 'previewAppearance notifies modal controller when open');
   }
 
-  // 22. Delayed open() focus timer does not steal focus already inside settings modal or fire after close()
+  // 22. open() focuses the active tab synchronously and does not later steal focus via a delayed timer
   {
     const els = makeTabElements();
-    const swatchEl = makeEl();
-    let activeEl = null;
-    els.settingsModal.contains = (el) => el === swatchEl || el === els.tabBtnGeneral;
-    const mockDoc = {
-      getElementById: () => null,
-      get activeElement() { return activeEl; },
-      set activeElement(v) { activeEl = v; },
-    };
-    els.tabBtnGeneral.focus = () => { els.tabBtnGeneral.focused = true; activeEl = els.tabBtnGeneral; };
-    swatchEl.focus = () => { swatchEl.focused = true; activeEl = swatchEl; };
-
+    const doc = { getElementById: () => null, activeElement: null, body: makeEl() };
     const modal = SykiSettingsModal.create({
-      document: mockDoc,
-      window: {},
-      getConfig: () => ({ general: {}, text: {} }),
+      document: doc,
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getSnapshot: () => null,
+      setSnapshot: () => {},
       getElements: () => els,
     });
-
-    // Case A: User/test focuses a control inside settingsModal before the 50ms timer fires
     modal.open();
-    swatchEl.focus();
-    await new Promise((r) => setTimeout(r, 80));
-    assert.strictEqual(activeEl, swatchEl, 'delayed open() focus timer must not steal focus from a control inside the modal');
-    assert.strictEqual(els.tabBtnGeneral.focused, false, 'tabBtnGeneral.focus() must not be called when focus is already inside the modal');
-
-    // Case B: Modal closes before the 50ms timer fires
-    modal.close();
-    activeEl = null;
+    assert.strictEqual(els.tabBtnGeneral.focused, true, 'open() focuses the active tab synchronously');
     els.tabBtnGeneral.focused = false;
-    modal.open();
-    modal.close();
-    await new Promise((r) => setTimeout(r, 80));
-    assert.strictEqual(els.tabBtnGeneral.focused, false, 'delayed open() focus timer must not fire after close()');
-
-    // Case C: Focus remains outside the modal -> timer focuses tabBtnGeneral as expected
-    activeEl = null;
-    els.tabBtnGeneral.focused = false;
-    modal.open();
-    await new Promise((r) => setTimeout(r, 80));
-    assert.strictEqual(els.tabBtnGeneral.focused, true, 'delayed open() focus timer focuses tabBtnGeneral when focus is outside modal');
-    assert.strictEqual(activeEl, els.tabBtnGeneral);
-    modal.close();
+    modal.switchTab('model');
+    modal.focusActiveTab();
+    assert.strictEqual(els.tabBtnModel.focused, true, 'focusActiveTab() focuses the switched-to tab synchronously');
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'focusActiveTab() does not focus General when Model is active');
+    els.tabBtnModel.focused = false;
+    await new Promise((r) => setTimeout(r, 70));
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'no delayed timer steals focus back to General after open()');
+    assert.strictEqual(els.tabBtnModel.focused, false, 'no delayed timer re-focuses Model after open()');
   }
 
   // 23. open() registers settingsModal with A11y.registerDialog before showing so A11y focuses the active tab (not #cfg-show-advanced)
