@@ -1564,6 +1564,7 @@
     settings: [
       'js/settings_compact.js?v=1.0.1',
       'js/model_lifecycle.js?v=1.0.0',
+      'js/local_model_controller.js?v=1.0.0',
       'js/voice_profiles.js?v=1.0.1',
       'js/speech_settings.js?v=1.0.1',
       'js/semantic_settings.js?v=1.0.1',
@@ -13288,6 +13289,7 @@ OUTPUT FORMAT:
   }
 
   let findBarEpoch = 0;
+  let suspendedAskBarForFind = false;
   let previewFindMatches = [];
   let hasPreviewFindHighlights = false;
 
@@ -13484,6 +13486,23 @@ OUTPUT FORMAT:
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
+    if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
+      const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
+        (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
+      if (askHasTypedText) {
+        if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
+        inlinePromptBar.classList.add('hidden');
+        if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+          window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+        }
+        if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
+      } else if (typeof closeInlinePromptBar === 'function') {
+        closeInlinePromptBar();
+      }
+    }
+    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
+      closeCliFilterBar();
+    }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
     if (showReplace) {
@@ -13541,6 +13560,18 @@ OUTPUT FORMAT:
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
+    if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
+      suspendedAskBarForFind = false;
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && inlinePromptBar.classList.contains('hidden') &&
+          (typeof currentInlinePromptContext === 'undefined' || currentInlinePromptContext)) {
+        inlinePromptBar.classList.remove('hidden');
+        if (typeof followAskBarToActiveTab === 'function') followAskBarToActiveTab();
+        if (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && typeof inlinePromptInput.focus === 'function') {
+          inlinePromptInput.focus();
+        }
+        return;
+      }
+    }
     if (isPreviewMode) {
       if (previewPane && typeof previewPane.focus === 'function') previewPane.focus();
     } else if (isPreviewFindActive()) {
@@ -21011,6 +21042,7 @@ OUTPUT FORMAT:
     get currentInlinePromptContext(){return currentInlinePromptContext},set currentInlinePromptContext(v){currentInlinePromptContext=v},
     get lastInlineBarVoiceAt(){return lastInlineBarVoiceAt},set lastInlineBarVoiceAt(v){lastInlineBarVoiceAt=v},
     get askBarFade(){return askBarFade},set askBarFade(v){askBarFade=v},
+    get suspendedAskBarForFind(){return suspendedAskBarForFind},set suspendedAskBarForFind(v){suspendedAskBarForFind=v},
     get btnAiChoiceLite(){return btnAiChoiceLite},set btnAiChoiceLite(v){btnAiChoiceLite=v},
     get btnAiChoiceLiteCancel(){return btnAiChoiceLiteCancel},set btnAiChoiceLiteCancel(v){btnAiChoiceLiteCancel=v},
     get inlinePromptLiteStatus(){return inlinePromptLiteStatus},set inlinePromptLiteStatus(v){inlinePromptLiteStatus=v},

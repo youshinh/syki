@@ -746,6 +746,71 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
   console.log('PASS: no body, no Zen.');
 }
 
+// Z11. Top tabs (body.tabs-top) in Zen mode: unified top-edge hover-peek, combined peekEdge.top, menu pin, and stale-pin cleanup
+{
+  const attrs = new Map();
+  const topTabs = {
+    name: 'tab-index-left',
+    setAttribute: (k, v) => attrs.set(k, v),
+    hasAttribute: (k) => attrs.has(k),
+    removeAttribute: (k) => attrs.delete(k),
+    getBoundingClientRect: () => ({ top: 38, bottom: 72, left: 0, right: 1050 })
+  };
+  const s = setupZen({ topTabs });
+  s.doc.body.classList.add('tabs-top');
+  s.c.setZen(true);
+  assert.ok(!s.pinned(s.header) && !s.pinned(topTabs), 'entering Zen mode with tabs-top leaves both header and top tabs unpinned');
+
+  // Top-edge dwell pins both #header and #tab-index-left and extends peekEdge.top to 72px
+  s.move(2);
+  s.fire(150);
+  assert.ok(s.pinned(s.header) && s.pinned(topTabs), 'top-edge peek pins both #header and #tab-index-left');
+  s.move(50);
+  assert.strictEqual(s.live(700).length, 0, 'pointer over #tab-index-left (y=50 < 72) keeps both bars pinned');
+  s.move(71);
+  assert.strictEqual(s.live(700).length, 0, 'pointer at bottom edge of #tab-index-left (y=71 < 72) stays pinned');
+  s.move(72);
+  assert.strictEqual(s.live(700).length, 1, 'pointer below #tab-index-left (y=72) starts the goodbye timer');
+  s.move(50);
+  assert.strictEqual(s.live(700).length, 0, 'moving back onto #tab-index-left cancels the goodbye timer');
+  s.move(200);
+  s.fire(700);
+  assert.ok(!s.pinned(s.header) && !s.pinned(topTabs), 'after HOT_LEAVE_MS both #header and #tab-index-left unpin');
+
+  // Opening a header menu in Zen mode pins both #header and #tab-index-left under tabs-top
+  s.header.pinned.add('[aria-expanded="true"]');
+  s.observers[0].cb([]);
+  assert.ok(s.pinned(s.header) && s.pinned(topTabs), 'open header menu keeps both #header and #tab-index-left pinned in Zen tabs-top');
+  s.header.pinned.delete('[aria-expanded="true"]');
+  s.observers[0].cb([]);
+  assert.ok(!s.pinned(s.header) && !s.pinned(topTabs), 'closing header menu unpins both');
+
+  // Toggling tabs-top off while Zen peek is active clears stale data-pin on #tab-index-left and shrinks peekEdge.top to #header
+  s.move(2);
+  s.fire(150);
+  assert.ok(s.pinned(s.header) && s.pinned(topTabs));
+  s.doc.body.classList.remove('tabs-top');
+  s.observers[0].cb([]);
+  assert.ok(s.pinned(s.header) && !s.pinned(topTabs), 'toggling tabs-top off clears stale data-pin on #tab-index-left immediately');
+  s.move(50);
+  assert.strictEqual(s.live(700).length, 1, 'with tabs-top off, y=50 is below header (38px) and starts the goodbye timer');
+  s.fire(700);
+  assert.ok(!s.pinned(s.header) && !s.pinned(topTabs));
+
+  // Default side-strip Zen mode (without tabs-top) never pins #tab-index-left
+  s.move(2);
+  s.fire(150);
+  assert.ok(s.pinned(s.header) && !s.pinned(topTabs), 'without tabs-top, top-edge peek pins only #header');
+
+  // Leaving Zen mode clears pin on #tab-index-left when tabs-top is active
+  s.doc.body.classList.add('tabs-top');
+  s.observers[0].cb([]);
+  assert.ok(s.pinned(topTabs));
+  s.c.setZen(false);
+  assert.ok(!s.pinned(s.header) && !s.pinned(topTabs), 'leaving Zen mode clears data-pin on #tab-index-left');
+  console.log('PASS: Zen tabs-top: unified top-edge peek, combined peekEdge.top, menu pin, and stale-pin cleanup.');
+}
+
 // ============================================================================================================================
 // Bottom-edge overlay layout registry tests
 // ============================================================================================================================

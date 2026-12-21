@@ -88,5 +88,26 @@ export default {
     assert.equal(await s.ev(vis('header')), 'visible');
     await s.ev(`document.getElementById('stat-autosave').focus()`);
     assert.equal(await s.ev('document.activeElement.id'), 'stat-autosave', 'out of Zen mode the control takes focus again');
+
+    t.step('tabs-top + Zen mode: header and top tabs fade, pass clicks at y=28 and y=50, reveal on :focus-within, and Esc returns to editor');
+    await s.ev(`(function () { document.body.classList.add('tabs-top'); document.getElementById('editor').focus(); return 1; })()`);
+    await s.key('F11', { shift: true });
+    await s.waitFor(`document.body.classList.contains('zen-mode')`);
+    await s.waitFor(`${opacity('header')} < 0.05 && ${opacity('tab-index-left')} < 0.05`);
+    assert.equal(await s.ev(vis('header')), 'visible', 'header remains visible to keyboard/accessibility in tabs-top Zen mode');
+    assert.equal(await s.ev(vis('tab-index-left')), 'visible', 'top tabs remain visible to keyboard/accessibility in tabs-top Zen mode');
+    const hit28 = await s.ev(`(function () { var el = document.elementFromPoint(200, 28); return el ? !el.closest('#header, #tab-index-left') : false; })()`);
+    const hit50 = await s.ev(`(function () { var el = document.elementFromPoint(200, 50); return el ? !el.closest('#header, #tab-index-left') : false; })()`);
+    assert.equal(hit28, true, 'clicks at y=28 pass through hidden header in tabs-top Zen mode');
+    assert.equal(hit50, true, 'clicks at y=50 pass through hidden top tabs in tabs-top Zen mode');
+    await s.ev(`(function () { var btn = document.querySelector('#tab-index-left .tab-select, #tab-index-left button'); if (btn) btn.focus(); return !!btn; })()`);
+    await s.waitFor(`${opacity('tab-index-left')} > 0.95`);
+    await s.key('Escape');
+    await s.waitFor(`(function () { var a = document.activeElement; var r = window.VirtualEditor && window.VirtualEditor.resolveEditorElement ? window.VirtualEditor.resolveEditorElement(a) : null; return ((r && r.id) || (a && a.id)) === 'editor'; })()`);
+    await s.waitFor(`${opacity('tab-index-left')} < 0.05`);
+    assert.equal(await s.ev(`document.body.classList.contains('zen-mode')`), true, 'Esc from top tabs returns focus to editor without leaving Zen mode');
+    await s.key('F11', { shift: true });
+    await s.waitFor(`!document.body.classList.contains('zen-mode')`);
+    await s.ev(`document.body.classList.remove('tabs-top')`);
   },
 };

@@ -1,5 +1,6 @@
 //! Shared crate-internal test fixtures and sidecar helpers.
 
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 
@@ -11,34 +12,46 @@ pub(crate) fn sidecar_test_serial_lock() -> MutexGuard<'static, ()> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-/// Builds a valid uncompressed (STORE) ZIP archive in memory from `(name, bytes)` pairs.
-pub(crate) fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+/// Builds a valid ZIP archive in memory from `(name, bytes, deflate)` tuples.
+/// When `deflate` is `true`, the entry payload is compressed using raw DEFLATE (method 8);
+/// otherwise it is stored uncompressed (method 0).
+pub(crate) fn make_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    use std::io::Write;
     let mut body = Vec::new();
     let mut cd = Vec::new();
-    for (name, data) in entries {
+    for (name, data, deflate) in entries {
         let off = body.len() as u32;
         let nb = name.as_bytes();
+        let (method, payload): (u16, Vec<u8>) = if *deflate {
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+            enc.write_all(data).unwrap();
+            (8, enc.finish().unwrap())
+        } else {
+            (0, data.to_vec())
+        };
+
         body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
         body.extend_from_slice(&20u16.to_le_bytes());
         body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
+        body.extend_from_slice(&method.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());
-        body.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         body.extend_from_slice(&(data.len() as u32).to_le_bytes());
         body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
         body.extend_from_slice(&0u16.to_le_bytes());
         body.extend_from_slice(nb);
-        body.extend_from_slice(data);
+        body.extend_from_slice(&payload);
 
         cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
         cd.extend_from_slice(&20u16.to_le_bytes());
         cd.extend_from_slice(&20u16.to_le_bytes());
         cd.extend_from_slice(&0u16.to_le_bytes());
-        cd.extend_from_slice(&0u16.to_le_bytes());
+        cd.extend_from_slice(&method.to_le_bytes());
         cd.extend_from_slice(&0u32.to_le_bytes());
         cd.extend_from_slice(&0u32.to_le_bytes());
-        cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
         cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
         cd.extend_from_slice(&0u16.to_le_bytes());
@@ -61,6 +74,27 @@ pub(crate) fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     body.extend_from_slice(&cd_off.to_le_bytes());
     body.extend_from_slice(&0u16.to_le_bytes());
     body
+}
+
+/// Builds a valid uncompressed (STORE) ZIP archive in memory from `(name, bytes)` pairs.
+pub(crate) fn make_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mixed: Vec<(&str, &[u8], bool)> = entries
+        .iter()
+        .map(|&(name, data)| (name, data, false))
+        .collect();
+    make_zip(&mixed)
+}
+
+/// Creates a directory symlink pointing `link` to `target` across Unix and Windows.
+pub(crate) fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
 }
 
 /// Spawns a long-lived dummy child process with stdio redirected to null.

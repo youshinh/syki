@@ -2897,7 +2897,7 @@ fn append_edit_ledger_uses_cached_flag_updated_by_save_config() {
 
 #[test]
 fn rpc_err_coded_attaches_structured_code_in_result() {
-    let resp = rpc_err_coded(
+    let resp = RpcResponse::err_coded(
         "req-1",
         "FILE_READ_FAILED",
         "readFileByPath failed: not found",
@@ -3406,19 +3406,8 @@ fn image_drawing_rejects_unopened_outside_note_dir_and_symlinks() {
     );
 
     // Symlink inside authorized active_dir pointing to outside_dir must also be rejected.
-    fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target, link)
-        }
-        #[cfg(windows)]
-        {
-            std::os::windows::fs::symlink_dir(target, link)
-        }
-    }
-
     let escape_link = active_dir.join("escape_link");
-    match create_dir_symlink(&outside_dir, &escape_link) {
+    match crate::test_support::create_dir_symlink(&outside_dir, &escape_link) {
         Ok(()) => {
             let sym_write = state.dispatch(&req(
                 "saveImageDrawing",

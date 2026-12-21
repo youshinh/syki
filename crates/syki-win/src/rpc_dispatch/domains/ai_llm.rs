@@ -336,7 +336,7 @@ fn handle_cancel_decision_install(_state: &CoreState, req: &RpcRequest) -> RpcRe
 fn handle_remove_decision(state: &CoreState, req: &RpcRequest) -> RpcResponse {
     match crate::decision::remove_decision(&state.workspace.env.data_dir) {
                 Ok(()) => RpcResponse::ok(&req.id, json!(true)),
-                Err(e) => rpc_err_coded(&req.id, "MODEL_REMOVE_FAILED", e),
+                Err(e) => RpcResponse::err_coded(&req.id, "MODEL_REMOVE_FAILED", e),
             }
 }
 
