@@ -6,12 +6,14 @@ const vm = require('node:vm');
 
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const LLM_SRC = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
+const SETTINGS_SRC = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 const FirstRun = require('./first_run.js');
 
 const IS_LLM_CONFIGURED_SRC = extractSlice(
-  APP_SRC,
+  LLM_SRC,
   'const LLM_KEY_HOSTS =',
-  '// The live text of a note'
+  'function finishLlmTask('
 );
 
 const REFRESH_STATUS_AI_SRC = extractSlice(
@@ -21,25 +23,25 @@ const REFRESH_STATUS_AI_SRC = extractSlice(
 );
 
 const SETUP_AND_CHOICE_HELPERS_SRC = extractSlice(
-  APP_SRC,
+  LLM_SRC,
   'function setInlinePromptSetupState(needed) {',
   'function syncCloudQuickPickChips('
 );
 
 const SETUP_BUTTON_HANDLER_SRC = extractSlice(
-  APP_SRC,
-  'if (btnInlinePromptSetup) {',
-  'if (btnInlinePromptRetry)'
+  LLM_SRC,
+  'if (S.btnInlinePromptSetup) {',
+  'if (S.btnInlinePromptRetry)'
 );
 
 const CHOICE_HANDLERS_SRC = extractSlice(
-  APP_SRC,
+  LLM_SRC,
   'function setInlineLiteInstallUi(opts) {',
-  '// --- Command bar (Ctrl+E):'
+  'const CLI_PRESET_SNIPPETS ='
 );
 
 const ON_LITE_INSTALL_SRC = extractSlice(
-  APP_SRC,
+  SETTINGS_SRC,
   'window.__onLiteInstall = function (reqId, stage, state, done, total, message) {',
   'function syncInlineDiagramToggleUi() {'
 );
@@ -183,6 +185,7 @@ function createHarness(opts = {}) {
     startDiagramInstallFromSettings: () => {}
   };
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(IS_LLM_CONFIGURED_SRC, sandbox);
   vm.runInContext(REFRESH_STATUS_AI_SRC, sandbox);
@@ -368,9 +371,9 @@ function createHarness(opts = {}) {
   // 6. Source contract check for executeInlinePromptQuery revealing #inline-prompt-setup before focusing #btn-inline-prompt-setup
   {
     const execGuard = extractSlice(
-      APP_SRC,
+      LLM_SRC,
       'if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {',
-      '// The offsets the bar took when it opened'
+      'if (!ctx.onSubmit && !refreshAskContext(ctx, curTab)) {'
     );
     const setupIdx = execGuard.indexOf('setInlinePromptSetupState(true)');
     const focusIdx = execGuard.indexOf('btnInlinePromptSetup.focus()');

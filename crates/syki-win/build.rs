@@ -131,6 +131,10 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/immersive_exit.js",
     "js/bulk_insert.js",
     "js/secret_strip.js",
+    "js/rpc_bridge.js",
+    "js/deferred_llm_bars.js",
+    "js/deferred_settings_help.js",
+    "js/deferred_rpc.js",
 ];
 
 const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
@@ -417,7 +421,10 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
             }
         }
 
-        if trimmed.starts_with("<script src=\"js/") && trimmed.ends_with("</script>") {
+        if trimmed.starts_with("<script ")
+            && trimmed.contains("src=\"js/")
+            && trimmed.ends_with("</script>")
+        {
             if let Some(rel) = extract_attr_href_or_src(trimmed, "src") {
                 let asset_path = frontend_root.join(&rel);
                 println!("cargo:rerun-if-changed={}", asset_path.display());

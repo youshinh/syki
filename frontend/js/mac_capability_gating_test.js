@@ -111,7 +111,8 @@ async function run() {
 
   // 4. openInlinePromptBar returns plain-language notice when backend exists without queryLLMAsync
   {
-    const openSrc = extractFunction(appSrc, /function\s+openInlinePromptBar\s*\(/);
+    const llmSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'deferred_llm_bars.js'), 'utf8');
+    const openSrc = extractFunction(llmSrc, /function\s+openInlinePromptBar\s*\(/);
     const messages = [];
     let ensured = false;
     const ctx = {
@@ -120,6 +121,7 @@ async function run() {
       showMessage: (msg, ms, opts) => messages.push({ msg, ms, opts }),
       ensureFeature: async () => { ensured = true; }
     };
+    ctx.S = ctx;
     vm.runInNewContext(openSrc, ctx);
     ctx.openInlinePromptBar();
     assert.strictEqual(ensured, false, 'must not hydrate AI feature when queryLLMAsync is absent');
