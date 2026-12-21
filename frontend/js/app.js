@@ -72,7 +72,6 @@
   let specialPasteArmedAt = 0;
   const SPECIAL_PASTE_WINDOW_MS = 1000;
   let cursorAuraTimer = null;
-  let cursorAuraFadeTimer = null;
   const CURSOR_AURA_IDLE_DELAY = 700;
 
   // Hidden off-screen caret-measurement mirrors, one per editor (see
@@ -1522,6 +1521,8 @@
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
     makeCliBarFade();
+    if (typeof bindTaskManagerPanelHydrator === 'function') bindTaskManagerPanelHydrator();
+    if (typeof bindStatusOverflowPopover === 'function') bindStatusOverflowPopover();
     if (typeof document !== 'undefined') {
       if (deferredMenusHydrated) {
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
@@ -1563,6 +1564,7 @@
     settings: [
       'js/settings_compact.js?v=1.0.1',
       'js/model_lifecycle.js?v=1.0.0',
+      'js/local_model_controller.js?v=1.0.0',
       'js/voice_profiles.js?v=1.0.1',
       'js/speech_settings.js?v=1.0.1',
       'js/semantic_settings.js?v=1.0.1',
@@ -1649,6 +1651,17 @@
     return promise;
   }
 
+  let boundTaskManagerInstance = null;
+  function bindTaskManagerPanelHydrator() {
+    if (typeof window === 'undefined' || !window.TaskManager || typeof window.TaskManager.setPanelHydrator !== 'function') {
+      return false;
+    }
+    if (boundTaskManagerInstance === window.TaskManager) return true;
+    window.TaskManager.setPanelHydrator(() => ensureModalHydrated('running-tasks-panel', 'partials/running-tasks-panel.html'));
+    boundTaskManagerInstance = window.TaskManager;
+    return true;
+  }
+
   const modalHydrationPromises = new Map();
   function ensureModalHydrated(modalId, partialPath, onHydrated, options) {
     const existing = document.getElementById(modalId);
@@ -1700,7 +1713,7 @@
   }
 
   if (window.TaskManager && typeof window.TaskManager.setPanelHydrator === 'function') {
-    window.TaskManager.setPanelHydrator(() => ensureModalHydrated('running-tasks-panel', 'partials/running-tasks-panel.html'));
+    bindTaskManagerPanelHydrator();
   }
 
 
@@ -5983,8 +5996,8 @@
       : (ctrl.getLatestMermaid() ? [ctrl.getLatestMermaid()] : []);
     if (blocks.length === 0) {
       clearMermaidFocusIfPending(secondaryAgentPane, null, 0);
-      if (typeof showToast === 'function') {
-        showToast(t('agentNoMermaidFound', 'No Mermaid block found in recent terminal output'));
+      if (typeof showMessage === 'function') {
+        showMessage(t('agentNoMermaidFound', 'No Mermaid block found in recent terminal output'), 3500);
       }
       return;
     }
@@ -10204,6 +10217,12 @@
     captureBeforeInputHint(editorEl, e);
   });
 
+  function clearCompositionState(editor) {
+    if (editor) pendingCompositionSnap.delete(editor);
+    const other = editor === editorEl ? editorSecondary : (editor === editorSecondary ? editorEl : null);
+    isComposing = !!(other && other.__sykiVirtualEditor && other.__sykiVirtualEditor.isComposing);
+  }
+
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
@@ -10263,6 +10282,10 @@
       agentBridge.scheduleLiveLoopInstructionSync(getTab(activeTabId));
     }
     triggerCursorAuraDebounced();
+  });
+
+  editorEl.addEventListener('compositionreset', () => {
+    clearCompositionState(editorEl);
   });
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
@@ -10410,14 +10433,12 @@
     warmEditorToolsLazily();
   });
   editorEl.addEventListener('blur', () => {
-    isComposing = false;
-    pendingCompositionSnap.delete(editorEl);
+    clearCompositionState(editorEl);
     hideCursorAura(true);
   });
   window.addEventListener('blur', () => {
-    isComposing = false;
-    pendingCompositionSnap.delete(editorEl);
-    if (editorSecondary) pendingCompositionSnap.delete(editorSecondary);
+    clearCompositionState(editorEl);
+    if (editorSecondary) clearCompositionState(editorSecondary);
     hideCursorAura(true);
   });
 
@@ -10478,6 +10499,9 @@
         agentBridge.scheduleLiveLoopInstructionSync(getTab(secondaryTabId));
       }
       triggerCursorAuraDebounced();
+    });
+    editorSecondary.addEventListener('compositionreset', () => {
+      clearCompositionState(editorSecondary);
     });
     editorSecondary.addEventListener('input', (e) => {
       if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
@@ -10541,8 +10565,7 @@
     });
 
     editorSecondary.addEventListener('blur', () => {
-      isComposing = false;
-      pendingCompositionSnap.delete(editorSecondary);
+      clearCompositionState(editorSecondary);
       hideCursorAura(true);
     });
 
@@ -13158,7 +13181,6 @@ OUTPUT FORMAT:
 
   function hideCursorAura(immediate) {
     clearTimeout(cursorAuraTimer);
-    clearTimeout(cursorAuraFadeTimer);
     if (!cursorAuraEl || !cursorAuraEl.classList.contains('active')) return;
     if (immediate) {
       cursorAuraEl.style.transition = 'none';
@@ -13267,6 +13289,7 @@ OUTPUT FORMAT:
   }
 
   let findBarEpoch = 0;
+  let suspendedAskBarForFind = false;
   let previewFindMatches = [];
   let hasPreviewFindHighlights = false;
 
@@ -13463,6 +13486,23 @@ OUTPUT FORMAT:
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
+    if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
+      const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
+        (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
+      if (askHasTypedText) {
+        if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
+        inlinePromptBar.classList.add('hidden');
+        if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+          window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+        }
+        if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
+      } else if (typeof closeInlinePromptBar === 'function') {
+        closeInlinePromptBar();
+      }
+    }
+    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
+      closeCliFilterBar();
+    }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
     if (showReplace) {
@@ -13520,6 +13560,18 @@ OUTPUT FORMAT:
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
+    if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
+      suspendedAskBarForFind = false;
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && inlinePromptBar.classList.contains('hidden') &&
+          (typeof currentInlinePromptContext === 'undefined' || currentInlinePromptContext)) {
+        inlinePromptBar.classList.remove('hidden');
+        if (typeof followAskBarToActiveTab === 'function') followAskBarToActiveTab();
+        if (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && typeof inlinePromptInput.focus === 'function') {
+          inlinePromptInput.focus();
+        }
+        return;
+      }
+    }
     if (isPreviewMode) {
       if (previewPane && typeof previewPane.focus === 'function') previewPane.focus();
     } else if (isPreviewFindActive()) {
@@ -14822,24 +14874,7 @@ OUTPUT FORMAT:
         }
         return;
       }
-      const focusChromeMatch = matchFocusChromeShortcut(e);
-      if (focusChromeMatch && !isDialogOpen()) {
-        const ov = chromeOverlay || (typeof initChromeOverlay === 'function' ? initChromeOverlay() : null);
-        if (ov) {
-          e.preventDefault();
-          ov.focusBar(focusChromeMatch.backwards ? -1 : 1);
-          return;
-        }
-        if (typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
-          e.preventDefault();
-          const dir = focusChromeMatch.backwards ? -1 : 1;
-          ensureDeferredBootScripts().then(() => {
-            const ready = chromeOverlay || (typeof initChromeOverlay === 'function' ? initChromeOverlay() : null);
-            if (ready && !isDialogOpen()) ready.focusBar(dir);
-          }).catch(() => {});
-          return;
-        }
-      }
+      if (handleFocusChromeShortcut(e)) return;
       return;
     }
 
@@ -15069,24 +15104,7 @@ OUTPUT FORMAT:
     // F6 / Shift+F6 by default (and as a fallback if focusChrome is cleared, so the editors never become a keyboard trap):
     // the focus goes round the note -> the header -> the status bar -> the note, and the bars come back for it.
     // The same key backwards is the shortcut with Shift added (unless it already has Shift in it).
-    const focusChromeMatch = matchFocusChromeShortcut(e);
-    if (focusChromeMatch && !isDialogOpen()) {
-      const ov = chromeOverlay || (typeof initChromeOverlay === 'function' ? initChromeOverlay() : null);
-      if (ov) {
-        e.preventDefault();
-        ov.focusBar(focusChromeMatch.backwards ? -1 : 1);
-        return;
-      }
-      if (typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
-        e.preventDefault();
-        const dir = focusChromeMatch.backwards ? -1 : 1;
-        ensureDeferredBootScripts().then(() => {
-          const ready = chromeOverlay || (typeof initChromeOverlay === 'function' ? initChromeOverlay() : null);
-          if (ready && !isDialogOpen()) ready.focusBar(dir);
-        }).catch(() => {});
-        return;
-      }
-    }
+    if (handleFocusChromeShortcut(e)) return;
 
     // Full screen (F11 by default). Holding the key must not flip the window back and forth.
     if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleFullscreen)) {
@@ -15641,7 +15659,7 @@ OUTPUT FORMAT:
         getController: () => agentController,
         ensureController: ensureAgentController,
         openAgentPane,
-        showToast: (msg, ms) => { if (typeof showMessage === 'function') showMessage(msg, ms || 3500); },
+        showToast: (msg, ms, opts) => { if (typeof showMessage === 'function') showMessage(msg, ms || 3500, opts); },
         getActiveTab,
         getTab,
         getTabs: () => tabs,
@@ -17378,7 +17396,9 @@ OUTPUT FORMAT:
       else syncFloatingToastOffset();
     }
   }
-  if (statOverflowBtn && statusOverflowMenu) {
+  function bindStatusOverflowPopover() {
+    if (!statOverflowBtn || !statusOverflowMenu) return false;
+    if (statusOverflowController) return true;
     const positionStatusOverflow = () => {
       const vw = (typeof window !== 'undefined' && window.innerWidth)
         || (typeof document !== 'undefined' && document.documentElement && document.documentElement.clientWidth)
@@ -17428,7 +17448,11 @@ OUTPUT FORMAT:
         }).catch(() => {});
       }
     };
-    if (window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.bindPopover === 'function') {
+      const wasOpen = !statusOverflowMenu.classList.contains('hidden');
+      statOverflowBtn.onclick = null;
+      detachFallbackStatusOverflowResize();
+      if (wasOpen) statusOverflowMenu.classList.add('hidden');
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
@@ -17443,7 +17467,12 @@ OUTPUT FORMAT:
         },
         position: positionStatusOverflow
       });
-    } else {
+      if (wasOpen && statusOverflowController && typeof statusOverflowController.open === 'function') {
+        statusOverflowController.open();
+      }
+      return true;
+    }
+    if (!statOverflowBtn.onclick) {
       statOverflowBtn.onclick = (e) => {
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
@@ -17464,7 +17493,9 @@ OUTPUT FORMAT:
         }
       };
     }
+    return false;
   }
+  bindStatusOverflowPopover();
 
   // External Agent / Slot config management removed for syki.
   let settingsModalController = null;
@@ -17718,6 +17749,27 @@ OUTPUT FORMAT:
       : e;
     if (!matchShortcut(asPressed, focusChromeChord)) return null;
     return { backwards };
+  }
+
+  function handleFocusChromeShortcut(e) {
+    const focusChromeMatch = matchFocusChromeShortcut(e);
+    if (!focusChromeMatch || isDialogOpen()) return false;
+    const ov = chromeOverlay || (typeof initChromeOverlay === 'function' ? initChromeOverlay() : null);
+    if (ov) {
+      e.preventDefault();
+      ov.focusBar(focusChromeMatch.backwards ? -1 : 1);
+      return true;
+    }
+    if (typeof ensureDeferredBootScripts === 'function' && typeof window !== 'undefined' && window.__bootDeferredURL && !window.__bootDeferredJSLoaded) {
+      e.preventDefault();
+      const dir = focusChromeMatch.backwards ? -1 : 1;
+      ensureDeferredBootScripts().then(() => {
+        const ready = chromeOverlay || (typeof initChromeOverlay === 'function' ? initChromeOverlay() : null);
+        if (ready && !isDialogOpen()) ready.focusBar(dir);
+      }).catch(() => {});
+      return true;
+    }
+    return false;
   }
 
   function updateShortcutLabels() {
@@ -18627,35 +18679,7 @@ OUTPUT FORMAT:
     return JSON.stringify(payload);
   }
 
-  async function saveConfigPatch(patch) {
-    try {
-      if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
-    } catch (e) {}
-
-    if (window.backend && window.backend.saveConfig) {
-      if (backendConfigLoadFailed) {
-        showMessage(t('configNotSavedUnreadable'), 8000, { important: true });
-        return false;
-      }
-      try {
-        await window.backend.saveConfig(JSON.stringify(patch));
-        if (typeof recordSyncedBackendConfig === 'function') recordSyncedBackendConfig(config);
-      } catch (e) {
-        console.warn('Failed to save config patch to local file:', e);
-        const why = String((e && e.message) || e || '').replace(/\s+/g, ' ').replace(/^[^:]*[\u3040-\u30ff\u4e00-\u9fff][^:]*:\s*/, '').trim();
-        showMessage(t('configSaveFailed', { err: (why.length > 120 ? why.slice(0, 120) + '…' : why) || t('configSaveFailedUnknown') }), 9000, { important: true });
-        return false;
-      }
-    }
-    return true;
-  }
-
-  // Resolves true when config.json took the config (or there is no backend to write to), false when it did not. A failure is
-  // said here, in the status bar, every time - not only in the console - so no caller has to remember to (and none can show a
-  // "saved" that is not true). It never rejects.
-  async function savePersistentConfig() {
-    delete config.scrap_dir;
-    delete config.max_pipe_size_mb;
+  async function persistConfigPayload(payloadJson, warnMessage) {
     try {
       // The copy kept in this WebView's storage has no API keys or tokens: config.json (through
       // window.backend below, and read back by syncBackendConfig) is the only place they live.
@@ -18671,19 +18695,12 @@ OUTPUT FORMAT:
         return false;
       }
       try {
-        const payloadJson = typeof buildPersistentConfigPayload === 'function'
-          ? buildPersistentConfigPayload(config)
-          : null;
-        if (payloadJson) {
-          await window.backend.saveConfig(payloadJson);
-        } else {
-          await window.backend.saveConfig(JSON.stringify(config));
-        }
+        await window.backend.saveConfig(payloadJson);
         if (typeof recordSyncedBackendConfig === 'function') {
           recordSyncedBackendConfig(config);
         }
       } catch (e) {
-        console.warn('Failed to save config to local file:', e);
+        console.warn(warnMessage, e);
         // Go words its error in Japanese ("<sentence>: open C:\...\config.json: Access is denied."): keep what the system said, so the
         // English toast does not carry a Japanese sentence.
         const why = String((e && e.message) || e || '').replace(/\s+/g, ' ').replace(/^[^:]*[\u3040-\u30ff\u4e00-\u9fff][^:]*:\s*/, '').trim();
@@ -18692,6 +18709,21 @@ OUTPUT FORMAT:
       }
     }
     return true;
+  }
+
+  async function saveConfigPatch(patch) {
+    return persistConfigPayload(JSON.stringify(patch), 'Failed to save config patch to local file:');
+  }
+
+  // Resolves true when config.json took the config (or there is no backend to write to), false when it did not. A failure is
+  // said here, in the status bar, every time - not only in the console - so no caller has to remember to (and none can show a
+  // "saved" that is not true). It never rejects.
+  async function savePersistentConfig() {
+    delete config.scrap_dir;
+    delete config.max_pipe_size_mb;
+    const payloadJson = (typeof buildPersistentConfigPayload === 'function' && buildPersistentConfigPayload(config))
+      || JSON.stringify(config);
+    return persistConfigPayload(payloadJson, 'Failed to save config to local file:');
   }
 
   // Set when the backend's config.json could not be read at start-up (see syncBackendConfig).
@@ -19591,7 +19623,7 @@ OUTPUT FORMAT:
     if (!window.backend || !window.backend.processDroppedMedia) {
       const allRejected = rejected.concat(items.map((it) => it.file));
       if (allRejected.length === 1) {
-        showMessage(t('dropNotTextFile', { name: allRejected[0].name }), 4000);
+        showMessage(t('dropNotTextFile', { name: allRejected[0].name }), 4000, { important: true });
       } else if (allRejected.length > 1) {
         showMessage(t('dropNotTextFileMany', { count: allRejected.length }), 4000, { important: true });
       }
@@ -19773,7 +19805,7 @@ OUTPUT FORMAT:
       if (mediaBatch.length > 0) {
         openDroppedMediaBatch(mediaBatch, rejectedNonText); // in the background: the text files above are already open
       } else if (rejectedNonText.length === 1) {
-        showMessage(t('dropNotTextFile', { name: rejectedNonText[0].name }), 4000);
+        showMessage(t('dropNotTextFile', { name: rejectedNonText[0].name }), 4000, { important: true });
       } else if (rejectedNonText.length > 1) {
         showMessage(t('dropNotTextFileMany', { count: rejectedNonText.length }), 4000, { important: true });
       }
@@ -21010,6 +21042,7 @@ OUTPUT FORMAT:
     get currentInlinePromptContext(){return currentInlinePromptContext},set currentInlinePromptContext(v){currentInlinePromptContext=v},
     get lastInlineBarVoiceAt(){return lastInlineBarVoiceAt},set lastInlineBarVoiceAt(v){lastInlineBarVoiceAt=v},
     get askBarFade(){return askBarFade},set askBarFade(v){askBarFade=v},
+    get suspendedAskBarForFind(){return suspendedAskBarForFind},set suspendedAskBarForFind(v){suspendedAskBarForFind=v},
     get btnAiChoiceLite(){return btnAiChoiceLite},set btnAiChoiceLite(v){btnAiChoiceLite=v},
     get btnAiChoiceLiteCancel(){return btnAiChoiceLiteCancel},set btnAiChoiceLiteCancel(v){btnAiChoiceLiteCancel=v},
     get inlinePromptLiteStatus(){return inlinePromptLiteStatus},set inlinePromptLiteStatus(v){inlinePromptLiteStatus=v},
@@ -21915,19 +21948,23 @@ OUTPUT FORMAT:
     }
   }
 
+  async function reloadPluginAndRefreshHub(id, platform) {
+    dismissedPluginNotices.delete(id);
+    const res = await platform.pluginManager.reload(id, Date.now());
+    updatePluginStatusPill();
+    await refreshPluginsHub();
+    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
+    return res;
+  }
+
   async function approveAndReloadPlugin(pluginId, sha256, requestedPermissions) {
     const id = String(pluginId);
     const perms = Array.isArray(requestedPermissions) ? requestedPermissions : [];
     if (window.backend && typeof window.backend.approvePlugin === 'function') {
       await window.backend.approvePlugin(id, String(sha256 || ''), perms);
     }
-    dismissedPluginNotices.delete(id);
     const { platform } = await ensurePluginPlatform();
-    const res = await platform.pluginManager.reload(id, Date.now());
-    updatePluginStatusPill();
-    await refreshPluginsHub();
-    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
-    return res;
+    return reloadPluginAndRefreshHub(id, platform);
   }
 
   async function resetAndReloadPlugin(pluginId) {
@@ -21936,12 +21973,7 @@ OUTPUT FORMAT:
     if (typeof platform.pluginManager.resetBreaker === 'function') {
       platform.pluginManager.resetBreaker(id);
     }
-    dismissedPluginNotices.delete(id);
-    const res = await platform.pluginManager.reload(id, Date.now());
-    updatePluginStatusPill();
-    await refreshPluginsHub();
-    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
-    return res;
+    return reloadPluginAndRefreshHub(id, platform);
   }
 
   async function revokeAndUnloadPlugin(pluginId) {
@@ -21954,12 +21986,7 @@ OUTPUT FORMAT:
       platform.pluginManager.setDevMode(id, false);
     }
     platform.pluginManager.unload(id);
-    dismissedPluginNotices.delete(id);
-    const res = await platform.pluginManager.reload(id, Date.now());
-    updatePluginStatusPill();
-    await refreshPluginsHub();
-    announcePluginStatusUpdate(id, res, platform.pluginManager.getStatus());
-    return res;
+    return reloadPluginAndRefreshHub(id, platform);
   }
 
   async function setPluginDevModeFlag(pluginId, enabled) {

@@ -384,12 +384,19 @@ impl ExtRoots {
     }
 }
 
+const WINDOWS_APP_ORIGIN: &str = "https://app.syki.local";
+
 pub fn content_security_policy() -> &'static str {
-    "default-src 'self' https://app.syki.local; script-src 'self' https://app.syki.local; worker-src 'self' https://app.syki.local; style-src 'self' https://app.syki.local 'unsafe-inline'; img-src 'self' https://app.syki.local data: blob:; font-src 'self' https://app.syki.local data:; connect-src 'self' https://app.syki.local; object-src 'none'; frame-src 'self' https://app.syki.local; base-uri 'self';"
+    static CSP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    CSP.get_or_init(|| syki_core::webview_csp::content_security_policy(WINDOWS_APP_ORIGIN))
+        .as_str()
 }
 
 pub fn worker_content_security_policy() -> &'static str {
-    "default-src 'none'; script-src 'self' https://app.syki.local; connect-src 'none'; worker-src 'none'; object-src 'none';"
+    static WORKER_CSP: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    WORKER_CSP
+        .get_or_init(|| syki_core::webview_csp::worker_content_security_policy(WINDOWS_APP_ORIGIN))
+        .as_str()
 }
 
 pub fn is_immutable_virtual_asset(status: u16, rel_path: &str) -> bool {

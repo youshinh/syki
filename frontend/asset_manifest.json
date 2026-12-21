@@ -27,6 +27,7 @@
     "js/intent_router.js",
     "js/line_operations.js",
     "js/llm_error.js",
+    "js/local_model_controller.js",
     "js/markdown_editing.js",
     "js/mermaid_tone.js",
     "js/model_lifecycle.js",

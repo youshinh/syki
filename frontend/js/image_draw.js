@@ -1150,6 +1150,15 @@
         }
 
         const desiredNodes = [];
+        function finalizeSvgShape(el, s, fillVal) {
+          setAttr(el, 'stroke', s.stroke);
+          if (fillVal !== undefined) setAttr(el, 'fill', fillVal);
+          setAttr(el, 'stroke-width', s.strokeWidth);
+          clearTransform(el);
+          svgRefs.shapeEls[s.id] = [el];
+          svgRefs.shapeTypes[s.id] = s.type;
+          desiredNodes.push(el);
+        }
         for (let i = 0; i < state.shapes.length; i++) {
           const s = state.shapes[i];
           const fill = s.fill || 'transparent';
@@ -1184,13 +1193,7 @@
             setAttr(el, 'y', b.y);
             setAttr(el, 'width', b.w);
             setAttr(el, 'height', b.h);
-            setAttr(el, 'stroke', s.stroke);
-            setAttr(el, 'fill', fill);
-            setAttr(el, 'stroke-width', s.strokeWidth);
-            clearTransform(el);
-            svgRefs.shapeEls[s.id] = [el];
-            svgRefs.shapeTypes[s.id] = s.type;
-            desiredNodes.push(el);
+            finalizeSvgShape(el, s, fill);
           } else if (s.type === 'ellipse') {
             const b = getShapeBounds(s);
             const el = (existing && existing[0]) || svgEl('ellipse', {
@@ -1200,13 +1203,7 @@
             setAttr(el, 'cy', b.y + b.h / 2);
             setAttr(el, 'rx', Math.max(0.5, b.w / 2));
             setAttr(el, 'ry', Math.max(0.5, b.h / 2));
-            setAttr(el, 'stroke', s.stroke);
-            setAttr(el, 'fill', fill);
-            setAttr(el, 'stroke-width', s.strokeWidth);
-            clearTransform(el);
-            svgRefs.shapeEls[s.id] = [el];
-            svgRefs.shapeTypes[s.id] = s.type;
-            desiredNodes.push(el);
+            finalizeSvgShape(el, s, fill);
           } else if (s.type === 'line') {
             const el = (existing && existing[0]) || svgEl('line', {
               'data-shape-id': s.id,
@@ -1216,12 +1213,7 @@
             setAttr(el, 'y1', s.y1);
             setAttr(el, 'x2', s.x2);
             setAttr(el, 'y2', s.y2);
-            setAttr(el, 'stroke', s.stroke);
-            setAttr(el, 'stroke-width', s.strokeWidth);
-            clearTransform(el);
-            svgRefs.shapeEls[s.id] = [el];
-            svgRefs.shapeTypes[s.id] = s.type;
-            desiredNodes.push(el);
+            finalizeSvgShape(el, s);
           } else if (s.type === 'arrow') {
             const pts = computeBlockArrowPoints(s.x1, s.y1, s.x2, s.y2, s.strokeWidth);
             const el = (existing && existing[0]) || svgEl('polygon', {
@@ -1229,13 +1221,7 @@
               'stroke-linejoin': 'round'
             });
             setAttr(el, 'points', pts.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
-            setAttr(el, 'stroke', s.stroke);
-            setAttr(el, 'fill', fill);
-            setAttr(el, 'stroke-width', s.strokeWidth);
-            clearTransform(el);
-            svgRefs.shapeEls[s.id] = [el];
-            svgRefs.shapeTypes[s.id] = s.type;
-            desiredNodes.push(el);
+            finalizeSvgShape(el, s, fill);
           } else if (s.type === 'pen') {
             const el = (existing && existing[0]) || svgEl('polyline', {
               'data-shape-id': s.id,
@@ -1244,12 +1230,7 @@
               'stroke-linejoin': 'round'
             });
             setAttr(el, 'points', s.points.map(p => p[0].toFixed(1) + ',' + p[1].toFixed(1)).join(' '));
-            setAttr(el, 'stroke', s.stroke);
-            setAttr(el, 'stroke-width', s.strokeWidth);
-            clearTransform(el);
-            svgRefs.shapeEls[s.id] = [el];
-            svgRefs.shapeTypes[s.id] = s.type;
-            desiredNodes.push(el);
+            finalizeSvgShape(el, s);
           } else if (s.type === 'text') {
             const fs = s.fontSize || 18;
             const b = getShapeBounds(s);

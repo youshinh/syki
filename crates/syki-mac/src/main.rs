@@ -15,8 +15,10 @@ mod dialogs_mac;
 
 #[cfg(any(target_os = "macos", test))]
 mod security {
+    use std::sync::OnceLock;
+
     pub(crate) const SYKI_ORIGIN: &str = "syki://localhost";
-    pub(crate) const SVG_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; sandbox";
+    pub(crate) use syki_core::webview_csp::SVG_CONTENT_SECURITY_POLICY;
 
     /// Returns `true` only for URIs within the trusted `syki://localhost` origin.
     pub(crate) fn is_allowed_syki_uri(uri: &str) -> bool {
@@ -27,25 +29,16 @@ mod security {
     }
 
     pub(crate) fn content_security_policy() -> &'static str {
-        "default-src 'self' syki://localhost; script-src 'self' syki://localhost; worker-src 'self' syki://localhost; style-src 'self' syki://localhost 'unsafe-inline'; img-src 'self' syki://localhost data: blob:; font-src 'self' syki://localhost data:; connect-src 'self' syki://localhost; object-src 'none'; frame-src 'self' syki://localhost; base-uri 'self';"
+        static CSP: OnceLock<String> = OnceLock::new();
+        CSP.get_or_init(|| syki_core::webview_csp::content_security_policy(SYKI_ORIGIN))
+            .as_str()
     }
 
     pub(crate) fn worker_content_security_policy() -> &'static str {
-        "default-src 'none'; script-src 'self' syki://localhost; connect-src 'none'; worker-src 'none'; object-src 'none';"
-    }
-
-    fn is_worker_csp_script(route: &str, mime: &str) -> bool {
-        if route == "js/plugin_worker.js" || route == "js/plugin_rpc_codec.js" {
-            return true;
-        }
-        if route.starts_with("__ext/") {
-            let media_type = mime.split(';').next().unwrap_or("").trim();
-            return media_type.eq_ignore_ascii_case("application/javascript")
-                || media_type.eq_ignore_ascii_case("text/javascript")
-                || route.ends_with(".js")
-                || route.ends_with(".mjs");
-        }
-        false
+        static WORKER_CSP: OnceLock<String> = OnceLock::new();
+        WORKER_CSP
+            .get_or_init(|| syki_core::webview_csp::worker_content_security_policy(SYKI_ORIGIN))
+            .as_str()
     }
 
     pub(crate) fn csp_for_frontend_asset(rel_path: &str, mime: &str) -> Option<&'static str> {
@@ -62,7 +55,7 @@ mod security {
                 .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("svg"))
         {
             Some(SVG_CONTENT_SECURITY_POLICY)
-        } else if is_worker_csp_script(route, mime) {
+        } else if syki_core::webview_csp::is_worker_csp_script(route, mime) {
             Some(worker_content_security_policy())
         } else {
             None

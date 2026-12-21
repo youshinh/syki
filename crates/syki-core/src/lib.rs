@@ -25,7 +25,11 @@ pub mod semindex;
 #[cfg(feature = "full")]
 pub mod speech;
 pub mod storage;
+#[cfg(feature = "full")]
+pub mod ui_locale;
 pub mod voice_error;
+#[cfg(feature = "full")]
+pub mod webview_csp;
 
 /// Version reported by the CLI, the GUI banner and the `info` RPC.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");

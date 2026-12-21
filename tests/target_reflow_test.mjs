@@ -508,7 +508,7 @@ assert.match(
   'style.css .status-overflow-popover must bound min-width to min(240px, calc(100vw - 16px)) and max-width to min(320px, calc(100vw - 16px))'
 );
 
-// 21. Print modal dependent rules and .btn-primary:disabled live in modals.css in proper cascade order
+// 22. Print modal dependent rules and .btn-primary:disabled live in modals.css in proper cascade order
 {
   // Disabled primary button rules live in modals.css after .btn-primary:hover and reset hover text color
   const btnHoverIdx = cleanModals.search(/\.btn-primary:hover\s*\{/);
@@ -563,5 +563,32 @@ assert.match(
     'style.css must retain shared toggle switch rules for .status-ai-track'
   );
 }
+
+// 21. Pinned-tab horizontal clearance and wrapping for floating bars (.find-replace-bar and .inline-prompt-bar)
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*40px\)/s,
+  'panels.css must constrain .find-replace-bar max-width by var(--tab-open-w) when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-row,\s*body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.replace-row\s*\{[^}]*flex-wrap:\s*wrap/s,
+  'panels.css must enable flex-wrap: wrap on .find-row and .replace-row when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-input-wrap\s*\{[^}]*min-width:\s*0/s,
+  'panels.css must set min-width: 0 on .find-input-wrap when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*left:\s*calc\(var\(--tab-open-w\)\s*\+\s*8px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*16px\)/s,
+  'panels.css must offset .find-replace-bar by var(--tab-open-w) below 520px when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.inline-prompt-bar\s*\{[^}]*left:\s*var\(--tab-open-w\)[^}]*right:\s*0[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*32px\)\)/s,
+  'panels.css must offset and constrain .inline-prompt-bar by var(--tab-open-w) when tabs are pinned'
+);
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');
