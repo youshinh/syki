@@ -522,6 +522,73 @@ async function run() {
     backend.__dispose();
   }
 
+  // 13. host:trimMemory runs __sykiTrimMemory, awaits backend.trimMemory(), and always posts __host_trim_ack
+  {
+    const wv = makeMockWebView();
+    let resolveHook;
+    let resolveBackend;
+    const order = [];
+    const targetWindow = {
+      __sykiTrimMemory(payload) {
+        order.push(['hook', payload]);
+        return new Promise((resolve) => {
+          resolveHook = resolve;
+        });
+      },
+      backend: {
+        trimMemory() {
+          order.push(['backend']);
+          return new Promise((resolve) => {
+            resolveBackend = resolve;
+          });
+        }
+      }
+    };
+    const backend = createPostMessageBackendProxy({ webview: wv, targetWindow });
+
+    wv.emit({ topic: 'host:trimMemory', payload: {} });
+    assert.deepStrictEqual(order, [['hook', {}]]);
+    assert.deepStrictEqual(wv.sent, [], 'trim ack must not be sent before hook and backend trim complete');
+    resolveHook();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(order, [['hook', {}], ['backend']]);
+    assert.deepStrictEqual(wv.sent, [], 'trim ack must wait for backend.trimMemory()');
+    resolveBackend();
+    await new Promise((r) => setImmediate(r));
+    assert.deepStrictEqual(wv.sent, [{ __host_trim_ack: true }]);
+    backend.__dispose();
+
+    // Sync throw in __sykiTrimMemory still runs backend.trimMemory() and posts __host_trim_ack.
+    const wvThrow = makeMockWebView();
+    let backendCalledAfterThrow = false;
+    const backendThrow = createPostMessageBackendProxy({
+      webview: wvThrow,
+      targetWindow: {
+        __sykiTrimMemory() {
+          throw new Error('trim hook boom');
+        },
+        backend: {
+          trimMemory() {
+            backendCalledAfterThrow = true;
+            return Promise.reject(new Error('backend trim failed'));
+          }
+        }
+      }
+    });
+    wvThrow.emit({ topic: 'host:trimMemory', payload: {} });
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(backendCalledAfterThrow, true);
+    assert.deepStrictEqual(wvThrow.sent, [{ __host_trim_ack: true }]);
+    backendThrow.__dispose();
+
+    // Missing __sykiTrimMemory and missing backend still posts __host_trim_ack immediately.
+    const wvNoHook = makeMockWebView();
+    const backendNoHook = createPostMessageBackendProxy({ webview: wvNoHook, targetWindow: {} });
+    wvNoHook.emit({ topic: 'host:trimMemory', payload: {} });
+    assert.deepStrictEqual(wvNoHook.sent, [{ __host_trim_ack: true }]);
+    backendNoHook.__dispose();
+  }
+
 }
 
 run().catch((err) => {

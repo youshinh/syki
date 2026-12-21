@@ -114,6 +114,37 @@ fn attempt_write_and_rename(
     std::fs::rename(tmp_path, target).map_err(|err| (err, true))
 }
 
+/// One full streaming temp-copy-then-rename attempt. Both handles are closed
+/// before the rename so neither the source nor the temp file can trigger a
+/// Windows sharing violation.
+fn attempt_copy_and_rename(
+    src: &std::path::Path,
+    tmp_path: &std::path::Path,
+    target: &std::path::Path,
+    sync: bool,
+) -> Result<(), (std::io::Error, bool)> {
+    let mut src_file = std::fs::File::open(src).map_err(|err| (err, false))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut dst_file = options.open(tmp_path).map_err(|err| (err, false))?;
+
+    let copy_result = std::io::copy(&mut src_file, &mut dst_file).and_then(|_| {
+        if sync {
+            #[cfg(any(test, feature = "test-helpers"))]
+            record_sync_all();
+            dst_file.sync_all()
+        } else {
+            Ok(())
+        }
+    });
+    drop(src_file);
+    drop(dst_file);
+    if let Err(err) = copy_result {
+        return Err((err, false));
+    }
+    std::fs::rename(tmp_path, target).map_err(|err| (err, true))
+}
+
 fn write_atomic_bytes_with_options(
     path: &std::path::Path,
     data: &[u8],
@@ -133,6 +164,39 @@ fn write_atomic_bytes_with_options(
     loop {
         let tmp_path = temp_path_in(&parent, attempt);
         match attempt_write_and_rename(&tmp_path, path, data, sync, unix_mode) {
+            Ok(()) => return Ok(()),
+            Err((err, from_rename)) => {
+                let _ = std::fs::remove_file(&tmp_path);
+                let retryable = from_rename && is_transient_rename_failure(&err);
+                if retryable && attempt < RENAMED_RETRY_BACKOFF_MS.len() {
+                    std::thread::sleep(Duration::from_millis(RENAMED_RETRY_BACKOFF_MS[attempt]));
+                    attempt += 1;
+                    continue;
+                }
+                return Err(StorageError::Io(err));
+            }
+        }
+    }
+}
+
+/// Streams `src` to `dst` atomically: temp file in `dst`'s parent directory,
+/// `std::io::copy`, `sync_all()`, close, rename.
+///
+/// Parent directories of `dst` are created on demand, `src` is preserved,
+/// transient Windows rename failures are retried up to five times with a
+/// `[5, 10, 20, 40, 80]` ms backoff, and temp files are removed best-effort on
+/// error. Keeps heap usage bounded regardless of file size.
+pub fn copy_file_atomic(src: &std::path::Path, dst: &std::path::Path) -> Result<(), StorageError> {
+    let parent = match dst.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
+        _ => std::path::PathBuf::from("."),
+    };
+    std::fs::create_dir_all(&parent)?;
+
+    let mut attempt = 0_usize;
+    loop {
+        let tmp_path = temp_path_in(&parent, attempt);
+        match attempt_copy_and_rename(src, &tmp_path, dst, true) {
             Ok(()) => return Ok(()),
             Err((err, from_rename)) => {
                 let _ = std::fs::remove_file(&tmp_path);
@@ -380,5 +444,64 @@ mod tests {
             br#"{"token":"secret"}"#
         );
         assert_no_syki_tmp_leftovers(dir.path(), "temp files must not survive");
+    }
+
+    #[test]
+    fn copy_file_atomic_streams_bytes_preserves_source_and_cleans_up_on_failure() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src = dir.path().join("source.wav");
+        // Larger than std::io::copy's internal 8 KiB buffer to exercise multi-chunk streaming.
+        let payload: Vec<u8> = (0..(64 * 1024 + 137)).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &payload).expect("write source");
+
+        let dst = dir.path().join("nested").join("assets").join("voice.wav");
+        reset_sync_all_count();
+        copy_file_atomic(&src, &dst).expect("copy_file_atomic should succeed");
+        assert_eq!(
+            sync_all_count(),
+            1,
+            "copy_file_atomic must preserve sync_all() durability"
+        );
+        assert_eq!(std::fs::read(&dst).expect("read dst"), payload);
+        assert_eq!(
+            std::fs::read(&src).expect("source file must stay intact"),
+            payload
+        );
+        assert_no_syki_tmp_leftovers(
+            dst.parent().expect("dst parent"),
+            "successful copy must leave no temp files",
+        );
+
+        // Overwrite existing target atomically without leaving temp files.
+        let updated = b"updated-audio-bytes";
+        std::fs::write(&src, updated).expect("update source");
+        copy_file_atomic(&src, &dst).expect("overwrite copy should succeed");
+        assert_eq!(std::fs::read(&dst).expect("read updated dst"), updated);
+        assert_no_syki_tmp_leftovers(
+            dst.parent().expect("dst parent"),
+            "overwrite copy must leave no temp files",
+        );
+
+        // Rename onto a directory must fail cleanly, preserve source & dir, and remove temp files.
+        assert_blocked_dir_write_fails_cleanly(
+            dir.path(),
+            "blocked-copy-target",
+            |blocked| copy_file_atomic(&src, blocked),
+            "failed copy_file_atomic must clean its temp file",
+        );
+        assert_eq!(
+            std::fs::read(&src).expect("source must remain intact after failed copy"),
+            updated
+        );
+
+        // Missing source must fail cleanly without leaving temp files.
+        let missing_src = dir.path().join("does-not-exist.wav");
+        let err = copy_file_atomic(&missing_src, &dir.path().join("out.wav"))
+            .expect_err("missing source must fail");
+        assert!(matches!(err, StorageError::Io(_)));
+        assert_no_syki_tmp_leftovers(
+            dir.path(),
+            "missing source failure must leave no temp files",
+        );
     }
 }
