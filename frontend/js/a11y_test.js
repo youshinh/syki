@@ -3804,6 +3804,86 @@ console.log('a11y_test: all assertions passed');
           await mutualSandbox.openFindBar(false);
           assert.strictEqual(closeAskCalls, 1, 'openFindBar ignores null inlinePromptBar');
           assert.strictEqual(closeCliCalls, 1, 'openFindBar ignores null cliFilterBar');
+
+          // Typed Ask bar: openFindBar suspends (hides) it without closing or losing text,
+          // and closeFindBar restores it and focuses inlinePromptInput.
+          const closeFindStart = appSrc.indexOf('  function closeFindBar() {');
+          const closeFindEnd = appSrc.indexOf('  async function toggleReplaceRow() {', closeFindStart);
+          assert.ok(closeFindStart !== -1 && closeFindEnd !== -1, 'should locate closeFindBar in app.js');
+
+          const tAskBar = makeSimpleEl('inline-prompt-bar', []);
+          const tAskInput = makeSimpleEl('inline-prompt-input');
+          tAskInput.value = 'explain this';
+          const tFindBar = makeSimpleEl('find-replace-bar', ['hidden']);
+          const tReplaceRow = makeSimpleEl('replace-row', ['hidden']);
+          const tBtnToggle = makeSimpleEl('btn-toggle-replace', [], { 'aria-expanded': 'false', 'aria-controls': 'replace-row' });
+          const tFindInput = makeSimpleEl('find-input');
+          const tReplaceInput = makeSimpleEl('replace-input');
+          const tFocusOrder = [];
+          tFindInput.focus = function () { this.focused = true; tFocusOrder.push('findInput'); };
+          tAskInput.focus = function () { this.focused = true; tFocusOrder.push('askInput'); };
+          let tCloseAskCalls = 0;
+          let tFadeCancelCalls = 0;
+          let tFollowCalls = 0;
+          const typedSandbox = {
+            window: { FindReplaceEngine: {}, ScrapQuote: {} },
+            findBarEpoch: 0,
+            suspendedAskBarForFind: false,
+            findReplaceBar: tFindBar,
+            replaceRow: tReplaceRow,
+            btnToggleReplace: tBtnToggle,
+            findInput: tFindInput,
+            replaceInput: tReplaceInput,
+            previewPane: makeSimpleEl('preview-pane', ['hidden']),
+            inlinePromptBar: tAskBar,
+            inlinePromptInput: tAskInput,
+            currentInlinePromptContext: { tabId: 'tab-1', mode: 'ask' },
+            askBarFade: { isTyped: () => true, cancel: () => { tFadeCancelCalls++; } },
+            cliFilterBar: makeSimpleEl('cli-filter-bar', ['hidden']),
+            isPreviewMode: false,
+            findMatches: [],
+            findSearchedText: null,
+            currentMatchIndex: -1,
+            ensureFeature: async () => {},
+            ensureModalHydrated: async () => tFindBar,
+            bindFindReplaceBarOnce: () => {},
+            getSearchSeed: () => '',
+            togglePreview: async () => {},
+            syncFindScopeIndicator: () => {},
+            searchMatches: () => {},
+            cancelPendingSearch: () => {},
+            hideFindMark: () => {},
+            clearEditorFindHighlights: () => {},
+            clearPreviewFindHighlights: () => {},
+            clearFindCountError: () => {},
+            isPreviewFindActive: () => false,
+            getActiveEditor: () => ({ focus: () => { tFocusOrder.push('editor'); } }),
+            followAskBarToActiveTab: () => { tFollowCalls++; },
+            closeInlinePromptBar: () => { tCloseAskCalls++; tAskBar.classList.add('hidden'); },
+            closeCliFilterBar: () => {}
+          };
+          vm.runInNewContext(
+            appSrc.slice(syncFindStart, syncFindEnd) + '\n' +
+            appSrc.slice(closeFindStart, closeFindEnd) + '\n' +
+            'this.openFindBar = openFindBar;\nthis.closeFindBar = closeFindBar;',
+            typedSandbox
+          );
+
+          await typedSandbox.openFindBar(false);
+          assert.strictEqual(tCloseAskCalls, 0, 'openFindBar suspends typed Ask bar without calling closeInlinePromptBar');
+          assert.strictEqual(tFadeCancelCalls, 1, 'openFindBar cancels askBarFade while suspended');
+          assert.strictEqual(tAskBar.classList.contains('hidden'), true, 'typed Ask bar is hidden while Find is open (0 overlap)');
+          assert.strictEqual(tAskInput.value, 'explain this', 'typed Ask input text is preserved');
+          assert.strictEqual(typedSandbox.suspendedAskBarForFind, true, 'suspendedAskBarForFind is set');
+          assert.strictEqual(tFocusOrder[tFocusOrder.length - 1], 'findInput', 'Find input receives focus');
+
+          typedSandbox.closeFindBar();
+          assert.strictEqual(tFindBar.classList.contains('hidden'), true, 'Find bar is hidden after closeFindBar');
+          assert.strictEqual(tAskBar.classList.contains('hidden'), false, 'typed Ask bar is restored after closeFindBar');
+          assert.strictEqual(tAskInput.value, 'explain this', 'restored Ask bar retains typed text');
+          assert.strictEqual(typedSandbox.suspendedAskBarForFind, false, 'suspendedAskBarForFind is cleared after restore');
+          assert.strictEqual(tFollowCalls, 1, 'followAskBarToActiveTab runs on restore');
+          assert.strictEqual(tFocusOrder[tFocusOrder.length - 1], 'askInput', 'Ask input receives focus on restore');
         }
       }
 
