@@ -576,9 +576,13 @@ pub fn encode_base64(data: &[u8]) -> String {
     STANDARD.encode(data)
 }
 
-fn save_audio_to_temp(audio_b64: &str, mime_type: &str) -> Result<TempFileGuard, String> {
+fn save_audio_to_temp(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+) -> Result<TempFileGuard, String> {
     let bytes = decode_base64(audio_b64)?;
-    save_audio_bytes_to_temp(&bytes, mime_type)
+    save_audio_bytes_to_temp(data_dir, &bytes, mime_type)
 }
 
 pub fn save_audio_to_cache(
@@ -1523,7 +1527,7 @@ pub fn transcribe_audio_async(
 
         let res: Result<String, (String, String)> = if is_local {
             if no_cache {
-                save_audio_to_temp(&audio_b64, &mime_type)
+                save_audio_to_temp(&data_dir, &audio_b64, &mime_type)
                     .and_then(|guard| {
                         match transcribe_local_with_config(&data_dir, guard.path(), &cfg) {
                             Ok(t) => Ok(t),

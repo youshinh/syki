@@ -35,14 +35,14 @@ use syki_core::speech::validation::{
     validate_custom_model_url, validate_custom_model_url_with_code, validate_model_file_metadata,
     validate_safe_filename,
 };
-use syki_core::speech::voice_cache::{
-    audio_ext_for_mime, discard_voice_cache as shared_discard_voice_cache,
-    keep_voice_cache as shared_keep_voice_cache, list_voice_caches as shared_list_voice_caches,
-    resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
-    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
-};
 pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, voice_cache_dir, VoiceCacheEntry,
+};
+use syki_core::speech::voice_cache::{
+    discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    list_voice_caches as shared_list_voice_caches,
+    resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
+    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
 };
 use syki_core::storage::atomic::{copy_file_atomic, write_atomic_bytes};
 use syki_core::voice_error;
@@ -1854,9 +1854,13 @@ fn decode_audio_base64(audio_b64: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("base64 decode audio failed: {e}"))
 }
 
-fn save_audio_to_temp(audio_b64: &str, mime_type: &str) -> Result<TempFileGuard, String> {
+fn save_audio_to_temp(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+) -> Result<TempFileGuard, String> {
     let bytes = decode_audio_base64(audio_b64)?;
-    save_audio_bytes_to_temp(&bytes, mime_type)
+    save_audio_bytes_to_temp(data_dir, &bytes, mime_type)
 }
 
 pub fn save_audio_to_cache(
@@ -2344,21 +2348,12 @@ fn is_wav_bytes(bytes: &[u8]) -> bool {
 }
 
 fn transcode_compressed_to_wav_16k(
+    data_dir: &Path,
     audio_bytes: &[u8],
     mime_type: &str,
     timeout: Duration,
 ) -> Option<Vec<u8>> {
-    let ext = audio_ext_for_mime(mime_type);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let src_path = std::env::temp_dir().join(format!(
-        "syki_cloud_src_{}_{nanos}.{ext}",
-        std::process::id()
-    ));
-    std::fs::write(&src_path, audio_bytes).ok()?;
-    let src_guard = TempFileGuard::new(src_path);
+    let src_guard = save_audio_bytes_to_temp(data_dir, audio_bytes, mime_type).ok()?;
     let (wav_path, wav_guard) = ensure_wav_input_if_needed(src_guard.path(), timeout);
     let _wav_guard = wav_guard?;
     std::fs::read(&wav_path).ok()
@@ -2601,7 +2596,7 @@ fn transcribe_cloud_bytes(
     transcribe_cloud_bytes_with(
         audio_bytes,
         mime_type,
-        |bytes, mime| transcode_compressed_to_wav_16k(bytes, mime, ffmpeg_timeout),
+        |bytes, mime| transcode_compressed_to_wav_16k(data_dir, bytes, mime, ffmpeg_timeout),
         |bytes, mime| {
             let b64 = STANDARD.encode(bytes);
             transcribe_cloud_single(data_dir, &b64, mime, cfg)
@@ -2767,7 +2762,7 @@ fn transcribe_temp_local_with_fallback(
     mime_type: &str,
     cfg: &Value,
 ) -> TranscriptionOutcome {
-    let guard = match save_audio_to_temp(audio_b64, mime_type) {
+    let guard = match save_audio_to_temp(data_dir, audio_b64, mime_type) {
         Ok(g) => g,
         Err(e) => return TranscriptionOutcome::failure(e),
     };
@@ -4846,14 +4841,15 @@ mod tests {
         let work_dir = std::env::temp_dir().join(format!("syki-speech-timeout-{nanos}"));
         std::fs::create_dir_all(&work_dir).unwrap();
 
-        // 1) Hanging ffmpeg script writes a partial .tmp16k.wav then stalls; timeout cleans it up.
+        // 1) Hanging ffmpeg script writes a partial WAV to the isolated output path then stalls;
+        //    timeout cleans up both the partial file and its per-run directory.
         let audio_path = work_dir.join("clip.webm");
         std::fs::write(&audio_path, b"not-a-wav-file").unwrap();
-        let expected_tmp = audio_path.with_extension("tmp16k.wav");
+        let recorded_out = work_dir.join("recorded-out.txt");
         let fake_ffmpeg = work_dir.join("fake-ffmpeg.cmd");
         let script = format!(
-            "@echo off\r\necho partial > \"{}\"\r\nping -n 30 127.0.0.1 >nul 2>&1\r\n",
-            expected_tmp.to_string_lossy()
+            "@echo off\r\nfor %%A in (%*) do set \"OUT=%%~A\"\r\necho %OUT%> \"{}\"\r\necho partial > \"%OUT%\"\r\nping -n 30 127.0.0.1 >nul 2>&1\r\n",
+            recorded_out.to_string_lossy()
         );
         std::fs::write(&fake_ffmpeg, script).unwrap();
 
@@ -4869,9 +4865,15 @@ mod tests {
         );
         assert_eq!(resolved, audio_path);
         assert!(guard.is_none());
+        let recorded = std::fs::read_to_string(&recorded_out).unwrap();
+        let partial_out = PathBuf::from(recorded.trim());
         assert!(
-            !expected_tmp.exists(),
-            "timed-out ffmpeg must clean up partial .tmp16k.wav"
+            !partial_out.exists(),
+            "timed-out ffmpeg must clean up partial transcoded WAV"
+        );
+        assert!(
+            !partial_out.parent().unwrap().exists(),
+            "timed-out ffmpeg must clean up isolated work directory"
         );
 
         // 2) Hanging local STT subprocess terminates at timeout and releases LOCAL_STT_LOCK.
