@@ -2897,7 +2897,7 @@ fn append_edit_ledger_uses_cached_flag_updated_by_save_config() {
 
 #[test]
 fn rpc_err_coded_attaches_structured_code_in_result() {
-    let resp = rpc_err_coded(
+    let resp = RpcResponse::err_coded(
         "req-1",
         "FILE_READ_FAILED",
         "readFileByPath failed: not found",
