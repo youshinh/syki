@@ -200,7 +200,7 @@ test('updateLine: one sentence per state; idle depends on the start-up setting',
 test('buildDetailsText: version, OS, WebView, signing, settings and folders, in English, and nothing secret', () => {
   const s = AD.buildDetailsText(INFO, { userAgent: 'Mozilla/5.0 Edg/141.0', language: 'ja', checkAtStartup: false });
   assert.deepStrictEqual(s.trim().split('\n'), [
-    'syki::sok 1.10.5',
+    'syki 1.10.5',
     'Build: a8bfea5, 2026-09-30T05:12:34Z',
     'OS: Windows x64 (windows/amd64)',
     'WebView: Mozilla/5.0 Edg/141.0',
@@ -217,8 +217,8 @@ test('buildDetailsText: version, OS, WebView, signing, settings and folders, in 
   const mac = AD.buildDetailsText({ version: '1.10.5', os: 'darwin', arch: 'arm64', signing: 'adhoc-not-notarized' }, {});
   assert.ok(mac.includes('Signing: ad-hoc signed, not notarized (macOS)'));
   assert.ok(!mac.includes('Build:') && !mac.includes('Settings folder'), 'lines with no data are left out');
-  assert.strictEqual(AD.buildDetailsText(null, { version: '1.2.3' }), 'syki::sok 1.2.3\n', 'an old backend that has no AppInfo still gives the version');
-  assert.strictEqual(AD.buildDetailsText(null, null), 'syki::sok unknown\n');
+  assert.strictEqual(AD.buildDetailsText(null, { version: '1.2.3' }), 'syki 1.2.3\n', 'an old backend that has no AppInfo still gives the version');
+  assert.strictEqual(AD.buildDetailsText(null, null), 'syki unknown\n');
 });
 
 // ================================ the dialog ==========================================================
@@ -229,7 +229,7 @@ test('open: builds the version, updates, folders, license, links and the signing
   assert.ok(AD.isOpen());
   assert.strictEqual(doc.activeElement, doc.getElementById('about-done'));
   const t = text();
-  assert.ok(t.includes('syki::sok'));
+  assert.strictEqual(body().find((n) => n.hasClass('about-name')).textContent, 'syki');
   assert.ok(t.includes('Version 1.10.5'));
   assert.ok(t.includes('Windows x64'));
   assert.ok(t.includes('Build a8bfea5, 2026-09-30'), 'the build line has the day, not the time');
@@ -418,7 +418,7 @@ test('Copy details: puts the text on the clipboard, says so on the button for a 
   doc.getElementById('about-copy').click();
   await settle();
   assert.strictEqual(calls.copied.length, 1);
-  assert.ok(calls.copied[0].startsWith('syki::sok 1.10.5\n'));
+  assert.ok(calls.copied[0].startsWith('syki 1.10.5\n'));
   assert.ok(calls.copied[0].includes('WebView: Mozilla/5.0 Edg/141.0'));
   assert.ok(calls.copied[0].includes('Update check at start-up: on'));
   assert.strictEqual(doc.getElementById('about-copy').textContent, EN.aboutCopied);

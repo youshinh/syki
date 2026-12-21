@@ -21,7 +21,9 @@ async function expectLanguage(s, lang, where) {
       aiLabel: T.statAiLocal,
       aiTitle: T.statAiTitleLocal.replace('{model}', model),
       protocol: T.llmProtocolDetected.replace('{protocol}', T.providerOllama),
-      closeTitle: T.closeTabTitle
+      closeTitle: T.closeTabTitle.replace(/\{key:([^}]+)\}/g, function (_, sc) {
+        return typeof formatShortcutForDisplay === 'function' ? formatShortcutForDisplay(sc) : sc;
+      })
     };
   })()`);
   const got = await s.ev(`(function () {

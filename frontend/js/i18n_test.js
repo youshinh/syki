@@ -310,6 +310,79 @@ assert.ok(!I18N.ja.askUnknownCommand.includes('SKILL.md'), 'I18N.ja.askUnknownCo
   assert.equal(tFn('nonExistentTestKey', 'Caller fallback'), 'Caller fallback');
   assert.equal(tFn('nonExistentTestKey'), 'nonExistentTestKey');
   assert.equal(tFn('piiConfirmSummary', { masked: 3, total: 4 }), '3/4件を仮名化（外すとそのまま送信）');
+
+  // 5b. Verify t() resolves {key:...} tokens via formatShortcutForDisplay on macOS vs Windows/Linux
+  const fmtStart = appSrc.indexOf('  function formatShortcutForDisplay(shortcutStr) {');
+  const fmtEnd = appSrc.indexOf('\n  // A palette description', fmtStart);
+  assert.ok(fmtStart > 0 && fmtEnd > fmtStart, 'Expected formatShortcutForDisplay in frontend/js/app.js');
+  const fmtSrc = appSrc.slice(fmtStart, fmtEnd);
+
+  const SHORTCUT_KEYS = [
+    'saveFailedTabTitle',
+    'diskChangedUnsaved',
+    'diskConflictTabTitle',
+    'pasteHtmlMdLabel',
+    'pasteHtmlMdHint',
+    'pasteImageOcrLabel',
+    'pasteImageOcrHint',
+    'barVoiceHint',
+    'commandBarBadgeHint',
+    'askKeysHint',
+    'rewriteKeysHint',
+  ];
+  for (const lang of ['en', 'ja']) {
+    const tMac = vm.runInNewContext(
+      `const isMac = true;\nconst config = { general: { language: '${lang}' } };\n${source}\n${fmtSrc}\n${m[0]}\nt;`,
+      {}
+    );
+    const tWin = vm.runInNewContext(
+      `const isMac = false;\nconst config = { general: { language: '${lang}' } };\n${source}\n${fmtSrc}\n${m[0]}\nt;`,
+      {}
+    );
+    for (const key of SHORTCUT_KEYS) {
+      const params = key === 'diskChangedUnsaved' ? { title: 'note.md' } : undefined;
+      const macOut = tMac(key, params);
+      const winOut = tWin(key, params);
+      assert.ok(!macOut.includes('{key:'), `macOS ${lang}.${key} must not leave raw {key:...} token: ${macOut}`);
+      assert.ok(!winOut.includes('{key:'), `Win/Linux ${lang}.${key} must not leave raw {key:...} token: ${winOut}`);
+      assert.ok(!/(?:Ctrl|Alt)\+/.test(macOut), `macOS ${lang}.${key} must not show Ctrl+/Alt+: ${macOut}`);
+      assert.ok(/(?:Cmd|Option)\+/.test(macOut), `macOS ${lang}.${key} must show Cmd+/Option+: ${macOut}`);
+      assert.ok(/(?:Ctrl|Alt)\+/.test(winOut), `Win/Linux ${lang}.${key} must show Ctrl+/Alt+: ${winOut}`);
+      assert.ok(!/(?:Cmd|Option)\+/.test(winOut), `Win/Linux ${lang}.${key} must not show Cmd+/Option+: ${winOut}`);
+    }
+    // User-supplied params containing {key:...} must NOT be expanded as shortcut tokens
+    const literalOut = tMac('diskChangedUnsaved', { title: '{key:Ctrl+S}.md' });
+    assert.ok(literalOut.includes('{key:Ctrl+S}.md'), 'user param must not be expanded as a shortcut token');
+    assert.ok(literalOut.includes('Cmd+S'), 'template shortcut token must still expand on macOS');
+  }
+
+  // 5c. Verify updateApiKeyPlaceholders falls back to localized data-i18n-placeholder when mainKey is empty and isLocal is false
+  const settingsHelpSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
+  const updMatch = settingsHelpSrc.match(/function updateApiKeyPlaceholders\(\) \{[\s\S]*?\n  \}/);
+  assert.ok(updMatch, 'Expected function updateApiKeyPlaceholders() in frontend/js/deferred_settings_help.js');
+  for (const lang of ['en', 'ja']) {
+    const nodes = {
+      'cfg-api-key': { value: '' },
+      'cfg-base-url': { value: 'https://api.openai.com/v1' },
+      'cfg-vision-api-key': { placeholder: 'stale', getAttribute: (a) => (a === 'data-i18n-placeholder' ? 'visionApiKeyPlaceholder' : null) },
+      'cfg-image-api-key': { placeholder: 'stale', getAttribute: (a) => (a === 'data-i18n-placeholder' ? 'imageApiKeyPlaceholder' : null) },
+      'cfg-auto-api-key': { placeholder: 'stale', getAttribute: (a) => (a === 'data-i18n-placeholder' ? 'autoApiKeyPlaceholder' : null) },
+      'cfg-action-api-key': { placeholder: 'stale', getAttribute: (a) => (a === 'data-i18n-placeholder' ? 'actionApiKeyPlaceholder' : null) },
+      'cfg-semantic-api-key': { placeholder: 'stale', getAttribute: (a) => (a === 'data-i18n-placeholder' ? 'semanticApiKeyPlaceholder' : null) },
+    };
+    vm.runInNewContext(
+      `${updMatch[0]}\nupdateApiKeyPlaceholders();`,
+      {
+        document: { getElementById: (id) => nodes[id] || null },
+        t: (k) => (I18N[lang] && I18N[lang][k]) || k,
+      }
+    );
+    assert.equal(nodes['cfg-vision-api-key'].placeholder, I18N[lang].visionApiKeyPlaceholder);
+    assert.equal(nodes['cfg-image-api-key'].placeholder, I18N[lang].imageApiKeyPlaceholder);
+    assert.equal(nodes['cfg-auto-api-key'].placeholder, I18N[lang].autoApiKeyPlaceholder);
+    assert.equal(nodes['cfg-action-api-key'].placeholder, I18N[lang].actionApiKeyPlaceholder);
+    assert.equal(nodes['cfg-semantic-api-key'].placeholder, I18N[lang].semanticApiKeyPlaceholder);
+  }
 }
 
 // 6. Verify SykiI18n helpers exposed on globalThis in a blank sandbox (no window/document)

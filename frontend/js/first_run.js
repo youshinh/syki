@@ -69,9 +69,9 @@
     en: {
       title: 'Welcome',
       body: [
-        '# Welcome to syki::sok',
+        '# Welcome to syki',
         '',
-        'syki::sok is a plain Markdown notepad. This note is yours: edit it, or close it. It only appears once.',
+        'syki is a plain Markdown notepad. This note is yours: edit it, or close it. It only appears once.',
         '',
         '## Write',
         '',
@@ -82,7 +82,7 @@
         '## Ask the AI',
         '',
         '- Put the cursor on a line (or select some text) and press `{ask}`. Type what you want, for example "translate to English", then press Enter. The answer is written below.',
-        '- The AI needs a model. The first time you press `{ask}`, syki::sok lets you pick one: install the built-in `syki-lite` local model in one click, connect an existing Ollama server, or use a cloud API key. You can change it any time in Settings > {tabModel} (`{settings}`).',
+        '- The AI needs a model. The first time you press `{ask}`, syki lets you pick one: install the built-in `syki-lite` local model in one click, connect an existing Ollama server, or use a cloud API key. You can change it any time in Settings > {tabModel} (`{settings}`).',
         '',
         '## Find your way around',
         '',
@@ -101,9 +101,9 @@
     ja: {
       title: 'ようこそ',
       body: [
-        '# syki::sok へようこそ',
+        '# syki へようこそ',
         '',
-        'syki::sok は、Markdown で書くシンプルなメモ帳です。このノートは自由に編集でき、閉じても構いません。表示されるのは今回だけです。',
+        'syki は、Markdown で書くシンプルなメモ帳です。このノートは自由に編集でき、閉じても構いません。表示されるのは今回だけです。',
         '',
         '## 書く',
         '',
