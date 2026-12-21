@@ -9927,7 +9927,8 @@
 
     const isZen = document.body && document.body.classList.contains('zen-mode');
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen)));
+    const hasOpenModal = !!getTopOpenModal();
+    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen) || (hasOpenModal && !isQuiet)));
     const ownsFloatingToast = !!(floatingToast && !keepActiveProtectedToast && shouldFloat);
     const now = Date.now();
 
