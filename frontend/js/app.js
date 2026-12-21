@@ -1522,6 +1522,8 @@
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
     makeCliBarFade();
+    if (typeof bindTaskManagerPanelHydrator === 'function') bindTaskManagerPanelHydrator();
+    if (typeof bindStatusOverflowPopover === 'function') bindStatusOverflowPopover();
     if (typeof document !== 'undefined') {
       if (deferredMenusHydrated) {
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
@@ -1649,6 +1651,17 @@
     return promise;
   }
 
+  let boundTaskManagerInstance = null;
+  function bindTaskManagerPanelHydrator() {
+    if (typeof window === 'undefined' || !window.TaskManager || typeof window.TaskManager.setPanelHydrator !== 'function') {
+      return false;
+    }
+    if (boundTaskManagerInstance === window.TaskManager) return true;
+    window.TaskManager.setPanelHydrator(() => ensureModalHydrated('running-tasks-panel', 'partials/running-tasks-panel.html'));
+    boundTaskManagerInstance = window.TaskManager;
+    return true;
+  }
+
   const modalHydrationPromises = new Map();
   function ensureModalHydrated(modalId, partialPath, onHydrated, options) {
     const existing = document.getElementById(modalId);
@@ -1700,7 +1713,7 @@
   }
 
   if (window.TaskManager && typeof window.TaskManager.setPanelHydrator === 'function') {
-    window.TaskManager.setPanelHydrator(() => ensureModalHydrated('running-tasks-panel', 'partials/running-tasks-panel.html'));
+    bindTaskManagerPanelHydrator();
   }
 
 
@@ -17378,7 +17391,9 @@ OUTPUT FORMAT:
       else syncFloatingToastOffset();
     }
   }
-  if (statOverflowBtn && statusOverflowMenu) {
+  function bindStatusOverflowPopover() {
+    if (!statOverflowBtn || !statusOverflowMenu) return false;
+    if (statusOverflowController) return true;
     const positionStatusOverflow = () => {
       const vw = (typeof window !== 'undefined' && window.innerWidth)
         || (typeof document !== 'undefined' && document.documentElement && document.documentElement.clientWidth)
@@ -17428,7 +17443,11 @@ OUTPUT FORMAT:
         }).catch(() => {});
       }
     };
-    if (window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.bindPopover === 'function') {
+      const wasOpen = !statusOverflowMenu.classList.contains('hidden');
+      statOverflowBtn.onclick = null;
+      detachFallbackStatusOverflowResize();
+      if (wasOpen) statusOverflowMenu.classList.add('hidden');
       statusOverflowController = window.A11y.bindPopover({
         trigger: statOverflowBtn,
         popover: statusOverflowMenu,
@@ -17443,7 +17462,12 @@ OUTPUT FORMAT:
         },
         position: positionStatusOverflow
       });
-    } else {
+      if (wasOpen && statusOverflowController && typeof statusOverflowController.open === 'function') {
+        statusOverflowController.open();
+      }
+      return true;
+    }
+    if (!statOverflowBtn.onclick) {
       statOverflowBtn.onclick = (e) => {
         e.stopPropagation();
         const willOpen = statusOverflowMenu.classList.contains('hidden');
@@ -17464,7 +17488,9 @@ OUTPUT FORMAT:
         }
       };
     }
+    return false;
   }
+  bindStatusOverflowPopover();
 
   // External Agent / Slot config management removed for syki.
   let settingsModalController = null;
