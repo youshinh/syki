@@ -85,6 +85,7 @@ const WM_APP_CONTROLLER_READY: u32 = WM_APP + 9;
 const WM_APP_POST_WAKE: u32 = WM_APP + 10;
 const WM_APP_ENV_READY: u32 = WM_APP + 11;
 const WM_APP_HIDE_ACK: u32 = WM_APP + 12;
+const WM_APP_TRIM_ACK: u32 = WM_APP + 13;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -101,14 +102,33 @@ fn schedule_event_pump<F: FnOnce()>(event_pump_scheduled: &AtomicBool, post_wake
 fn enqueue_event_and_schedule<F: FnOnce()>(
     event_queue: &Mutex<VecDeque<String>>,
     event_pump_scheduled: &AtomicBool,
+    events_accepted: &AtomicBool,
     json: String,
     post_wake: F,
 ) {
+    if !events_accepted.load(Ordering::Acquire) {
+        return;
+    }
     {
         let mut q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+        if !events_accepted.load(Ordering::Acquire) {
+            return;
+        }
         q.push_back(json);
     }
     schedule_event_pump(event_pump_scheduled, post_wake);
+}
+
+fn purge_detached_event_queue(
+    event_queue: &Mutex<VecDeque<String>>,
+    event_pump_scheduled: &AtomicBool,
+    events_accepted: &AtomicBool,
+) {
+    let mut q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+    events_accepted.store(false, Ordering::Release);
+    q.clear();
+    q.shrink_to_fit();
+    event_pump_scheduled.store(false, Ordering::Release);
 }
 
 fn drain_event_queue_batch(
@@ -130,8 +150,13 @@ fn drain_event_queue_batch(
 fn clear_pump_scheduled_while_detached(
     event_queue: &Mutex<VecDeque<String>>,
     event_pump_scheduled: &AtomicBool,
+    preserve_events: bool,
 ) {
-    let _q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+    let mut q = event_queue.lock().unwrap_or_else(|e| e.into_inner());
+    if !preserve_events {
+        q.clear();
+        q.shrink_to_fit();
+    }
     event_pump_scheduled.store(false, Ordering::Release);
 }
 
@@ -157,6 +182,7 @@ const TIMER_CLOSE_COMMIT: usize = 4;
 const TIMER_DETACH_TRIM: usize = 5;
 const DETACH_TRIM_DELAY_MS: u32 = 250;
 const TIMER_HIDE_SUSPEND: usize = 6;
+const TIMER_PRE_SUSPEND_TRIM: usize = 7;
 
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
@@ -165,6 +191,8 @@ const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
 const MAX_CLOSE_COMMIT_MS: u32 = 1500;
 const DEFAULT_HIDE_COMMIT_MS: u32 = 1500;
 const MAX_HIDE_COMMIT_MS: u32 = 1500;
+const DEFAULT_PRE_SUSPEND_TRIM_MS: u32 = 200;
+const MAX_PRE_SUSPEND_TRIM_MS: u32 = 250;
 
 /// Outcome of requesting a graceful two-phase window close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +275,121 @@ fn parse_hide_ack_token(raw_json: &str) -> Option<u64> {
         return None;
     }
     Some(token)
+}
+
+fn is_trim_ack_message(raw_json: &str) -> bool {
+    if !raw_json.contains("__host_trim_ack") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(raw_json)
+        .ok()
+        .and_then(|v| v.get("__host_trim_ack").and_then(|flag| flag.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Outcome of requesting the pre-suspend memory trim handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreSuspendTrimDecision {
+    /// Window is closing; skip trimming and suspension.
+    IgnoreClosing,
+    /// A pre-suspend trim handshake is already in flight.
+    AlreadyPending,
+    /// Post `{"topic":"host:trimMemory","payload":{}}` and arm `TIMER_PRE_SUSPEND_TRIM`.
+    StartTrim,
+    /// No live ready frontend to trim (detached, unready, or already suspended); suspend immediately.
+    SuspendNow,
+}
+
+/// Bounded, idempotent state machine for the pre-suspend trim handshake.
+struct PreSuspendTrimHandshake {
+    pending: AtomicBool,
+    timeout_ms: u32,
+}
+
+impl PreSuspendTrimHandshake {
+    fn new(timeout_ms: u32) -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            timeout_ms: timeout_ms.clamp(50, MAX_PRE_SUSPEND_TRIM_MS),
+        }
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn begin(
+        &self,
+        is_closing: bool,
+        has_webview: bool,
+        frontend_ready: bool,
+        canvas_state: CanvasState,
+    ) -> PreSuspendTrimDecision {
+        if is_closing {
+            return PreSuspendTrimDecision::IgnoreClosing;
+        }
+        if !has_webview || !frontend_ready || canvas_state == CanvasState::Suspended {
+            return PreSuspendTrimDecision::SuspendNow;
+        }
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return PreSuspendTrimDecision::AlreadyPending;
+        }
+        PreSuspendTrimDecision::StartTrim
+    }
+
+    /// Consumes the pending trim handshake on either `__host_trim_ack` or fallback timer expiry.
+    /// Returns `true` only once per handshake.
+    fn complete(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// Cancels any pending pre-suspend trim handshake (e.g. on rapid activate or close).
+    fn cancel(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreSuspendTrimOutcome {
+    Ignored,
+    TrimStarted,
+    SuspendedImmediately,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pre_suspend_trim_step(
+    trim_handshake: &PreSuspendTrimHandshake,
+    is_closing: bool,
+    has_webview: bool,
+    frontend_ready: bool,
+    canvas_state: CanvasState,
+    on_post_trim: impl FnOnce() -> bool,
+    on_arm_trim_timer: impl FnOnce(u32),
+    on_suspend_now: impl FnOnce(),
+) -> PreSuspendTrimOutcome {
+    match trim_handshake.begin(is_closing, has_webview, frontend_ready, canvas_state) {
+        PreSuspendTrimDecision::IgnoreClosing | PreSuspendTrimDecision::AlreadyPending => {
+            PreSuspendTrimOutcome::Ignored
+        }
+        PreSuspendTrimDecision::SuspendNow => {
+            on_suspend_now();
+            PreSuspendTrimOutcome::SuspendedImmediately
+        }
+        PreSuspendTrimDecision::StartTrim => {
+            if !on_post_trim() {
+                if trim_handshake.complete() {
+                    on_suspend_now();
+                }
+                return PreSuspendTrimOutcome::SuspendedImmediately;
+            }
+            on_arm_trim_timer(trim_handshake.timeout_ms());
+            PreSuspendTrimOutcome::TrimStarted
+        }
+    }
 }
 
 /// Outcome of requesting a tray hide.
@@ -806,6 +949,18 @@ impl HostHandle {
         self.tray_resident.load(Ordering::Acquire)
     }
 
+    #[cfg(test)]
+    pub(crate) fn cached_session_preview(&self) -> (String, String) {
+        let cache = self
+            .reattach_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (
+            cache.boot_membrane.title.clone(),
+            cache.boot_membrane.content.clone(),
+        )
+    }
+
     fn post_win_cmd(&self, cmd: usize) {
         unsafe {
             let _ = PostMessageW(
@@ -1272,7 +1427,7 @@ fn spawn_rpc_workers(
     tx
 }
 
-/// Five-lane RPC worker pool: 4 persistent fast workers spawned upfront,
+/// Five-lane RPC worker pool: 4 fast workers spawned lazily on the first [`RpcLane::Fast`] call,
 /// 1 FIFO session persistence worker spawned lazily on the first [`RpcLane::Session`] call,
 /// 2 persistence I/O workers spawned lazily on the first [`RpcLane::Io`] call,
 /// 2 interactive search workers spawned lazily on the first [`RpcLane::Search`] call, and
@@ -1287,6 +1442,7 @@ struct RpcWorkerPool {
     lane_classifier: RpcLaneClassifier,
     event_queue: Arc<Mutex<VecDeque<String>>>,
     notify: Arc<dyn Fn() + Send + Sync>,
+    startup_t0: std::time::Instant,
 }
 
 impl RpcWorkerPool {
@@ -1296,14 +1452,8 @@ impl RpcWorkerPool {
         event_queue: Arc<Mutex<VecDeque<String>>>,
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
-        let fast_tx = spawn_rpc_workers(
-            FAST_RPC_WORKERS,
-            Arc::clone(&rpc_handler),
-            Arc::clone(&event_queue),
-            Arc::clone(&notify),
-        );
         Self {
-            fast_tx: Mutex::new(Some(fast_tx)),
+            fast_tx: Mutex::new(None),
             session_tx: Mutex::new(None),
             io_tx: Mutex::new(None),
             search_tx: Mutex::new(None),
@@ -1312,7 +1462,13 @@ impl RpcWorkerPool {
             lane_classifier,
             event_queue,
             notify,
+            startup_t0: std::time::Instant::now(),
         }
+    }
+
+    fn with_startup_t0(mut self, startup_t0: std::time::Instant) -> Self {
+        self.startup_t0 = startup_t0;
+        self
     }
 
     fn send_to_lane(&self, lane: RpcLane, raw_json: String) {
@@ -1320,12 +1476,17 @@ impl RpcWorkerPool {
             RpcLane::Fast => {
                 let mut slot = self.fast_tx.lock().unwrap_or_else(|e| e.into_inner());
                 let tx = slot.get_or_insert_with(|| {
-                    spawn_rpc_workers(
+                    let tx = spawn_rpc_workers(
                         FAST_RPC_WORKERS,
                         Arc::clone(&self.rpc_handler),
                         Arc::clone(&self.event_queue),
                         Arc::clone(&self.notify),
-                    )
+                    );
+                    write_perf_trace_event(
+                        "rpc_fast_pool_started",
+                        self.startup_t0.elapsed().as_secs_f64() * 1000.0,
+                    );
+                    tx
                 });
                 let _ = tx.send(raw_json);
             }
@@ -1843,6 +2004,7 @@ struct WindowState {
     debug: bool,
     event_queue: Arc<Mutex<VecDeque<String>>>,
     event_pump_scheduled: Arc<AtomicBool>,
+    events_accepted: Arc<AtomicBool>,
     canvas: RefCell<CanvasHostState>,
     webview_memory_low: Cell<bool>,
     hotkey_main: Arc<Mutex<String>>,
@@ -1854,6 +2016,7 @@ struct WindowState {
     detach_commit_ms: u32,
     close_handshake: CloseHandshake,
     hide_suspend: HideSuspendCoordinator,
+    pre_suspend_trim: PreSuspendTrimHandshake,
     detach_guard: Option<DetachGuard>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
     task_guard: ActiveTaskGuard,
@@ -2225,6 +2388,7 @@ fn spawn_async_reattach_cache_refresh(hwnd: HWND, state: &WindowState) {
     let tray_resident = Arc::clone(&state.tray_resident);
     let event_queue = Arc::clone(&state.event_queue);
     let event_pump_scheduled = Arc::clone(&state.event_pump_scheduled);
+    let events_accepted = Arc::clone(&state.events_accepted);
     let frontend_ready = Arc::clone(&state.frontend_ready);
     let hwnd_raw = hwnd.0 as isize;
     std::thread::spawn(move || {
@@ -2235,14 +2399,20 @@ fn spawn_async_reattach_cache_refresh(hwnd: HWND, state: &WindowState) {
                 payload: serde_json::json!({ "config": parsed_cfg }),
             };
             if let Ok(json) = serde_json::to_string(&ev) {
-                enqueue_event_and_schedule(&event_queue, &event_pump_scheduled, json, || unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut _)),
-                        WM_APP_PUSH_EVENT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                });
+                enqueue_event_and_schedule(
+                    &event_queue,
+                    &event_pump_scheduled,
+                    &events_accepted,
+                    json,
+                    || unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw as *mut _)),
+                            WM_APP_PUSH_EVENT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    },
+                );
             }
         }
         if outcome.boot_membrane_updated && !frontend_ready.is_ready() {
@@ -2752,6 +2922,7 @@ fn run_app_ready_reveal_and_flush(
     early_input: &RefCell<EarlyStartupInput>,
     event_queue: &Mutex<VecDeque<String>>,
     event_pump_scheduled: &AtomicBool,
+    events_accepted: &AtomicBool,
     on_reveal_and_focus: impl FnOnce(),
     on_post_event_pump: impl FnOnce(),
 ) -> bool {
@@ -2762,6 +2933,7 @@ fn run_app_ready_reveal_and_flush(
         enqueue_event_and_schedule(
             event_queue,
             event_pump_scheduled,
+            events_accepted,
             ev_json,
             on_post_event_pump,
         );
@@ -2782,6 +2954,7 @@ unsafe fn flush_early_startup_and_reveal(hwnd: HWND) {
         &st.early_input,
         &st.event_queue,
         &st.event_pump_scheduled,
+        &st.events_accepted,
         || {
             if let Some(ref ctrl) = ctrl_opt {
                 let _ = ctrl.SetIsVisible(true);
@@ -3344,6 +3517,7 @@ fn commit_hide_suspend(hwnd: HWND, state: &WindowState, t0: std::time::Instant) 
     }
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
     }
     state.canvas.borrow_mut().suspend();
     if state.webview.borrow().is_some() {
@@ -3365,6 +3539,31 @@ fn commit_hide_suspend(hwnd: HWND, state: &WindowState, t0: std::time::Instant) 
     }
 }
 
+fn begin_pre_suspend_trim(hwnd: HWND, state: &WindowState, t0: std::time::Instant) {
+    let wv_opt = state.webview.borrow().clone();
+    let canvas_state = state.canvas.borrow().state();
+    run_pre_suspend_trim_step(
+        &state.pre_suspend_trim,
+        state.close_handshake.is_closing(),
+        wv_opt.is_some(),
+        state.frontend_ready.is_ready(),
+        canvas_state,
+        || {
+            let Some(wv) = wv_opt.as_ref() else {
+                return false;
+            };
+            let trim_w = CoTaskMemPWSTR::from(r#"{"topic":"host:trimMemory","payload":{}}"#);
+            unsafe { wv.PostWebMessageAsJson(*trim_w.as_ref().as_pcwstr()) }.is_ok()
+        },
+        |timeout_ms| unsafe {
+            let _ = SetTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM, timeout_ms, None);
+        },
+        || {
+            commit_hide_suspend(hwnd, state, t0);
+        },
+    );
+}
+
 fn begin_hide_to_tray(hwnd: HWND, state: Option<&WindowState>) {
     let t0 = std::time::Instant::now();
     let Some(state) = state else {
@@ -3382,6 +3581,10 @@ fn begin_hide_to_tray(hwnd: HWND, state: Option<&WindowState>) {
     state.early_input.borrow_mut().clear();
     if let Some(ctrl) = state.controller.borrow().as_ref() {
         let _ = unsafe { ctrl.SetIsVisible(false) };
+    }
+    if state.pre_suspend_trim.is_pending() {
+        write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+        return;
     }
 
     let wv_opt = state.webview.borrow().clone();
@@ -3484,6 +3687,7 @@ fn run_graceful_close_step(
 fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     if let Some(st) = state {
         st.hide_suspend.cancel();
+        st.pre_suspend_trim.cancel();
         if !st.close_handshake.complete() {
             return;
         }
@@ -3491,6 +3695,7 @@ fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -3506,6 +3711,7 @@ fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
         return;
     };
 
+    st.pre_suspend_trim.cancel();
     let wv_opt = st.webview.borrow().clone();
     let wv3_opt = st.webview_3.borrow().clone();
     let wv19_opt = st.webview_19.borrow().clone();
@@ -3518,6 +3724,7 @@ fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
         &st.webview_memory_low,
         || unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+            let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
             let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
             let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
             let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -3686,33 +3893,6 @@ fn attach_webview_controller(
             spawn_fresh_preload(seed);
         }
     }
-    // Spawn persistent two-lane RPC worker pool ONCE per window, reusing across reattaches.
-    // Fast lane spawns 4 workers immediately; blocking lane spawns 4 workers lazily on first use.
-    {
-        let mut slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.is_none() {
-            let hwnd_for_msg = hwnd.0 as isize;
-            let scheduled_for_notify = Arc::clone(&state.event_pump_scheduled);
-            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-                schedule_event_pump(&scheduled_for_notify, || unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_for_msg as *mut _)),
-                        WM_APP_PUSH_EVENT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                });
-            });
-            let pool = Arc::new(RpcWorkerPool::new(
-                Arc::clone(&state.rpc_handler),
-                Arc::clone(&state.lane_classifier),
-                Arc::clone(&state.event_queue),
-                notify,
-            ));
-            *slot = Some(pool);
-        }
-    }
-
     write_perf_trace_event(
         "controller_create_started",
         state.startup_t0.elapsed().as_secs_f64() * 1000.0,
@@ -3773,12 +3953,34 @@ fn finish_attach_webview_controller(
         succeeded: false,
     };
     let mut rollback_guard = AttachRollbackGuard::new(state, controller);
+    // Lazily initialize the persistent five-lane RPC worker pool once per window,
+    // after CreateCoreWebView2Controller completes. All lanes (including fast) spawn
+    // OS threads lazily on first dispatch so reattach never blocks controller startup.
     let rpc_pool = {
-        let slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
-        Arc::clone(
-            slot.as_ref()
-                .expect("rpc_pool initialized before controller attach"),
-        )
+        let mut slot = state.rpc_pool.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(slot.get_or_insert_with(|| {
+            let hwnd_for_msg = hwnd.0 as isize;
+            let scheduled_for_notify = Arc::clone(&state.event_pump_scheduled);
+            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+                schedule_event_pump(&scheduled_for_notify, || unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd_for_msg as *mut _)),
+                        WM_APP_PUSH_EVENT,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
+                });
+            });
+            Arc::new(
+                RpcWorkerPool::new(
+                    Arc::clone(&state.rpc_handler),
+                    Arc::clone(&state.lane_classifier),
+                    Arc::clone(&state.event_queue),
+                    notify,
+                )
+                .with_startup_t0(state.startup_t0),
+            )
+        }))
     };
 
     unsafe {
@@ -4097,6 +4299,15 @@ fn finish_attach_webview_controller(
                         );
                         return Ok(());
                     }
+                    if is_trim_ack_message(&raw_json) {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                            WM_APP_TRIM_ACK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                        return Ok(());
+                    }
                     if raw_json.contains("\"__perf_trace\"") {
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
@@ -4193,6 +4404,7 @@ fn finish_attach_webview_controller(
 fn cancel_detach_timers(hwnd: HWND) {
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -4223,6 +4435,7 @@ fn reattach_detached_webview(hwnd: HWND, state: &WindowState) {
     if state.close_handshake.is_closing() {
         return;
     }
+    state.events_accepted.store(true, Ordering::Release);
     let env_opt = state.environment.borrow().clone();
     if let Some(env) = env_opt.as_ref() {
         crate::assets::prewarm_boot_assets();
@@ -4342,6 +4555,7 @@ extern "system" fn host_wnd_proc(
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
                 let wv_opt = state.webview.borrow().clone();
+                let has_webview = wv_opt.is_some();
                 let frontend_ready = state.frontend_ready.is_ready();
                 if let (Some(wv), true) = (wv_opt, frontend_ready) {
                     let (batch, has_more) = drain_event_queue_batch(
@@ -4360,9 +4574,12 @@ extern "system" fn host_wnd_proc(
                         }
                     }
                 } else {
+                    let preserve_events =
+                        has_webview || state.events_accepted.load(Ordering::Acquire);
                     clear_pump_scheduled_while_detached(
                         &state.event_queue,
                         &state.event_pump_scheduled,
+                        preserve_events,
                     );
                 }
             }
@@ -4565,6 +4782,7 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
                 state.hide_suspend.cancel();
+                state.pre_suspend_trim.cancel();
                 let prev_canvas = state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
@@ -4659,6 +4877,7 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
                 state.hide_suspend.cancel();
+                state.pre_suspend_trim.cancel();
                 let has_webview = state.webview.borrow().is_some();
                 let mut canvas = state.canvas.borrow_mut();
                 let action = run_ensure_attached_step(
@@ -4703,6 +4922,13 @@ extern "system" fn host_wnd_proc(
                     }
                     if !state.close_handshake.is_closing() && state.hide_suspend.complete_timeout()
                     {
+                        begin_pre_suspend_trim(hwnd, state, std::time::Instant::now());
+                    }
+                } else if w_param.0 == TIMER_PRE_SUSPEND_TRIM {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
+                    }
+                    if !state.close_handshake.is_closing() && state.pre_suspend_trim.complete() {
                         commit_hide_suspend(hwnd, state, std::time::Instant::now());
                     }
                 } else if w_param.0 == TIMER_IDLE_DETACH {
@@ -4784,8 +5010,10 @@ extern "system" fn host_wnd_proc(
                         || {
                             let detach_t0 = std::time::Instant::now();
                             state.hide_suspend.cancel();
+                            state.pre_suspend_trim.cancel();
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                                let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
                             }
                             state.preload.invalidate();
                             state.nav_ready.store(false, Ordering::Release);
@@ -4832,6 +5060,11 @@ extern "system" fn host_wnd_proc(
                             crate::quick_capture::evict_hidden_quick_capture_popup();
                             crate::assets::clear_asset_cache();
                             shutdown_host_worker_pools(&state.rpc_pool, &state.resource_pool);
+                            purge_detached_event_queue(
+                                &state.event_queue,
+                                &state.event_pump_scheduled,
+                                &state.events_accepted,
+                            );
                             invoke_detach_callback(&state.on_detach);
                             unsafe {
                                 let _ = SetTimer(
@@ -5042,6 +5275,16 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 let token = w_param.0 as u64;
                 if !state.close_handshake.is_closing() && state.hide_suspend.complete_ack(token) {
+                    begin_pre_suspend_trim(hwnd, state, std::time::Instant::now());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_TRIM_ACK => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if !state.close_handshake.is_closing() && state.pre_suspend_trim.complete() {
                     commit_hide_suspend(hwnd, state, std::time::Instant::now());
                 }
             }
@@ -5066,6 +5309,7 @@ extern "system" fn host_wnd_proc(
         WM_DESTROY => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
                 let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
                 let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                 let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -5078,6 +5322,11 @@ extern "system" fn host_wnd_proc(
                 unsafe {
                     let state = &*ptr;
                     state.preload.invalidate();
+                    purge_detached_event_queue(
+                        &state.event_queue,
+                        &state.event_pump_scheduled,
+                        &state.events_accepted,
+                    );
                     complete_and_clear_pending_resources(
                         &state.pending_resources,
                         &state.completed_resources,
@@ -5225,6 +5474,7 @@ pub fn run_webview_host_with_handle(
     let nav_ready = Arc::new(AtomicBool::new(false));
     let frontend_ready = Arc::new(FrontendReadySignal::new());
     let event_pump_scheduled = Arc::new(AtomicBool::new(false));
+    let events_accepted = Arc::new(AtomicBool::new(true));
     let startup_error: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
     let lane_classifier = lane_classifier.unwrap_or_else(|| Arc::new(classify_rpc_lane));
     let boxed_state = Box::new(WindowState {
@@ -5240,6 +5490,7 @@ pub fn run_webview_host_with_handle(
         debug: config.debug,
         event_queue: Arc::clone(&event_queue),
         event_pump_scheduled: Arc::clone(&event_pump_scheduled),
+        events_accepted: Arc::clone(&events_accepted),
         canvas: RefCell::new(CanvasHostState::new()),
         webview_memory_low: Cell::new(false),
         hotkey_main: Arc::clone(&hotkey_main),
@@ -5251,6 +5502,7 @@ pub fn run_webview_host_with_handle(
         detach_commit_ms,
         close_handshake: CloseHandshake::new(close_commit_ms),
         hide_suspend: HideSuspendCoordinator::new(hide_commit_ms),
+        pre_suspend_trim: PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS),
         detach_guard: Some(detach_guard_fn),
         on_detach: Arc::clone(&on_detach),
         task_guard,
@@ -5292,16 +5544,26 @@ pub fn run_webview_host_with_handle(
         let hwnd_raw = hwnd.0 as isize;
         let q_for_sender = Arc::clone(&event_queue);
         let scheduled_for_sender = Arc::clone(&event_pump_scheduled);
+        let accepted_for_sender = Arc::clone(&events_accepted);
         let sender: EventSender = Arc::new(move |ev: RpcEvent| {
+            if !accepted_for_sender.load(Ordering::Acquire) {
+                return;
+            }
             if let Ok(json) = serde_json::to_string(&ev) {
-                enqueue_event_and_schedule(&q_for_sender, &scheduled_for_sender, json, || unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_raw as *mut _)),
-                        WM_APP_PUSH_EVENT,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                });
+                enqueue_event_and_schedule(
+                    &q_for_sender,
+                    &scheduled_for_sender,
+                    &accepted_for_sender,
+                    json,
+                    || unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw as *mut _)),
+                            WM_APP_PUSH_EVENT,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                    },
+                );
             }
         });
         *event_sender_slot.borrow_mut() = Some(sender.clone());
@@ -6417,10 +6679,14 @@ mod tests {
         });
 
         let pool = RpcWorkerPool::new(handler, classifier, Arc::clone(&event_queue), notify);
-        assert!(pool.has_fast_pool());
+        assert!(
+            !pool.has_fast_pool(),
+            "fast lane must initialize lazily on first fast-lane RPC dispatch"
+        );
 
         // Populate all 5 lanes so every lane has active worker threads.
         for (id, method) in [
+            ("warm-fast", "mFast"),
             ("warm-session", "mSession"),
             ("warm-io", "mIo"),
             ("warm-search", "mSearch"),
@@ -6664,6 +6930,7 @@ mod tests {
 
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let scheduled = Arc::new(AtomicBool::new(false));
+        let events_accepted = Arc::new(AtomicBool::new(true));
         let wake_posts = Arc::new(AtomicUsize::new(0));
         let (wake_tx, wake_rx) = mpsc::channel::<()>();
         let wake_tx = Arc::new(Mutex::new(wake_tx));
@@ -6672,11 +6939,12 @@ mod tests {
         for p in 0..PRODUCERS {
             let q = Arc::clone(&event_queue);
             let sched = Arc::clone(&scheduled);
+            let accepted = Arc::clone(&events_accepted);
             let posts = Arc::clone(&wake_posts);
             let tx = Arc::clone(&wake_tx);
             handles.push(std::thread::spawn(move || {
                 for seq in 0..PER_PRODUCER {
-                    enqueue_event_and_schedule(&q, &sched, format!("{p}:{seq}"), || {
+                    enqueue_event_and_schedule(&q, &sched, &accepted, format!("{p}:{seq}"), || {
                         posts.fetch_add(1, Ordering::Relaxed);
                         let _ = tx.lock().unwrap().send(());
                     });
@@ -6738,38 +7006,184 @@ mod tests {
     }
 
     #[test]
-    fn detached_webview_preserves_queued_events_and_reschedules_on_attach() {
+    fn detached_webview_purges_stale_events_and_delivers_reattach_events() {
         use std::sync::atomic::AtomicUsize;
 
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let scheduled = Arc::new(AtomicBool::new(false));
+        let events_accepted = Arc::new(AtomicBool::new(true));
         let wake_posts = Arc::new(AtomicUsize::new(0));
 
-        for i in 0..5 {
-            enqueue_event_and_schedule(&event_queue, &scheduled, format!("ev-{i}"), || {
-                wake_posts.fetch_add(1, Ordering::Relaxed);
-            });
+        // 1. Pre-detach events accumulate while attached.
+        for i in 0..64 {
+            enqueue_event_and_schedule(
+                &event_queue,
+                &scheduled,
+                &events_accepted,
+                format!("stale-{i}"),
+                || {
+                    wake_posts.fetch_add(1, Ordering::Relaxed);
+                },
+            );
         }
         assert_eq!(wake_posts.load(Ordering::Relaxed), 1);
         assert!(scheduled.load(Ordering::Acquire));
+        let cap_before_detach = event_queue.lock().unwrap().capacity();
+        assert!(cap_before_detach >= 64);
 
-        // Simulate WM_APP_PUSH_EVENT arriving while WebView2 is detached (None).
-        clear_pump_scheduled_while_detached(&event_queue, &scheduled);
+        // 2. TIMER_DETACH_COMMIT purges event_queue, shrinks backing capacity,
+        //    clears event_pump_scheduled, and disables event acceptance.
+        purge_detached_event_queue(&event_queue, &scheduled, &events_accepted);
+        assert!(!events_accepted.load(Ordering::Acquire));
         assert!(!scheduled.load(Ordering::Acquire));
-        assert_eq!(event_queue.lock().unwrap().len(), 5);
+        {
+            let q = event_queue.lock().unwrap();
+            assert!(q.is_empty());
+            assert!(
+                q.capacity() < cap_before_detach,
+                "purge_detached_event_queue must shrink backing buffer (before={cap_before_detach}, after={})",
+                q.capacity()
+            );
+        }
 
-        // Simulate attach_webview_controller re-attaching WebView2 and rescheduling the pump.
+        // 3. Background events emitted while detached are dropped without growing event_queue
+        //    or posting WM_APP_PUSH_EVENT.
+        for i in 0..10 {
+            enqueue_event_and_schedule(
+                &event_queue,
+                &scheduled,
+                &events_accepted,
+                format!("detached-bg-{i}"),
+                || {
+                    wake_posts.fetch_add(1, Ordering::Relaxed);
+                },
+            );
+        }
+        assert_eq!(wake_posts.load(Ordering::Relaxed), 1);
+        assert!(!scheduled.load(Ordering::Acquire));
+        assert!(event_queue.lock().unwrap().is_empty());
+
+        // 4. Residual items (e.g. from an in-flight RPC worker completing after detach)
+        //    are drained by WM_APP_PUSH_EVENT when detached and not reattaching.
+        event_queue
+            .lock()
+            .unwrap()
+            .push_back("residual-rpc-reply".to_string());
+        scheduled.store(true, Ordering::Release);
+        clear_pump_scheduled_while_detached(&event_queue, &scheduled, false);
+        assert!(!scheduled.load(Ordering::Acquire));
+        assert!(event_queue.lock().unwrap().is_empty());
+
+        // 5. Reattach starts: re-enable event acceptance so wake-related events
+        //    (e.g. config:changed from spawn_async_reattach_cache_refresh) are preserved
+        //    until apply_preload_and_navigate reschedules WM_APP_PUSH_EVENT.
+        events_accepted.store(true, Ordering::Release);
+        enqueue_event_and_schedule(
+            &event_queue,
+            &scheduled,
+            &events_accepted,
+            r#"{"topic":"config:changed","payload":{"config":{}}}"#.to_string(),
+            || {
+                wake_posts.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        assert_eq!(wake_posts.load(Ordering::Relaxed), 2);
+        assert!(scheduled.load(Ordering::Acquire));
+
+        // WM_APP_PUSH_EVENT arrives before frontend_ready while reattach is in progress:
+        // preserve_events == true keeps the wake event and clears the scheduled flag.
+        clear_pump_scheduled_while_detached(&event_queue, &scheduled, true);
+        assert!(!scheduled.load(Ordering::Acquire));
+        assert_eq!(event_queue.lock().unwrap().len(), 1);
+
+        // apply_preload_and_navigate reschedules the pump and delivers only the wake event.
         reschedule_pump_if_nonempty(&event_queue, &scheduled, || {
             wake_posts.fetch_add(1, Ordering::Relaxed);
         });
-        assert_eq!(wake_posts.load(Ordering::Relaxed), 2);
+        assert_eq!(wake_posts.load(Ordering::Relaxed), 3);
         assert!(scheduled.load(Ordering::Acquire));
 
         let (batch, has_more) =
             drain_event_queue_batch(&event_queue, &scheduled, MAX_EVENTS_PER_PUMP_TICK);
         assert!(!has_more);
         assert!(!scheduled.load(Ordering::Acquire));
-        assert_eq!(batch, vec!["ev-0", "ev-1", "ev-2", "ev-3", "ev-4"]);
+        assert_eq!(
+            batch,
+            vec![r#"{"topic":"config:changed","payload":{"config":{}}}"#]
+        );
+    }
+
+    #[test]
+    fn perf_trace_records_controller_create_started_before_lazy_fast_rpc_pool() {
+        let _env_guard = PERF_TRACE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let trace_path =
+            std::env::temp_dir().join(format!("syki_rpc_lazy_trace_{}.jsonl", std::process::id()));
+        let _ = std::fs::remove_file(&trace_path);
+        let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
+        std::env::set_var("SYKI_PERF_TRACE_FILE", &trace_path);
+
+        let t0 = std::time::Instant::now();
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, notify_rx) = new_notify_channel();
+        let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+            Arc::new(|req: &RpcRequest| RpcResponse::ok(&req.id, serde_json::json!(true)));
+        let classifier: RpcLaneClassifier = Arc::new(|_| RpcLane::Fast);
+
+        // Simulate reattach: controller_create_started happens before RpcWorkerPool spawns fast workers.
+        write_perf_trace_event(
+            "controller_create_started",
+            t0.elapsed().as_secs_f64() * 1000.0,
+        );
+        let pool = RpcWorkerPool::new(handler, classifier, Arc::clone(&event_queue), notify)
+            .with_startup_t0(t0);
+        assert!(
+            !pool.has_fast_pool(),
+            "RpcWorkerPool::new must not eagerly spawn fast-lane threads"
+        );
+
+        // First fast-lane RPC triggers lazy thread creation and logs rpc_fast_pool_started.
+        pool.submit_raw(r#"{"id":"lazy-1","method":"uiReady","params":{}}"#);
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("lazy fast RPC should complete");
+        assert!(pool.has_fast_pool());
+        pool.shutdown();
+
+        match prev_trace {
+            Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
+            None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
+        }
+
+        let content = std::fs::read_to_string(&trace_path).expect("perf trace file written");
+        let _ = std::fs::remove_file(&trace_path);
+        let phases: Vec<(String, f64)> = content
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter_map(|v| {
+                Some((
+                    v.get("phase")?.as_str()?.to_string(),
+                    v.get("ms")?.as_f64()?,
+                ))
+            })
+            .collect();
+        let ctrl_idx = phases
+            .iter()
+            .position(|(p, _)| p == "controller_create_started")
+            .expect("controller_create_started recorded");
+        let rpc_idx = phases
+            .iter()
+            .position(|(p, _)| p == "rpc_fast_pool_started")
+            .expect("rpc_fast_pool_started recorded");
+        assert!(
+            ctrl_idx < rpc_idx,
+            "controller_create_started must precede rpc_fast_pool_started: {phases:?}"
+        );
+        assert!(
+            phases[ctrl_idx].1 <= phases[rpc_idx].1,
+            "controller_create_started timestamp must be <= rpc_fast_pool_started: {phases:?}"
+        );
     }
 
     #[test]
@@ -6822,16 +7236,23 @@ mod tests {
 
         let q_for_tx = Arc::clone(&after_q);
         let sched_for_tx = Arc::clone(&scheduled);
+        let accepted_for_tx = Arc::new(AtomicBool::new(true));
         let ev_count_for_tx = Arc::clone(&after_events);
         let post_count_for_tx = Arc::clone(&after_post_messages);
         let wake_for_tx = Arc::clone(&wake_tx);
         let sender: EventSender = Arc::new(move |ev: RpcEvent| {
             ev_count_for_tx.fetch_add(1, Ordering::Relaxed);
             if let Ok(json) = serde_json::to_string(&ev) {
-                enqueue_event_and_schedule(&q_for_tx, &sched_for_tx, json, || {
-                    post_count_for_tx.fetch_add(1, Ordering::Relaxed);
-                    let _ = wake_for_tx.lock().unwrap().send(());
-                });
+                enqueue_event_and_schedule(
+                    &q_for_tx,
+                    &sched_for_tx,
+                    &accepted_for_tx,
+                    json,
+                    || {
+                        post_count_for_tx.fetch_add(1, Ordering::Relaxed);
+                        let _ = wake_for_tx.lock().unwrap().send(());
+                    },
+                );
             }
         });
 
@@ -6991,7 +7412,14 @@ mod tests {
 
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let event_sched = Arc::new(AtomicBool::new(false));
-        enqueue_event_and_schedule(&event_queue, &event_sched, "{\"ok\":true}".into(), || {});
+        let events_accepted = AtomicBool::new(true);
+        enqueue_event_and_schedule(
+            &event_queue,
+            &event_sched,
+            &events_accepted,
+            "{\"ok\":true}".into(),
+            || {},
+        );
         let (events, _) =
             drain_event_queue_batch(&event_queue, &event_sched, MAX_EVENTS_PER_PUMP_TICK);
         assert_eq!(events.len(), 1);
@@ -8054,6 +8482,133 @@ mod tests {
     }
 
     #[test]
+    fn trim_ack_message_parser_recognizes_valid_ack_only() {
+        assert!(is_trim_ack_message(r#"{"__host_trim_ack":true}"#));
+        assert!(is_trim_ack_message(r#"{"__host_trim_ack":true,"token":3}"#));
+        assert!(!is_trim_ack_message(r#"{"__host_trim_ack":false}"#));
+        assert!(!is_trim_ack_message(r#"{"__host_close_ack":true}"#));
+        assert!(!is_trim_ack_message(
+            r#"{"id":"1","method":"trimMemory","params":{}}"#
+        ));
+        assert!(!is_trim_ack_message("{not-json"));
+    }
+
+    #[test]
+    fn pre_suspend_trim_handshake_handles_ack_timeout_and_rapid_activate_cancel() {
+        // 1) Hide starts pre-suspend trim handshake; __host_trim_ack triggers TrySuspend once.
+        let trim_hs = PreSuspendTrimHandshake::new(9999);
+        assert_eq!(
+            trim_hs.timeout_ms(),
+            MAX_PRE_SUSPEND_TRIM_MS,
+            "pre-suspend trim timeout must be bounded to <= 250 ms"
+        );
+        let events = RefCell::new(Vec::new());
+        let outcome = run_pre_suspend_trim_step(
+            &trim_hs,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || {
+                events.borrow_mut().push("post_trim");
+                true
+            },
+            |ms| {
+                assert_eq!(ms, MAX_PRE_SUSPEND_TRIM_MS);
+                events.borrow_mut().push("arm_trim_timer");
+            },
+            || events.borrow_mut().push("try_suspend"),
+        );
+        assert_eq!(outcome, PreSuspendTrimOutcome::TrimStarted);
+        assert!(trim_hs.is_pending());
+        assert_eq!(*events.borrow(), vec!["post_trim", "arm_trim_timer"]);
+
+        // Duplicate hide while trim is pending is ignored.
+        let dup = run_pre_suspend_trim_step(
+            &trim_hs,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || true,
+            |_| {},
+            || events.borrow_mut().push("dup_suspend"),
+        );
+        assert_eq!(dup, PreSuspendTrimOutcome::Ignored);
+
+        // First __host_trim_ack triggers TrySuspend once; duplicate ack or late timeout is ignored.
+        let mut suspend_calls = 0;
+        if trim_hs.complete() {
+            suspend_calls += 1;
+        }
+        if trim_hs.complete() {
+            suspend_calls += 1;
+        }
+        assert_eq!(suspend_calls, 1);
+        assert!(!trim_hs.is_pending());
+
+        // 2) Fallback timeout expiry triggers TrySuspend when renderer never acks.
+        let trim_hs2 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+        assert_eq!(trim_hs2.timeout_ms(), DEFAULT_PRE_SUSPEND_TRIM_MS);
+        let outcome2 = run_pre_suspend_trim_step(
+            &trim_hs2,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || true,
+            |_| {},
+            || panic!("must not suspend before ack or timeout"),
+        );
+        assert_eq!(outcome2, PreSuspendTrimOutcome::TrimStarted);
+        assert!(
+            trim_hs2.complete(),
+            "timeout expiry must complete handshake"
+        );
+        assert!(
+            !trim_hs2.complete(),
+            "late ack after timeout must be ignored"
+        );
+
+        // 3) Rapid activate cancels pending pre-suspend trim without calling TrySuspend.
+        let trim_hs3 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+        let outcome3 = run_pre_suspend_trim_step(
+            &trim_hs3,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || true,
+            |_| {},
+            || panic!("must not suspend immediately"),
+        );
+        assert_eq!(outcome3, PreSuspendTrimOutcome::TrimStarted);
+        assert!(trim_hs3.cancel(), "rapid activate must cancel pending trim");
+        assert!(!trim_hs3.is_pending());
+        assert!(
+            !trim_hs3.complete(),
+            "late __host_trim_ack or timer after activate must not suspend"
+        );
+
+        // 4) PostWebMessageAsJson failure falls back to immediate TrySuspend.
+        let trim_hs4 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+        let mut fallback_suspends = 0;
+        let outcome4 = run_pre_suspend_trim_step(
+            &trim_hs4,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || false,
+            |_| panic!("must not arm timer when post fails"),
+            || fallback_suspends += 1,
+        );
+        assert_eq!(outcome4, PreSuspendTrimOutcome::SuspendedImmediately);
+        assert_eq!(fallback_suspends, 1);
+        assert!(!trim_hs4.is_pending());
+    }
+
+    #[test]
     fn host_timer_ids_are_distinct_and_nonzero() {
         let ids = [
             TIMER_IDLE_DETACH,
@@ -8062,6 +8617,7 @@ mod tests {
             TIMER_CLOSE_COMMIT,
             TIMER_DETACH_TRIM,
             TIMER_HIDE_SUSPEND,
+            TIMER_PRE_SUSPEND_TRIM,
         ];
         for (i, &id) in ids.iter().enumerate() {
             assert_ne!(id, 0, "Win32 timer ID at index {i} must be non-zero");
@@ -8245,6 +8801,7 @@ mod tests {
         let early_input = RefCell::new(EarlyStartupInput::default());
         let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let event_pump_scheduled = AtomicBool::new(false);
+        let events_accepted = AtomicBool::new(true);
 
         // WM_APP_ACTIVATE reveals Win32 frame immediately and attaches WebView2 with visible = false.
         let gen = coord
@@ -8276,6 +8833,7 @@ mod tests {
             &early_input,
             &event_queue,
             &event_pump_scheduled,
+            &events_accepted,
             || reveal_and_focus_calls += 1,
             || pump_posts += 1,
         );
@@ -8301,6 +8859,7 @@ mod tests {
         let early_input = RefCell::new(EarlyStartupInput::default());
         let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let event_pump_scheduled = AtomicBool::new(false);
+        let events_accepted = AtomicBool::new(true);
 
         // 1. WM_APP_ENSURE_ATTACHED begins hidden attach; WM_APP_ACTIVATE arrives re-entrantly.
         let g_hidden = coord
@@ -8340,6 +8899,7 @@ mod tests {
             &early_input,
             &event_queue,
             &event_pump_scheduled,
+            &events_accepted,
             || reveal_calls += 1,
             || pump_posts += 1,
         );
@@ -8360,6 +8920,7 @@ mod tests {
         let stale_input = RefCell::new(EarlyStartupInput::default());
         let stale_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
         let stale_pump_scheduled = AtomicBool::new(false);
+        let stale_events_accepted = AtomicBool::new(true);
         for unit in "stale".encode_utf16() {
             stale_input.borrow_mut().push_utf16_unit(unit);
         }
@@ -8373,6 +8934,7 @@ mod tests {
             &stale_input,
             &stale_queue,
             &stale_pump_scheduled,
+            &stale_events_accepted,
             || stale_reveal_calls += 1,
             || stale_pump_posts += 1,
         );

@@ -111,6 +111,19 @@ pub enum SessionSaveDurability {
     FullSync,
 }
 
+type PendingBufferWrite<'a> = (&'a str, PathBuf, &'a str, Option<u64>);
+
+/// Outcome of [`SessionStore::save_delta_raw_with_durability_and_preview`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionDeltaSaveOutcome {
+    /// The incoming delta was stale (older `saveSeq` or `contentRev`) and aborted
+    /// before touching disk.
+    Stale,
+    /// The delta committed cleanly. `preview` holds `(title, content_prefix)` when
+    /// `preview_max_bytes` was requested and the manifest contains at least one tab.
+    Committed { preview: Option<(String, String)> },
+}
+
 #[derive(Default)]
 struct SessionStoreState {
     /// Highest committed `contentRev` per tab ID for monotonic buffer guards.
@@ -259,15 +272,12 @@ impl SessionStore {
         self.load_active_tab_preview_with_metadata(max_bytes).0
     }
 
-    /// Same as [`Self::load_active_tab_preview`], while also returning `std::fs::Metadata`
-    /// captured from the already-open `session.json` file handle so callers avoid an extra
-    /// path-based `stat` syscall on the UI thread.
-    pub fn load_active_tab_preview_with_metadata(
+    fn extract_active_tab_preview_from_manifest(
         &self,
+        manifest: &Value,
+        in_memory_buffers: Option<&[PendingBufferWrite<'_>]>,
         max_bytes: usize,
-    ) -> (Option<(String, String)>, Option<std::fs::Metadata>) {
-        use std::io::Read as _;
-
+    ) -> Option<(String, String)> {
         fn truncate_utf8_str(s: &str, max_bytes: usize) -> String {
             let mut end = max_bytes.min(s.len());
             while end > 0 && !s.is_char_boundary(end) {
@@ -297,29 +307,11 @@ impl SessionStore {
             }
         }
 
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let Ok(mut file) = std::fs::File::open(&self.path) else {
-            return (None, None);
-        };
-        let meta = file.metadata().ok();
-        let mut text = String::new();
-        if file.read_to_string(&mut text).is_err() {
-            return (None, meta);
-        }
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return (None, meta);
-        }
-        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
-            return (None, meta);
-        };
-        let Some(tabs) = parsed.get("tabs").and_then(Value::as_array) else {
-            return (None, meta);
-        };
+        let tabs = manifest.get("tabs").and_then(Value::as_array)?;
         if tabs.is_empty() {
-            return (None, meta);
+            return None;
         }
-        let active_id = parsed.get("activeTabId").and_then(|v| match v {
+        let active_id = manifest.get("activeTabId").and_then(|v| match v {
             Value::String(s) if !s.is_empty() => Some(s.clone()),
             Value::Number(n) => Some(n.to_string()),
             _ => None,
@@ -367,8 +359,20 @@ impl SessionStore {
             active_tab
                 .get("id")
                 .and_then(Value::as_str)
-                .and_then(|id| self.buffer_path_for_tab(id).ok())
-                .and_then(|p| read_utf8_file_prefix(&p, max_bytes))
+                .and_then(|id| {
+                    if let Some(in_mem) = in_memory_buffers.and_then(|writes| {
+                        writes
+                            .iter()
+                            .rev()
+                            .find(|(tab_id, _, _, _)| *tab_id == id)
+                            .map(|(_, _, content, _)| *content)
+                    }) {
+                        return Some(truncate_utf8_str(in_mem, max_bytes));
+                    }
+                    self.buffer_path_for_tab(id)
+                        .ok()
+                        .and_then(|p| read_utf8_file_prefix(&p, max_bytes))
+                })
                 .unwrap_or_default()
         } else if let Some(inline) = active_tab.get("content").and_then(Value::as_str) {
             truncate_utf8_str(inline, max_bytes)
@@ -378,7 +382,36 @@ impl SessionStore {
             String::new()
         };
 
-        (Some((title, content)), meta)
+        Some((title, content))
+    }
+
+    /// Same as [`Self::load_active_tab_preview`], while also returning `std::fs::Metadata`
+    /// captured from the already-open `session.json` file handle so callers avoid an extra
+    /// path-based `stat` syscall on the UI thread.
+    pub fn load_active_tab_preview_with_metadata(
+        &self,
+        max_bytes: usize,
+    ) -> (Option<(String, String)>, Option<std::fs::Metadata>) {
+        use std::io::Read as _;
+
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let Ok(mut file) = std::fs::File::open(&self.path) else {
+            return (None, None);
+        };
+        let meta = file.metadata().ok();
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_err() {
+            return (None, meta);
+        }
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return (None, meta);
+        }
+        let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
+            return (None, meta);
+        };
+        let preview = self.extract_active_tab_preview_from_manifest(&parsed, None, max_bytes);
+        (preview, meta)
     }
 
     /// Incremental delta save with explicit buffer durability:
@@ -392,6 +425,20 @@ impl SessionStore {
         delta_json: &str,
         durability: SessionSaveDurability,
     ) -> Result<(), StorageError> {
+        self.save_delta_raw_with_durability_and_preview(delta_json, durability, None)
+            .map(|_| ())
+    }
+
+    /// Same as [`Self::save_delta_raw_with_durability`], while reporting whether the delta
+    /// committed or aborted as stale, and optionally deriving the active-tab preview directly
+    /// from the parsed `manifest` and written `fresh_writes` buffers in memory without
+    /// re-reading `session.json` from disk.
+    pub fn save_delta_raw_with_durability_and_preview(
+        &self,
+        delta_json: &str,
+        durability: SessionSaveDurability,
+        preview_max_bytes: Option<usize>,
+    ) -> Result<SessionDeltaSaveOutcome, StorageError> {
         let root: Value = serde_json::from_str(delta_json)?;
         let root_obj = root
             .as_object()
@@ -548,7 +595,7 @@ impl SessionStore {
         // snapshot cannot write partial buffers, regress session.json, or sweep
         // live buffers created by newer deltas.
         if is_stale_seq || skipped_stale_buffer || manifest_has_stale_tab || removal_has_stale_tab {
-            return Ok(());
+            return Ok(SessionDeltaSaveOutcome::Stale);
         }
 
         // Step 1: Write every non-stale changed tab buffer atomically before updating manifest.
@@ -617,7 +664,11 @@ impl SessionStore {
             self.sweep_orphaned_buffers(&live_buffer_files);
         }
 
-        Ok(())
+        let preview = preview_max_bytes.and_then(|max_bytes| {
+            self.extract_active_tab_preview_from_manifest(manifest, Some(&fresh_writes), max_bytes)
+        });
+
+        Ok(SessionDeltaSaveOutcome::Committed { preview })
     }
 
     fn sweep_orphaned_buffers(&self, live_buffer_files: &HashSet<String>) {
@@ -1650,5 +1701,196 @@ mod tests {
         assert!(!store.buffers_dir().join("tab-1.txt").exists());
         assert!(!store.buffers_dir().join("tab-2.txt").exists());
         assert!(store.buffers_dir().join("fresh-1.txt").exists());
+    }
+
+    #[test]
+    fn save_delta_with_preview_matches_disk_load_and_skips_stale_deltas() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // 1. Active tab buffer written in this delta -> extracted in memory with UTF-8 boundary truncation.
+        let delta1 = json!({
+            "saveSeq": 2,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "first.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    },
+                    {
+                        "id": "tab-2",
+                        "title": "2026-12-17.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 2
+                    }
+                ]
+            },
+            "buffers": {
+                "tab-1": "Inactive tab body",
+                "tab-2": "起動速度2倍テスト\n2行目メモ"
+            },
+            "bufferRevs": { "tab-1": 1, "tab-2": 2 },
+            "removeBuffers": []
+        });
+        let outcome1 = store
+            .save_delta_raw_with_durability_and_preview(
+                &delta1.to_string(),
+                SessionSaveDurability::Autosave,
+                Some(7),
+            )
+            .expect("commit delta1");
+        assert_eq!(
+            outcome1,
+            SessionDeltaSaveOutcome::Committed {
+                preview: store.load_active_tab_preview(7),
+            }
+        );
+        assert_eq!(
+            outcome1,
+            SessionDeltaSaveOutcome::Committed {
+                preview: Some(("2026-12-17.md".to_string(), "起動".to_string())),
+            }
+        );
+
+        // 2. Stale delta (older saveSeq) aborts early and returns Stale.
+        let stale_seq = json!({
+            "saveSeq": 1,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "stale.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    }
+                ]
+            },
+            "buffers": { "tab-1": "stale body" },
+            "bufferRevs": { "tab-1": 1 },
+            "removeBuffers": []
+        });
+        let stale_outcome = store
+            .save_delta_raw_with_durability_and_preview(
+                &stale_seq.to_string(),
+                SessionSaveDurability::Autosave,
+                Some(1024),
+            )
+            .expect("stale delta returns Ok");
+        assert_eq!(stale_outcome, SessionDeltaSaveOutcome::Stale);
+
+        // 3. Stale delta (older contentRev) aborts early and returns Stale.
+        let stale_rev = json!({
+            "saveSeq": 3,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-2",
+                "tabs": [
+                    {
+                        "id": "tab-2",
+                        "title": "2026-12-17.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    }
+                ]
+            },
+            "buffers": { "tab-2": "regressed content" },
+            "bufferRevs": { "tab-2": 1 },
+            "removeBuffers": []
+        });
+        assert_eq!(
+            store
+                .save_delta_raw_with_durability_and_preview(
+                    &stale_rev.to_string(),
+                    SessionSaveDurability::Autosave,
+                    Some(1024),
+                )
+                .expect("stale rev returns Ok"),
+            SessionDeltaSaveOutcome::Stale
+        );
+
+        // 4. Switching activeTabId to an already-persisted buffer (not in fresh_writes) matches disk load.
+        let switch_tab = json!({
+            "saveSeq": 4,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    {
+                        "id": "tab-1",
+                        "title": "first.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 1
+                    },
+                    {
+                        "id": "tab-2",
+                        "title": "2026-12-17.md",
+                        "path": "",
+                        "isDirty": true,
+                        "hasBuffer": true,
+                        "contentRev": 2
+                    }
+                ]
+            },
+            "buffers": {},
+            "removeBuffers": []
+        });
+        let switched = store
+            .save_delta_raw_with_durability_and_preview(
+                &switch_tab.to_string(),
+                SessionSaveDurability::FullSync,
+                Some(1024),
+            )
+            .expect("switch active tab");
+        assert_eq!(
+            switched,
+            SessionDeltaSaveOutcome::Committed {
+                preview: store.load_active_tab_preview(1024),
+            }
+        );
+        assert_eq!(
+            switched,
+            SessionDeltaSaveOutcome::Committed {
+                preview: Some(("first.md".to_string(), "Inactive tab body".to_string())),
+            }
+        );
+
+        // 5. Empty tabs manifest commits with preview = None, matching load_active_tab_preview.
+        let empty_tabs = json!({
+            "saveSeq": 5,
+            "manifest": {
+                "version": 2,
+                "tabs": []
+            },
+            "buffers": {},
+            "removeBuffers": ["tab-1", "tab-2"]
+        });
+        let empty_outcome = store
+            .save_delta_raw_with_durability_and_preview(
+                &empty_tabs.to_string(),
+                SessionSaveDurability::Autosave,
+                Some(1024),
+            )
+            .expect("empty tabs commit");
+        assert_eq!(
+            empty_outcome,
+            SessionDeltaSaveOutcome::Committed { preview: None }
+        );
+        assert_eq!(store.load_active_tab_preview(1024), None);
     }
 }

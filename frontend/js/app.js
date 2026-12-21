@@ -2225,7 +2225,7 @@
     lastMemoryTrimScheduledAt = now;
     memoryTrimTimer = setTimeout(() => {
       memoryTrimTimer = null;
-      if (!document.hidden || isVoiceRecordingNow()) return;
+      if (isVoiceRecordingNow()) return;
       triggerMemoryTrimNow();
     }, delayMs);
   }
@@ -2233,8 +2233,11 @@
   let lastStatusText = null;
   let lastStatusCharCount = 0;
 
-  function triggerMemoryTrimNow() {
-    clearTimeout(memoryTrimTimer);
+  function triggerMemoryTrimNow(opts) {
+    if (memoryTrimTimer) {
+      clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
+    }
     if (isVoiceRecordingNow()) return;
     lastStatusText = null;
     if (typeof htmlPreviewImgCache !== 'undefined' && htmlPreviewImgCache.clear) {
@@ -2246,30 +2249,39 @@
     if (agentBridge && typeof agentBridge.trimIdleMemory === 'function') {
       agentBridge.trimIdleMemory();
     }
+    if (tabUndoHistory?.trimIdleMemory) {
+      tabUndoHistory.trimIdleMemory({
+        activeTabIds: [activeTabId, isSplitMode && secondaryViewMode === 'editor' ? secondaryTabId : 0].filter(Boolean)
+      });
+    }
     if (!isPreviewMode && typeof previewPane !== 'undefined' && previewPane && previewPane.childNodes && previewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
       clearHiddenPreviewPane(previewPane);
     }
     if ((!isSplitMode || secondaryViewMode !== 'preview') && typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.childNodes && secondaryPreviewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
       clearHiddenPreviewPane(secondaryPreviewPane);
     }
-    if (window.backend && window.backend.trimMemory) {
+    if (!(opts && opts.skipBackend) && window.backend && window.backend.trimMemory) {
       try {
         window.backend.trimMemory();
       } catch (_) {}
     }
   }
 
-  // Only schedule trimming when the window is actually hidden (tray/minimized), never on transient blur,
-  // and cancel immediately when returning so warm standby summon stays instant.
+  // Schedule hidden-window trim as a fallback and cancel pending timers on return
+  // so warm standby summon stays instant.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       scheduleMemoryTrim(60000);
-    } else {
+    } else if (memoryTrimTimer) {
       clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
     }
   });
   window.addEventListener('focus', () => {
-    clearTimeout(memoryTrimTimer);
+    if (memoryTrimTimer) {
+      clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
+    }
   });
 
   // Per-tab undo/redo history manager (js/tab_undo_history.js).
@@ -5634,6 +5646,7 @@
     if (typeof bindSecondaryVirtualGutter === 'function') bindSecondaryVirtualGutter();
     if (typeof bindSecondaryHeaderListeners === 'function') bindSecondaryHeaderListeners();
     if (typeof bindSecondaryOverflowAndResize === 'function') bindSecondaryOverflowAndResize();
+    if (typeof bindLayoutContainerScrollGuards === 'function') bindLayoutContainerScrollGuards(true);
     if (typeof applyFontSize === 'function' && typeof currentFontSize === 'number') {
       applyFontSize(currentFontSize, false);
     }
@@ -12120,8 +12133,9 @@
     triggerCursorAuraDebounced();
   });
   let layoutScrollContainers = null;
-  function getLayoutScrollContainers() {
-    if (!layoutScrollContainers) {
+  const boundLayoutScrollContainers = new WeakSet();
+  function getLayoutScrollContainers(refresh) {
+    if (refresh || !layoutScrollContainers) {
       const appRoot = typeof document !== 'undefined' && document.getElementById ? document.getElementById('app') : null;
       layoutScrollContainers = [
         appRoot,
@@ -12136,27 +12150,19 @@
     return layoutScrollContainers;
   }
 
-  function resetLayoutContainerScrolls() {
-    const containers = getLayoutScrollContainers();
+  function bindLayoutContainerScrollGuards(refresh) {
+    const containers = getLayoutScrollContainers(refresh);
     for (let i = 0; i < containers.length; i++) {
       const c = containers[i];
-      if (c.scrollTop !== 0) c.scrollTop = 0;
-      if (c.scrollLeft !== 0) c.scrollLeft = 0;
+      if (!c || typeof c.addEventListener !== 'function' || boundLayoutScrollContainers.has(c)) continue;
+      boundLayoutScrollContainers.add(c);
+      c.addEventListener('scroll', () => {
+        if (c.scrollTop !== 0) c.scrollTop = 0;
+        if (c.scrollLeft !== 0) c.scrollLeft = 0;
+      }, { passive: true });
     }
   }
-
-  let resetLayoutScrollsRafId = 0;
-  function scheduleResetLayoutContainerScrolls() {
-    if (resetLayoutScrollsRafId) return;
-    if (typeof requestAnimationFrame === 'function') {
-      resetLayoutScrollsRafId = requestAnimationFrame(() => {
-        resetLayoutScrollsRafId = 0;
-        resetLayoutContainerScrolls();
-      });
-    } else {
-      resetLayoutContainerScrolls();
-    }
-  }
+  bindLayoutContainerScrollGuards();
 
   editorEl.addEventListener('keyup', (e) => {
     if (isComposing) return;
@@ -12197,12 +12203,10 @@
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('select', () => {
-    resetLayoutContainerScrolls();
     scheduleUpdateStatusBar();
     triggerCursorAuraDebounced();
   });
   editorEl.addEventListener('scroll', () => {
-    scheduleResetLayoutContainerScrolls();
     const st = editorEl.scrollTop || 0;
     cachedPrimaryScrollTop = st;
     if (!editorEl.__sykiVirtualEditor) {
@@ -12303,7 +12307,6 @@
     });
 
     editorSecondary.addEventListener('scroll', () => {
-      scheduleResetLayoutContainerScrolls();
       const st = editorSecondary.scrollTop || 0;
       cachedSecondaryScrollTop = st;
       if (secondaryLineNumbers && !editorSecondary.__sykiVirtualEditor) {
@@ -12340,7 +12343,6 @@
 
     editorSecondary.addEventListener('keyup', (e) => {
       if (isComposing) return;
-      resetLayoutContainerScrolls();
       activePane = 'secondary';
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
@@ -12352,7 +12354,6 @@
     });
 
     editorSecondary.addEventListener('select', () => {
-      resetLayoutContainerScrolls();
       scheduleUpdateStatusBar();
       triggerCursorAuraDebounced();
     });
@@ -24361,7 +24362,10 @@ OUTPUT FORMAT:
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
-    if (initialTab) switchSettingsTab(initialTab);
+    if (initialTab) {
+      switchSettingsTab(initialTab);
+      if (ctrl && typeof ctrl.focusActiveTab === 'function') ctrl.focusActiveTab();
+    }
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
@@ -26777,6 +26781,7 @@ OUTPUT FORMAT:
   }
 
   window.__sykiBeforeQuit = flushSessionSaveSync;
+  window.__sykiTrimMemory = () => triggerMemoryTrimNow({ skipBackend: true });
 
   async function hydrateTabFromDisk(tab) {
     if (!tab || !tab.needsDiskHydration || !tab.path) return false;

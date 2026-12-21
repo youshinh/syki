@@ -535,13 +535,24 @@ fn semantic_index_cache_reuses_invalidates_and_evicts_on_trim() {
         2
     );
 
-    // 4. External file change invalidates cache and triggers reload on next search.
+    // 4. External generation swap invalidates cache and triggers reload on next search
+    // without mutating the live memory-mapped chunks.jsonl in-place (which Windows forbids).
     let index_dir = state.workspace.env.data_dir.join("semindex");
     let active = resolve_active_index_info(&index_dir).expect("active generation");
-    let chunks_path = active.chunks_path;
-    let mut raw_jsonl = std::fs::read_to_string(&chunks_path).unwrap();
+    let prev_gen_dir = active.dir.clone();
+    let ext_gen_id = "gen-external-refresh-test";
+    let ext_gen_dir = index_dir.join(ext_gen_id);
+    std::fs::create_dir_all(&ext_gen_dir).unwrap();
+    std::fs::copy(&active.vectors_path, ext_gen_dir.join("vectors.bin")).unwrap();
+    std::fs::copy(&active.manifest_path, ext_gen_dir.join("manifest.json")).unwrap();
+    let mut raw_jsonl = std::fs::read_to_string(&active.chunks_path).unwrap();
     raw_jsonl = raw_jsonl.replace("Quantum espresso", "External refreshed espresso");
-    std::fs::write(&chunks_path, raw_jsonl).unwrap();
+    std::fs::write(ext_gen_dir.join("chunks.jsonl"), raw_jsonl).unwrap();
+    std::fs::write(
+        index_dir.join("current.json"),
+        format!("{{\"version\":1,\"generation\":\"{ext_gen_id}\"}}"),
+    )
+    .unwrap();
 
     let hit4 = state.dispatch(&req("searchScrapsSemantic", json!(["Quantum espresso", 5])));
     assert!(hit4.ok);
@@ -557,10 +568,10 @@ fn semantic_index_cache_reuses_invalidates_and_evicts_on_trim() {
             .semantic_index_loads
             .load(Ordering::SeqCst),
         3,
-        "external chunks.jsonl modification must invalidate cache"
+        "external generation swap must invalidate cache"
     );
 
-    // 5. trimMemory evicts the cached MmapVectorIndex; next search reloads.
+    // 5. trimMemory evicts the cached MmapVectorIndex; superseded generation can be pruned cleanly and next search reloads.
     let trim = state.dispatch(&req("trimMemory", json!([])));
     assert!(trim.ok);
     assert!(
@@ -571,6 +582,15 @@ fn semantic_index_cache_reuses_invalidates_and_evicts_on_trim() {
             .unwrap()
             .is_none(),
         "trimMemory must evict cached MmapVectorIndex"
+    );
+    syki_core::semindex::prune_all_semantic_index_generations(&state.workspace.env.data_dir);
+    assert!(
+        !prev_gen_dir.exists(),
+        "evicted superseded generation directory must be pruned cleanly"
+    );
+    assert!(
+        ext_gen_dir.exists(),
+        "active generation directory must remain after prune"
     );
 
     let hit5 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));
@@ -2619,6 +2639,10 @@ fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         "setPluginDevMode",
         "approveProgram",
         "approvePty",
+        "installSendToShortcut",
+        "uninstallSendToShortcut",
+        "keepVoiceCache",
+        "discardVoiceCache",
     ];
     for method in disk_write_io_methods {
         assert_eq!(
@@ -4097,6 +4121,82 @@ fn fast_lane_concurrent_session_delta_saves_preserve_highest_rev() {
         format!("content-rev-{max_rev}")
     );
     assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn save_session_delta_updates_cached_preview_in_memory_and_ignores_stale_deltas() {
+    let (root, state) = temp_env("session-preview-in-memory");
+    let task_guard = host_lifecycle::ActiveTaskGuard::new();
+    let handle = HostHandle::new_for_test(Arc::new(|_| {}), task_guard);
+    state.set_host_handle(handle.clone());
+
+    let fresh_delta = json!({
+        "saveSeq": 2,
+        "manifest": {
+            "version": 2,
+            "activeTabId": "tab-active",
+            "tabs": [
+                {
+                    "id": "tab-active",
+                    "title": "fresh.md",
+                    "path": "",
+                    "isDirty": true,
+                    "hasBuffer": true,
+                    "contentRev": 2
+                }
+            ]
+        },
+        "buffers": { "tab-active": "latest body" },
+        "bufferRevs": { "tab-active": 2 },
+        "removeBuffers": []
+    });
+    let fresh_resp = state.dispatch(&req("saveSessionDelta", json!([fresh_delta.to_string()])));
+    assert!(
+        fresh_resp.ok,
+        "saveSessionDelta failed: {:?}",
+        fresh_resp.error
+    );
+    assert_eq!(
+        handle.cached_session_preview(),
+        ("fresh.md".to_string(), "latest body".to_string())
+    );
+
+    let stale_delta = json!({
+        "saveSeq": 1,
+        "manifest": {
+            "version": 2,
+            "activeTabId": "tab-active",
+            "tabs": [
+                {
+                    "id": "tab-active",
+                    "title": "stale.md",
+                    "path": "",
+                    "isDirty": true,
+                    "hasBuffer": true,
+                    "contentRev": 1
+                }
+            ]
+        },
+        "buffers": { "tab-active": "stale body" },
+        "bufferRevs": { "tab-active": 1 },
+        "removeBuffers": []
+    });
+    let stale_resp = state.dispatch(&req(
+        "saveSessionDeltaSync",
+        json!([stale_delta.to_string()]),
+    ));
+    assert!(
+        stale_resp.ok,
+        "stale saveSessionDeltaSync failed: {:?}",
+        stale_resp.error
+    );
+    // Stale delta must leave the cached boot-membrane preview untouched.
+    assert_eq!(
+        handle.cached_session_preview(),
+        ("fresh.md".to_string(), "latest body".to_string())
+    );
 
     let _ = std::fs::remove_dir_all(root);
 }

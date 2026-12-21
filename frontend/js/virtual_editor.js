@@ -1,15 +1,4 @@
 // syki::sok Custom Virtualized Editor Viewport
-// Replaces unvirtualized <textarea> rendering for #editor and #editor-secondary with:
-//   1. LineBuffer: in-memory line-array text model with O(log N) offset<->line/col mapping
-//      and O(changed lines) range mutations.
-//   2. Recycled DOM line pool: renders only viewport-visible lines + fixed overscan buffer,
-//      bounding DOM node count to O(visible lines) regardless of document length.
-//   3. Compatibility facade on the host element (#editor / #editor-secondary): value,
-//      selectionStart, selectionEnd, selectionDirection, setSelectionRange, setRangeText,
-//      select, scrollTop, scrollHeight, focus, blur, applyTransaction, getCharPixelCoords,
-//      and standard beforeinput / input / composition* / key / clipboard / mouse events.
-//   4. Hidden caret-anchored <textarea> input sink for native OS Japanese/CJK IME composition,
-//      clipboard integration, and screen-reader accessibility without allocating document shadow DOM.
 (function (global) {
   'use strict';
 
@@ -26,7 +15,6 @@
 
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
   const WIDE_CHARS = _tw.WIDE_CHARS;
-  // Non-global BMP regex avoids /gu overhead and lastIndex mutations on every hot-path line scan.
   const WIDE_CHARS_TEST = /[\u2E3A\u2E3B\uFB50-\uFDFF\uFE70-\uFEFF]/;
   const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
   const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
@@ -73,8 +61,6 @@
   }
 
   const SYNTAX_MARKER_RE = /[<\-!>`~]/;
-
-  // ---- In-memory LineBuffer -------------------------------------------------------------------
 
   class LineBuffer {
     constructor(initialText) {
@@ -197,8 +183,6 @@
       return start + clamp(col, 0, maxCol);
     }
 
-    // Mutates [start, end) with `rawReplacement` in O(changed lines).
-    // Returns { startLine, removedLineCount, insertedLineCount, normText }.
     replaceRange(start, end, rawReplacement) {
       const s = clamp(_floor(start), 0, this.totalLength);
       const e = clamp(_floor(end), s, this.totalLength);
@@ -231,7 +215,6 @@
         }
       }
 
-      // Splice in chunks if inserting huge line arrays to avoid V8 argument-count limits.
       if (newLines.length <= 10000) {
         this.lines.splice(startLC.line, removedLineCount, ...newLines);
       } else {
@@ -278,8 +261,6 @@
     }
   }
 
-  // ---- Canvas 2D text measurement (zero DOM layout) -------------------------------------------
-
   let _cachedPlatform = null;
   function resolvePlatform() {
     if (global && global.SykiPlatform) return global.SykiPlatform;
@@ -296,8 +277,6 @@
     }
     return null;
   }
-
-  // ---- Word boundary helpers ------------------------------------------------------------------
 
   function isWordChar(ch) {
     if (!ch) return false;
@@ -374,7 +353,6 @@
       this._readOnly = !!this.options.readOnly;
       this._placeholder = String(this.options.placeholder || '');
 
-      // IME composition state
       this._isComposing = false;
       this._compStart = 0;
       this._compEnd = 0;
@@ -385,7 +363,6 @@
       this._compDedupText = '';
       this._compDedupToken = 0;
 
-      // Bounded text-window mirror state synced into light-DOM inputEl
       this._mirrorStart = 0;
       this._mirrorEnd = 0;
       this._mirrorText = '';
@@ -393,7 +370,6 @@
       this._mirrorSelEnd = 0;
       this._mirrorSelDir = 'none';
 
-      // Cached layout metrics (refreshed on ResizeObserver / invalidateMetrics, never during render)
       this._metricsValid = false;
       this._lineHeight = DEFAULT_LINE_HEIGHT;
       this._fontSize = DEFAULT_FONT_SIZE;
@@ -407,7 +383,6 @@
       this._clientWidth = 0;
       this._clientHeight = 0;
 
-      // Soft-wrap row counts, prefix sums & lazy wrap-slice cache
       this._rows = null;         // Uint32Array | null (null => all lines are 1 visual row)
       this._rowOffsets = null;   // Int32Array | null (visual row index of start of each logical line)
       this._totalRows = this.buffer.getLineCount();
@@ -674,8 +649,6 @@
       const fs = cs ? (parseFloat(cs.fontSize) || DEFAULT_FONT_SIZE) : DEFAULT_FONT_SIZE;
       const lhRaw = cs && cs.lineHeight;
       const lhRawNum = (lhRaw && /px$/.test(lhRaw)) ? (parseFloat(lhRaw) || fs * 1.6) : (fs * 1.6);
-      // Blink quantizes fractional CSS line-heights (e.g. 14px * 1.6 = 22.4px) to 1/64px LayoutUnit.
-      // Matching this exact row pitch keeps #editor aligned with #line-numbers at line 1,500+.
       const lh = lhRawNum > 0 ? (_floor(lhRawNum * 64) / 64) : DEFAULT_LINE_HEIGHT;
       this._fontSize = fs;
       this._lineHeight = lh > 0 ? lh : DEFAULT_LINE_HEIGHT;
@@ -803,8 +776,6 @@
         }
       }
 
-      // Narrow width change (e.g., vertical scrollbar appearing: 1037 -> 1020px) on unchanged buffer:
-      // re-evaluate only lines that could plausibly wrap instead of rescanning all 80k short plain lines.
       if (
         meta &&
         meta.lineCount === lineCount &&
@@ -1232,7 +1203,6 @@
         return cached;
       }
 
-      // Prefer LineGutter's shared wrap-layout helper so VirtualEditor and LineGutter stay 100% synced.
       if (global.LineGutter && typeof global.LineGutter.wrapLine === 'function') {
         try {
           const sharedSegs = global.LineGutter.wrapLine(this.host, lineText, cw);
@@ -1251,7 +1221,6 @@
             return this._cacheWrapSlices(lineText, slices);
           }
         } catch (_) {
-          // Fall through to local fallback layout.
         }
       }
 
@@ -1278,7 +1247,6 @@
       while (i < len) {
         const code = lineText.charCodeAt(i);
 
-        // Whitespace (' ' or '\t'): preserved in pre-wrap; trailing spaces hang on current row.
         if (code === 32 || code === 9) {
           if (code === 32) {
             x += spaceW;
@@ -1289,7 +1257,6 @@
           continue;
         }
 
-        // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster with Kinsoku).
         let segEnd = i + (isSurrogatePairAt(lineText, i, len) ? 2 : 1);
         const firstCjk = isCjkCode(code);
         if (firstCjk) {
@@ -1327,7 +1294,6 @@
         if (segW <= limit) {
           x += segW;
         } else {
-          // Segment exceeds contentWidth -> break character-by-character (overflow-wrap: break-word).
           let j = i;
           while (j < segEnd) {
             const step = isSurrogatePairAt(lineText, j, segEnd) ? 2 : 1;
@@ -1432,7 +1398,6 @@
 
       this._readMetrics();
       this._syncRowLayout();
-      // Read scrollTop before spacer height write to avoid forcing a second synchronous layout per frame.
       this._getCachedScrollTop();
       this._flushSpacerHeight();
 
@@ -1465,9 +1430,6 @@
       const firstLine = _max(0, visFirstLine - OVERSCAN_LINES);
       const lastLine = _min(lineCount - 1, visLastLine + OVERSCAN_LINES);
 
-      // Keep horizontal padding aligned with host padding box and translate the lines container
-      // to the exact top of firstLine; children stack in normal block flow so soft-wrapped lines
-      // never overlap subsequent lines even on notes larger than LineGutter's MAX_CHARS.
       const padL = this._padLeft + 'px';
       const padR = this._padRight + 'px';
       if (this.linesEl._padL !== padL) {
@@ -1484,7 +1446,6 @@
         this.linesEl._lastY = containerY;
       }
 
-      // Release active line elements that scrolled outside [firstLine, lastLine] into free pool.
       let firstKeptIdx = -1;
       let lastKeptIdx = -1;
       this._activeLines.forEach((el, idx) => {
@@ -1600,7 +1561,6 @@
         el._linkSpans = null;
       }
 
-      // Placeholder visibility
       const showPlaceholder = this.buffer.totalLength === 0 && !this._isComposing && this._placeholder.length > 0;
       if (this.placeholderEl._shown !== showPlaceholder) {
         this.placeholderEl.style.display = showPlaceholder ? '' : 'none';
@@ -1614,7 +1574,6 @@
 
       this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
 
-      // Expose unified viewport state to gutter and external subscribers
       const vp = {
         firstLine: firstLine,
         lastLine: lastLine,
@@ -1646,8 +1605,6 @@
       const caretCoords = precomputedCoords || this.getCharPixelCoords(caretOffset);
       const lh = this._lineHeight;
 
-      // Anchor hidden textarea at caret for native OS IME candidate positioning
-      // using compositor-friendly transform and skipping redundant height writes.
       if (this.inputEl._lastLeft !== caretCoords.left || this.inputEl._lastTop !== caretCoords.top) {
         this.inputEl.style.transform = 'translate3d(' + caretCoords.left + 'px,' + caretCoords.top + 'px,0)';
         this.inputEl._lastLeft = caretCoords.left;
@@ -1658,7 +1615,6 @@
         this.inputEl._lastHeight = lh;
       }
 
-      // Caret visibility (shown when focused & collapsed selection & not composing)
       const showCaret = this._focused && this._selStart === this._selEnd && !this._isComposing && !this._disabled;
       if (this.caretEl._shown !== showCaret) {
         this.caretEl.style.display = showCaret ? '' : 'none';
@@ -1676,7 +1632,6 @@
         }
       }
 
-      // Selection highlight rectangles (one per covered visual row for visible lines)
       let selPoolIdx = 0;
       if (this._selStart !== this._selEnd) {
         const startLC = this.buffer.offsetToLineCol(this._selStart);
@@ -1765,7 +1720,6 @@
         const lastLineEndOffset = this.buffer.lineColToOffset(lastLine, this.buffer.getLine(lastLine).length);
         const maxRowsPerMatch = 60;
 
-        // Binary search for the first match whose end >= firstLineStartOffset (strictly > unless zero-length at start)
         let lo = 0;
         let hi = ranges.length;
         while (lo < hi) {
@@ -1827,8 +1781,6 @@
             const colA = l === startLC.line ? startLC.col : 0;
             const colB = l === endLC.line ? endLC.col : lineText.length;
 
-            // Prefer pixel-exact Range.getClientRects() against the already-rendered visible line node
-            // so soft-wrapped lines, CJK glyphs, tabs, and proportional fonts align to 0px.
             let usedDomRects = false;
             if (canUseRange && colB > colA) {
               const lineEl = this.findOverlay.resolveLineEl(this.viewport, l);
@@ -1959,8 +1911,6 @@
       }
     }
 
-    // ---- Lightweight Read Helpers (zero full-document string rebuild) -------------------------
-
     getLength() {
       return this.buffer.totalLength;
     }
@@ -2022,8 +1972,6 @@
       }
       return null;
     }
-
-    // ---- Atomic Transaction API ---------------------------------------------------------------
 
     applyTransaction(start, end, replacement, opts) {
       if (this._disabled || this._readOnly) return false;
@@ -2179,13 +2127,10 @@
       this.host.dispatchEvent(new Ev(type, { bubbles: !!bubbles }));
     }
 
-    // ---- Event Binding ------------------------------------------------------------------------
-
     _bindEvents() {
       const host = this.host;
       const inputEl = this.inputEl;
 
-      // Focus / Blur forwarding from hidden input sink -> host
       inputEl.addEventListener('focus', () => {
         this._focused = true;
         host.classList.add('syki-ve-focused');
@@ -2210,14 +2155,12 @@
         }
       });
 
-      // Scroll on host -> cache native scroll position and re-render visible lines
       host.addEventListener('scroll', () => {
         this._cachedScrollTop = this._getNativeScrollTop();
         this._scrollTopSynced = true;
         this.scheduleRender();
       }, { passive: true });
 
-      // IME composition lifecycle on inputEl (events bubble naturally to host!)
       inputEl.addEventListener('compositionstart', () => {
         this._syncInputMirror();
         this._isComposing = true;
@@ -2267,7 +2210,6 @@
         }
       });
 
-      // Raw input from inputEl (printable characters, IME fallbacks, OS dictation, & CDP Input.dispatchKeyEvent)
       inputEl.addEventListener('input', (e) => {
         if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
         if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -2312,7 +2254,6 @@
         });
       });
 
-      // Copy / Cut on inputEl
       inputEl.addEventListener('copy', (e) => {
         if (this._selStart === this._selEnd) return;
         if (e.clipboardData && typeof e.clipboardData.setData === 'function') {
@@ -2337,7 +2278,6 @@
         }
       });
 
-      // Default keydown & paste handlers attached on parent (bubble phase AFTER host's own listeners)
       const parent = host.parentElement || this.doc;
       if (parent && typeof parent.addEventListener === 'function') {
         this._onDefaultKeyDown = (e) => {
@@ -2366,7 +2306,6 @@
         parent.addEventListener('paste', this._onDefaultPaste);
       }
 
-      // Mouse pointer selection
       host.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         const offset = this._hitTestClient(e.clientX, e.clientY);
@@ -2430,7 +2369,6 @@
         this.win.addEventListener('blur', this._onWindowBlur);
       }
 
-      // ResizeObserver for metric invalidation
       if (typeof this.win.ResizeObserver === 'function') {
         this._ro = new this.win.ResizeObserver(() => {
           this.invalidateMetrics();
@@ -2573,14 +2511,12 @@
       const mod = !!(e.ctrlKey || e.metaKey);
       const shift = !!e.shiftKey;
 
-      // Ctrl+A: Select All
       if (mod && !e.altKey && (key === 'a' || key === 'A')) {
         e.preventDefault();
         this._setSelectionInternal(0, this.buffer.totalLength, 'forward');
         return;
       }
 
-      // Enter
       if (key === 'Enter' && !mod && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
@@ -2593,7 +2529,6 @@
         return;
       }
 
-      // Backspace
       if (key === 'Backspace' && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
@@ -2620,7 +2555,6 @@
         return;
       }
 
-      // Delete
       if (key === 'Delete' && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
@@ -2647,7 +2581,6 @@
         return;
       }
 
-      // Navigation keys
       if (
         key === 'ArrowLeft' || key === 'ArrowRight' ||
         key === 'ArrowUp' || key === 'ArrowDown' ||
@@ -2792,8 +2725,6 @@
         try { this.inputEl.focus(); } catch (__) {}
       }
     }
-
-    // ---- Compatibility Facade on #editor / #editor-secondary ----------------------------------
 
     _installFacade() {
       const self = this;
@@ -3061,8 +2992,6 @@
     }
   }
 
-  // ---- Mount API ------------------------------------------------------------------------------
-
   function mount(textareaEl) {
     if (!textareaEl) return null;
     if (textareaEl.__sykiVirtualEditor) return textareaEl;
@@ -3075,7 +3004,6 @@
     if (textareaEl.id) host.id = textareaEl.id;
     host.className = (textareaEl.className ? textareaEl.className + ' ' : '') + 'syki-ve';
 
-    // Copy non-ARIA host attributes from original <textarea>
     const hostCopyAttrs = ['data-i18n-placeholder', 'placeholder', 'spellcheck'];
     for (let i = 0; i < hostCopyAttrs.length; i++) {
       const attr = hostCopyAttrs[i];
@@ -3083,7 +3011,6 @@
       if (val !== null) host.setAttribute(attr, val);
     }
 
-    // Create lightweight light-DOM native <textarea> proxy (sole textbox role)
     const inputEl = doc.createElement('textarea');
     inputEl.className = 'syki-ve-input';
     inputEl.setAttribute('tabindex', '0');
@@ -3093,7 +3020,6 @@
     inputEl.setAttribute('autocapitalize', 'off');
     inputEl.setAttribute('aria-multiline', 'true');
 
-    // Copy ARIA relationships directly to the native light-DOM <textarea>
     const ariaCopyAttrs = ['aria-describedby', 'aria-label', 'aria-labelledby'];
     for (let i = 0; i < ariaCopyAttrs.length; i++) {
       const attr = ariaCopyAttrs[i];
@@ -3101,7 +3027,6 @@
       if (val !== null && val !== '') inputEl.setAttribute(attr, val);
     }
 
-    // Link existing <label for="id"> via aria-labelledby so i18n updates propagate automatically
     if (textareaEl.id && typeof doc.querySelector === 'function') {
       const label = doc.querySelector('label[for="' + textareaEl.id + '"]');
       if (label) {
@@ -3132,7 +3057,6 @@
       readOnly: readOnly
     });
 
-    // Keep placeholder and ARIA attribute mutations synced to the light-DOM inputEl
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
       if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {

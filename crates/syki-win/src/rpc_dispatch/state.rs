@@ -1896,7 +1896,11 @@ impl PlatformRpcHost for CoreState {
         self.record_authorized_note_dirs_from_session_json(raw);
     }
 
-    fn on_session_saved(&self) {
+    fn session_preview_max_bytes(&self) -> Option<usize> {
+        Some(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES)
+    }
+
+    fn on_session_saved(&self, preview: Option<(String, String)>) {
         let handle_opt = self
             .host_ui
             .host_handle
@@ -1904,10 +1908,6 @@ impl PlatformRpcHost for CoreState {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(h) = handle_opt {
-            let preview = self
-                .config_session
-                .session_store
-                .load_active_tab_preview(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
             h.update_cached_session_preview(preview, self.config_session.session_store.path());
         }
     }
