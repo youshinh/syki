@@ -14,7 +14,7 @@ function makeDeps() {
       t: (k) => k,
       getConfig: () => ({ semantic: { enabled: false }, general: {} }),
       escapeHtml: (s) => String(s),
-      showMessage: (msg) => events.push({ type: 'msg', msg }),
+      showMessage: (msg, ms, opts) => events.push({ type: 'msg', msg, ms, opts }),
       oneLineFailure: (e) => String(e),
       backendErrorCode: () => '',
       getActiveEditor: () => null,
@@ -1628,6 +1628,28 @@ test('close invokes optional deps.onClose hook after hiding #scraps-search-modal
     wb.close();
     assert.strictEqual(closeCalls, 1, 'onClose must be called when modal closes');
     assert.strictEqual(wasHiddenAtCallback, true, 'modal must already be hidden when onClose runs');
+  } finally {
+    if (prevWin === undefined) delete global.window;
+    else global.window = prevWin;
+  }
+});
+
+test('jumpToScrap read failures report showScrapReadError with { important: true }', async () => {
+  const { deps, events } = makeDeps();
+  deps.t = (k, p) => (p && p.message ? `${k}:${p.message}` : k);
+
+  const prevWin = global.window;
+  try {
+    global.window = Object.assign({}, prevWin || {}, {
+      backend: { readFileByPath: () => Promise.reject(new Error('EACCES: denied')) }
+    });
+    const wb = SykiSearchWorkbench.create(deps);
+    await wb.jumpToScrap('/scraps/locked.md', 'locked.md', 2);
+
+    const msgs = events.filter((e) => e.type === 'msg');
+    assert.strictEqual(msgs.length, 1);
+    assert.strictEqual(msgs[0].ms, 4000);
+    assert.deepStrictEqual(msgs[0].opts, { important: true });
   } finally {
     if (prevWin === undefined) delete global.window;
     else global.window = prevWin;

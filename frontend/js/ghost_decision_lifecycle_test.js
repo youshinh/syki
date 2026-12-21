@@ -11,20 +11,21 @@ const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.j
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 const MODAL_HTML = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
 const ModelLifecycle = require('./model_lifecycle.js');
+const LocalModelController = require('./local_model_controller.js');
 
 const I18N = loadI18n(__dirname);
 const makeT = (lang) => createTranslator(I18N, lang);
 
 const GHOST_AND_DECISION_SRC = extractSlice(
   APP_SRC,
-  '  let ghostInstallReqId = \'\';',
+  '  function formatGhostBytes(bytes) {',
   '  async function checkDiagramModelInstalled() {'
 );
 
 const LITE_INSTALL_SRC = extractSlice(
   APP_SRC,
-  '  async function startLiteInstallFromSettings() {',
-  '  window.__onLiteInstall = function'
+  '  let liteController = null;',
+  '  let diagramController = null;'
 );
 
 const { createMockNode } = require('../../tests/helpers/mock_dom.js');
@@ -107,6 +108,7 @@ function createHarness(opts = {}) {
   const win = {
     backend,
     ModelLifecycle,
+    LocalModelController,
     confirm: () => { throw new Error('window.confirm must not be called'); },
   };
 
@@ -146,7 +148,7 @@ function createHarness(opts = {}) {
   vm.createContext(sandbox);
   vm.runInContext(
     `${GHOST_AND_DECISION_SRC}\n${LITE_INSTALL_SRC}\n` +
-    `this.__exports = { applySykiGhostPreset, applySykiDecisionPreset, refreshGhostLocalUi, refreshDecisionLocalUi, startGhostInstall, executeRemoveGhost, bindGhostLocalButtons, bindDecisionLocalButtons, startLiteInstallFromSettings };`,
+    `this.__exports = { applySykiGhostPreset, applySykiDecisionPreset, refreshGhostLocalUi, refreshDecisionLocalUi, startGhostInstall, startDecisionInstall, executeRemoveGhost, bindGhostLocalButtons, bindDecisionLocalButtons, startLiteInstallFromSettings };`,
     sandbox
   );
 
@@ -485,6 +487,32 @@ function createHarness(opts = {}) {
     assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback status error'), 'status-fetch error falls back to statusEl when feedback is absent');
 
     console.log('PASS: single-region local model error routing and missing-feedback fallback');
+  }
+
+  // 10. Decision drift fixes: hide useBtn on install start, preserve canceled status, and consistent 171840224 fallback size
+  {
+    const h = createHarness({
+      getDecisionStatus: async () => ({ installed: false, installing: false, running: false }),
+    });
+    h.exports.bindDecisionLocalButtons();
+    await h.exports.refreshDecisionLocalUi();
+    assert.ok(h.elements.get('decision-local-status').textContent.includes('163.9 MB'), 'Decision not-installed fallback size uses 171840224 (163.9 MB)');
+
+    h.elements.get('btn-decision-use').hidden = false;
+    await h.exports.startDecisionInstall();
+    assert.strictEqual(h.elements.get('btn-decision-use').hidden, true, 'startDecisionInstall hides btn-decision-use');
+
+    await h.window.__onDecisionInstall('', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(
+      h.elements.get('decision-local-status').textContent,
+      I18N.en.localDownloadCanceled,
+      '__onDecisionInstall canceled preserves localized canceled status'
+    );
+
+    h.elements.get('btn-decision-remove').click();
+    const promptEl = findByClass(h.elements.get('decision-local-feedback'), 'model-remove-confirm-msg');
+    assert.ok(promptEl && promptEl.textContent.includes('163.9 MB'), 'Decision remove confirm fallback size uses 171840224 (163.9 MB)');
+    console.log('PASS: Decision drift fixes (useBtn hide, cancel preserveStatus, 171840224 fallback size)');
   }
 
   console.log('All ghost_decision_lifecycle tests passed.');

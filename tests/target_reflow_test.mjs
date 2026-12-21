@@ -508,4 +508,87 @@ assert.match(
   'style.css .status-overflow-popover must bound min-width to min(240px, calc(100vw - 16px)) and max-width to min(320px, calc(100vw - 16px))'
 );
 
+// 22. Print modal dependent rules and .btn-primary:disabled live in modals.css in proper cascade order
+{
+  // Disabled primary button rules live in modals.css after .btn-primary:hover and reset hover text color
+  const btnHoverIdx = cleanModals.search(/\.btn-primary:hover\s*\{/);
+  const btnDisabledIdx = cleanModals.search(/\.btn-primary:disabled\s*\{/);
+  const btnDisabledHoverIdx = cleanModals.search(/\.btn-primary:disabled:hover\s*\{/);
+  assert.ok(btnHoverIdx >= 0 && btnDisabledIdx > btnHoverIdx, 'modals.css must define .btn-primary:disabled after .btn-primary:hover');
+  assert.ok(btnDisabledHoverIdx > btnDisabledIdx, 'modals.css must define .btn-primary:disabled:hover after .btn-primary:disabled');
+  assert.match(
+    cleanModals,
+    /\.btn-primary:disabled:hover\s*\{[^}]*background:\s*var\(--accent-color\)[^}]*color:\s*var\(--text-on-accent\)/s,
+    'modals.css .btn-primary:disabled:hover must keep background: var(--accent-color) and color: var(--text-on-accent)'
+  );
+  assert.ok(!/\.btn-primary:disabled\b/.test(cleanStyle), 'style.css must not retain orphaned .btn-primary:disabled rules');
+
+  // .print-footer must come after .modal-footer in modals.css so justify-content: flex-start wins
+  const modalFooterIdx = cleanModals.search(/(?:^|\n)\.modal-footer\s*\{/);
+  const printFooterIdx = cleanModals.search(/(?:^|\n)\.print-footer\s*\{/);
+  assert.ok(modalFooterIdx >= 0 && printFooterIdx > modalFooterIdx, 'modals.css must define .print-footer after .modal-footer');
+  assert.match(
+    cleanModals,
+    /\.print-footer\s*\{[^}]*justify-content:\s*flex-start/s,
+    'modals.css .print-footer must set justify-content: flex-start'
+  );
+  assert.match(
+    cleanModals,
+    /\.print-spacer\s*\{[^}]*flex:\s*1/s,
+    'modals.css .print-spacer must set flex: 1'
+  );
+
+  // @media (max-width: 760px) Print layout must come after .print-side in modals.css
+  const printSideIdx = cleanModals.search(/(?:^|\n)\.print-side\s*\{/);
+  const printMediaIdx = cleanModals.search(/@media\s*\(max-width:\s*760px\)\s*\{[^}]*\.print-body/);
+  assert.ok(printSideIdx >= 0 && printMediaIdx > printSideIdx, 'modals.css must define @media (max-width: 760px) Print layout after .print-side');
+  assert.match(
+    cleanModals,
+    /@media\s*\(max-width:\s*760px\)\s*\{[^}]*\.print-body\s*\{[^}]*flex-direction:\s*column[^}]*\}[^}]*\.print-side\s*\{[^}]*flex:\s*0\s+0\s+auto[^}]*border-left:\s*0[^}]*border-top:\s*1px\s+solid\s+var\(--border-color\)[^}]*max-height:\s*40%/s,
+    'modals.css @media (max-width: 760px) must stack .print-body and restyle .print-side'
+  );
+
+  // Orphaned Print modal selectors must no longer live in style.css, while shared switch rules remain
+  for (const sel of ['.print-hint', '.print-meta', '.print-summary', '.print-scope-note', '.print-footer', '.print-spacer']) {
+    assert.ok(!cleanStyle.includes(sel), `style.css must not retain orphaned ${sel} rule`);
+    assert.ok(cleanModals.includes(sel), `modals.css must define ${sel}`);
+  }
+  assert.ok(
+    !/@media\s*\(max-width:\s*760px\)/.test(cleanStyle),
+    'style.css must not retain orphaned @media (max-width: 760px) Print layout block'
+  );
+  assert.match(
+    cleanStyle,
+    /\.status-ai-track,\s*#settings-modal\s+input\[type="checkbox"\]::before,\s*\.print-switch-row\s*>\s*input\[type="checkbox"\]/s,
+    'style.css must retain shared toggle switch rules for .status-ai-track'
+  );
+}
+
+// 21. Pinned-tab horizontal clearance and wrapping for floating bars (.find-replace-bar and .inline-prompt-bar)
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*40px\)/s,
+  'panels.css must constrain .find-replace-bar max-width by var(--tab-open-w) when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-row,\s*body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.replace-row\s*\{[^}]*flex-wrap:\s*wrap/s,
+  'panels.css must enable flex-wrap: wrap on .find-row and .replace-row when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s+\.find-input-wrap\s*\{[^}]*min-width:\s*0/s,
+  'panels.css must set min-width: 0 on .find-input-wrap when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.find-replace-bar\s*\{[^}]*left:\s*calc\(var\(--tab-open-w\)\s*\+\s*8px\)[^}]*max-width:\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*16px\)/s,
+  'panels.css must offset .find-replace-bar by var(--tab-open-w) below 520px when tabs are pinned'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.inline-prompt-bar\s*\{[^}]*left:\s*var\(--tab-open-w\)[^}]*right:\s*0[^}]*width:\s*min\(var\(--panel-width,\s*560px\),\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*32px\)\)/s,
+  'panels.css must offset and constrain .inline-prompt-bar by var(--tab-open-w) when tabs are pinned'
+);
+
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

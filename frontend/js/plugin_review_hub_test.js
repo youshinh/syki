@@ -400,6 +400,7 @@ function buildPluginsHubHarness(lang, overrides) {
   const focusControlsSrc = extractFunction(appSrc, /function\s+getPluginsHubFocusableControls\s*\(/);
   const captureFocusSrc = extractFunction(appSrc, /function\s+capturePluginsHubFocus\s*\(/);
   const restoreFocusSrc = extractFunction(appSrc, /function\s+restorePluginsHubFocus\s*\(/);
+  const reloadAndRefreshSrc = extractFunction(appSrc, /async\s+function\s+reloadPluginAndRefreshHub\s*\(/);
   const approveSrc = extractFunction(appSrc, /async\s+function\s+approveAndReloadPlugin\s*\(/);
   const resetSrc = extractFunction(appSrc, /async\s+function\s+resetAndReloadPlugin\s*\(/);
   const revokeSrc = extractFunction(appSrc, /async\s+function\s+revokeAndUnloadPlugin\s*\(/);
@@ -516,6 +517,7 @@ function buildPluginsHubHarness(lang, overrides) {
     rescanSrc,
     bindToolbarSrc,
     refreshHubSrc,
+    reloadAndRefreshSrc,
   ];
   if (!opts.approveAndReloadPlugin) sources.push(approveSrc);
   else ctx.approveAndReloadPlugin = opts.approveAndReloadPlugin;

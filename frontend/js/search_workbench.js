@@ -1022,7 +1022,7 @@
       const msg = detail
         ? (rawMsg || `Could not open scrap: ${detail}`)
         : ((rawMsg || 'Could not open scrap').replace(/[:：]\s*$/, ''));
-      if (typeof showMessage === 'function') showMessage(msg, 4000);
+      if (typeof showMessage === 'function') showMessage(msg, 4000, { important: true });
     }
 
     async function jumpToScrap(filePath, fileName, lineNumber) {

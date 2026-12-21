@@ -537,6 +537,16 @@ class MockDocument {
   assert.strictEqual(md.renderInline('あ__外側「_内側_」__い'), 'あ<strong>外側「<em>内側</em>」</strong>い');
   assert.strictEqual(md.renderInline('注*参照。**太字**'), '注*参照。<strong>太字</strong>');
   assert.strictEqual(md.renderInline('あ**文一。*斜体*文二。**い'), 'あ<strong>文一。<em>斜体</em>文二。</strong>い');
+  // Closing-punctuation inner emphasis openers and stray-asterisk cases
+  assert.strictEqual(md.renderInline('あ**「前」*斜体*後**い'), 'あ<strong>「前」<em>斜体</em>後</strong>い');
+  assert.strictEqual(md.renderInline('あ*「前」**太字**後*い'), 'あ<em>「前」<strong>太字</strong>後</em>い');
+  assert.strictEqual(md.renderInline('あ**（前）*斜体*後**い'), 'あ<strong>（前）<em>斜体</em>後</strong>い');
+  assert.strictEqual(md.renderInline('あ**(前)*斜体*後**い'), 'あ<strong>(前)<em>斜体</em>後</strong>い');
+  assert.strictEqual(md.renderInline('注*参照「補」**太字**'), '注*参照「補」<strong>太字</strong>');
+  assert.strictEqual(md.renderInline('あ__「前」_斜体_後__い'), 'あ<strong>「前」<em>斜体</em>後</strong>い');
+  // Lookahead skips backslash escapes and inline code spans so asymmetric runs still pair
+  assert.strictEqual(md.renderInline('あ**「テスト」*い\\*'), 'あ*<em>「テスト」</em>い*');
+  assert.strictEqual(md.renderInline('あ**「テスト」*い`*`'), 'あ*<em>「テスト」</em>い<code>*</code>');
 
   // Negative checks: ASCII snake_case, mixed CJK+ASCII snake_case, spaces, and U+3000 full-width spaces
   assert.strictEqual(md.renderInline('foo_bar_baz'), 'foo_bar_baz');

@@ -834,9 +834,6 @@ body.tab-dock-off .tab-index.dock-live {
   margin: 0;
   flex-shrink: 0;
 }
-.tab-list-hint {
-  flex-shrink: 0;
-}
 
 #header-actions {
   display: flex;
@@ -3175,46 +3172,6 @@ body[data-view="pair"] .secondary-editor-pane {
     transition: none;
   }
 }
-.print-hint {
-  grid-column: 1 / -1;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.print-meta {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.print-summary {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.print-scope-note {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.print-footer {
-  justify-content: flex-start;
-}
-.print-spacer {
-  flex: 1;
-}
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.btn-primary:disabled:hover {
-  background: var(--accent-color);
-}
-@media (max-width: 760px) {
-  .print-body { flex-direction: column; }
-  .print-side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--border-color); max-height: 40%; }
-}
 
 /* Settings > AI Models > Semantic search (js/semantic_settings.js): where the notes go, and the state of the index. A model on this PC
    is green, a cloud model amber (the colours the other status lines of the settings use). */
@@ -3281,7 +3238,7 @@ body.look-paper .btn-action .cli-spinner {
 body.tabs-top {
   --ov-inset-top: calc(var(--ov-top) + 34px);
 }
-body.tabs-top #header {
+body.tabs-top:not(.zen-mode) #header {
   opacity: 1 !important;
   pointer-events: auto !important;
 }
@@ -3301,10 +3258,14 @@ body.tabs-top #tab-index-left {
   height: 34px;
   flex-direction: row;
   align-items: center;
-  pointer-events: auto !important;
+  pointer-events: auto;
   z-index: var(--z-chrome);
   background-color: rgb(var(--bar-top-rgb) / var(--bar-a));
   border-bottom: 1px solid rgb(var(--ink-rgb) / 0.12);
+  transition: opacity 0.2s ease;
+}
+body.tabs-top:not(.zen-mode) #tab-index-left {
+  pointer-events: auto !important;
   transition: none !important;
 }
 body.tabs-top[data-bars="light"] #tab-index-left,
@@ -3404,14 +3365,20 @@ body.tabs-top #tab-index-left .tab-item .tab-select {
 }
 body.tabs-top #tab-index-left .tab-title {
   opacity: 1 !important;
-  pointer-events: auto !important;
+  pointer-events: auto;
   margin: 0;
   flex: 1 1 auto;
   min-width: 0;
   transition: none !important;
 }
+body.tabs-top:not(.zen-mode) #tab-index-left .tab-title {
+  pointer-events: auto !important;
+}
 body.tabs-top #tab-index-left .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   opacity: 1 !important;
+  pointer-events: auto;
+}
+body.tabs-top:not(.zen-mode) #tab-index-left .tab-item:is(:hover, :focus-visible, :focus-within, .active) .tab-close {
   pointer-events: auto !important;
 }
 body.tabs-top #tab-index-left .tab-index-foot {

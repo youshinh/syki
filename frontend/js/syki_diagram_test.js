@@ -233,16 +233,18 @@ const SD = require('./syki_diagram.js');
   const appJs = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 
   const clickStart = appJs.indexOf("if (S.btnInlineDiagramMode) {");
-  const clickEnd = appJs.indexOf("async function refreshDiagramLocalUi()", clickStart);
+  const clickEnd = appJs.indexOf("function refreshDiagramLocalUi(", clickStart);
   assert.ok(clickStart !== -1 && clickEnd > clickStart, 'btnInlineDiagramMode handler must exist');
   const clickHandler = appJs.slice(clickStart, clickEnd);
   assert.ok(!clickHandler.includes('sykiDiagramEnabled'), 'Ask Bar Diagram chip must not mutate config.general.sykiDiagramEnabled');
   assert.ok(!clickHandler.includes('savePersistentConfig'), 'Ask Bar Diagram chip must not persist global config');
 
-  const refreshEnd = appJs.indexOf("async function startDiagramInstallFromSettings()", clickEnd);
-  const refreshFn = appJs.slice(clickEnd, refreshEnd);
-  assert.ok(refreshFn.includes('diagramDownloading'), 'refreshDiagramLocalUi must track diagramDownloading');
-  assert.ok(refreshFn.includes('liteDownloading'), 'refreshDiagramLocalUi must disable diagram install while liteDownloading is active');
+  const diagCtrlStart = appJs.indexOf("function ensureDiagramController()");
+  const diagCtrlEnd = appJs.indexOf("window.__onLiteInstall = function", diagCtrlStart);
+  assert.ok(diagCtrlStart !== -1 && diagCtrlEnd > diagCtrlStart, 'ensureDiagramController must exist');
+  const diagCtrlSrc = appJs.slice(diagCtrlStart, diagCtrlEnd);
+  assert.ok(diagCtrlSrc.includes('diagramDownloading'), 'diagram controller must track diagramDownloading');
+  assert.ok(diagCtrlSrc.includes('liteDownloading'), 'diagram controller must disable diagram install while liteDownloading is active');
 
   const proxy = require('./backend_proxy.js');
   assert.ok(proxy.KEPT_METHODS.includes('removeDiagram'), 'backend_proxy KEPT_METHODS must include removeDiagram');
@@ -593,6 +595,7 @@ const SD = require('./syki_diagram.js');
   const path = require('node:path');
   const vm = require('node:vm');
   const ModelLifecycle = require('./model_lifecycle.js');
+  const LocalModelController = require('./local_model_controller.js');
   const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
   const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
   const settingsHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
@@ -668,6 +671,7 @@ const SD = require('./syki_diagram.js');
 
   const win = {
     ModelLifecycle,
+    LocalModelController,
     confirm: () => { throw new Error('window.confirm must not be called'); },
     backend: {
       getLiteStatus: async () => ({ ...statusState }),
@@ -731,6 +735,17 @@ const SD = require('./syki_diagram.js');
     clearLocalModelFeedback: (id) => { ModelLifecycle.clearContainer(doc.getElementById(id)); },
     renderLocalModelFeedbackError: () => ({ message: 'err', detail: '' }),
     formatStructuredBackendError: (err) => ({ message: String(err), detail: '' }),
+    localModelDeps: () => ({
+      getDocument: () => doc,
+      getBackend: () => win.backend,
+      getModelLifecycle: () => win.ModelLifecycle,
+      t,
+      formatError: sandbox.formatStructuredBackendError,
+      renderFeedbackError: sandbox.renderLocalModelFeedbackError,
+      clearFeedback: sandbox.clearLocalModelFeedback,
+      invalidateCapabilities: sandbox.invalidateLocalAiCapabilitiesCache,
+      showMessage: sandbox.showMessage,
+    }),
   };
 
   sandbox.S = sandbox;

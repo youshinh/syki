@@ -3201,20 +3201,6 @@ fn build_preload_script_with_seed(
 
 const WEB_RESOURCE_FILTER_PATTERNS: [&str; 4] = ["https://*", "http://*", "ws://*", "wss://*"];
 
-fn is_worker_csp_script(route: &str, mime: &str) -> bool {
-    if route == "js/plugin_worker.js" || route == "js/plugin_rpc_codec.js" {
-        return true;
-    }
-    if route.starts_with("__ext/") {
-        let media_type = mime.split(';').next().unwrap_or("").trim();
-        return media_type.eq_ignore_ascii_case("application/javascript")
-            || media_type.eq_ignore_ascii_case("text/javascript")
-            || route.ends_with(".js")
-            || route.ends_with(".mjs");
-    }
-    false
-}
-
 #[cfg(test)]
 fn build_response_headers(status: u16, mime: &str, rel_path: &str) -> String {
     build_response_headers_with_meta(status, mime, rel_path, None, None, None)
@@ -3242,7 +3228,8 @@ fn build_response_headers_with_meta(
             "no-store"
         };
         format!(
-            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
+            "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
+            syki_core::webview_csp::SVG_CONTENT_SECURITY_POLICY
         )
     } else {
         let is_immutable_asset = crate::ext_store::is_immutable_virtual_asset(status, route);
@@ -3260,9 +3247,10 @@ fn build_response_headers_with_meta(
             )
         } else if route.starts_with("__ext/") && mime == "image/svg+xml" {
             format!(
-                "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: default-src 'none'; sandbox\r\nX-Content-Type-Options: nosniff"
+                "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
+                syki_core::webview_csp::SVG_CONTENT_SECURITY_POLICY
             )
-        } else if is_worker_csp_script(route, mime) {
+        } else if syki_core::webview_csp::is_worker_csp_script(route, mime) {
             format!(
                 "Content-Type: {mime}\r\nCache-Control: {cache_hdr}\r\nContent-Security-Policy: {}\r\nX-Content-Type-Options: nosniff",
                 crate::ext_store::worker_content_security_policy()

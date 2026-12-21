@@ -42,21 +42,12 @@ fn is_secret_query_param(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     matches!(
         lower.as_str(),
-        "key"
-            | "api_key"
-            | "apikey"
-            | "api-key"
-            | "x-goog-api-key"
-            | "x-api-key"
-            | "token"
-            | "access_token"
-            | "access-token"
-            | "auth"
-            | "authorization"
-            | "secret"
-            | "password"
-            | "passwd"
-    )
+        "key" | "sig" | "signature" | "auth" | "authorization"
+    ) || [
+        "apikey", "api_key", "api-key", "token", "secret", "password", "passwd",
+    ]
+    .iter()
+    .any(|w| lower.contains(w))
 }
 
 fn redact_url_userinfo(msg: &str) -> String {
@@ -66,7 +57,8 @@ fn redact_url_userinfo(msg: &str) -> String {
         let scheme_end = search_from + rel + 3;
         let auth_end = out[scheme_end..]
             .find(|c: char| {
-                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '>')
+                c.is_whitespace()
+                    || matches!(c, '/' | '?' | '#' | '"' | '\'' | ')' | ']' | '>' | '<')
             })
             .map(|i| scheme_end + i)
             .unwrap_or(out.len());
@@ -214,14 +206,23 @@ fn redact_bearer_tokens(msg: &str) -> String {
     out
 }
 
+/// Scrubs URL authority userinfo (for any URL scheme) and secret query parameter values
+/// (`?`, `&`, and `;` delimiters) idempotently.
+pub fn redact_url_secrets(msg: &str) -> String {
+    if msg.is_empty() {
+        return String::new();
+    }
+    let s = redact_url_userinfo(msg);
+    redact_query_params(&s)
+}
+
 /// Scrubs URL credentials, secret query parameters (`?key=...`, `&api_key=...`, etc.),
 /// Google API keys (`AIza...`), OpenAI/Anthropic-style keys (`sk-...`), and `Bearer` tokens.
 pub fn redact_secrets(msg: &str) -> String {
     if msg.is_empty() {
         return String::new();
     }
-    let s = redact_url_userinfo(msg);
-    let s = redact_query_params(&s);
+    let s = redact_url_secrets(msg);
     let s = redact_prefixed_keys(&s, "AIza", 16, false);
     let s = redact_prefixed_keys(&s, "sk-", 16, true);
     redact_bearer_tokens(&s)
@@ -260,6 +261,7 @@ pub fn is_no_speech_error(err: &str) -> bool {
 }
 
 /// Maps a cloud STT HTTP status code to a stable speech error code.
+#[cfg(test)]
 pub fn classify_cloud_http_status(status: u16) -> &'static str {
     match status {
         401 | 403 => SPEECH_CLOUD_AUTH,
@@ -519,6 +521,32 @@ mod tests {
             redact_secrets(prefixed),
             "https://proxy.test?key=[REDACTED]&foo=1"
         );
+    }
+
+    #[test]
+    fn redact_url_secrets_covers_any_scheme_semicolons_and_substring_params() {
+        // Any-scheme userinfo scrubbing while preserving non-URL @ symbols.
+        assert_eq!(
+            redact_url_secrets(
+                "socks5://alice:s3cr3t@proxy.local:1080/path ftp://bob:pw@files.example/a contact support@example.com"
+            ),
+            "socks5://[REDACTED]@proxy.local:1080/path ftp://[REDACTED]@files.example/a contact support@example.com"
+        );
+
+        // Semicolon-delimited query parameters plus exact (sig, signature, auth, authorization)
+        // and substring (client_secret, refresh_token, x-goog-api-key, user_passwd) matches.
+        let raw = "https://proxy.example/v1?client_secret=cs1;refresh_token=rt2;sig=sg3;signature=sg4;auth=au5;authorization=au6;x-goog-api-key=gk7;user_passwd=pw8;mode=fast#frag";
+        let once = redact_url_secrets(raw);
+        let expected = "https://proxy.example/v1?client_secret=[REDACTED];refresh_token=[REDACTED];sig=[REDACTED];signature=[REDACTED];auth=[REDACTED];authorization=[REDACTED];x-goog-api-key=[REDACTED];user_passwd=[REDACTED];mode=fast#frag";
+        assert_eq!(once, expected);
+        assert_eq!(redact_url_secrets(&once), expected);
+
+        // Empty secret values and bracketed URLs remain idempotent.
+        let bracketed =
+            "[http://alice:pw@127.0.0.1:8080/m?token=&client_secret=s9] <https://host/p?sig=g0>";
+        let expected_b = "[http://[REDACTED]@127.0.0.1:8080/m?token=[REDACTED]&client_secret=[REDACTED]] <https://host/p?sig=[REDACTED]>";
+        assert_eq!(redact_url_secrets(bracketed), expected_b);
+        assert_eq!(redact_url_secrets(expected_b), expected_b);
     }
 
     #[test]

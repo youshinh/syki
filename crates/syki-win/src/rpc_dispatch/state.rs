@@ -652,20 +652,6 @@ pub(super) fn read_semantic_index_stamp(index_dir: &Path) -> Option<SemanticInde
     })
 }
 
-pub(super) fn rpc_err_coded(id: &str, code: &str, message: impl Into<String>) -> RpcResponse {
-    let msg = message.into();
-    let compact: String = msg.split_whitespace().collect::<Vec<_>>().join(" ");
-    let detail: String = compact.chars().take(240).collect();
-    RpcResponse::err_with_detail(
-        id,
-        msg,
-        json!({
-            "code": code,
-            "detail": detail,
-        }),
-    )
-}
-
 pub(super) fn classify_file_io_error(msg: &str, default_code: &'static str) -> &'static str {
     let lower = msg.to_ascii_lowercase();
     if lower.contains("access is denied")
@@ -1224,25 +1210,6 @@ impl CoreState {
         }
     }
 
-    /// Serializes a full `config.json` write through the shared config store and keeps
-    /// active app behaviors (`edit_ledger_enabled`, `tray_resident`, cached host config)
-    /// synchronized with disk.
-    pub fn save_config_raw(
-        &self,
-        raw: &str,
-        host_override: Option<&HostHandle>,
-        emit_changed: bool,
-    ) -> Result<(), StorageError> {
-        let _cfg_guard = self
-            .config_session
-            .config_write_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.config_session.config_store.save_raw(raw)?;
-        self.apply_saved_config_behaviors(raw, host_override, emit_changed.then_some(None));
-        Ok(())
-    }
-
     /// Atomically updates a single config key through the shared config store (failing closed
     /// on read/parse errors) and keeps active app behaviors synchronized with disk.
     pub fn set_config_key(
@@ -1607,7 +1574,7 @@ impl CoreState {
                             classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED")
                         }
                     };
-                    rpc_err_coded(req_id, code, msg)
+                    RpcResponse::err_coded(req_id, code, msg)
                 } else {
                     RpcResponse::err(req_id, msg)
                 }
@@ -1727,6 +1694,7 @@ impl CoreState {
             .map(host_lifecycle::ActiveTaskGuard::acquire)
     }
 
+    #[cfg(test)]
     pub fn get_config_raw(&self) -> Result<String, syki_core::storage::StorageError> {
         self.config_session.config_store.load_raw()
     }
@@ -1750,6 +1718,7 @@ impl CoreState {
         Ok(merged)
     }
 
+    #[cfg(test)]
     pub fn set_config_key_from_cli(
         &self,
         key: &str,
@@ -2011,7 +1980,7 @@ impl PlatformRpcHost for CoreState {
                                     &storage_err,
                                     p,
                                 );
-                                return rpc_err_coded(
+                                return RpcResponse::err_coded(
                                     id,
                                     classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
                                     msg,
@@ -2042,7 +2011,7 @@ impl PlatformRpcHost for CoreState {
                                     &storage_err,
                                     p,
                                 );
-                                return rpc_err_coded(
+                                return RpcResponse::err_coded(
                                     id,
                                     classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
                                     msg,
@@ -2065,7 +2034,7 @@ impl PlatformRpcHost for CoreState {
                     let raw_msg = format!("saveFileChecked read failed: {storage_err}");
                     let msg =
                         format_save_error_for_path("saveFileChecked read failed", &storage_err, p);
-                    return rpc_err_coded(
+                    return RpcResponse::err_coded(
                         id,
                         classify_file_io_error(&raw_msg, "FILE_READ_FAILED"),
                         msg,
@@ -2193,12 +2162,12 @@ impl PlatformRpcHost for CoreState {
     }
 
     fn format_coded_error(&self, id: &str, code: &str, message: String) -> RpcResponse {
-        rpc_err_coded(id, code, message)
+        RpcResponse::err_coded(id, code, message)
     }
 
     fn format_file_read_error(&self, id: &str, prefix: &str, err: &StorageError) -> RpcResponse {
         let msg = format!("{prefix}: {err}");
-        rpc_err_coded(id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
+        RpcResponse::err_coded(id, classify_file_io_error(&msg, "FILE_READ_FAILED"), msg)
     }
 }
 
@@ -2346,7 +2315,7 @@ pub(super) fn write_exported_plain_text(
                     classify_file_io_error(&raw_msg, "FILE_SAVE_FAILED")
                 }
             };
-            rpc_err_coded(req_id, code, msg)
+            RpcResponse::err_coded(req_id, code, msg)
         }
     }
 }

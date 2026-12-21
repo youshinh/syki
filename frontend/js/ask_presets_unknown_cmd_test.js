@@ -367,6 +367,7 @@ function makeHarness({
       let hydrateCliCalls = 0;
       let markTypedCalls = 0;
       let closeAskCalls = 0;
+      let closeFindCalls = 0;
       let errorCalls = [];
       let shownToasts = [];
       let pendingAskHydrate = null;
@@ -380,6 +381,7 @@ function makeHarness({
       const cliBarEl = makeBox(true);
       const cliInputEl = makeInput();
       const cliPreviewEl = makeBox(true);
+      const findBarEl = makeBox(true);
 
       const tabMap = new Map(tabs.map((t) => [t.id, t]));
       const editorMap = new Map(tabs.map((t) => [t.id, {
@@ -422,7 +424,7 @@ function makeHarness({
         isAiCliGenerating: false,
         cliBarFade: { reset: () => {}, cancel: () => {} },
         cliFilterBarA11y: { rememberOpener: () => {}, restoreFocus: () => {} },
-        findReplaceBar: makeBox(true),
+        findReplaceBar: findBarEl,
         activeTabId,
         config: { general: { language: 'en', sykiDiagramEnabled: false }, text: { provider: 'openai', model: 'gpt-4o-mini' } },
         ensureFeature: () => Promise.resolve(),
@@ -470,7 +472,10 @@ function makeHarness({
         trimmedSpan: (text, s, e) => ({ start: s, end: e }),
         nearestOccurrence: (text, piece) => text.indexOf(piece),
         closeCliFilterBar: () => { if (sandbox.cliFilterBar) sandbox.cliFilterBar.classList.add('hidden'); },
-        closeFindBar: () => {},
+        closeFindBar: () => {
+          closeFindCalls++;
+          if (sandbox.findReplaceBar) sandbox.findReplaceBar.classList.add('hidden');
+        },
         closeInlinePromptBar: () => {
           closeAskCalls++;
           if (sandbox.inlinePromptBar) sandbox.inlinePromptBar.classList.add('hidden');
@@ -526,9 +531,10 @@ function makeHarness({
         askBarEl,
         askInputEl,
         cliBarEl,
+        findBarEl,
         resolveAskHydrate: () => { if (pendingAskHydrate) { const fn = pendingAskHydrate; pendingAskHydrate = null; fn(); } },
         resolveCliHydrate: () => { if (pendingCliHydrate) { const fn = pendingCliHydrate; pendingCliHydrate = null; fn(); } },
-        getMetrics: () => ({ hydrateAskCalls, hydrateCliCalls, markTypedCalls, closeAskCalls, errorCalls, shownToasts }),
+        getMetrics: () => ({ hydrateAskCalls, hydrateCliCalls, markTypedCalls, closeAskCalls, closeFindCalls, errorCalls, shownToasts }),
       };
     }
 
@@ -635,6 +641,31 @@ function makeHarness({
       assert.equal(warmRes, undefined, 'warm openCommandBar must execute synchronously');
       assert.equal(h.getMetrics().hydrateCliCalls, 1, 'warm openCommandBar must not re-hydrate');
       assert.equal(h.cliBarEl.classList.contains('hidden'), false, 'warm openCommandBar opens synchronously');
+    }
+
+    // 7f. openInlinePromptBar dismisses visible Find bar (warm and cold) and skips when Find bar is already hidden
+    {
+      const h = makeBarHarness({ hydrated: true });
+      h.findBarEl.classList.remove('hidden');
+      h.sandbox.openInlinePromptBar();
+      assert.equal(h.getMetrics().closeFindCalls, 1, 'openInlinePromptBar calls closeFindBar when Find bar is visible');
+      assert.equal(h.findBarEl.classList.contains('hidden'), true, 'Find bar is hidden after openInlinePromptBar');
+      assert.equal(h.sandbox.isAskBarOpen(), true, 'Ask bar opens after dismissing Find bar');
+
+      // Reopening Ask bar while Find bar is hidden must not call closeFindBar again
+      h.sandbox.closeInlinePromptBar();
+      h.sandbox.openInlinePromptBar();
+      assert.equal(h.getMetrics().closeFindCalls, 1, 'openInlinePromptBar skips closeFindBar when Find bar is hidden');
+
+      // Cold hydration path also dismisses visible Find bar once hydrated
+      const cold = makeBarHarness({ hydrated: false });
+      cold.findBarEl.classList.remove('hidden');
+      const p = cold.sandbox.openInlinePromptBar();
+      assert.equal(cold.getMetrics().closeFindCalls, 0, 'cold openInlinePromptBar waits for hydration before closing Find bar');
+      cold.resolveAskHydrate();
+      await p;
+      assert.equal(cold.getMetrics().closeFindCalls, 1, 'cold openInlinePromptBar calls closeFindBar after hydration');
+      assert.equal(cold.findBarEl.classList.contains('hidden'), true, 'cold openInlinePromptBar hides Find bar');
     }
   }
   console.log('PASS: Ask bar and Command bar cold/warm hydration paths behave without microtask races');

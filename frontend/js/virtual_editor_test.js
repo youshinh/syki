@@ -800,6 +800,212 @@ function withMeasureCanvas(env, ctx, fn) {
   assert.equal(bubbledCompEnd, 1, 'Active compositionend must still bubble to host');
 }
 
+// 5h-3. compositionreset event, read-only isComposing, post-reset typing, and app.js state synchronization
+{
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+
+  assert.equal(VirtualEditor.COMPOSITION_RESET_EVENT, 'compositionreset');
+
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Read-only isComposing getter on both VirtualEditorInstance and host
+  assert.equal(ve.isComposing, false);
+  assert.equal(ed.isComposing, false);
+  const instDesc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(ve), 'isComposing');
+  const hostDesc = Object.getOwnPropertyDescriptor(ed, 'isComposing');
+  assert.equal(typeof instDesc.get, 'function');
+  assert.equal(instDesc.set, undefined, 'VirtualEditorInstance.isComposing must be read-only');
+  assert.equal(typeof hostDesc.get, 'function');
+  assert.equal(hostDesc.set, undefined, 'host.isComposing must be read-only');
+
+  const resetSnapshots = [];
+  let bubbledCompEnd = 0;
+  ed.addEventListener('compositionreset', () => {
+    resetSnapshots.push({
+      veComposing: ve.isComposing,
+      hostComposing: ed.isComposing,
+      value: ed.value
+    });
+  });
+  ed.addEventListener('compositionend', () => { bubbledCompEnd++; });
+
+  // Assigning host.value when NOT composing must stay silent
+  ed.value = 'initial text';
+  assert.equal(resetSnapshots.length, 0, 'host.value assignment while not composing must not emit compositionreset');
+
+  // Assigning host.value DURING active IME composition emits compositionreset once
+  ed.focus();
+  ed.setSelectionRange(12, 12);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  assert.equal(ve.isComposing, true);
+  assert.equal(ed.isComposing, true);
+  inputEl.value = 'initial textにほんご';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほんご' }));
+
+  ed.value = 'tab 2 content';
+  assert.equal(ve.isComposing, false);
+  assert.equal(ed.isComposing, false);
+  assert.equal(resetSnapshots.length, 1, 'host.value assignment during active composition must emit compositionreset once');
+  assert.deepEqual(resetSnapshots[0], {
+    veComposing: false,
+    hostComposing: false,
+    value: 'tab 2 content'
+  });
+
+  // Late compositionend after host.value reset remains suppressed and emits no extra reset
+  inputEl.value = 'tab 2 content日本語';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ed.value, 'tab 2 content', 'Late compositionend after reset must not commit stale text');
+  assert.equal(bubbledCompEnd, 0, 'Late compositionend after reset must not bubble to host');
+  assert.equal(resetSnapshots.length, 1, 'Late compositionend must not emit another compositionreset');
+
+  // Post-reset typing works immediately without blur/refocus
+  insertIntoInputEl(inputEl, '!');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertText', data: '!' }));
+  assert.equal(ed.value, 'tab 2 content!', 'Post-reset typing must update buffer immediately');
+
+  // Verify app.js shared helper and primary/secondary compositionreset wiring end-to-end
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const clearFnSrc = extractFunctionSource(appSrc, 'function clearCompositionState(');
+  const undoKeydownSrc = extractFunctionSource(appSrc, 'function handleUndoRedoKeydown(');
+  assert.ok(
+    appSrc.includes("editorEl.addEventListener('compositionreset'"),
+    'app.js must bind compositionreset on editorEl'
+  );
+  assert.ok(
+    appSrc.includes("editorSecondary.addEventListener('compositionreset'"),
+    'app.js must bind compositionreset on editorSecondary'
+  );
+
+  const envPrimary = createFakeEnv();
+  const envSecondary = createFakeEnv();
+  envSecondary.ta.id = 'editor-secondary';
+  const primaryEd = VirtualEditor.mount(envPrimary.ta);
+  const secondaryEd = VirtualEditor.mount(envSecondary.ta);
+  envPrimary.flushRaf();
+  envSecondary.flushRaf();
+
+  const undoMgr = TabUndoHistory.createManager({ now: () => 1000 });
+  const tabs = new Map([
+    ['tab-1', { id: 'tab-1', content: 'tab 1' }],
+    ['tab-2', { id: 'tab-2', content: 'tab 2' }]
+  ]);
+  let activeTabId = 'tab-1';
+  let secondaryTabId = 'tab-2';
+  primaryEd.value = 'tab 1';
+  secondaryEd.value = 'tab 2';
+  undoMgr.syncBaseline('tab-1', 'tab 1');
+  undoMgr.syncBaseline('tab-2', 'tab 2');
+
+  const sandbox = {
+    editorEl: primaryEd,
+    editorSecondary: secondaryEd,
+    tabUndoHistory: undoMgr,
+    pendingCompositionSnap: new WeakMap(),
+    isComposing: false,
+    inputHandledPrimary: 0,
+    inputHandledSecondary: 0,
+    undoCalls: [],
+    applyTabUndoRedo(editor, mode) {
+      sandbox.undoCalls.push({ editor, mode });
+    },
+    getTab(id) { return tabs.get(id); },
+    getActiveTabId() { return activeTabId; },
+    getSecondaryTabId() { return secondaryTabId; }
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(`
+    ${clearFnSrc}
+    ${undoKeydownSrc}
+    editorEl.addEventListener('compositionstart', () => {
+      isComposing = true;
+      pendingCompositionSnap.set(editorEl, { text: editorEl.value, sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd } });
+    });
+    editorEl.addEventListener('compositionreset', () => {
+      clearCompositionState(editorEl);
+    });
+    editorEl.addEventListener('input', () => {
+      if (isComposing) return;
+      inputHandledPrimary++;
+      getTab(getActiveTabId()).content = editorEl.value;
+    });
+    editorSecondary.addEventListener('compositionstart', () => {
+      isComposing = true;
+      pendingCompositionSnap.set(editorSecondary, { text: editorSecondary.value, sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd } });
+    });
+    editorSecondary.addEventListener('compositionreset', () => {
+      clearCompositionState(editorSecondary);
+    });
+    editorSecondary.addEventListener('input', () => {
+      if (isComposing) return;
+      inputHandledSecondary++;
+      getTab(getSecondaryTabId()).content = editorSecondary.value;
+    });
+    function getIsComposing() { return isComposing; }
+  `, sandbox);
+
+  // Primary editor: active IME composition -> programmatic tab switch -> late compositionend -> type + Ctrl+Z
+  const pInput = primaryEd.__sykiVirtualEditor.inputEl;
+  primaryEd.focus();
+  pInput.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  pInput.value = 'tab 1あ';
+  pInput.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  assert.equal(sandbox.getIsComposing(), true);
+  assert.equal(sandbox.pendingCompositionSnap.has(primaryEd), true);
+
+  activeTabId = 'tab-2';
+  primaryEd.value = 'tab 2';
+  assert.equal(sandbox.getIsComposing(), false, 'Primary compositionreset must clear isComposing');
+  assert.equal(sandbox.pendingCompositionSnap.has(primaryEd), false, 'Primary compositionreset must clear pendingCompositionSnap');
+
+  pInput.value = 'tab 2あ';
+  pInput.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'あ' }));
+  assert.equal(primaryEd.value, 'tab 2');
+  assert.equal(undoMgr.canUndo('tab-2'), false, 'Aborted composition must not record bogus undo entry');
+
+  insertIntoInputEl(pInput, 'X');
+  pInput.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertText', data: 'X' }));
+  assert.equal(sandbox.inputHandledPrimary, 1, 'Subsequent primary input must not be dropped');
+  assert.equal(tabs.get('tab-2').content, 'tab 2X', 'tab.content must sync after compositionreset');
+
+  const ctrlZ = new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'z', ctrlKey: true });
+  assert.equal(sandbox.handleUndoRedoKeydown(primaryEd, ctrlZ), true, 'Ctrl+Z must be allowed immediately after compositionreset');
+  assert.equal(sandbox.undoCalls.length, 1);
+
+  // Secondary editor: active IME composition -> programmatic refresh -> late compositionend -> type + Ctrl+Z
+  const sInput = secondaryEd.__sykiVirtualEditor.inputEl;
+  secondaryEd.focus();
+  sInput.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  sInput.value = 'tab 2い';
+  sInput.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'い' }));
+  assert.equal(sandbox.getIsComposing(), true);
+  assert.equal(sandbox.pendingCompositionSnap.has(secondaryEd), true);
+
+  secondaryEd.value = 'refreshed secondary';
+  assert.equal(sandbox.getIsComposing(), false, 'Secondary compositionreset must clear isComposing');
+  assert.equal(sandbox.pendingCompositionSnap.has(secondaryEd), false, 'Secondary compositionreset must clear pendingCompositionSnap');
+
+  sInput.value = 'refreshed secondaryい';
+  sInput.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: 'い' }));
+  assert.equal(secondaryEd.value, 'refreshed secondary');
+
+  insertIntoInputEl(sInput, 'Y');
+  sInput.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertText', data: 'Y' }));
+  assert.equal(sandbox.inputHandledSecondary, 1, 'Subsequent secondary input must not be dropped');
+  assert.equal(tabs.get('tab-2').content, 'refreshed secondaryY');
+
+  const ctrlZSec = new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'z', ctrlKey: true });
+  assert.equal(sandbox.handleUndoRedoKeydown(secondaryEd, ctrlZSec), true, 'Secondary Ctrl+Z must be allowed immediately after compositionreset');
+  assert.equal(sandbox.undoCalls.length, 2);
+}
+
 // 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
 {
   const env = createFakeEnv();

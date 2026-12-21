@@ -338,12 +338,15 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(!appSrc.includes('config.scrap_dir ='), 'Settings save does not dual-write config.scrap_dir');
     assert.ok(!appSrc.includes('|| config.scrap_dir'), 'openSettings does not fall back to config.scrap_dir');
 
+    const persistStart = appSrc.indexOf('async function persistConfigPayload(');
+    assert.ok(persistStart > 0, 'persistConfigPayload found in app.js');
+    const persistFnSrc = appSrc.slice(persistStart, appSrc.indexOf('\n  }\n', persistStart) + 4);
     const start = appSrc.indexOf('async function savePersistentConfig()');
     assert.ok(start > 0, 'savePersistentConfig found in app.js');
     const fnSrc = appSrc.slice(start, appSrc.indexOf('\n  }\n', start) + 4);
     const runSave = new Function(
       'config', 'localStorage', 'window', 'backendConfigLoadFailed', 'showMessage', 't',
-      `${fnSrc}\nreturn savePersistentConfig();`
+      `${persistFnSrc}\n${fnSrc}\nreturn savePersistentConfig();`
     );
 
     const cfg = {

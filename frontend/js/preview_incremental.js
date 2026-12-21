@@ -408,6 +408,17 @@
     let sectionHasContent = false;
     let activeList = null; // { type, marker } when current section contains a top-level list
 
+    function flushSection(endIdx) {
+      const chunk = lines.slice(start, endIdx).join('\n');
+      if (chunk.trim() !== '') {
+        sections.push(chunk);
+        sectionRanges.push({
+          startLine: sectionStart >= 0 ? sectionStart : start,
+          endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, endIdx - 1)
+        });
+      }
+    }
+
     let i = 0;
     while (i < lineCount) {
       const line = lines[i];
@@ -450,14 +461,7 @@
         const indentedContinuation = nextStartsWithSpace && !isAtxHeading(nextLine);
 
         if (!continuesList && !indentedContinuation) {
-          const chunk = lines.slice(start, i).join('\n');
-          if (chunk.trim() !== '') {
-            sections.push(chunk);
-            sectionRanges.push({
-              startLine: sectionStart >= 0 ? sectionStart : start,
-              endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, i - 1)
-            });
-          }
+          flushSection(i);
           start = j;
           sectionStart = -1;
           sectionEnd = -1;
@@ -471,14 +475,7 @@
 
       // Unindented ATX heading starts a new section if the current section already has content
       if (sectionHasContent && isAtxHeading(line)) {
-        const chunk = lines.slice(start, i).join('\n');
-        if (chunk.trim() !== '') {
-          sections.push(chunk);
-          sectionRanges.push({
-            startLine: sectionStart >= 0 ? sectionStart : start,
-            endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, i - 1)
-          });
-        }
+        flushSection(i);
         start = i;
         sectionStart = i;
         sectionEnd = i;
@@ -502,14 +499,7 @@
     }
 
     if (start < lineCount) {
-      const tail = lines.slice(start).join('\n');
-      if (tail.trim() !== '') {
-        sections.push(tail);
-        sectionRanges.push({
-          startLine: sectionStart >= 0 ? sectionStart : start,
-          endLine: sectionEnd >= 0 ? sectionEnd : Math.max(start, lineCount - 1)
-        });
-      }
+      flushSection(lineCount);
     }
 
     return {
