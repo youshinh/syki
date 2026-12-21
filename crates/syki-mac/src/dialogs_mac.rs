@@ -17,8 +17,6 @@ pub const FILE_DIALOG_FAILED_CODE: &str = "FILE_DIALOG_FAILED";
 pub enum SaveFileKind {
     Markdown,
     PlainText,
-    #[allow(dead_code)]
-    Pdf,
 }
 
 /// Filter specification passed to `rfd::FileDialog::add_filter`.
@@ -82,32 +80,6 @@ pub fn save_file_filter_specs(
                 },
             ],
             "txt",
-        ),
-        (SaveFileKind::Pdf, UiLocale::En) => (
-            vec![
-                FileFilterSpec {
-                    name: "PDF (*.pdf)",
-                    extensions: &["pdf"],
-                },
-                FileFilterSpec {
-                    name: "All Files (*.*)",
-                    extensions: &[],
-                },
-            ],
-            "pdf",
-        ),
-        (SaveFileKind::Pdf, UiLocale::Ja) => (
-            vec![
-                FileFilterSpec {
-                    name: "PDF (*.pdf)",
-                    extensions: &["pdf"],
-                },
-                FileFilterSpec {
-                    name: "すべてのファイル (*.*)",
-                    extensions: &[],
-                },
-            ],
-            "pdf",
         ),
         (SaveFileKind::Markdown, UiLocale::En) => (
             vec![

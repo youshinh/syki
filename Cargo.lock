@@ -3013,7 +3013,6 @@ dependencies = [
  "libc",
  "muda",
  "rfd",
- "serde",
  "serde_json",
  "syki-core",
  "tao",

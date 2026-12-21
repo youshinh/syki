@@ -680,10 +680,151 @@ export function checkModalTokenContract(repoRoot) {
 }
 
 
+function isHidingRuleBody(body) {
+  if (/(?:^|;|\s)display\s*:\s*none\b/i.test(body)) return true;
+  const hasAbs = /(?:^|;|\s)position\s*:\s*absolute\b/i.test(body);
+  const hasOverflowHidden = /(?:^|;|\s)overflow\s*:\s*hidden\b/i.test(body);
+  const hasClip = /(?:^|;|\s)clip\s*:\s*rect\(\s*0\b/i.test(body)
+    || /(?:^|;|\s)clip-path\s*:\s*inset\(\s*50%/i.test(body);
+  return hasAbs && hasOverflowHidden && hasClip;
+}
+
+function collectSimpleHidingSelectors(cssSrc) {
+  const hiding = new Set();
+  const allSelectors = new Set();
+  const stripped = stripCssCommentsPreserveLines(cssSrc);
+  for (const rule of extractCssRules(stripped)) {
+    if (rule.media) continue;
+    const isHiding = isHidingRuleBody(rule.body);
+    for (const part of rule.selector.split(',')) {
+      const sel = part.trim();
+      if (!sel) continue;
+      allSelectors.add(sel);
+      if (isHiding && /^[.#][A-Za-z0-9_-]+$/.test(sel)) {
+        hiding.add(sel);
+      }
+    }
+  }
+  return { hiding, allSelectors };
+}
+
+export function checkBootCssInitialHidingContract(repoRoot) {
+  const indexPath = path.join(repoRoot, 'frontend', 'index.html');
+  const buildRsPath = path.join(repoRoot, 'crates', 'syki-win', 'build.rs');
+  if (!fs.existsSync(indexPath)) {
+    return { ok: false, status: 'fail', detail: 'frontend/index.html missing' };
+  }
+  if (!fs.existsSync(buildRsPath)) {
+    return { ok: false, status: 'fail', detail: 'crates/syki-win/build.rs missing' };
+  }
+
+  const buildRs = fs.readFileSync(buildRsPath, 'utf8');
+  const deferredMatch = buildRs.match(/const\s+DEFERRED_BOOT_CSS\s*:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/);
+  if (!deferredMatch) {
+    return { ok: false, status: 'fail', detail: 'DEFERRED_BOOT_CSS not found in crates/syki-win/build.rs' };
+  }
+  const deferredSet = new Set(
+    [...deferredMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1])
+  );
+
+  const indexHtml = fs.readFileSync(indexPath, 'utf8');
+  const bootCssPaths = [];
+  const deferredCssPaths = [];
+  const linkRe = /<link\b[^>]*rel=["']stylesheet["'][^>]*>/gi;
+  let linkMatch;
+  while ((linkMatch = linkRe.exec(indexHtml))) {
+    const tag = linkMatch[0];
+    if (/\bmedia=["']print["']/i.test(tag)) continue;
+    const hrefMatch = tag.match(/\bhref=["']([^"']+)["']/i);
+    if (!hrefMatch) continue;
+    const rel = hrefMatch[1].split(/[?#]/)[0];
+    if (!rel.startsWith('css/')) continue;
+    if (deferredSet.has(rel)) deferredCssPaths.push(rel);
+    else bootCssPaths.push(rel);
+  }
+
+  const bootHiding = new Set();
+  const bootAllSelectors = new Set();
+  for (const rel of bootCssPaths) {
+    const p = path.join(repoRoot, 'frontend', rel);
+    if (!fs.existsSync(p)) continue;
+    const { hiding, allSelectors } = collectSimpleHidingSelectors(fs.readFileSync(p, 'utf8'));
+    for (const s of hiding) bootHiding.add(s);
+    for (const s of allSelectors) bootAllSelectors.add(s);
+  }
+
+  const deferredHiding = new Map();
+  for (const rel of deferredCssPaths) {
+    const p = path.join(repoRoot, 'frontend', rel);
+    if (!fs.existsSync(p)) continue;
+    const { hiding } = collectSimpleHidingSelectors(fs.readFileSync(p, 'utf8'));
+    for (const s of hiding) {
+      if (!deferredHiding.has(s)) deferredHiding.set(s, rel);
+    }
+  }
+
+  const bodyMatch = indexHtml.match(/<body\b[^>]*>([\s\S]*?)<\/body>/i);
+  const bodyHtml = (bodyMatch ? bodyMatch[1] : indexHtml).replace(/<!--[\s\S]*?-->/g, '');
+
+  const violations = [];
+  const initialClassesUsed = new Set();
+  const tagRe = /<([a-z][a-z0-9-]*)\b([^>]*)>/gi;
+  let tagMatch;
+  while ((tagMatch = tagRe.exec(bodyHtml))) {
+    const tagName = tagMatch[1].toLowerCase();
+    const attrs = tagMatch[2] || '';
+    const idMatch = attrs.match(/\bid=["']([^"']+)["']/i);
+    const classMatch = attrs.match(/\bclass=["']([^"']+)["']/i);
+    const styleMatch = attrs.match(/\bstyle=["']([^"']+)["']/i);
+    const hasHiddenAttr = /(?:^|\s)hidden(?:\s*=|\s|$|\/)/i.test(attrs);
+    const classes = classMatch ? classMatch[1].split(/\s+/).filter(Boolean) : [];
+    for (const c of classes) initialClassesUsed.add(c);
+
+    if (hasHiddenAttr) continue;
+    if (classes.includes('hidden')) continue;
+    if (styleMatch && /(?:^|;|\s)display\s*:\s*none\b/i.test(styleMatch[1])) continue;
+
+    const label = idMatch ? `<${tagName}#${idMatch[1]}>` : `<${tagName}.${classes.join('.')}>`;
+    const candidates = [];
+    if (idMatch) candidates.push(`#${idMatch[1]}`);
+    for (const c of classes) candidates.push(`.${c}`);
+
+    for (const sel of candidates) {
+      if (deferredHiding.has(sel) && !bootHiding.has(sel)) {
+        violations.push(
+          `${label} relies on deferred-only hiding rule "${sel}" in frontend/${deferredHiding.get(sel)}`
+        );
+      }
+    }
+  }
+
+  // Explicitly ensure critical initial-DOM hiding classes used in index.html are defined in boot CSS.
+  for (const requiredClass of ['visually-hidden', 'skip-link', 'preview-print-btn']) {
+    if (initialClassesUsed.has(requiredClass) && !bootHiding.has(`.${requiredClass}`)) {
+      violations.push(
+        `initial-DOM class ".${requiredClass}" is missing a hiding rule in boot CSS (${bootCssPaths.join(', ')})`
+      );
+    }
+  }
+  if (initialClassesUsed.has('skip-link') && !bootAllSelectors.has('.skip-link:focus-visible')) {
+    violations.push('initial-DOM ".skip-link:focus-visible" rule is missing from boot CSS');
+  }
+
+  return {
+    ok: violations.length === 0,
+    status: violations.length === 0 ? 'pass' : 'fail',
+    detail: violations.length === 0
+      ? `initial-DOM hiding rules verified in boot CSS (${bootCssPaths.length} boot / ${deferredCssPaths.length} deferred stylesheet(s))`
+      : `initial-DOM boot CSS hiding violations (${violations.length}): ${violations.slice(0, 8).join('; ')}`,
+  };
+}
+
+
 export function run(repoRoot) {
   return {
     'frontend.css_duplicate_selectors': checkCssDuplicateSelectors(repoRoot),
     'frontend.z_index_tokens': checkZIndexTokenContract(repoRoot),
     'frontend.modal_tokens': checkModalTokenContract(repoRoot),
+    'frontend.boot_css_initial_hiding': checkBootCssInitialHidingContract(repoRoot),
   };
 }

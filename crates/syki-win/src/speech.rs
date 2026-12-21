@@ -3,8 +3,8 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD;
@@ -14,40 +14,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use syki_core::rpc::RpcEvent;
 use syki_core::speech::catalog::{
-    build_speech_status_json, haas_asr_models, part_status_json as shared_part_status_json,
-    part_view_json_with_status, resolve_catalog_part,
-    resolve_model_part as shared_resolve_model_part, selected_model_id as shared_selected_model_id,
-    shared_addons, CatalogPart, SpeechStatusParams, DEFAULT_MODEL_WINDOWS,
+    build_catalog_views, build_speech_status_json, haas_asr_models, part_view_json_with_status,
+    resolve_catalog_part, resolve_model_part as shared_resolve_model_part,
+    selected_model_id as shared_selected_model_id, shared_addons, CatalogPart, SpeechStatusParams,
+    DEFAULT_MODEL_WINDOWS,
 };
 pub use syki_core::speech::gemini::NO_SPEECH_ERROR_MSG;
 use syki_core::speech::gemini::{
     build_generate_content_transcription_body, build_generate_content_url,
     build_interactions_transcription_body, build_interactions_url, extract_generate_content_text,
-    extract_interactions_text, is_no_speech_error, resolve_cloud_base_url, should_cloud_fallback,
-    should_use_interactions_api, DEFAULT_GEMINI_HOST,
+    extract_interactions_text, is_google_gemini_host, is_no_speech_error, read_fallback_gemini_key,
+    resolve_cloud_base_url, should_cloud_fallback, should_use_interactions_api,
 };
 use syki_core::speech::runner::{
     build_speech_cpp_args, ensure_wav_input_if_needed as shared_ensure_wav_input_if_needed,
     parse_speech_json_output as shared_parse_speech_json_output, prefetch_largest_model_file,
-    run_command_with_timeout, DEFAULT_FFMPEG_TIMEOUT_SECS, DEFAULT_LOCAL_STT_TIMEOUT_SECS,
+    run_command_with_timeout, SpeechRuntimeLocks, DEFAULT_FFMPEG_TIMEOUT_SECS,
+    DEFAULT_LOCAL_STT_TIMEOUT_SECS,
 };
 use syki_core::speech::validation::{
     validate_custom_model_url, validate_custom_model_url_with_code, validate_model_file_metadata,
     validate_safe_filename,
 };
-use syki_core::speech::voice_cache::{
-    audio_ext_for_mime, discard_voice_cache as shared_discard_voice_cache,
-    keep_voice_cache as shared_keep_voice_cache, list_voice_caches as shared_list_voice_caches,
-    resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
-    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
-};
 pub use syki_core::speech::voice_cache::{
     discard_all_voice_caches, speech_dir, voice_cache_dir, VoiceCacheEntry,
+};
+use syki_core::speech::voice_cache::{
+    discard_voice_cache as shared_discard_voice_cache, keep_voice_cache as shared_keep_voice_cache,
+    list_voice_caches as shared_list_voice_caches,
+    resolve_confined_voice_cache_path as shared_resolve_confined_voice_cache_path,
+    save_audio_bytes_to_cache, save_audio_bytes_to_temp, sniff_audio_mime,
 };
 use syki_core::storage::atomic::{copy_file_atomic, write_atomic_bytes};
 use syki_core::voice_error;
 
-use crate::llm::normalize_api_host;
 use crate::rpc_dispatch::EventSender;
 use crate::verified_download::TempFileGuard;
 
@@ -55,17 +55,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 static INSTALL_STATE: crate::model_installer::InstallState =
     crate::model_installer::InstallState::new();
-static ACTIVE_INSTALL_REQ_ID: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static LOCAL_STT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
-
-fn active_install_req_id() -> &'static Mutex<Option<String>> {
-    ACTIVE_INSTALL_REQ_ID.get_or_init(|| Mutex::new(None))
-}
-
-fn local_stt_lock() -> &'static Mutex<()> {
-    LOCAL_STT_LOCK.get_or_init(|| Mutex::new(()))
-}
+static RUNTIME_LOCKS: SpeechRuntimeLocks = SpeechRuntimeLocks::new();
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TranscriptionOutcome {
@@ -798,45 +788,38 @@ fn inspect_runtime_state(dir: &Path, part: &CatalogPart) -> RuntimeInstallState 
     }
 }
 
-fn part_status_json(dir: &Path, part: &CatalogPart) -> Value {
-    if part.kind == "runtime" {
-        return match inspect_runtime_state(dir, part) {
-            RuntimeInstallState::UpToDate {
-                size,
-                path,
-                installed_version,
-            } => json!({
-                "installed": true,
-                "updateRequired": false,
-                "installedVersion": installed_version,
-                "size": size,
-                "path": path.to_string_lossy(),
-            }),
-            RuntimeInstallState::OutdatedOrIncomplete {
-                size,
-                path,
-                installed_version,
-            } => json!({
-                "installed": false,
-                "updateRequired": true,
-                "installedVersion": installed_version,
-                "size": size,
-                "path": path.to_string_lossy(),
-            }),
-            RuntimeInstallState::Missing { path } => json!({
-                "installed": false,
-                "updateRequired": false,
-                "installedVersion": null,
-                "size": 0,
-                "path": path.to_string_lossy(),
-            }),
-        };
+fn runtime_status_json(state: &RuntimeInstallState) -> Value {
+    match state {
+        RuntimeInstallState::UpToDate {
+            size,
+            path,
+            installed_version,
+        } => json!({
+            "installed": true,
+            "updateRequired": false,
+            "installedVersion": installed_version,
+            "size": size,
+            "path": path.to_string_lossy(),
+        }),
+        RuntimeInstallState::OutdatedOrIncomplete {
+            size,
+            path,
+            installed_version,
+        } => json!({
+            "installed": false,
+            "updateRequired": true,
+            "installedVersion": installed_version,
+            "size": size,
+            "path": path.to_string_lossy(),
+        }),
+        RuntimeInstallState::Missing { path } => json!({
+            "installed": false,
+            "updateRequired": false,
+            "installedVersion": null,
+            "size": 0,
+            "path": path.to_string_lossy(),
+        }),
     }
-    shared_part_status_json(dir, part)
-}
-
-fn part_view_json(dir: &Path, part: &CatalogPart) -> Value {
-    part_view_json_with_status(part, part_status_json(dir, part))
 }
 
 pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
@@ -929,23 +912,16 @@ pub fn get_speech_status(data_dir: &Path, voice_config_json: &str) -> Value {
         )
     };
 
+    let models = catalog_asr_models();
+    let addons = catalog_addons();
+    let views = build_catalog_views(&dir, &cfg, &models, &addons, DEFAULT_MODEL_WINDOWS);
     build_speech_status_json(SpeechStatusParams {
         storage_dir: &dir,
         default_model: DEFAULT_MODEL_WINDOWS,
-        runtime_view: part_view_json(&dir, &rt),
-        models: catalog_asr_models()
-            .iter()
-            .map(|m| part_view_json(&dir, m))
-            .collect(),
-        addons: catalog_addons()
-            .iter()
-            .map(|a| part_view_json(&dir, a))
-            .collect(),
-        custom: if mid == "custom-url" {
-            resolve_model_part(&cfg).map(|c| part_view_json(&dir, &c))
-        } else {
-            None
-        },
+        runtime_view: part_view_json_with_status(&rt, runtime_status_json(&rt_state)),
+        models: views.models,
+        addons: views.addons,
+        custom: views.custom,
         runtime_installed: rt_installed,
         runtime_update_required: Some(rt_update_required),
         model_installed,
@@ -1155,7 +1131,7 @@ pub(crate) fn extract_zip_filtered<R: std::io::Read + std::io::Seek>(
             .seek(SeekFrom::Start(data_start))
             .map_err(|e| format!("zip seek failed: {e}"))?;
 
-        let tmp_seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_seq = RUNTIME_LOCKS.next_temp_audio_seq();
         let entry_tmp_path =
             canonical_dest.join(format!(".{base}.tmp.{}.{}", std::process::id(), tmp_seq));
         let mut entry_tmp_guard = TempFileGuard::new(entry_tmp_path);
@@ -1213,7 +1189,11 @@ fn cancel_speech_install_with_state(
 }
 
 pub fn cancel_speech_install(req_id: Option<&str>) -> bool {
-    cancel_speech_install_with_state(&INSTALL_STATE, active_install_req_id(), req_id)
+    cancel_speech_install_with_state(
+        &INSTALL_STATE,
+        RUNTIME_LOCKS.active_install_req_id(),
+        req_id,
+    )
 }
 
 /// Classifies a speech runtime/model/transcription error string into a stable RPC error code.
@@ -1400,7 +1380,7 @@ where
             let total = final_total;
 
             let _runtime_stt_guard = if part.kind == "runtime" {
-                match local_stt_lock().try_lock() {
+                match RUNTIME_LOCKS.local_stt_lock().try_lock() {
                     Ok(g) => Some(g),
                     Err(std::sync::TryLockError::WouldBlock) => {
                         emit(
@@ -1616,7 +1596,7 @@ pub fn install_speech_part_async_with_guard(
 ) {
     let _ = install_speech_part_async_with_state(
         &INSTALL_STATE,
-        active_install_req_id(),
+        RUNTIME_LOCKS.active_install_req_id(),
         data_dir,
         req_id,
         which,
@@ -1650,7 +1630,7 @@ pub fn remove_speech_part(
             return Ok(());
         }
         let _runtime_stt_guard = if part.kind == "runtime" {
-            match local_stt_lock().try_lock() {
+            match RUNTIME_LOCKS.local_stt_lock().try_lock() {
                 Ok(g) => Some(g),
                 Err(std::sync::TryLockError::WouldBlock) => {
                     return Err(
@@ -1848,9 +1828,13 @@ fn decode_audio_base64(audio_b64: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("base64 decode audio failed: {e}"))
 }
 
-fn save_audio_to_temp(audio_b64: &str, mime_type: &str) -> Result<TempFileGuard, String> {
+fn save_audio_to_temp(
+    data_dir: &Path,
+    audio_b64: &str,
+    mime_type: &str,
+) -> Result<TempFileGuard, String> {
     let bytes = decode_audio_base64(audio_b64)?;
-    save_audio_bytes_to_temp(&bytes, mime_type)
+    save_audio_bytes_to_temp(data_dir, &bytes, mime_type)
 }
 
 pub fn save_audio_to_cache(
@@ -1915,7 +1899,10 @@ fn execute_local_stt_locked(
     cmd: &mut Command,
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    let _stt_guard = local_stt_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let _stt_guard = RUNTIME_LOCKS
+        .local_stt_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     run_command_with_timeout(cmd, timeout, "local speech")
 }
 
@@ -2202,77 +2189,10 @@ pub fn transcribe_wav_file(
     transcribe_cached_file_with_config(data_dir, audio_path, &cfg.to_string(), false)
 }
 
-fn resolve_slot_host(raw_base: &str, default_to_gemini: bool) -> Option<String> {
-    if raw_base.trim().is_empty() {
-        if default_to_gemini {
-            Some(DEFAULT_GEMINI_HOST.to_string())
-        } else {
-            None
-        }
-    } else {
-        normalize_api_host(raw_base)
-    }
-}
-
-fn is_google_gemini_host(base_url: &str) -> bool {
-    normalize_api_host(base_url).as_deref() == Some(DEFAULT_GEMINI_HOST)
-}
-
-fn read_fallback_gemini_key_with_env(
-    data_dir: &Path,
-    target_base: &str,
-    env_gemini_key: Option<&str>,
-) -> String {
-    let Some(target_host) = resolve_slot_host(target_base, true) else {
-        return String::new();
-    };
-    if let Ok(raw) = std::fs::read_to_string(data_dir.join("config.json")) {
-        if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-            for (slot, default_to_gemini) in [
-                ("voice", true),
-                ("vision", true),
-                ("text", false),
-                ("llm", false),
-            ] {
-                let Some(slot_obj) = val.get(slot) else {
-                    continue;
-                };
-                let api_key = slot_obj
-                    .get("apiKey")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .unwrap_or("");
-                if api_key.is_empty() {
-                    continue;
-                }
-                let raw_slot_base = slot_obj
-                    .get("baseUrl")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let slot_host = resolve_slot_host(raw_slot_base, default_to_gemini);
-                if slot_host.as_deref() == Some(target_host.as_str()) {
-                    return api_key.to_string();
-                }
-            }
-        }
-    }
-    if target_host == DEFAULT_GEMINI_HOST {
-        if let Some(env_key) = env_gemini_key.map(str::trim).filter(|s| !s.is_empty()) {
-            return env_key.to_string();
-        }
-    }
-    String::new()
-}
-
-fn read_fallback_gemini_key(data_dir: &Path, target_base: &str) -> String {
-    let env_key = std::env::var("GEMINI_API_KEY").ok();
-    read_fallback_gemini_key_with_env(data_dir, target_base, env_key.as_deref())
-}
-
 fn format_gemini_transport_error(transport_msg: &str) -> String {
     format!(
         "Gemini接続エラー: {}",
-        voice_error::redact_secrets(&crate::llm::redact_url_secrets(transport_msg))
+        voice_error::redact_secrets(transport_msg)
     )
 }
 
@@ -2298,18 +2218,14 @@ fn post_gemini_json(
                 let text = resp.into_string().map_err(|e| {
                     format!(
                         "Gemini応答読込エラー: {}",
-                        voice_error::redact_secrets(&crate::llm::redact_url_secrets(
-                            &e.to_string()
-                        ))
+                        voice_error::redact_secrets(&e.to_string())
                     )
                 })?;
                 return serde_json::from_str(&text)
                     .map_err(|e| format!("Gemini応答解析エラー: {e}"));
             }
             Err(crate::http_client::HttpError::Status(code, r)) => {
-                let msg = voice_error::redact_secrets(&crate::llm::redact_url_secrets(
-                    &r.into_string().unwrap_or_default(),
-                ));
+                let msg = voice_error::redact_secrets(&r.into_string().unwrap_or_default());
                 last_err = format!("Gemini APIエラー ({code}): {msg}");
                 if (code == 429 || code == 503 || code == 504) && attempt == 0 {
                     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -2338,21 +2254,12 @@ fn is_wav_bytes(bytes: &[u8]) -> bool {
 }
 
 fn transcode_compressed_to_wav_16k(
+    data_dir: &Path,
     audio_bytes: &[u8],
     mime_type: &str,
     timeout: Duration,
 ) -> Option<Vec<u8>> {
-    let ext = audio_ext_for_mime(mime_type);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let src_path = std::env::temp_dir().join(format!(
-        "syki_cloud_src_{}_{nanos}.{ext}",
-        std::process::id()
-    ));
-    std::fs::write(&src_path, audio_bytes).ok()?;
-    let src_guard = TempFileGuard::new(src_path);
+    let src_guard = save_audio_bytes_to_temp(data_dir, audio_bytes, mime_type).ok()?;
     let (wav_path, wav_guard) = ensure_wav_input_if_needed(src_guard.path(), timeout);
     let _wav_guard = wav_guard?;
     std::fs::read(&wav_path).ok()
@@ -2595,7 +2502,7 @@ fn transcribe_cloud_bytes(
     transcribe_cloud_bytes_with(
         audio_bytes,
         mime_type,
-        |bytes, mime| transcode_compressed_to_wav_16k(bytes, mime, ffmpeg_timeout),
+        |bytes, mime| transcode_compressed_to_wav_16k(data_dir, bytes, mime, ffmpeg_timeout),
         |bytes, mime| {
             let b64 = STANDARD.encode(bytes);
             transcribe_cloud_single(data_dir, &b64, mime, cfg)
@@ -2761,7 +2668,7 @@ fn transcribe_temp_local_with_fallback(
     mime_type: &str,
     cfg: &Value,
 ) -> TranscriptionOutcome {
-    let guard = match save_audio_to_temp(audio_b64, mime_type) {
+    let guard = match save_audio_to_temp(data_dir, audio_b64, mime_type) {
         Ok(g) => g,
         Err(e) => return TranscriptionOutcome::failure(e),
     };
@@ -2930,6 +2837,7 @@ pub fn transcribe_dropped_audio_async(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
     use std::time::{Instant, SystemTime, UNIX_EPOCH};
     use syki_core::speech::runner::haas_v15_extra_args;
 
@@ -3128,10 +3036,10 @@ mod tests {
 
     #[test]
     fn local_stt_lock_serializes_concurrent_callers() {
-        let guard = local_stt_lock().lock().unwrap();
+        let guard = RUNTIME_LOCKS.local_stt_lock().lock().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = std::thread::spawn(move || {
-            let _g = local_stt_lock().lock().unwrap();
+            let _g = RUNTIME_LOCKS.local_stt_lock().lock().unwrap();
             tx.send(true).unwrap();
         });
         assert!(rx
@@ -4030,204 +3938,6 @@ mod tests {
     }
 
     #[test]
-    fn normalize_api_host_handles_urls_and_rejects_unparseable_inputs() {
-        assert_eq!(
-            normalize_api_host("https://generativelanguage.googleapis.com"),
-            Some("generativelanguage.googleapis.com".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta/openai/"),
-            Some("generativelanguage.googleapis.com".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("https://user:p@ss@generativelanguage.googleapis.com:443/v1beta"),
-            Some("generativelanguage.googleapis.com".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("https://generativelanguage.googleapis.com@evil.example/v1beta"),
-            Some("evil.example".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("https://evil.example/generativelanguage.googleapis.com"),
-            Some("evil.example".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("http://LOCALHOST:80/v1"),
-            Some("localhost".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("http://127.0.0.1:8080/v1/"),
-            Some("127.0.0.1:8080".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("http://[::1]:8080/v1"),
-            Some("[::1]:8080".to_string())
-        );
-        assert_eq!(
-            normalize_api_host("https://speech.example.com:8443/v1beta"),
-            Some("speech.example.com:8443".to_string())
-        );
-
-        // Unparseable or empty URLs must not match anything.
-        for bad in [
-            "",
-            "   ",
-            "https://",
-            "https:///v1beta",
-            "://generativelanguage.googleapis.com",
-            "1http://generativelanguage.googleapis.com",
-            "http://bad host/v1",
-            "http://example.com:notaport/v1",
-            "http://example.com:0/v1",
-            "http://evil\\@generativelanguage.googleapis.com",
-            "http://[::1/v1",
-            "mailto:user@example.com",
-        ] {
-            assert_eq!(normalize_api_host(bad), None, "expected None for {bad:?}");
-        }
-
-        assert!(is_google_gemini_host(
-            "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta"
-        ));
-        assert!(!is_google_gemini_host(
-            "https://evil.example/generativelanguage.googleapis.com"
-        ));
-        assert!(!is_google_gemini_host(
-            "https://generativelanguage.googleapis.com@evil.example"
-        ));
-        assert!(!is_google_gemini_host(
-            "https://generativelanguage.googleapis.com.evil.example"
-        ));
-    }
-
-    #[test]
-    fn read_fallback_gemini_key_restricts_borrowing_to_matching_hosts() {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki-speech-fallback-host-{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        // 1. Custom voice.baseUrl with empty voice.apiKey must never borrow keys from other hosts or GEMINI_API_KEY.
-        let cfg = json!({
-            "voice": { "baseUrl": "https://custom-speech.example/v1beta", "apiKey": "" },
-            "vision": { "baseUrl": "", "apiKey": "vision-gemini-key" },
-            "text": { "baseUrl": "https://api.openai.com/v1", "apiKey": "openai-key" },
-            "llm": { "baseUrl": "https://openrouter.ai/api/v1", "apiKey": "openrouter-key" }
-        });
-        std::fs::write(data_dir.join("config.json"), cfg.to_string()).unwrap();
-
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://custom-speech.example/v1beta",
-                Some("env-gemini-key")
-            ),
-            ""
-        );
-        // Spoofed userinfo or path containing googleapis.com must not borrow Gemini keys.
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://generativelanguage.googleapis.com@evil.example/v1beta",
-                Some("env-gemini-key")
-            ),
-            ""
-        );
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://evil.example/generativelanguage.googleapis.com",
-                Some("env-gemini-key")
-            ),
-            ""
-        );
-        // Unparseable target_base must never borrow any key.
-        assert_eq!(
-            read_fallback_gemini_key_with_env(&data_dir, "://invalid", Some("env-gemini-key")),
-            ""
-        );
-
-        // 2. Default Gemini target (empty or canonical/uppercase/:443) still borrows vision.apiKey with empty baseUrl.
-        assert_eq!(
-            read_fallback_gemini_key_with_env(&data_dir, "", Some("env-gemini-key")),
-            "vision-gemini-key"
-        );
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://GENERATIVELANGUAGE.GOOGLEAPIS.COM:443/v1beta/",
-                Some("env-gemini-key")
-            ),
-            "vision-gemini-key"
-        );
-
-        // 3. Matching custom host on text/llm borrows that slot's key.
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://API.OPENAI.COM:443/v1beta",
-                Some("env-gemini-key")
-            ),
-            "openai-key"
-        );
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://openrouter.ai/api/v1",
-                Some("env-gemini-key")
-            ),
-            "openrouter-key"
-        );
-
-        // 4. text/llm slots with empty baseUrl (default local Ollama) must NOT default to Google Gemini.
-        let cfg_empty_text_llm = json!({
-            "voice": { "baseUrl": "", "apiKey": "" },
-            "vision": { "baseUrl": "", "apiKey": "" },
-            "text": { "baseUrl": "", "apiKey": "ollama-local-key" },
-            "llm": { "apiKey": "legacy-local-key" }
-        });
-        std::fs::write(data_dir.join("config.json"), cfg_empty_text_llm.to_string()).unwrap();
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://generativelanguage.googleapis.com",
-                None
-            ),
-            ""
-        );
-        // GEMINI_API_KEY is still borrowed for Google Gemini when no matching config slot has a key.
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://generativelanguage.googleapis.com",
-                Some("env-gemini-key")
-            ),
-            "env-gemini-key"
-        );
-
-        // 5. Explicit Google Gemini baseUrl on text/llm (including /v1beta/openai) matches Google Gemini target.
-        let cfg_text_gemini = json!({
-            "text": {
-                "baseUrl": "https://generativelanguage.googleapis.com/v1beta/openai",
-                "apiKey": "text-gemini-key"
-            }
-        });
-        std::fs::write(data_dir.join("config.json"), cfg_text_gemini.to_string()).unwrap();
-        assert_eq!(
-            read_fallback_gemini_key_with_env(
-                &data_dir,
-                "https://generativelanguage.googleapis.com",
-                Some("env-gemini-key")
-            ),
-            "text-gemini-key"
-        );
-
-        let _ = std::fs::remove_dir_all(data_dir);
-    }
-
-    #[test]
     fn transcribe_cloud_single_omits_foreign_keys_on_generate_content_and_interactions() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -4840,14 +4550,15 @@ mod tests {
         let work_dir = std::env::temp_dir().join(format!("syki-speech-timeout-{nanos}"));
         std::fs::create_dir_all(&work_dir).unwrap();
 
-        // 1) Hanging ffmpeg script writes a partial .tmp16k.wav then stalls; timeout cleans it up.
+        // 1) Hanging ffmpeg script writes a partial WAV to the isolated output path then stalls;
+        //    timeout cleans up both the partial file and its per-run directory.
         let audio_path = work_dir.join("clip.webm");
         std::fs::write(&audio_path, b"not-a-wav-file").unwrap();
-        let expected_tmp = audio_path.with_extension("tmp16k.wav");
+        let recorded_out = work_dir.join("recorded-out.txt");
         let fake_ffmpeg = work_dir.join("fake-ffmpeg.cmd");
         let script = format!(
-            "@echo off\r\necho partial > \"{}\"\r\nping -n 30 127.0.0.1 >nul 2>&1\r\n",
-            expected_tmp.to_string_lossy()
+            "@echo off\r\nfor %%A in (%*) do set \"OUT=%%~A\"\r\necho %OUT%> \"{}\"\r\necho partial > \"%OUT%\"\r\nping -n 30 127.0.0.1 >nul 2>&1\r\n",
+            recorded_out.to_string_lossy()
         );
         std::fs::write(&fake_ffmpeg, script).unwrap();
 
@@ -4863,9 +4574,15 @@ mod tests {
         );
         assert_eq!(resolved, audio_path);
         assert!(guard.is_none());
+        let recorded = std::fs::read_to_string(&recorded_out).unwrap();
+        let partial_out = PathBuf::from(recorded.trim());
         assert!(
-            !expected_tmp.exists(),
-            "timed-out ffmpeg must clean up partial .tmp16k.wav"
+            !partial_out.exists(),
+            "timed-out ffmpeg must clean up partial transcoded WAV"
+        );
+        assert!(
+            !partial_out.parent().unwrap().exists(),
+            "timed-out ffmpeg must clean up isolated work directory"
         );
 
         // 2) Hanging local STT subprocess terminates at timeout and releases LOCAL_STT_LOCK.
@@ -5894,7 +5611,10 @@ mod tests {
         std::fs::write(rt_dir.join("speech.exe"), b"exe").unwrap();
 
         let cfg = json!({ "whisper": { "model": "haas-ja-v1.5-q8_0" } }).to_string();
-        let _guard = local_stt_lock().lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = RUNTIME_LOCKS
+            .local_stt_lock()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let err = remove_speech_part(&data_dir, "runtime", &cfg).unwrap_err();
         assert_eq!(error_code(&err), "SPEECH_REMOVE_FAILED");
         assert!(rt_dir.join("speech.exe").is_file());

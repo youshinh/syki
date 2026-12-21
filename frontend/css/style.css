@@ -1362,6 +1362,57 @@ body[data-view="preview"] .tab-index {
   display: none !important;
 }
 
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.skip-link {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+.skip-link:focus-visible {
+  position: fixed;
+  top: 6px;
+  left: 10px;
+  width: auto;
+  height: auto;
+  margin: 0;
+  overflow: visible;
+  clip: auto;
+  clip-path: none;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 14px;
+  border-radius: var(--radius-pill, 999px);
+  background: var(--accent-hover);
+  color: var(--text-on-accent-hover);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-decoration: none;
+  box-shadow: var(--shadow-button);
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.preview-print-btn {
+  display: none;
+}
+
 /* Split View Mode (Flexible 2-Pane with Resizer) */
 #workspace.split-mode {
   display: flex;
@@ -3171,46 +3222,6 @@ body[data-view="pair"] .secondary-editor-pane {
   .print-switch-row > input[type="checkbox"]::after {
     transition: none;
   }
-}
-.print-hint {
-  grid-column: 1 / -1;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.print-meta {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.print-summary {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.print-scope-note {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.print-footer {
-  justify-content: flex-start;
-}
-.print-spacer {
-  flex: 1;
-}
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.btn-primary:disabled:hover {
-  background: var(--accent-color);
-}
-@media (max-width: 760px) {
-  .print-body { flex-direction: column; }
-  .print-side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--border-color); max-height: 40%; }
 }
 
 /* Settings > AI Models > Semantic search (js/semantic_settings.js): where the notes go, and the state of the index. A model on this PC

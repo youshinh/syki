@@ -67,6 +67,7 @@ export {
   findPrunedCssSelectors,
 } from './rules/01_prune.mjs';
 export {
+  checkBootCssInitialHidingContract,
   checkCssDuplicateSelectors,
   checkModalTokenContract,
   checkZIndexTokenContract,
