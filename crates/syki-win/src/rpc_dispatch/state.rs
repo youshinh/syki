@@ -1224,25 +1224,6 @@ impl CoreState {
         }
     }
 
-    /// Serializes a full `config.json` write through the shared config store and keeps
-    /// active app behaviors (`edit_ledger_enabled`, `tray_resident`, cached host config)
-    /// synchronized with disk.
-    pub fn save_config_raw(
-        &self,
-        raw: &str,
-        host_override: Option<&HostHandle>,
-        emit_changed: bool,
-    ) -> Result<(), StorageError> {
-        let _cfg_guard = self
-            .config_session
-            .config_write_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        self.config_session.config_store.save_raw(raw)?;
-        self.apply_saved_config_behaviors(raw, host_override, emit_changed.then_some(None));
-        Ok(())
-    }
-
     /// Atomically updates a single config key through the shared config store (failing closed
     /// on read/parse errors) and keeps active app behaviors synchronized with disk.
     pub fn set_config_key(
@@ -1727,6 +1708,7 @@ impl CoreState {
             .map(host_lifecycle::ActiveTaskGuard::acquire)
     }
 
+    #[cfg(test)]
     pub fn get_config_raw(&self) -> Result<String, syki_core::storage::StorageError> {
         self.config_session.config_store.load_raw()
     }
@@ -1750,6 +1732,7 @@ impl CoreState {
         Ok(merged)
     }
 
+    #[cfg(test)]
     pub fn set_config_key_from_cli(
         &self,
         key: &str,

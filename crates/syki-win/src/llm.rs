@@ -1416,6 +1416,7 @@ pub fn query_llm_sync_with_data_dir(
 }
 
 /// Sends a text prompt to the configured LLM endpoint and returns assistant text.
+#[cfg(test)]
 pub fn query_llm_sync(prompt: &str, cfg: &LlmConfig) -> Result<String, String> {
     query_llm_sync_with_timeout(prompt, cfg, Duration::from_secs(60))
 }
@@ -1551,6 +1552,7 @@ pub fn query_vision_sync_with_data_dir(
 }
 
 /// Sends a Vision AI OCR / multimodal image prompt (AI-only; no WinRT OCR).
+#[cfg(test)]
 pub fn query_vision_sync(
     prompt: &str,
     base64_data: &str,

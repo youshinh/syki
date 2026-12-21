@@ -260,6 +260,7 @@ pub fn is_no_speech_error(err: &str) -> bool {
 }
 
 /// Maps a cloud STT HTTP status code to a stable speech error code.
+#[cfg(test)]
 pub fn classify_cloud_http_status(status: u16) -> &'static str {
     match status {
         401 | 403 => SPEECH_CLOUD_AUTH,
