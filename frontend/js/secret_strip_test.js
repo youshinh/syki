@@ -243,14 +243,19 @@ class FakeStorage {
   assert.ok(at('secret_strip.js') < at('app.js'), 'before app.js');
   assert.ok(/<script src="js\/secret_strip\.js\?v=\d+\.\d+\.\d+"><\/script>/.test(html), 'with the usual ?v= pattern');
 
-  // savePersistentConfig: the local copy goes through SecretStrip, the backend gets the whole config.
+  // savePersistentConfig + persistConfigPayload: the local copy goes through SecretStrip, the backend gets the whole config.
+  const persistStart = app.indexOf('async function persistConfigPayload(');
+  assert.ok(persistStart > 0, 'persistConfigPayload not found');
+  const persistBody = app.slice(persistStart, app.indexOf('\n  }\n', persistStart));
   const start = app.indexOf('async function savePersistentConfig()');
   assert.ok(start > 0, 'savePersistentConfig not found');
   const body = app.slice(start, app.indexOf('\n  }\n', start));
-  assert.ok(body.includes('window.SecretStrip.saveLocalCopy(localStorage, config)'), 'the local copy is written by SecretStrip');
-  assert.ok(!/localStorage\.setItem\(/.test(body), 'savePersistentConfig writes nothing to localStorage by hand');
-  assert.ok(body.includes('window.backend.saveConfig(JSON.stringify(config))'), 'the backend still receives the real, complete config');
-  assert.ok(!/SecretStrip\.stripSecrets\(config\)[^;]*saveConfig|saveConfig\([^)]*stripSecrets/.test(body), 'and never the stripped one (that would erase the keys in config.json)');
+  const combined = persistBody + '\n' + body;
+  assert.ok(persistBody.includes('window.SecretStrip.saveLocalCopy(localStorage, config)'), 'the local copy is written by SecretStrip');
+  assert.ok(!/localStorage\.setItem\(/.test(combined), 'savePersistentConfig and persistConfigPayload write nothing to localStorage by hand');
+  assert.ok(body.includes('JSON.stringify(config)') && body.includes('persistConfigPayload(payloadJson'), 'savePersistentConfig passes the real, complete config payload to persistConfigPayload');
+  assert.ok(persistBody.includes('window.backend.saveConfig(payloadJson)'), 'persistConfigPayload sends the payload to window.backend.saveConfig');
+  assert.ok(!/SecretStrip\.stripSecrets\(config\)[^;]*saveConfig|saveConfig\([^)]*stripSecrets/.test(combined), 'and never the stripped one (that would erase the keys in config.json)');
 
   // No other place in app.js may put the settings object into localStorage.
   assert.ok(!/localStorage\.setItem\([^)]*JSON\.stringify\(config\)/.test(app), 'no other write of the whole config to localStorage');

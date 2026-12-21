@@ -1219,6 +1219,16 @@
     }, MARK_DEBOUNCE_MS);
   }
 
+  function rectContainsPoint(el, clientX, clientY) {
+    if (!el || typeof el.getClientRects !== 'function') return false;
+    const rects = el.getClientRects();
+    for (let r = 0; r < rects.length; r++) {
+      const rc = rects[r];
+      if (clientX >= rc.left && clientX <= rc.right && clientY >= rc.top && clientY <= rc.bottom) return true;
+    }
+    return false;
+  }
+
   // The link under a viewport point, from the geometry of the layer's own spans (or VirtualEditor's
   // inline link spans). Exact on both wrapped and unwrapped lines.
   function hitTest(editor, clientX, clientY) {
@@ -1228,13 +1238,7 @@
       const spans = ve.getVisibleLinkSpans();
       for (let i = 0; i < spans.length; i++) {
         const item = spans[i];
-        const el = item && item.el;
-        if (!el || typeof el.getClientRects !== 'function') continue;
-        const rects = el.getClientRects();
-        for (let r = 0; r < rects.length; r++) {
-          const rc = rects[r];
-          if (clientX >= rc.left && clientX <= rc.right && clientY >= rc.top && clientY <= rc.bottom) return item;
-        }
+        if (rectContainsPoint(item && item.el, clientX, clientY)) return item;
       }
       return null;
     }
@@ -1248,11 +1252,7 @@
       const el = item.el;
       const elTop = el.offsetTop + offsetY;
       if (elTop > bottom || elTop + el.offsetHeight < top) continue;
-      const rects = el.getClientRects();
-      for (let r = 0; r < rects.length; r++) {
-        const rc = rects[r];
-        if (clientX >= rc.left && clientX <= rc.right && clientY >= rc.top && clientY <= rc.bottom) return item;
-      }
+      if (rectContainsPoint(el, clientX, clientY)) return item;
     }
     return null;
   }
