@@ -24,6 +24,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     TPM_RETURNCMD, WM_USER,
 };
 
+use crate::ui_locale::UiLocale;
+
 pub const WM_TRAY_ICON: u32 = WM_USER + 100;
 pub const HOTKEY_ID_MAIN: i32 = 1;
 pub const HOTKEY_ID_QUICKCAPTURE: i32 = 2;
@@ -306,21 +308,44 @@ pub fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TrayMenuLabels {
+    show: PCWSTR,
+    quick_capture: PCWSTR,
+    exit: PCWSTR,
+}
+
+fn tray_menu_labels(locale: UiLocale) -> TrayMenuLabels {
+    match locale {
+        UiLocale::Ja => TrayMenuLabels {
+            show: w!("syki を表示"),
+            quick_capture: w!("クイックキャプチャ"),
+            exit: w!("終了"),
+        },
+        UiLocale::En => TrayMenuLabels {
+            show: w!("Show syki"),
+            quick_capture: w!("Quick Capture"),
+            exit: w!("Exit"),
+        },
+    }
+}
+
 /// Displays the native Win32 tray context menu and returns the selected command id.
-pub fn show_tray_menu(hwnd: HWND) -> Option<u32> {
+pub fn show_tray_menu(hwnd: HWND, locale: UiLocale) -> Option<u32> {
+    let labels = tray_menu_labels(locale);
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return None;
         };
-        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_SHOW as usize, w!("Show syki"));
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_SHOW as usize, labels.show);
         let _ = AppendMenuW(
             menu,
             MF_STRING,
             TRAY_CMD_QUICK_CAPTURE as usize,
-            w!("Quick Capture"),
+            labels.quick_capture,
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT as usize, w!("Exit"));
+        let _ = AppendMenuW(menu, MF_STRING, TRAY_CMD_EXIT as usize, labels.exit);
 
         let mut pt = windows::Win32::Foundation::POINT::default();
         let _ = GetCursorPos(&mut pt);
@@ -497,5 +522,24 @@ mod tests {
         assert!(!guard.is_active());
         assert!(host.detach());
         assert_eq!(host.state(), CanvasState::Detached);
+    }
+
+    #[test]
+    fn tray_menu_labels_localize_ja_and_en() {
+        let ja = tray_menu_labels(UiLocale::Ja);
+        assert_eq!(unsafe { ja.show.to_string().unwrap() }, "syki を表示");
+        assert_eq!(
+            unsafe { ja.quick_capture.to_string().unwrap() },
+            "クイックキャプチャ"
+        );
+        assert_eq!(unsafe { ja.exit.to_string().unwrap() }, "終了");
+
+        let en = tray_menu_labels(UiLocale::En);
+        assert_eq!(unsafe { en.show.to_string().unwrap() }, "Show syki");
+        assert_eq!(
+            unsafe { en.quick_capture.to_string().unwrap() },
+            "Quick Capture"
+        );
+        assert_eq!(unsafe { en.exit.to_string().unwrap() }, "Exit");
     }
 }

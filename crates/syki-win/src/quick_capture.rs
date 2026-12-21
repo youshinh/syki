@@ -16,16 +16,17 @@ use syki_core::storage::atomic::write_atomic_bytes;
 use syki_core::storage::note::cyrb53_utf16_sig;
 use syki_core::storage::{ConfigStore, JsonConfigStore, NoteFileStore, ScrapStore};
 use windows::core::{w, HSTRING, PCWSTR, PWSTR};
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE,
 };
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateFontW, CreatePen, CreateSolidBrush, DeleteObject, DrawTextW, EndPaint,
-    FillRect, GetStockObject, InvalidateRect, RoundRect, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DEFAULT_GUI_FONT,
-    DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE, DT_VCENTER, FF_SWISS, HDC, HFONT,
-    HGDIOBJ, NULL_BRUSH, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
+    FillRect, GetMonitorInfoW, GetStockObject, InvalidateRect, MonitorFromPoint, RoundRect,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS,
+    DEFAULT_CHARSET, DEFAULT_GUI_FONT, DEFAULT_PITCH, DT_CENTER, DT_END_ELLIPSIS, DT_SINGLELINE,
+    DT_VCENTER, FF_SWISS, HDC, HFONT, HGDIOBJ, MONITORINFO, MONITOR_DEFAULTTONEAREST, NULL_BRUSH,
+    OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     InitCommonControlsEx, ICC_WIN95_CLASSES, INITCOMMONCONTROLSEX, TOOLTIPS_CLASSW, TTF_IDISHWND,
@@ -39,17 +40,18 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetDlgItem,
-    GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW, GetWindowTextW, IsWindow,
-    LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    CW_USEDEFAULT, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO, IDYES, LWA_ALPHA,
-    MB_DEFBUTTON3, MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE,
-    WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND,
-    WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_LBUTTONDOWN, WM_NCHITTEST,
-    WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD, WS_CLIPCHILDREN, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos,
+    GetDlgItem, GetParent, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextLengthW,
+    GetWindowTextW, IsWindow, LoadCursorW, MessageBoxW, PostMessageW, RegisterClassW, SendMessageW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, CW_USEDEFAULT, GWLP_USERDATA, GWLP_WNDPROC, HMENU, IDC_ARROW, IDNO,
+    IDYES, LWA_ALPHA, MB_DEFBUTTON3, MB_ICONWARNING, MB_YESNOCANCEL, SM_CXSCREEN, SM_CYSCREEN,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOW, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT, WM_DESTROY, WM_DPICHANGED,
+    WM_DRAWITEM, WM_ERASEBKGND, WM_IME_ENDCOMPOSITION, WM_IME_STARTCOMPOSITION, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_NCHITTEST, WM_PAINT, WM_SETFONT, WNDCLASSW, WNDPROC, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP,
+    WS_VISIBLE,
 };
 
 use crate::assets_store;
@@ -893,7 +895,7 @@ fn discard_staged_audio(
     removed
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct QcTheme {
     is_dark: bool,
     bg: u32,
@@ -3795,6 +3797,105 @@ pub fn evict_hidden_quick_capture_popup() -> bool {
     unsafe { DestroyWindow(HWND(existing as *mut _)).is_ok() }
 }
 
+fn compute_quick_capture_origin(
+    work_area: RECT,
+    window_width: i32,
+    window_height: i32,
+) -> (i32, i32) {
+    let work_w = (work_area.right - work_area.left).max(0);
+    let work_h = (work_area.bottom - work_area.top).max(0);
+    let raw_x = work_area.left + (work_w - window_width) / 2;
+    let raw_y = work_area.top + (work_h - window_height) / 4;
+    let max_x = (work_area.right - window_width).max(work_area.left);
+    let max_y = (work_area.bottom - window_height).max(work_area.top);
+    (
+        raw_x.clamp(work_area.left, max_x),
+        raw_y.clamp(work_area.top, max_y),
+    )
+}
+
+unsafe fn active_cursor_work_area() -> RECT {
+    let mut pt = POINT::default();
+    if GetCursorPos(&mut pt).is_ok() {
+        let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if !monitor.is_invalid() {
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                return info.rcWork;
+            }
+        }
+    }
+    RECT {
+        left: 0,
+        top: 0,
+        right: GetSystemMetrics(SM_CXSCREEN),
+        bottom: GetSystemMetrics(SM_CYSCREEN),
+    }
+}
+
+fn replace_theme_state<FCreate, FDelete>(
+    current_theme: &mut QcTheme,
+    bg_brush: &mut isize,
+    field_brush: &mut isize,
+    next_theme: QcTheme,
+    mut create_brush: FCreate,
+    mut delete_brush: FDelete,
+) -> bool
+where
+    FCreate: FnMut(u32) -> isize,
+    FDelete: FnMut(isize),
+{
+    if *current_theme == next_theme {
+        return false;
+    }
+    let new_bg = create_brush(next_theme.bg);
+    let new_field = create_brush(next_theme.field);
+    let old_bg = std::mem::replace(bg_brush, new_bg);
+    let old_field = std::mem::replace(field_brush, new_field);
+    *current_theme = next_theme;
+    if old_bg != 0 && old_bg != new_bg {
+        delete_brush(old_bg);
+    }
+    if old_field != 0 && old_field != new_field {
+        delete_brush(old_field);
+    }
+    true
+}
+
+unsafe fn apply_dwm_dark_mode(hwnd: HWND, is_dark: bool) {
+    let dark_val: i32 = if is_dark { 1 } else { 0 };
+    let _ = DwmSetWindowAttribute(
+        hwnd,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &dark_val as *const _ as *const _,
+        std::mem::size_of::<i32>() as u32,
+    );
+}
+
+unsafe fn invalidate_quick_capture_surfaces(hwnd: HWND, edit_hwnd: Option<HWND>) {
+    if let Some(eh) = edit_hwnd {
+        if !eh.is_invalid() {
+            let _ = InvalidateRect(Some(eh), None, true);
+        }
+    }
+    for id in [
+        ID_BTN_SAVE,
+        ID_BTN_CANCEL,
+        ID_BTN_CAPTURE,
+        ID_BTN_MIC,
+        ID_BTN_RETRY_AUDIO,
+        ID_BTN_DISCARD_AUDIO,
+    ] {
+        if let Ok(btn) = GetDlgItem(Some(hwnd), id as i32) {
+            let _ = InvalidateRect(Some(btn), None, true);
+        }
+    }
+    let _ = InvalidateRect(Some(hwnd), None, true);
+}
+
 /// Opens the native Win32 Quick Capture popup on the UI thread (no-op if already open).
 pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSender>) {
     if POPUP_OPEN.swap(true, Ordering::AcqRel) {
@@ -3811,58 +3912,118 @@ pub fn open_quick_capture_popup(data_dir: PathBuf, event_sender: Option<EventSen
     let existing = POPUP_HWND.load(Ordering::Acquire);
     if existing != 0 && unsafe { IsWindow(Some(HWND(existing as *mut _))).as_bool() } {
         let hwnd = HWND(existing as *mut _);
-        let current_dpi = unsafe { normalize_dpi(GetDpiForWindow(hwnd)) };
         let locale = load_qc_locale(&data_dir);
+        let new_theme = load_qc_theme(&data_dir);
         let restored = if has_staged_draft(&data_dir) {
             load_staged_draft(&data_dir).ok().flatten()
         } else {
             None
         };
-        let (edit_hwnd, tooltip_hwnd, needs_dpi_rescale) = if let Ok(mut guard) = ACTIVE_CTX.lock()
-        {
-            if let Some(ctx) = guard.as_mut() {
-                let dpi_mismatch = ctx.dpi != current_dpi;
-                ctx.data_dir = data_dir;
-                ctx.event_sender = event_sender;
-                ctx.reset_active_operations();
-                let eh = HWND(ctx.edit_hwnd as *mut _);
-                let tt = HWND(ctx.tooltip_hwnd as *mut _);
-                if let Some(draft) = restored {
-                    let snap_count = draft.snapshots.len();
-                    let has_wav = draft.wav_path.is_some();
-                    ctx.snapshots = draft.snapshots;
-                    ctx.pending_wav_path = draft.wav_path;
-                    ctx.status_hint = draft_restored_status_hint(locale, snap_count, has_wav);
-                    ctx.status_hint_is_error = false;
-                    let h = HSTRING::from(normalize_edit_newlines(&draft.text));
-                    unsafe {
-                        let _ = SetWindowTextW(eh, &h);
+        let mut stale_brushes: Vec<isize> = Vec::with_capacity(2);
+        let (edit_hwnd, tooltip_hwnd, prev_dpi, theme_changed) =
+            if let Ok(mut guard) = ACTIVE_CTX.lock() {
+                if let Some(ctx) = guard.as_mut() {
+                    let prev_dpi = normalize_dpi(ctx.dpi);
+                    let theme_changed = replace_theme_state(
+                        &mut ctx.theme,
+                        &mut ctx.bg_brush,
+                        &mut ctx.field_brush,
+                        new_theme,
+                        |color| unsafe { CreateSolidBrush(COLORREF(color)) }.0 as isize,
+                        |old_handle| stale_brushes.push(old_handle),
+                    );
+                    ctx.data_dir = data_dir;
+                    ctx.event_sender = event_sender;
+                    ctx.reset_active_operations();
+                    let eh = HWND(ctx.edit_hwnd as *mut _);
+                    let tt = HWND(ctx.tooltip_hwnd as *mut _);
+                    if let Some(draft) = restored {
+                        let snap_count = draft.snapshots.len();
+                        let has_wav = draft.wav_path.is_some();
+                        ctx.snapshots = draft.snapshots;
+                        ctx.pending_wav_path = draft.wav_path;
+                        ctx.status_hint = draft_restored_status_hint(locale, snap_count, has_wav);
+                        ctx.status_hint_is_error = false;
+                        let h = HSTRING::from(normalize_edit_newlines(&draft.text));
+                        unsafe {
+                            let _ = SetWindowTextW(eh, &h);
+                        }
+                    } else {
+                        ctx.snapshots.clear();
+                        ctx.pending_wav_path = None;
+                        ctx.status_hint.clear();
+                        ctx.status_hint_is_error = false;
+                        unsafe {
+                            let _ = SetWindowTextW(eh, w!(""));
+                        }
                     }
+                    (Some(eh), tt, prev_dpi, theme_changed)
                 } else {
-                    ctx.snapshots.clear();
-                    ctx.pending_wav_path = None;
-                    ctx.status_hint.clear();
-                    ctx.status_hint_is_error = false;
-                    unsafe {
-                        let _ = SetWindowTextW(eh, w!(""));
-                    }
+                    (None, HWND::default(), BASE_DPI, false)
                 }
-                (Some(eh), tt, dpi_mismatch)
             } else {
-                (None, HWND::default(), false)
-            }
-        } else {
-            (None, HWND::default(), false)
-        };
+                (None, HWND::default(), BASE_DPI, false)
+            };
         unsafe {
-            if needs_dpi_rescale {
-                apply_quick_capture_dpi_layout(hwnd, current_dpi, None);
+            for old_brush in stale_brushes {
+                let _ = DeleteObject(HGDIOBJ(old_brush as *mut _));
             }
+
+            let work_area = active_cursor_work_area();
+            let prev_layout = QuickCaptureLayout::for_dpi(prev_dpi);
+            let (target_x, target_y) = compute_quick_capture_origin(
+                work_area,
+                prev_layout.window_width,
+                prev_layout.window_height,
+            );
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                target_x,
+                target_y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+
+            let target_dpi = normalize_dpi(GetDpiForWindow(hwnd));
+            let target_layout = QuickCaptureLayout::for_dpi(target_dpi);
+            let (final_x, final_y) = compute_quick_capture_origin(
+                work_area,
+                target_layout.window_width,
+                target_layout.window_height,
+            );
+            let ctx_dpi = ACTIVE_CTX
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|ctx| normalize_dpi(ctx.dpi)))
+                .unwrap_or(prev_dpi);
+            if ctx_dpi != target_dpi {
+                apply_quick_capture_dpi_layout(hwnd, target_dpi, Some((final_x, final_y)));
+            } else if prev_dpi != target_dpi || (final_x, final_y) != (target_x, target_y) {
+                let _ = SetWindowPos(
+                    hwnd,
+                    None,
+                    final_x,
+                    final_y,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                );
+            }
+
+            if theme_changed {
+                apply_dwm_dark_mode(hwnd, new_theme.is_dark);
+            }
+
             EDIT_IME_COMPOSING.store(false, Ordering::Release);
             let title_h = HSTRING::from(quick_capture_window_title(locale));
             let _ = SetWindowTextW(hwnd, &title_h);
             sync_button_labels_and_tooltips(hwnd, tooltip_hwnd, locale);
             sync_quick_capture_controls(hwnd);
+            if theme_changed {
+                invalidate_quick_capture_surfaces(hwnd, edit_hwnd);
+            }
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
             if let Some(eh) = edit_hwnd {
@@ -3891,11 +4052,13 @@ fn create_quick_capture_window(
             let _ = RegisterClassW(&wc);
         }
 
-        let sw = GetSystemMetrics(SM_CXSCREEN);
-        let sh = GetSystemMetrics(SM_CYSCREEN);
+        let work_area = active_cursor_work_area();
         let init_layout = QuickCaptureLayout::for_dpi(BASE_DPI);
-        let init_x = ((sw - init_layout.window_width) / 2).max(0);
-        let init_y = ((sh - init_layout.window_height) / 4).max(0);
+        let (init_x, init_y) = compute_quick_capture_origin(
+            work_area,
+            init_layout.window_width,
+            init_layout.window_height,
+        );
 
         let locale = load_qc_locale(&data_dir);
         let title = HSTRING::from(quick_capture_window_title(locale));
@@ -3923,8 +4086,8 @@ fn create_quick_capture_window(
         if layout.window_width != init_layout.window_width
             || layout.window_height != init_layout.window_height
         {
-            let x = ((sw - layout.window_width) / 2).max(0);
-            let y = ((sh - layout.window_height) / 4).max(0);
+            let (x, y) =
+                compute_quick_capture_origin(work_area, layout.window_width, layout.window_height);
             let _ = SetWindowPos(
                 hwnd,
                 None,
@@ -3938,13 +4101,7 @@ fn create_quick_capture_window(
 
         let theme = load_qc_theme(&data_dir);
 
-        let dark_val: i32 = if theme.is_dark { 1 } else { 0 };
-        let _ = DwmSetWindowAttribute(
-            hwnd,
-            DWMWA_USE_IMMERSIVE_DARK_MODE,
-            &dark_val as *const _ as *const _,
-            std::mem::size_of::<i32>() as u32,
-        );
+        apply_dwm_dark_mode(hwnd, theme.is_dark);
         let corner_val: i32 = 2; // DWMWCP_ROUND
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -7088,5 +7245,117 @@ mod tests {
         let (light_outer_rec, light_inner_rec) = focus_ring_colors(&light, light.btn_rec, true);
         assert_eq!(light_outer_rec, 0x0016_1815);
         assert_eq!(light_inner_rec, Some(0x00FF_FFFF));
+    }
+
+    #[test]
+    fn compute_quick_capture_origin_centers_and_clamps_within_monitor_work_area() {
+        // Primary monitor with bottom taskbar (1920x1040 work area).
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1040,
+        };
+        assert_eq!(compute_quick_capture_origin(primary, 640, 240), (640, 200));
+
+        // Secondary monitor to the left with negative X coordinates and top taskbar.
+        let left_monitor = RECT {
+            left: -1920,
+            top: 48,
+            right: 0,
+            bottom: 1080,
+        };
+        let (lx, ly) = compute_quick_capture_origin(left_monitor, 640, 240);
+        assert_eq!((lx, ly), (-1280, 246));
+        assert!(lx >= left_monitor.left && lx + 640 <= left_monitor.right);
+        assert!(ly >= left_monitor.top && ly + 240 <= left_monitor.bottom);
+
+        // Secondary monitor to the right at 150% DPI (960x360 popup).
+        let right_monitor = RECT {
+            left: 1920,
+            top: 0,
+            right: 4480,
+            bottom: 1400,
+        };
+        let (rx, ry) = compute_quick_capture_origin(right_monitor, 960, 360);
+        assert_eq!((rx, ry), (2720, 260));
+        assert!(rx >= right_monitor.left && rx + 960 <= right_monitor.right);
+        assert!(ry >= right_monitor.top && ry + 360 <= right_monitor.bottom);
+
+        // Very small monitor work area clamps cleanly to top-left of rcWork.
+        let tiny = RECT {
+            left: 100,
+            top: 50,
+            right: 500,
+            bottom: 200,
+        };
+        assert_eq!(compute_quick_capture_origin(tiny, 640, 240), (100, 50));
+    }
+
+    #[test]
+    fn replace_theme_state_updates_brushes_and_frees_old_handles_without_leaks() {
+        let mut dark = load_qc_theme(Path::new(""));
+        let mut light = dark;
+        light.is_dark = false;
+        light.bg = 0x00EF_F5F7;
+        light.field = 0x00FF_FFFF;
+
+        let mut light_accent = light;
+        light_accent.btn_save = 0x00B0_6900;
+
+        let mut next_handle: isize = 100;
+        let mut live_handles: Vec<isize> = vec![1, 2];
+        let mut bg_brush: isize = 1;
+        let mut field_brush: isize = 2;
+
+        // Same theme is a no-op (no brush allocations or deletions).
+        let unchanged_theme = dark;
+        let changed = replace_theme_state(
+            &mut dark,
+            &mut bg_brush,
+            &mut field_brush,
+            unchanged_theme,
+            |_| {
+                panic!("create_brush should not be called when theme is unchanged");
+            },
+            |_| {
+                panic!("delete_brush should not be called when theme is unchanged");
+            },
+        );
+        assert!(!changed);
+        assert_eq!((bg_brush, field_brush), (1, 2));
+
+        // Repeated theme changes create new brushes and delete every replaced handle.
+        for next_theme in [light, light_accent, load_qc_theme(Path::new("")), light] {
+            let mut created = Vec::new();
+            let mut deleted = Vec::new();
+            let changed = replace_theme_state(
+                &mut dark,
+                &mut bg_brush,
+                &mut field_brush,
+                next_theme,
+                |_| {
+                    next_handle += 1;
+                    created.push(next_handle);
+                    next_handle
+                },
+                |old| {
+                    deleted.push(old);
+                },
+            );
+            assert!(changed);
+            assert_eq!(dark, next_theme);
+            live_handles.extend(created);
+            for old in deleted {
+                let pos = live_handles
+                    .iter()
+                    .position(|&h| h == old)
+                    .expect("deleted handle must be live");
+                live_handles.remove(pos);
+            }
+            assert_eq!(live_handles.len(), 2);
+            assert!(live_handles.contains(&bg_brush));
+            assert!(live_handles.contains(&field_brush));
+        }
     }
 }
