@@ -6,6 +6,8 @@
 //! user-data folder). It intentionally has no UI or OS-binding code.
 
 #[cfg(feature = "full")]
+pub mod api_host;
+#[cfg(feature = "full")]
 pub(crate) mod fs_walk;
 pub mod ipc;
 pub mod mime;
