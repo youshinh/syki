@@ -1,5 +1,6 @@
 // Tests for chrome_overlay.js: the geometry of the overlay bars (insets) and the auto-hide state machine, run against a fake document.
 const assert = require('assert');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 const CO = require('./chrome_overlay.js');
 
 console.log('=== chrome_overlay.js ===');
@@ -13,11 +14,10 @@ function makeDom() {
 
   function el(name) {
     const attrs = new Map();
-    const classes = new Set();
     const node = {
       name: name,
       children: [],
-      classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c), contains: (c) => classes.has(c) },
+      classList: createMockClassList(),
       setAttribute: (k, v) => attrs.set(k, v),
       hasAttribute: (k) => attrs.has(k),
       removeAttribute: (k) => attrs.delete(k),
@@ -829,11 +829,7 @@ function makeLayoutEl(id, rect, hidden) {
       setProperty(k, v) { props.set(k, v); },
       getPropertyValue(k) { return props.get(k) || ''; }
     },
-    classList: {
-      add(c) { classes.add(c); },
-      remove(c) { classes.delete(c); },
-      contains(c) { return classes.has(c); }
-    },
+    classList: createMockClassList(classes),
     getBoundingClientRect() { return curRect; },
     setRect(r) { curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, r); }
   };
@@ -1127,11 +1123,7 @@ function makeLayoutEl(id, rect, hidden) {
       id: 'floating-toast',
       hidden: false,
       offsetParent: {},
-      classList: {
-        add: (...c) => c.forEach((x) => classes.add(x)),
-        remove: (...c) => c.forEach((x) => classes.delete(x)),
-        contains: (c) => classes.has(c)
-      },
+      classList: createMockClassList(classes),
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       contains: (n) => n === toast || n === btn,
@@ -1237,18 +1229,13 @@ function makeLayoutEl(id, rect, hidden) {
     d.header.getBoundingClientRect = () => ({ top: 0, bottom: 38, left: 0, right: 800, width: 800, height: 38 });
 
     const makeSimpleEl = (id, classes, rect) => {
-      const cls = new Set(classes || []);
       const attrs = new Map();
       return {
         id,
         style: {},
         hidden: false,
         offsetParent: {},
-        classList: {
-          add: (...xs) => xs.forEach((x) => cls.add(x)),
-          remove: (...xs) => xs.forEach((x) => cls.delete(x)),
-          contains: (x) => cls.has(x)
-        },
+        classList: createMockClassList(classes || []),
         setAttribute: (k, v) => attrs.set(k, String(v)),
         getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
         getBoundingClientRect: () => rect || { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 }

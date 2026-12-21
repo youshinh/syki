@@ -13,6 +13,7 @@ const vm = require('node:vm');
 const TabUndoHistory = require('./tab_undo_history.js');
 const DiskSync = require('./disk_sync.js');
 const { extractFunctionSource, extractFunctionSources } = require('../../tests/helpers/source_extract.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const RPC_SRC = fs.readFileSync(path.join(__dirname, 'deferred_rpc.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
@@ -128,20 +129,7 @@ function makeVirtualEditorHost(initialText = '') {
 }
 
 function makeClassList() {
-  const set = new Set();
-  return {
-    add(...cls) { cls.forEach((c) => set.add(c)); },
-    remove(...cls) { cls.forEach((c) => set.delete(c)); },
-    contains(c) { return set.has(c); },
-    toggle(c, force) {
-      if (force === undefined) {
-        if (set.has(c)) { set.delete(c); return false; }
-        set.add(c); return true;
-      }
-      if (force) set.add(c); else set.delete(c);
-      return !!force;
-    },
-  };
+  return createMockClassList();
 }
 
 function createHarness(opts = {}) {

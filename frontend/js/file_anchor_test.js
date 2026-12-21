@@ -1,11 +1,12 @@
 // Unit tests for file_anchor.js pure helpers (link parsing, path->file:// URL, misc predicates).
 const assert = require('assert');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 global.window = global;
 global.document = {
   documentElement: { lang: 'ja' },
   getElementById: () => null,
-  createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {}, querySelector: () => null }),
+  createElement: (tag) => createMockNode(tag),
   head: { appendChild() {} },
   body: { appendChild() {} },
   addEventListener: () => {}
@@ -1223,27 +1224,15 @@ function makeAnchorNode(tag, upperCase = false) {
       };
       global.innerWidth = 400;
       global.innerHeight = 300;
-      global.getComputedStyle = () => ({
-        fontFamily: 'monospace',
-        fontSize: '14px',
-        fontWeight: '400',
-        lineHeight: '20px',
-        letterSpacing: '0px',
-        tabSize: '4',
-        paddingTop: '0px',
-        paddingRight: '0px',
-        paddingBottom: '0px',
-        paddingLeft: '0px',
-        borderTopWidth: '0px',
-        borderRightWidth: '0px',
-        borderBottomWidth: '0px',
-        borderLeftWidth: '0px',
-        whiteSpace: 'pre-wrap',
-        wordBreak: 'normal',
-        overflowWrap: 'break-word',
-        boxSizing: 'border-box',
-        position: 'relative'
-      });
+      global.getComputedStyle = () => Object.assign({
+        fontFamily: 'monospace', fontSize: '14px', fontWeight: '400',
+        lineHeight: '20px', letterSpacing: '0px', tabSize: '4',
+        whiteSpace: 'pre-wrap', wordBreak: 'normal', overflowWrap: 'break-word',
+        boxSizing: 'border-box', position: 'relative'
+      }, Object.fromEntries([
+        'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+        'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth'
+      ].map((k) => [k, '0px'])));
       global.LineGutter = { rowsFor: () => null };
       global.SykiBridge = { getNoteDir: async () => 'C:\\notes' };
 

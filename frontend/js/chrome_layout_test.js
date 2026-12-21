@@ -4,97 +4,72 @@ const assert = require('assert');
 require('./chrome_layout.js');
 const CL = globalThis.ChromeLayout;
 
-// ---- a minimal DOM: just what the module touches -------------------------------------------
-class ClassList {
-  constructor(owner) { this.owner = owner; this.set = new Set(); }
-  add(...names) { names.forEach((n) => { if (!this.set.has(n)) { this.set.add(n); this.owner.mutations++; } }); }
-  remove(...names) { names.forEach((n) => { if (this.set.delete(n)) this.owner.mutations++; }); }
-  contains(n) { return this.set.has(n); }
-  toggle(n, force) {
-    const want = force === undefined ? !this.set.has(n) : !!force;
-    if (want) this.add(n); else this.remove(n);
-    return want;
-  }
-}
+const { createMockClassList, createMockNode } = require('../../tests/helpers/mock_dom.js');
 
+// ---- a minimal DOM: just what the module touches -------------------------------------------
 function makeDoc() {
   const byId = new Map();
   const doc = {
     mutations: 0,
     activeElement: null,
     getElementById: (id) => byId.get(id) || null,
-    createElement: (tag) => makeEl(tag),
+    createElement: (tag) => createNode(tag),
     register(el) { byId.set(el.id, el); return el; }
   };
-  function makeEl(tag, id, opts = {}) {
-    const el = {
-      tagName: tag.toUpperCase(), id: id || '', children: [], parentNode: null, attrs: {}, handlers: {},
-      mutations: 0, className: '', innerHTML: '', type: '', checked: false, disabled: false, title: '',
-      _text: opts.text || ''
-    };
-    el.classList = new ClassList(el);
-    if (opts.className) opts.className.split(' ').forEach((c) => el.classList.set.add(c));
-    if (opts.title) el.attrs.title = opts.title;
-    el.getAttribute = (k) => (k in el.attrs ? el.attrs[k] : null);
-    el.setAttribute = (k, v) => { el.attrs[k] = String(v); };
-    el.hasAttribute = (k) => k in el.attrs;
-    el.focus = () => { doc.activeElement = el; };
-    el.appendChild = (child) => {
-      if (child.parentNode) child.parentNode.children.splice(child.parentNode.children.indexOf(child), 1);
-      child.parentNode = el; el.children.push(child); return child;
-    };
-    el.insertBefore = (child, ref) => {
-      if (child.parentNode) child.parentNode.children.splice(child.parentNode.children.indexOf(child), 1);
-      child.parentNode = el;
-      const at = ref ? el.children.indexOf(ref) : el.children.length;
-      el.children.splice(at, 0, child);
-      el.mutations++; doc.mutations++;
-      return child;
-    };
-    el.querySelector = (sel) => {
-      const walk = (node) => {
-        for (const c of node.children) {
-          if ((sel === 'svg' && c.tagName === 'SVG') || (sel === '.menu-label' && c.classList.contains('menu-label'))) return c;
-          const deeper = walk(c); if (deeper) return deeper;
-        }
-        return null;
-      };
-      return walk(el);
-    };
-    el.cloneNode = () => makeEl(el.tagName.toLowerCase(), '', { className: Array.from(el.classList.set).join(' ') });
-    el.addEventListener = (type, fn) => { (el.handlers[type] = el.handlers[type] || []).push(fn); };
-    el.fire = (type) => (el.handlers[type] || []).forEach((fn) => fn({ target: el }));
-    Object.defineProperty(el, 'textContent', {
-      get() { return el._text; },
-      set(v) { el._text = v; if (v === '') el.children.length = 0; }
+  function createNode(tag, id, opts = {}) {
+    const initialClasses = opts.className ? opts.className.split(' ').filter(Boolean) : [];
+    const el = createMockNode(tag, doc, {
+      id: id || '',
+      textContent: opts.text || '',
+      attrs: opts.title ? { title: opts.title } : undefined,
+      clearChildrenOnTextContent: true,
     });
+    el.mutations = 0;
+    let prevSet = new Set(initialClasses);
+    el.classList = createMockClassList(initialClasses, {
+      onChange(classes) {
+        if (classes.size !== prevSet.size || Array.from(classes).some((c) => !prevSet.has(c))) {
+          el.mutations++;
+          prevSet = new Set(classes);
+        }
+      },
+    });
+    const origInsertBefore = el.insertBefore.bind(el);
+    el.insertBefore = (child, ref) => {
+      const res = origInsertBefore(child, ref);
+      el.mutations++;
+      doc.mutations++;
+      return res;
+    };
+    el.cloneNode = () => createNode(el.tagName.toLowerCase(), '', { className: el.className });
+    el.fire = (type) => el.dispatch(type, { target: el });
     return el;
   }
-  doc.makeEl = makeEl;
+  doc.createNode = createNode;
   return doc;
 }
 
 // Toolbar: [a b c] | [d settings help]; context menu: [1 2] | [3] | [4 5]
 function build() {
   const doc = makeDoc();
-  const toolbar = doc.register(doc.makeEl('div', 'header-actions'));
+  const toolbar = doc.register(doc.createNode('div', 'header-actions'));
   const mk = (tag, id, opts) => {
-    const e = doc.makeEl(tag, id, opts);
-    if (tag === 'button') e.appendChild(doc.makeEl('svg', ''));
+    const e = doc.createNode(tag, id, opts);
+    if (tag === 'button') e.appendChild(doc.createNode('svg', ''));
     return e;
   };
-  const divider = (cls) => doc.makeEl('div', '', { className: cls });
+  const divider = (cls) => doc.createNode('div', '', { className: cls });
   const btn = (id, title) => mk('button', id, { title });
   [btn('btn-a', 'Open File (Ctrl+O)'), btn('btn-b', 'ファイルを開く（Ctrl+B）'), btn('btn-c', 'Split Editor Right (Ctrl+\\)'),
     divider('header-divider'),
     btn('btn-d', 'Mobile Drop (QR sync) (Ctrl+Shift+U)'), btn('btn-settings', 'Settings'), btn('btn-help', 'Help & Documentation')]
     .forEach((e) => { toolbar.appendChild(e); doc.register(e); });
 
-  const menu = doc.register(doc.makeEl('div', 'context-menu'));
+  const menu = doc.register(doc.createNode('div', 'context-menu'));
   const item = (id, text) => {
-    const e = doc.makeEl('div', id, { className: 'menu-item' });
-    e.appendChild(doc.makeEl('svg', ''));
-    e.appendChild(doc.makeEl('span', '', { className: 'menu-label', text }));
+    const e = doc.createNode('div', id, { className: 'menu-item' });
+    e.appendChild(doc.createNode('svg', ''));
+    e.appendChild(doc.createNode('span', '', { className: 'menu-label', text }));
     return e;
   };
   [item('ctx-1', 'Undo'), item('ctx-2', 'Redo'), divider('menu-divider'), item('ctx-3', 'Cut'),
@@ -263,7 +238,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   fresh();
   const { doc, toolbar, menu } = build();
   const layout = { order: [], hidden: [] };
-  const host = doc.makeEl('div', 'host');
+  const host = doc.createNode('div', 'host');
   let changes = 0;
   const opts = { doc, labels: { up: 'Move up', down: 'Move down', locked: 'Always shown' }, onChange: () => { changes++; } };
 
@@ -298,7 +273,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert.strictEqual(changes, 2);
 
   // context menu: labels come from the menu's own text
-  const menuHost = doc.makeEl('div', 'menu-host');
+  const menuHost = doc.createNode('div', 'menu-host');
   CL.renderEditor('context', menuHost, { order: [], hidden: [] }, opts);
   assert.deepStrictEqual(menuHost.children.flatMap((g) => g.children).map(rowLabel), ['Undo', 'Redo', 'Cut', 'Find...', 'Replace...']);
   assert.strictEqual(menuHost.children.length, 3);
@@ -366,17 +341,17 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   // Parse all .menu-item and .menu-divider children in order
   const tokenRe = /<div class="([^"]*)"(?:\s+id="([^"]+)")?[^>]*>/g;
   const doc = makeDoc();
-  const menu = doc.register(doc.makeEl('div', 'context-menu'));
+  const menu = doc.register(doc.createNode('div', 'context-menu'));
   const allMenuIds = new Set();
   let m;
   while ((m = tokenRe.exec(block)) !== null) {
     const cls = m[1];
     const id = m[2] || '';
     if (cls.includes('menu-divider')) {
-      menu.appendChild(doc.makeEl('div', '', { className: cls }));
+      menu.appendChild(doc.createNode('div', '', { className: cls }));
     } else if (cls.includes('menu-item') && id) {
       allMenuIds.add(id);
-      const item = doc.makeEl('div', id, { className: cls });
+      const item = doc.createNode('div', id, { className: cls });
       menu.appendChild(item);
       doc.register(item);
     }
@@ -441,12 +416,12 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
 {
   fresh();
   const { doc, toolbar } = build();
-  const header = doc.register(doc.makeEl('header', 'header'));
-  const title = doc.register(doc.makeEl('div', 'header-title'));
+  const header = doc.register(doc.createNode('header', 'header'));
+  const title = doc.register(doc.createNode('div', 'header-title'));
   header.appendChild(title);
   header.appendChild(toolbar);
 
-  const overflowBtn = doc.makeEl('button', 'btn-header-overflow', { title: 'More actions' });
+  const overflowBtn = doc.createNode('button', 'btn-header-overflow', { title: 'More actions' });
   overflowBtn.setAttribute = (k, v) => { overflowBtn.attrs[k] = String(v); };
   toolbar.appendChild(overflowBtn);
   doc.register(overflowBtn);
@@ -498,10 +473,10 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert(toolbar.children.find((c) => c.id === 'btn-b').classList.contains('layout-hidden'), 'layout-hidden state is preserved across overflow recomputations');
 
   // body.tabs-top forces #btn-new-file and #btn-open-file visible even when layout-hidden
-  const body = doc.makeEl('body', '');
+  const body = doc.createNode('body', '');
   doc.body = body;
-  const btnNewFile = doc.makeEl('button', 'btn-new-file', { title: 'New Tab (Ctrl+N)' });
-  const btnOpenFile = doc.makeEl('button', 'btn-open-file', { title: 'Open File (Ctrl+O)' });
+  const btnNewFile = doc.createNode('button', 'btn-new-file', { title: 'New Tab (Ctrl+N)' });
+  const btnOpenFile = doc.createNode('button', 'btn-open-file', { title: 'Open File (Ctrl+O)' });
   toolbar.insertBefore(btnNewFile, toolbar.children[0]);
   toolbar.insertBefore(btnOpenFile, toolbar.children[1]);
   doc.register(btnNewFile);
@@ -540,7 +515,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   fresh();
   const { doc } = build();
   const layout = { order: [], hidden: [] };
-  const host = doc.makeEl('div', 'host');
+  const host = doc.createNode('div', 'host');
   const announcements = [];
   const mockA11y = {
     announce(msg, politeness, d) { announcements.push({ msg, politeness, doc: d }); }
@@ -614,7 +589,7 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert.strictEqual(announcements[announcements.length - 1].msg, 'Moved Open File up');
 
   // Japanese templates & context surface prefix
-  const menuHost = doc.makeEl('div', 'menu-host');
+  const menuHost = doc.createNode('div', 'menu-host');
   const jaOpts = {
     doc,
     a11y: mockA11y,
@@ -647,11 +622,11 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert.strictEqual(doc.activeElement, checkOf(singleCtxRow), 'single-item unlocked group falls back to enabled checkbox');
 
   const lockedDoc = makeDoc();
-  const lockedToolbar = lockedDoc.register(lockedDoc.makeEl('div', 'header-actions'));
-  const lockedBtn = lockedDoc.makeEl('button', 'btn-settings', { title: 'Settings' });
+  const lockedToolbar = lockedDoc.register(lockedDoc.createNode('div', 'header-actions'));
+  const lockedBtn = lockedDoc.createNode('button', 'btn-settings', { title: 'Settings' });
   lockedToolbar.appendChild(lockedBtn);
   lockedDoc.register(lockedBtn);
-  const lockedHost = lockedDoc.makeEl('div', 'locked-host');
+  const lockedHost = lockedDoc.createNode('div', 'locked-host');
   CL.renderEditor('toolbar', lockedHost, { order: [], hidden: [] }, { doc: lockedDoc }, { itemId: 'btn-settings', dir: 'up' });
   assert.strictEqual(lockedDoc.activeElement, null, 'single-item locked group does not focus disabled checkbox');
 
@@ -671,18 +646,18 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
 {
   fresh();
   const doc = makeDoc();
-  const header = doc.register(doc.makeEl('header', 'header'));
-  const title = doc.register(doc.makeEl('div', 'header-title'));
-  const toolbar = doc.register(doc.makeEl('div', 'header-actions'));
+  const header = doc.register(doc.createNode('header', 'header'));
+  const title = doc.register(doc.createNode('div', 'header-title'));
+  const toolbar = doc.register(doc.createNode('div', 'header-actions'));
   header.appendChild(title);
   header.appendChild(toolbar);
 
   for (let i = 1; i <= 17; i++) {
-    const btn = doc.makeEl('button', `btn-tool-${i}`, { title: `Tool ${i}` });
+    const btn = doc.createNode('button', `btn-tool-${i}`, { title: `Tool ${i}` });
     toolbar.appendChild(btn);
     doc.register(btn);
   }
-  const overflowBtn = doc.makeEl('button', 'btn-header-overflow', { title: 'More actions' });
+  const overflowBtn = doc.createNode('button', 'btn-header-overflow', { title: 'More actions' });
   overflowBtn.setAttribute = (k, v) => { overflowBtn.attrs[k] = String(v); };
   toolbar.appendChild(overflowBtn);
   doc.register(overflowBtn);
@@ -711,9 +686,9 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const headerMatch = indexHtml.match(/<div id="header-actions">([\s\S]*?)<\/div>\s*<\/header>/);
   assert.ok(headerMatch, '#header-actions block exists in index.html');
-  const header = doc.register(doc.makeEl('header', 'header'));
-  const title = doc.register(doc.makeEl('div', 'header-title'));
-  const toolbar = doc.register(doc.makeEl('div', 'header-actions'));
+  const header = doc.register(doc.createNode('header', 'header'));
+  const title = doc.register(doc.createNode('div', 'header-title'));
+  const toolbar = doc.register(doc.createNode('div', 'header-actions'));
   header.appendChild(title);
   header.appendChild(toolbar);
 
@@ -726,9 +701,9 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
     const clsMatch = attrs.match(/\bclass="([^"]+)"/);
     const titleMatch = attrs.match(/\btitle="([^"]+)"/);
     if (tag === 'div' && clsMatch && clsMatch[1].includes('header-divider')) {
-      toolbar.appendChild(doc.makeEl('div', '', { className: clsMatch[1] }));
+      toolbar.appendChild(doc.createNode('div', '', { className: clsMatch[1] }));
     } else if (tag === 'button' && idMatch) {
-      const btn = doc.makeEl('button', idMatch[1], {
+      const btn = doc.createNode('button', idMatch[1], {
         className: clsMatch ? clsMatch[1] : '',
         title: titleMatch ? titleMatch[1] : idMatch[1]
       });
@@ -766,16 +741,16 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   const ctxHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'context-menu.html'), 'utf8');
   const ctxMatch = ctxHtml.match(/<div id="context-menu"[^>]*>([\s\S]*?)<\/div>\s*<!-- Context Submenu/);
   assert.ok(ctxMatch, '#context-menu block exists in partials/context-menu.html');
-  const menu = doc.register(doc.makeEl('div', 'context-menu'));
+  const menu = doc.register(doc.createNode('div', 'context-menu'));
   const ctxTokenRe = /<div class="([^"]*)"(?:\s+id="([^"]+)")?[^>]*>/g;
   let cm;
   while ((cm = ctxTokenRe.exec(ctxMatch[1])) !== null) {
     const cls = cm[1];
     const id = cm[2] || '';
     if (cls.includes('menu-divider')) {
-      menu.appendChild(doc.makeEl('div', '', { className: cls }));
+      menu.appendChild(doc.createNode('div', '', { className: cls }));
     } else if (cls.includes('menu-item') && id) {
-      const item = doc.makeEl('div', id, { className: cls });
+      const item = doc.createNode('div', id, { className: cls });
       menu.appendChild(item);
       doc.register(item);
     }

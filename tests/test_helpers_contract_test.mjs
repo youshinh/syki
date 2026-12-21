@@ -142,6 +142,78 @@ const vmHarness = require('./helpers/vm_harness.js');
   assert.equal(store.getItem('a'), null);
 }
 
+// 4b. mock_dom.js extensions: createMockClassList (Set/onChange), createMockNode extensions,
+//     createToastDomFixture, createMockMediaRecorder
+{
+  let changes = 0;
+  const cl = mockDom.createMockClassList(new Set(['a', 'b']), { onChange: () => { changes++; } });
+  assert.equal(cl.contains('a'), true);
+  assert.equal(cl.contains('b'), true);
+  cl.add('c');
+  cl.remove('a');
+  assert.equal(cl.toggle('d', true), true);
+  assert.equal(cl.toggle('b', false), false);
+  assert.equal(changes, 4);
+  assert.equal(cl._set.has('c') && cl._set.has('d') && !cl._set.has('a'), true);
+
+  let focused = 0;
+  let textSets = 0;
+  const doc2 = mockDom.createMockDocument();
+  const inp = mockDom.createMockNode('input', doc2, {
+    type: 'text',
+    selectionStart: 1,
+    selectionEnd: 3,
+    clearChildrenOnTextContent: true,
+    onSetTextContent: () => { textSets++; },
+    onFocus: () => { focused++; },
+    focusOnClick: true,
+  });
+  inp.appendChild(mockDom.createMockNode('span'));
+  assert.equal(inp.children.length, 1);
+  inp.textContent = 'updated';
+  assert.equal(inp.textContent, 'updated');
+  assert.equal(inp.children.length, 0);
+  assert.equal(textSets, 1);
+  inp.setSelectionRange(2, 5);
+  assert.equal(inp.selectionStart, 2);
+  assert.equal(inp.selectionEnd, 5);
+  inp.style.setProperty('--x', '42px');
+  assert.equal(inp.style.getPropertyValue('--x'), '42px');
+  inp.style.removeProperty('--x');
+  assert.equal(inp.style.getPropertyValue('--x'), '');
+  inp.click();
+  assert.equal(doc2.activeElement, inp);
+  inp.focus();
+  assert.equal(focused, 1);
+
+  const toastFix = mockDom.createToastDomFixture({ extraElements: { 'extra-btn': 'button' } });
+  assert.ok(toastFix.doc && toastFix.editorEl && toastFix.statMessage && toastFix.floatingToast);
+  assert.equal(toastFix.doc.getElementById('floating-toast'), toastFix.floatingToast);
+  assert.equal(toastFix.doc.getElementById('extra-btn'), toastFix.extras['extra-btn']);
+
+  const instances = [];
+  const FakeRec = vmHarness.createMockMediaRecorder({
+    onConstruct: (inst) => { instances.push(inst); },
+    onStop: (rec) => {
+      if (rec.ondataavailable) rec.ondataavailable({ data: { size: 4 } });
+      if (rec.onstop) rec.onstop();
+    },
+  });
+  assert.equal(FakeRec.isTypeSupported('audio/webm'), true);
+  const rec = new FakeRec({ id: 'stream' }, { mimeType: 'audio/webm' });
+  let chunkSize = 0;
+  let stopped = false;
+  rec.ondataavailable = (e) => { chunkSize = e.data.size; };
+  rec.onstop = () => { stopped = true; };
+  rec.start(100);
+  assert.equal(rec.state, 'recording');
+  rec.stop();
+  assert.equal(rec.state, 'inactive');
+  assert.equal(chunkSize, 4);
+  assert.equal(stopped, true);
+  assert.equal(instances.length, 1);
+}
+
 // 5. static_contract.mjs: frontend.test_helper_contract guardrail
 {
   assert.ok(findDisallowedTestHelperBoilerplate('function extractFunction(src, sig) {}').length > 0);
@@ -153,6 +225,14 @@ const vmHarness = require('./helpers/vm_harness.js');
   assert.ok(findDisallowedTestHelperBoilerplate('function fakeEditor(v) { return { setRangeText() {} }; }').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('class MockClassList {}').length > 0);
   assert.ok(findDisallowedTestHelperBoilerplate('class MockElement { constructor() {} }').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('function makeEl(tag) {}').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('const makeDomEl = (tag) => ({});').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('function makeStubNode(id) {}').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('const el = { classList: { add() {} } };').length > 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('const dict = I18N["en"];', 'foo_test.js').length > 0);
+  assert.equal(findDisallowedTestHelperBoilerplate('const dict = I18N["en"];', 'i18n_test.js').length, 0);
+  assert.equal(findDisallowedTestHelperBoilerplate('const dict = I18N["ja"];', 'i18n_extra_test.js').length, 0);
+  assert.ok(findDisallowedTestHelperBoilerplate('class FakeMediaRecorder {}').length > 0);
   assert.equal(findDisallowedTestHelperBoilerplate('class MockElement extends MockNode {}').length, 0);
   assert.equal(findDisallowedTestHelperBoilerplate('const { extractFunctionSource, extractSlice } = require("../../tests/helpers/source_extract.js");').length, 0);
 

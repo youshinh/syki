@@ -156,10 +156,66 @@ function loadScriptsInSandbox(scriptPaths, globals = {}, tailCode = '') {
   return createSandbox(globals, combined);
 }
 
+function createMockMediaRecorder(opts = {}) {
+  const defaultMimeType = opts.mimeType || 'audio/webm';
+  const defaultChunkSize = typeof opts.chunkSize === 'number' ? opts.chunkSize : 16;
+  const includeChunkType = opts.includeChunkType !== false;
+
+  class MockMediaRecorder {
+    constructor(stream, recorderOpts) {
+      this.stream = stream;
+      this.state = 'inactive';
+      this.mimeType = (recorderOpts && recorderOpts.mimeType) || defaultMimeType;
+      if (typeof opts.onConstruct === 'function') {
+        opts.onConstruct(this, stream, recorderOpts);
+      }
+    }
+
+    start(timeslice) {
+      this.state = 'recording';
+      if (typeof opts.onStart === 'function') {
+        opts.onStart(this, timeslice);
+      }
+    }
+
+    stop() {
+      this.state = 'inactive';
+      if (typeof opts.onStop === 'function') {
+        opts.onStop(this);
+        return;
+      }
+      if (opts.chunk !== null) {
+        const chunk = opts.chunk !== undefined
+          ? opts.chunk
+          : (includeChunkType ? { size: defaultChunkSize, type: this.mimeType } : { size: defaultChunkSize });
+        if (this.ondataavailable) {
+          this.ondataavailable({ data: chunk });
+        }
+      }
+      if (this.onstop) {
+        this.onstop();
+      }
+    }
+
+    static isTypeSupported(mimeType) {
+      if (typeof opts.isTypeSupported === 'function') {
+        return opts.isTypeSupported(mimeType);
+      }
+      if (typeof opts.isTypeSupported === 'boolean') {
+        return opts.isTypeSupported;
+      }
+      return true;
+    }
+  }
+
+  return MockMediaRecorder;
+}
+
 module.exports = {
   createDeferredScheduler,
   createGuardTracker,
   createMemoryStorage,
+  createMockMediaRecorder,
   createSandbox,
   createTranslator,
   installDeferredTimers,

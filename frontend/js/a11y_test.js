@@ -6,6 +6,8 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const A11y = require('./a11y.js');
+const { createMockClassList, createMockNode, createToastDomFixture } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 console.log('=== a11y.js ===');
 
@@ -22,14 +24,8 @@ function readAllFrontendHtml() {
   ].join('\n');
 }
 
-function loadI18n() {
-  const src = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(FRONTEND_DIR, 'js', f), 'utf8')).join('\n');
-  const ctx = { window: {} };
-  vm.runInNewContext(src + '\nwindow.I18N = I18N;', ctx);
-  return ctx.window.I18N;
-}
-
 const I18N = loadI18n();
+const tFor = (lang) => createTranslator(I18N, lang);
 
 // 1. needsLabel & buildButtonLabel preserve visible alphanumeric text (WCAG 2.2 SC 2.5.3 / G208)
 assert.strictEqual(A11y.needsLabel('Aa', true), true);
@@ -219,9 +215,10 @@ function makeButton(text, title) {
     'sectionSpeechEngine', 'speechEngineWhisper', 'speechRuntimeLabel', 'terminalApprovePrompt'
   ];
   for (const lang of ['en', 'ja']) {
+    const tr = tFor(lang);
     for (const key of checkedKeys) {
-      const val = I18N[lang][key];
-      assert.ok(typeof val === 'string' && val.length > 0, 'Missing i18n key ' + lang + '.' + key);
+      const val = tr(key);
+      assert.ok(typeof val === 'string' && val.length > 0 && val !== key, 'Missing i18n key ' + lang + '.' + key);
       for (const term of bannedTerms) {
         assert.ok(!val.includes(term), 'Banned jargon "' + term + '" found in I18N.' + lang + '.' + key + ': ' + val);
       }
@@ -235,26 +232,12 @@ function makeFakeDom(lang) {
   const byId = {};
 
   function el(id, tagName, initialClasses) {
-    const attrs = new Map();
-    const classes = new Set(initialClasses || []);
-    const node = {
-      id: id,
-      tagName: (tagName || 'DIV').toUpperCase(),
+    const node = Object.assign(createMockNode(tagName || 'DIV', null, { id, classes: initialClasses || [] }), {
       lang: '',
-      textContent: '',
-      classList: {
-        add: (c) => classes.add(c),
-        remove: (c) => classes.delete(c),
-        contains: (c) => classes.has(c)
-      },
-      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
-      setAttribute: (k, v) => attrs.set(k, String(v)),
-      hasAttribute: (k) => attrs.has(k),
-      removeAttribute: (k) => attrs.delete(k),
       querySelectorAll: () => [],
       querySelector: () => null,
       closest: () => null
-    };
+    });
     if (id) byId[id] = node;
     return node;
   }
@@ -694,23 +677,15 @@ function makeFakeDom(lang) {
         parentNode: null,
         children: [],
         _visible: true,
-        classList: {
-          add(...cs) {
-            let changed = false;
-            for (const c of cs) {
-              if (!classSet.has(c)) { classSet.add(c); changed = true; }
+        classList: createMockClassList(Array.from(classSet), {
+          onChange(set) {
+            if (set.size !== classSet.size) {
+              classSet.clear();
+              set.forEach((c) => classSet.add(c));
+              emitMutation(node, { type: 'attributes', attributeName: 'class', target: node });
             }
-            if (changed) emitMutation(node, { type: 'attributes', attributeName: 'class', target: node });
-          },
-          remove(...cs) {
-            let changed = false;
-            for (const c of cs) {
-              if (classSet.has(c)) { classSet.delete(c); changed = true; }
-            }
-            if (changed) emitMutation(node, { type: 'attributes', attributeName: 'class', target: node });
-          },
-          contains: (c) => classSet.has(c),
-        },
+          }
+        }),
         getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
         setAttribute: (k, v) => attrs.set(k, String(v)),
         hasAttribute: (k) => attrs.has(k),
@@ -1157,11 +1132,7 @@ function makeFakeDom(lang) {
     const attrs = {};
     return {
       id,
-      classList: {
-        add: (c) => classes.add(c),
-        remove: (c) => classes.delete(c),
-        contains: (c) => classes.has(c),
-      },
+      classList: createMockClassList(hidden ? ['hidden'] : []),
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       focus: () => focused.push(id),
@@ -1289,7 +1260,7 @@ function makeFakeDom(lang) {
 
   let lang = 'en';
   const ctx = {
-    t: (k) => (I18N[lang] && I18N[lang][k]) || k,
+    t: (k) => tFor(lang)(k),
   };
   vm.runInNewContext(fnSrc + '\nthis.translateDomSubtree = translateDomSubtree;', ctx);
 
@@ -1457,12 +1428,13 @@ function makeFakeDom(lang) {
   assert.ok(!/<button\b[^>]*id="btn-scraps-filter"[^>]*tabindex="-1"/.test(scrapsHtml), '#btn-scraps-filter must not have tabindex="-1"');
 
   for (const lang of ['en', 'ja']) {
-    assert.ok(I18N[lang].commandBarBadgeHint.includes('Alt+M'), `${lang}.commandBarBadgeHint should mention Alt+M`);
-    assert.ok(I18N[lang].inlinePromptBadgeHint.includes('Alt+M'), `${lang}.inlinePromptBadgeHint should mention Alt+M`);
-    assert.ok(I18N[lang].askKeysHint.includes('Alt+M'), `${lang}.askKeysHint should mention Alt+M`);
-    assert.ok(I18N[lang].rewriteKeysHint.includes('Alt+M'), `${lang}.rewriteKeysHint should mention Alt+M`);
-    assert.ok(I18N[lang].scrapsSearchHint.includes('Shift+Enter') && !I18N[lang].scrapsSearchHint.includes('Tab:'), `${lang}.scrapsSearchHint should mention Shift+Enter instead of Tab`);
-    assert.ok(I18N[lang].scrapsSearchHintMeaning.includes('Shift+Enter') && !I18N[lang].scrapsSearchHintMeaning.includes('Tab:'), `${lang}.scrapsSearchHintMeaning should mention Shift+Enter instead of Tab`);
+    const tr = tFor(lang);
+    assert.ok(tr('commandBarBadgeHint').includes('Alt+M'), `${lang}.commandBarBadgeHint should mention Alt+M`);
+    assert.ok(tr('inlinePromptBadgeHint').includes('Alt+M'), `${lang}.inlinePromptBadgeHint should mention Alt+M`);
+    assert.ok(tr('askKeysHint').includes('Alt+M'), `${lang}.askKeysHint should mention Alt+M`);
+    assert.ok(tr('rewriteKeysHint').includes('Alt+M'), `${lang}.rewriteKeysHint should mention Alt+M`);
+    assert.ok(tr('scrapsSearchHint').includes('Shift+Enter') && !tr('scrapsSearchHint').includes('Tab:'), `${lang}.scrapsSearchHint should mention Shift+Enter instead of Tab`);
+    assert.ok(tr('scrapsSearchHintMeaning').includes('Shift+Enter') && !tr('scrapsSearchHintMeaning').includes('Tab:'), `${lang}.scrapsSearchHintMeaning should mention Shift+Enter instead of Tab`);
   }
   console.log('PASS: Floating-bar badges use native buttons, scraps filter has native Tab order, and EN/JA hints reflect Alt+M / Shift+Enter.');
 }
@@ -1483,7 +1455,7 @@ function makeFakeDom(lang) {
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => (k in attrs ? attrs[k] : null),
       addEventListener: () => {},
-      classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+      classList: createMockClassList(),
     };
     const strip = { getBoundingClientRect: () => ({ left: 0 }) };
     const ctx = {
@@ -1492,7 +1464,7 @@ function makeFakeDom(lang) {
         documentElement: {
           style: { setProperty: (k, v) => { cssProps[k] = v; } }
         },
-        body: { classList: { add: () => {}, remove: () => {} } },
+        body: { classList: createMockClassList() },
         getElementById: (id) => (id === 'tab-index-resizer' ? handle : null),
       },
       tabIndexLeft: strip,
@@ -1558,35 +1530,7 @@ console.log('a11y_test: all assertions passed');
 
   // Verify A11y.init() + markTabs() applies role="list", role="listitem", aria-current="page", and removes role="tab" / aria-selected
   function mkNode(id, tag, classes, initAttrs) {
-    const attrs = new Map(Object.entries(initAttrs || {}));
-    const cls = new Set(classes || []);
-    const children = [];
-    const node = {
-      id: id || '',
-      tagName: (tag || 'DIV').toUpperCase(),
-      hidden: false,
-      textContent: '',
-      children,
-      classList: { add: (c) => cls.add(c), remove: (c) => cls.delete(c), contains: (c) => cls.has(c) },
-      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
-      setAttribute: (k, v) => attrs.set(k, String(v)),
-      hasAttribute: (k) => attrs.has(k),
-      removeAttribute: (k) => attrs.delete(k),
-      appendChild: (c) => { children.push(c); return c; },
-      querySelector: (sel) => node.querySelectorAll(sel)[0] || null,
-      querySelectorAll: (sel) => {
-        const out = [];
-        const walk = (n) => {
-          for (const c of n.children) {
-            if (sel.startsWith('.') && c.classList.contains(sel.slice(1))) out.push(c);
-            walk(c);
-          }
-        };
-        walk(node);
-        return out;
-      }
-    };
-    return node;
+    return createMockNode(tag || 'DIV', null, { id: id || '', classes: classes || [], attrs: initAttrs || {} });
   }
 
   const tabsList = mkNode('tabs-list', 'DIV', [], { role: 'tablist', 'aria-orientation': 'vertical' });
@@ -1657,27 +1601,11 @@ console.log('a11y_test: all assertions passed');
 
   // bindPopover normalizes stale aria-haspopup="menu" on dialog popover triggers
   {
-    const makeEl = (tag, id, initAttrs, initClasses) => {
-      const attrs = new Map(Object.entries(initAttrs || {}));
-      const cls = new Set(initClasses || []);
-      return {
-        tagName: tag.toUpperCase(),
-        id: id || '',
-        classList: {
-          add: (c) => cls.add(c),
-          remove: (c) => cls.delete(c),
-          contains: (c) => cls.has(c)
-        },
-        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
-        setAttribute: (k, v) => attrs.set(k, String(v)),
-        hasAttribute: (k) => attrs.has(k),
-        addEventListener: () => {},
-        removeEventListener: () => {},
-        querySelectorAll: () => [],
-        contains: () => false,
-        focus: () => {}
-      };
-    };
+    const createPopEl = (tag, id, initAttrs, initClasses) => createMockNode(tag, null, {
+      id: id || '',
+      attrs: initAttrs || {},
+      classes: initClasses || [],
+    });
     const stubDoc = {
       activeElement: null,
       addEventListener: () => {},
@@ -1688,14 +1616,14 @@ console.log('a11y_test: all assertions passed');
       removeEventListener: () => {}
     };
 
-    const staleTrigger = makeEl('BUTTON', 'stat-overflow-btn', { 'aria-haspopup': 'menu' });
-    const dialogPop = makeEl('DIV', 'status-overflow-menu', { role: 'dialog' }, ['hidden']);
+    const staleTrigger = createPopEl('BUTTON', 'stat-overflow-btn', { 'aria-haspopup': 'menu' });
+    const dialogPop = createPopEl('DIV', 'status-overflow-menu', { role: 'dialog' }, ['hidden']);
     A11y.bindPopover({ trigger: staleTrigger, popover: dialogPop, doc: stubDoc, win: stubWin });
     assert.strictEqual(dialogPop.getAttribute('role'), 'dialog');
     assert.strictEqual(staleTrigger.getAttribute('aria-haspopup'), 'dialog', 'bindPopover must normalize stale aria-haspopup="menu" to "dialog" for dialog popovers');
 
-    const defaultRoleTrigger = makeEl('BUTTON', 'stat-default-pop-btn', { 'aria-haspopup': 'menu' });
-    const defaultRolePop = makeEl('DIV', 'default-pop', {}, ['hidden']);
+    const defaultRoleTrigger = createPopEl('BUTTON', 'stat-default-pop-btn', { 'aria-haspopup': 'menu' });
+    const defaultRolePop = createPopEl('DIV', 'default-pop', {}, ['hidden']);
     A11y.bindPopover({ trigger: defaultRoleTrigger, popover: defaultRolePop, doc: stubDoc, win: stubWin });
     assert.strictEqual(defaultRolePop.getAttribute('role'), 'dialog');
     assert.strictEqual(defaultRoleTrigger.getAttribute('aria-haspopup'), 'dialog', 'bindPopover must normalize trigger aria-haspopup when popover defaults to role="dialog"');
@@ -1710,48 +1638,11 @@ console.log('a11y_test: all assertions passed');
     const fnSrc = appSrc.slice(start, end);
 
     function createDomNode(tag, id, classes, initAttrs) {
-      const attrs = new Map(Object.entries(initAttrs || {}));
-      const cls = new Set(classes || []);
-      const node = {
-        tagName: String(tag || 'DIV').toUpperCase(),
+      return createMockNode(tag || 'DIV', null, {
         id: id || '',
-        type: '',
-        textContent: '',
-        style: {},
-        children: [],
-        onclick: null,
-        get className() { return Array.from(cls).join(' '); },
-        set className(val) {
-          cls.clear();
-          String(val || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c));
-        },
-        get innerHTML() { return ''; },
-        set innerHTML(val) {
-          if (val === '') node.children = [];
-        },
-        classList: {
-          add: (c) => cls.add(c),
-          remove: (c) => cls.delete(c),
-          contains: (c) => cls.has(c)
-        },
-        getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
-        setAttribute: (k, v) => attrs.set(k, String(v)),
-        hasAttribute: (k) => attrs.has(k),
-        appendChild: (child) => { node.children.push(child); return child; },
-        querySelectorAll: (sel) => {
-          const out = [];
-          const walk = (n) => {
-            for (const c of n.children) {
-              if (sel.startsWith('.') && c.classList.contains(sel.slice(1))) out.push(c);
-              else if (sel.toUpperCase() === c.tagName) out.push(c);
-              walk(c);
-            }
-          };
-          walk(node);
-          return out;
-        }
-      };
-      return node;
+        classes: classes || [],
+        attrs: initAttrs || {},
+      });
     }
 
     const statusOverflowMenu = createDomNode('DIV', 'status-overflow-menu', ['hidden'], { role: 'dialog' });
@@ -1993,7 +1884,6 @@ console.log('a11y_test: all assertions passed');
       };
 
       const makeMockEl = (id, initClasses = []) => {
-        const cls = new Set(initClasses);
         const attrs = new Map();
         const elListeners = new Map();
         const el = {
@@ -2002,11 +1892,7 @@ console.log('a11y_test: all assertions passed');
           offsetWidth: 0,
           onclick: null,
           _rect: { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 },
-          classList: {
-            add: (c) => cls.add(c),
-            remove: (c) => cls.delete(c),
-            contains: (c) => cls.has(c)
-          },
+          classList: createMockClassList(initClasses),
           getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
           setAttribute: (k, v) => attrs.set(k, String(v)),
           hasAttribute: (k) => attrs.has(k),
@@ -2215,7 +2101,7 @@ console.log('a11y_test: all assertions passed');
   const tEnd = appSrc.indexOf('\n  let deferredModalI18nPending', tStart);
   assert.ok(tStart > 0 && tEnd > tStart, 'should locate translateDomSubtree in app.js');
   let lang = 'en';
-  const tCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+  const tCtx = { t: (k) => tFor(lang)(k) };
   vm.runInNewContext(appSrc.slice(tStart, tEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', tCtx);
 
   function mkZoomEl(attrs) {
@@ -2369,7 +2255,7 @@ console.log('a11y_test: all assertions passed');
   const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
   assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
   let lang = 'en';
-  const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+  const transCtx = { t: (k) => tFor(lang)(k) };
   vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
 
   const mkProgress = (key, initial) => {
@@ -2537,124 +2423,18 @@ console.log('a11y_test: all assertions passed');
         const focusLog = [];
         let openModalEl = null;
 
-        function makeClassList(initial) {
-          const set = new Set(initial || []);
-          return {
-            add: (...cls) => cls.forEach((c) => set.add(c)),
-            remove: (...cls) => cls.forEach((c) => set.delete(c)),
-            contains: (c) => set.has(c),
-            toggle: (c, force) => {
-              if (force === undefined) {
-                if (set.has(c)) { set.delete(c); return false; }
-                set.add(c); return true;
-              }
-              if (force) { set.add(c); return true; }
-              set.delete(c); return false;
-            },
-          };
-        }
-
-        function makeEl(tagName, id) {
-          const attrs = {};
-          const listeners = {};
-          const children = [];
-          let _textContent = '';
-          const el = {
-            tagName: String(tagName || 'DIV').toUpperCase(),
-            id: id || '',
-            type: '',
-            title: '',
-            style: {},
-            isConnected: true,
-            disabled: false,
-            classList: makeClassList(),
-            children,
-            parentNode: null,
-            get className() { return attrs.class || ''; },
-            set className(v) {
-              attrs.class = String(v);
-              el.classList = makeClassList(String(v).split(/\s+/).filter(Boolean));
-            },
-            get textContent() { return _textContent; },
-            set textContent(v) {
-              _textContent = String(v == null ? '' : v);
-              children.length = 0;
-              if (el._onTextSet) el._onTextSet(_textContent);
-            },
-            getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
-            setAttribute: (k, v) => { attrs[k] = String(v); },
-            removeAttribute: (k) => { delete attrs[k]; },
-            hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
-            appendChild(child) {
-              child.parentNode = el;
-              children.push(child);
-              return child;
-            },
-            contains(target) {
-              if (!target) return false;
-              if (target === el) return true;
-              return children.some((c) => c === target || (typeof c.contains === 'function' && c.contains(target)));
-            },
-            addEventListener(type, fn) {
-              if (!listeners[type]) listeners[type] = [];
-              listeners[type].push(fn);
-            },
-            dispatchEvent(type, ev) {
-              (listeners[type] || []).forEach((fn) => fn(ev));
-            },
-            click() {
-              doc.activeElement = el;
-              el.dispatchEvent('click', { target: el, preventDefault() {}, stopPropagation() {} });
-            },
-            focus() {
-              doc.activeElement = el;
-              focusLog.push(el.id || el.className || el.tagName);
-            },
-            querySelectorAll(sel) {
-              const out = [];
-              const match = (node) => {
-                if (sel.startsWith('.')) return node.classList && node.classList.contains(sel.slice(1));
-                return false;
-              };
-              const walk = (node) => {
-                for (const c of node.children) {
-                  if (match(c)) out.push(c);
-                  walk(c);
-                }
-              };
-              walk(el);
-              return out;
-            },
-            querySelector(sel) {
-              return el.querySelectorAll(sel)[0] || null;
-            },
-          };
-          return el;
-        }
-
-        const body = makeEl('body');
-        const documentElement = makeEl('html');
-        const editorEl = makeEl('textarea', 'editor');
-        const triggerBtn = makeEl('button', 'trigger-btn');
-        const statMessage = makeEl('span', 'stat-message');
-        statMessage.setAttribute('role', 'status');
-        statMessage.setAttribute('aria-live', 'polite');
-        const floatingToast = makeEl('div', 'floating-toast');
-        floatingToast.classList.add('hidden');
-        floatingToast.setAttribute('aria-hidden', 'true');
+        const fixture = createToastDomFixture({
+          extraElements: { 'trigger-btn': 'button' },
+          initialActiveElementId: 'trigger-btn',
+          onFocus: (el) => focusLog.push(el.id || el.className || el.tagName),
+        });
+        const { doc, body, documentElement, editorEl, statMessage, floatingToast } = fixture;
+        const triggerBtn = fixture.extras['trigger-btn'];
+        doc.querySelector = (sel) => (sel === '.modal-backdrop:not(.hidden)' ? openModalEl : null);
 
         let statLiveWhenTextSet = null;
         statMessage._onTextSet = (val) => {
           if (val) statLiveWhenTextSet = statMessage.getAttribute('aria-live');
-        };
-
-        const doc = {
-          body,
-          documentElement,
-          activeElement: triggerBtn,
-          createElement: (tag) => makeEl(tag),
-          getElementById: (id) => (id === 'editor' ? editorEl : (id === 'floating-toast' ? floatingToast : (id === 'stat-message' ? statMessage : null))),
-          querySelector: (sel) => (sel === '.modal-backdrop:not(.hidden)' ? openModalEl : null),
         };
 
         const sandbox = {
@@ -2670,7 +2450,7 @@ console.log('a11y_test: all assertions passed');
           statMessage,
           statusOverflowMenu: null,
           getActiveEditor: () => editorEl,
-          t: (k) => (I18N[curLang] && I18N[curLang][k]) || k,
+          t: (k) => tFor(curLang)(k),
           setTimeout: (fn, ms) => {
             const entry = { fn, ms, ran: false };
             timers.push(entry);
@@ -2895,25 +2675,21 @@ console.log('a11y_test: all assertions passed');
           id: 'cli-filter-bar',
           isConnected: true,
           style: {},
-          classList: {
-            _hidden: true,
-            remove(c) { if (c === 'hidden') this._hidden = false; },
-            contains(c) { return c === 'hidden' ? this._hidden : false; },
-          },
+          classList: createMockClassList(['hidden']),
           getBoundingClientRect: () => ({ left: 360, right: 920, top: 640, bottom: 690, width: 560, height: 50 }),
         };
         const statusBarEl = {
           id: 'status-bar',
           isConnected: true,
           style: {},
-          classList: { contains: () => false },
+          classList: createMockClassList(),
           getBoundingClientRect: () => ({ left: 0, right: 1280, top: 696, bottom: 720, width: 1280, height: 24 }),
         };
         const headerEl = {
           id: 'header',
           isConnected: true,
           style: {},
-          classList: { contains: () => false },
+          classList: createMockClassList(),
           getBoundingClientRect: () => ({ left: 0, right: 1280, top: 0, bottom: 38, width: 1280, height: 38 }),
         };
         h.floatingToast.getBoundingClientRect = () => ({ left: 540, right: 740, top: 650, bottom: 684, width: 200, height: 34 });
@@ -3065,11 +2841,7 @@ console.log('a11y_test: all assertions passed');
           const el = {
             id: id || '',
             children,
-            classList: {
-              add: (...c) => c.forEach((x) => set.add(x)),
-              remove: (...c) => c.forEach((x) => set.delete(x)),
-              contains: (c) => set.has(c)
-            },
+            classList: createMockClassList(Array.from(set)),
             getAttribute: (k) => (k in attrs ? attrs[k] : null),
             setAttribute: (k, v) => { attrs[k] = String(v); },
             getBoundingClientRect: () => ({ width: 80, height: 24 }),
@@ -3189,110 +2961,54 @@ console.log('a11y_test: all assertions passed');
       // 21b. Direct unit tests for A11y.bindRecoverySurface
       function makeSurfaceDom() {
         const byId = {};
-        const makeEl = (id, tag, classes) => {
-          const classSet = new Set(classes || []);
-          const attrs = new Map();
-          const listeners = {};
-          const node = {
-            id: id || '',
-            tagName: (tag || 'DIV').toUpperCase(),
-            disabled: false,
-            isConnected: true,
-            parentNode: null,
-            children: [],
-            textContent: '',
-            onclick: null,
-            classList: {
-              add: (...cs) => cs.forEach((c) => classSet.add(c)),
-              remove: (...cs) => cs.forEach((c) => classSet.delete(c)),
-              toggle: (c, force) => {
-                const shouldAdd = force === undefined ? !classSet.has(c) : !!force;
-                if (shouldAdd) classSet.add(c);
-                else classSet.delete(c);
-              },
-              contains: (c) => classSet.has(c)
-            },
-            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
-            setAttribute: (k, v) => { attrs.set(k, String(v)); },
-            hasAttribute: (k) => attrs.has(k),
-            removeAttribute: (k) => { attrs.delete(k); },
-            getBoundingClientRect: () => (node.isConnected && !classSet.has('hidden') ? { width: 80, height: 24 } : { width: 0, height: 0 }),
-            appendChild(child) {
-              child.parentNode = this;
-              this.children.push(child);
-              if (child.id) byId[child.id] = child;
-              return child;
-            },
-            contains(other) {
-              let cur = other;
-              while (cur) {
-                if (cur === this) return true;
-                cur = cur.parentNode;
+        const createSurfaceNode = (id, tag, classes) => {
+          const node = createMockNode(tag || 'DIV', null, { id: id || '', classes: classes || [] });
+          node.getBoundingClientRect = () => (node.isConnected && !node.classList.contains('hidden') ? { width: 80, height: 24 } : { width: 0, height: 0 });
+          const origAppend = node.appendChild;
+          node.appendChild = (child) => {
+            origAppend(child);
+            if (child && child.id) byId[child.id] = child;
+            return child;
+          };
+          node.querySelectorAll = (sel) => {
+            const out = [];
+            const walk = (n) => {
+              for (const c of n.children) {
+                if (sel.includes('button') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
+                walk(c);
               }
-              return false;
-            },
-            querySelectorAll(sel) {
-              const out = [];
-              const walk = (n) => {
-                for (const c of n.children) {
-                  if (sel.includes('button') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
-                  walk(c);
-                }
-              };
-              walk(this);
-              return out;
-            },
-            addEventListener(type, fn) {
-              (listeners[type] = listeners[type] || []).push(fn);
-            },
-            removeEventListener(type, fn) {
-              if (!listeners[type]) return;
-              listeners[type] = listeners[type].filter((f) => f !== fn);
-            },
-            dispatch(type, ev) {
-              const event = Object.assign({
-                target: this,
-                key: '',
-                code: '',
-                isComposing: false,
-                keyCode: 0,
-                defaultPrevented: false,
-                propagationStopped: false,
-                preventDefault() { this.defaultPrevented = true; },
-                stopPropagation() { this.propagationStopped = true; }
-              }, ev || {});
-              (listeners[type] || []).slice().forEach((fn) => fn(event));
-              return event;
-            },
-            listenerCount(type) {
-              return (listeners[type] || []).length;
-            },
-            focus() {
-              if (this.disabled) return;
-              const prev = doc.activeElement;
-              doc.activeElement = this;
-              if (prev && prev !== this) {
-                let p = prev;
-                while (p) {
-                  p.dispatch('focusout', { target: prev, relatedTarget: this });
-                  p = p.parentNode;
-                }
+            };
+            walk(node);
+            return out;
+          };
+          const origDispatch = node.dispatch;
+          node.dispatch = (type, ev) => origDispatch(type, Object.assign({ key: '', code: '', isComposing: false, keyCode: 0 }, ev || {}));
+          node.listenerCount = (type) => (node.listeners[type] || []).length;
+          node.focus = () => {
+            if (node.disabled) return;
+            const prev = doc.activeElement;
+            doc.activeElement = node;
+            if (prev && prev !== node) {
+              let p = prev;
+              while (p) {
+                p.dispatch('focusout', { target: prev, relatedTarget: node });
+                p = p.parentNode;
               }
-              let cur = this;
-              while (cur) {
-                cur.dispatch('focusin', { target: this });
-                cur = cur.parentNode;
-              }
+            }
+            let cur = node;
+            while (cur) {
+              cur.dispatch('focusin', { target: node });
+              cur = cur.parentNode;
             }
           };
           if (id) byId[id] = node;
           return node;
         };
 
-        const body = makeEl('', 'BODY', []);
-        const editor = makeEl('editor', 'TEXTAREA', []);
-        const openerBtn = makeEl('btn-opener', 'BUTTON', []);
-        const settingsInput = makeEl('cfg-voice-model', 'INPUT', []);
+        const body = createSurfaceNode('', 'BODY', []);
+        const editor = createSurfaceNode('editor', 'TEXTAREA', []);
+        const openerBtn = createSurfaceNode('btn-opener', 'BUTTON', []);
+        const settingsInput = createSurfaceNode('cfg-voice-model', 'INPUT', []);
         body.appendChild(editor);
         body.appendChild(openerBtn);
         body.appendChild(settingsInput);
@@ -3302,14 +3018,14 @@ console.log('a11y_test: all assertions passed');
           activeElement: body,
           getElementById: (id) => byId[id] || null
         };
-        return { doc, body, editor, openerBtn, settingsInput, makeEl };
+        return { doc, body, editor, openerBtn, settingsInput, createNode: createSurfaceNode };
       }
 
       {
-        const { doc, body, editor, openerBtn, settingsInput, makeEl } = makeSurfaceDom();
-        const surface = makeEl('test-recovery-surface', 'DIV', []);
-        const btnA = makeEl('btn-a', 'BUTTON', []);
-        const btnB = makeEl('btn-b', 'BUTTON', ['hidden']);
+        const { doc, body, editor, openerBtn, settingsInput, createNode } = makeSurfaceDom();
+        const surface = createNode('test-recovery-surface', 'DIV', []);
+        const btnA = createNode('btn-a', 'BUTTON', []);
+        const btnB = createNode('btn-b', 'BUTTON', ['hidden']);
         surface.appendChild(btnA);
         surface.appendChild(btnB);
         body.appendChild(surface);
@@ -3396,27 +3112,27 @@ console.log('a11y_test: all assertions passed');
       function createRecoveryHarness(opts) {
         const o = opts || {};
         const dom = makeSurfaceDom();
-        const banner = dom.makeEl('voice-inline-banner', 'DIV', ['voice-inline-banner', 'hidden']);
+        const banner = dom.createNode('voice-inline-banner', 'DIV', ['voice-inline-banner', 'hidden']);
         banner.setAttribute('role', 'region');
-        const bannerText = dom.makeEl('voice-inline-banner-text', 'SPAN', []);
-        const bannerMeta = dom.makeEl('voice-inline-banner-meta', 'SPAN', ['hidden']);
-        const btnCheckAudio = dom.makeEl('btn-voice-banner-check-audio', 'BUTTON', ['hidden']);
-        const btnInstallLocal = dom.makeEl('btn-voice-banner-install-local', 'BUTTON', ['hidden']);
-        const btnBannerSettings = dom.makeEl('btn-voice-banner-settings', 'BUTTON', []);
-        const btnBannerClose = dom.makeEl('btn-voice-banner-close', 'BUTTON', []);
+        const bannerText = dom.createNode('voice-inline-banner-text', 'SPAN', []);
+        const bannerMeta = dom.createNode('voice-inline-banner-meta', 'SPAN', ['hidden']);
+        const btnCheckAudio = dom.createNode('btn-voice-banner-check-audio', 'BUTTON', ['hidden']);
+        const btnInstallLocal = dom.createNode('btn-voice-banner-install-local', 'BUTTON', ['hidden']);
+        const btnBannerSettings = dom.createNode('btn-voice-banner-settings', 'BUTTON', []);
+        const btnBannerClose = dom.createNode('btn-voice-banner-close', 'BUTTON', []);
         [bannerText, bannerMeta, btnCheckAudio, btnInstallLocal, btnBannerSettings, btnBannerClose].forEach((n) => banner.appendChild(n));
         dom.body.appendChild(banner);
 
-        const bar = dom.makeEl('voice-recovery-bar', 'DIV', ['voice-recovery-bar', 'hidden']);
-        const barText = dom.makeEl('voice-recovery-text', 'SPAN', []);
-        const progressWrap = dom.makeEl('voice-recovery-progress-wrap', 'DIV', ['hidden']);
-        const progressEl = dom.makeEl('voice-recovery-progress', 'PROGRESS', []);
-        const btnTranscribe = dom.makeEl('btn-voice-recovery-transcribe', 'BUTTON', []);
-        const btnRetry = dom.makeEl('btn-voice-recovery-retry', 'BUTTON', ['hidden']);
-        const btnBarSettings = dom.makeEl('btn-voice-recovery-settings', 'BUTTON', ['hidden']);
-        const btnCancel = dom.makeEl('btn-voice-recovery-cancel', 'BUTTON', ['hidden']);
-        const btnDiscard = dom.makeEl('btn-voice-recovery-discard', 'BUTTON', []);
-        const btnBarClose = dom.makeEl('btn-voice-recovery-close', 'BUTTON', []);
+        const bar = dom.createNode('voice-recovery-bar', 'DIV', ['voice-recovery-bar', 'hidden']);
+        const barText = dom.createNode('voice-recovery-text', 'SPAN', []);
+        const progressWrap = dom.createNode('voice-recovery-progress-wrap', 'DIV', ['hidden']);
+        const progressEl = dom.createNode('voice-recovery-progress', 'PROGRESS', []);
+        const btnTranscribe = dom.createNode('btn-voice-recovery-transcribe', 'BUTTON', []);
+        const btnRetry = dom.createNode('btn-voice-recovery-retry', 'BUTTON', ['hidden']);
+        const btnBarSettings = dom.createNode('btn-voice-recovery-settings', 'BUTTON', ['hidden']);
+        const btnCancel = dom.createNode('btn-voice-recovery-cancel', 'BUTTON', ['hidden']);
+        const btnDiscard = dom.createNode('btn-voice-recovery-discard', 'BUTTON', []);
+        const btnBarClose = dom.createNode('btn-voice-recovery-close', 'BUTTON', []);
         [barText, progressWrap, progressEl, btnTranscribe, btnRetry, btnBarSettings, btnCancel, btnDiscard, btnBarClose].forEach((n) => bar.appendChild(n));
         dom.body.appendChild(bar);
 
@@ -3506,10 +3222,10 @@ console.log('a11y_test: all assertions passed');
       {
         const timers = [];
         const h = createRecoveryHarness({ setTimeout: (fn) => { timers.push(fn); } });
-        const rtPanel = h.dom.makeEl('speech-whisper-rt', 'DIV', []);
-        const rtInstall = h.dom.makeEl('btn-speech-model-install-rt', 'BUTTON', []);
-        const btPanel = h.dom.makeEl('speech-whisper-bt', 'DIV', []);
-        const btInstall = h.dom.makeEl('btn-speech-model-install-bt', 'BUTTON', []);
+        const rtPanel = h.dom.createNode('speech-whisper-rt', 'DIV', []);
+        const rtInstall = h.dom.createNode('btn-speech-model-install-rt', 'BUTTON', []);
+        const btPanel = h.dom.createNode('speech-whisper-bt', 'DIV', []);
+        const btInstall = h.dom.createNode('btn-speech-model-install-bt', 'BUTTON', []);
         let rtClicks = 0;
         let btClicks = 0;
         rtInstall.click = () => { rtClicks += 1; };
@@ -3618,21 +3334,7 @@ console.log('a11y_test: all assertions passed');
           selectionEnd: 0,
           focused: false,
           selected: false,
-          classList: {
-            contains: (c) => classes.has(c),
-            add: (c) => classes.add(c),
-            remove: (c) => classes.delete(c),
-            toggle: (c, force) => {
-              if (force === undefined) {
-                if (classes.has(c)) { classes.delete(c); return false; }
-                classes.add(c);
-                return true;
-              }
-              if (force) { classes.add(c); return true; }
-              classes.delete(c);
-              return false;
-            }
-          },
+          classList: createMockClassList(Array.from(classes)),
           setAttribute: (k, v) => attrs.set(k, String(v)),
           getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
           removeAttribute: (k) => attrs.delete(k),
@@ -4154,7 +3856,7 @@ console.log('a11y_test: all assertions passed');
       const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
       assert.ok(transStart > 0 && transEnd > transStart, 'should locate translateDomSubtree in app.js');
       let lang = 'en';
-      const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+      const transCtx = { t: (k) => tFor(lang)(k) };
       vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
 
       const barEls = progressSpecs.map((spec) => {
@@ -4293,7 +3995,7 @@ console.log('a11y_test: all assertions passed');
         const transStart = appSrc.indexOf('  function translateDomSubtree(root, skipTitles) {');
         const transEnd = appSrc.indexOf('\n  let deferredModalI18nPending', transStart);
         let lang = 'en';
-        const transCtx = { t: (k) => (I18N[lang] && I18N[lang][k]) || k };
+        const transCtx = { t: (k) => tFor(lang)(k) };
         vm.runInNewContext(appSrc.slice(transStart, transEnd) + '\nthis.translateDomSubtree = translateDomSubtree;', transCtx);
 
         const attrs = {
@@ -4370,127 +4072,93 @@ console.log('a11y_test: all assertions passed');
           return sel.split(',').map((s) => s.trim()).some((p) => matchesPart(el, p));
         }
 
-        function makeEl(tag, id = '', classes = []) {
-          const attrs = {};
-          const cls = new Set(classes);
-          const dataset = {};
+        function createOverlayNode(tag, id = '', classes = []) {
+          const node = createMockNode(tag, null, { id, classes });
           let nodeId = id;
-          const node = {
-            nodeType: 1,
-            tagName: tag.toUpperCase(),
-            get id() { return nodeId; },
-            set id(v) {
+          node.nodeType = 1;
+          node.visible = true;
+          Object.defineProperty(node, 'id', {
+            get() { return nodeId; },
+            set(v) {
               if (nodeId && byId[nodeId] === node) delete byId[nodeId];
               nodeId = String(v || '');
               if (nodeId) byId[nodeId] = node;
             },
-            dataset,
-            children: [],
-            parentNode: null,
-            get parentElement() { return this.parentNode; },
-            textContent: '',
-            innerHTML: '',
-            disabled: false,
-            visible: true,
-            style: {},
-            ownerDocument: null,
-            get isConnected() {
-              let cur = this;
+            enumerable: true,
+            configurable: true,
+          });
+          Object.defineProperty(node, 'isConnected', {
+            get() {
+              let cur = node;
               while (cur) {
                 if (cur === body) return true;
                 cur = cur.parentNode;
               }
               return false;
             },
-            classList: {
-              add: (...cs) => cs.forEach((c) => cls.add(c)),
-              remove: (...cs) => cs.forEach((c) => cls.delete(c)),
-              contains: (c) => cls.has(c),
-              toggle: (c, force) => {
-                const want = force === undefined ? !cls.has(c) : !!force;
-                if (want) cls.add(c); else cls.delete(c);
-                return want;
-              },
-            },
-            set className(v) {
-              cls.clear();
-              String(v || '').split(/\s+/).filter(Boolean).forEach((c) => cls.add(c));
-            },
-            get className() { return Array.from(cls).join(' '); },
-            getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
-            setAttribute: (k, v) => { attrs[k] = String(v); },
-            hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
-            removeAttribute: (k) => { delete attrs[k]; },
-            getBoundingClientRect() {
-              return this.visible && !this.classList.contains('hidden') && !this.closest('.hidden')
-                ? { width: 100, height: 32 }
-                : { width: 0, height: 0 };
-            },
-            checkVisibility() {
-              return this.visible && !this.classList.contains('hidden') && !this.closest('.hidden');
-            },
-            focus() {
-              doc.activeElement = this;
-              doc.dispatch('focusin', { target: this });
-            },
-            appendChild(child) {
-              if (child.parentNode) child.parentNode.removeChild(child);
-              child.parentNode = this;
-              child.ownerDocument = doc;
-              this.children.push(child);
-              return child;
-            },
-            removeChild(child) {
-              const idx = this.children.indexOf(child);
-              if (idx >= 0) {
-                this.children.splice(idx, 1);
-                child.parentNode = null;
-                if (doc.activeElement && (doc.activeElement === child || child.contains(doc.activeElement))) {
-                  doc.activeElement = body;
-                }
-              }
-              return child;
-            },
-            contains(other) {
-              let cur = other;
-              while (cur) {
-                if (cur === this) return true;
-                cur = cur.parentNode;
-              }
-              return false;
-            },
-            closest(sel) {
-              let cur = this;
-              while (cur) {
-                if (matchesSel(cur, sel)) return cur;
-                cur = cur.parentNode;
-              }
-              return null;
-            },
-            get firstElementChild() { return this.children[0] || null; },
-            querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
-            querySelectorAll(sel) {
-              const out = [];
-              const walk = (n) => {
-                for (const c of n.children) {
-                  if (matchesSel(c, sel)) out.push(c);
-                  walk(c);
-                }
-              };
-              walk(this);
-              return out;
-            },
+            enumerable: true,
+            configurable: true,
+          });
+          Object.defineProperty(node, 'firstElementChild', {
+            get() { return node.children[0] || null; },
+            enumerable: true,
+            configurable: true,
+          });
+          node.getBoundingClientRect = () => (
+            node.visible && !node.classList.contains('hidden') && !node.closest('.hidden')
+              ? { width: 100, height: 32 }
+              : { width: 0, height: 0 }
+          );
+          node.checkVisibility = () => node.visible && !node.classList.contains('hidden') && !node.closest('.hidden');
+          node.focus = () => {
+            doc.activeElement = node;
+            doc.dispatch('focusin', { target: node });
           };
+          const origAppend = node.appendChild;
+          node.appendChild = (child) => {
+            origAppend(child);
+            if (child && typeof child === 'object') child.ownerDocument = doc;
+            return child;
+          };
+          const origRemove = node.removeChild;
+          node.removeChild = (child) => {
+            const had = node.children.indexOf(child) >= 0;
+            origRemove(child);
+            if (had && doc.activeElement && (doc.activeElement === child || child.contains(doc.activeElement))) {
+              doc.activeElement = body;
+            }
+            return child;
+          };
+          node.closest = (sel) => {
+            let cur = node;
+            while (cur) {
+              if (matchesSel(cur, sel)) return cur;
+              cur = cur.parentNode;
+            }
+            return null;
+          };
+          node.querySelectorAll = (sel) => {
+            const out = [];
+            const walk = (n) => {
+              for (const c of n.children) {
+                if (matchesSel(c, sel)) out.push(c);
+                walk(c);
+              }
+            };
+            walk(node);
+            return out;
+          };
+          node.querySelector = (sel) => node.querySelectorAll(sel)[0] || null;
           if (nodeId) byId[nodeId] = node;
           return node;
         }
 
-        const html = makeEl('HTML');
+        const html = createOverlayNode('HTML');
         html.lang = 'en';
-        const body = makeEl('BODY');
-        const editor = makeEl('TEXTAREA', 'editor');
-        const previewBtn = makeEl('BUTTON', 'btn-pty-mermaid-preview');
-        const secondaryAgentPane = makeEl('DIV', 'secondary-agent-pane');
+        const body = createOverlayNode('BODY');
+        const editor = createOverlayNode('TEXTAREA', 'editor');
+        const previewBtn = createOverlayNode('BUTTON', 'btn-pty-mermaid-preview');
+        const secondaryAgentPane = createOverlayNode('DIV', 'secondary-agent-pane');
         body.appendChild(editor);
         body.appendChild(previewBtn);
         body.appendChild(secondaryAgentPane);
@@ -4499,7 +4167,7 @@ console.log('a11y_test: all assertions passed');
           documentElement: html,
           body,
           activeElement: body,
-          createElement: (tag) => makeEl(tag),
+          createElement: (tag) => createOverlayNode(tag),
           getElementById: (id) => byId[id] || null,
           querySelectorAll: (sel) => body.querySelectorAll(sel),
           querySelector: (sel) => body.querySelector(sel),
@@ -4519,7 +4187,7 @@ console.log('a11y_test: all assertions passed');
         editor.ownerDocument = doc;
         previewBtn.ownerDocument = doc;
         secondaryAgentPane.ownerDocument = doc;
-        return { doc, body, editor, previewBtn, secondaryAgentPane, makeEl };
+        return { doc, body, editor, previewBtn, secondaryAgentPane, createNode: createOverlayNode };
       }
 
       // 3. Unit-test A11y non-backdrop data-a11y-dialog="true" role wiring, Tab trap, and unregisterDialog
@@ -4528,14 +4196,14 @@ console.log('a11y_test: all assertions passed');
         try {
           globalThis.requestAnimationFrame = (fn) => fn();
           const env = createMermaidDom();
-          const overlay = env.makeEl('DIV', '', ['agent-mermaid-overlay']);
+          const overlay = env.createNode('DIV', '', ['agent-mermaid-overlay']);
           overlay.setAttribute('data-a11y-dialog', 'true');
-          const bar = env.makeEl('DIV', '', ['agent-mermaid-bar']);
-          const title = env.makeEl('SPAN', 'mermaid-overlay-title');
+          const bar = env.createNode('DIV', '', ['agent-mermaid-bar']);
+          const title = env.createNode('SPAN', 'mermaid-overlay-title');
           title.textContent = 'Mermaid Preview';
-          const btnInsert = env.makeEl('BUTTON');
+          const btnInsert = env.createNode('BUTTON');
           btnInsert.textContent = 'Insert to Note';
-          const btnClose = env.makeEl('BUTTON');
+          const btnClose = env.createNode('BUTTON');
           btnClose.textContent = '×';
           bar.appendChild(title);
           bar.appendChild(btnInsert);
@@ -4576,7 +4244,7 @@ console.log('a11y_test: all assertions passed');
           assert.strictEqual(env.doc.activeElement, env.previewBtn, 'unregisterDialog restores focus to opener');
 
           // Fallback to #btn-pty-mermaid-preview when original opener is removed
-          const tempOpener = env.makeEl('BUTTON', 'temp-opener');
+          const tempOpener = env.createNode('BUTTON', 'temp-opener');
           env.body.appendChild(tempOpener);
           tempOpener.focus();
           env.secondaryAgentPane.appendChild(overlay);
@@ -4653,13 +4321,11 @@ console.log('a11y_test: all assertions passed');
           let lang = 'ja';
           let insertedText = '';
           const t = (key, params) => {
-            let text = (I18N[lang] && I18N[lang][key]) || (I18N.en && I18N.en[key]) || (typeof params === 'string' ? params : key);
-            if (params && typeof params === 'object') {
-              for (const [k, v] of Object.entries(params)) {
-                text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => String(v));
-              }
-            }
-            return text;
+            const primary = tFor(lang)(key, typeof params === 'object' ? params : undefined);
+            if (primary !== key) return primary;
+            const enVal = tFor('en')(key, typeof params === 'object' ? params : undefined);
+            if (enVal !== key) return enVal;
+            return typeof params === 'string' ? params : key;
           };
 
           const ctx = {
@@ -4828,22 +4494,11 @@ console.log('a11y_test: all assertions passed');
           getElementById: (id) => (id === 'header' ? headerEl : null),
         };
 
-        function makeEl(tag, id, initAttrs, initClasses) {
-          const attrs = new Map(Object.entries(initAttrs || {}));
-          const cls = new Set(initClasses || []);
-          const listeners = {};
-          const el = {
-            tagName: tag.toUpperCase(),
-            id: id || '',
-            style: {},
-            textContent: '',
-            disabled: false,
-            children: [],
-            parentElement: null,
-            ownerDocument: doc,
-            onclick: null,
-            _rect: { left: 100, top: 4, right: 132, bottom: 32, width: 32, height: 28 },
-            get offsetParent() {
+        function createHelpNode(tag, id, initAttrs, initClasses) {
+          const el = createMockNode(tag, doc, { id: id || '', attrs: initAttrs || {}, classes: initClasses || [] });
+          el._rect = { left: 100, top: 4, right: 132, bottom: 32, width: 32, height: 28 };
+          Object.defineProperty(el, 'offsetParent', {
+            get() {
               let cur = el;
               while (cur) {
                 if (cur.classList && cur.classList.contains('hidden')) return null;
@@ -4851,94 +4506,58 @@ console.log('a11y_test: all assertions passed');
               }
               return body;
             },
-            classList: {
-              add: (c) => cls.add(c),
-              remove: (c) => cls.delete(c),
-              contains: (c) => cls.has(c),
-              toggle: (c, force) => {
-                if (force === undefined) {
-                  if (cls.has(c)) cls.delete(c);
-                  else cls.add(c);
-                } else if (force) cls.add(c);
-                else cls.delete(c);
-              }
-            },
-            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
-            setAttribute: (k, v) => attrs.set(k, String(v)),
-            hasAttribute: (k) => attrs.has(k),
-            getBoundingClientRect: () => (el.offsetParent === null ? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } : el._rect),
-            addEventListener: (ev, fn) => {
-              (listeners[ev] = listeners[ev] || []).push(fn);
-            },
-            removeEventListener: (ev, fn) => {
-              listeners[ev] = (listeners[ev] || []).filter((f) => f !== fn);
-            },
-            dispatch: (ev, eventObj) => {
-              (listeners[ev] || []).slice().forEach((fn) => fn(eventObj));
-            },
-            click: () => {
-              const ev = { target: el, stopPropagation: () => {}, preventDefault: () => {} };
-              if (typeof el.onclick === 'function') el.onclick(ev);
-              el.dispatch('click', ev);
-            },
-            focus: () => { doc.activeElement = el; },
-            contains: (node) => {
-              let cur = node;
+            enumerable: true,
+            configurable: true,
+          });
+          el.getBoundingClientRect = () => (el.offsetParent === null ? { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } : el._rect);
+          el.click = () => {
+            const ev = { target: el, stopPropagation: () => {}, preventDefault: () => {} };
+            if (typeof el.onclick === 'function') el.onclick(ev);
+            el.dispatch('click', ev);
+          };
+          el.closest = (sel) => {
+            if (sel === '.hidden' || sel === '[hidden]') {
+              let cur = el;
               while (cur) {
-                if (cur === el) return true;
+                if (cur.classList && cur.classList.contains('hidden')) return cur;
                 cur = cur.parentElement;
               }
-              return false;
-            },
-            closest: (sel) => {
-              if (sel === '.hidden' || sel === '[hidden]') {
-                let cur = el;
-                while (cur) {
-                  if (cur.classList && cur.classList.contains('hidden')) return cur;
-                  cur = cur.parentElement;
-                }
-              }
-              return null;
-            },
-            querySelectorAll: (sel) => {
-              const out = [];
-              const walk = (n) => {
-                (n.children || []).forEach((c) => {
-                  if (sel === 'button' ? c.tagName === 'BUTTON' : c.tagName === 'BUTTON') out.push(c);
-                  walk(c);
-                });
-              };
-              walk(el);
-              return out;
-            },
-            appendChild: (child) => {
-              child.parentElement = el;
-              el.children.push(child);
-              return child;
             }
+            return null;
+          };
+          el.querySelectorAll = (sel) => {
+            const out = [];
+            const walk = (n) => {
+              (n.children || []).forEach((c) => {
+                if (sel === 'button' ? c.tagName === 'BUTTON' : c.tagName === 'BUTTON') out.push(c);
+                walk(c);
+              });
+            };
+            walk(el);
+            return out;
           };
           return el;
         }
 
-        const headerEl = makeEl('HEADER', 'header', {}, []);
+        const headerEl = createHelpNode('HEADER', 'header', {}, []);
         headerEl._rect = { left: 0, top: 0, right: 800, bottom: 36, width: 800, height: 36 };
-        const btnHelp = makeEl('BUTTON', 'btn-help', {
+        const btnHelp = createHelpNode('BUTTON', 'btn-help', {
           type: 'button',
           'aria-haspopup': 'dialog',
           'aria-expanded': 'false',
           'aria-controls': 'help-menu'
         }, []);
-        const btnHeaderOverflow = makeEl('BUTTON', 'btn-header-overflow', {}, []);
+        const btnHeaderOverflow = createHelpNode('BUTTON', 'btn-header-overflow', {}, []);
         btnHeaderOverflow._rect = { left: 760, top: 4, right: 792, bottom: 32, width: 32, height: 28 };
-        const activeEditor = makeEl('TEXTAREA', 'editor', {}, []);
+        const activeEditor = createHelpNode('TEXTAREA', 'editor', {}, []);
 
-        const helpMenu = o.omitHelpMenu ? null : makeEl('DIV', 'help-menu', { role: 'dialog', 'aria-modal': 'false' }, ['hidden']);
-        const helpMenuUpdate = makeEl('DIV', 'help-menu-update', {}, ['hidden']);
-        const helpMenuUpdateText = makeEl('DIV', 'help-menu-update-text', {}, []);
-        const btnHelpMenuNotes = makeEl('BUTTON', 'help-menu-notes', { type: 'button' }, []);
-        const btnHelpMenuWelcome = makeEl('BUTTON', 'help-menu-welcome', { type: 'button' }, []);
-        const btnHelpMenuShortcuts = makeEl('BUTTON', 'help-menu-shortcuts', { type: 'button' }, []);
-        const btnHelpMenuAbout = makeEl('BUTTON', 'help-menu-about', { type: 'button' }, []);
+        const helpMenu = o.omitHelpMenu ? null : createHelpNode('DIV', 'help-menu', { role: 'dialog', 'aria-modal': 'false' }, ['hidden']);
+        const helpMenuUpdate = createHelpNode('DIV', 'help-menu-update', {}, ['hidden']);
+        const helpMenuUpdateText = createHelpNode('DIV', 'help-menu-update-text', {}, []);
+        const btnHelpMenuNotes = createHelpNode('BUTTON', 'help-menu-notes', { type: 'button' }, []);
+        const btnHelpMenuWelcome = createHelpNode('BUTTON', 'help-menu-welcome', { type: 'button' }, []);
+        const btnHelpMenuShortcuts = createHelpNode('BUTTON', 'help-menu-shortcuts', { type: 'button' }, []);
+        const btnHelpMenuAbout = createHelpNode('BUTTON', 'help-menu-about', { type: 'button' }, []);
         if (helpMenu) {
           helpMenuUpdate.appendChild(helpMenuUpdateText);
           helpMenuUpdate.appendChild(btnHelpMenuNotes);
@@ -5103,11 +4722,7 @@ console.log('a11y_test: all assertions passed');
           id: o.id || '',
           title: o.title || '',
           dataset,
-          classList: {
-            add: (c) => classes.add(c),
-            remove: (c) => classes.delete(c),
-            contains: (c) => classes.has(c),
-          },
+          classList: createMockClassList(Array.from(classes)),
           getAttribute: (k) => (k in attrs ? attrs[k] : null),
           setAttribute: (k, v) => {
             attrs[k] = String(v);
@@ -5304,11 +4919,7 @@ console.log('a11y_test: all assertions passed');
           textContent: '',
           title: '',
           disabled: false,
-          classList: {
-            add: (...cs) => cs.forEach((c) => classes.add(c)),
-            remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-            contains: (c) => classes.has(c),
-          },
+          classList: createMockClassList(Array.from(classes)),
           hasAttribute: (k) => Object.prototype.hasOwnProperty.call(attrs, k),
           getAttribute: (k) => (Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null),
           setAttribute: (k, v) => { attrs[k] = String(v); },

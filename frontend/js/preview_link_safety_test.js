@@ -6,6 +6,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const APP_JS_PATH = path.join(REPO_ROOT, 'frontend', 'js', 'app.js');
@@ -24,7 +26,7 @@ global.window = global;
 global.document = {
   documentElement: { lang: 'en' },
   getElementById: () => null,
-  createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, appendChild() {}, querySelector: () => null }),
+  createElement: (tag) => createMockNode(tag),
   head: { appendChild() {} },
   body: { appendChild() {} },
   addEventListener: () => {}
@@ -359,17 +361,10 @@ function buildHarness(options = {}) {
       window: {
         FileAnchor: global.FileAnchor,
         backend: {
-          readFileByPath: async (p) => {
-            calls.push({ fn: 'readFileByPath', args: [p] });
-            return { title: 'note.md', content: '# ok', path: p, encoding: 'UTF-8' };
-          },
-          openExternal: (url) => {
-            calls.push({ fn: 'openExternal', args: [url] });
-          }
+          readFileByPath: async (p) => { calls.push({ fn: 'readFileByPath', args: [p] }); return { title: 'note.md', content: '# ok', path: p, encoding: 'UTF-8' }; },
+          openExternal: (url) => calls.push({ fn: 'openExternal', args: [url] })
         },
-        open: (url) => {
-          calls.push({ fn: 'window.open', args: [url] });
-        }
+        open: (url) => calls.push({ fn: 'window.open', args: [url] })
       },
       previewPane,
       secondaryPreviewPane: null,
@@ -729,15 +724,7 @@ function buildHarness(options = {}) {
           if (opts.anchorFound === false) return false;
           return true;
         },
-        t: (key, params) => {
-          let str = I18N[key] || key;
-          if (params) {
-            for (const [k, v] of Object.entries(params)) {
-              str = str.replace(new RegExp('\\{' + k + '\\}', 'g'), String(v));
-            }
-          }
-          return str;
-        },
+        t: createTranslator({ en: I18N }, 'en'),
         showMessage: (msg, duration, msgOpts) => {
           toasts.push({ msg, duration, opts: msgOpts ? { ...msgOpts } : msgOpts });
         },

@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractFunctionSource: extractFunction } = require('../../tests/helpers/source_extract.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -67,18 +68,14 @@ const makeTranslator = (lang) => createTranslator(I18N, lang);
 {
   const updatePillSrc = extractFunction(appSrc, /function\s+updatePluginStatusPill\s*\(/);
   for (const lang of ['en', 'ja']) {
-    const pillClasses = new Set(['plugin-status-pill', 'hidden']);
+    const tr = makeTranslator(lang);
     const pillEl = {
-      classList: {
-        add: (c) => pillClasses.add(c),
-        remove: (c) => pillClasses.delete(c),
-        contains: (c) => pillClasses.has(c),
-      },
+      classList: createMockClassList(['plugin-status-pill', 'hidden']),
     };
     const textEl = { textContent: '' };
     const dismissed = new Set();
     const ctx = {
-      t: makeTranslator(lang),
+      t: tr,
       dismissedPluginNotices: dismissed,
       bindPluginStatusPillOnce: () => {},
       getCachedPluginStatuses: () => [],
@@ -97,14 +94,14 @@ const makeTranslator = (lang) => createTranslator(I18N, lang);
 
     ctx.updatePluginStatusPill([{ id: 'rag', status: 'pending_approval' }]);
     assert.equal(pillEl.classList.contains('hidden'), false, 'shown when pending_approval');
-    assert.equal(textEl.textContent, I18N[lang].pluginPillOne);
+    assert.equal(textEl.textContent, tr('pluginPillOne'));
 
     ctx.updatePluginStatusPill([
       { id: 'rag', status: 'pending_approval' },
       { id: 'digest', status: 'isolated' },
     ]);
     assert.equal(pillEl.classList.contains('hidden'), false, 'shown for pending + isolated');
-    assert.equal(textEl.textContent, I18N[lang].pluginPillMany.replace('{count}', '2'));
+    assert.equal(textEl.textContent, tr('pluginPillMany', { count: 2 }));
 
     dismissed.add('rag');
     dismissed.add('digest');
@@ -205,12 +202,13 @@ const makeTranslator = (lang) => createTranslator(I18N, lang);
     '#plugins-empty-state default markup must mention plugins/<id>/plugin.js'
   );
   for (const lang of ['en', 'ja']) {
+    const tr = makeTranslator(lang);
     assert.ok(
-      I18N[lang].pluginsEmptyState.includes('plugins/<id>/plugin.js'),
+      tr('pluginsEmptyState').includes('plugins/<id>/plugin.js'),
       `${lang}: pluginsEmptyState must reference plugins/<id>/plugin.js`
     );
     assert.ok(
-      I18N[lang].settingsAppliesImmediately && I18N[lang].settingsAppliesImmediately.trim().length > 0,
+      tr('settingsAppliesImmediately') && tr('settingsAppliesImmediately').trim().length > 0,
       `${lang}: settingsAppliesImmediately must be non-empty`
     );
   }
@@ -218,7 +216,8 @@ const makeTranslator = (lang) => createTranslator(I18N, lang);
 
 // Minimal DOM helper for refreshPluginsHub() tests
 function makeMockElement(tagName, ownerDoc) {
-  const classes = new Set();
+  const classList = createMockClassList();
+  const classes = classList._set;
   const attrs = new Map();
   const listeners = new Map();
   let disabledState = false;
@@ -264,21 +263,7 @@ function makeMockElement(tagName, ownerDoc) {
         .filter(Boolean)
         .forEach((c) => classes.add(c));
     },
-    classList: {
-      add: (...cs) => cs.forEach((c) => classes.add(c)),
-      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-      contains: (c) => classes.has(c),
-      toggle: (c, force) => {
-        if (force === undefined) {
-          if (classes.has(c)) classes.delete(c);
-          else classes.add(c);
-        } else if (force) {
-          classes.add(c);
-        } else {
-          classes.delete(c);
-        }
-      },
-    },
+    classList,
     setAttribute(k, v) {
       attrs.set(String(k), String(v));
       if (String(k) === 'id') el.id = String(v);
@@ -635,10 +620,10 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     assert.equal(pendingCard.classList.contains('is-dismissed'), true);
     assert.equal(pendingCard.dataset.pluginDismissed, 'true');
     assert.equal(dismissBtn.disabled, true);
-    assert.equal(dismissBtn.textContent, I18N[lang].pluginBtnDismissed);
+    assert.equal(dismissBtn.textContent, makeTranslator(lang)('pluginBtnDismissed'));
     assert.equal(allowBtn.disabled, false, 'Allow must remain enabled after Dismiss');
     assert.equal(pendingFeedback.getAttribute('role'), 'status');
-    assert.equal(pendingFeedback.textContent, I18N[lang].pluginNoticeDismissed);
+    assert.equal(pendingFeedback.textContent, makeTranslator(lang)('pluginNoticeDismissed'));
 
     // Pending card: Allow failure renders inline role="alert" error and re-enables Allow
     await allowBtn.trigger('click');
@@ -658,7 +643,7 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     assert.equal(devInput.checked, false, 'dev mode checkbox reverts when flag update returns false');
     assert.equal(devInput.disabled, false);
     assert.equal(activeFeedback.getAttribute('role'), 'alert');
-    assert.ok(activeFeedback.textContent.includes(I18N[lang].pluginActionErrorGenericDetail));
+    assert.ok(activeFeedback.textContent.includes(makeTranslator(lang)('pluginActionErrorGenericDetail')));
 
     // Active card: Dev mode throwing error also reverts & surfaces detail
     devModeBehavior = 'throw';
@@ -848,35 +833,36 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
       const allowBtn = pendingCard.findOne((el) => el.dataset.pluginAction === 'allow');
       const pendingFeedback = pendingCard.findOne((el) => el.dataset.pluginFeedback === 'true');
 
-      assert.equal(pendingSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Translate Bar`);
-      assert.equal(dismissBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnDismiss}: Translate Bar`);
-      assert.equal(allowBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnAllow}: Translate Bar`);
+      const tr = makeTranslator(lang);
+      assert.equal(pendingSummary.getAttribute('aria-label'), `${tr('pluginTechDetails')}: Translate Bar`);
+      assert.equal(dismissBtn.getAttribute('aria-label'), `${tr('pluginBtnDismiss')}: Translate Bar`);
+      assert.equal(allowBtn.getAttribute('aria-label'), `${tr('pluginBtnAllow')}: Translate Bar`);
 
       const activeCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'active-plug');
       const devInput = activeCard.findOne((el) => el.dataset.pluginAction === 'dev-mode');
       const revokeBtn = activeCard.findOne((el) => el.dataset.pluginAction === 'revoke');
-      assert.equal(devInput.getAttribute('aria-label'), `${I18N[lang].pluginDevMode}: Active Plug`);
-      assert.equal(revokeBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnRevoke}: Active Plug`);
+      assert.equal(devInput.getAttribute('aria-label'), `${tr('pluginDevMode')}: Active Plug`);
+      assert.equal(revokeBtn.getAttribute('aria-label'), `${tr('pluginBtnRevoke')}: Active Plug`);
 
       const isolatedCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'isolated-plug');
       const resetBtn = isolatedCard.findOne((el) => el.dataset.pluginAction === 'reset-reload');
-      assert.equal(resetBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnResetReload}: Isolated Plug`);
+      assert.equal(resetBtn.getAttribute('aria-label'), `${tr('pluginBtnResetReload')}: Isolated Plug`);
 
       const erroredCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'errored-plug');
       const erroredSummary = erroredCard.findOne((el) => el.tagName === 'SUMMARY');
       const reloadBtn = erroredCard.findOne((el) => el.dataset.pluginAction === 'reload');
-      assert.equal(erroredSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Errored Plug`);
-      assert.equal(reloadBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnReload}: Errored Plug`);
+      assert.equal(erroredSummary.getAttribute('aria-label'), `${tr('pluginTechDetails')}: Errored Plug`);
+      assert.equal(reloadBtn.getAttribute('aria-label'), `${tr('pluginBtnReload')}: Errored Plug`);
 
       // Dismiss while focused: moves focus to allowBtn, updates aria-label, announces politely, sets aria-live="off"
       hub.announcements.length = 0;
       dismissBtn.focus();
       await dismissBtn.trigger('click');
       assert.equal(hub.doc.activeElement, allowBtn, `${lang}: Dismiss must move focus to Allow button`);
-      assert.equal(dismissBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnDismissed}: Translate Bar`);
+      assert.equal(dismissBtn.getAttribute('aria-label'), `${tr('pluginBtnDismissed')}: Translate Bar`);
       assert.equal(pendingFeedback.getAttribute('aria-live'), 'off', `${lang}: feedback must use aria-live="off" when A11y.announce exists`);
       assert.ok(
-        hub.announcements.some((a) => a.politeness === 'polite' && a.message === I18N[lang].pluginNoticeDismissed),
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === tr('pluginNoticeDismissed')),
         `${lang}: Dismiss must announce politely via A11y.announce`
       );
 
@@ -895,7 +881,7 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
       assert.notEqual(hub.doc.activeElement, hub.doc.body, `${lang}: Allow must not drop focus to body`);
       assert.equal(hub.doc.activeElement.dataset.pluginAction, 'dev-mode', `${lang}: Allow must restore focus to first control on Translate Bar card`);
       assert.ok(
-        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Translate Bar: ${I18N[lang].pluginStatusActive}`),
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Translate Bar: ${tr('pluginStatusActive')}`),
         `${lang}: Allow must announce status update politely via A11y.announce`
       );
 
@@ -927,7 +913,7 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
       const activePlugCardAfterRevoke = hub.listEl.findOne((el) => el.dataset.pluginId === 'active-plug');
       assert.equal(activePlugCardAfterRevoke.contains(hub.doc.activeElement), true, `${lang}: Revoke must restore focus inside Active Plug card`);
       assert.ok(
-        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Active Plug: ${I18N[lang].pluginStatusPending}`),
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Active Plug: ${tr('pluginStatusPending')}`),
         `${lang}: Revoke must announce status update politely via A11y.announce`
       );
 
@@ -939,7 +925,7 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
       const isolatedAfterReset = hub.listEl.findOne((el) => el.dataset.pluginId === 'isolated-plug');
       assert.equal(isolatedAfterReset.contains(hub.doc.activeElement), true, `${lang}: Reset & Reload must restore focus inside Isolated Plug card`);
       assert.ok(
-        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Isolated Plug: ${I18N[lang].pluginStatusActive}`),
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Isolated Plug: ${tr('pluginStatusActive')}`),
         `${lang}: Reset & Reload must announce status update politely via A11y.announce`
       );
 
@@ -951,7 +937,7 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
       const erroredAfterReload = hub.listEl.findOne((el) => el.dataset.pluginId === 'errored-plug');
       assert.equal(erroredAfterReload.contains(hub.doc.activeElement), true, `${lang}: Reload must restore focus inside Errored Plug card`);
       assert.ok(
-        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Errored Plug: ${I18N[lang].pluginStatusActive}`),
+        hub.announcements.some((a) => a.politeness === 'polite' && a.message === `Errored Plug: ${tr('pluginStatusActive')}`),
         `${lang}: Reload must announce status update politely via A11y.announce`
       );
 
@@ -1013,33 +999,34 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     });
     await hub.ctx.refreshPluginsHub();
 
+    const tr = makeTranslator(lang);
     const permCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'perm-plug');
     const permBadges = permCard.findAll((el) => el.classList.contains('plugin-perm-badge'));
     assert.equal(permBadges.length, 2, `${lang}: active card must render 2 granted permission badges`);
-    assert.equal(permBadges[0].textContent, I18N[lang].pluginPermLlm);
-    assert.equal(permBadges[1].textContent, I18N[lang].pluginPermShell.replace('{program}', 'git'));
+    assert.equal(permBadges[0].textContent, tr('pluginPermLlm'));
+    assert.equal(permBadges[1].textContent, tr('pluginPermShell', { program: 'git' }));
 
     const permDetails = permCard.findOne((el) => el.tagName === 'DETAILS');
     assert.ok(permDetails, `${lang}: active card with sha256 must render collapsible <details>`);
     const permSummary = permDetails.findOne((el) => el.tagName === 'SUMMARY');
-    assert.equal(permSummary.textContent, I18N[lang].pluginTechDetails);
-    assert.equal(permSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Perm Plug`);
+    assert.equal(permSummary.textContent, tr('pluginTechDetails'));
+    assert.equal(permSummary.getAttribute('aria-label'), `${tr('pluginTechDetails')}: Perm Plug`);
     const permTechBody = permDetails.findOne((el) => el.classList.contains('plugin-tech-body'));
     assert.equal(permTechBody.textContent, 'sha256:feedface1234');
 
     const devInput = permCard.findOne((el) => el.dataset.pluginAction === 'dev-mode');
-    assert.equal(devInput.getAttribute('title'), I18N[lang].pluginDevModeTooltip, `${lang}: dev mode input must have tooltip`);
+    assert.equal(devInput.getAttribute('title'), tr('pluginDevModeTooltip'), `${lang}: dev mode input must have tooltip`);
     const describedBy = devInput.getAttribute('aria-describedby');
     assert.ok(describedBy, `${lang}: dev mode input must reference aria-describedby helper`);
     const devHelpEl = permCard.findOne((el) => el.id === describedBy);
     assert.ok(devHelpEl, `${lang}: aria-describedby target must exist inside active card`);
-    assert.equal(devHelpEl.textContent, I18N[lang].pluginDevModeHelp);
+    assert.equal(devHelpEl.textContent, tr('pluginDevModeHelp'));
 
     const noPermCard = hub.listEl.findOne((el) => el.dataset.pluginId === 'noperm-plug');
     const noPermBadges = noPermCard.findAll((el) => el.classList.contains('plugin-perm-badge'));
     assert.equal(noPermBadges.length, 0, `${lang}: empty grantedPermissions must not render badges`);
     const noPermDesc = noPermCard.findOne((el) => el.classList.contains('plugin-card-desc'));
-    assert.ok(noPermDesc && noPermDesc.textContent === I18N[lang].pluginPermNone, `${lang}: empty grantedPermissions must show pluginPermNone`);
+    assert.ok(noPermDesc && noPermDesc.textContent === tr('pluginPermNone'), `${lang}: empty grantedPermissions must show pluginPermNone`);
   }
 
   // 11. Isolated cards render lastError, collapsible SHA-256 details, Reset & Reload, and Revoke trust wired to revokeAndUnloadPlugin (EN + JA)
@@ -1069,16 +1056,17 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     const isoErr = isoCard.findOne((el) => el.classList.contains('plugin-isolated-error'));
     assert.ok(isoErr && isoErr.textContent.includes('ReferenceError: boom is not defined'), `${lang}: isolated card must show rec.lastError`);
 
+    const tr = makeTranslator(lang);
     const isoDetails = isoCard.findOne((el) => el.tagName === 'DETAILS');
     assert.ok(isoDetails, `${lang}: isolated card with sha256 must render collapsible <details>`);
     const isoSummary = isoDetails.findOne((el) => el.tagName === 'SUMMARY');
-    assert.equal(isoSummary.getAttribute('aria-label'), `${I18N[lang].pluginTechDetails}: Crashed Plug`);
+    assert.equal(isoSummary.getAttribute('aria-label'), `${tr('pluginTechDetails')}: Crashed Plug`);
     assert.equal(isoDetails.findOne((el) => el.classList.contains('plugin-tech-body')).textContent, 'sha256:deadbeef0001');
 
     const resetBtn = isoCard.findOne((el) => el.dataset.pluginAction === 'reset-reload');
     const revokeBtn = isoCard.findOne((el) => el.dataset.pluginAction === 'revoke');
     assert.ok(resetBtn && revokeBtn, `${lang}: isolated card must render both Reset & Reload and Revoke trust`);
-    assert.equal(revokeBtn.getAttribute('aria-label'), `${I18N[lang].pluginBtnRevoke}: Crashed Plug`);
+    assert.equal(revokeBtn.getAttribute('aria-label'), `${tr('pluginBtnRevoke')}: Crashed Plug`);
 
     // Failure path surfaces inline alert and re-enables Revoke button
     shouldFailRevoke = true;
@@ -1179,7 +1167,8 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     assert.ok(hub.listEl.findOne((el) => el.dataset.pluginId === 'brand-new'), `${lang}: discovered plugin card must render`);
     assert.equal(hub.pillEl.classList.contains('hidden'), false, `${lang}: status pill must update for newly discovered pending plugin`);
     assert.equal(hub.statusEl.classList.contains('hidden'), false);
-    assert.ok(hub.announcements.some((a) => a.politeness === 'polite' && a.message === I18N[lang].pluginRescanFound.replace('{count}', '1')));
+    const tr = makeTranslator(lang);
+    assert.ok(hub.announcements.some((a) => a.politeness === 'polite' && a.message === tr('pluginRescanFound', { count: 1 })));
 
     // Simulate brand-new becoming active, plus a deleted plugin and a second newly added plugin
     hub.setStatuses([
@@ -1212,13 +1201,13 @@ function makeSamplePluginStatuses(erroredExtra = {}) {
     });
     await safeHub.ctx.refreshPluginsHub();
     assert.equal(safeHub.rescanBtn.disabled, true, `${lang}: Rescan button must be disabled in Safe Mode`);
-    assert.equal(safeHub.rescanBtn.getAttribute('title'), I18N[lang].pluginRescanSafeMode);
+    assert.equal(safeHub.rescanBtn.getAttribute('title'), tr('pluginRescanSafeMode'));
     safeHub.announcements.length = 0;
     const safeRes = await safeHub.ctx.rescanPlugins();
     assert.deepEqual(Array.from(safeRes), []);
     assert.equal(safeListCalls, 0, `${lang}: rescanPlugins must never call listPlugins in Safe Mode`);
-    assert.equal(safeHub.statusEl.textContent, I18N[lang].pluginRescanSafeMode);
-    assert.ok(safeHub.announcements.some((a) => a.politeness === 'polite' && a.message === I18N[lang].pluginRescanSafeMode));
+    assert.equal(safeHub.statusEl.textContent, tr('pluginRescanSafeMode'));
+    assert.ok(safeHub.announcements.some((a) => a.politeness === 'polite' && a.message === tr('pluginRescanSafeMode')));
   }
 
   console.log('PASS: plugin_review_hub_test (all 12 checks passed)');

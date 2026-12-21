@@ -127,11 +127,37 @@ const DISALLOWED_TEST_HELPER_PATTERNS = [
     re: /\bclass\s+MockElement\s*\{/,
     hint: 'use tests/helpers/mock_dom.js (createMockNode)',
   },
+  {
+    id: 'inline makeEl / makeDomEl / makeStubNode',
+    re: /\b(?:function\s+(?:makeEl|makeDomEl|makeStubNode)\b|(?:const|let|var)\s+(?:makeEl|makeDomEl|makeStubNode)\s*=)/,
+    hint: 'use tests/helpers/mock_dom.js (createMockNode)',
+  },
+  {
+    id: 'inline classList object literal',
+    re: /\bclassList\s*:\s*\{/,
+    hint: 'use tests/helpers/mock_dom.js (createMockClassList)',
+  },
+  {
+    id: 'inline I18N[...] loader',
+    re: /\bI18N\s*\[/,
+    // Exempt i18n*_test.js suites, which directly assert against locale dictionary objects.
+    exemptFileRe: /^i18n.*_test\.js$/i,
+    hint: 'use tests/helpers/vm_harness.js (loadI18n / createTranslator)',
+  },
+  {
+    id: 'inline class *Recorder',
+    re: /\bclass\s+\w*Recorder\b/,
+    hint: 'use tests/helpers/mock_dom.js (createMockMediaRecorder)',
+  },
 ];
 
-export function findDisallowedTestHelperBoilerplate(src) {
+export function findDisallowedTestHelperBoilerplate(src, fileName = '') {
+  const baseName = fileName ? path.basename(fileName) : '';
   const hits = [];
   for (const rule of DISALLOWED_TEST_HELPER_PATTERNS) {
+    if (rule.exemptFileRe && baseName && rule.exemptFileRe.test(baseName)) {
+      continue;
+    }
     if (rule.re.test(src) && (!rule.extraRe || rule.extraRe.test(src))) {
       hits.push(`${rule.id} (${rule.hint})`);
     }
@@ -148,7 +174,7 @@ export function checkFrontendTestHelperContract(repoRoot) {
   const offending = [];
   for (const p of testFiles) {
     const src = fs.readFileSync(p, 'utf8');
-    const hits = findDisallowedTestHelperBoilerplate(src);
+    const hits = findDisallowedTestHelperBoilerplate(src, path.basename(p));
     if (hits.length > 0) {
       const rel = path.relative(repoRoot, p).replace(/\\/g, '/');
       offending.push(`${rel}: ${hits.join(', ')}`);

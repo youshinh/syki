@@ -5,24 +5,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const { extractFunctionSource, extractSlice } = require('../../tests/helpers/source_extract.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const repoRoot = path.resolve(__dirname, '../..');
 const appSrc = fs.readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8') + '\n' + fs.readFileSync(path.join(repoRoot, 'frontend/js/deferred_rpc.js'), 'utf8');
 const printCss = fs.readFileSync(path.join(repoRoot, 'frontend/css/print.css'), 'utf8');
 
 function makePane(id) {
-  const classes = new Set();
   return {
     id,
     scrollTop: 0,
     scrollLeft: 0,
     hasLargeNotice: false,
     lastRender: null,
-    classList: {
-      add(c) { classes.add(c); },
-      remove(c) { classes.delete(c); },
-      contains(c) { return classes.has(c); }
-    },
+    classList: createMockClassList(),
     querySelector(sel) {
       if (sel === '.preview-large-notice') return this.hasLargeNotice ? { className: 'preview-large-notice' } : null;
       return null;

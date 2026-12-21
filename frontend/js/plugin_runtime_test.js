@@ -1884,13 +1884,9 @@ export default {
               return out;
             },
             attachShadow(opts) {
-              const sr = {
-                mode: opts && opts.mode,
-                host: this,
-                children: [],
-                appendChild(child) { this.children.push(child); return child; },
-                replaceChildren() { this.children.length = 0; },
-              };
+              const sr = { mode: opts && opts.mode, host: this, children: [] };
+              sr.appendChild = (child) => { sr.children.push(child); return child; };
+              sr.replaceChildren = () => { sr.children.length = 0; };
               this.shadowRoot = sr;
               return sr;
             },

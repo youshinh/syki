@@ -8,6 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractFunctionSources } = require('../../tests/helpers/source_extract.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
@@ -26,23 +27,7 @@ function flushMicrotasks() {
 }
 
 function makeClassList(initial = []) {
-  const set = new Set(initial);
-  return {
-    add(...cls) { cls.forEach((c) => set.add(c)); },
-    remove(...cls) { cls.forEach((c) => set.delete(c)); },
-    contains(c) { return set.has(c); },
-    toggle(c, force) {
-      if (force === undefined) {
-        if (set.has(c)) { set.delete(c); return false; }
-        set.add(c);
-        return true;
-      }
-      if (force) { set.add(c); return true; }
-      set.delete(c);
-      return false;
-    },
-    values() { return Array.from(set); }
-  };
+  return createMockClassList(initial);
 }
 
 function makeElement(id, initialClasses = []) {

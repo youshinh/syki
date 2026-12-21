@@ -2,110 +2,25 @@
 'use strict';
 
 const assert = require('assert');
-const fs = require('fs');
-const path = require('path');
-const vm = require('vm');
 const BarVoice = require('./bar_voice.js');
 const GoText = require('./go_text.js');
 const LlmError = require('./llm_error.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator, createMockMediaRecorder } = require('../../tests/helpers/vm_harness.js');
 require('./voice_input.js');
 
-const i18nCtx = {};
-vm.createContext(i18nCtx);
-vm.runInContext(
-  ['i18n.js', 'i18n_en.js', 'i18n_ja.js']
-    .map((f) => fs.readFileSync(path.join(__dirname, f), 'utf8'))
-    .join('\n') + '; this.I18N = I18N;',
-  i18nCtx
-);
-const I18N = i18nCtx.I18N;
+const I18N = loadI18n();
 const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/;
-
-function makeStubNode(tag) {
-  const classes = new Set();
-  const listeners = new Map();
-  const node = {
-    tagName: String(tag || 'div').toUpperCase(),
-    type: '',
-    className: '',
-    textContent: '',
-    title: '',
-    disabled: false,
-    hidden: false,
-    value: '',
-    selectionStart: 0,
-    selectionEnd: 0,
-    children: [],
-    parentNode: null,
-    get firstChild() { return this.children[0] || null; },
-    classList: {
-      add: (...cs) => cs.forEach((c) => classes.add(c)),
-      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-      toggle: (c, f) => {
-        const on = f === undefined ? !classes.has(c) : !!f;
-        if (on) classes.add(c); else classes.delete(c);
-        return on;
-      },
-      contains: (c) => classes.has(c)
-    },
-    setAttribute() {},
-    appendChild(child) {
-      child.parentNode = this;
-      this.children.push(child);
-      return child;
-    },
-    insertBefore(child, ref) {
-      child.parentNode = this;
-      const idx = this.children.indexOf(ref);
-      if (idx >= 0) this.children.splice(idx, 0, child);
-      else this.children.push(child);
-      return child;
-    },
-    removeChild(child) {
-      const idx = this.children.indexOf(child);
-      if (idx >= 0) this.children.splice(idx, 1);
-      child.parentNode = null;
-      return child;
-    },
-    addEventListener(ev, fn) {
-      if (!listeners.has(ev)) listeners.set(ev, []);
-      listeners.get(ev).push(fn);
-    },
-    dispatchEvent() { return true; },
-    setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
-    focus() {}
-  };
-  return node;
-}
 
 function createHarness(lang) {
   const doc = {
     activeElement: null,
-    createElement: (tag) => makeStubNode(tag),
+    createElement: (tag) => createMockNode(tag, doc),
     createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) })
   };
   let sentReqId = '';
-  class FakeMediaRecorder {
-    constructor() {
-      this.state = 'inactive';
-      this.mimeType = 'audio/webm';
-    }
-    start() { this.state = 'recording'; }
-    stop() {
-      this.state = 'inactive';
-      if (this.ondataavailable) this.ondataavailable({ data: { size: 16, type: 'audio/webm' } });
-      if (this.onstop) this.onstop();
-    }
-  }
-  const t = (key, params) => {
-    let s = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
-    if (params) {
-      for (const k of Object.keys(params)) {
-        s = s.split('{' + k + '}').join(String(params[k]));
-      }
-    }
-    return s;
-  };
+  const FakeMediaRecorder = createMockMediaRecorder({ mimeType: 'audio/webm', chunkSize: 16 });
+  const t = createTranslator(I18N, lang);
   const cfg = {
     general: { language: lang },
     voice: { apiKey: 'AIzaSyBarSecretKey12345678901234', engine: 'gemini', timeout: 30 }
@@ -136,11 +51,11 @@ function createHarness(lang) {
     LlmError
   });
 
-  const barWrap = makeStubNode('div');
-  const row = makeStubNode('div');
+  const barWrap = doc.createElement('div');
+  const row = doc.createElement('div');
   row.parentNode = barWrap;
-  const input = makeStubNode('input');
-  const send = makeStubNode('button');
+  const input = doc.createElement('input');
+  const send = doc.createElement('button');
   row.appendChild(input);
   row.appendChild(send);
   bv.attach('ask', { input, row, send });
@@ -169,6 +84,7 @@ function createHarness(lang) {
 (async () => {
   // 1. SPEECH_NO_SPEECH with noSpeech: true localizes cleanly in EN and JA without wrapping in barVoiceFailed.
   for (const lang of ['en', 'ja']) {
+    const tr = createTranslator(I18N, lang);
     const h = createHarness(lang);
     const reqId = await h.recordAndGetReqId();
     const handled = h.bv.handleResult(reqId, '', '話し声が検出されませんでした', {
@@ -177,7 +93,7 @@ function createHarness(lang) {
       refineErrorCode: ''
     });
     assert.strictEqual(handled, true);
-    assert.strictEqual(h.statusText(), I18N[lang].errCodeSpeechNoSpeech);
+    assert.strictEqual(h.statusText(), tr('errCodeSpeechNoSpeech'));
     if (lang === 'en') {
       assert.ok(!CJK_RE.test(h.statusText()), 'EN bar voice no-speech must not contain Japanese');
     }
@@ -191,6 +107,7 @@ function createHarness(lang) {
     ['SPEECH_CLOUD_API_ERROR', 'errCodeSpeechCloudApiError']
   ]) {
     for (const lang of ['en', 'ja']) {
+      const tr = createTranslator(I18N, lang);
       const h = createHarness(lang);
       const reqId = await h.recordAndGetReqId();
       h.bv.handleResult(reqId, '', 'Gemini APIエラー (401): key=AIzaSyLeakyKey12345678901234', {
@@ -199,7 +116,7 @@ function createHarness(lang) {
         refineErrorCode: ''
       });
       const out = h.statusText();
-      assert.ok(out.includes(I18N[lang][key]), `${lang} ${code} expected ${key}, got: ${out}`);
+      assert.ok(out.includes(tr(key)), `${lang} ${code} expected ${key}, got: ${out}`);
       assert.ok(!out.includes('AIzaSyLeakyKey'), 'secret must not appear in status');
       if (lang === 'en') {
         assert.ok(!CJK_RE.test(out), `EN ${code} must not contain Japanese: ${out}`);

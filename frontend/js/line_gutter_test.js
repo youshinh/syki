@@ -143,19 +143,18 @@ function withMockDom(fn) {
   const prevGcs = global.getComputedStyle;
   const prevRo = global.ResizeObserver;
   const mirrorNodes = [];
-  const makeEl = () => makeGutterEl((el) => {
-    const w = parseFloat(el._mirrorWidth) || 200;
-    const charsPerRow = Math.max(1, Math.floor(w / 10));
-    const rows = Math.max(1, Math.ceil(el._text.length / charsPerRow));
-    return { height: rows * 20 };
-  });
   let activeMirror = null;
   global.document = {
     body: {
       appendChild(node) { mirrorNodes.push(node); }
     },
     createElement() {
-      const el = makeEl();
+      const el = makeGutterEl((node) => {
+        const w = parseFloat(node._mirrorWidth) || 200;
+        const charsPerRow = Math.max(1, Math.floor(w / 10));
+        const rows = Math.max(1, Math.ceil(node._text.length / charsPerRow));
+        return { height: rows * 20 };
+      });
       if (!activeMirror) {
         activeMirror = el;
       } else {

@@ -13,6 +13,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const appSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'app.js'), 'utf8');
@@ -59,7 +60,7 @@ async function testRpcProxyStubOnDemandLoad() {
     Date,
     setTimeout,
     clearTimeout,
-    document: { body: { classList: { contains: () => false } } },
+    document: { body: { classList: createMockClassList() } },
     window: {},
     ensureDeferredBootScripts: async () => {
       deferredLoadCalls++;
@@ -268,7 +269,6 @@ function testBuildRsAndIndexHtmlAlignment() {
 }
 
 function createMinimalDomNode(id, doc, opts = {}) {
-  const classes = new Set(opts.classes || []);
   const attrs = Object.assign({}, opts.attrs || {});
   const listeners = new Map();
   const children = [];
@@ -286,19 +286,7 @@ function createMinimalDomNode(id, doc, opts = {}) {
     ownerDocument: doc,
     parentNode: null,
     children,
-    classList: {
-      add: (...cs) => cs.forEach((c) => classes.add(c)),
-      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
-      contains: (c) => classes.has(c),
-      toggle: (c, force) => {
-        if (force === undefined) {
-          if (classes.has(c)) { classes.delete(c); return false; }
-          classes.add(c); return true;
-        }
-        if (force) classes.add(c); else classes.delete(c);
-        return !!force;
-      }
-    },
+    classList: createMockClassList(opts.classes || []),
     getAttribute: (k) => (k in attrs ? String(attrs[k]) : null),
     setAttribute: (k, v) => { attrs[k] = String(v); },
     hasAttribute: (k) => k in attrs,

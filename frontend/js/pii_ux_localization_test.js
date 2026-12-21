@@ -5,33 +5,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
-const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const { loadI18n, createTranslator, createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
+const { createMockClassList, createMockDocument } = require('../../tests/helpers/mock_dom.js');
+
 const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 global.window = global;
 const PiiMasker = require('./pii_masker.js');
 const GoText = require('./go_text.js');
 
-const i18nCtx = {};
-i18nCtx.S = i18nCtx;
-vm.createContext(i18nCtx);
-vm.runInContext(i18nSrc + '; this.I18N = I18N;', i18nCtx);
-const I18N = i18nCtx.I18N;
-
+const I18N = loadI18n();
 const JA_RE = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
-
-function makeT(lang) {
-  return (key, params) => {
-    let s = I18N[lang][key] !== undefined ? I18N[lang][key] : key;
-    if (params && typeof params === 'object') {
-      for (const k of Object.keys(params)) {
-        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-      }
-    }
-    return s;
-  };
-}
-
-const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const makeT = (lang) => createTranslator(I18N, lang);
 
 // 1. i18n checks: zero Japanese & zero "Layer 2" jargon in English PII keys
 (function testEnglishI18nNoJargonOrJapanese() {
@@ -276,17 +261,12 @@ function createPiiSandbox(lang, opts = {}) {
   // 2d. openSettings('model', { scrollTo: 'pii-filter-status' }) expands collapsed <details>, scrolls target into view & applies highlight
   {
     let scrolledOpts = null;
-    const classes = new Set();
     const detailsAncestor = { tagName: 'DETAILS', open: false, parentElement: null };
     const targetEl = {
       parentElement: detailsAncestor,
       scrollIntoView: (o) => { scrolledOpts = o; },
       offsetWidth: 100,
-      classList: {
-        add: (c) => classes.add(c),
-        remove: (c) => classes.delete(c),
-        contains: (c) => classes.has(c)
-      }
+      classList: createMockClassList()
     };
     const switchedTabs = [];
     const sCtx = {
@@ -339,74 +319,44 @@ function createPiiSandbox(lang, opts = {}) {
     assert.ok(askBlock.includes('isPiiFailClosed: true'), 'Ask renders inline fail-closed error in Ask Bar');
   }
 
-  // 2f. Full preview toggle in #pii-confirm-modal keeps FNV-1a hash over full payload
-  {
-    const fnHash = extractFunctionSource(appSrc, 'function computePayloadFnv1a64(');
-    const fnConfirm = extractFunctionSource(appSrc, 'async function showPiiConfirmModalAsync(');
+  const fnHash = extractFunctionSource(appSrc, 'function computePayloadFnv1a64(');
+  const fnConfirm = extractFunctionSource(appSrc, 'async function showPiiConfirmModalAsync(');
 
-    function makeMockEl(id) {
-      const attrs = {};
-      const listeners = {};
-      const classes = new Set();
-      return {
-        id,
-        textContent: '',
-        innerHTML: '',
-        value: '',
-        checked: false,
-        disabled: false,
-        style: {},
-        dataset: {},
-        children: [],
-        classList: {
-          add: (...c) => c.forEach((x) => classes.add(x)),
-          remove: (...c) => c.forEach((x) => classes.delete(x)),
-          contains: (x) => classes.has(x),
-          toggle: (x, force) => {
-            const want = force === undefined ? !classes.has(x) : !!force;
-            if (want) classes.add(x); else classes.delete(x);
-            return want;
-          }
-        },
-        setAttribute: (k, v) => { attrs[k] = String(v); },
-        getAttribute: (k) => (k in attrs ? attrs[k] : null),
-        appendChild: (c) => { return c; },
-        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
-        removeEventListener: (ev, fn) => {
-          if (!listeners[ev]) return;
-          listeners[ev] = listeners[ev].filter((f) => f !== fn);
-        },
-        click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
-        focus: () => {}
-      };
+  function createPiiConfirmHarness(opts = {}) {
+    const localStorage = opts.localStorage || createMemoryStorage();
+    const createdInputs = [];
+    const doc = createMockDocument();
+    const origCreateElement = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const node = origCreateElement(tag);
+      if (node.tagName === 'INPUT') createdInputs.push(node);
+      return node;
+    };
+    const ids = [
+      ['div', 'pii-confirm-modal'],
+      ['div', 'pii-confirm-destination'],
+      ['div', 'pii-confirm-summary'],
+      ['div', 'pii-confirm-list'],
+      ['pre', 'pii-confirm-preview'],
+      ['div', 'pii-confirm-preview-controls'],
+      ['span', 'pii-confirm-preview-meta'],
+      ['button', 'btn-pii-confirm-preview-toggle'],
+      ['button', 'btn-pii-confirm-send'],
+      ['button', 'btn-pii-confirm-cancel'],
+      ['input', 'pii-confirm-remember'],
+      ['label', 'pii-confirm-remember-label'],
+      ['div', 'pii-confirm-remember-note']
+    ];
+    const els = {};
+    for (const [tag, id] of ids) {
+      const node = origCreateElement(tag);
+      node.id = id;
+      doc.registerElement(id, node);
+      els[id] = node;
     }
-
-    const els = {
-      'pii-confirm-modal': makeMockEl('pii-confirm-modal'),
-      'pii-confirm-destination': makeMockEl('pii-confirm-destination'),
-      'pii-confirm-summary': makeMockEl('pii-confirm-summary'),
-      'pii-confirm-list': makeMockEl('pii-confirm-list'),
-      'pii-confirm-preview': makeMockEl('pii-confirm-preview'),
-      'pii-confirm-preview-controls': makeMockEl('pii-confirm-preview-controls'),
-      'pii-confirm-preview-meta': makeMockEl('pii-confirm-preview-meta'),
-      'btn-pii-confirm-preview-toggle': makeMockEl('btn-pii-confirm-preview-toggle'),
-      'btn-pii-confirm-send': makeMockEl('btn-pii-confirm-send'),
-      'btn-pii-confirm-cancel': makeMockEl('btn-pii-confirm-cancel'),
-      'pii-confirm-remember': makeMockEl('pii-confirm-remember')
-    };
-    const docListeners = {};
-    const doc = {
-      getElementById: (id) => els[id] || null,
-      createElement: () => makeMockEl(''),
-      addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
-      removeEventListener: (ev, fn) => {
-        if (!docListeners[ev]) return;
-        docListeners[ev] = docListeners[ev].filter((f) => f !== fn);
-      }
-    };
     const ctx = {
       document: doc,
-      window: { PiiMasker },
+      window: { PiiMasker, localStorage },
       t: makeT('en'),
       ensureModalHydrated: async () => {},
       ensureFeature: async () => {},
@@ -420,7 +370,17 @@ function createPiiSandbox(lang, opts = {}) {
     };
     ctx.S = ctx;
     vm.createContext(ctx);
-    vm.runInContext(fnHash + '\n' + fnConfirm + '\nthis.computePayloadFnv1a64 = computePayloadFnv1a64; this.showPiiConfirmModalAsync = showPiiConfirmModalAsync;', ctx);
+    vm.runInContext(
+      fnHash + '\n' + fnConfirm +
+      '\nthis.computePayloadFnv1a64 = computePayloadFnv1a64; this.showPiiConfirmModalAsync = showPiiConfirmModalAsync;',
+      ctx
+    );
+    return { ctx, doc, els, createdInputs, localStorage };
+  }
+
+  // 2f. Full preview toggle in #pii-confirm-modal keeps FNV-1a hash over full payload
+  {
+    const { ctx, doc, els } = createPiiConfirmHarness();
 
     const longMasked = '[[MAIL_A]] ' + 'x'.repeat(2500) + ' END_MARKER';
     const expectedHash = ctx.computePayloadFnv1a64(longMasked);
@@ -474,7 +434,7 @@ function createPiiSandbox(lang, opts = {}) {
       mappings: [{ token: '[[MAIL_A]]', original: 'alice@example.com', category: 'email', count: 1 }]
     });
     await new Promise((r) => setImmediate(r));
-    (docListeners.keydown || []).slice().forEach((fn) => fn({ key: 'Escape', preventDefault() {}, stopPropagation() {} }));
+    doc.dispatch('keydown', { key: 'Escape', preventDefault() {}, stopPropagation() {} });
     const resEsc = await escPromise;
     assert.equal(resEsc.accepted, false, 'Escape key cancels PII confirm modal');
   }
@@ -683,105 +643,13 @@ function createPiiSandbox(lang, opts = {}) {
   // 2h. #pii-confirm-remember is unchecked & disabled when any item is unchecked, re-enabled when all re-checked,
   // and only persists confirmMode='auto' when all items remain checked.
   {
-    const fnHash = extractFunctionSource(appSrc, 'function computePayloadFnv1a64(');
-    const fnConfirm = extractFunctionSource(appSrc, 'async function showPiiConfirmModalAsync(');
-
-    const storageMap = Object.create(null);
-    const localStorage = {
-      getItem: (k) => (Object.prototype.hasOwnProperty.call(storageMap, k) ? storageMap[k] : null),
-      setItem: (k, v) => { storageMap[k] = String(v); }
-    };
+    const localStorage = createMemoryStorage();
     PiiMasker.saveMaskSettings(localStorage, {
       enabled: true,
       confirmMode: 'ask',
       groups: { key: true, entities: false, contact: true, id: true, fin: false, tech: false }
     });
-
-    const createdInputs = [];
-    function makeMockEl(tag, id = '') {
-      const attrs = {};
-      const listeners = {};
-      const classes = new Set();
-      const el = {
-        tagName: String(tag || 'div').toUpperCase(),
-        id,
-        type: '',
-        textContent: '',
-        innerHTML: '',
-        value: '',
-        checked: false,
-        disabled: false,
-        style: {},
-        dataset: {},
-        children: [],
-        classList: {
-          add: (...c) => c.forEach((x) => classes.add(x)),
-          remove: (...c) => c.forEach((x) => classes.delete(x)),
-          contains: (x) => classes.has(x),
-          toggle: (x, force) => {
-            const want = force === undefined ? !classes.has(x) : !!force;
-            if (want) classes.add(x); else classes.delete(x);
-            return want;
-          }
-        },
-        setAttribute: (k, v) => { attrs[k] = String(v); },
-        getAttribute: (k) => (k in attrs ? attrs[k] : null),
-        removeAttribute: (k) => { delete attrs[k]; },
-        appendChild: (c) => { el.children.push(c); return c; },
-        addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
-        removeEventListener: (ev, fn) => {
-          if (!listeners[ev]) return;
-          listeners[ev] = listeners[ev].filter((f) => f !== fn);
-        },
-        dispatch: (ev) => { (listeners[ev] || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
-        click: () => { (listeners.click || []).slice().forEach((fn) => fn({ preventDefault() {}, stopPropagation() {} })); },
-        focus: () => {}
-      };
-      if (el.tagName === 'INPUT') createdInputs.push(el);
-      return el;
-    }
-
-    const els = {
-      'pii-confirm-modal': makeMockEl('div', 'pii-confirm-modal'),
-      'pii-confirm-destination': makeMockEl('div', 'pii-confirm-destination'),
-      'pii-confirm-summary': makeMockEl('div', 'pii-confirm-summary'),
-      'pii-confirm-list': makeMockEl('div', 'pii-confirm-list'),
-      'pii-confirm-preview': makeMockEl('pre', 'pii-confirm-preview'),
-      'pii-confirm-preview-controls': makeMockEl('div', 'pii-confirm-preview-controls'),
-      'pii-confirm-preview-meta': makeMockEl('span', 'pii-confirm-preview-meta'),
-      'btn-pii-confirm-preview-toggle': makeMockEl('button', 'btn-pii-confirm-preview-toggle'),
-      'btn-pii-confirm-send': makeMockEl('button', 'btn-pii-confirm-send'),
-      'btn-pii-confirm-cancel': makeMockEl('button', 'btn-pii-confirm-cancel'),
-      'pii-confirm-remember': makeMockEl('input', 'pii-confirm-remember'),
-      'pii-confirm-remember-label': makeMockEl('label', 'pii-confirm-remember-label'),
-      'pii-confirm-remember-note': makeMockEl('div', 'pii-confirm-remember-note')
-    };
-    const docListeners = {};
-    const ctx = {
-      document: {
-        getElementById: (id) => els[id] || null,
-        createElement: (tag) => makeMockEl(tag),
-        addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
-        removeEventListener: (ev, fn) => {
-          if (!docListeners[ev]) return;
-          docListeners[ev] = docListeners[ev].filter((f) => f !== fn);
-        }
-      },
-      window: { PiiMasker, localStorage },
-      t: makeT('en'),
-      ensureModalHydrated: async () => {},
-      ensureFeature: async () => {},
-      formatPiiDestinationLabel: () => 'Destination model: gpt-4o',
-      setPredictStatus: () => {},
-      syncPiiMaskSettingsUi: () => {},
-      Promise,
-      Array,
-      String,
-      BigInt
-    };
-    ctx.S = ctx;
-    vm.createContext(ctx);
-    vm.runInContext(fnHash + '\n' + fnConfirm + '\nthis.showPiiConfirmModalAsync = showPiiConfirmModalAsync;', ctx);
+    const { ctx, els, createdInputs } = createPiiConfirmHarness({ localStorage });
 
     const payload = {
       maskedText: 'Contact [[MAIL_A]] and [[ORG_A]]',

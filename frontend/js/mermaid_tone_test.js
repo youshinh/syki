@@ -94,9 +94,8 @@ function createMermaidTestDom() {
       winListeners[type] = winListeners[type].filter((f) => f !== fn);
     },
   };
-  const makeEl = (tag) => doc.createElement(tag);
-  const container = makeEl('pre');
-  return { doc, container, makeEl, docListeners: doc.listeners };
+  const container = doc.createElement('pre');
+  return { doc, container, docListeners: doc.listeners };
 }
 
 (function testDecorate() {
@@ -125,12 +124,12 @@ function createMermaidTestDom() {
   assert.strictEqual(MT.resolveToneForSettingsSelect('forest', 'transparent'), 'forest');
 
   // decorate() wraps existing SVG in .mermaid-card-body and prepends .mermaid-card-header
-  const { doc, container, makeEl } = makeFakeDom();
+  const { doc, container } = makeFakeDom();
   container.classList.add('tone-dark');
   container.setAttribute('tabindex', '0');
   container.setAttribute('role', 'region');
   container.setAttribute('aria-label', 'Code block');
-  const existingSvg = makeEl('svg');
+  const existingSvg = doc.createElement('svg');
   container.appendChild(existingSvg);
 
   let selectedSurface = null;
@@ -139,7 +138,7 @@ function createMermaidTestDom() {
   let copyClicks = 0;
   let saveClicks = 0;
 
-  MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
+  const makeDecorateOpts = (overrides = {}) => Object.assign({
     caption: 'Mermaid',
     diagramLabel: 'Mermaid diagram',
     styleLabel: 'Style',
@@ -156,7 +155,9 @@ function createMermaidTestDom() {
     onCopy: () => { copyClicks++; },
     onSave: () => { saveClicks++; },
     scopeNote: 'Applies to all preview diagrams'
-  });
+  }, overrides);
+
+  MT.decorate(container, 'light', 'Diagram style options', null, 'paper', makeDecorateOpts());
 
   assert.ok(container.classList.contains('tone-light') && container.classList.contains('mermaid-card'));
   assert.ok(!container.classList.contains('tone-dark'), 'the previous tone class is removed');
@@ -179,24 +180,11 @@ function createMermaidTestDom() {
 
   // Re-decorating preserves caption linkage without duplicate IDs and refreshes fallback SVG label
   const firstCaptionId = captionEl.id;
-  MT.decorate(container, 'dark', 'Diagram style options', null, 'ink', {
-    caption: 'Mermaid',
+  MT.decorate(container, 'dark', 'Diagram style options', null, 'ink', makeDecorateOpts({
     diagramLabel: 'Mermaid 図',
-    styleLabel: 'Style',
-    copyLabel: 'Copy PNG',
-    saveLabel: 'Save PNG',
     surface: 'dark',
     bgStyle: 'dark',
-    onSelectSurface: (v) => { selectedSurface = v; },
-    textStyle: 'bold',
-    onSelectTextStyle: (v) => { selectedText = v; },
-    isFlowchart: true,
-    flowDirection: 'LR',
-    onSelectFlowDirection: (v) => { selectedFlow = v; },
-    onCopy: () => { copyClicks++; },
-    onSave: () => { saveClicks++; },
-    scopeNote: 'Applies to all preview diagrams'
-  });
+  }));
   const redecoratedCaption = container.children[0].querySelector('.mermaid-card-caption');
   assert.strictEqual(redecoratedCaption.id, firstCaptionId, 're-decorate reuses caption ID without duplicates');
   assert.strictEqual(container.children[1].getAttribute('aria-labelledby'), firstCaptionId, 're-decorate keeps valid aria-labelledby target');
@@ -205,10 +193,10 @@ function createMermaidTestDom() {
   // Existing SVG <title>, aria-labelledby, and native role="graphics-document document" are preserved
   {
     const dom2 = makeFakeDom();
-    const titledSvg = dom2.makeEl('svg');
+    const titledSvg = dom2.doc.createElement('svg');
     titledSvg.setAttribute('role', 'graphics-document document');
     titledSvg.setAttribute('aria-labelledby', 'chart-title-1');
-    const titleNode = dom2.makeEl('title');
+    const titleNode = dom2.doc.createElement('title');
     titleNode.id = 'chart-title-1';
     titleNode.textContent = 'System Architecture';
     titledSvg.appendChild(titleNode);
@@ -227,8 +215,8 @@ function createMermaidTestDom() {
   // SVG with <title> alone (no aria-labelledby) also keeps its accessible name without fallback aria-label
   {
     const dom3 = makeFakeDom();
-    const titleOnlySvg = dom3.makeEl('svg');
-    const titleNode = dom3.makeEl('title');
+    const titleOnlySvg = dom3.doc.createElement('svg');
+    const titleNode = dom3.doc.createElement('title');
     titleNode.textContent = 'Sequence flow';
     titleOnlySvg.appendChild(titleNode);
     dom3.container.appendChild(titleOnlySvg);
@@ -241,24 +229,7 @@ function createMermaidTestDom() {
   }
 
   // Re-apply initial light decoration on container for the remaining popover interaction assertions below
-  MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
-    caption: 'Mermaid',
-    diagramLabel: 'Mermaid diagram',
-    styleLabel: 'Style',
-    copyLabel: 'Copy PNG',
-    saveLabel: 'Save PNG',
-    surface: 'light',
-    bgStyle: 'light',
-    onSelectSurface: (v) => { selectedSurface = v; },
-    textStyle: 'bold',
-    onSelectTextStyle: (v) => { selectedText = v; },
-    isFlowchart: true,
-    flowDirection: 'LR',
-    onSelectFlowDirection: (v) => { selectedFlow = v; },
-    onCopy: () => { copyClicks++; },
-    onSave: () => { saveClicks++; },
-    scopeNote: 'Applies to all preview diagrams'
-  });
+  MT.decorate(container, 'light', 'Diagram style options', null, 'paper', makeDecorateOpts());
 
   const header = container.children[0];
   const styleBtn = header.querySelector('.mermaid-style-btn');
@@ -326,7 +297,7 @@ function createMermaidTestDom() {
   assert.strictEqual(popover.hidden, false, 'focusout to sibling pill keeps popover open');
   popover.handlers.focusout({ relatedTarget: styleBtn });
   assert.strictEqual(popover.hidden, false, 'focusout to trigger keeps popover open');
-  popover.handlers.focusout({ relatedTarget: makeEl('button') });
+  popover.handlers.focusout({ relatedTarget: doc.createElement('button') });
   assert.strictEqual(popover.hidden, true, 'focusout outside popover closes it');
   assert.ok(popover.classList.contains('hidden'));
   assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');
@@ -342,7 +313,7 @@ function createMermaidTestDom() {
   // Outside click closes popover
   styleBtn.handlers.click(evt());
   assert.strictEqual(popover.hidden, false);
-  doc.dispatch('mousedown', { target: makeEl('div') });
+  doc.dispatch('mousedown', { target: doc.createElement('div') });
   assert.strictEqual(popover.hidden, true, 'outside click closes popover');
 
   // Clicking pills invokes callbacks, closes popover, and returns focus to Style button via closeFn(true)
@@ -397,7 +368,7 @@ function createMermaidTestDom() {
   global.A11y = A11y;
 
   try {
-    const { doc, container, makeEl, docListeners } = createMermaidTestDom();
+    const { doc, container, docListeners } = createMermaidTestDom();
     let chosenSurface = null;
     MT.decorate(container, 'light', 'Diagram style options', null, 'paper', {
       styleLabel: 'Style',
@@ -436,7 +407,7 @@ function createMermaidTestDom() {
     assert.strictEqual(doc.activeElement, firstPill, 'A11y.bindPopover wraps Tab to first pill');
 
     // focusout to external element dismisses popover and syncs hidden + .hidden + .is-open
-    popover.dispatch('focusout', { relatedTarget: makeEl('button') });
+    popover.dispatch('focusout', { relatedTarget: doc.createElement('button') });
     assert.strictEqual(popover.hidden, true);
     assert.ok(popover.classList.contains('hidden'));
     assert.strictEqual(styleBtn.attrs['aria-expanded'], 'false');

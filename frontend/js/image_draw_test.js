@@ -2,7 +2,8 @@
 
 const assert = require('assert');
 const ImageDraw = require('./image_draw.js');
-const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createMockClassList, createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { createTranslator } = require('../../tests/helpers/vm_harness.js');
 
 function createKeyDownMockDoc(opts = {}) {
   const captureKeyDownListeners = [];
@@ -137,14 +138,11 @@ function createKeyDownMockDoc(opts = {}) {
 // 7. Pure focus-eligibility helper (shouldHandleEditKeyDown)
 {
   function mkEl(opts) {
-    const classes = new Set((opts && opts.classes) || []);
     const el = {
       id: (opts && opts.id) || '',
       parentNode: null,
       children: [],
-      classList: {
-        contains: (c) => classes.has(c)
-      },
+      classList: createMockClassList((opts && opts.classes) || []),
       contains: function (node) {
         let cur = node;
         while (cur) {
@@ -1449,7 +1447,7 @@ async function runDomPointermoveTests() {
   const prevDocument = global.document;
   try {
     for (const lang of ['en', 'ja']) {
-      const t = (k) => (I18N[lang] && I18N[lang][k]) || k;
+      const t = createTranslator(I18N, lang);
       const mockDoc = {
         activeElement: null,
         head: null,

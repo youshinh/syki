@@ -1,5 +1,6 @@
 // Test Suite for TaskManager frontend module
 const assert = require('assert');
+const { createMockClassList, createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 // Mock browser environment
 const mockListeners = {};
@@ -13,12 +14,7 @@ const documentMock = {
     const el = {
       id: id,
       className: '',
-      classList: {
-        classes: new Set(),
-        add: function(c) { this.classes.add(c); },
-        remove: function(c) { this.classes.delete(c); },
-        contains: function(c) { return this.classes.has(c); }
-      },
+      classList: createMockClassList(),
       textContent: '',
       innerHTML: '',
       title: '',
@@ -309,107 +305,88 @@ console.log("Test 6: command and llm tasks list and cancel cleanly");
           }
         }
 
-        function makeEl(tag, id, classes, attrs) {
+        function createNode(tag, id, classes, attrs) {
           const listeners = new Map();
-          const attrMap = new Map(Object.entries(attrs || {}));
-          const classSet = new Set(classes || []);
-          const children = [];
+          const el = createMockNode(tag, null, {
+            id: id || '',
+            classes: classes || [],
+            attrs: attrs || {},
+          });
           let _disabled = false;
           let _innerHTML = '';
 
-          const el = {
-            tagName: tag.toUpperCase(),
-            id: id || '',
-            parentNode: null,
-            children,
-            style: {},
-            textContent: '',
-            title: '',
-            isConnected: true,
-            get disabled() { return _disabled; },
-            set disabled(v) {
+          Object.defineProperty(el, 'disabled', {
+            configurable: true,
+            get: () => _disabled,
+            set: (v) => {
               _disabled = !!v;
               if (_disabled && doc.activeElement === el) {
                 doc.activeElement = doc.body;
               }
             },
-            classList: {
-              add: (c) => classSet.add(c),
-              remove: (c) => classSet.delete(c),
-              contains: (c) => classSet.has(c)
-            },
-            getAttribute: (k) => (attrMap.has(k) ? attrMap.get(k) : null),
-            setAttribute: (k, v) => { attrMap.set(k, String(v)); },
-            removeAttribute: (k) => { attrMap.delete(k); },
-            hasAttribute: (k) => attrMap.has(k),
-            getBoundingClientRect: () => (classSet.has('hidden') ? { width: 0, height: 0 } : { width: 60, height: 24 }),
-            checkVisibility: () => {
-              let cur = el;
-              while (cur) {
-                if (cur.classList && cur.classList.contains('hidden')) return false;
-                cur = cur.parentNode;
-              }
-              return true;
-            },
-            appendChild: (child) => {
-              child.parentNode = el;
-              children.push(child);
-              if (child.id) byId.set(child.id, child);
-              return child;
-            },
-            contains: (node) => {
-              let cur = node;
-              while (cur) {
-                if (cur === el) return true;
-                cur = cur.parentNode;
-              }
+          });
+          el.getBoundingClientRect = () => (el.classList.contains('hidden') ? { width: 0, height: 0 } : { width: 60, height: 24 });
+          el.checkVisibility = () => {
+            let cur = el;
+            while (cur) {
+              if (cur.classList && cur.classList.contains('hidden')) return false;
+              cur = cur.parentNode;
+            }
+            return true;
+          };
+          const origAppend = el.appendChild.bind(el);
+          el.appendChild = (child) => {
+            origAppend(child);
+            if (child.id) byId.set(child.id, child);
+            return child;
+          };
+          el.focus = () => {
+            if (_disabled || !el.checkVisibility()) return;
+            doc.activeElement = el;
+          };
+          el.addEventListener = (type, fn, capture) => addMapListener(listeners, type, fn, !!capture);
+          el.removeEventListener = (type, fn, capture) => removeMapListener(listeners, type, fn, !!capture);
+          el.dispatchEvent = (type, ev) => {
+            const e = Object.assign({
+              target: el,
+              preventDefault() { this.defaultPrevented = true; },
+              stopPropagation() { this._stopped = true; }
+            }, ev || {});
+            dispatchMap(listeners, type, e, true);
+            dispatchMap(listeners, type, e, false);
+            return e;
+          };
+          el.querySelectorAll = (sel) => {
+            const out = [];
+            const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
+            const matchesOne = (node, p) => {
+              if (p.includes(':not([disabled])') && node.disabled) return false;
+              const base = p.replace(/:not\(\[disabled\]\)/g, '').replace(/:not\(\[tabindex="-1"\]\)/g, '').trim();
+              if (base === 'button') return node.tagName === 'BUTTON';
+              if (base.startsWith('.')) return node.classList.contains(base.slice(1));
+              if (base === '[tabindex]') return node.hasAttribute('tabindex') && node.getAttribute('tabindex') !== '-1';
               return false;
-            },
-            focus: () => {
-              if (_disabled || !el.checkVisibility()) return;
-              doc.activeElement = el;
-            },
-            addEventListener: (type, fn, capture) => addMapListener(listeners, type, fn, !!capture),
-            removeEventListener: (type, fn, capture) => removeMapListener(listeners, type, fn, !!capture),
-            dispatchEvent: (type, ev) => {
-              const e = Object.assign({
-                target: el,
-                preventDefault() { this.defaultPrevented = true; },
-                stopPropagation() { this._stopped = true; }
-              }, ev || {});
-              dispatchMap(listeners, type, e, true);
-              dispatchMap(listeners, type, e, false);
-              return e;
-            },
-            querySelectorAll: (sel) => {
-              const out = [];
-              const parts = sel.split(',').map((s) => s.trim()).filter(Boolean);
-              const matchesOne = (node, p) => {
-                if (p.includes(':not([disabled])') && node.disabled) return false;
-                const base = p.replace(/:not\(\[disabled\]\)/g, '').replace(/:not\(\[tabindex="-1"\]\)/g, '').trim();
-                if (base === 'button') return node.tagName === 'BUTTON';
-                if (base.startsWith('.')) return node.classList.contains(base.slice(1));
-                if (base === '[tabindex]') return node.hasAttribute('tabindex') && node.getAttribute('tabindex') !== '-1';
-                return false;
-              };
-              const walk = (n) => {
-                for (const c of n.children) {
-                  if (parts.some((p) => matchesOne(c, p))) out.push(c);
-                  walk(c);
-                }
-              };
-              walk(el);
-              return out;
-            },
-            querySelector: (sel) => el.querySelectorAll(sel)[0] || null,
-            get innerHTML() { return _innerHTML; },
-            set innerHTML(val) {
+            };
+            const walk = (n) => {
+              for (const c of n.children) {
+                if (parts.some((p) => matchesOne(c, p))) out.push(c);
+                walk(c);
+              }
+            };
+            walk(el);
+            return out;
+          };
+          el.querySelector = (sel) => el.querySelectorAll(sel)[0] || null;
+          Object.defineProperty(el, 'innerHTML', {
+            configurable: true,
+            get: () => _innerHTML,
+            set: (val) => {
               _innerHTML = String(val || '');
               if (el.contains(doc.activeElement) && doc.activeElement !== el) {
                 doc.activeElement = doc.body;
               }
-              children.forEach((c) => { c.isConnected = false; c.parentNode = null; });
-              children.length = 0;
+              el.children.forEach((c) => { c.isConnected = false; c.parentNode = null; });
+              el.children.length = 0;
               // Parse rendered <button ...> elements so focus and click listeners work like a real DOM
               const btnRe = /<button\b([^>]*)>([^<]*)<\/button>/g;
               let m;
@@ -423,17 +400,17 @@ console.log("Test 6: command and llm tasks list and cancel cleanly");
                 }
                 const cls = (attrsObj.class || '').split(/\s+/).filter(Boolean);
                 delete attrsObj.class;
-                const btn = makeEl('button', attrsObj.id || '', cls, attrsObj);
+                const btn = createNode('button', attrsObj.id || '', cls, attrsObj);
                 btn.textContent = m[2];
                 el.appendChild(btn);
               }
-            }
-          };
+            },
+          });
           if (id) byId.set(id, el);
           return el;
         }
 
-        const body = makeEl('body', 'body');
+        const body = createNode('body', 'body');
         const doc = {
           readyState: 'loading',
           body,
@@ -456,24 +433,24 @@ console.log("Test 6: command and llm tasks list and cancel cleanly");
           }
         };
 
-        const editorEl = makeEl('textarea', 'editor');
-        const statTasks = makeEl('button', 'stat-tasks', ['clickable-badge', 'hidden'], {
+        const editorEl = createNode('textarea', 'editor');
+        const statTasks = createNode('button', 'stat-tasks', ['clickable-badge', 'hidden'], {
           'aria-haspopup': 'dialog',
           'aria-expanded': 'false',
           'aria-controls': 'running-tasks-panel'
         });
-        const statTasksCount = makeEl('span', 'stat-tasks-count');
+        const statTasksCount = createNode('span', 'stat-tasks-count');
         statTasks.appendChild(statTasksCount);
 
-        const panel = makeEl('div', 'running-tasks-panel', ['running-tasks-panel', 'hidden'], {
+        const panel = createNode('div', 'running-tasks-panel', ['running-tasks-panel', 'hidden'], {
           role: 'dialog',
           'aria-modal': 'false',
           'aria-labelledby': 'tasks-panel-title-text'
         });
-        const activeCountBadge = makeEl('span', 'tasks-active-count');
-        const btnClear = makeEl('button', 'btn-tasks-clear-history', ['btn-task-action']);
-        const btnClose = makeEl('button', 'btn-tasks-close', ['btn-task-action']);
-        const tasksList = makeEl('div', 'tasks-panel-list', ['tasks-panel-body']);
+        const activeCountBadge = createNode('span', 'tasks-active-count');
+        const btnClear = createNode('button', 'btn-tasks-clear-history', ['btn-task-action']);
+        const btnClose = createNode('button', 'btn-tasks-close', ['btn-task-action']);
+        const tasksList = createNode('div', 'tasks-panel-list', ['tasks-panel-body']);
         panel.appendChild(activeCountBadge);
         panel.appendChild(btnClear);
         panel.appendChild(btnClose);
@@ -623,31 +600,7 @@ console.log("Test 6: command and llm tasks list and cancel cleanly");
         const path10 = require('path');
         const vm10 = require('vm');
         const tmCode10 = fs10.readFileSync(path10.join(__dirname, 'task_manager.js'), 'utf8');
-        const makeEl10 = (id, initClasses) => {
-          const classes = new Set(initClasses || []);
-          return {
-            id,
-            isConnected: true,
-            style: {},
-            textContent: '',
-            innerHTML: '',
-            title: '',
-            classList: {
-              add(c) { classes.add(c); },
-              remove(c) { classes.delete(c); },
-              contains(c) { return classes.has(c); }
-            },
-            setAttribute() {},
-            getAttribute() { return null; },
-            hasAttribute() { return false; },
-            contains() { return false; },
-            querySelector() { return null; },
-            querySelectorAll() { return []; },
-            addEventListener() {},
-            removeEventListener() {},
-            focus() {}
-          };
-        };
+        const makeEl10 = (id, initClasses) => createMockNode('div', null, { id, classes: initClasses || [] });
         const bindCalls = [];
         const notified = [];
         let recalcCalls = 0;

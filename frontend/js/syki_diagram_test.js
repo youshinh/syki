@@ -446,7 +446,8 @@ const SD = require('./syki_diagram.js');
     const diagramCfg = SD.buildForcedConfig();
     let previewFromOnFinish = 0;
 
-    h.pendingLLMRequests.set('llm_bad', {
+  function makeDiagramPendingRequest(h, { anchor, baseline, diagramCfg, instruction, onFinish }) {
+    const req = {
       tabId: 'tab-1',
       anchorId: anchor,
       baseline,
@@ -459,13 +460,23 @@ const SD = require('./syki_diagram.js');
         tabId: 'tab-1',
         mode: 'ask',
         target: { kind: 'selection', text: '- Step 1', start: 20, end: 28 },
-        instruction: 'Turn this into a sequence diagram',
+        instruction,
         errorText,
         diagramMode: true,
         llmCfg: diagramCfg
-      }),
+      })
+    };
+    if (onFinish) req.onFinish = onFinish;
+    return req;
+  }
+
+    h.pendingLLMRequests.set('llm_bad', makeDiagramPendingRequest(h, {
+      anchor,
+      baseline,
+      diagramCfg,
+      instruction: 'Turn this into a sequence diagram',
       onFinish: (status) => { if (status === 'completed') previewFromOnFinish++; }
-    });
+    }));
 
     h.sandbox.__onLLMResult('llm_bad', rawBad, '');
 
@@ -492,25 +503,12 @@ const SD = require('./syki_diagram.js');
     h.tab.isDirty = true;
     const diagramCfg = SD.buildForcedConfig();
 
-    h.pendingLLMRequests.set('llm_timeout', {
-      tabId: 'tab-1',
-      anchorId: anchor,
+    h.pendingLLMRequests.set('llm_timeout', makeDiagramPendingRequest(h, {
+      anchor,
       baseline,
-      isTask: true,
-      isSykiDiagram: true,
-      llmCfg: diagramCfg,
-      restoreOnError: true,
-      cancelReplacement: '',
-      onFailure: (errorText) => h.sandbox.showAskFailure({
-        tabId: 'tab-1',
-        mode: 'ask',
-        target: { kind: 'selection', text: '- Step 1', start: 20, end: 28 },
-        instruction: 'Draw architecture',
-        errorText,
-        diagramMode: true,
-        llmCfg: diagramCfg
-      })
-    });
+      diagramCfg,
+      instruction: 'Draw architecture'
+    }));
 
     h.sandbox.__onLLMResult('llm_timeout', '', 'request timed out after 60s');
 

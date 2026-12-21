@@ -8,97 +8,12 @@ const path = require('path');
 
 const StatusAI = require('./status_ai.js');
 
-const { createMockClassList: makeClassList } = require('../../tests/helpers/mock_dom.js');
+const { createMockDocument } = require('../../tests/helpers/mock_dom.js');
 
 function makeFakeDom() {
-  const byId = new Map();
-  const docHandlers = {};
-  const doc = {
-    activeElement: null,
-    getElementById: (id) => byId.get(id) || null,
-    createElement: (tag) => makeEl(tag),
-    addEventListener: (t, fn) => { (docHandlers[t] = docHandlers[t] || []).push(fn); },
-    removeEventListener: (t, fn) => {
-      if (!docHandlers[t]) return;
-      docHandlers[t] = docHandlers[t].filter((f) => f !== fn);
-    },
-    fire: (t, ev) => (docHandlers[t] || []).forEach((fn) => fn(ev))
-  };
-
-  function makeEl(tag, id = '') {
-    const attrs = {};
-    const handlers = {};
-    let _id = id;
-    const el = {
-      tagName: tag.toUpperCase(),
-      children: [],
-      parentNode: null,
-      style: {},
-      title: '',
-      type: '',
-      disabled: false,
-      textContent: '',
-      classList: makeClassList(),
-      get id() { return _id; },
-      set id(v) {
-        if (_id) byId.delete(_id);
-        _id = v;
-        if (v) byId.set(v, el);
-      },
-      set className(v) {
-        el.classList = makeClassList(String(v || '').split(/\s+/).filter(Boolean));
-      },
-      getAttribute: (k) => (k in attrs ? attrs[k] : null),
-      hasAttribute: (k) => (k in attrs),
-      setAttribute: (k, v) => { attrs[k] = String(v); },
-      removeAttribute: (k) => { delete attrs[k]; },
-      appendChild: (c) => {
-        if (c.parentNode) c.parentNode.removeChild(c);
-        c.parentNode = el;
-        el.children.push(c);
-        return c;
-      },
-      insertBefore: (c, ref) => {
-        if (c.parentNode) c.parentNode.removeChild(c);
-        c.parentNode = el;
-        const idx = ref ? el.children.indexOf(ref) : -1;
-        if (idx >= 0) el.children.splice(idx, 0, c);
-        else el.children.push(c);
-        return c;
-      },
-      removeChild: (c) => {
-        const idx = el.children.indexOf(c);
-        if (idx >= 0) el.children.splice(idx, 1);
-        c.parentNode = null;
-        return c;
-      },
-      contains: (node) => {
-        if (node === el) return true;
-        return el.children.some((c) => c.contains(node));
-      },
-      querySelectorAll: (sel) => {
-        const out = [];
-        const walk = (n) => {
-          for (const c of n.children) {
-            if (sel === 'button' && c.tagName === 'BUTTON') out.push(c);
-            else if (sel === '[role=switch]' && c.getAttribute('role') === 'switch') out.push(c);
-            else if (sel === '.status-ai-esc' && c.classList.contains('status-ai-esc')) out.push(c);
-            else if (sel && sel.includes('button:not([disabled])') && c.tagName === 'BUTTON' && !c.disabled) out.push(c);
-            walk(c);
-          }
-        };
-        walk(el);
-        return out;
-      },
-      addEventListener: (t, fn) => { (handlers[t] = handlers[t] || []).push(fn); },
-      removeEventListener: (t, fn) => {
-        if (!handlers[t]) return;
-        handlers[t] = handlers[t].filter((f) => f !== fn);
-      },
-      fire: (t, ev) => (handlers[t] || []).forEach((fn) => fn(ev)),
-      click: () => (handlers.click || []).forEach((fn) => fn({ target: el })),
-      focus: () => { doc.activeElement = el; },
-      getBoundingClientRect: () => {
+  const doc = createMockDocument({
+    nodeOpts: () => ({
+      rect: (el) => {
         let cur = el;
         while (cur) {
           if (cur.classList && cur.classList.contains('hidden')) {
@@ -107,15 +22,31 @@ function makeFakeDom() {
           cur = cur.parentNode;
         }
         return { left: 1000, right: 1100, top: 760, bottom: 786, width: 100, height: 26 };
-      }
-    };
-    if (id) byId.set(id, el);
+      },
+    }),
+  });
+  doc.fire = (t, ev) => doc.dispatch(t, ev);
+  const origCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag, id = '') => {
+    const el = origCreate(tag);
+    let _id = id;
+    Object.defineProperty(el, 'id', {
+      configurable: true,
+      get: () => _id,
+      set: (v) => {
+        if (_id && doc.els[_id] === el) delete doc.els[_id];
+        _id = v;
+        if (v) doc.els[v] = el;
+      },
+    });
+    if (id) doc.registerElement(id, el);
+    el.fire = (t, ev) => el.dispatch(t, ev);
     return el;
-  }
+  };
 
-  doc.body = makeEl('body');
+  doc.body = doc.createElement('body');
   doc.documentElement = doc.body;
-  const trigger = makeEl('button', 'stat-ai');
+  const trigger = doc.createElement('button', 'stat-ai');
   doc.body.appendChild(trigger);
   const win = { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} };
   return { doc, win, trigger };

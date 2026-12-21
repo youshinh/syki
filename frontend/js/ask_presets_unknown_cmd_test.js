@@ -6,7 +6,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
-const { loadI18n } = require('../../tests/helpers/vm_harness.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
+const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
 const I18N = loadI18n(__dirname);
@@ -96,15 +97,7 @@ function makeHarness({
       SecretStrip: null,
       NoteTitle: null,
     },
-    t: (key, params) => {
-      let s = (I18N[lang] && I18N[lang][key]) || key;
-      if (params && typeof params === 'object') {
-        for (const [k, v] of Object.entries(params)) {
-          s = s.replace(`{${k}}`, String(v));
-        }
-      }
-      return s;
-    },
+    t: createTranslator(I18N, lang),
     ensureFeature: async () => {},
     getTab: (id) => (id === 1 ? curTab : null),
     closeInlinePromptBar: () => { closeCalls++; },
@@ -369,16 +362,6 @@ function makeHarness({
     const openCmdSrc = extractFunctionSource(appSrc, /function\s+openCommandBar\s*\(/);
     const openCmdSyncSrc = extractFunctionSource(appSrc, /function\s+openCommandBarSync\s*\(/);
 
-    function makeClassList(initial = []) {
-      const set = new Set(initial);
-      return {
-        add: (...cls) => cls.forEach((c) => set.add(c)),
-        remove: (...cls) => cls.forEach((c) => set.delete(c)),
-        toggle: (c, force) => (force === undefined ? (set.has(c) ? set.delete(c) : set.add(c)) : (force ? set.add(c) : set.delete(c))),
-        contains: (c) => set.has(c),
-      };
-    }
-
     function makeBarHarness({ hydrated = false, tabs = [{ id: 1, title: 'a.md', content: 'Hello world' }], activeTabId = 1 } = {}) {
       let hydrateAskCalls = 0;
       let hydrateCliCalls = 0;
@@ -390,32 +373,15 @@ function makeHarness({
       let pendingAskHydrate = null;
       let pendingCliHydrate = null;
 
-      const makeInput = () => ({
-        value: '',
-        placeholder: '',
-        focus: () => {},
-        select: () => {},
-        setSelectionRange: () => {},
-        removeAttribute: () => {},
-        setAttribute: () => {},
-      });
+      const makeInput = () => Object.assign(createMockNode('input'), { placeholder: '', select: () => {} });
+      const makeBox = (hidden = true) => createMockNode('div', null, { classes: hidden ? ['hidden'] : [] });
 
-      const makeEl = (hidden = true) => ({
-        classList: makeClassList(hidden ? ['hidden'] : []),
-        textContent: '',
-        style: {},
-        setAttribute: () => {},
-        removeAttribute: () => {},
-        querySelector: () => null,
-        querySelectorAll: () => [],
-      });
-
-      const askBarEl = makeEl(true);
+      const askBarEl = makeBox(true);
       const askInputEl = makeInput();
-      const cliBarEl = makeEl(true);
+      const cliBarEl = makeBox(true);
       const cliInputEl = makeInput();
-      const cliPreviewEl = makeEl(true);
-      const findBarEl = makeEl(true);
+      const cliPreviewEl = makeBox(true);
+      const findBarEl = makeBox(true);
 
       const tabMap = new Map(tabs.map((t) => [t.id, t]));
       const editorMap = new Map(tabs.map((t) => [t.id, {
@@ -429,17 +395,17 @@ function makeHarness({
         inlinePromptBarBound: hydrated,
         inlinePromptBar: hydrated ? askBarEl : null,
         inlinePromptInput: hydrated ? askInputEl : null,
-        inlinePromptTarget: makeEl(false),
-        inlinePromptHint: makeEl(false),
-        inlinePromptContext: makeEl(false),
-        inlinePromptTargetLabel: makeEl(false),
-        inlinePromptModeLabel: makeEl(false),
-        inlinePromptSendBtn: makeEl(false),
-        inlinePromptSetup: makeEl(true),
-        inlinePromptDiagramSetup: makeEl(true),
-        inlinePromptDiagramScope: makeEl(true),
-        inlinePromptError: makeEl(true),
-        inlinePromptConsent: makeEl(true),
+        inlinePromptTarget: makeBox(false),
+        inlinePromptHint: makeBox(false),
+        inlinePromptContext: makeBox(false),
+        inlinePromptTargetLabel: makeBox(false),
+        inlinePromptModeLabel: makeBox(false),
+        inlinePromptSendBtn: makeBox(false),
+        inlinePromptSetup: makeBox(true),
+        inlinePromptDiagramSetup: makeBox(true),
+        inlinePromptDiagramScope: makeBox(true),
+        inlinePromptError: makeBox(true),
+        inlinePromptConsent: makeBox(true),
         currentInlinePromptContext: null,
         liteDownloading: false,
         diagramModelInstalled: true,

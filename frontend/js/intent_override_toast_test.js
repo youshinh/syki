@@ -9,7 +9,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
-const { loadI18n, createMemoryStorage: makeMemoryStorage } = require('../../tests/helpers/vm_harness.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator, createMemoryStorage: makeMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
 const I18N = loadI18n(__dirname);
@@ -136,7 +137,7 @@ function makeHarness({
       insertPos: targetText.length
     },
     inlinePromptInput,
-    inlinePromptBar: { classList: { remove() {}, add() {}, contains() { return false; } } },
+    inlinePromptBar: { classList: createMockClassList() },
     cliFilterInput,
     cliBarFade: { markTyped() {} },
     isSplitMode: agentAlreadyOpen,
@@ -161,15 +162,7 @@ function makeHarness({
       SecretStrip: null,
       NoteTitle: null
     },
-    t: (key, params) => {
-      let s = (I18N[lang] && I18N[lang][key]) || key;
-      if (params && typeof params === 'object') {
-        for (const [k, v] of Object.entries(params)) {
-          s = s.replace(`{${k}}`, String(v));
-        }
-      }
-      return s;
-    },
+    t: createTranslator(I18N, lang),
     ensureFeature: async () => {},
     getTab: (id) => (id === 1 ? curTab : null),
     closeInlinePromptBar: () => { ctx.currentInlinePromptContext = null; },
@@ -362,8 +355,10 @@ test('i18n routing toast strings have zero Intent -> / 意図判定 -> jargon in
     'agentLauncherPendingDismiss'
   ];
   for (const lang of ['en', 'ja']) {
+    const tr = createTranslator(I18N, lang);
     for (const k of keys) {
-      const val = I18N[lang][k];
+      const val = tr(k);
+      assert.notEqual(val, k, `${lang}.${k} must exist`);
       assert.equal(typeof val, 'string', `${lang}.${k} must exist`);
       assert.ok(val.trim().length > 0, `${lang}.${k} must be non-empty`);
       assert.doesNotMatch(val, /Intent\s*->/i, `${lang}.${k} must not contain Intent -> jargon`);

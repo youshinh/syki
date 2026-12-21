@@ -119,64 +119,41 @@ const PP = require('./print_panel.js');
 })();
 
 (async function testPanelValidationRetryAndDynamicCssLifecycle() {
-  function makeClassList(initial) {
-    const set = new Set(initial || []);
-    return {
-      add: (c) => set.add(c),
-      remove: (c) => set.delete(c),
-      toggle: (c, force) => {
-        if (force === undefined) {
-          if (set.has(c)) { set.delete(c); return false; }
-          set.add(c); return true;
-        }
-        if (force) set.add(c); else set.delete(c);
-        return !!force;
-      },
-      contains: (c) => set.has(c)
-    };
-  }
+  const { createMockDocument } = require('../../tests/helpers/mock_dom.js');
+  const { createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-  function makeEl(id, tag, classes) {
-    const attrs = {};
-    const el = {
-      id: id || '',
-      tagName: (tag || 'div').toUpperCase(),
-      classList: makeClassList(classes),
-      children: [],
-      parentNode: null,
-      textContent: '',
-      value: '',
-      checked: false,
-      disabled: false,
-      open: false,
-      clientWidth: 705,
-      onclick: null,
-      onchange: null,
-      oninput: null,
-      focus: () => {},
-      setAttribute: (k, v) => { attrs[k] = String(v); },
-      getAttribute: (k) => (k in attrs ? attrs[k] : null),
-      querySelectorAll: () => [],
-      appendChild: (child) => {
-        child.parentNode = el;
-        el.children.push(child);
-        if (child.id) byIdMap.set(child.id, child);
-        return child;
-      },
-      removeChild: (child) => {
-        const idx = el.children.indexOf(child);
-        if (idx >= 0) el.children.splice(idx, 1);
-        if (child.id && byIdMap.get(child.id) === child) byIdMap.delete(child.id);
-        child.parentNode = null;
-        return child;
-      }
-    };
-    if (id) byIdMap.set(id, el);
+  const doc = createMockDocument({
+    nodeOpts: () => ({ props: { clientWidth: 705, open: false, onclick: null, onchange: null, oninput: null } }),
+  });
+  const byIdMap = {
+    get: (id) => doc.els[id],
+    set: (id, el) => doc.registerElement(id, el),
+    delete: (id) => { delete doc.els[id]; },
+    has: (id) => id in doc.els,
+  };
+  function addNode(id, tag, classes) {
+    const el = doc.createElement(tag || 'div');
+    el.id = id || '';
+    if (classes) classes.forEach((c) => el.classList.add(c));
+    if (id) doc.registerElement(id, el);
     return el;
   }
 
-  const byIdMap = new Map();
-  const head = makeEl('__head__', 'head');
+  const head = addNode('__head__', 'head');
+  doc.head = head;
+  const origAppend = head.appendChild.bind(head);
+  head.appendChild = (child) => {
+    origAppend(child);
+    if (child.id) doc.registerElement(child.id, child);
+    return child;
+  };
+  const origRemove = head.removeChild.bind(head);
+  head.removeChild = (child) => {
+    origRemove(child);
+    if (child.id && byIdMap.get(child.id) === child) byIdMap.delete(child.id);
+    return child;
+  };
+
   const ids = [
     ['print-modal', 'div', ['hidden']],
     ['print-stage', 'div'],
@@ -199,26 +176,16 @@ const PP = require('./print_panel.js');
     ['print-system', 'button'],
     ['print-cancel', 'button']
   ];
-  for (const [id, tag, cls] of ids) makeEl(id, tag, cls);
+  for (const [id, tag, cls] of ids) addNode(id, tag, cls);
 
   const listeners = new Map();
   const prevDoc = global.document;
   const prevAdd = global.addEventListener;
   const prevRemove = global.removeEventListener;
   const prevStorage = global.localStorage;
-  const storageMap = new Map();
 
-  global.localStorage = {
-    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
-    setItem: (k, v) => { storageMap.set(k, String(v)); }
-  };
-  global.document = {
-    head,
-    getElementById: (id) => byIdMap.get(id) || null,
-    createElement: (tag) => makeEl('', tag),
-    addEventListener: () => {},
-    removeEventListener: () => {}
-  };
+  global.localStorage = createMemoryStorage();
+  global.document = doc;
   global.addEventListener = (type, fn) => {
     if (!listeners.has(type)) listeners.set(type, new Set());
     listeners.get(type).add(fn);

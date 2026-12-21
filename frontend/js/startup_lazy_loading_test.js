@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createMockClassList, createMockNode } = require('../../tests/helpers/mock_dom.js');
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const INDEX_PATH = path.join(REPO_ROOT, 'frontend', 'index.html');
@@ -238,7 +239,7 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
     body: { appendChild() {}, removeChild() {} },
     createElement(tag) {
       if (tag === 'canvas') return new FakeCanvas();
-      return { style: {}, classList: { add() {}, remove() {}, contains() { return false; } }, appendChild() {}, remove() {}, setAttribute() {}, addEventListener() {} };
+      return createMockNode(tag);
     },
   };
   const sandbox = {
@@ -358,66 +359,41 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
     let loadScriptCalls = 0;
     let resolveLoad = null;
 
-    function makeClassList(initial = []) {
-      const set = new Set(initial);
-      return {
-        add(...cs) { cs.forEach(c => set.add(c)); },
-        remove(...cs) { cs.forEach(c => set.delete(c)); },
-        contains(c) { return set.has(c); },
-        toggle(c, force) {
-          if (force === undefined) {
-            if (set.has(c)) { set.delete(c); return false; }
-            set.add(c); return true;
-          }
-          if (force) { set.add(c); return true; }
-          set.delete(c); return false;
-        }
-      };
-    }
-
-    function makeEl(id, { classes = [], rect = { top: 0, left: 0, right: 100, bottom: 28, width: 100, height: 28 }, focusable = false } = {}) {
-      const attrs = {};
-      const el = {
+    function createNode(id, { classes = [], rect = { top: 0, left: 0, right: 100, bottom: 28, width: 100, height: 28 }, focusable = false } = {}) {
+      const el = createMockNode('div', null, {
         id,
-        hidden: false,
-        style: {
-          setProperty(k, v) { styleProps.set(`${id}:${k}`, v); },
-          getPropertyValue(k) { return styleProps.get(`${id}:${k}`) || ''; },
-          removeProperty(k) { styleProps.delete(`${id}:${k}`); }
-        },
-        classList: makeClassList(classes),
-        children: [],
-        getBoundingClientRect: () => rect,
-        getAttribute: (k) => (k in attrs ? attrs[k] : null),
-        setAttribute: (k, v) => { attrs[k] = String(v); },
-        hasAttribute: (k) => k in attrs,
-        contains(node) { return node === el || el.children.includes(node); },
-        querySelector(sel) {
-          if (sel === '.tp-scroll') return null;
-          return el.children.find(c => c._focusable) || null;
-        },
-        querySelectorAll() { return el.children.filter(c => c._focusable); },
-        addEventListener() {},
-        removeEventListener() {},
-        focus() { fakeDoc.activeElement = el; },
-        _focusable: focusable
+        classes,
+        rect,
+        props: { hidden: false, _focusable: focusable },
+      });
+      el.style = {
+        setProperty(k, v) { styleProps.set(`${id}:${k}`, v); },
+        getPropertyValue(k) { return styleProps.get(`${id}:${k}`) || ''; },
+        removeProperty(k) { styleProps.delete(`${id}:${k}`); }
       };
+      el.contains = (node) => node === el || el.children.includes(node);
+      el.querySelector = (sel) => {
+        if (sel === '.tp-scroll') return null;
+        return el.children.find(c => c._focusable) || null;
+      };
+      el.querySelectorAll = () => el.children.filter(c => c._focusable);
+      el.focus = () => { fakeDoc.activeElement = el; };
       return el;
     }
 
-    const headerBtn = makeEl('btn-menu', { focusable: true });
-    const headerEl = makeEl('header', { rect: { top: 0, left: 0, right: 800, bottom: 32, width: 800, height: 32 } });
+    const headerBtn = createNode('btn-menu', { focusable: true });
+    const headerEl = createNode('header', { rect: { top: 0, left: 0, right: 800, bottom: 32, width: 800, height: 32 } });
     headerEl.children.push(headerBtn);
 
-    const statusBtn = makeEl('stat-overflow-btn', { rect: { top: 572, left: 760, right: 792, bottom: 600, width: 32, height: 28 }, focusable: true });
-    const statusBarEl = makeEl('status-bar', { rect: { top: 572, left: 0, right: 800, bottom: 600, width: 800, height: 28 } });
+    const statusBtn = createNode('stat-overflow-btn', { rect: { top: 572, left: 760, right: 792, bottom: 600, width: 32, height: 28 }, focusable: true });
+    const statusBarEl = createNode('status-bar', { rect: { top: 572, left: 0, right: 800, bottom: 600, width: 800, height: 28 } });
     statusBarEl.children.push(statusBtn);
 
-    const editorEl = makeEl('editor', { rect: { top: 32, left: 0, right: 800, bottom: 572, width: 800, height: 540 }, focusable: true });
-    const floatingToast = makeEl('floating-toast', { classes: ['hidden'], rect: { top: 520, left: 500, right: 780, bottom: 560, width: 280, height: 40 } });
-    const statusOverflowMenu = makeEl('status-overflow-menu', { classes: ['hidden'], rect: { top: 440, left: 600, right: 792, bottom: 560, width: 192, height: 120 } });
-    const inlinePromptBar = makeEl('inline-prompt-bar', { classes: ['hidden', 'panel-dock-bottom'], rect: { top: 500, left: 0, right: 800, bottom: 560, width: 800, height: 60 } });
-    const cliFilterBar = makeEl('cli-filter-bar', { classes: ['hidden'], rect: { top: 510, left: 0, right: 800, bottom: 560, width: 800, height: 50 } });
+    const editorEl = createNode('editor', { rect: { top: 32, left: 0, right: 800, bottom: 572, width: 800, height: 540 }, focusable: true });
+    const floatingToast = createNode('floating-toast', { classes: ['hidden'], rect: { top: 520, left: 500, right: 780, bottom: 560, width: 280, height: 40 } });
+    const statusOverflowMenu = createNode('status-overflow-menu', { classes: ['hidden'], rect: { top: 440, left: 600, right: 792, bottom: 560, width: 192, height: 120 } });
+    const inlinePromptBar = createNode('inline-prompt-bar', { classes: ['hidden', 'panel-dock-bottom'], rect: { top: 500, left: 0, right: 800, bottom: 560, width: 800, height: 60 } });
+    const cliFilterBar = createNode('cli-filter-bar', { classes: ['hidden'], rect: { top: 510, left: 0, right: 800, bottom: 560, width: 800, height: 50 } });
 
     const byId = {
       header: headerEl,
@@ -432,7 +408,7 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
 
     const fakeDoc = {
       activeElement: editorEl,
-      body: { classList: makeClassList() },
+      body: { classList: createMockClassList() },
       documentElement: {
         clientHeight: 600,
         style: {

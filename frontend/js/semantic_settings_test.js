@@ -2,6 +2,7 @@
 // button may be pressed) and the load / save round trip over a small fake DOM. The whole screen (mock backend, real page) is
 // tests/smoke/102_settings_semantic.mjs.
 const assert = require('assert');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
 
 global.window = global;
 const S = require('./semantic_settings.js');
@@ -110,14 +111,9 @@ const t = (key, p) => {
 // ---- load and save over a fake DOM ---------------------------------------------------------------
 
 function fakeEl(initial) {
-  const classes = new Set(['hidden']);
   return Object.assign({
     value: '', checked: false, textContent: '', disabled: false,
-    classList: {
-      toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-      add(c) { classes.add(c); }, remove(c) { classes.delete(c); },
-      contains: (c) => classes.has(c)
-    },
+    classList: createMockClassList(['hidden']),
     addEventListener() {}
   }, initial || {});
 }
@@ -218,12 +214,7 @@ function fakeDoc() {
           this.focusCalls++;
           doc.activeElement = el;
         },
-        classList: {
-          toggle(c, on) { if (on) classes.add(c); else classes.delete(c); },
-          add(c) { classes.add(c); },
-          remove(c) { classes.delete(c); },
-          contains: (c) => classes.has(c)
-        },
+        classList: createMockClassList(classes),
         addEventListener(type, fn) {
           (listeners[id + ':' + type] = listeners[id + ':' + type] || []).push(fn);
         }

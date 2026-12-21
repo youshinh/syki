@@ -7,28 +7,13 @@ const path = require('path');
 const vm = require('vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
 const ChromeLayout = require('./chrome_layout.js');
 
 console.log('=== shortcut_labels (app.js) ===');
 
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
-const I18N_EN_SRC = fs.readFileSync(path.join(__dirname, 'i18n_en.js'), 'utf8');
-const I18N_JA_SRC = fs.readFileSync(path.join(__dirname, 'i18n_ja.js'), 'utf8');
-
-function loadI18n() {
-  const ctx = { window: { I18N: {} }, I18N: {} };
-  ctx.window.SykiI18n = {
-    registerLocale(lang, dict) {
-      ctx.I18N[lang] = dict;
-      ctx.window.I18N[lang] = dict;
-    }
-  };
-  vm.runInNewContext(I18N_EN_SRC, ctx);
-  vm.runInNewContext(I18N_JA_SRC, ctx);
-  return ctx.I18N;
-}
-
-const I18N = loadI18n();
+const I18N = loadI18n(__dirname);
 
 function extractConstObject(src, name) {
   const marker = `const ${name} = {`;
@@ -128,15 +113,7 @@ function createShortcutHarness({ isMac = false, lang = 'en', shortcutOverrides =
 
   doc.getElementById = (id) => byId.get(id) || null;
 
-  const t = (key, params) => {
-    let text = (I18N[lang] && I18N[lang][key] !== undefined) ? I18N[lang][key] : key;
-    if (params && typeof params === 'object') {
-      for (const [k, v] of Object.entries(params)) {
-        text = text.replace(new RegExp('\\{' + k + '\\}', 'g'), () => v);
-      }
-    }
-    return text;
-  };
+  const t = createTranslator(I18N, lang);
 
   const sandbox = {
     isMac,

@@ -47,50 +47,39 @@ const ON_LITE_INSTALL_SRC = extractSlice(
   'function syncInlineDiagramToggleUi() {'
 );
 
-const { createMockClassList: makeClassList } = require('../../tests/helpers/mock_dom.js');
+const { createMockDocument } = require('../../tests/helpers/mock_dom.js');
 
 function createHarness(opts = {}) {
-  const byId = new Map();
-  let activeElement = null;
+  const doc = createMockDocument();
 
-  function makeEl(id, hidden = false) {
-    const attrs = {};
-    const el = {
-      id,
-      disabled: false,
-      textContent: '',
-      title: '',
-      value: 0,
-      onclick: null,
-      classList: makeClassList(hidden ? ['hidden'] : []),
-      setAttribute(k, v) { attrs[k] = String(v); },
-      getAttribute(k) { return k in attrs ? attrs[k] : null; },
-      removeAttribute(k) { delete attrs[k]; },
-      focus() { activeElement = el; }
-    };
-    byId.set(id, el);
+  function addEl(id, hidden = false) {
+    const el = doc.createElement('div');
+    el.id = id;
+    el.value = 0;
+    if (hidden) el.classList.add('hidden');
+    doc.registerElement(id, el);
     return el;
   }
 
-  const inlinePromptBar = makeEl('inline-prompt-bar', false);
-  const inlinePromptInput = makeEl('inline-prompt-input', false);
-  const inlinePromptSetup = makeEl('inline-prompt-setup', true);
-  const btnInlinePromptSetup = makeEl('btn-inline-prompt-setup', false);
-  const inlinePromptChoice = makeEl('inline-prompt-choice', false);
-  const inlinePromptChoiceActions = makeEl('inline-prompt-choice-actions', false);
-  const inlinePromptLiteProgress = makeEl('inline-prompt-lite-progress', true);
-  const inlinePromptLiteStatus = makeEl('inline-prompt-lite-status', false);
-  const inlinePromptLiteBar = makeEl('inline-prompt-lite-bar', true);
-  const btnAiChoiceLite = makeEl('btn-ai-choice-lite', false);
-  const btnAiChoiceLocal = makeEl('btn-ai-choice-local', false);
-  const btnAiChoiceCloud = makeEl('btn-ai-choice-cloud', false);
-  const btnAiChoiceLater = makeEl('btn-ai-choice-later', false);
-  const btnAiChoiceLiteCancel = makeEl('btn-ai-choice-lite-cancel', true);
-  const btnInlinePromptSend = makeEl('btn-inline-prompt-send', false);
+  const inlinePromptBar = addEl('inline-prompt-bar', false);
+  const inlinePromptInput = addEl('inline-prompt-input', false);
+  const inlinePromptSetup = addEl('inline-prompt-setup', true);
+  const btnInlinePromptSetup = addEl('btn-inline-prompt-setup', false);
+  const inlinePromptChoice = addEl('inline-prompt-choice', false);
+  const inlinePromptChoiceActions = addEl('inline-prompt-choice-actions', false);
+  const inlinePromptLiteProgress = addEl('inline-prompt-lite-progress', true);
+  const inlinePromptLiteStatus = addEl('inline-prompt-lite-status', false);
+  const inlinePromptLiteBar = addEl('inline-prompt-lite-bar', true);
+  const btnAiChoiceLite = addEl('btn-ai-choice-lite', false);
+  const btnAiChoiceLocal = addEl('btn-ai-choice-local', false);
+  const btnAiChoiceCloud = addEl('btn-ai-choice-cloud', false);
+  const btnAiChoiceLater = addEl('btn-ai-choice-later', false);
+  const btnAiChoiceLiteCancel = addEl('btn-ai-choice-lite-cancel', true);
+  const btnInlinePromptSend = addEl('btn-inline-prompt-send', false);
   btnInlinePromptSend.disabled = true;
-  const statAi = makeEl('stat-ai', false);
-  const liteLocalStatus = makeEl('lite-local-status', false);
-  const diagramLocalStatus = makeEl('diagram-local-status', false);
+  const statAi = addEl('stat-ai', false);
+  const liteLocalStatus = addEl('lite-local-status', false);
+  const diagramLocalStatus = addEl('diagram-local-status', false);
 
   const config = opts.config || {
     general: {},
@@ -121,10 +110,7 @@ function createHarness(opts = {}) {
     Math,
     String,
     Boolean,
-    document: {
-      getElementById: (id) => byId.get(id) || null,
-      get activeElement() { return activeElement; }
-    },
+    document: doc,
     window: {
       FirstRun,
       LocalModelController,
@@ -235,7 +221,7 @@ function createHarness(opts = {}) {
       liteLocalStatus,
       diagramLocalStatus
     },
-    get activeElement() { return activeElement; },
+    get activeElement() { return doc.activeElement; },
     get saveCount() { return saveCount; },
     get savedSnapshots() { return savedSnapshots; },
     get refreshStatusCount() { return refreshStatusCount; },

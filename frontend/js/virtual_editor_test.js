@@ -447,15 +447,52 @@ function insertIntoInputEl(inputEl, text) {
   assert.equal(inputEl.value, 'Hello 日本語ab');
 }
 
-// 5b. Canceled IME composition (empty data) followed by printable input
-{
+// Helper for IME composition tests 5b–5e
+function mountHelloEditor() {
   const env = createFakeEnv();
   const ed = VirtualEditor.mount(env.ta);
   env.flushRaf();
-
   ed.value = 'Hello ';
   ed.setSelectionRange(6, 6);
-  const inputEl = ed.__sykiVirtualEditor.inputEl;
+  const ve = ed.__sykiVirtualEditor;
+  return { env, ed, ve, inputEl: ve.inputEl };
+}
+
+function createCjkMeasureCtx() {
+  return {
+    font: '',
+    measureText(s) {
+      let w = 0;
+      for (let i = 0; i < s.length; i++) {
+        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
+      }
+      return { width: w };
+    }
+  };
+}
+
+function withMeasureCanvas(env, ctx, fn) {
+  const prevDoc = global.document;
+  const prevHTMLCanvas = global.HTMLCanvasElement;
+  const prevSharedCanvas = global.__sykiMeasureCanvas;
+  global.document = env.doc;
+  global.HTMLCanvasElement = function HTMLCanvasElement() {};
+  global.__sykiMeasureCanvas = { doc: env.doc, ctx };
+  try {
+    return fn();
+  } finally {
+    if (prevDoc === undefined) delete global.document;
+    else global.document = prevDoc;
+    if (prevHTMLCanvas === undefined) delete global.HTMLCanvasElement;
+    else global.HTMLCanvasElement = prevHTMLCanvas;
+    if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
+    else global.__sykiMeasureCanvas = prevSharedCanvas;
+  }
+}
+
+// 5b. Canceled IME composition (empty data) followed by printable input
+{
+  const { ed, inputEl } = mountHelloEditor();
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
   inputEl.value = 'Hello にほんご';
@@ -474,13 +511,7 @@ function insertIntoInputEl(inputEl, text) {
 
 // 5c. Firefox same-turn trailing insertFromComposition & duplicate payload suppression
 {
-  const env = createFakeEnv();
-  const ed = VirtualEditor.mount(env.ta);
-  env.flushRaf();
-
-  ed.value = 'Hello ';
-  ed.setSelectionRange(6, 6);
-  const inputEl = ed.__sykiVirtualEditor.inputEl;
+  const { ed, inputEl } = mountHelloEditor();
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
   inputEl.value = 'Hello 日本語';
@@ -513,14 +544,7 @@ function insertIntoInputEl(inputEl, text) {
 
 // 5d. Intermediate Enter / Backspace keydown and blur clear dedup guard
 {
-  const env = createFakeEnv();
-  const ed = VirtualEditor.mount(env.ta);
-  env.flushRaf();
-
-  ed.value = 'Hello ';
-  ed.setSelectionRange(6, 6);
-  const ve = ed.__sykiVirtualEditor;
-  const inputEl = ve.inputEl;
+  const { ed, ve, inputEl } = mountHelloEditor();
 
   // Enter between compositionend and printable input
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
@@ -555,14 +579,7 @@ function insertIntoInputEl(inputEl, text) {
 
 // 5e. Microtask clears dedup guard automatically after current event turn
 {
-  const env = createFakeEnv();
-  const ed = VirtualEditor.mount(env.ta);
-  env.flushRaf();
-
-  ed.value = 'Hello ';
-  ed.setSelectionRange(6, 6);
-  const ve = ed.__sykiVirtualEditor;
-  const inputEl = ve.inputEl;
+  const { ed, ve, inputEl } = mountHelloEditor();
 
   inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
   inputEl.value = 'Hello 日本語';
@@ -1205,18 +1222,7 @@ function insertIntoInputEl(inputEl, text) {
       }
       return out;
     },
-    segmentText(text, links) {
-      const out = [];
-      let pos = 0;
-      for (let i = 0; i < links.length; i++) {
-        const l = links[i];
-        if (l.start > pos) out.push({ text: text.slice(pos, l.start), link: -1 });
-        out.push({ text: text.slice(l.start, l.end), link: i });
-        pos = l.end;
-      }
-      if (pos < text.length) out.push({ text: text.slice(pos), link: -1 });
-      return out;
-    }
+    segmentText: require('./file_anchor.js').segmentText
   };
   try {
     const ed = VirtualEditor.mount(env.ta);
@@ -1696,23 +1702,7 @@ function parseTranslate3d(transformStr) {
 // 17. 60-Kanji wrapped caret coords, per-row selection rects, and row-1 left-edge hit-testing (209px)
 {
   const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 209 });
-  const prevDoc = global.document;
-  const prevHTMLCanvas = global.HTMLCanvasElement;
-  const prevSharedCanvas = global.__sykiMeasureCanvas;
-  const fakeCtx = {
-    font: '',
-    measureText(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
-      }
-      return { width: w };
-    }
-  };
-  global.document = env.doc;
-  global.HTMLCanvasElement = function HTMLCanvasElement() {};
-  global.__sykiMeasureCanvas = { doc: env.doc, ctx: fakeCtx };
-  try {
+  withMeasureCanvas(env, createCjkMeasureCtx(), () => {
     const ed = VirtualEditor.mount(env.ta);
     const ve = ed.__sykiVirtualEditor;
     ed.clientWidth = 209;
@@ -1758,14 +1748,7 @@ function parseTranslate3d(transformStr) {
     // _hitTestClient at row 1 left edge (localX = 0) returns offset 14 instead of 15
     const hitRow1Start = ve._hitTestClient(0, ve._lineHeight + 4);
     assert.equal(hitRow1Start, 14, '_hitTestClient at row 1 left edge must return offset 14');
-  } finally {
-    if (prevDoc === undefined) delete global.document;
-    else global.document = prevDoc;
-    if (prevHTMLCanvas === undefined) delete global.HTMLCanvasElement;
-    else global.HTMLCanvasElement = prevHTMLCanvas;
-    if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
-    else global.__sykiMeasureCanvas = prevSharedCanvas;
-  }
+  });
 }
 
 // 18. Emoji UTF-16 surrogate pair navigation (ArrowRight/ArrowLeft) and _xToCol snapping
@@ -1816,9 +1799,6 @@ function parseTranslate3d(transformStr) {
 
   // 19b. "あ".repeat(13) + applyTransaction(13, 13, "あ") at 14.328125px width in 197px -> 2 rows
   const envHira = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 197 });
-  const prevDoc = global.document;
-  const prevHTMLCanvas = global.HTMLCanvasElement;
-  const prevSharedCanvas = global.__sykiMeasureCanvas;
   const hiraCtx = {
     font: '',
     measureText(s) {
@@ -1833,10 +1813,7 @@ function parseTranslate3d(transformStr) {
       return { width: w };
     }
   };
-  global.document = envHira.doc;
-  global.HTMLCanvasElement = function HTMLCanvasElement() {};
-  global.__sykiMeasureCanvas = { doc: envHira.doc, ctx: hiraCtx };
-  try {
+  withMeasureCanvas(envHira, hiraCtx, () => {
     const edHira = VirtualEditor.mount(envHira.ta);
     const veHira = edHira.__sykiVirtualEditor;
     edHira.clientWidth = 197;
@@ -1856,14 +1833,7 @@ function parseTranslate3d(transformStr) {
     assert.equal(veHira._lineRowCount(0), 2, 'VirtualEditor must report 2 rows for 14 Hiragana at 14.328125px in 197px');
     const hiraCached = veHira.getCachedRows();
     assert.ok(hiraCached && hiraCached.rows && hiraCached.rows[0] === 2, 've.getCachedRows() must report 2 rows');
-  } finally {
-    if (prevDoc === undefined) delete global.document;
-    else global.document = prevDoc;
-    if (prevHTMLCanvas === undefined) delete global.HTMLCanvasElement;
-    else global.HTMLCanvasElement = prevHTMLCanvas;
-    if (prevSharedCanvas === undefined) delete global.__sykiMeasureCanvas;
-    else global.__sykiMeasureCanvas = prevSharedCanvas;
-  }
+  });
 }
 
 // 20. Bounded 128-line LRU wrap-slice cache & clearing on text edits and metric invalidation
@@ -1912,16 +1882,7 @@ function parseTranslate3d(transformStr) {
 
   const timerQueue = [];
   let nextTimerId = 1;
-  const fakeCtx = {
-    font: '',
-    measureText(s) {
-      let w = 0;
-      for (let i = 0; i < s.length; i++) {
-        w += s.charCodeAt(i) > 0x2E7F ? 14 : 7;
-      }
-      return { width: w };
-    }
-  };
+  const fakeCtx = createCjkMeasureCtx();
 
   global.document = env.doc;
   global.getComputedStyle = env.win.getComputedStyle;
