@@ -842,4 +842,59 @@ const TabUndoHistory = require('./tab_undo_history.js');
   assert.equal(mgr.getStats('tBatch').undoCount, 2, 'typing after transient marker must start a new undo batch');
 }
 
+// 19. Global cross-tab byte budget evicts least-recently-used inactive tabs before active tab
+{
+  // Each chunk of 50 chars = 100 B + 64 B overhead = 164 B per entry.
+  const mgr = TabUndoHistory.createManager({ maxEntries: 50, maxBytes: 2000, maxTotalBytes: 600 });
+  mgr.syncBaseline('tab1', '');
+  mgr.syncBaseline('tab2', '');
+  mgr.syncBaseline('tab3', '');
+
+  // tab1 (oldest): 2 entries = 328 B
+  mgr.record('tab1', 'a'.repeat(50), { atomic: true });
+  mgr.record('tab1', 'a'.repeat(100), { atomic: true });
+
+  // tab2 (middle): 2 entries = 328 B -> total would be 656 B > 600 B, so tab1 evicts oldest entry (total 492 B)
+  mgr.record('tab2', 'b'.repeat(50), { atomic: true });
+  mgr.record('tab2', 'b'.repeat(100), { atomic: true });
+  assert.ok(mgr.getGlobalStats().totalBytes <= 600, `expected <= 600, got ${mgr.getGlobalStats().totalBytes}`);
+  assert.equal(mgr.getStats('tab2').undoCount, 2, 'active tab2 keeps its full history');
+  assert.equal(mgr.getStats('tab1').undoCount, 1, 'oldest inactive tab1 evicted first');
+
+  // tab3 (active): 2 entries = 328 B -> evicts remaining tab1 and oldest tab2, keeping tab3 intact
+  mgr.record('tab3', 'c'.repeat(50), { atomic: true });
+  mgr.record('tab3', 'c'.repeat(100), { atomic: true });
+  assert.ok(mgr.getGlobalStats().totalBytes <= 600, `expected <= 600, got ${mgr.getGlobalStats().totalBytes}`);
+  assert.equal(mgr.getStats('tab3').undoCount, 2, 'active tab3 preserves its undo history');
+  assert.equal(mgr.getStats('tab1').undoCount, 0, 'oldest inactive tab1 fully evicted first');
+  assert.equal(mgr.getStats('tab2').undoCount, 1, 'newer inactive tab2 partially evicted');
+}
+
+// 20. trimIdleMemory evicts inactive tabs LRU-first down to budget while preserving active-tab undo history
+{
+  const mgr = TabUndoHistory.createManager({ maxEntries: 50, maxBytes: 4000, maxTotalBytes: 4000 });
+  mgr.syncBaseline('idleOld', '');
+  mgr.syncBaseline('idleNew', '');
+  mgr.syncBaseline('active', '');
+
+  mgr.record('idleOld', 'x'.repeat(50), { atomic: true }); // 164 B
+  mgr.record('idleOld', 'x'.repeat(100), { atomic: true }); // 328 B
+  mgr.record('idleNew', 'y'.repeat(50), { atomic: true }); // 492 B
+  mgr.record('idleNew', 'y'.repeat(100), { atomic: true }); // 656 B
+  mgr.record('active', 'z'.repeat(50), { atomic: true }); // 820 B
+  mgr.record('active', 'z'.repeat(100), { atomic: true }); // 984 B
+
+  const res = mgr.trimIdleMemory({ activeTabIds: ['active'], maxTotalBytes: 400 });
+  assert.ok(res.evictedEntries >= 3, `expected inactive eviction, got ${res.evictedEntries}`);
+  assert.ok(mgr.getGlobalStats().totalBytes <= 400, `expected <= 400, got ${mgr.getGlobalStats().totalBytes}`);
+  assert.equal(mgr.getStats('active').undoCount, 2, 'active tab history must be preserved by idle compaction');
+  assert.equal(mgr.getStats('idleOld').undoCount, 0, 'oldest inactive tab evicted first');
+  assert.equal(mgr.getStats('idleNew').undoCount, 0, 'inactive tabs evicted down to target');
+
+  // Even when target is smaller than active tab alone, trimIdleMemory never evicts protected active tabs
+  const res2 = mgr.trimIdleMemory({ activeTabIds: ['active'], maxTotalBytes: 100 });
+  assert.equal(res2.evictedEntries, 0);
+  assert.equal(mgr.getStats('active').undoCount, 2, 'active tab must never be evicted by idle trim');
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');

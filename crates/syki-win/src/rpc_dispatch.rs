@@ -132,7 +132,7 @@ pub enum RpcLane {
 /// Session persistence RPC methods routed to the single-worker FIFO [`RpcLane::Session`].
 const SESSION_RPC_METHODS: &[&str] = &["saveSessionDelta", "saveSessionDeltaSync"];
 
-/// Persistence, config, trust-registry, and note-save RPC methods routed to [`RpcLane::Io`].
+/// Persistence, config, trust-registry, shortcut, voice-cache, and note-save RPC methods routed to [`RpcLane::Io`].
 const IO_RPC_METHODS: &[&str] = &[
     "appendEditLedger",
     "saveFile",
@@ -147,6 +147,10 @@ const IO_RPC_METHODS: &[&str] = &[
     "setPluginDevMode",
     "approveProgram",
     "approvePty",
+    "installSendToShortcut",
+    "uninstallSendToShortcut",
+    "keepVoiceCache",
+    "discardVoiceCache",
 ];
 
 /// Interactive query and disk-freshness RPC methods routed to [`RpcLane::Search`].
@@ -187,7 +191,7 @@ const FAST_RPC_METHODS: &[&str] = &[
     "loadImageDrawing",
     "setIMEMode",
     "processDroppedMedia",
-    // Window, tray, shortcut, and print preview teardown operations (13)
+    // Window, tray, shortcut, and print preview teardown operations (11)
     "trimMemory",
     "minimizeWindow",
     "toggleMaximize",
@@ -198,8 +202,6 @@ const FAST_RPC_METHODS: &[&str] = &[
     "updateGlobalShortcut",
     "updateQuickCaptureShortcut",
     "isSendToShortcutInstalled",
-    "installSendToShortcut",
-    "uninstallSendToShortcut",
     "printPreviewClose",
     // Interactive PTY operations (11)
     "ptyAvailablePresets",
@@ -213,7 +215,7 @@ const FAST_RPC_METHODS: &[&str] = &[
     "ptyRecentSessions",
     "ptyDetectGate",
     "ptySuggestDirs",
-    // Non-blocking async-spawning RPCs, status queries, and cancellations (38)
+    // Non-blocking async-spawning RPCs, status queries, and cancellations (36)
     "retypeWithImeAsync",
     "runCommandFilterAsync",
     "cancelCommandFilter",
@@ -246,8 +248,6 @@ const FAST_RPC_METHODS: &[&str] = &[
     "transcribeAudioAsync",
     "retryVoiceCacheAsync",
     "listVoiceCaches",
-    "keepVoiceCache",
-    "discardVoiceCache",
     "meetingRecordingSupported",
     "checkMeetingAudioAsync",
     "stopMeetingRecordingAsync",
@@ -3841,16 +3841,17 @@ impl PlatformRpcHost for CoreState {
         self.record_authorized_note_dirs_from_session_json(raw);
     }
 
-    fn on_session_saved(&self) {
+    fn session_preview_max_bytes(&self) -> Option<usize> {
+        Some(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES)
+    }
+
+    fn on_session_saved(&self, preview: Option<(String, String)>) {
         let handle_opt = self
             .host_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         if let Some(h) = handle_opt {
-            let preview = self
-                .session_store
-                .load_active_tab_preview(crate::webview_host::BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
             h.update_cached_session_preview(preview, self.session_store.path());
         }
     }

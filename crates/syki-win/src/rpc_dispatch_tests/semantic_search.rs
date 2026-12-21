@@ -163,13 +163,24 @@ fn semantic_index_cache_reuses_invalidates_and_evicts_on_trim() {
         .contains("Quantum espresso"));
     assert_eq!(state.semantic_index_loads.load(Ordering::SeqCst), 2);
 
-    // 4. External file change invalidates cache and triggers reload on next search.
+    // 4. External generation swap invalidates cache and triggers reload on next search
+    // without mutating the live memory-mapped chunks.jsonl in-place (which Windows forbids).
     let index_dir = state.env.data_dir.join("semindex");
     let active = resolve_active_index_info(&index_dir).expect("active generation");
-    let chunks_path = active.chunks_path;
-    let mut raw_jsonl = std::fs::read_to_string(&chunks_path).unwrap();
+    let prev_gen_dir = active.dir.clone();
+    let ext_gen_id = "gen-external-refresh-test";
+    let ext_gen_dir = index_dir.join(ext_gen_id);
+    std::fs::create_dir_all(&ext_gen_dir).unwrap();
+    std::fs::copy(&active.vectors_path, ext_gen_dir.join("vectors.bin")).unwrap();
+    std::fs::copy(&active.manifest_path, ext_gen_dir.join("manifest.json")).unwrap();
+    let mut raw_jsonl = std::fs::read_to_string(&active.chunks_path).unwrap();
     raw_jsonl = raw_jsonl.replace("Quantum espresso", "External refreshed espresso");
-    std::fs::write(&chunks_path, raw_jsonl).unwrap();
+    std::fs::write(ext_gen_dir.join("chunks.jsonl"), raw_jsonl).unwrap();
+    std::fs::write(
+        index_dir.join("current.json"),
+        format!("{{\"version\":1,\"generation\":\"{ext_gen_id}\"}}"),
+    )
+    .unwrap();
 
     let hit4 = state.dispatch(&req("searchScrapsSemantic", json!(["Quantum espresso", 5])));
     assert!(hit4.ok);
@@ -182,15 +193,24 @@ fn semantic_index_cache_reuses_invalidates_and_evicts_on_trim() {
     assert_eq!(
         state.semantic_index_loads.load(Ordering::SeqCst),
         3,
-        "external chunks.jsonl modification must invalidate cache"
+        "external generation swap must invalidate cache"
     );
 
-    // 5. trimMemory evicts the cached MmapVectorIndex; next search reloads.
+    // 5. trimMemory evicts the cached MmapVectorIndex; superseded generation can be pruned cleanly and next search reloads.
     let trim = state.dispatch(&req("trimMemory", json!([])));
     assert!(trim.ok);
     assert!(
         state.semantic_index.lock().unwrap().is_none(),
         "trimMemory must evict cached MmapVectorIndex"
+    );
+    prune_all_semantic_index_generations(&state.env.data_dir);
+    assert!(
+        !prev_gen_dir.exists(),
+        "evicted superseded generation directory must be pruned cleanly"
+    );
+    assert!(
+        ext_gen_dir.exists(),
+        "active generation directory must remain after prune"
     );
 
     let hit5 = state.dispatch(&req("searchScrapsSemantic", json!(["AVX2 semantic", 5])));

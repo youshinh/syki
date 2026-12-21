@@ -985,11 +985,50 @@ fn parse_angle_construct(s: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
+const MAX_NESTED_EMPHASIS_DEPTH: usize = 8;
+
+fn is_opening_punctuation(c: char) -> bool {
+    matches!(
+        c,
+        '(' | '['
+            | '{'
+            | '\u{00AB}'
+            | '\u{2018}'
+            | '\u{201C}'
+            | '\u{2039}'
+            | '\u{3008}'
+            | '\u{300A}'
+            | '\u{300C}'
+            | '\u{300E}'
+            | '\u{3010}'
+            | '\u{3014}'
+            | '\u{3016}'
+            | '\u{3018}'
+            | '\u{301A}'
+            | '\u{301D}'
+            | '\u{FF08}'
+            | '\u{FF3B}'
+            | '\u{FF5B}'
+            | '\u{FF5F}'
+            | '\u{FF62}'
+    )
+}
+
 fn parse_delimited_with_boundary<'a>(
     s: &'a str,
     start: usize,
     delim: &str,
     forbid_mid_word_close: bool,
+) -> Option<(&'a str, usize)> {
+    parse_delimited_with_boundary_depth(s, start, delim, forbid_mid_word_close, 0)
+}
+
+fn parse_delimited_with_boundary_depth<'a>(
+    s: &'a str,
+    start: usize,
+    delim: &str,
+    forbid_mid_word_close: bool,
+    depth: usize,
 ) -> Option<(&'a str, usize)> {
     let dlen = delim.len();
     let content_start = start + dlen;
@@ -1003,6 +1042,8 @@ fn parse_delimited_with_boundary<'a>(
         return None;
     }
 
+    let delim_ch = delim.as_bytes()[0];
+    let is_emphasis_delim = delim_ch == b'*' || delim_ch == b'_';
     let mut i = content_start;
     while i + dlen <= bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() {
@@ -1015,15 +1056,37 @@ fn parse_delimited_with_boundary<'a>(
                 continue;
             }
         }
+        if is_emphasis_delim && bytes[i] == delim_ch && i > content_start {
+            let prev_char = s[content_start..i].chars().next_back();
+            let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
+            let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
+            if prev_is_ws || prev_is_open_punct {
+                let mut run_end = i;
+                while run_end < bytes.len() && bytes[run_end] == delim_ch {
+                    run_end += 1;
+                }
+                let next_is_ws = s[run_end..].chars().next().is_none_or(char::is_whitespace);
+                if !next_is_ws && depth < MAX_NESTED_EMPHASIS_DEPTH {
+                    if let Some((_, nested_end)) = parse_emphasis_depth(s, i, delim_ch, depth + 1) {
+                        i = nested_end;
+                        continue;
+                    }
+                    return None;
+                }
+                i = run_end;
+                continue;
+            }
+        }
         if &bytes[i..i + dlen] == delim.as_bytes() && i > content_start {
             let prev_char = s[content_start..i].chars().next_back();
             let next_char = s[i + dlen..].chars().next();
             let prev_is_ws = prev_char.is_none_or(char::is_whitespace);
+            let prev_is_open_punct = prev_char.is_some_and(is_opening_punctuation);
             let close_forbidden = forbid_mid_word_close
                 && (next_char.is_some_and(is_ascii_word_char)
                     || (prev_char.is_some_and(|c| c.is_ascii_alphanumeric())
                         && next_char.is_some_and(|c| !c.is_ascii() && c.is_alphanumeric())));
-            if !prev_is_ws && !close_forbidden {
+            if !prev_is_ws && !prev_is_open_punct && !close_forbidden {
                 return Some((&s[content_start..i], i + dlen));
             }
         }
@@ -1037,6 +1100,10 @@ fn parse_delimited<'a>(s: &'a str, start: usize, delim: &str) -> Option<(&'a str
 }
 
 fn parse_emphasis(s: &str, start: usize, ch: u8) -> Option<(&str, usize)> {
+    parse_emphasis_depth(s, start, ch, 0)
+}
+
+fn parse_emphasis_depth(s: &str, start: usize, ch: u8, depth: usize) -> Option<(&str, usize)> {
     let bytes = s.as_bytes();
     let mut run = 0;
     while start + run < bytes.len() && bytes[start + run] == ch && run < 3 {
@@ -1060,7 +1127,9 @@ fn parse_emphasis(s: &str, start: usize, ch: u8) -> Option<(&str, usize)> {
             (b'_', 1) => "_",
             _ => continue,
         };
-        if let Some((inner, end)) = parse_delimited_with_boundary(s, start, delim, ch == b'_') {
+        if let Some((inner, end)) =
+            parse_delimited_with_boundary_depth(s, start, delim, ch == b'_', depth)
+        {
             return Some((inner, end));
         }
     }
@@ -1237,5 +1306,24 @@ mod tests {
             "日本語_foo_bar_日本語"
         );
         assert_eq!(strip_markdown("_foo_bar_"), "foo_bar");
+
+        // Nested CJK emphasis across opening punctuation, stray-asterisk, and terminal punctuation.
+        assert_eq!(strip_markdown("あ*外側（**内側**）*い"), "あ外側（内側）い");
+        assert_eq!(strip_markdown("あ**外側（*内側*）**い"), "あ外側（内側）い");
+        assert_eq!(strip_markdown("あ*外側「**内側**」*い"), "あ外側「内側」い");
+        assert_eq!(strip_markdown("あ**外側「*内側*」**い"), "あ外側「内側」い");
+        assert_eq!(strip_markdown("あ**外側(*内側*)**い"), "あ外側(内側)い");
+        assert_eq!(strip_markdown("注*参照（**太字**）"), "注*参照（太字）");
+        assert_eq!(strip_markdown("あ_外側（__内側__）_い"), "あ外側（内側）い");
+        assert_eq!(strip_markdown("あ__外側「_内側_」__い"), "あ外側「内側」い");
+        assert_eq!(
+            strip_markdown("あ**文一。*斜体*文二。**い"),
+            "あ文一。斜体文二。い"
+        );
+        // Unclosed inner `**` after `（` skips the full run so its second `*` does not close outer `*`.
+        assert_eq!(strip_markdown("あ*外側（**未閉じ）"), "あ*外側（**未閉じ）");
+        // Deeply nested unclosed runs stay bounded by MAX_NESTED_EMPHASIS_DEPTH.
+        let deep = "(*".repeat(32);
+        assert_eq!(strip_markdown(&deep), deep);
     }
 }

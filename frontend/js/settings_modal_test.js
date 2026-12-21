@@ -1219,5 +1219,29 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(previewBody.includes('settingsModalController.notifyUserEdit()'), 'previewAppearance notifies modal controller when open');
   }
 
-  console.log('settings_modal_test: 21 passed');
+  // 22. open() focuses the active tab synchronously and does not later steal focus via a delayed timer
+  {
+    const els = makeTabElements();
+    const doc = { getElementById: () => null, activeElement: null, body: makeEl() };
+    const modal = SykiSettingsModal.create({
+      document: doc,
+      getConfig: () => ({ general: {}, text: {}, vision: {} }),
+      getSnapshot: () => null,
+      setSnapshot: () => {},
+      getElements: () => els,
+    });
+    modal.open();
+    assert.strictEqual(els.tabBtnGeneral.focused, true, 'open() focuses the active tab synchronously');
+    els.tabBtnGeneral.focused = false;
+    modal.switchTab('model');
+    modal.focusActiveTab();
+    assert.strictEqual(els.tabBtnModel.focused, true, 'focusActiveTab() focuses the switched-to tab synchronously');
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'focusActiveTab() does not focus General when Model is active');
+    els.tabBtnModel.focused = false;
+    await new Promise((r) => setTimeout(r, 70));
+    assert.strictEqual(els.tabBtnGeneral.focused, false, 'no delayed timer steals focus back to General after open()');
+    assert.strictEqual(els.tabBtnModel.focused, false, 'no delayed timer re-focuses Model after open()');
+  }
+
+  console.log('settings_modal_test: 22 passed');
 })();

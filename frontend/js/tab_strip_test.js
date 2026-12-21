@@ -367,6 +367,43 @@ check('normalizeClosedTabs / normalizeRecentFiles: malformed session.json falls 
   assert.deepStrictEqual(recent[0], { path: 'C:\\Work\\Plan.md', title: 'Plan.md', encoding: 'UTF-8', cursorPos: 7, lastOpenedAt: 900 });
 });
 
+check('pushClosedTab / normalizeClosedTabs: untitled entries enforce per-entry and total byte budgets while keeping file-backed entries intact', () => {
+  const budget = { maxEntryBytes: 120, maxTotalBytes: 240 };
+
+  // Oversized untitled entry (> 120 UTF-16 bytes = > 60 chars) is dropped cleanly.
+  let stack = TS.pushClosedTab([], { path: 'C:\\notes\\keep1.md', title: 'keep1.md', closedAt: 10 }, 20, budget);
+  stack = TS.pushClosedTab(stack, { path: '', title: 'huge.md', content: 'a'.repeat(61), closedAt: 20 }, 20, budget);
+  assert.strictEqual(stack.length, 1);
+  assert.strictEqual(stack[0].path, 'C:\\notes\\keep1.md');
+
+  // Multiple untitled entries within per-entry cap evict oldest untitled first when total exceeds maxTotalBytes,
+  // while preserving interspersed file-backed entries.
+  stack = TS.pushClosedTab(stack, { path: '', title: 'u1.md', content: 'b'.repeat(50), closedAt: 30 }, 20, budget); // 100 B
+  stack = TS.pushClosedTab(stack, { path: 'C:\\notes\\keep2.md', title: 'keep2.md', closedAt: 40 }, 20, budget);
+  stack = TS.pushClosedTab(stack, { path: '', title: 'u2.md', content: 'c'.repeat(50), closedAt: 50 }, 20, budget); // 100 B (total 200 B)
+  stack = TS.pushClosedTab(stack, { path: '', title: 'u3.md', content: 'd'.repeat(50), closedAt: 60 }, 20, budget); // +100 B -> evicts u1.md
+  assert.deepStrictEqual(
+    stack.map((e) => e.path || e.title),
+    ['C:\\notes\\keep1.md', 'C:\\notes\\keep2.md', 'u2.md', 'u3.md']
+  );
+  const totalUntitledBytes = stack.reduce((sum, e) => sum + (e.path ? 0 : e.content.length * 2), 0);
+  assert.ok(totalUntitledBytes <= budget.maxTotalBytes, `expected <= ${budget.maxTotalBytes}, got ${totalUntitledBytes}`);
+
+  // normalizeClosedTabs enforces budgets on persisted session.json payloads too.
+  const normalized = TS.normalizeClosedTabs([
+    { path: 'C:\\notes\\f1.md', title: 'f1.md', closedAt: 1 },
+    { path: '', title: 'old.md', content: 'x'.repeat(50), closedAt: 2 },
+    { path: '', title: 'too-big.md', content: 'y'.repeat(100), closedAt: 3 },
+    { path: 'C:\\notes\\f2.md', title: 'f2.md', closedAt: 4 },
+    { path: '', title: 'mid.md', content: 'z'.repeat(50), closedAt: 5 },
+    { path: '', title: 'new.md', content: 'w'.repeat(50), closedAt: 6 }
+  ], 20, budget);
+  assert.deepStrictEqual(
+    normalized.map((e) => e.path || e.title),
+    ['C:\\notes\\f1.md', 'C:\\notes\\f2.md', 'mid.md', 'new.md']
+  );
+});
+
 // ---- the module itself -----------------------------------------------------------------------------------
 check('loading the module defines TabStrip and starts nothing', () => {
   const vm = require('vm');

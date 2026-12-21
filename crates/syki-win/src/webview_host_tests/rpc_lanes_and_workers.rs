@@ -1,4 +1,5 @@
 use super::super::*;
+use super::PERF_TRACE_ENV_LOCK;
 
 fn new_notify_channel() -> (Arc<dyn Fn() + Send + Sync>, mpsc::Receiver<()>) {
     let (notify_tx, notify_rx) = mpsc::channel::<()>();
@@ -633,10 +634,14 @@ fn rpc_worker_pool_shutdown_clears_all_lanes_drains_inflight_and_respawns_on_rea
     });
 
     let pool = RpcWorkerPool::new(handler, classifier, Arc::clone(&event_queue), notify);
-    assert!(pool.has_fast_pool());
+    assert!(
+        !pool.has_fast_pool(),
+        "fast lane must initialize lazily on first fast-lane RPC dispatch"
+    );
 
     // Populate all 5 lanes so every lane has active worker threads.
     for (id, method) in [
+        ("warm-fast", "mFast"),
         ("warm-session", "mSession"),
         ("warm-io", "mIo"),
         ("warm-search", "mSearch"),
@@ -880,6 +885,7 @@ fn event_pump_coalesces_wakeups_bounds_batches_and_preserves_fifo() {
 
     let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
     let scheduled = Arc::new(AtomicBool::new(false));
+    let events_accepted = Arc::new(AtomicBool::new(true));
     let wake_posts = Arc::new(AtomicUsize::new(0));
     let (wake_tx, wake_rx) = mpsc::channel::<()>();
     let wake_tx = Arc::new(Mutex::new(wake_tx));
@@ -888,11 +894,12 @@ fn event_pump_coalesces_wakeups_bounds_batches_and_preserves_fifo() {
     for p in 0..PRODUCERS {
         let q = Arc::clone(&event_queue);
         let sched = Arc::clone(&scheduled);
+        let accepted = Arc::clone(&events_accepted);
         let posts = Arc::clone(&wake_posts);
         let tx = Arc::clone(&wake_tx);
         handles.push(std::thread::spawn(move || {
             for seq in 0..PER_PRODUCER {
-                enqueue_event_and_schedule(&q, &sched, format!("{p}:{seq}"), || {
+                enqueue_event_and_schedule(&q, &sched, &accepted, format!("{p}:{seq}"), || {
                     posts.fetch_add(1, Ordering::Relaxed);
                     let _ = tx.lock().unwrap().send(());
                 });
@@ -954,38 +961,184 @@ fn event_pump_coalesces_wakeups_bounds_batches_and_preserves_fifo() {
 }
 
 #[test]
-fn detached_webview_preserves_queued_events_and_reschedules_on_attach() {
+fn detached_webview_purges_stale_events_and_delivers_reattach_events() {
     use std::sync::atomic::AtomicUsize;
 
     let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
     let scheduled = Arc::new(AtomicBool::new(false));
+    let events_accepted = Arc::new(AtomicBool::new(true));
     let wake_posts = Arc::new(AtomicUsize::new(0));
 
-    for i in 0..5 {
-        enqueue_event_and_schedule(&event_queue, &scheduled, format!("ev-{i}"), || {
-            wake_posts.fetch_add(1, Ordering::Relaxed);
-        });
+    // 1. Pre-detach events accumulate while attached.
+    for i in 0..64 {
+        enqueue_event_and_schedule(
+            &event_queue,
+            &scheduled,
+            &events_accepted,
+            format!("stale-{i}"),
+            || {
+                wake_posts.fetch_add(1, Ordering::Relaxed);
+            },
+        );
     }
     assert_eq!(wake_posts.load(Ordering::Relaxed), 1);
     assert!(scheduled.load(Ordering::Acquire));
+    let cap_before_detach = event_queue.lock().unwrap().capacity();
+    assert!(cap_before_detach >= 64);
 
-    // Simulate WM_APP_PUSH_EVENT arriving while WebView2 is detached (None).
-    clear_pump_scheduled_while_detached(&event_queue, &scheduled);
+    // 2. TIMER_DETACH_COMMIT purges event_queue, shrinks backing capacity,
+    //    clears event_pump_scheduled, and disables event acceptance.
+    purge_detached_event_queue(&event_queue, &scheduled, &events_accepted);
+    assert!(!events_accepted.load(Ordering::Acquire));
     assert!(!scheduled.load(Ordering::Acquire));
-    assert_eq!(event_queue.lock().unwrap().len(), 5);
+    {
+        let q = event_queue.lock().unwrap();
+        assert!(q.is_empty());
+        assert!(
+            q.capacity() < cap_before_detach,
+            "purge_detached_event_queue must shrink backing buffer (before={cap_before_detach}, after={})",
+            q.capacity()
+        );
+    }
 
-    // Simulate attach_webview_controller re-attaching WebView2 and rescheduling the pump.
+    // 3. Background events emitted while detached are dropped without growing event_queue
+    //    or posting WM_APP_PUSH_EVENT.
+    for i in 0..10 {
+        enqueue_event_and_schedule(
+            &event_queue,
+            &scheduled,
+            &events_accepted,
+            format!("detached-bg-{i}"),
+            || {
+                wake_posts.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+    }
+    assert_eq!(wake_posts.load(Ordering::Relaxed), 1);
+    assert!(!scheduled.load(Ordering::Acquire));
+    assert!(event_queue.lock().unwrap().is_empty());
+
+    // 4. Residual items (e.g. from an in-flight RPC worker completing after detach)
+    //    are drained by WM_APP_PUSH_EVENT when detached and not reattaching.
+    event_queue
+        .lock()
+        .unwrap()
+        .push_back("residual-rpc-reply".to_string());
+    scheduled.store(true, Ordering::Release);
+    clear_pump_scheduled_while_detached(&event_queue, &scheduled, false);
+    assert!(!scheduled.load(Ordering::Acquire));
+    assert!(event_queue.lock().unwrap().is_empty());
+
+    // 5. Reattach starts: re-enable event acceptance so wake-related events
+    //    (e.g. config:changed from spawn_async_reattach_cache_refresh) are preserved
+    //    until apply_preload_and_navigate reschedules WM_APP_PUSH_EVENT.
+    events_accepted.store(true, Ordering::Release);
+    enqueue_event_and_schedule(
+        &event_queue,
+        &scheduled,
+        &events_accepted,
+        r#"{"topic":"config:changed","payload":{"config":{}}}"#.to_string(),
+        || {
+            wake_posts.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    assert_eq!(wake_posts.load(Ordering::Relaxed), 2);
+    assert!(scheduled.load(Ordering::Acquire));
+
+    // WM_APP_PUSH_EVENT arrives before frontend_ready while reattach is in progress:
+    // preserve_events == true keeps the wake event and clears the scheduled flag.
+    clear_pump_scheduled_while_detached(&event_queue, &scheduled, true);
+    assert!(!scheduled.load(Ordering::Acquire));
+    assert_eq!(event_queue.lock().unwrap().len(), 1);
+
+    // apply_preload_and_navigate reschedules the pump and delivers only the wake event.
     reschedule_pump_if_nonempty(&event_queue, &scheduled, || {
         wake_posts.fetch_add(1, Ordering::Relaxed);
     });
-    assert_eq!(wake_posts.load(Ordering::Relaxed), 2);
+    assert_eq!(wake_posts.load(Ordering::Relaxed), 3);
     assert!(scheduled.load(Ordering::Acquire));
 
     let (batch, has_more) =
         drain_event_queue_batch(&event_queue, &scheduled, MAX_EVENTS_PER_PUMP_TICK);
     assert!(!has_more);
     assert!(!scheduled.load(Ordering::Acquire));
-    assert_eq!(batch, vec!["ev-0", "ev-1", "ev-2", "ev-3", "ev-4"]);
+    assert_eq!(
+        batch,
+        vec![r#"{"topic":"config:changed","payload":{"config":{}}}"#]
+    );
+}
+
+#[test]
+fn perf_trace_records_controller_create_started_before_lazy_fast_rpc_pool() {
+    let _env_guard = PERF_TRACE_ENV_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let trace_path =
+        std::env::temp_dir().join(format!("syki_rpc_lazy_trace_{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&trace_path);
+    let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
+    std::env::set_var("SYKI_PERF_TRACE_FILE", &trace_path);
+
+    let t0 = std::time::Instant::now();
+    let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let (notify, notify_rx) = new_notify_channel();
+    let handler: Arc<dyn Fn(&RpcRequest) -> RpcResponse + Send + Sync> =
+        Arc::new(|req: &RpcRequest| RpcResponse::ok(&req.id, serde_json::json!(true)));
+    let classifier: RpcLaneClassifier = Arc::new(|_| RpcLane::Fast);
+
+    // Simulate reattach: controller_create_started happens before RpcWorkerPool spawns fast workers.
+    write_perf_trace_event(
+        "controller_create_started",
+        t0.elapsed().as_secs_f64() * 1000.0,
+    );
+    let pool = RpcWorkerPool::new(handler, classifier, Arc::clone(&event_queue), notify)
+        .with_startup_t0(t0);
+    assert!(
+        !pool.has_fast_pool(),
+        "RpcWorkerPool::new must not eagerly spawn fast-lane threads"
+    );
+
+    // First fast-lane RPC triggers lazy thread creation and logs rpc_fast_pool_started.
+    pool.submit_raw(r#"{"id":"lazy-1","method":"uiReady","params":{}}"#);
+    notify_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("lazy fast RPC should complete");
+    assert!(pool.has_fast_pool());
+    pool.shutdown();
+
+    match prev_trace {
+        Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
+        None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
+    }
+
+    let content = std::fs::read_to_string(&trace_path).expect("perf trace file written");
+    let _ = std::fs::remove_file(&trace_path);
+    let phases: Vec<(String, f64)> = content
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|v| {
+            Some((
+                v.get("phase")?.as_str()?.to_string(),
+                v.get("ms")?.as_f64()?,
+            ))
+        })
+        .collect();
+    let ctrl_idx = phases
+        .iter()
+        .position(|(p, _)| p == "controller_create_started")
+        .expect("controller_create_started recorded");
+    let rpc_idx = phases
+        .iter()
+        .position(|(p, _)| p == "rpc_fast_pool_started")
+        .expect("rpc_fast_pool_started recorded");
+    assert!(
+        ctrl_idx < rpc_idx,
+        "controller_create_started must precede rpc_fast_pool_started: {phases:?}"
+    );
+    assert!(
+        phases[ctrl_idx].1 <= phases[rpc_idx].1,
+        "controller_create_started timestamp must be <= rpc_fast_pool_started: {phases:?}"
+    );
 }
 
 #[test]
@@ -1038,13 +1191,14 @@ fn burst_10mb_benchmark_reduces_events_postmessages_and_max_handler_duration() {
 
     let q_for_tx = Arc::clone(&after_q);
     let sched_for_tx = Arc::clone(&scheduled);
+    let accepted_for_tx = Arc::new(AtomicBool::new(true));
     let ev_count_for_tx = Arc::clone(&after_events);
     let post_count_for_tx = Arc::clone(&after_post_messages);
     let wake_for_tx = Arc::clone(&wake_tx);
     let sender: EventSender = Arc::new(move |ev: RpcEvent| {
         ev_count_for_tx.fetch_add(1, Ordering::Relaxed);
         if let Ok(json) = serde_json::to_string(&ev) {
-            enqueue_event_and_schedule(&q_for_tx, &sched_for_tx, json, || {
+            enqueue_event_and_schedule(&q_for_tx, &sched_for_tx, &accepted_for_tx, json, || {
                 post_count_for_tx.fetch_add(1, Ordering::Relaxed);
                 let _ = wake_for_tx.lock().unwrap().send(());
             });
@@ -1184,7 +1338,14 @@ fn resource_worker_pool_offloads_slow_dynamic_routes_and_ignores_stale_detach_co
 
     let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
     let event_sched = Arc::new(AtomicBool::new(false));
-    enqueue_event_and_schedule(&event_queue, &event_sched, "{\"ok\":true}".into(), || {});
+    let events_accepted = AtomicBool::new(true);
+    enqueue_event_and_schedule(
+        &event_queue,
+        &event_sched,
+        &events_accepted,
+        "{\"ok\":true}".into(),
+        || {},
+    );
     let (events, _) = drain_event_queue_batch(&event_queue, &event_sched, MAX_EVENTS_PER_PUMP_TICK);
     assert_eq!(events.len(), 1);
     assert!(

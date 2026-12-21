@@ -16,6 +16,7 @@ async function openSettings(s) {
   await s.key(',', { ctrl: true });
   await waitShown(s, 'settings-modal');
   await s.waitFor(`document.getElementById('cfg-look').getBoundingClientRect().width > 0`);
+  await s.waitFor(`document.activeElement && document.activeElement.id === 'tab-btn-general'`);
 }
 
 export default {

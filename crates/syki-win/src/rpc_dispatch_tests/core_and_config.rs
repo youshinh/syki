@@ -249,6 +249,10 @@ fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         "setPluginDevMode",
         "approveProgram",
         "approvePty",
+        "installSendToShortcut",
+        "uninstallSendToShortcut",
+        "keepVoiceCache",
+        "discardVoiceCache",
     ];
     for method in disk_write_io_methods {
         assert_eq!(
@@ -564,6 +568,82 @@ fn fast_lane_concurrent_session_delta_saves_preserve_highest_rev() {
         format!("content-rev-{max_rev}")
     );
     assert_eq!(parsed["tabs"][0]["contentRev"], max_rev);
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn save_session_delta_updates_cached_preview_in_memory_and_ignores_stale_deltas() {
+    let (root, state) = temp_env("session-preview-in-memory");
+    let task_guard = host_lifecycle::ActiveTaskGuard::new();
+    let handle = HostHandle::new_for_test(Arc::new(|_| {}), task_guard);
+    state.set_host_handle(handle.clone());
+
+    let fresh_delta = json!({
+        "saveSeq": 2,
+        "manifest": {
+            "version": 2,
+            "activeTabId": "tab-active",
+            "tabs": [
+                {
+                    "id": "tab-active",
+                    "title": "fresh.md",
+                    "path": "",
+                    "isDirty": true,
+                    "hasBuffer": true,
+                    "contentRev": 2
+                }
+            ]
+        },
+        "buffers": { "tab-active": "latest body" },
+        "bufferRevs": { "tab-active": 2 },
+        "removeBuffers": []
+    });
+    let fresh_resp = state.dispatch(&req("saveSessionDelta", json!([fresh_delta.to_string()])));
+    assert!(
+        fresh_resp.ok,
+        "saveSessionDelta failed: {:?}",
+        fresh_resp.error
+    );
+    assert_eq!(
+        handle.cached_session_preview(),
+        ("fresh.md".to_string(), "latest body".to_string())
+    );
+
+    let stale_delta = json!({
+        "saveSeq": 1,
+        "manifest": {
+            "version": 2,
+            "activeTabId": "tab-active",
+            "tabs": [
+                {
+                    "id": "tab-active",
+                    "title": "stale.md",
+                    "path": "",
+                    "isDirty": true,
+                    "hasBuffer": true,
+                    "contentRev": 1
+                }
+            ]
+        },
+        "buffers": { "tab-active": "stale body" },
+        "bufferRevs": { "tab-active": 1 },
+        "removeBuffers": []
+    });
+    let stale_resp = state.dispatch(&req(
+        "saveSessionDeltaSync",
+        json!([stale_delta.to_string()]),
+    ));
+    assert!(
+        stale_resp.ok,
+        "stale saveSessionDeltaSync failed: {:?}",
+        stale_resp.error
+    );
+    // Stale delta must leave the cached boot-membrane preview untouched.
+    assert_eq!(
+        handle.cached_session_preview(),
+        ("fresh.md".to_string(), "latest body".to_string())
+    );
 
     let _ = std::fs::remove_dir_all(root);
 }

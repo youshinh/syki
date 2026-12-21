@@ -635,6 +635,133 @@ fn stale_suspend_completion_callback_is_skipped_after_wake() {
 }
 
 #[test]
+fn trim_ack_message_parser_recognizes_valid_ack_only() {
+    assert!(is_trim_ack_message(r#"{"__host_trim_ack":true}"#));
+    assert!(is_trim_ack_message(r#"{"__host_trim_ack":true,"token":3}"#));
+    assert!(!is_trim_ack_message(r#"{"__host_trim_ack":false}"#));
+    assert!(!is_trim_ack_message(r#"{"__host_close_ack":true}"#));
+    assert!(!is_trim_ack_message(
+        r#"{"id":"1","method":"trimMemory","params":{}}"#
+    ));
+    assert!(!is_trim_ack_message("{not-json"));
+}
+
+#[test]
+fn pre_suspend_trim_handshake_handles_ack_timeout_and_rapid_activate_cancel() {
+    // 1) Hide starts pre-suspend trim handshake; __host_trim_ack triggers TrySuspend once.
+    let trim_hs = PreSuspendTrimHandshake::new(9999);
+    assert_eq!(
+        trim_hs.timeout_ms(),
+        MAX_PRE_SUSPEND_TRIM_MS,
+        "pre-suspend trim timeout must be bounded to <= 250 ms"
+    );
+    let events = RefCell::new(Vec::new());
+    let outcome = run_pre_suspend_trim_step(
+        &trim_hs,
+        false,
+        true,
+        true,
+        CanvasState::Attached,
+        || {
+            events.borrow_mut().push("post_trim");
+            true
+        },
+        |ms| {
+            assert_eq!(ms, MAX_PRE_SUSPEND_TRIM_MS);
+            events.borrow_mut().push("arm_trim_timer");
+        },
+        || events.borrow_mut().push("try_suspend"),
+    );
+    assert_eq!(outcome, PreSuspendTrimOutcome::TrimStarted);
+    assert!(trim_hs.is_pending());
+    assert_eq!(*events.borrow(), vec!["post_trim", "arm_trim_timer"]);
+
+    // Duplicate hide while trim is pending is ignored.
+    let dup = run_pre_suspend_trim_step(
+        &trim_hs,
+        false,
+        true,
+        true,
+        CanvasState::Attached,
+        || true,
+        |_| {},
+        || events.borrow_mut().push("dup_suspend"),
+    );
+    assert_eq!(dup, PreSuspendTrimOutcome::Ignored);
+
+    // First __host_trim_ack triggers TrySuspend once; duplicate ack or late timeout is ignored.
+    let mut suspend_calls = 0;
+    if trim_hs.complete() {
+        suspend_calls += 1;
+    }
+    if trim_hs.complete() {
+        suspend_calls += 1;
+    }
+    assert_eq!(suspend_calls, 1);
+    assert!(!trim_hs.is_pending());
+
+    // 2) Fallback timeout expiry triggers TrySuspend when renderer never acks.
+    let trim_hs2 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+    assert_eq!(trim_hs2.timeout_ms(), DEFAULT_PRE_SUSPEND_TRIM_MS);
+    let outcome2 = run_pre_suspend_trim_step(
+        &trim_hs2,
+        false,
+        true,
+        true,
+        CanvasState::Attached,
+        || true,
+        |_| {},
+        || panic!("must not suspend before ack or timeout"),
+    );
+    assert_eq!(outcome2, PreSuspendTrimOutcome::TrimStarted);
+    assert!(
+        trim_hs2.complete(),
+        "timeout expiry must complete handshake"
+    );
+    assert!(
+        !trim_hs2.complete(),
+        "late ack after timeout must be ignored"
+    );
+
+    // 3) Rapid activate cancels pending pre-suspend trim without calling TrySuspend.
+    let trim_hs3 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+    let outcome3 = run_pre_suspend_trim_step(
+        &trim_hs3,
+        false,
+        true,
+        true,
+        CanvasState::Attached,
+        || true,
+        |_| {},
+        || panic!("must not suspend immediately"),
+    );
+    assert_eq!(outcome3, PreSuspendTrimOutcome::TrimStarted);
+    assert!(trim_hs3.cancel(), "rapid activate must cancel pending trim");
+    assert!(!trim_hs3.is_pending());
+    assert!(
+        !trim_hs3.complete(),
+        "late __host_trim_ack or timer after activate must not suspend"
+    );
+
+    // 4) PostWebMessageAsJson failure falls back to immediate TrySuspend.
+    let trim_hs4 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+    let mut fallback_suspends = 0;
+    let outcome4 = run_pre_suspend_trim_step(
+        &trim_hs4,
+        false,
+        true,
+        true,
+        CanvasState::Attached,
+        || false,
+        |_| panic!("must not arm timer when post fails"),
+        || fallback_suspends += 1,
+    );
+    assert_eq!(outcome4, PreSuspendTrimOutcome::SuspendedImmediately);
+    assert_eq!(fallback_suspends, 1);
+    assert!(!trim_hs4.is_pending());
+}
+
+#[test]
 fn host_timer_ids_are_distinct_and_nonzero() {
     let ids = [
         TIMER_IDLE_DETACH,
@@ -643,6 +770,7 @@ fn host_timer_ids_are_distinct_and_nonzero() {
         TIMER_CLOSE_COMMIT,
         TIMER_DETACH_TRIM,
         TIMER_HIDE_SUSPEND,
+        TIMER_PRE_SUSPEND_TRIM,
     ];
     for (i, &id) in ids.iter().enumerate() {
         assert_ne!(id, 0, "Win32 timer ID at index {i} must be non-zero");
@@ -764,6 +892,7 @@ fn detached_reattach_hidden_attach_reveals_and_flushes_early_input_on_app_ready(
     let early_input = RefCell::new(EarlyStartupInput::default());
     let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
     let event_pump_scheduled = AtomicBool::new(false);
+    let events_accepted = AtomicBool::new(true);
 
     // WM_APP_ACTIVATE reveals Win32 frame immediately and attaches WebView2 with visible = false.
     let gen = coord
@@ -795,6 +924,7 @@ fn detached_reattach_hidden_attach_reveals_and_flushes_early_input_on_app_ready(
         &early_input,
         &event_queue,
         &event_pump_scheduled,
+        &events_accepted,
         || reveal_and_focus_calls += 1,
         || pump_posts += 1,
     );
@@ -820,6 +950,7 @@ fn reentrant_activate_preserves_hidden_attach_until_readiness_and_clears_stale_e
     let early_input = RefCell::new(EarlyStartupInput::default());
     let event_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
     let event_pump_scheduled = AtomicBool::new(false);
+    let events_accepted = AtomicBool::new(true);
 
     // 1. WM_APP_ENSURE_ATTACHED begins hidden attach; WM_APP_ACTIVATE arrives re-entrantly.
     let g_hidden = coord
@@ -859,6 +990,7 @@ fn reentrant_activate_preserves_hidden_attach_until_readiness_and_clears_stale_e
         &early_input,
         &event_queue,
         &event_pump_scheduled,
+        &events_accepted,
         || reveal_calls += 1,
         || pump_posts += 1,
     );
@@ -879,6 +1011,7 @@ fn reentrant_activate_preserves_hidden_attach_until_readiness_and_clears_stale_e
     let stale_input = RefCell::new(EarlyStartupInput::default());
     let stale_queue: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
     let stale_pump_scheduled = AtomicBool::new(false);
+    let stale_events_accepted = AtomicBool::new(true);
     for unit in "stale".encode_utf16() {
         stale_input.borrow_mut().push_utf16_unit(unit);
     }
@@ -892,6 +1025,7 @@ fn reentrant_activate_preserves_hidden_attach_until_readiness_and_clears_stale_e
         &stale_input,
         &stale_queue,
         &stale_pump_scheduled,
+        &stale_events_accepted,
         || stale_reveal_calls += 1,
         || stale_pump_posts += 1,
     );
