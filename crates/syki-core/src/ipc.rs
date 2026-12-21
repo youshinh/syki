@@ -702,6 +702,27 @@ mod tests {
         (dir, env)
     }
 
+    #[cfg(feature = "full")]
+    pub(super) fn assert_auth_roundtrip_and_stop(
+        env: &RuntimeEnv,
+        session: &IpcSession,
+        server: &mut IpcPipeServer,
+    ) {
+        let ok_req = make_auth_envelope(session, "activate", "", json!({}));
+        let ok_reply = send_ipc_request(&session.pipe_name, &ok_req).expect("send ok");
+        assert!(ok_reply.ok);
+        assert_eq!(ok_reply.result.unwrap()["activated"], true);
+
+        let mut bad_req = make_auth_envelope(session, "", "config.get", json!({}));
+        bad_req.auth = "wrong-token".to_string();
+        let bad_reply = send_ipc_request(&session.pipe_name, &bad_req).expect("send bad");
+        assert!(!bad_reply.ok);
+        assert!(bad_reply.error.unwrap().contains("unauthorized"));
+
+        server.stop();
+        assert!(!session_file_path(env).exists());
+    }
+
     #[test]
     fn sanitize_instance_id_replaces_unsafe_chars_and_falls_back_to_primary() {
         assert_eq!(common::sanitize_instance_id("my/inst:01"), "my_inst_01");
@@ -793,19 +814,7 @@ mod tests {
         assert_eq!(session.pipe_name, server.pipe_name());
         assert!(is_pipe_available(&session.pipe_name));
 
-        let ok_req = make_auth_envelope(&session, "activate", "", json!({}));
-        let ok_reply = send_ipc_request(&session.pipe_name, &ok_req).expect("send ok");
-        assert!(ok_reply.ok);
-        assert_eq!(ok_reply.result.unwrap()["activated"], true);
-
-        let mut bad_req = make_auth_envelope(&session, "", "config.get", json!({}));
-        bad_req.auth = "wrong-token".to_string();
-        let bad_reply = send_ipc_request(&session.pipe_name, &bad_req).expect("send bad");
-        assert!(!bad_reply.ok);
-        assert!(bad_reply.error.unwrap().contains("unauthorized"));
-
-        server.stop();
-        assert!(!session_file_path(&env).exists());
+        assert_auth_roundtrip_and_stop(&env, &session, &mut server);
         #[cfg(unix)]
         assert!(!Path::new(&session.pipe_name).exists());
         let _ = std::fs::remove_dir_all(dir);
