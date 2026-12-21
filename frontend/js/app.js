@@ -10204,6 +10204,12 @@
     captureBeforeInputHint(editorEl, e);
   });
 
+  function clearCompositionState(editor) {
+    if (editor) pendingCompositionSnap.delete(editor);
+    const other = editor === editorEl ? editorSecondary : (editor === editorSecondary ? editorEl : null);
+    isComposing = !!(other && other.__sykiVirtualEditor && other.__sykiVirtualEditor.isComposing);
+  }
+
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
@@ -10263,6 +10269,10 @@
       agentBridge.scheduleLiveLoopInstructionSync(getTab(activeTabId));
     }
     triggerCursorAuraDebounced();
+  });
+
+  editorEl.addEventListener('compositionreset', () => {
+    clearCompositionState(editorEl);
   });
 
   function updateImeGuardianFenceCacheOnInput(editor, e) {
@@ -10410,14 +10420,12 @@
     warmEditorToolsLazily();
   });
   editorEl.addEventListener('blur', () => {
-    isComposing = false;
-    pendingCompositionSnap.delete(editorEl);
+    clearCompositionState(editorEl);
     hideCursorAura(true);
   });
   window.addEventListener('blur', () => {
-    isComposing = false;
-    pendingCompositionSnap.delete(editorEl);
-    if (editorSecondary) pendingCompositionSnap.delete(editorSecondary);
+    clearCompositionState(editorEl);
+    if (editorSecondary) clearCompositionState(editorSecondary);
     hideCursorAura(true);
   });
 
@@ -10478,6 +10486,9 @@
         agentBridge.scheduleLiveLoopInstructionSync(getTab(secondaryTabId));
       }
       triggerCursorAuraDebounced();
+    });
+    editorSecondary.addEventListener('compositionreset', () => {
+      clearCompositionState(editorSecondary);
     });
     editorSecondary.addEventListener('input', (e) => {
       if (isComposing || isApplyingUndoRedo || isMirroringEditor) return;
@@ -10541,8 +10552,7 @@
     });
 
     editorSecondary.addEventListener('blur', () => {
-      isComposing = false;
-      pendingCompositionSnap.delete(editorSecondary);
+      clearCompositionState(editorSecondary);
       hideCursorAura(true);
     });
 
