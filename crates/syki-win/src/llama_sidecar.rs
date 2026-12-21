@@ -33,6 +33,8 @@ pub struct LlamaServerCommandOptions<'a> {
     pub parallel: Option<usize>,
     pub skip_chat_parsing: bool,
     pub alias: Option<&'a str>,
+    pub reasoning_off: bool,
+    pub chat_template_kwargs: Option<&'a str>,
 }
 
 fn append_llama_server_flags(
@@ -56,6 +58,14 @@ fn append_llama_server_flags(
     args.push(opts.ctx_size.to_string());
     if opts.skip_chat_parsing {
         args.push("--skip-chat-parsing".to_string());
+    }
+    if opts.reasoning_off {
+        args.push("--reasoning".to_string());
+        args.push("off".to_string());
+    }
+    if let Some(kwargs) = opts.chat_template_kwargs {
+        args.push("--chat-template-kwargs".to_string());
+        args.push(kwargs.to_string());
     }
     if let Some(alias) = opts.alias {
         args.push("--alias".to_string());
@@ -1375,6 +1385,8 @@ mod tests {
                 parallel: None,
                 skip_chat_parsing: false,
                 alias: None,
+                reasoning_off: false,
+                chat_template_kwargs: None,
             },
         );
         assert_eq!(minimal_cmd.get_program(), runtime);
@@ -1407,6 +1419,8 @@ mod tests {
             parallel: Some(1),
             skip_chat_parsing: true,
             alias: Some("syki-diagram"),
+            reasoning_off: true,
+            chat_template_kwargs: Some(r#"{"enable_thinking":false}"#),
         };
         let cmd = build_llama_server_command(runtime, model, 19999, &full_opts);
         assert_eq!(cmd.get_program(), runtime);
@@ -1433,6 +1447,10 @@ mod tests {
                 "-c",
                 "4096",
                 "--skip-chat-parsing",
+                "--reasoning",
+                "off",
+                "--chat-template-kwargs",
+                r#"{"enable_thinking":false}"#,
                 "--alias",
                 "syki-diagram",
             ]

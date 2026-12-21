@@ -9607,7 +9607,7 @@
     if (btnInlinePromptSend) btnInlinePromptSend.disabled = true;
     const pct = (typeof liteDownloadPct === 'number' && Number.isFinite(liteDownloadPct)) ? liteDownloadPct : 0;
     const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-    const model = (preset && preset.defaultModel) || 'syki-lite-v5';
+    const model = (preset && preset.defaultModel) || 'syki-lite-v6';
     const statusText = (inlinePromptLiteStatus && inlinePromptLiteStatus.textContent)
       ? undefined
       : t('aiChoiceLitePreparing', { model });

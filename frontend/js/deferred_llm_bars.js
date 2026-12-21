@@ -664,7 +664,7 @@
     const b = window.backend || {};
     const [decisionInstalled, liteInstalled, filterInstalled] = await Promise.all([
       probe(b.getDecisionStatus, (st) => st.installed || st.ready || st.available),
-      probe(b.getLiteStatus, (st) => st.installed || st.ready || st.available || (st.runtimeInstalled && (st.v5Installed || st.v4Installed || st.v3Installed))),
+      probe(b.getLiteStatus, (st) => st.installed || st.ready || st.available || (st.runtimeInstalled && (st.v6Installed || st.v5Installed || st.v4Installed || st.v3Installed))),
       probe(b.getPiiModelStatus, (st) => st.installed || st.ready || st.available)
     ]);
     localAiCapsCache = { decisionInstalled, liteInstalled, filterInstalled };
@@ -3485,7 +3485,7 @@
     const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
     if (!S.config.text) S.config.text = {};
     S.config.text.baseUrl = (preset && preset.baseUrl) || 'syki-lite://local';
-    S.config.text.model = (preset && preset.defaultModel) || 'syki-lite-v5';
+    S.config.text.model = (preset && preset.defaultModel) || 'syki-lite-v6';
     S.config.text.apiKey = '';
     if (!S.config.general) S.config.general = {};
     S.config.general.aiChoiceMade = true;
@@ -3498,7 +3498,7 @@
     S.btnAiChoiceLite.onclick = async () => {
       if (S.liteDownloading) return;
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
-      const model = (preset && preset.defaultModel) || 'syki-lite-v5';
+      const model = (preset && preset.defaultModel) || 'syki-lite-v6';
       if (window.backend && window.backend.installLiteAsync) {
         if (!window.LocalModelController && typeof ensureFeature === 'function') {
           await ensureFeature('settings');

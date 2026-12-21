@@ -363,7 +363,7 @@
         reqIdPrefix: 'lite_',
         doneState: 'completed',
         removeName: 'syki-lite',
-        removeSizeLabel: '~2.5 GB',
+        removeSizeLabel: '~1.3 GB',
         removedToastKey: 'liteRemoved',
         statusErrorKey: 'modelStatusFailed',
         installErrorKey: 'modelInstallFailed',
@@ -408,7 +408,7 @@
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && els.statusEl && st) {
-            const anyLiteModelInstalled = Boolean(st.v5Installed || st.v4Installed || st.v3Installed);
+            const anyLiteModelInstalled = Boolean(st.v6Installed || st.v5Installed || st.v4Installed || st.v3Installed);
             const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
             S.liteModelInstalled = anyLiteModelInstalled;
             els.statusEl.classList.toggle('is-installed', readyOffline);
@@ -430,7 +430,7 @@
           const modelEl = document.getElementById('cfg-model');
           const keyEl = document.getElementById('cfg-api-key');
           return {
-            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v5',
+            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v6',
             hfToken: (keyEl && keyEl.value.trim()) || '',
           };
         },
@@ -1499,11 +1499,13 @@
     },
     'syki-lite': {
       baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v5',
-      fastModel: 'syki-lite-v5',
-      thinkingModel: 'syki-lite-v5',
+      defaultModel: 'syki-lite-v6',
+      fastModel: 'syki-lite-v6',
+      thinkingModel: 'syki-lite-v6',
       models: [
-        { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Nerve + Action JSON + RAG)' }
+        { id: 'syki-lite-v6', label: 'syki-lite v6 (Qwen3.5-2B edama / Q4_K_M Default)' },
+        { id: 'syki-lite-v6-q5', label: 'syki-lite v6 Q5_K_M (Qwen3.5-2B edama / High Precision)' },
+        { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Legacy)' }
       ]
     }
   };

@@ -1046,6 +1046,8 @@ pub fn ensure_running_completion_url(
                         parallel: Some(1),
                         skip_chat_parsing: false,
                         alias: None,
+                        reasoning_off: false,
+                        chat_template_kwargs: None,
                     },
                 ))
             })

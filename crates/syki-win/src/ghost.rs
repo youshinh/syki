@@ -258,6 +258,8 @@ pub fn ensure_running_url(data_dir: &Path) -> Result<crate::llama_sidecar::Sidec
                 parallel: None,
                 skip_chat_parsing: false,
                 alias: None,
+                reasoning_off: false,
+                chat_template_kwargs: None,
             },
         ))
     })

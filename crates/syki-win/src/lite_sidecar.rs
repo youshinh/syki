@@ -19,6 +19,16 @@ use crate::rpc_dispatch::EventSender;
 pub const LITE_PRESET_BASE_URL: &str = "syki-lite://local";
 pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/resolve/main";
 
+pub const LITE_V6_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q4_K_M.gguf";
+pub const LITE_V6_MODEL_SHA256: &str =
+    "b35bc3008c1790eb1350c869cb016cfd0cb55c9ea0504eb51f2c662e5fe3bd02";
+pub const LITE_V6_MODEL_SIZE: u64 = 1_285_207_712;
+
+pub const LITE_V6_Q5_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q5_K_M.gguf";
+pub const LITE_V6_Q5_MODEL_SHA256: &str =
+    "165424a6104e1668dcc2f69e950e29e5068997e6a0cdac385ad265697fd93436";
+pub const LITE_V6_Q5_MODEL_SIZE: u64 = 1_416_689_312;
+
 pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
 pub const LITE_V5_MODEL_SHA256: &str =
     "074e7a141f89ec114612fdfda5b63f42c456f23b476310331cb1a72b4b3d6ce6";
@@ -102,6 +112,19 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     if lower.contains("diagram") {
         return vec![DIAGRAM_MODEL_FILE.to_string()];
     }
+    if lower.contains("v6") && (lower.contains("q5") || lower.contains("q5_k_m")) {
+        return vec![
+            LITE_V6_Q5_MODEL_FILE.to_string(),
+            LITE_V6_MODEL_FILE.to_string(),
+        ];
+    }
+    if lower.contains("v6") {
+        return vec![
+            LITE_V6_MODEL_FILE.to_string(),
+            LITE_V6_Q5_MODEL_FILE.to_string(),
+            LITE_V5_MODEL_FILE.to_string(),
+        ];
+    }
     if lower.contains("v5") {
         return vec![
             "syki-lite-v5-qwen3-Q4_K_M.gguf".to_string(),
@@ -125,7 +148,8 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
         return vec!["syki-lite-v2-Q4_K_M.gguf".to_string()];
     }
     vec![
-        "syki-lite-v5-qwen3-Q4_K_M.gguf".to_string(),
+        LITE_V6_MODEL_FILE.to_string(),
+        LITE_V5_MODEL_FILE.to_string(),
         "syki-lite-v4-Q4_K_M.gguf".to_string(),
         "syki-lite-v3-Q4_K_M.gguf".to_string(),
         "syki-lite-Q4_K_M.gguf".to_string(),
@@ -230,6 +254,8 @@ fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'
         } else {
             "syki-lite"
         }),
+        reasoning_off: true,
+        chat_template_kwargs: Some(r#"{"enable_thinking":false}"#),
     }
 }
 
@@ -238,7 +264,7 @@ fn lite_server_command_options(model_path: &Path) -> LlamaServerCommandOptions<'
 pub fn ensure_lite_server(model: &str, data_dir: Option<&Path>) -> Result<SidecarLease, String> {
     let model_path = resolve_lite_model_path(model, data_dir).ok_or_else(|| {
         format!(
-            "syki-lite GGUF model not found for '{}'. Place syki-lite-v3-Q4_K_M.gguf or syki-lite-v4-Q4_K_M.gguf in <data_dir>/models or %USERPROFILE%/models.",
+            "syki-lite GGUF model not found for '{}'. Place syki-lite-qwen35-2b-edama-Q4_K_M.gguf (or syki-lite-v5-qwen3-Q4_K_M.gguf) in <data_dir>/models or %USERPROFILE%/models.",
             model.trim()
         )
     })?;
@@ -293,6 +319,12 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
             Some("syki-lite-v5-qwen3-Q4_K_M.gguf" | "syki-lite-v5-Q4_K_M.gguf")
         )
     });
+    let v6_path = resolve_lite_model_path("syki-lite-v6", data_dir).filter(|p| {
+        matches!(
+            p.file_name().and_then(|n| n.to_str()),
+            Some(f) if f == LITE_V6_MODEL_FILE || f == LITE_V6_Q5_MODEL_FILE
+        )
+    });
     let diagram_path = resolve_lite_model_path("syki-diagram", data_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(DIAGRAM_MODEL_FILE));
     let (lite_running, _lite_port) = LITE_SIDECAR.status();
@@ -303,10 +335,12 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
         "v3Installed": v3_path.is_some(),
         "v4Installed": v4_path.is_some(),
         "v5Installed": v5_path.is_some(),
+        "v6Installed": v6_path.is_some(),
         "diagramInstalled": diagram_path.is_some(),
         "v3Path": v3_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v4Path": v4_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "v5Path": v5_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
+        "v6Path": v6_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "diagramPath": diagram_path.map(|p| p.to_string_lossy().to_string()).unwrap_or_default(),
         "installing": INSTALL_STATE.is_in_progress(),
         "running": running,
@@ -342,6 +376,8 @@ pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
     LITE_SIDECAR.stop();
     let models_dir = data_dir.join("models");
     for filename in [
+        LITE_V6_MODEL_FILE,
+        LITE_V6_Q5_MODEL_FILE,
         LITE_V5_MODEL_FILE,
         "syki-lite-v5-Q4_K_M.gguf",
         LITE_V4_MODEL_FILE,
@@ -366,6 +402,20 @@ pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
             sha256: DIAGRAM_MODEL_SHA256,
             expected_size: DIAGRAM_MODEL_SIZE,
         }
+    } else if lower.contains("v6") && (lower.contains("q5") || lower.contains("q5_k_m")) {
+        LiteModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V6_Q5_MODEL_FILE,
+            sha256: LITE_V6_Q5_MODEL_SHA256,
+            expected_size: LITE_V6_Q5_MODEL_SIZE,
+        }
+    } else if lower.contains("v6") {
+        LiteModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V6_MODEL_FILE,
+            sha256: LITE_V6_MODEL_SHA256,
+            expected_size: LITE_V6_MODEL_SIZE,
+        }
     } else if lower.contains("v5") {
         LiteModelDownloadSpec {
             repo_base: LITE_HF_REPO_BASE,
@@ -380,12 +430,19 @@ pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
             sha256: LITE_V4_MODEL_SHA256,
             expected_size: LITE_V4_MODEL_SIZE,
         }
-    } else {
+    } else if lower.contains("v3") {
         LiteModelDownloadSpec {
             repo_base: LITE_HF_REPO_BASE,
             filename: LITE_V3_MODEL_FILE,
             sha256: LITE_V3_MODEL_SHA256,
             expected_size: LITE_V3_MODEL_SIZE,
+        }
+    } else {
+        LiteModelDownloadSpec {
+            repo_base: LITE_HF_REPO_BASE,
+            filename: LITE_V6_MODEL_FILE,
+            sha256: LITE_V6_MODEL_SHA256,
+            expected_size: LITE_V6_MODEL_SIZE,
         }
     }
 }
@@ -540,6 +597,12 @@ mod tests {
 
     #[test]
     fn model_candidates_prioritize_requested_version() {
+        let def = model_filename_candidates("syki-lite");
+        assert_eq!(def[0], LITE_V6_MODEL_FILE);
+        let v6 = model_filename_candidates("syki-lite-v6");
+        assert_eq!(v6[0], LITE_V6_MODEL_FILE);
+        let v6_q5 = model_filename_candidates("syki-lite-v6-q5");
+        assert_eq!(v6_q5[0], LITE_V6_Q5_MODEL_FILE);
         let v5 = model_filename_candidates("syki-lite-v5");
         assert_eq!(v5[0], "syki-lite-v5-qwen3-Q4_K_M.gguf");
         let v4 = model_filename_candidates("syki-lite-v4");
@@ -562,6 +625,10 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-c", "2048"]));
         assert!(args.windows(2).any(|w| w == ["-ngl", "0"]));
         assert!(args.contains(&"--skip-chat-parsing".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(args
+            .windows(2)
+            .any(|w| w == ["--chat-template-kwargs", r#"{"enable_thinking":false}"#]));
 
         let diag_model = Path::new("C:/models/syki-diagram-v2-qwen35-0.8b-Q4_K_M.gguf");
         let diag_opts = lite_server_command_options(diag_model);
@@ -571,6 +638,10 @@ mod tests {
             .map(|a| a.to_string_lossy().to_string())
             .collect();
         assert!(diag_args.windows(2).any(|w| w == ["-c", "4096"]));
+        assert!(diag_args.windows(2).any(|w| w == ["--reasoning", "off"]));
+        assert!(diag_args
+            .windows(2)
+            .any(|w| w == ["--chat-template-kwargs", r#"{"enable_thinking":false}"#]));
         assert!(diag_args
             .windows(2)
             .any(|w| w == ["--alias", "syki-diagram"]));
@@ -578,6 +649,18 @@ mod tests {
 
     #[test]
     fn download_filename_and_status_work() {
+        assert_eq!(
+            resolve_download_spec("syki-lite-v6").filename,
+            LITE_V6_MODEL_FILE
+        );
+        assert_eq!(
+            resolve_download_spec("syki-lite-v6-q5").filename,
+            LITE_V6_Q5_MODEL_FILE
+        );
+        assert_eq!(
+            resolve_download_spec("syki-lite").filename,
+            LITE_V6_MODEL_FILE
+        );
         assert_eq!(
             resolve_download_spec("syki-lite-v5").filename,
             "syki-lite-v5-qwen3-Q4_K_M.gguf"
@@ -594,6 +677,7 @@ mod tests {
         assert!(st.get("runtimeInstalled").is_some());
         assert!(st.get("v3Installed").is_some());
         assert!(st.get("v5Installed").is_some());
+        assert!(st.get("v6Installed").is_some());
     }
 
     #[test]
@@ -753,7 +837,14 @@ mod tests {
 
     #[test]
     fn lite_download_specs_have_valid_pinned_sha256_digests() {
-        for model in ["syki-lite-v5", "syki-lite-v4", "syki-lite-v3", "syki-lite"] {
+        for model in [
+            "syki-lite-v6",
+            "syki-lite-v6-q5",
+            "syki-lite-v5",
+            "syki-lite-v4",
+            "syki-lite-v3",
+            "syki-lite",
+        ] {
             let spec = resolve_download_spec(model);
             assert!(
                 crate::verified_download::validate_sha256_hex(spec.sha256).is_ok(),
@@ -765,6 +856,14 @@ mod tests {
                 "expected_size must be > 0 for {model}"
             );
         }
+        assert_eq!(
+            resolve_download_spec("syki-lite-v6").filename,
+            LITE_V6_MODEL_FILE
+        );
+        assert_eq!(
+            resolve_download_spec("syki-lite-v6-q5").filename,
+            LITE_V6_Q5_MODEL_FILE
+        );
         assert_eq!(
             resolve_download_spec("syki-lite-v5").filename,
             LITE_V5_MODEL_FILE
