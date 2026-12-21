@@ -1564,6 +1564,7 @@
     settings: [
       'js/settings_compact.js?v=1.0.1',
       'js/model_lifecycle.js?v=1.0.0',
+      'js/local_model_controller.js?v=1.0.0',
       'js/voice_profiles.js?v=1.0.1',
       'js/speech_settings.js?v=1.0.1',
       'js/semantic_settings.js?v=1.0.1',
