@@ -5983,8 +5983,8 @@
       : (ctrl.getLatestMermaid() ? [ctrl.getLatestMermaid()] : []);
     if (blocks.length === 0) {
       clearMermaidFocusIfPending(secondaryAgentPane, null, 0);
-      if (typeof showToast === 'function') {
-        showToast(t('agentNoMermaidFound', 'No Mermaid block found in recent terminal output'));
+      if (typeof showMessage === 'function') {
+        showMessage(t('agentNoMermaidFound', 'No Mermaid block found in recent terminal output'), 3500);
       }
       return;
     }
@@ -15641,7 +15641,7 @@ OUTPUT FORMAT:
         getController: () => agentController,
         ensureController: ensureAgentController,
         openAgentPane,
-        showToast: (msg, ms) => { if (typeof showMessage === 'function') showMessage(msg, ms || 3500); },
+        showToast: (msg, ms, opts) => { if (typeof showMessage === 'function') showMessage(msg, ms || 3500, opts); },
         getActiveTab,
         getTab,
         getTabs: () => tabs,
@@ -19591,7 +19591,7 @@ OUTPUT FORMAT:
     if (!window.backend || !window.backend.processDroppedMedia) {
       const allRejected = rejected.concat(items.map((it) => it.file));
       if (allRejected.length === 1) {
-        showMessage(t('dropNotTextFile', { name: allRejected[0].name }), 4000);
+        showMessage(t('dropNotTextFile', { name: allRejected[0].name }), 4000, { important: true });
       } else if (allRejected.length > 1) {
         showMessage(t('dropNotTextFileMany', { count: allRejected.length }), 4000, { important: true });
       }
@@ -19773,7 +19773,7 @@ OUTPUT FORMAT:
       if (mediaBatch.length > 0) {
         openDroppedMediaBatch(mediaBatch, rejectedNonText); // in the background: the text files above are already open
       } else if (rejectedNonText.length === 1) {
-        showMessage(t('dropNotTextFile', { name: rejectedNonText[0].name }), 4000);
+        showMessage(t('dropNotTextFile', { name: rejectedNonText[0].name }), 4000, { important: true });
       } else if (rejectedNonText.length > 1) {
         showMessage(t('dropNotTextFileMany', { count: rejectedNonText.length }), 4000, { important: true });
       }
