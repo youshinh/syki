@@ -686,9 +686,9 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
   const headerMatch = indexHtml.match(/<div id="header-actions">([\s\S]*?)<\/div>\s*<\/header>/);
   assert.ok(headerMatch, '#header-actions block exists in index.html');
-  const header = doc.register(doc.makeEl('header', 'header'));
-  const title = doc.register(doc.makeEl('div', 'header-title'));
-  const toolbar = doc.register(doc.makeEl('div', 'header-actions'));
+  const header = doc.register(doc.createNode('header', 'header'));
+  const title = doc.register(doc.createNode('div', 'header-title'));
+  const toolbar = doc.register(doc.createNode('div', 'header-actions'));
   header.appendChild(title);
   header.appendChild(toolbar);
 
@@ -701,9 +701,9 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
     const clsMatch = attrs.match(/\bclass="([^"]+)"/);
     const titleMatch = attrs.match(/\btitle="([^"]+)"/);
     if (tag === 'div' && clsMatch && clsMatch[1].includes('header-divider')) {
-      toolbar.appendChild(doc.makeEl('div', '', { className: clsMatch[1] }));
+      toolbar.appendChild(doc.createNode('div', '', { className: clsMatch[1] }));
     } else if (tag === 'button' && idMatch) {
-      const btn = doc.makeEl('button', idMatch[1], {
+      const btn = doc.createNode('button', idMatch[1], {
         className: clsMatch ? clsMatch[1] : '',
         title: titleMatch ? titleMatch[1] : idMatch[1]
       });
@@ -741,16 +741,16 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   const ctxHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'context-menu.html'), 'utf8');
   const ctxMatch = ctxHtml.match(/<div id="context-menu"[^>]*>([\s\S]*?)<\/div>\s*<!-- Context Submenu/);
   assert.ok(ctxMatch, '#context-menu block exists in partials/context-menu.html');
-  const menu = doc.register(doc.makeEl('div', 'context-menu'));
+  const menu = doc.register(doc.createNode('div', 'context-menu'));
   const ctxTokenRe = /<div class="([^"]*)"(?:\s+id="([^"]+)")?[^>]*>/g;
   let cm;
   while ((cm = ctxTokenRe.exec(ctxMatch[1])) !== null) {
     const cls = cm[1];
     const id = cm[2] || '';
     if (cls.includes('menu-divider')) {
-      menu.appendChild(doc.makeEl('div', '', { className: cls }));
+      menu.appendChild(doc.createNode('div', '', { className: cls }));
     } else if (cls.includes('menu-item') && id) {
-      const item = doc.makeEl('div', id, { className: cls });
+      const item = doc.createNode('div', id, { className: cls });
       menu.appendChild(item);
       doc.register(item);
     }
