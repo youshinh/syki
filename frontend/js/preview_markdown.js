@@ -578,6 +578,63 @@
       return isAsciiPunct(code) || isUnicodePunct(String.fromCharCode(code));
     };
 
+    function hasLaterClosingCandidate(src, fromPos, posMax, marker, minLen) {
+      let pos = fromPos;
+      while (pos < posMax) {
+        const ch = src.charCodeAt(pos);
+        if (ch === 0x5C && pos + 1 < posMax) {
+          pos += 2;
+          continue;
+        }
+        if (ch === 0x60) {
+          let tickEnd = pos;
+          while (tickEnd < posMax && src.charCodeAt(tickEnd) === 0x60) {
+            tickEnd++;
+          }
+          const tickLen = tickEnd - pos;
+          let scan = tickEnd;
+          let closedAt = -1;
+          while (scan < posMax) {
+            if (src.charCodeAt(scan) === 0x60) {
+              let closeEnd = scan;
+              while (closeEnd < posMax && src.charCodeAt(closeEnd) === 0x60) {
+                closeEnd++;
+              }
+              if (closeEnd - scan === tickLen) {
+                closedAt = closeEnd;
+                break;
+              }
+              scan = closeEnd;
+            } else {
+              scan++;
+            }
+          }
+          pos = closedAt !== -1 ? closedAt : tickEnd;
+          continue;
+        }
+        if (ch === marker) {
+          let runEnd = pos;
+          while (runEnd < posMax && src.charCodeAt(runEnd) === marker) {
+            runEnd++;
+          }
+          const runLen = runEnd - pos;
+          if (runLen >= minLen && pos > fromPos) {
+            const prevCode = src.charCodeAt(pos - 1);
+            const prevIsSpace = isSpace(prevCode) || prevCode === 0x0A || prevCode === 0x0D;
+            const nextCode = runEnd < posMax ? src.charCodeAt(runEnd) : 0x20;
+            const underscoreMidWord = marker === 0x5F && isAsciiWordCode(nextCode);
+            if (!prevIsSpace && !isOpeningPunct(prevCode) && !underscoreMidWord) {
+              return true;
+            }
+          }
+          pos = runEnd;
+          continue;
+        }
+        pos++;
+      }
+      return false;
+    }
+
     proto.scanDelims = function (start, canSplitWord) {
       const res = origScanDelims.call(this, start, canSplitWord);
       if (!res || res.length <= 0) return res;
@@ -638,7 +695,12 @@
           // clear it when closing an active opener so asymmetric runs like `あ**「テスト」*い`
           // pair cleanly, while keeping `「テスト」**強調**` (where unmatchedOpen === 0) and inner
           // openers after terminal punctuation like `。` working as openers.
-          if (origCanOpen && unmatchedOpen > 0 && isClosingPunct(lastChar)) {
+          if (
+            origCanOpen &&
+            unmatchedOpen > 0 &&
+            isClosingPunct(lastChar) &&
+            !hasLaterClosingCandidate(this.src, nextPos, this.posMax, marker, res.length)
+          ) {
             res.can_open = false;
           }
         }

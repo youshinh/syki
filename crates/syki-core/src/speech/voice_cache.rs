@@ -77,14 +77,30 @@ pub fn format_byte_size(bytes: u64) -> String {
     }
 }
 
-/// Formats a cache entry timestamp from its filename (`voice-YYYYMMDD-HHMMSS...` or
-/// `YYYY-MM-DD-HHMMSS...`), falling back to file modification time or current local time.
+fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let bytes = s.as_bytes();
+    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
+    {
+        Some(&s[prefix.len()..])
+    } else {
+        None
+    }
+}
+
+/// Formats a cache entry timestamp from its filename (`voice-YYYYMMDD-HHMMSS...`,
+/// `meeting-YYYYMMDD-HHMMSS...`, `meeting-seg-YYYYMMDD-HHMMSS...`, or `YYYY-MM-DD-HHMMSS...`),
+/// falling back to file modification time or current local time.
 pub fn format_cache_timestamp(name: &str, meta: Option<&std::fs::Metadata>) -> String {
-    if let Some(rest) = name.strip_prefix("voice-") {
-        if rest.len() >= 15 && rest.as_bytes()[8] == b'-' {
-            let d = &rest[0..8];
-            let t = &rest[9..15];
-            if d.bytes().all(|b| b.is_ascii_digit()) && t.bytes().all(|b| b.is_ascii_digit()) {
+    for prefix in ["voice-", "meeting-seg-", "meeting-"] {
+        if let Some(rest) = strip_ascii_prefix_ignore_case(name, prefix) {
+            let bytes = rest.as_bytes();
+            if bytes.len() >= 15
+                && bytes[8] == b'-'
+                && bytes[0..8].iter().all(|b| b.is_ascii_digit())
+                && bytes[9..15].iter().all(|b| b.is_ascii_digit())
+            {
+                let d = &rest[0..8];
+                let t = &rest[9..15];
                 return format!(
                     "{}/{}/{} {}:{}:{}",
                     &d[0..4],
@@ -202,13 +218,20 @@ pub fn list_voice_caches(data_dir: &Path, extra_subdirs: &[(&str, &str)]) -> Vec
             let timestamp = format_cache_timestamp(&filename, meta.as_ref());
             let size_str = format_byte_size(size_bytes);
             let kept = p.with_extension("kept").exists();
+            let entry_kind = if kind == "voice"
+                && strip_ascii_prefix_ignore_case(&filename, "meeting-").is_some()
+            {
+                "meeting"
+            } else {
+                kind
+            };
             out.push(VoiceCacheEntry {
                 path: p.to_string_lossy().into_owned(),
                 filename,
                 timestamp,
                 size_str,
                 size_bytes,
-                kind: kind.to_string(),
+                kind: entry_kind.to_string(),
                 kept,
             });
         }
@@ -455,5 +478,131 @@ mod tests {
                 & 0o777,
             0o600
         );
+    }
+
+    #[test]
+    fn format_cache_timestamp_parses_voice_meeting_legacy_and_fallbacks() {
+        assert_eq!(
+            format_cache_timestamp("voice-20261215-093045-123.wav", None),
+            "2026/12/15 09:30:45"
+        );
+        assert_eq!(
+            format_cache_timestamp("meeting-20261215-093045.wav", None),
+            "2026/12/15 09:30:45"
+        );
+        assert_eq!(
+            format_cache_timestamp("meeting-seg-20261215-093045-123.wav", None),
+            "2026/12/15 09:30:45"
+        );
+        assert_eq!(
+            format_cache_timestamp("MEETING-20261215-093045.wav", None),
+            "2026/12/15 09:30:45"
+        );
+        assert_eq!(
+            format_cache_timestamp("Meeting-Seg-20261215-093045-999.wav", None),
+            "2026/12/15 09:30:45"
+        );
+        assert_eq!(
+            format_cache_timestamp("2026-12-20-101500.wav", None),
+            "2026/12/20 10:15:00"
+        );
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("fallback.wav");
+        std::fs::write(&file, b"RIFF1234WAVE").unwrap();
+        let meta = std::fs::metadata(&file).unwrap();
+        let expected_mtime: chrono::DateTime<Local> = meta.modified().unwrap().into();
+        let expected_mtime_str = expected_mtime.format("%Y/%m/%d %H:%M:%S").to_string();
+
+        // Prefixed non-meeting name and malformed meeting timestamps must fall back to mtime.
+        for name in [
+            "my-meeting-20261215-093045.wav",
+            "meeting-bad.wav",
+            "meeting-seg-20261215-bad.wav",
+            "meeting-20261215_093045.wav",
+            "meeting-あいうえお-123456.wav",
+        ] {
+            assert_eq!(
+                format_cache_timestamp(name, Some(&meta)),
+                expected_mtime_str,
+                "expected mtime fallback for {name}"
+            );
+        }
+
+        // Without metadata, malformed timestamps fall back to Local::now() format.
+        let now_fallback = format_cache_timestamp("meeting-bad.wav", None);
+        assert_eq!(now_fallback.len(), 19);
+        assert_eq!(&now_fallback[4..5], "/");
+        assert_eq!(&now_fallback[7..8], "/");
+        assert_eq!(&now_fallback[10..11], " ");
+        assert_eq!(&now_fallback[13..14], ":");
+        assert_eq!(&now_fallback[16..17], ":");
+    }
+
+    #[test]
+    fn list_voice_caches_classifies_flat_meeting_files_and_preserves_other_kinds() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = voice_cache_dir(dir.path());
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let files = [
+            (
+                "meeting-20261215-093045.wav",
+                "meeting",
+                Some("2026/12/15 09:30:45"),
+            ),
+            (
+                "meeting-seg-20261215-093500-123.wav",
+                "meeting",
+                Some("2026/12/15 09:35:00"),
+            ),
+            (
+                "MEETING-20261215-094000.wav",
+                "meeting",
+                Some("2026/12/15 09:40:00"),
+            ),
+            (
+                "voice-20261215-092000-456.wav",
+                "voice",
+                Some("2026/12/15 09:20:00"),
+            ),
+            ("my-meeting-20261215-091000.wav", "voice", None),
+        ];
+        for (name, _, _) in &files {
+            std::fs::write(cache_dir.join(name), b"RIFF1234WAVE").unwrap();
+        }
+
+        let legacy_dir = cache_dir.join("meetings");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        std::fs::write(legacy_dir.join("2026-12-15-090500.wav"), b"RIFF1234WAVE").unwrap();
+
+        // Without extra_subdirs (macOS style), flat meeting-* files are still classified as meeting.
+        let flat_only = list_voice_caches(dir.path(), &[]);
+        assert_eq!(flat_only.len(), files.len());
+        for (name, expected_kind, expected_ts) in &files {
+            let entry = flat_only
+                .iter()
+                .find(|e| e.filename == *name)
+                .unwrap_or_else(|| panic!("missing entry {name}"));
+            assert_eq!(entry.kind, *expected_kind, "wrong kind for {name}");
+            if let Some(ts) = expected_ts {
+                assert_eq!(entry.timestamp, *ts, "wrong timestamp for {name}");
+            }
+        }
+
+        // With Windows extra_subdirs, legacy meetings/ files are also included as meeting.
+        let with_legacy = list_voice_caches(dir.path(), &[("meetings", "meeting")]);
+        assert_eq!(with_legacy.len(), files.len() + 1);
+        let legacy = with_legacy
+            .iter()
+            .find(|e| e.filename == "2026-12-15-090500.wav")
+            .expect("missing legacy meeting entry");
+        assert_eq!(legacy.kind, "meeting");
+        assert_eq!(legacy.timestamp, "2026/12/15 09:05:00");
+
+        // Entries are sorted newest-first by timestamp.
+        assert!(with_legacy
+            .windows(2)
+            .all(|w| w[0].timestamp >= w[1].timestamp));
     }
 }

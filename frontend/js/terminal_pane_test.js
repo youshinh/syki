@@ -4420,6 +4420,115 @@ function makeMockEnv() {
     console.log('PASS: sendToSession failure transitions loop to failed and notifies listeners');
   }
 
+  // Test: workspace bridge error toasts route through showMessage with { important: true },
+  // non-error hints stay non-important, and cfg.showToast fallback preserves opts forwarding
+  {
+    const makeBridgeHarness = ({ withShowMessage = true, withShowToast = true, hasRunning = true } = {}) => {
+      const showMessageCalls = [];
+      const showToastCalls = [];
+      const btns = {};
+      const ids = [
+        'agent-ctx-admin-shell',
+        'ctx-harness-start',
+        'ctx-session-dispatch',
+        'ctx-session-continue-existing',
+        'ctx-session-continue-new',
+        'ctx-session-review'
+      ];
+      for (const id of ids) {
+        btns[id] = { id, onclick: null, classList: { toggle() {}, add() {}, remove() {} } };
+      }
+      const fakeDoc = {
+        documentElement: { lang: 'en' },
+        getElementById: (id) => btns[id] || null,
+        addEventListener() {}
+      };
+      const fakeEd = { value: '## [ ] Fix bug\n- Criteria:\n  - pass\n---', selectionStart: 0, selectionEnd: 14, scrollTop: 0 };
+      let loopMode = 'throw';
+      const ctrl = {
+        hasRunningSession: () => hasRunning,
+        startLoop: async () => {
+          if (loopMode === 'failed_status') return { phase: 'failed', statusText: 'Loop failed status' };
+          throw new Error('boom-loop');
+        },
+        getActiveSession: () => null,
+        getSessionsMeta: () => [],
+        resolvePreferredAgentPreset: async () => 'cc',
+        ensureAvailablePresets: async () => ['cc', 'codex'],
+        startSession: async () => { throw new Error('boom-session'); }
+      };
+      const cfg = {
+        doc: fakeDoc,
+        win: { backend: {} },
+        editorEl: fakeEd,
+        agentTabContextMenu: { classList: { add() {}, remove() {} } },
+        getController: () => ctrl,
+        ensureController: () => ctrl,
+        getActiveTab: () => ({ id: 'tab-1', path: '', content: fakeEd.value }),
+        getLanguage: () => 'en',
+        t: (key, fallback, params) => {
+          const p = (fallback && typeof fallback === 'object') ? fallback : params;
+          const base = (typeof fallback === 'string') ? fallback : key;
+          return p && p.err ? `${key}:${p.err}` : base;
+        },
+        hideAllContextMenus: () => {}
+      };
+      if (withShowMessage) cfg.showMessage = (msg, ms, opts) => showMessageCalls.push({ msg, ms, opts });
+      if (withShowToast) cfg.showToast = (msg, ms, opts) => showToastCalls.push({ msg, ms, opts });
+
+      TP.createWorkspaceBridge(cfg);
+      return { btns, fakeEd, showMessageCalls, showToastCalls, setLoopMode: (m) => { loopMode = m; } };
+    };
+
+    // 1. Both showMessage and showToast provided (production app.js shape):
+    //    showMessage wins, all error paths pass { important: true }, hints stay non-important.
+    const h = makeBridgeHarness({ withShowMessage: true, withShowToast: true, hasRunning: true });
+
+    await h.btns['agent-ctx-admin-shell'].onclick();
+    assert.strictEqual(h.showMessageCalls.length, 1, 'handleContextStartError must route to showMessage even when showToast is present');
+    assert.strictEqual(h.showToastCalls.length, 0, 'showMessage must take precedence over showToast');
+    assert.strictEqual(h.showMessageCalls[0].ms, 4500);
+    assert.deepStrictEqual(h.showMessageCalls[0].opts, { important: true });
+
+    // Six context-menu error paths
+    h.setLoopMode('failed_status');
+    await h.btns['ctx-harness-start'].onclick();
+    h.setLoopMode('throw');
+    await h.btns['ctx-harness-start'].onclick();
+    await h.btns['ctx-session-dispatch'].onclick();
+    await h.btns['ctx-session-continue-existing'].onclick();
+    await h.btns['ctx-session-continue-new'].onclick();
+    await h.btns['ctx-session-review'].onclick();
+
+    assert.strictEqual(h.showMessageCalls.length, 7, 'all six context-menu error paths must call showMessage');
+    for (let i = 1; i < 7; i++) {
+      assert.strictEqual(h.showMessageCalls[i].ms, 5000, `error call ${i} must use 5000ms duration`);
+      assert.deepStrictEqual(h.showMessageCalls[i].opts, { important: true }, `error call ${i} must pass { important: true }`);
+    }
+
+    // Non-error hints must stay non-important
+    h.fakeEd.value = '';
+    h.fakeEd.selectionStart = 0;
+    h.fakeEd.selectionEnd = 0;
+    await h.btns['ctx-harness-start'].onclick();
+    await h.btns['ctx-session-dispatch'].onclick();
+    assert.strictEqual(h.showMessageCalls.length, 9, 'both non-error hints must call showMessage');
+    assert.strictEqual(Boolean(h.showMessageCalls[7].opts && h.showMessageCalls[7].opts.important), false, 'agentHarnessNoTask must stay non-important');
+    assert.strictEqual(Boolean(h.showMessageCalls[8].opts && h.showMessageCalls[8].opts.important), false, 'agentDispatchNoText must stay non-important');
+
+    // 2. Fallback when only cfg.showToast is provided (no cfg.showMessage):
+    //    handleContextStartError (no active session, no launcher) and context-menu errors still forward { important: true }.
+    const fallbackH = makeBridgeHarness({ withShowMessage: false, withShowToast: true, hasRunning: false });
+    await fallbackH.btns['agent-ctx-admin-shell'].onclick();
+    await fallbackH.btns['ctx-harness-start'].onclick();
+    assert.strictEqual(fallbackH.showToastCalls.length, 2, 'toast() must fall back to cfg.showToast when cfg.showMessage is absent');
+    assert.deepStrictEqual(fallbackH.showToastCalls[0].opts, { important: true }, 'handleContextStartError fallback must forward { important: true }');
+    assert.deepStrictEqual(fallbackH.showToastCalls[1].opts, { important: true }, 'context-menu error fallback must forward { important: true }');
+
+    passed++;
+    console.log('PASS: workspace bridge error toasts pass { important: true }, hints stay non-important, and showToast fallback forwards opts');
+  }
+
   console.log('\n' + passed + ' passed, 0 failed');
 })().catch((e) => {
   console.error(e);
