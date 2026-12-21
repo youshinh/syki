@@ -578,6 +578,14 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
   background: var(--accent-hover);
   color: var(--text-on-accent-hover);
 }
+.btn-primary:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.btn-primary:disabled:hover {
+  background: var(--accent-color);
+  color: var(--text-on-accent);
+}
 
 .btn-secondary {
   background: var(--bg-btn);
@@ -1174,6 +1182,39 @@ details.settings-section:not([open]) > summary .settings-section-header { margin
 .print-switch-row > input[type="checkbox"]:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
+}
+.print-hint {
+  grid-column: 1 / -1;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.print-meta {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.print-summary {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.print-scope-note {
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.print-footer {
+  justify-content: flex-start;
+}
+.print-spacer {
+  flex: 1;
+}
+@media (max-width: 760px) {
+  .print-body { flex-direction: column; }
+  .print-side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--border-color); max-height: 40%; }
 }
 
 /* Domain-split modal & overlay rules (extracted from style.css) */

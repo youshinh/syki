@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -17,6 +18,41 @@ const MAX_FFMPEG_DIR_ATTEMPTS: usize = 32;
 pub const DEFAULT_LOCAL_STT_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_FFMPEG_TIMEOUT_SECS: u64 = 30;
 const SUBPROCESS_POLL_INTERVAL: Duration = Duration::from_millis(25);
+
+/// Reusable process-wide locks and sequence counter shared by platform speech runtimes.
+pub struct SpeechRuntimeLocks {
+    active_install_req_id: OnceLock<Mutex<Option<String>>>,
+    local_stt_lock: OnceLock<Mutex<()>>,
+    temp_audio_seq: AtomicU64,
+}
+
+impl SpeechRuntimeLocks {
+    pub const fn new() -> Self {
+        Self {
+            active_install_req_id: OnceLock::new(),
+            local_stt_lock: OnceLock::new(),
+            temp_audio_seq: AtomicU64::new(0),
+        }
+    }
+
+    pub fn active_install_req_id(&self) -> &Mutex<Option<String>> {
+        self.active_install_req_id.get_or_init(|| Mutex::new(None))
+    }
+
+    pub fn local_stt_lock(&self) -> &Mutex<()> {
+        self.local_stt_lock.get_or_init(|| Mutex::new(()))
+    }
+
+    pub fn next_temp_audio_seq(&self) -> u64 {
+        self.temp_audio_seq.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+impl Default for SpeechRuntimeLocks {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -645,5 +681,23 @@ mod tests {
             !out_path.parent().unwrap().exists(),
             "isolated ffmpeg work dir must be removed on failure"
         );
+    }
+
+    #[test]
+    fn speech_runtime_locks_provides_independent_locks_and_monotonic_seq() {
+        let locks = SpeechRuntimeLocks::new();
+        {
+            let mut active = locks.active_install_req_id().lock().unwrap();
+            assert!(active.is_none());
+            *active = Some("req-1".to_string());
+        }
+        assert_eq!(
+            locks.active_install_req_id().lock().unwrap().as_deref(),
+            Some("req-1")
+        );
+        let _stt_guard = locks.local_stt_lock().lock().unwrap();
+        assert!(locks.local_stt_lock().try_lock().is_err());
+        assert_eq!(locks.next_temp_audio_seq(), 0);
+        assert_eq!(locks.next_temp_audio_seq(), 1);
     }
 }
