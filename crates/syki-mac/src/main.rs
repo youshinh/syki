@@ -469,7 +469,20 @@ mod mac {
 
     impl MacCoreState {
         fn new(env: RuntimeEnv, proxy: Option<EventLoopProxy<UserEvent>>) -> Self {
-            let _ = std::fs::create_dir_all(&env.data_dir);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+                let _ = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&env.data_dir);
+                let _ =
+                    std::fs::set_permissions(&env.data_dir, std::fs::Permissions::from_mode(0o700));
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = std::fs::create_dir_all(&env.data_dir);
+            }
             let config = JsonConfigStore::new(env.data_dir.join("config.json"));
             let session = SessionStore::new(env.data_dir.join("session.json"));
             Self {

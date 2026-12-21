@@ -222,6 +222,18 @@ pub fn write_atomic_bytes(path: &std::path::Path, data: &[u8]) -> Result<(), Sto
     write_atomic_bytes_with_options(path, data, true, true, None)
 }
 
+/// Writes `data` to `path` atomically (including `sync_all()`), creating the
+/// temporary file with the specified Unix permission bits (e.g. `0o600`) at
+/// open time and failing closed if permission enforcement fails.
+#[cfg(unix)]
+pub fn write_atomic_bytes_mode(
+    path: &std::path::Path,
+    data: &[u8],
+    unix_mode: u32,
+) -> Result<(), StorageError> {
+    write_atomic_bytes_with_options(path, data, true, true, Some(unix_mode))
+}
+
 /// Writes `data` to `path` atomically without calling `file.sync_all()`:
 /// temp file, write, close, rename.
 ///
@@ -425,6 +437,44 @@ mod tests {
             |blocked| write_atomic_bytes_nosync(blocked, b"data"),
             "failed nosync write must clean its temp file",
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_bytes_mode_enforces_0600_permissions_and_syncs() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let target = dir.path().join("config.json");
+
+        reset_sync_all_count();
+        write_atomic_bytes_mode(&target, br#"{"apiKey":"secret"}"#, 0o600)
+            .expect("atomic synced 0600 write");
+        assert_eq!(
+            sync_all_count(),
+            1,
+            "write_atomic_bytes_mode must preserve sync_all() durability"
+        );
+
+        let meta = std::fs::symlink_metadata(&target).expect("stat target");
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read(&target).expect("read back"),
+            br#"{"apiKey":"secret"}"#
+        );
+
+        // Replacing a pre-existing permissive file must atomically tighten its mode to 0600.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen permissions");
+        write_atomic_bytes_mode(&target, br#"{"apiKey":"rotated"}"#, 0o600)
+            .expect("overwrite with 0600");
+        let updated_meta = std::fs::symlink_metadata(&target).expect("stat updated target");
+        assert_eq!(updated_meta.permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::read(&target).expect("read updated"),
+            br#"{"apiKey":"rotated"}"#
+        );
+        assert_no_syki_tmp_leftovers(dir.path(), "temp files must not survive");
     }
 
     #[cfg(unix)]
