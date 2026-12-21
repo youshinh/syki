@@ -6,11 +6,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
 use crate::speech::temp_file::TempFileGuard;
+
+static FFMPEG_WORK_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_FFMPEG_DIR_ATTEMPTS: usize = 32;
 
 pub const DEFAULT_LOCAL_STT_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_FFMPEG_TIMEOUT_SECS: u64 = 30;
@@ -279,6 +282,62 @@ pub fn run_command_with_timeout(
     })
 }
 
+fn create_isolated_ffmpeg_work_dir() -> Result<PathBuf, String> {
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    for _ in 0..MAX_FFMPEG_DIR_ATTEMPTS {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = FFMPEG_WORK_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = base.join(format!("syki-ffmpeg-{pid}-{nanos}-{seq}"));
+
+        let create_res = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(&dir)
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir(&dir)
+            }
+        };
+
+        match create_res {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(err) =
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(err.to_string());
+                    }
+                    match std::fs::symlink_metadata(&dir) {
+                        Ok(meta)
+                            if !meta.file_type().is_symlink()
+                                && meta.is_dir()
+                                && (meta.permissions().mode() & 0o077) == 0 => {}
+                        _ => {
+                            let _ = std::fs::remove_dir_all(&dir);
+                            return Err(
+                                "failed to verify private ffmpeg temp directory".to_string()
+                            );
+                        }
+                    }
+                }
+                return Ok(dir);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    }
+    Err("failed to create isolated ffmpeg temporary directory".to_string())
+}
+
 /// Ensures `audio_path` is a RIFF/WAVE file, transcoding via `ffmpeg_bin` to 16kHz mono PCM16
 /// if needed. Returns `(effective_path, optional_temp_guard, wav_ready)`.
 pub fn ensure_wav_input_if_needed(
@@ -301,28 +360,40 @@ pub fn ensure_wav_input_if_needed(
     let Some(ffmpeg_path) = ffmpeg_bin else {
         return (audio_path.to_path_buf(), None, false);
     };
-    let tmp_wav = audio_path.with_extension("tmp16k.wav");
-    let tmp_guard = TempFileGuard::new(tmp_wav.clone());
+    let Ok(work_dir) = create_isolated_ffmpeg_work_dir() else {
+        return (audio_path.to_path_buf(), None, false);
+    };
+    let tmp_wav = work_dir.join("input16k.wav");
+    let tmp_guard = TempFileGuard::with_cleanup_dir(tmp_wav.clone(), work_dir);
     let mut cmd = Command::new(ffmpeg_path);
-    cmd.args([
-        "-loglevel",
-        "error",
-        "-y",
-        "-i",
-        &audio_path.to_string_lossy(),
-        "-vn",
-        "-ar",
-        "16000",
-        "-ac",
-        "1",
-        "-c:a",
-        "pcm_s16le",
-        &tmp_wav.to_string_lossy(),
-    ]);
+    cmd.arg("-loglevel")
+        .arg("error")
+        .arg("-i")
+        .arg(audio_path)
+        .arg("-vn")
+        .arg("-ar")
+        .arg("16000")
+        .arg("-ac")
+        .arg("1")
+        .arg("-c:a")
+        .arg("pcm_s16le")
+        .arg(&tmp_wav);
     let ok = run_command_with_timeout(&mut cmd, timeout, "ffmpeg")
         .map(|out| out.status.success())
         .unwrap_or(false);
-    if ok && tmp_wav.is_file() {
+    let output_valid = ok
+        && std::fs::symlink_metadata(&tmp_wav)
+            .map(|m| !m.file_type().is_symlink() && m.is_file())
+            .unwrap_or(false);
+    if output_valid {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if std::fs::set_permissions(&tmp_wav, std::fs::Permissions::from_mode(0o600)).is_err() {
+                drop(tmp_guard);
+                return (audio_path.to_path_buf(), None, false);
+            }
+        }
         (tmp_wav, Some(tmp_guard), true)
     } else {
         drop(tmp_guard);
@@ -501,6 +572,115 @@ mod tests {
         assert_eq!(out_path2, webm);
         assert!(guard2.is_none());
         assert!(!ready2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_wav_input_isolates_output_from_predictable_sibling_symlink_and_enforces_permissions()
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_guard = crate::speech::voice_cache::save_audio_bytes_to_temp(
+            dir.path(),
+            b"OggS_MARKER_AUDIO_BYTES",
+            "audio/ogg",
+        )
+        .unwrap();
+
+        let canary_path = dir.path().join("canary.txt");
+        std::fs::write(&canary_path, "ORIGINAL_CANARY_CONTENT").unwrap();
+        let predictable_wav = src_guard.path().with_extension("tmp16k.wav");
+        std::os::unix::fs::symlink(&canary_path, &predictable_wav).unwrap();
+
+        let args_log = dir.path().join("ffmpeg-args.txt");
+        let stub_ffmpeg = dir.path().join("stub-ffmpeg.sh");
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\nfor last; do true; done\nprintf 'RIFF0000WAVEfmt ' > \"$last\"\n",
+            args_log.display()
+        );
+        std::fs::write(&stub_ffmpeg, script).unwrap();
+        std::fs::set_permissions(&stub_ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let (out_path, out_dir) = {
+            let (out_path, guard, ready) = ensure_wav_input_if_needed(
+                src_guard.path(),
+                Some(&stub_ffmpeg),
+                Duration::from_secs(5),
+            );
+            assert!(ready, "stub ffmpeg transcode should succeed");
+            let guard = guard.expect("transcoded wav must return TempFileGuard");
+            assert_eq!(guard.path(), out_path.as_path());
+            assert_ne!(out_path, predictable_wav);
+
+            let out_dir = out_path.parent().unwrap().to_path_buf();
+            let dir_mode = std::fs::symlink_metadata(&out_dir)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = std::fs::symlink_metadata(&out_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700, "ffmpeg work dir must be 0700");
+            assert_eq!(file_mode, 0o600, "transcoded wav must be 0600");
+
+            let logged_args = std::fs::read_to_string(&args_log).unwrap();
+            assert!(
+                !logged_args.lines().any(|line| line == "-y"),
+                "ffmpeg must not be invoked with -y"
+            );
+
+            (out_path, out_dir)
+        };
+
+        assert_eq!(
+            std::fs::read_to_string(&canary_path).unwrap(),
+            "ORIGINAL_CANARY_CONTENT",
+            "pre-existing sibling symlink target must not be overwritten"
+        );
+        assert!(!out_path.exists(), "transcoded wav must be deleted on drop");
+        assert!(
+            !out_dir.exists(),
+            "isolated ffmpeg work dir must be deleted on drop"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_wav_input_cleans_up_isolated_dir_on_ffmpeg_failure() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("clip.ogg");
+        std::fs::write(&src, b"OggS_FAIL_CASE").unwrap();
+
+        let recorded_out = dir.path().join("recorded-out.txt");
+        let failing_ffmpeg = dir.path().join("failing-ffmpeg.sh");
+        let script = format!(
+            "#!/bin/sh\nfor last; do true; done\nprintf '%s' \"$last\" > \"{}\"\nprintf 'partial' > \"$last\"\nexit 1\n",
+            recorded_out.display()
+        );
+        std::fs::write(&failing_ffmpeg, script).unwrap();
+        std::fs::set_permissions(&failing_ffmpeg, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let (resolved, guard, ready) =
+            ensure_wav_input_if_needed(&src, Some(&failing_ffmpeg), Duration::from_secs(5));
+        assert_eq!(resolved, src);
+        assert!(guard.is_none());
+        assert!(!ready);
+
+        let out_path = PathBuf::from(std::fs::read_to_string(&recorded_out).unwrap());
+        assert!(
+            !out_path.exists(),
+            "partial transcoded file must be removed on failure"
+        );
+        assert!(
+            !out_path.parent().unwrap().exists(),
+            "isolated ffmpeg work dir must be removed on failure"
+        );
     }
 
     #[test]

@@ -1,13 +1,17 @@
 //! Voice cache directory management, audio MIME sniffing, and path confinement.
 
+use std::io::Write as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 
 use crate::speech::temp_file::TempFileGuard;
 use crate::storage::atomic::write_atomic_bytes;
+#[cfg(unix)]
+use crate::storage::atomic::write_atomic_bytes_mode;
 
 static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -136,15 +140,156 @@ pub fn format_cache_timestamp(name: &str, meta: Option<&std::fs::Metadata>) -> S
     Local::now().format("%Y/%m/%d %H:%M:%S").to_string()
 }
 
-/// Writes decoded audio bytes to a process-unique temporary file guarded by `TempFileGuard`.
-pub fn save_audio_bytes_to_temp(bytes: &[u8], mime_type: &str) -> Result<TempFileGuard, String> {
-    let ext = audio_ext_for_mime(mime_type);
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+const MAX_TEMP_CREATE_ATTEMPTS: usize = 32;
+
+fn validate_private_dir_metadata(dir: &Path, meta: &std::fs::Metadata) -> Result<(), String> {
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing to use symlinked speech temp directory: {}",
+            dir.display()
+        ));
+    }
+    if !meta.is_dir() {
+        return Err(format!(
+            "speech temp path is not a directory: {}",
+            dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let current_uid = unsafe { libc::geteuid() };
+        if meta.uid() != current_uid {
+            return Err(format!(
+                "refusing to use speech temp directory owned by another user: {}",
+                dir.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_private_dir(dir: &Path) -> Result<(), String> {
+    match std::fs::symlink_metadata(dir) {
+        Ok(meta) => {
+            validate_private_dir_metadata(dir, &meta)?;
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let create_res = {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::DirBuilderExt;
+                    std::fs::DirBuilder::new().mode(0o700).create(dir)
+                }
+                #[cfg(not(unix))]
+                {
+                    std::fs::create_dir(dir)
+                }
+            };
+            match create_res {
+                Ok(()) => {}
+                Err(create_err) if create_err.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+                    validate_private_dir_metadata(dir, &meta)?;
+                }
+                Err(create_err) => return Err(create_err.to_string()),
+            }
+        }
+        Err(err) => return Err(err.to_string()),
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+        let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
+        validate_private_dir_metadata(dir, &meta)?;
+        if (meta.permissions().mode() & 0o077) != 0 {
+            return Err(format!(
+                "speech temp directory permissions are not owner-only: {}",
+                dir.display()
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+/// Ensures `speech_dir(data_dir).join("tmp")` exists as a real owner-only (`0o700` on Unix)
+/// directory and rejects symlinks.
+pub fn ensure_private_speech_tmp_dir(data_dir: &Path) -> Result<PathBuf, String> {
+    let speech_root = speech_dir(data_dir);
+    if let Ok(meta) = std::fs::symlink_metadata(&speech_root) {
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing to use symlinked speech directory: {}",
+                speech_root.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(&speech_root).map_err(|e| e.to_string())?;
+    let tmp_dir = speech_root.join("tmp");
+    ensure_private_dir(&tmp_dir)?;
+    Ok(tmp_dir)
+}
+
+/// Exclusively creates a new owner-only (`0o600` on Unix) temporary file inside `dir`,
+/// writes `bytes`, and returns an armed `TempFileGuard`.
+pub fn write_private_temp_file(
+    dir: &Path,
+    prefix: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<TempFileGuard, String> {
+    ensure_private_dir(dir)?;
     let pid = std::process::id();
-    let path = std::env::temp_dir().join(format!("syki-voice-tmp-{pid}-{stamp}-{seq}.{ext}"));
-    write_atomic_bytes(&path, bytes).map_err(|e| e.to_string())?;
-    Ok(TempFileGuard::new(path))
+    for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_AUDIO_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{prefix}-{pid}-{nanos}-{seq}.{ext}"));
+
+        let mut open_opts = std::fs::OpenOptions::new();
+        open_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open_opts.mode(0o600);
+        }
+
+        let mut file = match open_opts.open(&path) {
+            Ok(f) => f,
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        };
+
+        let guard = TempFileGuard::new(path);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|e| e.to_string())?;
+        }
+        file.write_all(bytes).map_err(|e| e.to_string())?;
+        return Ok(guard);
+    }
+
+    Err("failed to allocate unique private temporary audio file".to_string())
+}
+
+/// Writes decoded audio bytes to a process-unique owner-only temporary file inside
+/// `speech_dir(data_dir).join("tmp")`, guarded by `TempFileGuard`.
+pub fn save_audio_bytes_to_temp(
+    data_dir: &Path,
+    bytes: &[u8],
+    mime_type: &str,
+) -> Result<TempFileGuard, String> {
+    let ext = audio_ext_for_mime(mime_type);
+    let tmp_dir = ensure_private_speech_tmp_dir(data_dir)?;
+    write_private_temp_file(&tmp_dir, "syki-voice-tmp", ext, bytes)
 }
 
 /// Writes decoded audio bytes into `voice_cache_dir(data_dir)` atomically.
@@ -155,9 +300,26 @@ pub fn save_audio_bytes_to_cache(
 ) -> Result<PathBuf, String> {
     let ext = audio_ext_for_mime(mime_type);
     let dir = voice_cache_dir(data_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let path = dir.join(format!("voice-{stamp}.{ext}"));
+    #[cfg(unix)]
+    write_atomic_bytes_mode(&path, bytes, 0o600).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
     write_atomic_bytes(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -393,6 +555,131 @@ mod tests {
 
         discard_all_voice_caches(dir.path()).unwrap();
         assert!(!voice_cache_dir(dir.path()).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voice_cache_and_temp_audio_enforce_owner_only_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. Fresh voice-cache/ directory is created 0700 and cached audio is 0600.
+        let saved = save_audio_bytes_to_cache(dir.path(), b"OggS_DUMMY_MARKER", "audio/ogg")
+            .expect("save cached audio");
+        let cache_dir = voice_cache_dir(dir.path());
+        assert_eq!(
+            std::fs::symlink_metadata(&cache_dir)
+                .expect("stat voice-cache dir")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&saved)
+                .expect("stat cached audio")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 2. Pre-existing permissive voice-cache/ (0755) is tightened to 0700 on next write.
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen voice-cache dir");
+        let saved_again = save_audio_bytes_to_cache(dir.path(), b"RIFF1234WAVE", "audio/wav")
+            .expect("save cached audio into existing dir");
+        assert_eq!(
+            std::fs::symlink_metadata(&cache_dir)
+                .expect("stat tightened voice-cache dir")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&saved_again)
+                .expect("stat second cached audio")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 3. Temporary audio file in private speech tmp dir is created 0600.
+        let temp_guard = save_audio_bytes_to_temp(dir.path(), b"OggS_DUMMY_MARKER", "audio/ogg")
+            .expect("save temp audio");
+        assert_eq!(
+            std::fs::symlink_metadata(temp_guard.path())
+                .expect("stat temp audio")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn save_audio_bytes_to_temp_uses_private_speech_tmp_dir_and_cleans_up_on_drop() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = b"OggS_MARKER_AUDIO_BYTES";
+        let expected_tmp_dir = speech_dir(dir.path()).join("tmp");
+
+        let saved_path = {
+            let guard = save_audio_bytes_to_temp(dir.path(), payload, "audio/ogg").unwrap();
+            let path = guard.path().to_path_buf();
+            assert_eq!(path.parent(), Some(expected_tmp_dir.as_path()));
+            assert_eq!(path.extension().and_then(|e| e.to_str()), Some("ogg"));
+            assert_eq!(std::fs::read(&path).unwrap(), payload);
+
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let dir_mode = std::fs::symlink_metadata(&expected_tmp_dir)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                let file_mode = std::fs::symlink_metadata(&path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(dir_mode, 0o700, "speech tmp dir must be owner-only 0700");
+                assert_eq!(
+                    file_mode & 0o077,
+                    0,
+                    "temp audio file must not be group/world readable"
+                );
+                assert_eq!(file_mode, 0o600, "temp audio file must be 0600");
+            }
+
+            path
+        };
+
+        assert!(
+            !saved_path.exists(),
+            "TempFileGuard must remove temp audio file on drop"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ensure_private_speech_tmp_dir_rejects_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("outside");
+        std::fs::create_dir_all(&target).unwrap();
+
+        let speech_root = speech_dir(dir.path());
+        std::fs::create_dir_all(&speech_root).unwrap();
+        std::os::unix::fs::symlink(&target, speech_root.join("tmp")).unwrap();
+
+        let err = save_audio_bytes_to_temp(dir.path(), b"OggS", "audio/ogg").unwrap_err();
+        assert!(
+            err.contains("symlink"),
+            "expected symlink rejection error, got: {err}"
+        );
     }
 
     #[test]

@@ -79,6 +79,12 @@
     return { order: [], hidden: CALM_CONTEXT_MENU_HIDDEN.slice() };
   }
 
+  function defaultLayout(name) {
+    if (name === 'toolbar') return calmToolbarLayout();
+    if (name === 'context') return calmContextMenuLayout();
+    return { order: [], hidden: [] };
+  }
+
   // Per surface: the pristine order (captured before the first change, so "reset" can restore it),
   // the signature of the layout last applied, and whether the DOM currently differs from pristine.
   const state = {
@@ -505,8 +511,9 @@
   }
 
   function reset(name, layout, doc) {
-    layout.order = [];
-    layout.hidden = [];
+    const def = defaultLayout(name);
+    layout.order = def.order;
+    layout.hidden = def.hidden;
     apply(name, layout, doc);
   }
 
@@ -652,6 +659,7 @@
     onToolbarLayoutChange,
     calmContextMenuLayout,
     CALM_CONTEXT_MENU_HIDDEN,
+    defaultLayout,
     syncDividers,
     // exposed for tests
     _apply: apply,

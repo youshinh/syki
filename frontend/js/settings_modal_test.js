@@ -1269,5 +1269,42 @@ function makeAutoDocHarness(config, extra = {}) {
     modal.close();
   }
 
-  console.log('settings_modal_test: 23 passed');
+  // 24. Resetting layout to calm defaults marks modal dirty and Cancel restores prior toolbarLayout and contextMenuLayout
+  {
+    require('./chrome_layout.js');
+    const CL = globalThis.ChromeLayout;
+    const config = {
+      general: {
+        toolbarLayout: { order: ['btn-settings', 'btn-save-file'], hidden: [] },
+        contextMenuLayout: { order: ['ctx-copy', 'ctx-cut'], hidden: [] },
+      },
+      text: {},
+      vision: {},
+    };
+    let snapshot = null;
+    let appliedCount = 0;
+    const { modal } = makeAutoDocHarness(config, {
+      modalOpts: {
+        getSnapshot: () => snapshot,
+        setSnapshot: (s) => { snapshot = s; },
+        applyChromeLayout: () => { appliedCount++; },
+      },
+    });
+
+    modal.open();
+    assert.strictEqual(modal.isDirty(), false, 'clean right after open');
+
+    CL.reset('toolbar', CL.ensureLayout(config, 'toolbar'), { getElementById: () => null });
+    CL.reset('context', CL.ensureLayout(config, 'context'), { getElementById: () => null });
+    assert.deepStrictEqual(config.general.toolbarLayout, CL.calmToolbarLayout());
+    assert.deepStrictEqual(config.general.contextMenuLayout, CL.calmContextMenuLayout());
+    assert.strictEqual(modal.isDirty(), true, 'modal becomes dirty after layout reset');
+
+    modal.cancel();
+    assert.deepStrictEqual(config.general.toolbarLayout, { order: ['btn-settings', 'btn-save-file'], hidden: [] });
+    assert.deepStrictEqual(config.general.contextMenuLayout, { order: ['ctx-copy', 'ctx-cut'], hidden: [] });
+    assert.strictEqual(appliedCount, 1, 'Cancel reapplies restored chrome layout');
+  }
+
+  console.log('settings_modal_test: 24 passed');
 })();

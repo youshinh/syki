@@ -62,10 +62,9 @@ body:not([data-view="side"]) #btn-secondary-sync {
   display: none !important;
 }
 
-/* The printer button sits at the top right of the preview. Hidden unless the markdown preview is
-   shown. print.css prints the preview and nothing else. */
+/* The printer button sits at the top right of the preview. Default display: none lives in boot style.css;
+   preview.css reveals it when the markdown preview is shown. print.css prints the preview and nothing else. */
 .preview-print-btn {
-  display: none;
   position: absolute;
   right: 24px;
   z-index: 7;

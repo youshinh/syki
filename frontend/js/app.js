@@ -303,7 +303,7 @@
   let stripMode = ''; // what the workspace says now: 'left' | 'both' | 'none' (TabStrip.stripsFor); '' before the first draw
   let stripGapMeasured = false; // measureStripGap has run
   function applyCalmToolbarForNewProfile() {
-    if (hasSavedConfig || !window.ChromeLayout || !window.ChromeLayout.calmToolbarLayout) return;
+    if (hasSavedConfig || !window.ChromeLayout || typeof window.ChromeLayout.defaultLayout !== 'function') return;
     try {
       const marked = !!localStorage.getItem(CALM_TOOLBAR_MARK);
       const used = !!(localStorage.getItem('syki_session_v1') || localStorage.getItem('md_notepad_session_v1') || localStorage.getItem('syki_workspace_folder'));
@@ -313,10 +313,8 @@
       return; // no storage to tell a new profile from an old one: keep the toolbar as it always was
     }
     if (!config.general) config.general = {};
-    config.general.toolbarLayout = window.ChromeLayout.calmToolbarLayout();
-    if (typeof window.ChromeLayout.calmContextMenuLayout === 'function') {
-      config.general.contextMenuLayout = window.ChromeLayout.calmContextMenuLayout();
-    }
+    config.general.toolbarLayout = window.ChromeLayout.defaultLayout('toolbar');
+    config.general.contextMenuLayout = window.ChromeLayout.defaultLayout('context');
     calmToolbarApplied = true;
   }
 
@@ -1482,11 +1480,15 @@
   }
 
   function loadStylesheet(href, before) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = href;
-      link.onload = link.onerror = resolve;
+      link.onload = () => resolve();
+      link.onerror = (err) => {
+        if (link.parentNode) link.parentNode.removeChild(link);
+        reject(err || new Error(`Failed to load stylesheet: ${href}`));
+      };
       if (before && before.parentNode === document.head) document.head.insertBefore(link, before);
       else document.head.appendChild(link);
     });
@@ -1496,13 +1498,18 @@
   function ensureDeferredBootCss() {
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     if (!cssUrl || window.__bootDeferredCSSLoaded) return Promise.resolve();
-    if (!deferredBootCssPromise) {
-      window.__bootDeferredCSSLoaded = true;
-      deferredBootCssPromise = loadStylesheet(
-        cssUrl,
-        document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css')
-      );
-    }
+    if (deferredBootCssPromise) return deferredBootCssPromise;
+    deferredBootCssPromise = loadStylesheet(
+      cssUrl,
+      document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css')
+    )
+      .then(() => {
+        window.__bootDeferredCSSLoaded = true;
+      })
+      .catch((err) => {
+        deferredBootCssPromise = null;
+        throw err;
+      });
     return deferredBootCssPromise;
   }
 
@@ -9940,7 +9947,8 @@
 
     const isZen = document.body && document.body.classList.contains('zen-mode');
     const isNarrow = typeof window !== 'undefined' && window.innerWidth <= NARROW_CHROME_BREAKPOINT;
-    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen)));
+    const hasOpenModal = !!getTopOpenModal();
+    const shouldFloat = !!(floatingToast && trimmed.length > 0 && (isImportant || hasActions || (isNarrow && !isZen) || (hasOpenModal && !isQuiet)));
     const ownsFloatingToast = !!(floatingToast && !keepActiveProtectedToast && shouldFloat);
     const now = Date.now();
 
@@ -21238,7 +21246,7 @@ OUTPUT FORMAT:
     window.__bootDeferredLoading = true;
     const inject = () => {
       if (typeof document === 'undefined' || !document.head) return;
-      ensureDeferredBootCss();
+      ensureDeferredBootCss().catch(() => {});
       ensureDeferredBootScripts().catch(() => {});
     };
     setTimeout(inject, Math.max(BOOT_POLICY.deferredScriptDelayMs, 3000));

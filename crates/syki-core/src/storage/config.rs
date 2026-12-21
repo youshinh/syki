@@ -107,6 +107,9 @@ impl JsonConfigStore {
     ) -> Result<(), StorageError> {
         let parsed: serde_json::Value = serde_json::from_str(json)?;
         let configured_scrap_dir = parse_configured_scrap_dir_value(&parsed);
+        #[cfg(unix)]
+        atomic::write_atomic_bytes_mode(&self.path, json.as_bytes(), 0o600)?;
+        #[cfg(not(unix))]
         atomic::write_atomic_bytes(&self.path, json.as_bytes())?;
 
         let (exists, modified, len) = self.stat_meta();
@@ -1321,6 +1324,59 @@ mod tests {
         assert_eq!(
             final_cached, final_disk,
             "cache must match final on-disk config after concurrent saves"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_writes_enforce_0600_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.json");
+        let store = JsonConfigStore::new(&cfg_path);
+
+        // 1. save_raw creates config.json with mode 0600.
+        store
+            .save_raw(r#"{"text":{"apiKey":"secret-1"}}"#)
+            .expect("save_raw");
+        assert_eq!(
+            std::fs::symlink_metadata(&cfg_path)
+                .expect("stat after save_raw")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 2. merge_save_raw tightens a pre-existing 0644 config.json back to 0600.
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen config.json");
+        store
+            .merge_save_raw(r#"{"voice":{"apiKey":"secret-2"}}"#)
+            .expect("merge_save_raw");
+        assert_eq!(
+            std::fs::symlink_metadata(&cfg_path)
+                .expect("stat after merge_save_raw")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 3. update_key tightens a pre-existing 0644 config.json back to 0600.
+        std::fs::set_permissions(&cfg_path, std::fs::Permissions::from_mode(0o644))
+            .expect("loosen config.json");
+        store
+            .update_key("text.apiKey", serde_json::json!("secret-3"))
+            .expect("update_key");
+        assert_eq!(
+            std::fs::symlink_metadata(&cfg_path)
+                .expect("stat after update_key")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
         );
     }
 }
