@@ -8,7 +8,7 @@ const vm = require('node:vm');
 
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
 const FN_SOURCES = [
   'function getTab(',
@@ -336,6 +336,7 @@ function createSplitHarness(opts = {}) {
     showPiiFailClosedNotice: (err) => ({ reason: String(err) })
   };
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
     `${FN_SOURCES}\nObject.assign(this, { getActiveTab, getActiveEditor, getActivePaneTarget, extractMermaidAtCursor, convertSelectionToMermaid, generateImageFromMermaid, generateImagePromptFromMermaid, renderMermaidToImage, triggerAmbientContextImmediate, summarizeTerminalOutputToLeftNote, copyAsRichText, triggerAICorrection, triggerClipboardImageOCR, updateStatusBar, openAgentPane });`,

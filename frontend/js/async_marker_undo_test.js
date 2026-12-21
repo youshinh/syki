@@ -17,6 +17,7 @@ const TabUndoHistory = require('./tab_undo_history.js');
 const BulkInsert = require('./bulk_insert.js');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
+const LLM_SRC = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
 const EXTRACTED_FNS = [
@@ -33,10 +34,11 @@ const EXTRACTED_FNS = [
   'function replaceAnchorWithUndo(',
   'function persistedContent(',
   'function applyAnchorReplacement(',
+].map((sig) => extractFunctionSource(APP_SRC, sig)).concat([
   'function cancelLlmTask(',
   'function cancelRewriteRequest(',
   'function cancelImageRead(',
-].map((sig) => extractFunctionSource(APP_SRC, sig)).join('\n\n');
+].map((sig) => extractFunctionSource(LLM_SRC, sig))).join('\n\n');
 
 function makeEditor(initialValue, name) {
   return {
@@ -171,6 +173,7 @@ function createHarness(opts = {}) {
   };
   sandbox.window = sandbox;
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(EXTRACTED_FNS, sandbox);
 

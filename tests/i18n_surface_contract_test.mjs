@@ -19,6 +19,7 @@ const REPO_ROOT = path.resolve(__dirname, '..');
 const i18nSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'i18n.js'), 'utf8');
 const I18N = vm.runInNewContext(`${i18nSrc}\n;I18N;`, {});
 const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'app.js'), 'utf8');
+const llmBarsSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'deferred_llm_bars.js'), 'utf8');
 
 function makeTranslator(lang) {
   return (key, vars) => {
@@ -173,9 +174,9 @@ function extractFunction(src, headerRe) {
 
 // 2. Ask AI presets and discovered skills localization (EN & JA)
 {
-  const presetsMatch = appSrc.match(/const\s+INLINE_REWRITE_PRESETS\s*=\s*\[[\s\S]*?\];/);
+  const presetsMatch = llmBarsSrc.match(/const\s+INLINE_REWRITE_PRESETS\s*=\s*\[[\s\S]*?\];/);
   assert.ok(presetsMatch, 'INLINE_REWRITE_PRESETS must exist');
-  const refreshFnSrc = extractFunction(appSrc, /async\s+function\s+refreshInlinePromptSuggestions\s*\(/);
+  const refreshFnSrc = extractFunction(llmBarsSrc, /async\s+function\s+refreshInlinePromptSuggestions\s*\(/);
 
   for (const lang of ['en', 'ja']) {
     const t = makeTranslator(lang);
