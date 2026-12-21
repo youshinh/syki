@@ -20,7 +20,7 @@ pub use config::{ConfigStore, JsonConfigStore};
 pub use note::{normalize_fs_path, NoteFileStore};
 pub use scrap::ScrapStore;
 #[cfg(feature = "full")]
-pub use session::{SessionSaveDurability, SessionStore};
+pub use session::{SessionDeltaSaveOutcome, SessionSaveDurability, SessionStore};
 #[cfg(feature = "full")]
 pub use watch::ActiveFileWatcher;
 
