@@ -253,27 +253,7 @@
         state.nextOffset = next.nextOffset;
         state.truncated = next.truncated;
 
-        if (next.colCount > state.colCount) {
-          const oldCount = state.colCount;
-          state.colCount = next.colCount;
-          const extraWidths = computeInitialWidths(next.rows, next.colCount);
-          for (let c = oldCount; c < next.colCount; c++) {
-            state.widths[c] = extraWidths[c];
-          }
-          syncColGroup(state.colgroupEl, state.widths);
-          syncHeaderCols(state.theadRow, state.colCount);
-          const existingRows = state.tbodyEl && state.tbodyEl.rows;
-          if (existingRows) {
-            for (let r = 0; r < existingRows.length; r++) {
-              const tr = existingRows[r];
-              for (let c = oldCount; c < state.colCount; c++) {
-                const td = document.createElement('td');
-                td.className = (c % 2 === 0) ? 'tp-col-even' : 'tp-col-odd';
-                tr.appendChild(td);
-              }
-            }
-          }
-        }
+        expandTableColumns(state, next);
 
         state.tbodyEl.insertAdjacentHTML('beforeend', buildRowsHtml(next.rows, state.colCount, prevCount + 1));
         if (!state.truncated) {
@@ -413,6 +393,29 @@
     attachInteractionHandlers(wrap, state, targetPane);
   }
 
+  function expandTableColumns(state, next) {
+    if (next.colCount <= state.colCount) return;
+    const oldCount = state.colCount;
+    state.colCount = next.colCount;
+    const extraWidths = computeInitialWidths(next.rows, next.colCount);
+    for (let c = oldCount; c < next.colCount; c++) {
+      state.widths[c] = extraWidths[c];
+    }
+    syncColGroup(state.colgroupEl, state.widths);
+    syncHeaderCols(state.theadRow, state.colCount);
+    const existingRows = state.tbodyEl && (state.tbodyEl.rows || state.tbodyEl.children);
+    if (existingRows) {
+      for (let r = 0; r < existingRows.length; r++) {
+        const tr = existingRows[r];
+        for (let c = oldCount; c < state.colCount; c++) {
+          const td = document.createElement('td');
+          td.className = (c % 2 === 0) ? 'tp-col-even' : 'tp-col-odd';
+          tr.appendChild(td);
+        }
+      }
+    }
+  }
+
   function expandAllRowsForPrint(targetPane) {
     if (!targetPane) return () => {};
     const state = paneStateStore.get(targetPane);
@@ -436,27 +439,7 @@
       maxCols: MAX_COLS
     });
 
-    if (next.colCount > state.colCount) {
-      const oldCount = state.colCount;
-      state.colCount = next.colCount;
-      const extraWidths = computeInitialWidths(next.rows, next.colCount);
-      for (let c = oldCount; c < next.colCount; c++) {
-        state.widths[c] = extraWidths[c];
-      }
-      syncColGroup(state.colgroupEl, state.widths);
-      syncHeaderCols(state.theadRow, state.colCount);
-      const existingRows = state.tbodyEl.rows || state.tbodyEl.children;
-      if (existingRows) {
-        for (let r = 0; r < existingRows.length; r++) {
-          const tr = existingRows[r];
-          for (let c = oldCount; c < state.colCount; c++) {
-            const td = document.createElement('td');
-            td.className = (c % 2 === 0) ? 'tp-col-even' : 'tp-col-odd';
-            tr.appendChild(td);
-          }
-        }
-      }
-    }
+    expandTableColumns(state, next);
 
     if (next.rows.length > 0) {
       state.tbodyEl.insertAdjacentHTML('beforeend', buildRowsHtml(next.rows, state.colCount, prevLoadedRows + 1));

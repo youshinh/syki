@@ -564,10 +564,6 @@
     return compact.length > limit ? compact.slice(0, Math.max(0, limit - 1)) + '…' : compact;
   }
 
-  function resolvePreflightReasonCodeKeys() {
-    const vp = (global && global.VoiceProfiles) || (typeof require === 'function' ? (function () { try { return require('./voice_profiles.js'); } catch (_) { return null; } })() : null);
-    return (vp && vp.PREFLIGHT_REASON_CODE_KEYS) ? vp.PREFLIGHT_REASON_CODE_KEYS : {};
-  }
   function formatPreflightSetupMessage(preflight, trFn) {
     const translate = typeof trFn === 'function'
       ? (key, params) => {
