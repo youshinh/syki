@@ -3175,46 +3175,6 @@ body[data-view="pair"] .secondary-editor-pane {
     transition: none;
   }
 }
-.print-hint {
-  grid-column: 1 / -1;
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.print-meta {
-  margin-top: auto;
-  padding-top: 10px;
-  border-top: 1px solid var(--border-color);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.print-summary {
-  color: var(--text-muted);
-  font-size: 12px;
-}
-.print-scope-note {
-  color: var(--text-muted);
-  font-size: 11px;
-  line-height: 1.45;
-}
-.print-footer {
-  justify-content: flex-start;
-}
-.print-spacer {
-  flex: 1;
-}
-.btn-primary:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.btn-primary:disabled:hover {
-  background: var(--accent-color);
-}
-@media (max-width: 760px) {
-  .print-body { flex-direction: column; }
-  .print-side { flex: 0 0 auto; border-left: 0; border-top: 1px solid var(--border-color); max-height: 40%; }
-}
 
 /* Settings > AI Models > Semantic search (js/semantic_settings.js): where the notes go, and the state of the index. A model on this PC
    is green, a cloud model amber (the colours the other status lines of the settings use). */
