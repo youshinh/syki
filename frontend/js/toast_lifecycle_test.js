@@ -22,13 +22,14 @@ const clearMsgEnd = appSrc.indexOf("\n    const btnStatOpenTasks =", clearMsgSta
 assert.ok(clearMsgStart > 0 && clearMsgEnd > clearMsgStart, 'should locate btnStatClearMsg handler in app.js');
 const clearMsgBlockSrc = appSrc.slice(clearMsgStart, clearMsgEnd);
 
-function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
+function createToastHarness({ innerWidth = 1280, initialNow = 10000, zenMode = false } = {}) {
   let now = initialNow;
   const timers = [];
   const notifyCloseCalls = [];
   const recalculateCalls = [];
   const announcements = [];
   let hideAllContextMenusCalls = 0;
+  let openModals = [];
 
   function makeEl(tagName, id) {
     const attrs = {};
@@ -106,6 +107,7 @@ function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
   }
 
   const body = makeEl('body');
+  if (zenMode) body.classList.add('zen-mode');
   const documentElement = makeEl('html');
   const editorEl = makeEl('textarea', 'editor');
   const statMessage = makeEl('span', 'stat-message');
@@ -123,14 +125,24 @@ function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
     'stat-ctx-clear-message': btnStatClearMsg,
   };
 
+  function getVisibleModals() {
+    return openModals.filter((m) => m && !(m.classList && m.classList.contains('hidden')));
+  }
+
   const doc = {
     body,
     documentElement,
     activeElement: editorEl,
     createElement: (tag) => makeEl(tag),
     getElementById: (id) => byId[id] || null,
-    querySelector: () => null,
-    querySelectorAll: () => [],
+    querySelector: (sel) => {
+      if (sel === '.modal-backdrop:not(.hidden)') return getVisibleModals()[0] || null;
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (sel && sel.includes('.modal-backdrop:not(.hidden)')) return getVisibleModals();
+      return [];
+    },
   };
 
   const win = {
@@ -189,6 +201,7 @@ function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
     sandbox,
     doc,
     win,
+    body,
     statMessage,
     floatingToast,
     btnStatClearMsg,
@@ -196,6 +209,8 @@ function createToastHarness({ innerWidth = 1280, initialNow = 10000 } = {}) {
     notifyCloseCalls,
     recalculateCalls,
     announcements,
+    makeEl,
+    setOpenModal: (m) => { openModals = m ? [m] : []; },
     getHideAllContextMenusCalls: () => hideAllContextMenusCalls,
     setNow: (v) => { now = v; },
     advanceBy: (ms) => advanceTo(now + ms),
@@ -432,6 +447,91 @@ test('interactive toasts are never coalesced so distinct callbacks and labels ar
   assert.strictEqual(h.announcements.length, 2, 'interactive toasts must not be suppressed by coalescing');
 });
 
+test('non-quiet routine notice floats above open modal backdrop on desktop (1280px) and expires cleanly', () => {
+  const h = createToastHarness({ innerWidth: 1280 });
+  const modal = h.makeEl('div', 'settings-modal');
+  modal.classList.add('modal-backdrop');
+  h.setOpenModal(modal);
+
+  h.sandbox.showMessage('Shortcut is reserved by the app', 4000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'non-quiet modal notice must float on desktop');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), false, 'routine modal notice must not gain important class');
+  assert.strictEqual(h.floatingToast.textContent, 'Shortcut is reserved by the app');
+  assert.strictEqual(h.statMessage.textContent, 'Shortcut is reserved by the app', 'screen reader status text must still be updated');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true, 'data-toast-active must be set while floating above modal');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+  assert.strictEqual(h.recalculateCalls.length, 1);
+  assert.strictEqual(h.notifyCloseCalls.length, 0);
+
+  // Expiry restores hidden state and notifies ChromeOverlay.bottomLayout
+  h.advanceBy(4000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.statMessage.textContent, '');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+});
+
+test('non-quiet routine notice floats above open modal backdrop in Zen mode without setting data-important', () => {
+  const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+  const modal = h.makeEl('div', 'settings-modal');
+  modal.classList.add('modal-backdrop');
+  h.setOpenModal(modal);
+
+  h.sandbox.showMessage('Model installed', 3000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'non-quiet modal notice must float in Zen mode');
+  assert.strictEqual(h.floatingToast.textContent, 'Model installed');
+  assert.strictEqual(h.statMessage.textContent, 'Model installed');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true, 'data-toast-active must stay set so Zen footer is not pinned');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+
+  h.advanceBy(3000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+  assert.deepStrictEqual(h.notifyCloseCalls, ['floating-toast']);
+});
+
+test('quiet notices stay suppressed in floating toast while a modal is open on desktop and in Zen mode', () => {
+  for (const zenMode of [false, true]) {
+    const h = createToastHarness({ innerWidth: 1280, zenMode });
+    const modal = h.makeEl('div', 'settings-modal');
+    modal.classList.add('modal-backdrop');
+    h.setOpenModal(modal);
+
+    h.sandbox.showMessage('Saved', 1500, { quiet: true });
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, `quiet notice must not float while modal is open (zenMode=${zenMode})`);
+    assert.strictEqual(h.statMessage.textContent, 'Saved');
+    assert.strictEqual(h.statMessage.hasAttribute('data-quiet'), true);
+    assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+    assert.strictEqual(h.notifyCloseCalls.length, 0);
+  }
+});
+
+test('hidden modal backdrop does not cause routine desktop messages to float', () => {
+  const h = createToastHarness({ innerWidth: 1280 });
+  const modal = h.makeEl('div', 'settings-modal');
+  modal.classList.add('modal-backdrop', 'hidden');
+  h.setOpenModal(modal);
+
+  h.sandbox.showMessage('Copied to clipboard', 2500);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'hidden modal must not trigger floating toast');
+  assert.strictEqual(h.statMessage.textContent, 'Copied to clipboard');
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), false);
+});
+
+test('active important or interactive toast remains protected from routine modal notices', () => {
+  const h = createToastHarness({ innerWidth: 1280 });
+  const modal = h.makeEl('div', 'scraps-search-modal');
+  modal.classList.add('modal-backdrop');
+  h.setOpenModal(modal);
+
+  h.sandbox.showMessage('Save failed: disk full', 5000, { important: true });
+  h.advanceBy(500);
+  h.sandbox.showMessage('No editor open', 3000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full', 'routine modal notice must not clobber active important toast');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+});
+
 test('ensureAgentBridge showToast wrapper forwards opts to showMessage', () => {
   const h = createToastHarness();
   const bridgeLineMatch = appSrc.match(/showToast:\s*\(msg,\s*ms,\s*opts\)\s*=>\s*\{[^\n]+\}/);
@@ -536,4 +636,3 @@ test('single-file non-text drop rejections in openDroppedMediaBatch and drop han
   assert.strictEqual(h.floatingToast.textContent, 'dropNotTextFile:archive.bin');
   assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
 });
-
