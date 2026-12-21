@@ -268,9 +268,19 @@ body.zen-mode #line-numbers:hover .result-accent {
 
 /* The index tabs (css/style.css) are away in Zen mode like the bars: nothing to see and nothing to aim at (--tab-hit: the rows and the "+"
    take no pointer events), but they stay in the Tab order, and the keyboard in one (F6, Tab) brings it back (:focus-within). */
-body.zen-mode .tab-index:not(:focus-within) {
+body.zen-mode .tab-index:not(:focus-within):not([data-pin]) {
   opacity: 0;
+  pointer-events: none;
   --tab-hit: none;
+}
+
+body.tabs-top.zen-mode #tab-index-left:not(:focus-within):not([data-pin]),
+body.tabs-top.zen-mode #tab-index-left:not(:focus-within):not([data-pin]) .tab-item,
+body.tabs-top.zen-mode #tab-index-left:not(:focus-within):not([data-pin]) .tab-select,
+body.tabs-top.zen-mode #tab-index-left:not(:focus-within):not([data-pin]) .tab-title,
+body.tabs-top.zen-mode #tab-index-left:not(:focus-within):not([data-pin]) .tab-close,
+body.tabs-top.zen-mode #tab-index-left:not(:focus-within):not([data-pin]) .tab-index-btn {
+  pointer-events: none;
 }
 
 /* An ordinary message is not shown in Zen mode, but it stays in the status line for a screen reader (the live region) and for anything that

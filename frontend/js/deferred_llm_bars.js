@@ -2206,6 +2206,10 @@
     if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating) {
       closeCliFilterBar();
     }
+    if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
+      S.suspendedAskBarForFind = false;
+      closeFindBar();
+    }
 
     if (S.askBarFade) S.askBarFade.reset();
     const wasAskOpen = isAskBarOpen();
@@ -2707,6 +2711,7 @@
   }
 
   function closeInlinePromptBar() {
+    S.suspendedAskBarForFind = false;
     if (S.barVoice) S.barVoice.cancel('ask'); // Esc / closing: the recording and an answer on its way are thrown away
     if (S.askBarFade) S.askBarFade.cancel();
     setInlinePromptConsent(false);
@@ -3851,6 +3856,7 @@
       closeInlinePromptBar();
     }
     if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
+      S.suspendedAskBarForFind = false;
       closeFindBar();
     }
 

@@ -127,6 +127,7 @@
     const body = o.body || (doc && doc.body);
     const header = o.header || (doc && doc.getElementById('header'));
     const footer = o.footer || (doc && doc.getElementById('status-bar'));
+    const topTabs = o.topTabs !== undefined ? o.topTabs : (doc && doc.getElementById('tab-index-left'));
     const footerPins = o.footerPins || FOOTER_PINS;
     const zenFooterPins = o.zenFooterPins || ZEN_FOOTER_PINS;
     const headerPins = o.headerPins || HEADER_PINS;
@@ -282,9 +283,26 @@
       }
     }
 
+    function isTabsTop() {
+      return !!(body && body.classList && typeof body.classList.contains === 'function' && body.classList.contains('tabs-top'));
+    }
+
+    function topPeekBottom() {
+      const hr = rectOf(header);
+      let bottom = hr ? hr.bottom : 0;
+      if (isTabsTop()) {
+        const tr = rectOf(topTabs);
+        if (tr && tr.bottom > bottom) bottom = tr.bottom;
+      }
+      return bottom;
+    }
+
     function syncPins() {
+      const topPinned = (zen && peek.top) || anyMatch(header, headerPins);
       setPin(footer, (zen && peek.bottom) || anyMatch(footer, zen ? zenFooterPins : footerPins));
-      setPin(header, (zen && peek.top) || anyMatch(header, headerPins));
+      setPin(header, topPinned);
+      setPin(topTabs, !!(zen && isTabsTop() && topPinned));
+      if (zen && peek.top) peekEdge.top = topPeekBottom();
     }
 
     function watchPins() {
@@ -298,6 +316,7 @@
           const message = footer.querySelector && footer.querySelector('#stat-message');
           if (message) observer.observe(message, { childList: true, characterData: true, subtree: true });
         }
+        if (zen && topTabs && body) observer.observe(body, { attributes: true, attributeFilter: ['class'] });
       } catch (e) {
         observer = null; // no pins: the bars simply stay away until the mouse moves
       }
@@ -307,6 +326,7 @@
       if (observer) { observer.disconnect(); observer = null; }
       setPin(footer, false);
       setPin(header, false);
+      setPin(topTabs, false);
     }
 
     // ---- the two transitions ----
@@ -354,8 +374,12 @@
     function revealEdge(zone) {
       dwellTimer = null;
       if (!zen || peek[zone]) return;
-      const r = rectOf(zone === 'top' ? header : footer);
-      peekEdge[zone] = r ? (zone === 'top' ? r.bottom : r.top) : (zone === 'top' ? 0 : Infinity);
+      if (zone === 'top') {
+        peekEdge.top = topPeekBottom();
+      } else {
+        const r = rectOf(footer);
+        peekEdge.bottom = r ? r.top : Infinity;
+      }
       peek[zone] = true;
       cancelLeave();
       syncPins();
