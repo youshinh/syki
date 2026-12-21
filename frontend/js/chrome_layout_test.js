@@ -203,19 +203,25 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   console.log('PASS: applying is idempotent and change-aware');
 }
 
-// 8. Reset brings back the original order and shows everything.
+// 8. Reset brings back the original order and applies each surface's calm hidden defaults.
 {
   fresh();
   const { doc, toolbar } = build();
   const layout = CL.ensureLayout({ general: {} }, 'toolbar');
-  CL._apply('toolbar', { order: ['btn-c', 'btn-b', 'btn-a', 'btn-help', 'btn-settings', 'btn-d'], hidden: ['btn-a', 'btn-help'] }, doc);
+  CL._apply('toolbar', { order: ['btn-c', 'btn-b', 'btn-a', 'btn-help', 'btn-settings', 'btn-d'], hidden: ['btn-a', 'btn-b'] }, doc);
   assert.notDeepStrictEqual(order(toolbar), ['btn-a', 'btn-b', 'btn-c', 'btn-d', 'btn-settings', 'btn-help']);
   CL.reset('toolbar', layout, doc);
+  assert.deepStrictEqual(layout.order, [], 'reset clears layout.order');
+  assert.deepStrictEqual(layout.hidden, CL.CALM_TOOLBAR_HIDDEN, 'reset sets layout.hidden to calm toolbar defaults');
+  assert.notStrictEqual(layout.hidden, CL.CALM_TOOLBAR_HIDDEN, 'reset assigns a fresh copy of CALM_TOOLBAR_HIDDEN');
   assert.deepStrictEqual(ids(toolbar), ['btn-a', 'btn-b', 'btn-c', '|', 'btn-d', 'btn-settings', 'btn-help'], 'default order is restored');
-  assert(toolbar.children.every((c) => !c.classList.contains('layout-hidden')), 'everything is visible again');
-  // after a reset the layout is pristine again: the next default apply is a no-op
-  assert.strictEqual(CL._state.toolbar.dirty, false);
-  console.log('PASS: reset restores the default layout');
+  const hiddenIds = toolbar.children.filter((c) => c.id && c.classList.contains('layout-hidden')).map((c) => c.id);
+  assert.deepStrictEqual(hiddenIds, ['btn-help'], 'only calm-hidden toolbar items are hidden after reset');
+  assert(!doc.getElementById('btn-settings').classList.contains('layout-hidden'), 'btn-settings remains visible after reset');
+  assert.strictEqual(CL._state.toolbar.dirty, true, 'calm defaults mark surface state dirty so empty legacy restore can reapply');
+  assert.deepStrictEqual(CL.defaultLayout('toolbar'), CL.calmToolbarLayout(), 'defaultLayout(toolbar) matches calmToolbarLayout()');
+  assert.deepStrictEqual(CL.defaultLayout('context'), CL.calmContextMenuLayout(), 'defaultLayout(context) matches calmContextMenuLayout()');
+  console.log('PASS: reset restores original order and applies calm defaults');
 }
 
 // 9. move(): swaps inside the group, refuses at the edges, records the whole order.
@@ -692,6 +698,107 @@ const dividerStates = (container, cls) => container.children.filter((c) => c.cla
   assert.deepStrictEqual(overflowed1280, [], 'all 17 buttons fit inline at 1280px');
   assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), '#btn-header-overflow hides at 1280px');
   console.log('PASS: 640px header title budget reserves >= 140px and overflows excess toolbar buttons');
+}
+
+// 19. Resetting toolbar and context menu against real markup restores 5 calm toolbar buttons (zero overflow at 640px) and 11 calm context menu items.
+{
+  fresh();
+  const fs = require('fs');
+  const path = require('path');
+  const doc = makeDoc();
+
+  // Build real #header-actions from frontend/index.html
+  const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+  const headerMatch = indexHtml.match(/<div id="header-actions">([\s\S]*?)<\/div>\s*<\/header>/);
+  assert.ok(headerMatch, '#header-actions block exists in index.html');
+  const header = doc.register(doc.makeEl('header', 'header'));
+  const title = doc.register(doc.makeEl('div', 'header-title'));
+  const toolbar = doc.register(doc.makeEl('div', 'header-actions'));
+  header.appendChild(title);
+  header.appendChild(toolbar);
+
+  const headerTokenRe = /<(button|div)\b([^>]*)>/g;
+  let hm;
+  while ((hm = headerTokenRe.exec(headerMatch[1])) !== null) {
+    const tag = hm[1];
+    const attrs = hm[2];
+    const idMatch = attrs.match(/\bid="([^"]+)"/);
+    const clsMatch = attrs.match(/\bclass="([^"]+)"/);
+    const titleMatch = attrs.match(/\btitle="([^"]+)"/);
+    if (tag === 'div' && clsMatch && clsMatch[1].includes('header-divider')) {
+      toolbar.appendChild(doc.makeEl('div', '', { className: clsMatch[1] }));
+    } else if (tag === 'button' && idMatch) {
+      const btn = doc.makeEl('button', idMatch[1], {
+        className: clsMatch ? clsMatch[1] : '',
+        title: titleMatch ? titleMatch[1] : idMatch[1]
+      });
+      toolbar.appendChild(btn);
+      doc.register(btn);
+    }
+  }
+  const overflowBtn = doc.getElementById('btn-header-overflow');
+  assert.ok(overflowBtn, '#btn-header-overflow exists in index.html');
+
+  // Start with all 17 customizable buttons visible -> overflows at 640px
+  const toolbarLayout = { order: ['btn-help', 'btn-settings'], hidden: [] };
+  CL._apply('toolbar', toolbarLayout, doc);
+  const overflowBefore = CL.recomputeToolbarOverflow(doc, { headerWidth: 640 });
+  assert(overflowBefore.length > 0, 'all 17 toolbar buttons overflow at 640px before reset');
+  assert(overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), '#btn-header-overflow is active before reset');
+
+  // Reset toolbar -> restores calm defaults (5 visible buttons) and clears 640px overflow
+  CL.reset('toolbar', toolbarLayout, doc);
+  assert.deepStrictEqual(toolbarLayout.order, []);
+  assert.deepStrictEqual(toolbarLayout.hidden, CL.CALM_TOOLBAR_HIDDEN);
+  const visibleToolbarIds = toolbar.children
+    .filter((c) => c.tagName === 'BUTTON' && c.id && c.id !== 'btn-header-overflow' && !c.classList.contains('layout-hidden'))
+    .map((c) => c.id);
+  assert.deepStrictEqual(
+    visibleToolbarIds,
+    ['btn-save-file', 'btn-find', 'btn-header-llm', 'btn-toggle-preview', 'btn-settings'],
+    'reset leaves exactly the 5 calm toolbar buttons visible'
+  );
+  const overflowAfter = CL.recomputeToolbarOverflow(doc, { headerWidth: 640 });
+  assert.deepStrictEqual(overflowAfter, [], 'zero toolbar overflow at 640px after reset');
+  assert(!overflowBtn.classList.contains(CL.OVERFLOW_ACTIVE_CLASS), '#btn-header-overflow is inactive at 640px after reset');
+
+  // Build real #context-menu from frontend/partials/context-menu.html
+  const ctxHtml = fs.readFileSync(path.join(__dirname, '..', 'partials', 'context-menu.html'), 'utf8');
+  const ctxMatch = ctxHtml.match(/<div id="context-menu"[^>]*>([\s\S]*?)<\/div>\s*<!-- Context Submenu/);
+  assert.ok(ctxMatch, '#context-menu block exists in partials/context-menu.html');
+  const menu = doc.register(doc.makeEl('div', 'context-menu'));
+  const ctxTokenRe = /<div class="([^"]*)"(?:\s+id="([^"]+)")?[^>]*>/g;
+  let cm;
+  while ((cm = ctxTokenRe.exec(ctxMatch[1])) !== null) {
+    const cls = cm[1];
+    const id = cm[2] || '';
+    if (cls.includes('menu-divider')) {
+      menu.appendChild(doc.makeEl('div', '', { className: cls }));
+    } else if (cls.includes('menu-item') && id) {
+      const item = doc.makeEl('div', id, { className: cls });
+      menu.appendChild(item);
+      doc.register(item);
+    }
+  }
+
+  const contextLayout = { order: ['ctx-replace', 'ctx-find'], hidden: ['ctx-undo'] };
+  CL._apply('context', contextLayout, doc);
+  CL.reset('context', contextLayout, doc);
+  assert.deepStrictEqual(contextLayout.order, []);
+  assert.deepStrictEqual(contextLayout.hidden, CL.CALM_CONTEXT_MENU_HIDDEN);
+  assert.notStrictEqual(contextLayout.hidden, CL.CALM_CONTEXT_MENU_HIDDEN, 'context reset assigns a fresh copy');
+  const visibleContextIds = menu.children
+    .filter((c) => c.classList.contains('menu-item') && !c.classList.contains('layout-hidden') && !c.classList.contains('hidden'))
+    .map((c) => c.id);
+  assert.deepStrictEqual(
+    visibleContextIds,
+    [
+      'ctx-undo', 'ctx-redo', 'ctx-cut', 'ctx-copy', 'ctx-paste', 'ctx-select-all',
+      'ctx-find', 'ctx-replace', 'ctx-llm-query', 'ctx-ai-correct', 'ctx-toggle-preview'
+    ],
+    'reset leaves exactly the 11 calm static context menu items visible'
+  );
+  console.log('PASS: reset restores 5 calm toolbar buttons (0 overflow at 640px) and 11 calm context menu items');
 }
 
 console.log('\nAll chrome layout tests PASSED!');

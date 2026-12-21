@@ -303,7 +303,7 @@
   let stripMode = ''; // what the workspace says now: 'left' | 'both' | 'none' (TabStrip.stripsFor); '' before the first draw
   let stripGapMeasured = false; // measureStripGap has run
   function applyCalmToolbarForNewProfile() {
-    if (hasSavedConfig || !window.ChromeLayout || !window.ChromeLayout.calmToolbarLayout) return;
+    if (hasSavedConfig || !window.ChromeLayout || typeof window.ChromeLayout.defaultLayout !== 'function') return;
     try {
       const marked = !!localStorage.getItem(CALM_TOOLBAR_MARK);
       const used = !!(localStorage.getItem('syki_session_v1') || localStorage.getItem('md_notepad_session_v1') || localStorage.getItem('syki_workspace_folder'));
@@ -313,10 +313,8 @@
       return; // no storage to tell a new profile from an old one: keep the toolbar as it always was
     }
     if (!config.general) config.general = {};
-    config.general.toolbarLayout = window.ChromeLayout.calmToolbarLayout();
-    if (typeof window.ChromeLayout.calmContextMenuLayout === 'function') {
-      config.general.contextMenuLayout = window.ChromeLayout.calmContextMenuLayout();
-    }
+    config.general.toolbarLayout = window.ChromeLayout.defaultLayout('toolbar');
+    config.general.contextMenuLayout = window.ChromeLayout.defaultLayout('context');
     calmToolbarApplied = true;
   }
 
