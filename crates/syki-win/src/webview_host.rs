@@ -85,6 +85,7 @@ const WM_APP_CONTROLLER_READY: u32 = WM_APP + 9;
 const WM_APP_POST_WAKE: u32 = WM_APP + 10;
 const WM_APP_ENV_READY: u32 = WM_APP + 11;
 const WM_APP_HIDE_ACK: u32 = WM_APP + 12;
+const WM_APP_TRIM_ACK: u32 = WM_APP + 13;
 
 const MAX_EVENTS_PER_PUMP_TICK: usize = 32;
 const MAX_RESOURCES_PER_PUMP_TICK: usize = 32;
@@ -181,6 +182,7 @@ const TIMER_CLOSE_COMMIT: usize = 4;
 const TIMER_DETACH_TRIM: usize = 5;
 const DETACH_TRIM_DELAY_MS: u32 = 250;
 const TIMER_HIDE_SUSPEND: usize = 6;
+const TIMER_PRE_SUSPEND_TRIM: usize = 7;
 
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
@@ -189,6 +191,8 @@ const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
 const MAX_CLOSE_COMMIT_MS: u32 = 1500;
 const DEFAULT_HIDE_COMMIT_MS: u32 = 1500;
 const MAX_HIDE_COMMIT_MS: u32 = 1500;
+const DEFAULT_PRE_SUSPEND_TRIM_MS: u32 = 200;
+const MAX_PRE_SUSPEND_TRIM_MS: u32 = 250;
 
 /// Outcome of requesting a graceful two-phase window close.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -271,6 +275,121 @@ fn parse_hide_ack_token(raw_json: &str) -> Option<u64> {
         return None;
     }
     Some(token)
+}
+
+fn is_trim_ack_message(raw_json: &str) -> bool {
+    if !raw_json.contains("__host_trim_ack") {
+        return false;
+    }
+    serde_json::from_str::<serde_json::Value>(raw_json)
+        .ok()
+        .and_then(|v| v.get("__host_trim_ack").and_then(|flag| flag.as_bool()))
+        .unwrap_or(false)
+}
+
+/// Outcome of requesting the pre-suspend memory trim handshake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreSuspendTrimDecision {
+    /// Window is closing; skip trimming and suspension.
+    IgnoreClosing,
+    /// A pre-suspend trim handshake is already in flight.
+    AlreadyPending,
+    /// Post `{"topic":"host:trimMemory","payload":{}}` and arm `TIMER_PRE_SUSPEND_TRIM`.
+    StartTrim,
+    /// No live ready frontend to trim (detached, unready, or already suspended); suspend immediately.
+    SuspendNow,
+}
+
+/// Bounded, idempotent state machine for the pre-suspend trim handshake.
+struct PreSuspendTrimHandshake {
+    pending: AtomicBool,
+    timeout_ms: u32,
+}
+
+impl PreSuspendTrimHandshake {
+    fn new(timeout_ms: u32) -> Self {
+        Self {
+            pending: AtomicBool::new(false),
+            timeout_ms: timeout_ms.clamp(50, MAX_PRE_SUSPEND_TRIM_MS),
+        }
+    }
+
+    fn timeout_ms(&self) -> u32 {
+        self.timeout_ms
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pending.load(Ordering::Acquire)
+    }
+
+    fn begin(
+        &self,
+        is_closing: bool,
+        has_webview: bool,
+        frontend_ready: bool,
+        canvas_state: CanvasState,
+    ) -> PreSuspendTrimDecision {
+        if is_closing {
+            return PreSuspendTrimDecision::IgnoreClosing;
+        }
+        if !has_webview || !frontend_ready || canvas_state == CanvasState::Suspended {
+            return PreSuspendTrimDecision::SuspendNow;
+        }
+        if self.pending.swap(true, Ordering::AcqRel) {
+            return PreSuspendTrimDecision::AlreadyPending;
+        }
+        PreSuspendTrimDecision::StartTrim
+    }
+
+    /// Consumes the pending trim handshake on either `__host_trim_ack` or fallback timer expiry.
+    /// Returns `true` only once per handshake.
+    fn complete(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+
+    /// Cancels any pending pre-suspend trim handshake (e.g. on rapid activate or close).
+    fn cancel(&self) -> bool {
+        self.pending.swap(false, Ordering::AcqRel)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreSuspendTrimOutcome {
+    Ignored,
+    TrimStarted,
+    SuspendedImmediately,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_pre_suspend_trim_step(
+    trim_handshake: &PreSuspendTrimHandshake,
+    is_closing: bool,
+    has_webview: bool,
+    frontend_ready: bool,
+    canvas_state: CanvasState,
+    on_post_trim: impl FnOnce() -> bool,
+    on_arm_trim_timer: impl FnOnce(u32),
+    on_suspend_now: impl FnOnce(),
+) -> PreSuspendTrimOutcome {
+    match trim_handshake.begin(is_closing, has_webview, frontend_ready, canvas_state) {
+        PreSuspendTrimDecision::IgnoreClosing | PreSuspendTrimDecision::AlreadyPending => {
+            PreSuspendTrimOutcome::Ignored
+        }
+        PreSuspendTrimDecision::SuspendNow => {
+            on_suspend_now();
+            PreSuspendTrimOutcome::SuspendedImmediately
+        }
+        PreSuspendTrimDecision::StartTrim => {
+            if !on_post_trim() {
+                if trim_handshake.complete() {
+                    on_suspend_now();
+                }
+                return PreSuspendTrimOutcome::SuspendedImmediately;
+            }
+            on_arm_trim_timer(trim_handshake.timeout_ms());
+            PreSuspendTrimOutcome::TrimStarted
+        }
+    }
 }
 
 /// Outcome of requesting a tray hide.
@@ -1897,6 +2016,7 @@ struct WindowState {
     detach_commit_ms: u32,
     close_handshake: CloseHandshake,
     hide_suspend: HideSuspendCoordinator,
+    pre_suspend_trim: PreSuspendTrimHandshake,
     detach_guard: Option<DetachGuard>,
     on_detach: Arc<Mutex<Option<DetachCallback>>>,
     task_guard: ActiveTaskGuard,
@@ -3397,6 +3517,7 @@ fn commit_hide_suspend(hwnd: HWND, state: &WindowState, t0: std::time::Instant) 
     }
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
     }
     state.canvas.borrow_mut().suspend();
     if state.webview.borrow().is_some() {
@@ -3418,6 +3539,31 @@ fn commit_hide_suspend(hwnd: HWND, state: &WindowState, t0: std::time::Instant) 
     }
 }
 
+fn begin_pre_suspend_trim(hwnd: HWND, state: &WindowState, t0: std::time::Instant) {
+    let wv_opt = state.webview.borrow().clone();
+    let canvas_state = state.canvas.borrow().state();
+    run_pre_suspend_trim_step(
+        &state.pre_suspend_trim,
+        state.close_handshake.is_closing(),
+        wv_opt.is_some(),
+        state.frontend_ready.is_ready(),
+        canvas_state,
+        || {
+            let Some(wv) = wv_opt.as_ref() else {
+                return false;
+            };
+            let trim_w = CoTaskMemPWSTR::from(r#"{"topic":"host:trimMemory","payload":{}}"#);
+            unsafe { wv.PostWebMessageAsJson(*trim_w.as_ref().as_pcwstr()) }.is_ok()
+        },
+        |timeout_ms| unsafe {
+            let _ = SetTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM, timeout_ms, None);
+        },
+        || {
+            commit_hide_suspend(hwnd, state, t0);
+        },
+    );
+}
+
 fn begin_hide_to_tray(hwnd: HWND, state: Option<&WindowState>) {
     let t0 = std::time::Instant::now();
     let Some(state) = state else {
@@ -3435,6 +3581,10 @@ fn begin_hide_to_tray(hwnd: HWND, state: Option<&WindowState>) {
     state.early_input.borrow_mut().clear();
     if let Some(ctrl) = state.controller.borrow().as_ref() {
         let _ = unsafe { ctrl.SetIsVisible(false) };
+    }
+    if state.pre_suspend_trim.is_pending() {
+        write_perf_trace_event("hide_and_suspend", t0.elapsed().as_secs_f64() * 1000.0);
+        return;
     }
 
     let wv_opt = state.webview.borrow().clone();
@@ -3537,6 +3687,7 @@ fn run_graceful_close_step(
 fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     if let Some(st) = state {
         st.hide_suspend.cancel();
+        st.pre_suspend_trim.cancel();
         if !st.close_handshake.complete() {
             return;
         }
@@ -3544,6 +3695,7 @@ fn complete_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_CLOSE_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -3559,6 +3711,7 @@ fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
         return;
     };
 
+    st.pre_suspend_trim.cancel();
     let wv_opt = st.webview.borrow().clone();
     let wv3_opt = st.webview_3.borrow().clone();
     let wv19_opt = st.webview_19.borrow().clone();
@@ -3571,6 +3724,7 @@ fn begin_graceful_close(hwnd: HWND, state: Option<&WindowState>) {
         &st.webview_memory_low,
         || unsafe {
             let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+            let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
             let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
             let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
             let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -4145,6 +4299,15 @@ fn finish_attach_webview_controller(
                         );
                         return Ok(());
                     }
+                    if is_trim_ack_message(&raw_json) {
+                        let _ = PostMessageW(
+                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                            WM_APP_TRIM_ACK,
+                            WPARAM(0),
+                            LPARAM(0),
+                        );
+                        return Ok(());
+                    }
                     if raw_json.contains("\"__perf_trace\"") {
                         for phase in ["js_exec_start", "init_app_start", "app_ready"] {
                             if raw_json.contains(phase) {
@@ -4241,6 +4404,7 @@ fn finish_attach_webview_controller(
 fn cancel_detach_timers(hwnd: HWND) {
     unsafe {
         let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
         let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
         let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -4618,6 +4782,7 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
                 state.hide_suspend.cancel();
+                state.pre_suspend_trim.cancel();
                 let prev_canvas = state.canvas.borrow_mut().wake();
                 let is_detached = state.webview.borrow().is_none();
                 if is_detached {
@@ -4712,6 +4877,7 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 cancel_detach_timers(hwnd);
                 state.hide_suspend.cancel();
+                state.pre_suspend_trim.cancel();
                 let has_webview = state.webview.borrow().is_some();
                 let mut canvas = state.canvas.borrow_mut();
                 let action = run_ensure_attached_step(
@@ -4756,6 +4922,13 @@ extern "system" fn host_wnd_proc(
                     }
                     if !state.close_handshake.is_closing() && state.hide_suspend.complete_timeout()
                     {
+                        begin_pre_suspend_trim(hwnd, state, std::time::Instant::now());
+                    }
+                } else if w_param.0 == TIMER_PRE_SUSPEND_TRIM {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
+                    }
+                    if !state.close_handshake.is_closing() && state.pre_suspend_trim.complete() {
                         commit_hide_suspend(hwnd, state, std::time::Instant::now());
                     }
                 } else if w_param.0 == TIMER_IDLE_DETACH {
@@ -4837,8 +5010,10 @@ extern "system" fn host_wnd_proc(
                         || {
                             let detach_t0 = std::time::Instant::now();
                             state.hide_suspend.cancel();
+                            state.pre_suspend_trim.cancel();
                             unsafe {
                                 let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                                let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
                             }
                             state.preload.invalidate();
                             state.nav_ready.store(false, Ordering::Release);
@@ -5100,6 +5275,16 @@ extern "system" fn host_wnd_proc(
                 let state = unsafe { &*ptr };
                 let token = w_param.0 as u64;
                 if !state.close_handshake.is_closing() && state.hide_suspend.complete_ack(token) {
+                    begin_pre_suspend_trim(hwnd, state, std::time::Instant::now());
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_TRIM_ACK => {
+            let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+            if !ptr.is_null() {
+                let state = unsafe { &*ptr };
+                if !state.close_handshake.is_closing() && state.pre_suspend_trim.complete() {
                     commit_hide_suspend(hwnd, state, std::time::Instant::now());
                 }
             }
@@ -5124,6 +5309,7 @@ extern "system" fn host_wnd_proc(
         WM_DESTROY => {
             unsafe {
                 let _ = KillTimer(Some(hwnd), TIMER_HIDE_SUSPEND);
+                let _ = KillTimer(Some(hwnd), TIMER_PRE_SUSPEND_TRIM);
                 let _ = KillTimer(Some(hwnd), TIMER_IDLE_DETACH);
                 let _ = KillTimer(Some(hwnd), TIMER_DETACH_COMMIT);
                 let _ = KillTimer(Some(hwnd), TIMER_DETACH_TRIM);
@@ -5316,6 +5502,7 @@ pub fn run_webview_host_with_handle(
         detach_commit_ms,
         close_handshake: CloseHandshake::new(close_commit_ms),
         hide_suspend: HideSuspendCoordinator::new(hide_commit_ms),
+        pre_suspend_trim: PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS),
         detach_guard: Some(detach_guard_fn),
         on_detach: Arc::clone(&on_detach),
         task_guard,
@@ -8295,6 +8482,133 @@ mod tests {
     }
 
     #[test]
+    fn trim_ack_message_parser_recognizes_valid_ack_only() {
+        assert!(is_trim_ack_message(r#"{"__host_trim_ack":true}"#));
+        assert!(is_trim_ack_message(r#"{"__host_trim_ack":true,"token":3}"#));
+        assert!(!is_trim_ack_message(r#"{"__host_trim_ack":false}"#));
+        assert!(!is_trim_ack_message(r#"{"__host_close_ack":true}"#));
+        assert!(!is_trim_ack_message(
+            r#"{"id":"1","method":"trimMemory","params":{}}"#
+        ));
+        assert!(!is_trim_ack_message("{not-json"));
+    }
+
+    #[test]
+    fn pre_suspend_trim_handshake_handles_ack_timeout_and_rapid_activate_cancel() {
+        // 1) Hide starts pre-suspend trim handshake; __host_trim_ack triggers TrySuspend once.
+        let trim_hs = PreSuspendTrimHandshake::new(9999);
+        assert_eq!(
+            trim_hs.timeout_ms(),
+            MAX_PRE_SUSPEND_TRIM_MS,
+            "pre-suspend trim timeout must be bounded to <= 250 ms"
+        );
+        let events = RefCell::new(Vec::new());
+        let outcome = run_pre_suspend_trim_step(
+            &trim_hs,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || {
+                events.borrow_mut().push("post_trim");
+                true
+            },
+            |ms| {
+                assert_eq!(ms, MAX_PRE_SUSPEND_TRIM_MS);
+                events.borrow_mut().push("arm_trim_timer");
+            },
+            || events.borrow_mut().push("try_suspend"),
+        );
+        assert_eq!(outcome, PreSuspendTrimOutcome::TrimStarted);
+        assert!(trim_hs.is_pending());
+        assert_eq!(*events.borrow(), vec!["post_trim", "arm_trim_timer"]);
+
+        // Duplicate hide while trim is pending is ignored.
+        let dup = run_pre_suspend_trim_step(
+            &trim_hs,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || true,
+            |_| {},
+            || events.borrow_mut().push("dup_suspend"),
+        );
+        assert_eq!(dup, PreSuspendTrimOutcome::Ignored);
+
+        // First __host_trim_ack triggers TrySuspend once; duplicate ack or late timeout is ignored.
+        let mut suspend_calls = 0;
+        if trim_hs.complete() {
+            suspend_calls += 1;
+        }
+        if trim_hs.complete() {
+            suspend_calls += 1;
+        }
+        assert_eq!(suspend_calls, 1);
+        assert!(!trim_hs.is_pending());
+
+        // 2) Fallback timeout expiry triggers TrySuspend when renderer never acks.
+        let trim_hs2 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+        assert_eq!(trim_hs2.timeout_ms(), DEFAULT_PRE_SUSPEND_TRIM_MS);
+        let outcome2 = run_pre_suspend_trim_step(
+            &trim_hs2,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || true,
+            |_| {},
+            || panic!("must not suspend before ack or timeout"),
+        );
+        assert_eq!(outcome2, PreSuspendTrimOutcome::TrimStarted);
+        assert!(
+            trim_hs2.complete(),
+            "timeout expiry must complete handshake"
+        );
+        assert!(
+            !trim_hs2.complete(),
+            "late ack after timeout must be ignored"
+        );
+
+        // 3) Rapid activate cancels pending pre-suspend trim without calling TrySuspend.
+        let trim_hs3 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+        let outcome3 = run_pre_suspend_trim_step(
+            &trim_hs3,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || true,
+            |_| {},
+            || panic!("must not suspend immediately"),
+        );
+        assert_eq!(outcome3, PreSuspendTrimOutcome::TrimStarted);
+        assert!(trim_hs3.cancel(), "rapid activate must cancel pending trim");
+        assert!(!trim_hs3.is_pending());
+        assert!(
+            !trim_hs3.complete(),
+            "late __host_trim_ack or timer after activate must not suspend"
+        );
+
+        // 4) PostWebMessageAsJson failure falls back to immediate TrySuspend.
+        let trim_hs4 = PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS);
+        let mut fallback_suspends = 0;
+        let outcome4 = run_pre_suspend_trim_step(
+            &trim_hs4,
+            false,
+            true,
+            true,
+            CanvasState::Attached,
+            || false,
+            |_| panic!("must not arm timer when post fails"),
+            || fallback_suspends += 1,
+        );
+        assert_eq!(outcome4, PreSuspendTrimOutcome::SuspendedImmediately);
+        assert_eq!(fallback_suspends, 1);
+        assert!(!trim_hs4.is_pending());
+    }
+
+    #[test]
     fn host_timer_ids_are_distinct_and_nonzero() {
         let ids = [
             TIMER_IDLE_DETACH,
@@ -8303,6 +8617,7 @@ mod tests {
             TIMER_CLOSE_COMMIT,
             TIMER_DETACH_TRIM,
             TIMER_HIDE_SUSPEND,
+            TIMER_PRE_SUSPEND_TRIM,
         ];
         for (i, &id) in ids.iter().enumerate() {
             assert_ne!(id, 0, "Win32 timer ID at index {i} must be non-zero");

@@ -2224,7 +2224,7 @@
     lastMemoryTrimScheduledAt = now;
     memoryTrimTimer = setTimeout(() => {
       memoryTrimTimer = null;
-      if (!document.hidden || isVoiceRecordingNow()) return;
+      if (isVoiceRecordingNow()) return;
       triggerMemoryTrimNow();
     }, delayMs);
   }
@@ -2232,8 +2232,11 @@
   let lastStatusText = null;
   let lastStatusCharCount = 0;
 
-  function triggerMemoryTrimNow() {
-    clearTimeout(memoryTrimTimer);
+  function triggerMemoryTrimNow(opts) {
+    if (memoryTrimTimer) {
+      clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
+    }
     if (isVoiceRecordingNow()) return;
     lastStatusText = null;
     if (typeof htmlPreviewImgCache !== 'undefined' && htmlPreviewImgCache.clear) {
@@ -2245,30 +2248,39 @@
     if (agentBridge && typeof agentBridge.trimIdleMemory === 'function') {
       agentBridge.trimIdleMemory();
     }
+    if (tabUndoHistory?.trimIdleMemory) {
+      tabUndoHistory.trimIdleMemory({
+        activeTabIds: [activeTabId, isSplitMode && secondaryViewMode === 'editor' ? secondaryTabId : 0].filter(Boolean)
+      });
+    }
     if (!isPreviewMode && typeof previewPane !== 'undefined' && previewPane && previewPane.childNodes && previewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
       clearHiddenPreviewPane(previewPane);
     }
     if ((!isSplitMode || secondaryViewMode !== 'preview') && typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane && secondaryPreviewPane.childNodes && secondaryPreviewPane.childNodes.length > 0 && typeof clearHiddenPreviewPane === 'function') {
       clearHiddenPreviewPane(secondaryPreviewPane);
     }
-    if (window.backend && window.backend.trimMemory) {
+    if (!(opts && opts.skipBackend) && window.backend && window.backend.trimMemory) {
       try {
         window.backend.trimMemory();
       } catch (_) {}
     }
   }
 
-  // Only schedule trimming when the window is actually hidden (tray/minimized), never on transient blur,
-  // and cancel immediately when returning so warm standby summon stays instant.
+  // Schedule hidden-window trim as a fallback and cancel pending timers on return
+  // so warm standby summon stays instant.
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       scheduleMemoryTrim(60000);
-    } else {
+    } else if (memoryTrimTimer) {
       clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
     }
   });
   window.addEventListener('focus', () => {
-    clearTimeout(memoryTrimTimer);
+    if (memoryTrimTimer) {
+      clearTimeout(memoryTrimTimer);
+      memoryTrimTimer = null;
+    }
   });
 
   // Per-tab undo/redo history manager (js/tab_undo_history.js).
@@ -24348,7 +24360,10 @@ OUTPUT FORMAT:
     }
     if (ctrl) ctrl.open();
     setAiSetupIntentUi(null);
-    if (initialTab) switchSettingsTab(initialTab);
+    if (initialTab) {
+      switchSettingsTab(initialTab);
+      if (ctrl && typeof ctrl.focusActiveTab === 'function') ctrl.focusActiveTab();
+    }
     refreshGhostLocalUi();
     refreshDecisionLocalUi();
     if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
@@ -26764,6 +26779,7 @@ OUTPUT FORMAT:
   }
 
   window.__sykiBeforeQuit = flushSessionSaveSync;
+  window.__sykiTrimMemory = () => triggerMemoryTrimNow({ skipBackend: true });
 
   async function hydrateTabFromDisk(tab) {
     if (!tab || !tab.needsDiskHydration || !tab.path) return false;

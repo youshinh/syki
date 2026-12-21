@@ -8,6 +8,8 @@
 
   const DEFAULT_MAX_ENTRIES = 200;
   const DEFAULT_MAX_BYTES = 2 * 1024 * 1024; // 2 MB per tab
+  const DEFAULT_MAX_TOTAL_BYTES = 8 * 1024 * 1024; // 8 MB across all tabs
+  const DEFAULT_IDLE_MAX_TOTAL_BYTES = 4 * 1024 * 1024; // 4 MB target during idle compaction
   const DEFAULT_COALESCE_MS = 600;
   const ENTRY_OVERHEAD_BYTES = 64;
 
@@ -137,10 +139,21 @@
     const opts = options || {};
     const maxEntries = typeof opts.maxEntries === 'number' && opts.maxEntries > 0 ? Math.floor(opts.maxEntries) : DEFAULT_MAX_ENTRIES;
     const maxBytes = typeof opts.maxBytes === 'number' && opts.maxBytes > 0 ? Math.floor(opts.maxBytes) : DEFAULT_MAX_BYTES;
+    const maxTotalBytes = typeof opts.maxTotalBytes === 'number' && opts.maxTotalBytes > 0 ? Math.floor(opts.maxTotalBytes) : DEFAULT_MAX_TOTAL_BYTES;
     const coalesceMs = typeof opts.coalesceMs === 'number' && opts.coalesceMs >= 0 ? opts.coalesceMs : DEFAULT_COALESCE_MS;
     const nowFn = typeof opts.now === 'function' ? opts.now : Date.now;
 
     const tabs = new Map();
+    let globalTotalBytes = 0;
+    let touchSeq = 0;
+
+    function adjustBytes(st, d) {
+      if (!d) return;
+      const prev = st.totalBytes;
+      const next = prev + d < 0 ? 0 : prev + d;
+      st.totalBytes = next;
+      globalTotalBytes = Math.max(0, globalTotalBytes + (next - prev));
+    }
 
     function ensureState(tabId, initialText) {
       let st = tabs.get(tabId);
@@ -155,6 +168,7 @@
           hasBaseline: typeof initialText === 'string',
           batchOpen: false,
           totalBytes: 0,
+          _ts: ++touchSeq,
         };
         tabs.set(tabId, st);
       }
@@ -192,34 +206,58 @@
 
     function clearRedo(st) {
       if (st.redoStack.length === 0) return;
+      let freed = 0;
       for (let i = 0; i < st.redoStack.length; i++) {
-        st.totalBytes -= st.redoStack[i].bytes;
+        freed += st.redoStack[i].bytes;
       }
       st.redoStack.length = 0;
-      if (st.totalBytes < 0) st.totalBytes = 0;
+      adjustBytes(st, -freed);
     }
 
     function enforceBounds(st) {
       while (st.undoStack.length > maxEntries || (st.undoStack.length > 1 && st.totalBytes > maxBytes)) {
         const dropped = st.undoStack.shift();
         if (dropped) {
-          st.totalBytes -= dropped.bytes;
+          adjustBytes(st, -dropped.bytes);
         }
       }
       while (st.redoStack.length > maxEntries || (st.redoStack.length > 1 && st.totalBytes > maxBytes)) {
         const dropped = st.redoStack.shift();
         if (dropped) {
-          st.totalBytes -= dropped.bytes;
+          adjustBytes(st, -dropped.bytes);
         }
       }
-      if (st.totalBytes < 0) st.totalBytes = 0;
+    }
+
+    function evictTab(st, limit, minUndo, out) {
+      for (const [stk, keep] of [[st.redoStack, 0], [st.undoStack, minUndo]]) {
+        while (globalTotalBytes > limit && stk.length > keep) {
+          const d = stk.shift();
+          adjustBytes(st, -d.bytes); out.evictedEntries++; out.freedBytes += d.bytes;
+        }
+      }
+    }
+
+    function enforceGlobalBounds(activeIds, target, evictActive) {
+      const limit = typeof target === 'number' && target >= 0 ? Math.floor(target) : maxTotalBytes;
+      const out = { evictedEntries: 0, freedBytes: 0, totalBytes: globalTotalBytes };
+      if (globalTotalBytes <= limit) return out;
+      const keep = new Set(typeof activeIds === 'string' ? [activeIds] : (activeIds || []));
+      const idle = [...tabs.entries()].filter(([id, st]) => !keep.has(id) && st.totalBytes > 0).map(([, st]) => st).sort((a, b) => a._ts - b._ts);
+      for (const st of idle) if (globalTotalBytes > limit) evictTab(st, limit, 0, out);
+      if (evictActive) for (const id of keep) {
+        const st = tabs.get(id);
+        if (st && st.totalBytes > 0 && globalTotalBytes > limit) evictTab(st, limit, 1, out);
+      }
+      out.totalBytes = globalTotalBytes;
+      return out;
     }
 
     function clearStacks(st) {
       st.undoStack.length = 0;
       st.redoStack.length = 0;
       st.pendingDeltas.length = 0;
-      st.totalBytes = 0;
+      adjustBytes(st, -st.totalBytes);
       st.batchOpen = false;
     }
 
@@ -294,7 +332,8 @@
       return false;
     }
 
-    function pushDelta(st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic) {
+    function pushDelta(tabId, st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic) {
+      st._ts = ++touchSeq;
       clearRedo(st);
 
       const top = st.undoStack.length > 0 ? st.undoStack[st.undoStack.length - 1] : null;
@@ -308,7 +347,7 @@
           top.scrollTop = scrollTop;
           top.ts = ts;
           top.bytes = estimateEntryBytes(top.removed, top.inserted);
-          st.totalBytes += (top.bytes - oldBytes);
+          adjustBytes(st, top.bytes - oldBytes);
           coalesced = true;
         } else {
           const delDir = canCoalesceDelete(top, pos, removed, inserted, ts);
@@ -320,7 +359,7 @@
             top.scrollTop = scrollTop;
             top.ts = ts;
             top.bytes = estimateEntryBytes(top.removed, top.inserted);
-            st.totalBytes += (top.bytes - oldBytes);
+            adjustBytes(st, top.bytes - oldBytes);
             coalesced = true;
           } else if (delDir === 'forward') {
             const oldBytes = top.bytes;
@@ -329,7 +368,7 @@
             top.scrollTop = scrollTop;
             top.ts = ts;
             top.bytes = estimateEntryBytes(top.removed, top.inserted);
-            st.totalBytes += (top.bytes - oldBytes);
+            adjustBytes(st, top.bytes - oldBytes);
             coalesced = true;
           }
         }
@@ -347,7 +386,7 @@
           ts: ts,
           bytes: bytes,
         });
-        st.totalBytes += bytes;
+        adjustBytes(st, bytes);
       }
 
       // Atomic edits (paste, Tab indent, Find/Replace, IME commit, BulkInsert) never coalesce with next typing.
@@ -362,6 +401,9 @@
       }
 
       enforceBounds(st);
+      if (globalTotalBytes > maxTotalBytes) {
+        enforceGlobalBounds(tabId, maxTotalBytes, true);
+      }
     }
 
     function recordDelta(tabId, delta, recordOpts) {
@@ -385,7 +427,7 @@
       const selBefore = normalizeSelection(o.selBefore || delta.selBefore, defaultBeforeStart, oldEnd);
       const selAfter = normalizeSelection(o.selAfter || delta.selAfter, newEnd, newEnd);
 
-      pushDelta(st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic);
+      pushDelta(tabId, st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic);
       appendPendingDelta(st, pos, removed.length, inserted);
       st.expectedLen += inserted.length - removed.length;
       return true;
@@ -419,7 +461,7 @@
       const selBefore = normalizeSelection(o.selBefore, defaultBeforeStart, defaultBeforeEnd);
       const selAfter = normalizeSelection(o.selAfter, span.newEnd, span.newEnd);
 
-      pushDelta(st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic);
+      pushDelta(tabId, st, pos, removed, inserted, selBefore, selAfter, scrollTop, ts, atomic);
 
       st.lastText = nextText;
       st.expectedLen = nextText.length;
@@ -432,6 +474,7 @@
       if (!tabId) return null;
       const st = tabs.get(tabId);
       if (!st || st.undoStack.length === 0) return null;
+      st._ts = ++touchSeq;
       st.batchOpen = false;
       materializeLastText(st);
 
@@ -472,6 +515,7 @@
       if (!tabId) return null;
       const st = tabs.get(tabId);
       if (!st || st.redoStack.length === 0) return null;
+      st._ts = ++touchSeq;
       st.batchOpen = false;
       materializeLastText(st);
 
@@ -629,42 +673,46 @@
       return recorded;
     }
 
+    function getGlobalStats() {
+      return { tabCount: tabs.size, totalBytes: globalTotalBytes, maxTotalBytes };
+    }
+
+    function trimIdleMemory(o) {
+      const optsObj = o && typeof o === 'object' && !Array.isArray(o) && !(o instanceof Set) ? o : { activeTabIds: o };
+      const target = typeof optsObj.maxTotalBytes === 'number' && optsObj.maxTotalBytes >= 0
+        ? Math.floor(optsObj.maxTotalBytes)
+        : Math.min(maxTotalBytes, DEFAULT_IDLE_MAX_TOTAL_BYTES);
+      return enforceGlobalBounds(optsObj.activeTabIds, target, false);
+    }
+
     function deleteTab(tabId) {
       if (!tabId) return false;
+      const st = tabs.get(tabId);
+      if (st) {
+        adjustBytes(st, -st.totalBytes);
+      }
       return tabs.delete(tabId);
     }
 
     function clear() {
       tabs.clear();
+      globalTotalBytes = 0;
     }
 
     return {
-      syncBaseline: syncBaseline,
-      reset: reset,
-      flush: flush,
-      record: record,
-      recordDelta: recordDelta,
-      applyTransientEdit: applyTransientEdit,
-      commitTransientReplacement: commitTransientReplacement,
-      undo: undo,
-      redo: redo,
-      canUndo: canUndo,
-      canRedo: canRedo,
-      getLastText: getLastText,
-      getStats: getStats,
-      deleteTab: deleteTab,
-      clear: clear,
+      syncBaseline, reset, flush, record, recordDelta,
+      applyTransientEdit, commitTransientReplacement,
+      undo, redo, canUndo, canRedo, getLastText, getStats,
+      getGlobalStats, trimIdleMemory, deleteTab, clear,
     };
   }
 
   const defaultManager = createManager();
 
   const api = {
-    DEFAULT_MAX_ENTRIES: DEFAULT_MAX_ENTRIES,
-    DEFAULT_MAX_BYTES: DEFAULT_MAX_BYTES,
-    DEFAULT_COALESCE_MS: DEFAULT_COALESCE_MS,
-    changedSpan: changedSpan,
-    createManager: createManager,
+    DEFAULT_MAX_ENTRIES, DEFAULT_MAX_BYTES, DEFAULT_MAX_TOTAL_BYTES,
+    DEFAULT_IDLE_MAX_TOTAL_BYTES, DEFAULT_COALESCE_MS,
+    changedSpan, createManager,
     syncBaseline: defaultManager.syncBaseline,
     reset: defaultManager.reset,
     flush: defaultManager.flush,
@@ -678,6 +726,8 @@
     canRedo: defaultManager.canRedo,
     getLastText: defaultManager.getLastText,
     getStats: defaultManager.getStats,
+    getGlobalStats: defaultManager.getGlobalStats,
+    trimIdleMemory: defaultManager.trimIdleMemory,
     deleteTab: defaultManager.deleteTab,
     clear: defaultManager.clear,
   };
