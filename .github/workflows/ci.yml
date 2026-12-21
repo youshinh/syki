@@ -561,7 +561,6 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
-      pull-requests: write
 
     steps:
       - name: Check GitHub App Credentials
@@ -578,11 +577,11 @@ jobs:
             echo "configured=true" >> "${GITHUB_OUTPUT}"
           else
             echo "configured=false" >> "${GITHUB_OUTPUT}"
-            echo "::warning::Skipping commit-perf-history: GitHub App credentials (BOT_APP_ID and BOT_APP_PRIVATE_KEY) are not configured. Configure repository variable or secret BOT_APP_ID and secret BOT_APP_PRIVATE_KEY to enable automated perf history PRs."
+            echo "::warning::Skipping commit-perf-history: GitHub App credentials (BOT_APP_ID and BOT_APP_PRIVATE_KEY) are not configured. Configure repository variable or secret BOT_APP_ID and secret BOT_APP_PRIVATE_KEY to enable automated perf-data branch updates."
             {
-              echo '### Perf History PR Skipped'
+              echo '### Perf History Update Skipped'
               echo ''
-              echo 'Automated perf history PR delivery was skipped because GitHub App credentials are not fully configured.'
+              echo 'Automated perf history delivery to the `perf-data` orphan branch was skipped because GitHub App credentials are not fully configured.'
               echo 'Configure both `BOT_APP_ID` (repository variable or secret) and `BOT_APP_PRIVATE_KEY` (repository secret) to enable `commit-perf-history`.'
             } >> "${GITHUB_STEP_SUMMARY}"
           fi
@@ -595,7 +594,6 @@ jobs:
           app-id: ${{ vars.BOT_APP_ID || secrets.BOT_APP_ID }}
           private-key: ${{ secrets.BOT_APP_PRIVATE_KEY }}
           permission-contents: write
-          permission-pull-requests: write
 
       - name: Checkout
         if: steps.check-app-creds.outputs.configured == 'true'
@@ -617,74 +615,28 @@ jobs:
           name: ${{ needs.perf-and-cli-gates.outputs.perf_history_artifact }}
           path: perf-artifacts
 
-      - name: Record Perf History via PR
+      - name: Record Perf History to perf-data Branch
         if: steps.check-app-creds.outputs.configured == 'true'
         shell: bash
-        env:
-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
-          PUSH_BEFORE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          if [[ "${GITHUB_EVENT_NAME}" == "push" ]]; then
-            allowed_perf_files=(
-              'docs/perf-history.jsonl'
-              'docs/PERF_HISTORY.md'
-              'docs/autotune-history.jsonl'
-              'docs/AUTOTUNE_HISTORY.md'
-            )
-            has_before=0
-            if [[ -n "${PUSH_BEFORE_SHA:-}" && ! "${PUSH_BEFORE_SHA}" =~ ^0+$ ]]; then
-              if git cat-file -e "${PUSH_BEFORE_SHA}^{commit}" 2>/dev/null; then
-                has_before=1
-              fi
-            fi
-            if [[ "${has_before}" -eq 1 ]]; then
-              mapfile -t changed_files < <(git diff --name-only "${PUSH_BEFORE_SHA}" "${GITHUB_SHA}" | sed '/^[[:space:]]*$/d')
-            else
-              mapfile -t changed_files < <(git diff-tree --no-commit-id --name-only -r --root HEAD | sed '/^[[:space:]]*$/d')
-            fi
-            non_perf_count=0
-            for file in "${changed_files[@]}"; do
-              is_allowed=0
-              for allowed in "${allowed_perf_files[@]}"; do
-                if [[ "${file}" == "${allowed}" ]]; then
-                  is_allowed=1
-                  break
-                fi
-              done
-              if [[ "${is_allowed}" -eq 0 ]]; then
-                non_perf_count=$((non_perf_count + 1))
-              fi
-            done
-            if [[ "${#changed_files[@]}" -gt 0 && "${non_perf_count}" -eq 0 ]]; then
-              joined="$(IFS=', '; echo "${changed_files[*]}")"
-              echo "Skipping perf history PR: push only modified perf/autotune history files (${joined})."
-              exit 0
-            fi
-          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin main
-          git checkout -B chore/perf-history origin/main
-          node tools/perf/record_perf_history.mjs --in perf-artifacts/perf-latest.json --jsonl docs/perf-history.jsonl --md docs/PERF_HISTORY.md --summary "${GITHUB_STEP_SUMMARY}"
-          node tools/perf/record_autotune_history.mjs --in perf-artifacts/autotune-latest.json --jsonl docs/autotune-history.jsonl --md docs/AUTOTUNE_HISTORY.md --summary "${GITHUB_STEP_SUMMARY}"
-          git add docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md
-          if [[ -n "$(git diff --cached --name-only)" ]]; then
-            git commit -m "chore(perf): record CI startup & memory metrics"
-            git push --force origin chore/perf-history
-            existing_pr="$(gh pr list --head chore/perf-history --base main --state open --json number --jq '.[0].number')"
-            if [[ -z "${existing_pr}" ]]; then
-              gh pr create --base main --head chore/perf-history --title "chore(perf): record CI performance & autotune history" --body "Automated performance and autotune history update from CI run ${{ github.run_id }}."
-            fi
-            if merge_output="$(gh pr merge chore/perf-history --auto --squash 2>&1)"; then
-              if [[ -n "${merge_output}" ]]; then
-                echo "${merge_output}"
-              fi
-            else
-              merge_exit=$?
-              echo "Auto-merge already enabled, disabled in repo settings, or pending checks (exit ${merge_exit}): ${merge_output}"
-            fi
+          if git ls-remote --exit-code --heads origin perf-data >/dev/null 2>&1; then
+            git fetch --depth=1 origin perf-data:perf-data
+            git worktree add perf-data-wt perf-data
+          else
+            git worktree add --orphan -b perf-data perf-data-wt
           fi
+          mkdir -p perf-data-wt/docs
+          node tools/perf/record_perf_history.mjs --in perf-artifacts/perf-latest.json --jsonl perf-data-wt/docs/perf-history.jsonl --md perf-data-wt/docs/PERF_HISTORY.md --summary "${GITHUB_STEP_SUMMARY}"
+          node tools/perf/record_autotune_history.mjs --in perf-artifacts/autotune-latest.json --jsonl perf-data-wt/docs/autotune-history.jsonl --md perf-data-wt/docs/AUTOTUNE_HISTORY.md --summary "${GITHUB_STEP_SUMMARY}"
+          git -C perf-data-wt add docs/perf-history.jsonl docs/PERF_HISTORY.md docs/autotune-history.jsonl docs/AUTOTUNE_HISTORY.md
+          if [[ -n "$(git -C perf-data-wt diff --cached --name-only)" ]]; then
+            git -C perf-data-wt commit -m "chore(perf): record CI startup & memory metrics"
+            git -C perf-data-wt push origin perf-data
+          fi
+          git worktree remove --force perf-data-wt
 
   publish-release:
     needs: [node-checks, rust-lint-and-test, build-release, build-macos, smoke-tests, perf-and-cli-gates]

@@ -1,17 +1,8 @@
 // syki::sok Custom Virtualized Editor Viewport
-// Replaces unvirtualized <textarea> rendering for #editor and #editor-secondary with:
-//   1. LineBuffer: in-memory line-array text model with O(log N) offset<->line/col mapping
-//      and O(changed lines) range mutations.
-//   2. Recycled DOM line pool: renders only viewport-visible lines + fixed overscan buffer,
-//      bounding DOM node count to O(visible lines) regardless of document length.
-//   3. Compatibility facade on the host element (#editor / #editor-secondary): value,
-//      selectionStart, selectionEnd, selectionDirection, setSelectionRange, setRangeText,
-//      select, scrollTop, scrollHeight, focus, blur, applyTransaction, getCharPixelCoords,
-//      and standard beforeinput / input / composition* / key / clipboard / mouse events.
-//   4. Hidden caret-anchored <textarea> input sink for native OS Japanese/CJK IME composition,
-//      clipboard integration, and screen-reader accessibility without allocating document shadow DOM.
 (function (global) {
   'use strict';
+
+  const _max = Math.max, _min = Math.min, _floor = Math.floor, _round = Math.round;
 
   const OVERSCAN_LINES = 8;
   const DEFAULT_LINE_HEIGHT = 22.4;
@@ -24,7 +15,6 @@
 
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
   const WIDE_CHARS = _tw.WIDE_CHARS;
-  // Non-global BMP regex avoids /gu overhead and lastIndex mutations on every hot-path line scan.
   const WIDE_CHARS_TEST = /[\u2E3A\u2E3B\uFB50-\uFDFF\uFE70-\uFEFF]/;
   const NO_BREAK_BEFORE = _tw.NO_BREAK_BEFORE;
   const NO_BREAK_AFTER = _tw.NO_BREAK_AFTER;
@@ -71,8 +61,6 @@
   }
 
   const SYNTAX_MARKER_RE = /[<\-!>`~]/;
-
-  // ---- In-memory LineBuffer -------------------------------------------------------------------
 
   class LineBuffer {
     constructor(initialText) {
@@ -130,7 +118,7 @@
     }
 
     charAt(index) {
-      const idx = Math.floor(Number(index));
+      const idx = _floor(Number(index));
       if (isNaN(idx) || idx < 0 || idx >= this.totalLength) return '';
       if (this._cachedValue !== null) return this._cachedValue.charAt(idx);
       const lc = this.offsetToLineCol(idx);
@@ -139,7 +127,7 @@
     }
 
     charCodeAt(index) {
-      const idx = Math.floor(Number(index));
+      const idx = _floor(Number(index));
       if (isNaN(idx) || idx < 0 || idx >= this.totalLength) return NaN;
       if (this._cachedValue !== null) return this._cachedValue.charCodeAt(idx);
       const lc = this.offsetToLineCol(idx);
@@ -148,7 +136,7 @@
     }
 
     _ensureStarts(upToLine) {
-      const target = Math.min(upToLine, this.lines.length - 1);
+      const target = _min(upToLine, this.lines.length - 1);
       if (this._dirtyFrom > target) return;
       const lines = this.lines;
       const starts = this.lineStarts;
@@ -173,7 +161,7 @@
     }
 
     offsetToLineCol(offset) {
-      const pos = clamp(Math.floor(offset), 0, this.totalLength);
+      const pos = clamp(_floor(offset), 0, this.totalLength);
       const count = this.lines.length;
       if (count === 1) return { line: 0, col: pos };
       this._ensureStarts(count - 1);
@@ -195,11 +183,9 @@
       return start + clamp(col, 0, maxCol);
     }
 
-    // Mutates [start, end) with `rawReplacement` in O(changed lines).
-    // Returns { startLine, removedLineCount, insertedLineCount, normText }.
     replaceRange(start, end, rawReplacement) {
-      const s = clamp(Math.floor(start), 0, this.totalLength);
-      const e = clamp(Math.floor(end), s, this.totalLength);
+      const s = clamp(_floor(start), 0, this.totalLength);
+      const e = clamp(_floor(end), s, this.totalLength);
       const norm = normalizeEol(rawReplacement);
       if (s === e && norm.length === 0) {
         return { startLine: this.offsetToLineCol(s).line, removedLineCount: 0, insertedLineCount: 0, normText: '' };
@@ -229,7 +215,6 @@
         }
       }
 
-      // Splice in chunks if inserting huge line arrays to avoid V8 argument-count limits.
       if (newLines.length <= 10000) {
         this.lines.splice(startLC.line, removedLineCount, ...newLines);
       } else {
@@ -243,7 +228,7 @@
         for (let i = 0; i < newLines.length; i++) {
           nextPairs += countSurrogatePairsInStr(newLines[i]);
         }
-        this._surrogatePairs = Math.max(0, this._surrogatePairs - prevPairs + nextPairs);
+        this._surrogatePairs = _max(0, this._surrogatePairs - prevPairs + nextPairs);
       }
 
       this.totalLength += norm.length - (e - s);
@@ -262,8 +247,8 @@
     }
 
     slice(start, end) {
-      const s = clamp(Math.floor(start), 0, this.totalLength);
-      const e = clamp(Math.floor(end), s, this.totalLength);
+      const s = clamp(_floor(start), 0, this.totalLength);
+      const e = clamp(_floor(end), s, this.totalLength);
       if (s === e) return '';
       if (this._cachedValue !== null) return this._cachedValue.slice(s, e);
       const a = this.offsetToLineCol(s);
@@ -275,8 +260,6 @@
       return out.join('\n');
     }
   }
-
-  // ---- Canvas 2D text measurement (zero DOM layout) -------------------------------------------
 
   let _cachedPlatform = null;
   function resolvePlatform() {
@@ -294,8 +277,6 @@
     }
     return null;
   }
-
-  // ---- Word boundary helpers ------------------------------------------------------------------
 
   function isWordChar(ch) {
     if (!ch) return false;
@@ -332,7 +313,26 @@
     return i;
   }
 
-  // ---- VirtualEditor Viewport Controller ------------------------------------------------------
+  class ViewportRenderer {
+    constructor() { this.linePool = []; this.activeLines = new Map(); this.freeLines = []; }
+    getRenderedLineEl(i) { return this.activeLines.get(i) || null; }
+    getRenderedLineIndices() { return Array.from(this.activeLines.keys()); }
+    destroy() { this.activeLines.clear(); this.freeLines.length = 0; }
+  }
+  class SelectionOverlay {
+    constructor() { this.selPool = []; }
+    destroy() { this.selPool.length = 0; }
+  }
+  class FindOverlay {
+    constructor() { this.findPool = []; this.matches = []; this.activeIndex = -1; this.range = null; }
+    setMatches(r, i) { this.matches = Array.isArray(r) ? r : []; this.activeIndex = typeof i === 'number' && i >= 0 && i < this.matches.length ? _floor(i) : -1; }
+    resolveLineEl(v, l) { return v ? v.getRenderedLineEl(l) : null; }
+    destroy() { this.findPool.length = 0; this.matches = []; this.activeIndex = -1; this.range = null; }
+  }
+  class InputSink {
+    constructor(el) { this.inputEl = el; }
+    destroy() { this.inputEl = null; }
+  }
 
   class VirtualEditorInstance {
     constructor(host, inputEl, options) {
@@ -353,7 +353,6 @@
       this._readOnly = !!this.options.readOnly;
       this._placeholder = String(this.options.placeholder || '');
 
-      // IME composition state
       this._isComposing = false;
       this._compStart = 0;
       this._compEnd = 0;
@@ -364,7 +363,6 @@
       this._compDedupText = '';
       this._compDedupToken = 0;
 
-      // Bounded text-window mirror state synced into light-DOM inputEl
       this._mirrorStart = 0;
       this._mirrorEnd = 0;
       this._mirrorText = '';
@@ -372,7 +370,6 @@
       this._mirrorSelEnd = 0;
       this._mirrorSelDir = 'none';
 
-      // Cached layout metrics (refreshed on ResizeObserver / invalidateMetrics, never during render)
       this._metricsValid = false;
       this._lineHeight = DEFAULT_LINE_HEIGHT;
       this._fontSize = DEFAULT_FONT_SIZE;
@@ -386,7 +383,6 @@
       this._clientWidth = 0;
       this._clientHeight = 0;
 
-      // Soft-wrap row counts, prefix sums & lazy wrap-slice cache
       this._rows = null;         // Uint32Array | null (null => all lines are 1 visual row)
       this._rowOffsets = null;   // Int32Array | null (visual row index of start of each logical line)
       this._totalRows = this.buffer.getLineCount();
@@ -398,14 +394,17 @@
       this._reconcileBound = false;
       this._destroyed = false;
 
-      // Recycled DOM pools (keyed by logical line identity)
-      this._linePool = [];
-      this._activeLines = new Map();
-      this._freeLines = [];
-      this._selPool = [];
-      this._findPool = [];
-      this._findMatches = [];
-      this._findActiveIndex = -1;
+      this.viewport = new ViewportRenderer();
+      this.selectionOverlay = new SelectionOverlay();
+      this.findOverlay = new FindOverlay();
+      this.inputSink = new InputSink(inputEl);
+      this._linePool = this.viewport.linePool;
+      this._activeLines = this.viewport.activeLines;
+      this._freeLines = this.viewport.freeLines;
+      this._selPool = this.selectionOverlay.selPool;
+      this._findPool = this.findOverlay.findPool;
+      this._findMatches = this.findOverlay.matches;
+      this._findActiveIndex = this.findOverlay.activeIndex;
       this._viewportListeners = new Set();
       this._viewportState = null;
       this._linkMarkVersion = 0;
@@ -488,14 +487,14 @@
         const caretOffset = this._selDir === 'backward' ? this._selStart : this._selEnd;
         const caretLC = this.buffer.offsetToLineCol(caretOffset);
         const lineCount = this.buffer.getLineCount();
-        const firstL = Math.max(0, caretLC.line - MIRROR_WINDOW_RADIUS_LINES);
-        const lastL = Math.min(lineCount - 1, caretLC.line + MIRROR_WINDOW_RADIUS_LINES);
+        const firstL = _max(0, caretLC.line - MIRROR_WINDOW_RADIUS_LINES);
+        const lastL = _min(lineCount - 1, caretLC.line + MIRROR_WINDOW_RADIUS_LINES);
         winStart = this.buffer.getLineStart(firstL);
         winEnd = this.buffer.getLineStart(lastL) + this.buffer.getLine(lastL).length;
         if (winEnd - winStart > MIRROR_MAX_WINDOW_CHARS) {
           const half = MIRROR_FULL_MAX_CHARS >> 1;
-          winStart = Math.max(0, caretOffset - half);
-          winEnd = Math.min(totalLen, caretOffset + half);
+          winStart = _max(0, caretOffset - half);
+          winEnd = _min(totalLen, caretOffset + half);
           if (winStart > 0) {
             const c = this.buffer.charCodeAt(winStart);
             if (c >= 0xDC00 && c <= 0xDFFF) winStart--;
@@ -576,8 +575,8 @@
         let start = this._mirrorStart + selS;
         let end = this._mirrorStart + selE;
         if (crossWindowSel) {
-          start = Math.min(this._selStart, start);
-          end = Math.max(this._selEnd, end);
+          start = _min(this._selStart, start);
+          end = _max(this._selEnd, end);
         }
         return {
           start,
@@ -586,7 +585,7 @@
         };
       }
 
-      const minLen = Math.min(prev.length, next.length);
+      const minLen = _min(prev.length, next.length);
       let prefix = 0;
       while (prefix < minLen && prev.charCodeAt(prefix) === next.charCodeAt(prefix)) {
         prefix++;
@@ -619,14 +618,14 @@
       let end = this._mirrorStart + diffLocalEnd;
       if (crossWindowSel && prefix <= selE && diffLocalEnd >= selS) {
         if (this._selStart < this._mirrorStart) {
-          prefix = Math.min(prefix, selS);
+          prefix = _min(prefix, selS);
         }
         if (this._selEnd > this._mirrorEnd) {
-          suffix = Math.min(suffix, prev.length - selE);
+          suffix = _min(suffix, prev.length - selE);
           diffLocalEnd = prev.length - suffix;
         }
-        start = Math.min(this._selStart, this._mirrorStart + prefix);
-        end = Math.max(this._selEnd, this._mirrorStart + diffLocalEnd);
+        start = _min(this._selStart, this._mirrorStart + prefix);
+        end = _max(this._selEnd, this._mirrorStart + diffLocalEnd);
       }
 
       return {
@@ -650,9 +649,7 @@
       const fs = cs ? (parseFloat(cs.fontSize) || DEFAULT_FONT_SIZE) : DEFAULT_FONT_SIZE;
       const lhRaw = cs && cs.lineHeight;
       const lhRawNum = (lhRaw && /px$/.test(lhRaw)) ? (parseFloat(lhRaw) || fs * 1.6) : (fs * 1.6);
-      // Blink quantizes fractional CSS line-heights (e.g. 14px * 1.6 = 22.4px) to 1/64px LayoutUnit.
-      // Matching this exact row pitch keeps #editor aligned with #line-numbers at line 1,500+.
-      const lh = lhRawNum > 0 ? (Math.floor(lhRawNum * 64) / 64) : DEFAULT_LINE_HEIGHT;
+      const lh = lhRawNum > 0 ? (_floor(lhRawNum * 64) / 64) : DEFAULT_LINE_HEIGHT;
       this._fontSize = fs;
       this._lineHeight = lh > 0 ? lh : DEFAULT_LINE_HEIGHT;
       this._padTop = cs ? (parseFloat(cs.paddingTop) || 0) : 0;
@@ -697,7 +694,7 @@
 
     _getContentWidth() {
       if (!(this._clientWidth > 0)) return 0;
-      return Math.max(1, this._clientWidth - this._padLeft - this._padRight);
+      return _max(1, this._clientWidth - this._padLeft - this._padRight);
     }
 
     _estimateSingleLineRows(line, contentWidth, avgCharW, maxSafeChars, useFastEstimate, tabPx, wrapBudget) {
@@ -709,7 +706,7 @@
         for (let j = 0; j < len; ) {
           const c = line.charCodeAt(j);
           if (c === 9) {
-            estW = (Math.floor((estW + 1e-6) / tabPx) + 1) * tabPx;
+            estW = (_floor((estW + 1e-6) / tabPx) + 1) * tabPx;
             j++;
           } else {
             const step = isSurrogatePairAt(line, j, len) ? 2 : 1;
@@ -717,7 +714,7 @@
             j += step;
           }
         }
-        return estW > contentWidth ? Math.max(2, Math.ceil(estW / wrapBudget)) : 1;
+        return estW > contentWidth ? _max(2, Math.ceil(estW / wrapBudget)) : 1;
       }
       return this._getLineWrapSlices(line, contentWidth).length;
     }
@@ -727,11 +724,11 @@
       const lineCount = lines.length;
       if (!(contentWidth > 0) || lineCount === 0) return null;
       const avgCharW = this._charWidth > 0 ? this._charWidth : (this._fontSize * 0.6);
-      const maxCharW = Math.max(this._fontSize * 1.15, avgCharW);
-      const maxSafeChars = Math.max(1, Math.floor(contentWidth / maxCharW));
+      const maxCharW = _max(this._fontSize * 1.15, avgCharW);
+      const maxSafeChars = _max(1, _floor(contentWidth / maxCharW));
       const useFastEstimate = this.buffer.totalLength > 150000;
       const tabPx = this._tabSize * avgCharW;
-      const wrapBudget = Math.max(1, contentWidth * 0.94);
+      const wrapBudget = _max(1, contentWidth * 0.94);
 
       const meta = this._estMeta;
       const baseMetaMatch = meta &&
@@ -779,8 +776,6 @@
         }
       }
 
-      // Narrow width change (e.g., vertical scrollbar appearing: 1037 -> 1020px) on unchanged buffer:
-      // re-evaluate only lines that could plausibly wrap instead of rescanning all 80k short plain lines.
       if (
         meta &&
         meta.lineCount === lineCount &&
@@ -845,8 +840,8 @@
       let rows = null;
       let anyWrapped = false;
       const trackCands = useFastEstimate && lineCount >= 1000;
-      const candMinSafe = trackCands ? Math.max(1, maxSafeChars - 8) : 0;
-      const candLimit = trackCands ? Math.floor(lineCount * 0.4) : 0;
+      const candMinSafe = trackCands ? _max(1, maxSafeChars - 8) : 0;
+      const candLimit = trackCands ? _floor(lineCount * 0.4) : 0;
       let candArr = trackCands ? [] : null;
       for (let i = 0; i < lineCount; i++) {
         const line = lines[i];
@@ -1092,7 +1087,7 @@
     _visualRowToLine(targetRow) {
       const count = this.buffer.getLineCount();
       if (count <= 1) return 0;
-      const r = clamp(Math.floor(targetRow), 0, Math.max(0, this._totalRows - 1));
+      const r = clamp(_floor(targetRow), 0, _max(0, this._totalRows - 1));
       if (!this._rowOffsets) return clamp(r, 0, count - 1);
       const offsets = this._rowOffsets;
       let lo = 0;
@@ -1115,7 +1110,7 @@
         for (let i = 0; i < sub.length; ) {
           const c = sub.charCodeAt(i);
           if (c === 9) {
-            w = (Math.floor((w + 1e-6) / tabPx) + 1) * tabPx;
+            w = (_floor((w + 1e-6) / tabPx) + 1) * tabPx;
             i++;
           } else {
             const step = isSurrogatePairAt(sub, i, sub.length) ? 2 : 1;
@@ -1139,7 +1134,7 @@
           break;
         }
         if (ti > start) x += ctx.measureText(sub.slice(start, ti)).width;
-        x = (Math.floor((x + 1e-6) / tabPx) + 1) * tabPx;
+        x = (_floor((x + 1e-6) / tabPx) + 1) * tabPx;
         start = ti + 1;
       }
       return x;
@@ -1208,7 +1203,6 @@
         return cached;
       }
 
-      // Prefer LineGutter's shared wrap-layout helper so VirtualEditor and LineGutter stay 100% synced.
       if (global.LineGutter && typeof global.LineGutter.wrapLine === 'function') {
         try {
           const sharedSegs = global.LineGutter.wrapLine(this.host, lineText, cw);
@@ -1227,7 +1221,6 @@
             return this._cacheWrapSlices(lineText, slices);
           }
         } catch (_) {
-          // Fall through to local fallback layout.
         }
       }
 
@@ -1254,18 +1247,16 @@
       while (i < len) {
         const code = lineText.charCodeAt(i);
 
-        // Whitespace (' ' or '\t'): preserved in pre-wrap; trailing spaces hang on current row.
         if (code === 32 || code === 9) {
           if (code === 32) {
             x += spaceW;
           } else {
-            x = (Math.floor((x + 1e-6) / tabPx) + 1) * tabPx;
+            x = (_floor((x + 1e-6) / tabPx) + 1) * tabPx;
           }
           i++;
           continue;
         }
 
-        // Collect one unbreakable segment (word, hyphen-terminated word, or CJK cluster with Kinsoku).
         let segEnd = i + (isSurrogatePairAt(lineText, i, len) ? 2 : 1);
         const firstCjk = isCjkCode(code);
         if (firstCjk) {
@@ -1294,7 +1285,7 @@
         const segW = this._measureSubstrWidth(segStr);
 
         if (x > 0 && x + segW > limit) {
-          const w = Math.min(cw, x);
+          const w = _min(cw, x);
           slices.push({ start: rowStart, end: i, startCol: rowStart, endCol: i, width: w });
           rowStart = i;
           x = 0;
@@ -1303,13 +1294,12 @@
         if (segW <= limit) {
           x += segW;
         } else {
-          // Segment exceeds contentWidth -> break character-by-character (overflow-wrap: break-word).
           let j = i;
           while (j < segEnd) {
             const step = isSurrogatePairAt(lineText, j, segEnd) ? 2 : 1;
             const chW = this._measureSubstrWidth(lineText.slice(j, j + step));
             if (x > 0 && x + chW > limit) {
-              const w = Math.min(cw, x);
+              const w = _min(cw, x);
               slices.push({ start: rowStart, end: j, startCol: rowStart, endCol: j, width: w });
               rowStart = j;
               x = chW;
@@ -1324,7 +1314,7 @@
       }
 
       if (rowStart < len || slices.length === 0) {
-        const w = Math.min(cw, x);
+        const w = _min(cw, x);
         slices.push({ start: rowStart, end: len, startCol: rowStart, endCol: len, width: w });
       }
 
@@ -1355,7 +1345,7 @@
       }
       const top = this._padTop + this._lineTopPx(lc.line) + wrapRow * this._lineHeight;
       const left = this._padLeft + xInRow;
-      return { top: Math.round(top), left: Math.round(left) };
+      return { top: _round(top), left: _round(left) };
     }
 
     getCharPixelCoords(charIndex) {
@@ -1365,9 +1355,9 @@
     }
 
     _scrollHeightPx() {
-      return Math.max(
+      return _max(
         this._clientHeight,
-        Math.round(this._padTop + this._totalRows * this._lineHeight + this._padBottom)
+        _round(this._padTop + this._totalRows * this._lineHeight + this._padBottom)
       );
     }
 
@@ -1408,7 +1398,6 @@
 
       this._readMetrics();
       this._syncRowLayout();
-      // Read scrollTop before spacer height write to avoid forcing a second synchronous layout per frame.
       this._getCachedScrollTop();
       this._flushSpacerHeight();
 
@@ -1416,7 +1405,7 @@
         const target = this._pendingScrollTop;
         this._pendingScrollTop = null;
         this._setNativeScrollTop(target);
-        this._cachedScrollTop = Math.max(0, Number(target) || 0);
+        this._cachedScrollTop = _max(0, Number(target) || 0);
         this._scrollTopSynced = true;
       }
 
@@ -1432,18 +1421,15 @@
       const lh = this._lineHeight;
       const viewHeight = this._clientHeight > 0 ? this._clientHeight : 600;
       const scrollTop = this._getCachedScrollTop();
-      const visibleTop = Math.max(0, scrollTop - this._padTop);
-      const firstVisualRow = Math.floor(visibleTop / lh);
+      const visibleTop = _max(0, scrollTop - this._padTop);
+      const firstVisualRow = _floor(visibleTop / lh);
       const lastVisualRow = Math.ceil((visibleTop + viewHeight) / lh);
 
       const visFirstLine = this._visualRowToLine(firstVisualRow);
       const visLastLine = this._visualRowToLine(lastVisualRow);
-      const firstLine = Math.max(0, visFirstLine - OVERSCAN_LINES);
-      const lastLine = Math.min(lineCount - 1, visLastLine + OVERSCAN_LINES);
+      const firstLine = _max(0, visFirstLine - OVERSCAN_LINES);
+      const lastLine = _min(lineCount - 1, visLastLine + OVERSCAN_LINES);
 
-      // Keep horizontal padding aligned with host padding box and translate the lines container
-      // to the exact top of firstLine; children stack in normal block flow so soft-wrapped lines
-      // never overlap subsequent lines even on notes larger than LineGutter's MAX_CHARS.
       const padL = this._padLeft + 'px';
       const padR = this._padRight + 'px';
       if (this.linesEl._padL !== padL) {
@@ -1460,7 +1446,6 @@
         this.linesEl._lastY = containerY;
       }
 
-      // Release active line elements that scrolled outside [firstLine, lastLine] into free pool.
       let firstKeptIdx = -1;
       let lastKeptIdx = -1;
       this._activeLines.forEach((el, idx) => {
@@ -1576,7 +1561,6 @@
         el._linkSpans = null;
       }
 
-      // Placeholder visibility
       const showPlaceholder = this.buffer.totalLength === 0 && !this._isComposing && this._placeholder.length > 0;
       if (this.placeholderEl._shown !== showPlaceholder) {
         this.placeholderEl.style.display = showPlaceholder ? '' : 'none';
@@ -1590,7 +1574,6 @@
 
       this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
 
-      // Expose unified viewport state to gutter and external subscribers
       const vp = {
         firstLine: firstLine,
         lastLine: lastLine,
@@ -1622,8 +1605,6 @@
       const caretCoords = precomputedCoords || this.getCharPixelCoords(caretOffset);
       const lh = this._lineHeight;
 
-      // Anchor hidden textarea at caret for native OS IME candidate positioning
-      // using compositor-friendly transform and skipping redundant height writes.
       if (this.inputEl._lastLeft !== caretCoords.left || this.inputEl._lastTop !== caretCoords.top) {
         this.inputEl.style.transform = 'translate3d(' + caretCoords.left + 'px,' + caretCoords.top + 'px,0)';
         this.inputEl._lastLeft = caretCoords.left;
@@ -1634,7 +1615,6 @@
         this.inputEl._lastHeight = lh;
       }
 
-      // Caret visibility (shown when focused & collapsed selection & not composing)
       const showCaret = this._focused && this._selStart === this._selEnd && !this._isComposing && !this._disabled;
       if (this.caretEl._shown !== showCaret) {
         this.caretEl.style.display = showCaret ? '' : 'none';
@@ -1652,14 +1632,13 @@
         }
       }
 
-      // Selection highlight rectangles (one per covered visual row for visible lines)
       let selPoolIdx = 0;
       if (this._selStart !== this._selEnd) {
         const startLC = this.buffer.offsetToLineCol(this._selStart);
         const endLC = this.buffer.offsetToLineCol(this._selEnd);
-        const fromL = Math.max(firstLine, startLC.line);
-        const toL = Math.min(lastLine, endLC.line);
-        const contentWidth = this._getContentWidth() || Math.max(20, this._clientWidth - this._padLeft - this._padRight);
+        const fromL = _max(firstLine, startLC.line);
+        const toL = _min(lastLine, endLC.line);
+        const contentWidth = this._getContentWidth() || _max(20, this._clientWidth - this._padLeft - this._padRight);
 
         for (let l = fromL; l <= toL; l++) {
           const lineText = this.buffer.getLine(l);
@@ -1678,22 +1657,22 @@
             if (colA === slice.end && !isLastSlice) continue;
             if (colB === slice.start && colA < colB) break;
 
-            const rowStartCol = Math.max(colA, slice.start);
-            const rowEndCol = Math.min(colB, slice.end);
+            const rowStartCol = _max(colA, slice.start);
+            const rowEndCol = _min(colB, slice.end);
             const rowText = lineText.slice(slice.start, slice.end);
             const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
-            const startX = Math.min(contentWidth, rawStartX);
+            const startX = _min(contentWidth, rawStartX);
 
             let widthPx;
             if (l < endLC.line && isLastSlice) {
-              widthPx = Math.max(this._charWidth, contentWidth - startX);
+              widthPx = _max(this._charWidth, contentWidth - startX);
             } else {
               const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
-              const endX = Math.min(contentWidth, rawEndX);
-              widthPx = Math.max(2, endX - startX);
+              const endX = _min(contentWidth, rawEndX);
+              widthPx = _max(2, endX - startX);
             }
             if (startX + widthPx > contentWidth) {
-              widthPx = Math.max(0, contentWidth - startX);
+              widthPx = _max(0, contentWidth - startX);
             }
 
             const leftPx = this._padLeft + startX;
@@ -1707,8 +1686,8 @@
               this._selPool.push(rectEl);
             }
             rectEl.style.display = '';
-            rectEl.style.transform = 'translate3d(' + Math.round(leftPx) + 'px,' + Math.round(topPx) + 'px,0)';
-            rectEl.style.width = Math.round(widthPx) + 'px';
+            rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
+            rectEl.style.width = _round(widthPx) + 'px';
             rectEl.style.height = lh + 'px';
             selPoolIdx++;
           }
@@ -1721,13 +1700,12 @@
       this._renderFindMatches(firstLine, lastLine);
     }
 
+    getRenderedLineEl(i) { return this.viewport.getRenderedLineEl(i); }
+
     setSearchMatches(ranges, activeIndex) {
-      const nextRanges = Array.isArray(ranges) ? ranges : [];
-      const idx = typeof activeIndex === 'number' && activeIndex >= 0 && activeIndex < nextRanges.length
-        ? Math.floor(activeIndex)
-        : -1;
-      this._findMatches = nextRanges;
-      this._findActiveIndex = idx;
+      this.findOverlay.setMatches(ranges, activeIndex);
+      this._findMatches = this.findOverlay.matches;
+      this._findActiveIndex = this.findOverlay.activeIndex;
       this._dirty = true;
       this.renderNow();
     }
@@ -1737,12 +1715,11 @@
       const ranges = this._findMatches;
       if (ranges && ranges.length > 0 && lastLine >= firstLine) {
         const lh = this._lineHeight;
-        const contentWidth = Math.max(20, this._clientWidth - this._padLeft - this._padRight);
+        const contentWidth = _max(20, this._clientWidth - this._padLeft - this._padRight);
         const firstLineStartOffset = this.buffer.lineColToOffset(firstLine, 0);
         const lastLineEndOffset = this.buffer.lineColToOffset(lastLine, this.buffer.getLine(lastLine).length);
         const maxRowsPerMatch = 60;
 
-        // Binary search for the first match whose end >= firstLineStartOffset (strictly > unless zero-length at start)
         let lo = 0;
         let hi = ranges.length;
         while (lo < hi) {
@@ -1766,10 +1743,10 @@
           const cls = isActive ? 'syki-ve-find-rect syki-ve-find-rect-active find-match-rect' : 'syki-ve-find-rect';
           if (rectEl.className !== cls) rectEl.className = cls;
           rectEl.style.display = '';
-          rectEl.style.left = Math.round(leftPx) + 'px';
-          rectEl.style.top = Math.round(topPx) + 'px';
-          rectEl.style.width = Math.round(widthPx) + 'px';
-          rectEl.style.height = Math.round(heightPx) + 'px';
+          rectEl.style.left = _round(leftPx) + 'px';
+          rectEl.style.top = _round(topPx) + 'px';
+          rectEl.style.width = _round(widthPx) + 'px';
+          rectEl.style.height = _round(heightPx) + 'px';
           poolIdx++;
         };
 
@@ -1794,8 +1771,8 @@
           const endOff = clamp(m.end, startOff, this.buffer.totalLength);
           const startLC = this.buffer.offsetToLineCol(startOff);
           const endLC = this.buffer.offsetToLineCol(endOff);
-          const fromL = Math.max(firstLine, startLC.line);
-          const toL = Math.min(lastLine, endLC.line);
+          const fromL = _max(firstLine, startLC.line);
+          const toL = _min(lastLine, endLC.line);
           const isActive = i === this._findActiveIndex;
           let emittedRows = 0;
 
@@ -1804,11 +1781,9 @@
             const colA = l === startLC.line ? startLC.col : 0;
             const colB = l === endLC.line ? endLC.col : lineText.length;
 
-            // Prefer pixel-exact Range.getClientRects() against the already-rendered visible line node
-            // so soft-wrapped lines, CJK glyphs, tabs, and proportional fonts align to 0px.
             let usedDomRects = false;
             if (canUseRange && colB > colA) {
-              const lineEl = this._activeLines.get(l);
+              const lineEl = this.findOverlay.resolveLineEl(this.viewport, l);
               const textNode = lineEl && !lineEl._hidden && !lineEl._hadComp && !lineEl._hadLinks ? lineEl.firstChild : null;
               if (textNode && textNode.nodeType === 3 && colB <= textNode.nodeValue.length) {
                 if (!findRange) {
@@ -1829,7 +1804,7 @@
                       if (r.width <= 0 && r.height <= 0) continue;
                       const leftPx = r.left - hostRect.left - clientLeft + scrollLeft;
                       const topPx = r.top - hostRect.top - clientTop + scrollTop;
-                      emitRect(leftPx, topPx, Math.max(2, r.width), r.height || lh, isActive);
+                      emitRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
                       emittedRows++;
                     }
                     usedDomRects = true;
@@ -1848,21 +1823,21 @@
               const leftPx = this._padLeft + rawXA;
               let widthPx;
               if (l < endLC.line) {
-                widthPx = Math.max(this._charWidth, contentWidth - rawXA);
+                widthPx = _max(this._charWidth, contentWidth - rawXA);
               } else {
-                widthPx = Math.max(2, rawXB - rawXA);
+                widthPx = _max(2, rawXB - rawXA);
               }
               emitRect(leftPx, lineTop, widthPx, lh, isActive);
               emittedRows++;
             } else {
-              const rowA = rawXA > contentWidth ? Math.min(lineRows - 1, Math.floor(rawXA / contentWidth)) : 0;
+              const rowA = rawXA > contentWidth ? _min(lineRows - 1, _floor(rawXA / contentWidth)) : 0;
               const rowB = l < endLC.line
                 ? lineRows - 1
-                : (rawXB > contentWidth ? Math.min(lineRows - 1, Math.floor(rawXB / contentWidth)) : 0);
+                : (rawXB > contentWidth ? _min(lineRows - 1, _floor(rawXB / contentWidth)) : 0);
               for (let r = rowA; r <= rowB && emittedRows < maxRowsPerMatch; r++) {
                 const x0 = r === rowA ? (rawXA - rowA * contentWidth) : 0;
                 const x1 = (r === rowB && l === endLC.line) ? (rawXB - rowB * contentWidth) : contentWidth;
-                const widthPx = Math.max((r === rowB && rowA === rowB) ? 2 : 1, x1 - x0);
+                const widthPx = _max((r === rowB && rowA === rowB) ? 2 : 1, x1 - x0);
                 emitRect(this._padLeft + x0, lineTop + r * lh, widthPx, lh, isActive);
                 emittedRows++;
               }
@@ -1897,7 +1872,7 @@
     }
 
     _setNativeScrollTop(val) {
-      const clamped = Math.max(0, Number(val) || 0);
+      const clamped = _max(0, Number(val) || 0);
       if (this._nativeScrollTopDesc && typeof this._nativeScrollTopDesc.set === 'function') {
         this._nativeScrollTopDesc.set.call(this.host, clamped);
         this._scrollTopSynced = false;
@@ -1921,8 +1896,8 @@
       const vh = this._clientHeight || 0;
       if (vh <= 0) return;
       const topMargin = this._padTop;
-      const bottomMargin = Math.min(this._padBottom, vh * 0.35);
-      const maxScroll = Math.max(0, this._scrollHeightPx() - vh);
+      const bottomMargin = _min(this._padBottom, vh * 0.35);
+      const maxScroll = _max(0, this._scrollHeightPx() - vh);
       if (coords.top < scrollTop + topMargin) {
         const nextTop = clamp(coords.top - topMargin, 0, maxScroll);
         this._setNativeScrollTop(nextTop);
@@ -1935,8 +1910,6 @@
         this._scrollTopSynced = true;
       }
     }
-
-    // ---- Lightweight Read Helpers (zero full-document string rebuild) -------------------------
 
     getLength() {
       return this.buffer.totalLength;
@@ -1999,8 +1972,6 @@
       }
       return null;
     }
-
-    // ---- Atomic Transaction API ---------------------------------------------------------------
 
     applyTransaction(start, end, replacement, opts) {
       if (this._disabled || this._readOnly) return false;
@@ -2089,7 +2060,7 @@
         this._syntaxVersion++;
       }
       this._wrapSliceCache.clear();
-      const contentWidth = Math.max(0, this._clientWidth - this._padLeft - this._padRight);
+      const contentWidth = _max(0, this._clientWidth - this._padLeft - this._padRight);
       const editedLine = this.buffer.getLine(res.startLine);
       const prevRows = this._lineRowCount(res.startLine);
       const hasTab = editedLine.indexOf('\t') !== -1;
@@ -2156,13 +2127,10 @@
       this.host.dispatchEvent(new Ev(type, { bubbles: !!bubbles }));
     }
 
-    // ---- Event Binding ------------------------------------------------------------------------
-
     _bindEvents() {
       const host = this.host;
       const inputEl = this.inputEl;
 
-      // Focus / Blur forwarding from hidden input sink -> host
       inputEl.addEventListener('focus', () => {
         this._focused = true;
         host.classList.add('syki-ve-focused');
@@ -2187,14 +2155,12 @@
         }
       });
 
-      // Scroll on host -> cache native scroll position and re-render visible lines
       host.addEventListener('scroll', () => {
         this._cachedScrollTop = this._getNativeScrollTop();
         this._scrollTopSynced = true;
         this.scheduleRender();
       }, { passive: true });
 
-      // IME composition lifecycle on inputEl (events bubble naturally to host!)
       inputEl.addEventListener('compositionstart', () => {
         this._syncInputMirror();
         this._isComposing = true;
@@ -2202,7 +2168,7 @@
         this._compEnd = this._selEnd;
         this._compText = '';
         this._compPrefixLen = this._mirrorSelStart;
-        this._compSuffixLen = Math.max(0, this._mirrorText.length - this._mirrorSelEnd);
+        this._compSuffixLen = _max(0, this._mirrorText.length - this._mirrorSelEnd);
         this._clearCompDedupGuard();
         this._pendingEnsureCaret = true;
         this.scheduleRender();
@@ -2244,7 +2210,6 @@
         }
       });
 
-      // Raw input from inputEl (printable characters, IME fallbacks, OS dictation, & CDP Input.dispatchKeyEvent)
       inputEl.addEventListener('input', (e) => {
         if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
         if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -2289,7 +2254,6 @@
         });
       });
 
-      // Copy / Cut on inputEl
       inputEl.addEventListener('copy', (e) => {
         if (this._selStart === this._selEnd) return;
         if (e.clipboardData && typeof e.clipboardData.setData === 'function') {
@@ -2314,7 +2278,6 @@
         }
       });
 
-      // Default keydown & paste handlers attached on parent (bubble phase AFTER host's own listeners)
       const parent = host.parentElement || this.doc;
       if (parent && typeof parent.addEventListener === 'function') {
         this._onDefaultKeyDown = (e) => {
@@ -2343,7 +2306,6 @@
         parent.addEventListener('paste', this._onDefaultPaste);
       }
 
-      // Mouse pointer selection
       host.addEventListener('mousedown', (e) => {
         if (e.button !== 0) return;
         const offset = this._hitTestClient(e.clientX, e.clientY);
@@ -2353,7 +2315,7 @@
           const lc = this.buffer.offsetToLineCol(offset);
           const lineStart = this.buffer.getLineStart(lc.line);
           const lineEnd = lineStart + this.buffer.getLine(lc.line).length;
-          this._setSelectionInternal(lineStart, Math.min(this.buffer.totalLength, lineEnd + 1), 'forward');
+          this._setSelectionInternal(lineStart, _min(this.buffer.totalLength, lineEnd + 1), 'forward');
           this._dragging = false;
         } else if (detail === 2) {
           const full = this.buffer.getValue();
@@ -2407,7 +2369,6 @@
         this.win.addEventListener('blur', this._onWindowBlur);
       }
 
-      // ResizeObserver for metric invalidation
       if (typeof this.win.ResizeObserver === 'function') {
         this._ro = new this.win.ResizeObserver(() => {
           this.invalidateMetrics();
@@ -2428,11 +2389,11 @@
       if (!(bottomEdge > topEdge)) return 0;
       if (clientY < topEdge) {
         const dist = topEdge - clientY;
-        return -Math.min(48, Math.max(4, Math.round(dist * 0.35 + 4)));
+        return -_min(48, _max(4, _round(dist * 0.35 + 4)));
       }
       if (clientY > bottomEdge) {
         const dist = clientY - bottomEdge;
-        return Math.min(48, Math.max(4, Math.round(dist * 0.35 + 4)));
+        return _min(48, _max(4, _round(dist * 0.35 + 4)));
       }
       return 0;
     }
@@ -2467,7 +2428,7 @@
       this._readMetrics();
       this._syncRowLayout();
       const vh = this._clientHeight || 0;
-      const maxScroll = Math.max(0, this._scrollHeightPx() - vh);
+      const maxScroll = _max(0, this._scrollHeightPx() - vh);
       const curScroll = this._getNativeScrollTop();
       const nextScroll = clamp(curScroll + deltaY, 0, maxScroll);
       if (nextScroll !== curScroll) {
@@ -2493,19 +2454,19 @@
         return 0;
       }
       const localX = (clientX - rect.left) - this._padLeft;
-      const visualRow = Math.max(0, Math.floor(localY / this._lineHeight));
+      const visualRow = _max(0, _floor(localY / this._lineHeight));
       if (visualRow >= this._totalRows) {
         return this.buffer.totalLength;
       }
       const lineIdx = this._visualRowToLine(visualRow);
       const lineText = this.buffer.getLine(lineIdx);
-      const rowInLine = Math.max(0, visualRow - (this._rowOffsets ? this._rowOffsets[lineIdx] : lineIdx));
+      const rowInLine = _max(0, visualRow - (this._rowOffsets ? this._rowOffsets[lineIdx] : lineIdx));
       const contentWidth = this._getContentWidth();
       const slices = this._getLineWrapSlices(lineText, contentWidth);
       const sliceIdx = clamp(rowInLine, 0, slices.length - 1);
       const slice = slices[sliceIdx];
       const sliceText = lineText.slice(slice.start, slice.end);
-      let colInSlice = this._xToCol(sliceText, Math.max(0, localX));
+      let colInSlice = this._xToCol(sliceText, _max(0, localX));
       if (sliceIdx < slices.length - 1 && colInSlice >= sliceText.length && sliceText.length > 0) {
         colInSlice = sliceText.length - 1;
         if (
@@ -2550,14 +2511,12 @@
       const mod = !!(e.ctrlKey || e.metaKey);
       const shift = !!e.shiftKey;
 
-      // Ctrl+A: Select All
       if (mod && !e.altKey && (key === 'a' || key === 'A')) {
         e.preventDefault();
         this._setSelectionInternal(0, this.buffer.totalLength, 'forward');
         return;
       }
 
-      // Enter
       if (key === 'Enter' && !mod && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
@@ -2570,7 +2529,6 @@
         return;
       }
 
-      // Backspace
       if (key === 'Backspace' && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
@@ -2597,7 +2555,6 @@
         return;
       }
 
-      // Delete
       if (key === 'Delete' && !e.altKey) {
         if (this._disabled || this._readOnly) return;
         e.preventDefault();
@@ -2624,7 +2581,6 @@
         return;
       }
 
-      // Navigation keys
       if (
         key === 'ArrowLeft' || key === 'ArrowRight' ||
         key === 'ArrowUp' || key === 'ArrowDown' ||
@@ -2720,10 +2676,10 @@
               targetRowInLine = 0;
             }
           } else {
-            const pageRows = Math.max(1, Math.floor((this._clientHeight || 400) / this._lineHeight) - 1);
+            const pageRows = _max(1, _floor((this._clientHeight || 400) / this._lineHeight) - 1);
             const delta = key === 'PageUp' ? -pageRows : pageRows;
             const curBaseRow = this._rowOffsets ? this._rowOffsets[lc.line] : lc.line;
-            const targetVisualRow = clamp(curBaseRow + curRowInLine + delta, 0, Math.max(0, this._totalRows - 1));
+            const targetVisualRow = clamp(curBaseRow + curRowInLine + delta, 0, _max(0, this._totalRows - 1));
             targetLine = this._visualRowToLine(targetVisualRow);
             const targetBaseRow = this._rowOffsets ? this._rowOffsets[targetLine] : targetLine;
             targetSlices = targetLine === lc.line ? curSlices : this._getLineWrapSlices(this.buffer.getLine(targetLine), contentWidth);
@@ -2769,8 +2725,6 @@
         try { this.inputEl.focus(); } catch (__) {}
       }
     }
-
-    // ---- Compatibility Facade on #editor / #editor-secondary ----------------------------------
 
     _installFacade() {
       const self = this;
@@ -2818,7 +2772,7 @@
             return self._selStart;
           },
           set(v) {
-            const n = clamp(Math.floor(Number(v) || 0), 0, self.buffer.totalLength);
+            const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
             self._selStart = n;
             if (self._selEnd < n) self._selEnd = n;
             self._desiredCol = -1;
@@ -2834,7 +2788,7 @@
             return self._selEnd;
           },
           set(v) {
-            const n = clamp(Math.floor(Number(v) || 0), 0, self.buffer.totalLength);
+            const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
             self._selEnd = n;
             if (self._selStart > n) self._selStart = n;
             self._desiredCol = -1;
@@ -2898,7 +2852,7 @@
             return self._getNativeScrollTop();
           },
           set(v) {
-            const target = Math.max(0, Number(v) || 0);
+            const target = _max(0, Number(v) || 0);
             if (self._dirtyRows || self._dirty) {
               self._readMetrics();
               self._syncRowLayout();
@@ -2922,8 +2876,8 @@
 
       host.setSelectionRange = function (start, end, direction) {
         const len = self.buffer.totalLength;
-        const s = clamp(Math.floor(Number(start) || 0), 0, len);
-        const e = clamp(Math.floor(Number(end) || 0), s, len);
+        const s = clamp(_floor(Number(start) || 0), 0, len);
+        const e = clamp(_floor(Number(end) || 0), s, len);
         self._selStart = s;
         self._selEnd = e;
         self._selDir = (direction === 'forward' || direction === 'backward') ? direction : 'none';
@@ -3031,12 +2985,12 @@
         if (this._onDefaultPaste) parent.removeEventListener('paste', this._onDefaultPaste);
       }
       this._viewportListeners.clear();
-      this._activeLines.clear();
-      this._freeLines.length = 0;
+      this.viewport.destroy();
+      this.selectionOverlay.destroy();
+      this.findOverlay.destroy();
+      this.inputSink.destroy();
     }
   }
-
-  // ---- Mount API ------------------------------------------------------------------------------
 
   function mount(textareaEl) {
     if (!textareaEl) return null;
@@ -3050,7 +3004,6 @@
     if (textareaEl.id) host.id = textareaEl.id;
     host.className = (textareaEl.className ? textareaEl.className + ' ' : '') + 'syki-ve';
 
-    // Copy non-ARIA host attributes from original <textarea>
     const hostCopyAttrs = ['data-i18n-placeholder', 'placeholder', 'spellcheck'];
     for (let i = 0; i < hostCopyAttrs.length; i++) {
       const attr = hostCopyAttrs[i];
@@ -3058,7 +3011,6 @@
       if (val !== null) host.setAttribute(attr, val);
     }
 
-    // Create lightweight light-DOM native <textarea> proxy (sole textbox role)
     const inputEl = doc.createElement('textarea');
     inputEl.className = 'syki-ve-input';
     inputEl.setAttribute('tabindex', '0');
@@ -3068,7 +3020,6 @@
     inputEl.setAttribute('autocapitalize', 'off');
     inputEl.setAttribute('aria-multiline', 'true');
 
-    // Copy ARIA relationships directly to the native light-DOM <textarea>
     const ariaCopyAttrs = ['aria-describedby', 'aria-label', 'aria-labelledby'];
     for (let i = 0; i < ariaCopyAttrs.length; i++) {
       const attr = ariaCopyAttrs[i];
@@ -3076,7 +3027,6 @@
       if (val !== null && val !== '') inputEl.setAttribute(attr, val);
     }
 
-    // Link existing <label for="id"> via aria-labelledby so i18n updates propagate automatically
     if (textareaEl.id && typeof doc.querySelector === 'function') {
       const label = doc.querySelector('label[for="' + textareaEl.id + '"]');
       if (label) {
@@ -3107,7 +3057,6 @@
       readOnly: readOnly
     });
 
-    // Keep placeholder and ARIA attribute mutations synced to the light-DOM inputEl
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
       if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
@@ -3194,7 +3143,7 @@
   function offsetToLineCol(el, offset) {
     if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.offsetToLineCol(offset);
     const v = el && typeof el.value === 'string' ? el.value : '';
-    const pos = clamp(Math.floor(offset), 0, v.length);
+    const pos = clamp(_floor(offset), 0, v.length);
     let line = 0;
     let lastNl = -1;
     for (let i = v.indexOf('\n'); i !== -1 && i < pos; i = v.indexOf('\n', i + 1)) {
@@ -3209,6 +3158,10 @@
     MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
     MIRROR_WINDOW_RADIUS_LINES: MIRROR_WINDOW_RADIUS_LINES,
     LineBuffer: LineBuffer,
+    ViewportRenderer: ViewportRenderer,
+    SelectionOverlay: SelectionOverlay,
+    FindOverlay: FindOverlay,
+    InputSink: InputSink,
     VirtualEditorInstance: VirtualEditorInstance,
     mount: mount,
     isVirtualEditor: isVirtualEditor,
