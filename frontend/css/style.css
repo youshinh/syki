@@ -1338,6 +1338,8 @@ body.tab-dock-off .tab-index.dock-live {
 #workspace {
   display: flex;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
   overflow: hidden;
   overflow: clip;
   position: relative;
@@ -1463,6 +1465,7 @@ body[data-boundary="line"] .pane-resizer {
   position: relative;
   display: flex;
   flex-direction: column;
+  min-height: 0;
   min-width: 150px;
   overflow: hidden;
   overflow: clip;
@@ -1672,6 +1675,8 @@ body[data-view="side"] .pane-header {
 .secondary-editor-pane .editor-wrapper {
   position: relative;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
   height: 100%;
   overflow: hidden;
   overflow: clip;
@@ -1728,6 +1733,8 @@ body[data-view="side"] .secondary-preview-pane.html-mode {
    result block's bar (the gutter's left edge) or the first digit. */
 #editor-pane {
   display: flex;
+  min-height: 0;
+  min-width: 0;
   padding-left: var(--tab-strip-w);
   background: var(--bg-editor);
   position: relative;
@@ -1793,6 +1800,8 @@ body[data-view="pair"] .secondary-editor-pane {
 #editor-wrapper {
   position: relative;
   flex: 1;
+  min-height: 0;
+  min-width: 0;
   height: 100%;
   overflow: hidden;
   overflow: clip;
