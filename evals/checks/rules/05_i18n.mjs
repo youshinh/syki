@@ -12,6 +12,17 @@ const DYNAMIC_I18N_KEY_ALLOWLIST = new Set([
   'voiceMeetingSysFail',
 ]);
 
+// Explicit allowlist for non-translatable technical HTML placeholders (by exact placeholder text or element id)
+export const HTML_PLACEHOLDER_ALLOWLIST = new Set([]);
+
+// Keys that intentionally keep raw Ctrl+/Alt+ in i18n dictionaries:
+// - agentLoopStopImmediateTitle: terminal SIGINT is Ctrl+C on all platforms including macOS
+// - editorPlaceholder: dynamically formatted by updateShortcutLabels()
+export const RAW_SHORTCUT_I18N_KEY_ALLOWLIST = new Set([
+  'agentLoopStopImmediateTitle',
+  'editorPlaceholder',
+]);
+
 const I18N_SCAN_DIRS = ['frontend', 'crates', 'examples', 'tools'];
 
 const BINARY_FILE_EXTS = new Set([
@@ -53,6 +64,7 @@ export function checkI18nContract(repoRoot) {
   const issues = [];
   let enKeys;
   let jaKeys;
+  let parsedI18N;
   try {
     const parts = [fs.readFileSync(i18nPath, 'utf8')];
     if (fs.existsSync(i18nEnPath)) parts.push(fs.readFileSync(i18nEnPath, 'utf8'));
@@ -62,6 +74,7 @@ export function checkI18nContract(repoRoot) {
     if (!I18N || !I18N.en || !I18N.ja) {
       return { ok: false, status: 'fail', detail: 'I18N.en or I18N.ja missing' };
     }
+    parsedI18N = I18N;
     enKeys = new Set(Object.keys(I18N.en));
     jaKeys = new Set(Object.keys(I18N.ja));
     const modularI18nDir = path.join(repoRoot, 'frontend', 'i18n');
@@ -135,15 +148,22 @@ export function checkI18nContract(repoRoot) {
     issues.push(`unresolved t() keys (${missingJsRefs.length}): ${missingJsRefs.slice(0, 8).join(', ')}`);
   }
 
-  // 3. Flag unlocalized Japanese text/attributes in frontend/index.html and frontend/partials/*.html
+  // 3. Flag unlocalized Japanese text/attributes, unlocalized HTML placeholders, and legacy syki::sok UI strings
   const jpRe = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF]/;
+  const legacyBrandRe = /syki::sok/i;
   const unlocalizedHtml = [];
+  const unlocalizedPlaceholders = [];
+  const legacyBrandRefs = [];
   for (const p of htmlFiles) {
     const rel = path.relative(repoRoot, p);
     const stripped = fs.readFileSync(p, 'utf8')
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
       .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '');
+
+    if (legacyBrandRe.test(stripped)) {
+      legacyBrandRefs.push(rel);
+    }
 
     const tagRe = /<([a-zA-Z0-9-]+)([^>]*)>/g;
     let m;
@@ -158,6 +178,15 @@ export function checkI18nContract(repoRoot) {
         const am = new RegExp(`\\b${attr}\\s*=\\s*["']([^"']*)["']`, 'i').exec(attrs);
         if (am && jpRe.test(am[1]) && !new RegExp(`\\b${i18nAttr}\\s*=`, 'i').test(attrs)) {
           unlocalizedHtml.push(`${rel} <${tag} ${attr}="${am[1]}">`);
+        }
+      }
+      const phMatch = /\bplaceholder\s*=\s*["']([^"']+)["']/i.exec(attrs);
+      if (phMatch && !/\bdata-i18n-placeholder\s*=/i.test(attrs)) {
+        const idMatch = /\bid\s*=\s*["']([^"']+)["']/i.exec(attrs);
+        const id = idMatch ? idMatch[1] : '';
+        const phVal = phMatch[1].trim();
+        if (phVal && !HTML_PLACEHOLDER_ALLOWLIST.has(phVal) && (!id || !HTML_PLACEHOLDER_ALLOWLIST.has(id))) {
+          unlocalizedPlaceholders.push(`${rel} <${tag}${id ? ` id="${id}"` : ''} placeholder="${phVal.slice(0, 40)}">`);
         }
       }
     }
@@ -177,6 +206,51 @@ export function checkI18nContract(repoRoot) {
   }
   if (unlocalizedHtml.length > 0) {
     issues.push(`unlocalized HTML strings (${unlocalizedHtml.length}): ${unlocalizedHtml.slice(0, 8).join(', ')}`);
+  }
+  if (unlocalizedPlaceholders.length > 0) {
+    issues.push(`unlocalized HTML placeholders (${unlocalizedPlaceholders.length}): ${unlocalizedPlaceholders.slice(0, 8).join(', ')}`);
+  }
+
+  // 3a. Flag hardcoded Ctrl+/Alt+ shortcuts and legacy syki::sok literals in i18n dictionaries & frontend JS
+  const hardcodedShortcuts = [];
+  const rawShortcutRe = /(?:^|[^\w])(?:Ctrl|Alt)\+/;
+  for (const locale of ['en', 'ja']) {
+    for (const [key, val] of Object.entries(parsedI18N[locale])) {
+      if (typeof val !== 'string') continue;
+      if (legacyBrandRe.test(val)) {
+        legacyBrandRefs.push(`i18n_${locale}.${key}`);
+      }
+      if (RAW_SHORTCUT_I18N_KEY_ALLOWLIST.has(key)) continue;
+      const withoutTokens = val.replace(/\{key:[^}]+\}/g, '');
+      if (rawShortcutRe.test(withoutTokens)) {
+        hardcodedShortcuts.push(`${locale}.${key}`);
+      }
+    }
+  }
+  if (hardcodedShortcuts.length > 0) {
+    issues.push(`hardcoded Ctrl+/Alt+ in i18n (${hardcodedShortcuts.length}): ${hardcodedShortcuts.slice(0, 8).join(', ')}`);
+  }
+  if (fs.existsSync(jsDir)) {
+    const jsFilesForBrand = fs.readdirSync(jsDir).filter((f) => (
+      f.endsWith('.js') && !f.endsWith('_test.js') && f !== 'i18n.js' && f !== 'i18n_en.js' && f !== 'i18n_ja.js'
+    )).sort();
+    const featuresDirForBrand = path.join(jsDir, 'features');
+    if (fs.existsSync(featuresDirForBrand)) {
+      for (const f of fs.readdirSync(featuresDirForBrand).filter((n) => n.endsWith('.js') && !n.startsWith('.') && !n.endsWith('_test.js')).sort()) {
+        jsFilesForBrand.push(path.join('features', f));
+      }
+    }
+    for (const f of jsFilesForBrand) {
+      const strippedJs = fs.readFileSync(path.join(jsDir, f), 'utf8')
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/(^|[^:])\/\/[^\n]*/gm, '$1');
+      if (legacyBrandRe.test(strippedJs)) {
+        legacyBrandRefs.push(`frontend/js/${f.replace(/\\/g, '/')}`);
+      }
+    }
+  }
+  if (legacyBrandRefs.length > 0) {
+    issues.push(`legacy syki::sok UI strings (${legacyBrandRefs.length}): ${legacyBrandRefs.slice(0, 8).join(', ')}`);
   }
 
   // 3b. Targeted checks for hardcoded Japanese UI literals in frontend/js/app.js

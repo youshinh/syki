@@ -13,7 +13,7 @@ export default {
     await waitShown(s, 'about-modal');
     assert.equal(await shown(s, 'quick-pick-modal'), false, 'the palette closed');
     const body = await textOf(s, 'about-body');
-    assert.ok(body.includes('syki::sok'), 'the dialog names the app');
+    assert.ok(body.includes('syki') && !body.includes('syki::sok'), 'the dialog names the app as syki');
     assert.ok(/\d+\.\d+\.\d+/.test(body), 'and shows a version number');
     assert.ok(/[A-Za-z]:\\/.test(body), 'and shows the folders that hold settings and notes');
     await waitFocus(s, 'about-done');
@@ -26,9 +26,9 @@ export default {
 
     t.step('Copy details puts the version text on the clipboard');
     await click(s, 'about-copy');
-    await s.waitFor("__explore.clip.text.indexOf('syki::sok ') === 0");
+    await s.waitFor("__explore.clip.text.indexOf('syki ') === 0");
     const clip = await s.ev('__explore.clip.text');
-    assert.ok(/^syki::sok \d+\.\d+\.\d+/.test(clip), `the copied text starts with the version: ${JSON.stringify(clip.slice(0, 40))}`);
+    assert.ok(/^syki \d+\.\d+\.\d+/.test(clip), `the copied text starts with the version: ${JSON.stringify(clip.slice(0, 40))}`);
     assert.ok(!/api[_-]?key|token/i.test(clip), 'and holds no secret');
 
     t.step('a link opens through the app, the window does not navigate');

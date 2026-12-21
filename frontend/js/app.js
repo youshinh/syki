@@ -482,6 +482,11 @@
       : (typeof I18N !== 'undefined' && I18N['en'] && I18N['en'][key] !== undefined
         ? I18N['en'][key]
         : (typeof params === 'string' ? params : key));
+    if (typeof text === 'string' && text.indexOf('{key:') !== -1) {
+      text = text.replace(/\{key:([^}]+)\}/g, (_, sc) => (
+        typeof formatShortcutForDisplay === 'function' ? formatShortcutForDisplay(sc) : sc
+      ));
+    }
     if (params && typeof params === 'object' && typeof text === 'string') {
       for (const [k, v] of Object.entries(params)) {
         // A function: a value (an error text from a command, a model's answer) may hold "$&" or "$'", which a string would expand

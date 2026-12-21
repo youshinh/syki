@@ -69,7 +69,7 @@
   function buildDetailsText(info, extra) {
     const i = info || {};
     const x = extra || {};
-    const lines = ['syki::sok ' + (i.version || x.version || 'unknown')];
+    const lines = ['syki ' + (i.version || x.version || 'unknown')];
     if (i.commit || i.builtAt) lines.push('Build: ' + [i.commit, i.builtAt].filter(Boolean).join(', '));
     if (i.os) lines.push('OS: ' + osLabel(i.os, i.arch) + ' (' + i.os + '/' + (i.arch || '?') + ')');
     if (x.userAgent) lines.push('WebView: ' + x.userAgent);
@@ -218,7 +218,7 @@
     icon.setAttribute('height', '44');
     hero.appendChild(icon);
     const names = make('div', 'about-names');
-    names.appendChild(make('div', 'about-name', 'syki::sok'));
+    names.appendChild(make('div', 'about-name', 'syki'));
     names.appendChild(make('div', 'about-version', host.t('aboutVersion', { version: version })));
     const sub = [];
     if (info && info.os) sub.push(osLabel(info.os, info.arch));

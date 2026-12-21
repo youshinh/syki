@@ -50,6 +50,12 @@
         el.placeholder = t('apiKeyInheritedPlaceholder') || '(Inherited from Text / Common API Key)';
       } else if (isLocal) {
         el.placeholder = t('apiKeyLocalPlaceholder') || '(Leave empty for local models)';
+      } else {
+        const key = el.getAttribute('data-i18n-placeholder');
+        if (key) {
+          const val = t(key);
+          if (val !== key) el.placeholder = val;
+        }
       }
     });
   }

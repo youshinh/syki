@@ -372,7 +372,100 @@ function extractFunction(src, headerRe) {
     }
   }
 
-  console.log('PASS: checkI18nContract rejects unlocalized strings and test-only/split-dict unreferenced i18n keys');
+  // Unlocalized English placeholder in HTML without data-i18n-placeholder must fail
+  {
+    const dir = makeTempRepo({
+      indexHtml: `<div data-i18n="hello">Hello</div><input id="cfg-demo" placeholder="Enter your prompt here">`,
+    });
+    try {
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'unlocalized HTML placeholder must fail checkI18nContract');
+      assert.match(res.detail, /unlocalized HTML placeholders \(1\)/);
+      assert.match(res.detail, /cfg-demo/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Hardcoded Ctrl+ or Alt+ in i18n_en.js / i18n_ja.js (outside {key:...}) must fail, while {key:...} passes
+  {
+    const dir = makeTempRepo({
+      indexHtml: `<div data-i18n="hello">Hello</div><div data-i18n="saveHint">Save</div><div data-i18n="modeHint">Mode</div>`,
+    });
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n.js'),
+        `const I18N = { en: {}, ja: {} };`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_en.js'),
+        `Object.assign(I18N.en, { hello: "Hello", saveHint: "Press {key:Ctrl+S}", modeHint: "Press {key:Alt+M}" });`
+      );
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_ja.js'),
+        `Object.assign(I18N.ja, { hello: "こんにちは", saveHint: "{key:Ctrl+S} を押す", modeHint: "{key:Alt+M} で切替" });`
+      );
+      const tokenPass = checkI18nContract(dir);
+      assert.equal(tokenPass.ok, true, `{key:...} tokens must pass checkI18nContract: ${tokenPass.detail}`);
+
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n_en.js'),
+        `Object.assign(I18N.en, { hello: "Hello", saveHint: "Press Ctrl+S", modeHint: "Press Alt+M" });`
+      );
+      const rawFail = checkI18nContract(dir);
+      assert.equal(rawFail.ok, false, 'raw Ctrl+/Alt+ in i18n_en.js must fail checkI18nContract');
+      assert.match(rawFail.detail, /hardcoded Ctrl\+\/Alt\+ in i18n \(2\)/);
+      assert.match(rawFail.detail, /en\.saveHint/);
+      assert.match(rawFail.detail, /en\.modeHint/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // User-facing syki::sok literals in HTML, i18n dictionaries, or frontend JS must fail
+  {
+    const dir = makeTempRepo({
+      indexHtml: `<div data-i18n="hello">About syki::sok</div>`,
+    });
+    try {
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'syki::sok in HTML must fail checkI18nContract');
+      assert.match(res.detail, /legacy syki::sok UI strings/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const dir = makeTempRepo();
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'i18n.js'),
+        `const I18N = { en: { hello: "Welcome to syki::sok" }, ja: { hello: "syki::sok へようこそ" } };`
+      );
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'syki::sok in i18n dictionary must fail checkI18nContract');
+      assert.match(res.detail, /legacy syki::sok UI strings \(2\)/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  {
+    const dir = makeTempRepo();
+    try {
+      fs.writeFileSync(
+        path.join(dir, 'frontend', 'js', 'first_run.js'),
+        `// syki::sok comment is allowed\nconst WELCOME = '# Welcome to syki::sok';`
+      );
+      const res = checkI18nContract(dir);
+      assert.equal(res.ok, false, 'non-comment syki::sok in frontend JS must fail checkI18nContract');
+      assert.match(res.detail, /legacy syki::sok UI strings \(1\)/);
+      assert.match(res.detail, /first_run\.js/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  console.log('PASS: checkI18nContract rejects unlocalized strings, placeholders, raw shortcuts, legacy syki::sok, and unreferenced i18n keys');
 }
 
 // 4. Speech catalog i18n coverage contract (Windows speech.rs & macOS speech_mac.rs -> CATALOG_I18N_KEYS + i18n_en/ja)
