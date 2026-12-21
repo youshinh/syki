@@ -9,6 +9,7 @@ const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const LLM_SRC = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
 const SETTINGS_SRC = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 const FirstRun = require('./first_run.js');
+const LocalModelController = require('./local_model_controller.js');
 
 const IS_LLM_CONFIGURED_SRC = extractSlice(
   LLM_SRC,
@@ -42,7 +43,7 @@ const CHOICE_HANDLERS_SRC = extractSlice(
 
 const ON_LITE_INSTALL_SRC = extractSlice(
   SETTINGS_SRC,
-  'window.__onLiteInstall = function (reqId, stage, state, done, total, message) {',
+  '  let liteController = null;',
   'function syncInlineDiagramToggleUi() {'
 );
 
@@ -126,6 +127,7 @@ function createHarness(opts = {}) {
     },
     window: {
       FirstRun,
+      LocalModelController,
       backend,
       StatusAI: null
     },
@@ -162,6 +164,8 @@ function createHarness(opts = {}) {
     currentInlinePromptContext: null,
     setInlineDiagramInstallUi: () => {},
     syncInlinePromptDiagramState: () => {},
+    syncDiagramEnabledToggleUi: () => {},
+    syncDiagramDescribedBy: () => {},
     isAskBarOpen: () => !inlinePromptBar.classList.contains('hidden'),
     isCloudEndpoint: (cfg) => {
       const u = String((cfg && cfg.baseUrl) || '').toLowerCase();
@@ -182,7 +186,18 @@ function createHarness(opts = {}) {
     refreshDiagramLocalUi: () => {},
     openAiModelsSettings: (part) => { openSettingsCalls.push(part); },
     startLiteInstallFromSettings: () => {},
-    startDiagramInstallFromSettings: () => {}
+    startDiagramInstallFromSettings: () => {},
+    localModelDeps: () => ({
+      getDocument: () => sandbox.document,
+      getBackend: () => sandbox.window.backend,
+      getModelLifecycle: () => null,
+      t: sandbox.t,
+      formatError: sandbox.formatStructuredBackendError,
+      renderFeedbackError: sandbox.renderLocalModelFeedbackError,
+      clearFeedback: sandbox.clearLocalModelFeedback,
+      invalidateCapabilities: sandbox.invalidateLocalAiCapabilitiesCache,
+      showMessage: sandbox.showMessage,
+    })
   };
 
   sandbox.S = sandbox;

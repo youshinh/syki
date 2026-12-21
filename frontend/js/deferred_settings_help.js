@@ -54,15 +54,28 @@
     });
   }
 
-  let ghostInstallReqId = '';
-  let ghostDownloading = false;
-  let ghostLastStatus = null;
-
   function formatGhostBytes(bytes) {
+    if (window.LocalModelController && typeof window.LocalModelController.formatBytes === 'function') {
+      return window.LocalModelController.formatBytes(bytes);
+    }
     const n = Number(bytes || 0);
     if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
     if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
     return n + ' B';
+  }
+
+  function localModelDeps() {
+    return {
+      getDocument: () => document,
+      getBackend: () => window.backend,
+      getModelLifecycle: () => window.ModelLifecycle,
+      t,
+      formatError: formatStructuredBackendError,
+      renderFeedbackError: renderLocalModelFeedbackError,
+      clearFeedback: clearLocalModelFeedback,
+      invalidateCapabilities: invalidateLocalAiCapabilitiesCache,
+      showMessage,
+    };
   }
 
   async function applySykiGhostPreset(persistNow) {
@@ -91,215 +104,6 @@
     ]);
   }
 
-  async function refreshGhostLocalUi(opts) {
-    const preserveStatus = !!(opts && opts.preserveStatus);
-    const statusEl = document.getElementById('ghost-local-status');
-    const installBtn = document.getElementById('btn-ghost-install');
-    const useBtn = document.getElementById('btn-ghost-use');
-    const cancelBtn = document.getElementById('btn-ghost-cancel');
-    const removeBtn = document.getElementById('btn-ghost-remove');
-    const progEl = document.getElementById('ghost-local-progress');
-    if (!statusEl || !window.backend || !window.backend.getGhostStatus) return;
-    try {
-      const st = await window.backend.getGhostStatus();
-      ghostLastStatus = st || null;
-      const installed = !!(st && st.installed);
-      const installing = ghostDownloading || !!(st && st.installing);
-      const enEl = document.getElementById('cfg-auto-enabled');
-      const urlEl = document.getElementById('cfg-auto-base-url');
-      const modalEl = document.getElementById('settings-modal');
-      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
-      const useForm = !!(enEl && urlEl && (modalOpen || String(urlEl.value || '').trim()));
-      const autoEnabled = useForm ? !!enEl.checked : !!(S.config.autocomplete && S.config.autocomplete.enabled);
-      const autoBaseUrl = useForm ? String(urlEl.value || '') : String((S.config.autocomplete && S.config.autocomplete.baseUrl) || '');
-      const isActivePreset = !!(autoEnabled && autoBaseUrl.toLowerCase().startsWith('syki-ghost://'));
-      syncLocalModelControlState(
-        { installBtn, useBtn, cancelBtn, removeBtn, progEl },
-        statusEl,
-        {
-          installed,
-          installing,
-          isActivePreset,
-          preserveStatus,
-          running: !!(st && st.running),
-          port: st && st.port,
-          standbyKey: 'ghostStandby',
-          totalSize: (st && st.totalSize) || 212239997
-        }
-      );
-    } catch (e) {
-      ghostDownloading = false;
-      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
-      if (cancelBtn) cancelBtn.hidden = true;
-      if (progEl) progEl.hidden = true;
-      const formatted = renderLocalModelFeedbackError('ghost-local-feedback', e, () => refreshGhostLocalUi());
-      if (statusEl) {
-        statusEl.textContent = formatted.rendered ? '' : t('localStatusError', { err: formatted.message });
-      }
-    }
-  }
-
-  async function startGhostInstall() {
-    if (!window.backend || !window.backend.installGhostAsync || ghostDownloading) return;
-    const statusEl = document.getElementById('ghost-local-status');
-    const installBtn = document.getElementById('btn-ghost-install');
-    const useBtn = document.getElementById('btn-ghost-use');
-    const cancelBtn = document.getElementById('btn-ghost-cancel');
-    const removeBtn = document.getElementById('btn-ghost-remove');
-    const progEl = document.getElementById('ghost-local-progress');
-    clearLocalModelFeedback('ghost-local-feedback');
-    ghostInstallReqId = 'ghost_' + Date.now();
-    ghostDownloading = true;
-    if (installBtn) { installBtn.hidden = true; installBtn.disabled = true; }
-    if (useBtn) useBtn.hidden = true;
-    if (removeBtn) removeBtn.hidden = true;
-    if (cancelBtn) cancelBtn.hidden = false;
-    if (progEl) { progEl.hidden = false; progEl.value = 0; }
-    if (statusEl) statusEl.textContent = t('localDownloadPreparing');
-    try {
-      await window.backend.installGhostAsync(ghostInstallReqId);
-    } catch (err) {
-      ghostDownloading = false;
-      ghostInstallReqId = '';
-      if (progEl) { progEl.hidden = true; progEl.value = 0; }
-      if (cancelBtn) cancelBtn.hidden = true;
-      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
-      const formatted = renderLocalModelFeedbackError(
-        'ghost-local-feedback',
-        err,
-        () => startGhostInstall(),
-        t('modelRetryInstallBtn')
-      );
-      if (formatted.rendered) {
-        if (window.backend && window.backend.getGhostStatus) {
-          await refreshGhostLocalUi();
-        } else if (statusEl) {
-          statusEl.textContent = '';
-        }
-      } else if (statusEl) {
-        statusEl.textContent = t('localInstallFailed', { err: formatted.message });
-      }
-    }
-  }
-
-  async function executeRemoveGhost() {
-    if (!window.backend || !window.backend.removeGhost) return;
-    const statusEl = document.getElementById('ghost-local-status');
-    const removeBtn = document.getElementById('btn-ghost-remove');
-    if (removeBtn) removeBtn.disabled = true;
-    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
-    try {
-      await window.backend.removeGhost();
-      invalidateLocalAiCapabilitiesCache();
-      clearLocalModelFeedback('ghost-local-feedback');
-      showMessage(t('ghostRemoved'), 2500);
-      await refreshGhostLocalUi();
-    } catch (err) {
-      const formatted = renderLocalModelFeedbackError(
-        'ghost-local-feedback',
-        err,
-        () => executeRemoveGhost(),
-        t('modelRetryBtn')
-      );
-      if (formatted.rendered) {
-        if (window.backend && window.backend.getGhostStatus) {
-          await refreshGhostLocalUi();
-        } else if (statusEl) {
-          statusEl.textContent = '';
-        }
-      } else if (statusEl) {
-        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
-      }
-    } finally {
-      if (removeBtn) removeBtn.disabled = false;
-    }
-  }
-
-  window.__onGhostInstall = async function (reqId, stage, state, done, total, message) {
-    if (ghostInstallReqId && reqId && reqId !== ghostInstallReqId) return;
-    const statusEl = document.getElementById('ghost-local-status');
-    const progEl = document.getElementById('ghost-local-progress');
-    if (state === 'progress') {
-      ghostDownloading = true;
-      renderLocalInstallProgress(progEl, statusEl, stage, done, total);
-      return;
-    }
-    ghostDownloading = false;
-    ghostInstallReqId = '';
-    if (progEl) { progEl.hidden = true; progEl.value = 0; }
-    if (state === 'done') {
-      clearLocalModelFeedback('ghost-local-feedback');
-      const saved = await applySykiGhostPreset(true);
-      if (saved) showMessage(t('ghostInstallDone'), 3500);
-      await refreshGhostLocalUi();
-    } else if (state === 'canceled') {
-      clearLocalModelFeedback('ghost-local-feedback');
-      if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      await refreshGhostLocalUi({ preserveStatus: true });
-    } else {
-      const formatted = renderLocalModelFeedbackError(
-        'ghost-local-feedback',
-        message || 'unknown error',
-        () => startGhostInstall(),
-        t('modelRetryInstallBtn')
-      );
-      if (formatted.rendered) {
-        await refreshGhostLocalUi();
-      } else {
-        if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
-        await refreshGhostLocalUi({ preserveStatus: true });
-      }
-    }
-  };
-
-  function bindGhostLocalButtons() {
-    const installBtn = document.getElementById('btn-ghost-install');
-    const useBtn = document.getElementById('btn-ghost-use');
-    const cancelBtn = document.getElementById('btn-ghost-cancel');
-    const removeBtn = document.getElementById('btn-ghost-remove');
-    if (installBtn) {
-      installBtn.onclick = () => { startGhostInstall(); };
-    }
-    if (useBtn) {
-      useBtn.onclick = async () => {
-        const applied = await applySykiGhostPreset(false);
-        if (applied) showMessage(t('ghostSwitched'), 2500);
-        await refreshGhostLocalUi();
-      };
-    }
-    if (cancelBtn) {
-      cancelBtn.onclick = async () => {
-        try {
-          if (window.backend && window.backend.cancelGhostInstall) {
-            await window.backend.cancelGhostInstall();
-          }
-        } catch (err) {
-          renderLocalModelFeedbackError('ghost-local-feedback', err);
-        }
-      };
-    }
-    if (removeBtn) {
-      removeBtn.onclick = () => {
-        if (!window.backend || !window.backend.removeGhost) return;
-        const sizeLabel = formatGhostBytes((ghostLastStatus && ghostLastStatus.totalSize) || 212239997);
-        const feedbackEl = document.getElementById('ghost-local-feedback');
-        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
-          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
-            name: 'syki-ghost v4.7',
-            sizeLabel: sizeLabel,
-            t: t,
-            returnFocusEl: removeBtn,
-            fallbackFocusEl: [installBtn, useBtn],
-            onConfirm: () => executeRemoveGhost()
-          });
-        }
-      };
-    }
-  }
-
-  let decisionInstallReqId = '';
-  let decisionDownloading = false;
-
   async function applySykiDecisionPreset(persistNow) {
     const routerEl = document.getElementById('cfg-action-intent-router');
     const urlEl = document.getElementById('cfg-action-base-url');
@@ -324,8 +128,6 @@
     ]);
   }
 
-  let decisionLastStatus = null;
-
   async function finalizeLocalPresetPersistence(persistNow, controlIds) {
     if (persistNow) {
       const saved = await savePersistentConfig();
@@ -346,41 +148,6 @@
       window.SettingsCompact.refreshBadges(document);
     }
     return true;
-  }
-
-  function syncLocalModelControlState(controls, statusEl, state) {
-    const { installBtn, useBtn, cancelBtn, removeBtn, progEl } = controls;
-    const { installed, installing, isActivePreset, preserveStatus, running, port, standbyKey, totalSize } = state;
-    if (installBtn) {
-      installBtn.hidden = installed || installing;
-      installBtn.disabled = false;
-    }
-    if (useBtn) useBtn.hidden = !installed || installing || isActivePreset;
-    if (cancelBtn) cancelBtn.hidden = !installing;
-    if (removeBtn) {
-      removeBtn.hidden = !installed || installing;
-      removeBtn.disabled = false;
-    }
-    if (progEl) progEl.hidden = !installing;
-    if (!installing && !preserveStatus) {
-      if (installed) {
-        const runText = running ? t('localRunningPort', { port }) : t(standbyKey);
-        statusEl.textContent = isActivePreset
-          ? t('localInstalledActive', { state: runText })
-          : t('localInstalledInactive', { state: runText });
-      } else {
-        statusEl.textContent = t('localNotInstalled', { size: formatGhostBytes(totalSize) });
-      }
-    }
-  }
-
-  function renderLocalInstallProgress(progEl, statusEl, stage, done, total) {
-    const pct = total > 0 ? Math.min(100, Math.round((done * 100) / total)) : 0;
-    if (progEl) { progEl.hidden = false; progEl.value = pct; }
-    if (statusEl) {
-      const label = stage === 'runtime' ? t('localStageRuntime') : t('localStageModel');
-      statusEl.textContent = `${label} (${pct}% — ${formatGhostBytes(done)} / ${formatGhostBytes(total)})`;
-    }
   }
 
   const LOCAL_MODEL_FEEDBACK_CONTROLS = {
@@ -424,210 +191,148 @@
     }
   }
 
-  async function refreshDecisionLocalUi(opts) {
-    const preserveStatus = !!(opts && opts.preserveStatus);
-    const statusEl = document.getElementById('decision-local-status');
-    const installBtn = document.getElementById('btn-decision-install');
-    const useBtn = document.getElementById('btn-decision-use');
-    const cancelBtn = document.getElementById('btn-decision-cancel');
-    const removeBtn = document.getElementById('btn-decision-remove');
-    const progEl = document.getElementById('decision-local-progress');
-    if (!statusEl || !window.backend || !window.backend.getDecisionStatus) return;
-    try {
-      const st = await window.backend.getDecisionStatus();
-      decisionLastStatus = st || null;
-      const installed = !!(st && st.installed);
-      const installing = decisionDownloading || !!(st && st.installing);
-      const urlEl = document.getElementById('cfg-action-base-url');
-      const modEl = document.getElementById('cfg-action-model');
-      const modalEl = document.getElementById('settings-modal');
-      const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
-      const useForm = !!(urlEl && modEl && (modalOpen || String(urlEl.value || '').trim() || String(modEl.value || '').trim()));
-      const actionBaseUrl = useForm ? String(urlEl.value || '') : String((S.config.action && S.config.action.baseUrl) || '');
-      const actionModel = useForm ? String(modEl.value || '') : String((S.config.action && S.config.action.model) || '');
-      const isActivePreset = !!(actionBaseUrl.toLowerCase().startsWith('syki-decision://') ||
-        actionModel.toLowerCase().startsWith('syki-decision'));
-      syncLocalModelControlState(
-        { installBtn, useBtn, cancelBtn, removeBtn, progEl },
-        statusEl,
-        {
-          installed,
-          installing,
-          isActivePreset,
-          preserveStatus,
-          running: !!(st && st.running),
-          port: st && st.port,
-          standbyKey: 'decisionStandby',
-          totalSize: (st && st.totalSize) || 62070592
-        }
-      );
-    } catch (e) {
-      decisionDownloading = false;
-      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
-      if (cancelBtn) cancelBtn.hidden = true;
-      if (progEl) progEl.hidden = true;
-      const formatted = renderLocalModelFeedbackError('decision-local-feedback', e, () => refreshDecisionLocalUi());
-      if (statusEl) {
-        statusEl.textContent = formatted.rendered ? '' : t('localStatusError', { err: formatted.message });
-      }
+  let ghostController = null;
+  function ensureGhostController() {
+    if (!ghostController && window.LocalModelController) {
+      ghostController = window.LocalModelController.createLocalModelController({
+        visibilityMode: 'hidden',
+        reqIdPrefix: 'ghost_',
+        doneState: 'done',
+        fallbackSizeBytes: 212239997,
+        standbyKey: 'ghostStandby',
+        removeName: 'syki-ghost v4.7',
+        removedToastKey: 'ghostRemoved',
+        elements: {
+          status: 'ghost-local-status',
+          installBtn: 'btn-ghost-install',
+          useBtn: 'btn-ghost-use',
+          cancelBtn: 'btn-ghost-cancel',
+          removeBtn: 'btn-ghost-remove',
+          progress: 'ghost-local-progress',
+          feedback: 'ghost-local-feedback',
+        },
+        rpc: {
+          getStatus: 'getGhostStatus',
+          install: 'installGhostAsync',
+          cancel: 'cancelGhostInstall',
+          remove: 'removeGhost',
+        },
+        isActivePreset() {
+          const enEl = document.getElementById('cfg-auto-enabled');
+          const urlEl = document.getElementById('cfg-auto-base-url');
+          const modalEl = document.getElementById('settings-modal');
+          const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+          const useForm = !!(enEl && urlEl && (modalOpen || String(urlEl.value || '').trim()));
+          const autoEnabled = useForm ? !!enEl.checked : !!(S.config.autocomplete && S.config.autocomplete.enabled);
+          const autoBaseUrl = useForm ? String(urlEl.value || '') : String((S.config.autocomplete && S.config.autocomplete.baseUrl) || '');
+          return !!(autoEnabled && autoBaseUrl.toLowerCase().startsWith('syki-ghost://'));
+        },
+        async onDone(_els, { tr, showToast }) {
+          const saved = await applySykiGhostPreset(true);
+          if (saved) showToast(tr('ghostInstallDone'), 3500);
+        },
+        async onUse(_els, { tr, showToast, refresh }) {
+          const applied = await applySykiGhostPreset(false);
+          if (applied) showToast(tr('ghostSwitched'), 2500);
+          await refresh();
+        },
+      }, localModelDeps());
     }
+    return ghostController;
   }
 
-  async function startDecisionInstall() {
-    if (!window.backend || !window.backend.installDecisionAsync || decisionDownloading) return;
-    const statusEl = document.getElementById('decision-local-status');
-    const installBtn = document.getElementById('btn-decision-install');
-    const cancelBtn = document.getElementById('btn-decision-cancel');
-    const removeBtn = document.getElementById('btn-decision-remove');
-    const progEl = document.getElementById('decision-local-progress');
-    clearLocalModelFeedback('decision-local-feedback');
-    decisionInstallReqId = 'decision_' + Date.now();
-    decisionDownloading = true;
-    if (installBtn) { installBtn.hidden = true; installBtn.disabled = true; }
-    if (removeBtn) removeBtn.hidden = true;
-    if (cancelBtn) cancelBtn.hidden = false;
-    if (progEl) { progEl.hidden = false; progEl.value = 0; }
-    if (statusEl) statusEl.textContent = t('localDownloadPreparing');
-    try {
-      await window.backend.installDecisionAsync(decisionInstallReqId);
-    } catch (err) {
-      decisionDownloading = false;
-      decisionInstallReqId = '';
-      if (progEl) progEl.hidden = true;
-      if (cancelBtn) cancelBtn.hidden = true;
-      if (installBtn) { installBtn.hidden = false; installBtn.disabled = false; }
-      const formatted = renderLocalModelFeedbackError(
-        'decision-local-feedback',
-        err,
-        () => startDecisionInstall(),
-        t('modelRetryInstallBtn')
-      );
-      if (formatted.rendered) {
-        if (window.backend && window.backend.getDecisionStatus) {
-          await refreshDecisionLocalUi();
-        } else if (statusEl) {
-          statusEl.textContent = '';
-        }
-      } else if (statusEl) {
-        statusEl.textContent = t('localInstallFailed', { err: formatted.message });
-      }
-    }
+  function refreshGhostLocalUi(opts) {
+    const c = ensureGhostController();
+    return c ? c.refresh(opts) : Promise.resolve();
   }
-
-  async function executeRemoveDecision() {
-    if (!window.backend || !window.backend.removeDecision) return;
-    const statusEl = document.getElementById('decision-local-status');
-    const removeBtn = document.getElementById('btn-decision-remove');
-    if (removeBtn) removeBtn.disabled = true;
-    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
-    try {
-      await window.backend.removeDecision();
-      invalidateLocalAiCapabilitiesCache();
-      clearLocalModelFeedback('decision-local-feedback');
-      showMessage(t('decisionRemoved'), 2500);
-      await refreshDecisionLocalUi();
-    } catch (err) {
-      const formatted = renderLocalModelFeedbackError(
-        'decision-local-feedback',
-        err,
-        () => executeRemoveDecision(),
-        t('modelRetryBtn')
-      );
-      if (formatted.rendered) {
-        if (window.backend && window.backend.getDecisionStatus) {
-          await refreshDecisionLocalUi();
-        } else if (statusEl) {
-          statusEl.textContent = '';
-        }
-      } else if (statusEl) {
-        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
-      }
-    } finally {
-      if (removeBtn) removeBtn.disabled = false;
-    }
+  function startGhostInstall() {
+    const c = ensureGhostController();
+    return c ? c.startInstall() : Promise.resolve();
   }
-
-  window.__onDecisionInstall = async function (reqId, stage, state, done, total, message) {
-    if (decisionInstallReqId && reqId && reqId !== decisionInstallReqId) return;
-    const statusEl = document.getElementById('decision-local-status');
-    const progEl = document.getElementById('decision-local-progress');
-    if (state === 'progress') {
-      decisionDownloading = true;
-      renderLocalInstallProgress(progEl, statusEl, stage, done, total);
-      return;
-    }
-    decisionDownloading = false;
-    decisionInstallReqId = '';
-    if (progEl) progEl.hidden = true;
-    if (state === 'done') {
-      clearLocalModelFeedback('decision-local-feedback');
-      const saved = await applySykiDecisionPreset(true);
-      if (saved) showMessage(t('decisionInstallDone'), 3500);
-      await refreshDecisionLocalUi();
-    } else if (state === 'canceled') {
-      clearLocalModelFeedback('decision-local-feedback');
-      if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      refreshDecisionLocalUi();
-    } else {
-      const formatted = renderLocalModelFeedbackError(
-        'decision-local-feedback',
-        message || 'unknown error',
-        () => startDecisionInstall(),
-        t('modelRetryInstallBtn')
-      );
-      if (formatted.rendered) {
-        await refreshDecisionLocalUi();
-      } else {
-        if (statusEl) statusEl.textContent = t('localInstallFailed', { err: formatted.message });
-        await refreshDecisionLocalUi({ preserveStatus: true });
-      }
-    }
+  function executeRemoveGhost() {
+    const c = ensureGhostController();
+    return c ? c.remove() : Promise.resolve();
+  }
+  function bindGhostLocalButtons() {
+    const c = ensureGhostController();
+    if (c) c.bindButtons();
+  }
+  window.__onGhostInstall = async function (reqId, stage, state, done, total, message) {
+    const c = ensureGhostController();
+    if (c) await c.onInstallEvent(reqId, stage, state, done, total, message);
   };
 
-  function bindDecisionLocalButtons() {
-    const installBtn = document.getElementById('btn-decision-install');
-    const useBtn = document.getElementById('btn-decision-use');
-    const cancelBtn = document.getElementById('btn-decision-cancel');
-    const removeBtn = document.getElementById('btn-decision-remove');
-    if (installBtn) {
-      installBtn.onclick = () => { startDecisionInstall(); };
+  let decisionController = null;
+  function ensureDecisionController() {
+    if (!decisionController && window.LocalModelController) {
+      decisionController = window.LocalModelController.createLocalModelController({
+        visibilityMode: 'hidden',
+        reqIdPrefix: 'decision_',
+        doneState: 'done',
+        fallbackSizeBytes: 171840224,
+        standbyKey: 'decisionStandby',
+        removeName: 'syki-decision v2',
+        removedToastKey: 'decisionRemoved',
+        elements: {
+          status: 'decision-local-status',
+          installBtn: 'btn-decision-install',
+          useBtn: 'btn-decision-use',
+          cancelBtn: 'btn-decision-cancel',
+          removeBtn: 'btn-decision-remove',
+          progress: 'decision-local-progress',
+          feedback: 'decision-local-feedback',
+        },
+        rpc: {
+          getStatus: 'getDecisionStatus',
+          install: 'installDecisionAsync',
+          cancel: 'cancelDecisionInstall',
+          remove: 'removeDecision',
+        },
+        isActivePreset() {
+          const urlEl = document.getElementById('cfg-action-base-url');
+          const modEl = document.getElementById('cfg-action-model');
+          const modalEl = document.getElementById('settings-modal');
+          const modalOpen = !!(modalEl && modalEl.classList && !modalEl.classList.contains('hidden'));
+          const useForm = !!(urlEl && modEl && (modalOpen || String(urlEl.value || '').trim() || String(modEl.value || '').trim()));
+          const actionBaseUrl = useForm ? String(urlEl.value || '') : String((S.config.action && S.config.action.baseUrl) || '');
+          const actionModel = useForm ? String(modEl.value || '') : String((S.config.action && S.config.action.model) || '');
+          return !!(actionBaseUrl.toLowerCase().startsWith('syki-decision://') ||
+            actionModel.toLowerCase().startsWith('syki-decision'));
+        },
+        async onDone(_els, { tr, showToast }) {
+          const saved = await applySykiDecisionPreset(true);
+          if (saved) showToast(tr('decisionInstallDone'), 3500);
+        },
+        async onUse(_els, { tr, showToast, refresh }) {
+          const applied = await applySykiDecisionPreset(false);
+          if (applied) showToast(tr('decisionSwitched'), 2500);
+          await refresh();
+        },
+      }, localModelDeps());
     }
-    if (useBtn) {
-      useBtn.onclick = async () => {
-        const applied = await applySykiDecisionPreset(false);
-        if (applied) showMessage(t('decisionSwitched'), 2500);
-        await refreshDecisionLocalUi();
-      };
-    }
-    if (cancelBtn) {
-      cancelBtn.onclick = async () => {
-        try {
-          if (window.backend && window.backend.cancelDecisionInstall) {
-            await window.backend.cancelDecisionInstall();
-          }
-        } catch (err) {
-          renderLocalModelFeedbackError('decision-local-feedback', err);
-        }
-      };
-    }
-    if (removeBtn) {
-      removeBtn.onclick = () => {
-        if (!window.backend || !window.backend.removeDecision) return;
-        const sizeLabel = formatGhostBytes((decisionLastStatus && decisionLastStatus.totalSize) || 171861606);
-        const feedbackEl = document.getElementById('decision-local-feedback');
-        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
-          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
-            name: 'syki-decision v2',
-            sizeLabel: sizeLabel,
-            t: t,
-            returnFocusEl: removeBtn,
-            fallbackFocusEl: [installBtn, useBtn],
-            onConfirm: () => executeRemoveDecision()
-          });
-        }
-      };
-    }
+    return decisionController;
   }
+
+  function refreshDecisionLocalUi(opts) {
+    const c = ensureDecisionController();
+    return c ? c.refresh(opts) : Promise.resolve();
+  }
+  function startDecisionInstall() {
+    const c = ensureDecisionController();
+    return c ? c.startInstall() : Promise.resolve();
+  }
+  function executeRemoveDecision() {
+    const c = ensureDecisionController();
+    return c ? c.remove() : Promise.resolve();
+  }
+  function bindDecisionLocalButtons() {
+    const c = ensureDecisionController();
+    if (c) c.bindButtons();
+  }
+  window.__onDecisionInstall = async function (reqId, stage, state, done, total, message) {
+    const c = ensureDecisionController();
+    if (c) await c.onInstallEvent(reqId, stage, state, done, total, message);
+  };
 
   async function checkDiagramModelInstalled() {
     if (!window.backend || !window.backend.getLiteStatus) {
@@ -643,244 +348,392 @@
     }
   }
 
-  async function refreshLiteLocalUi(opts) {
-    const preserveStatus = !!(opts && opts.preserveStatus);
-    const box = document.getElementById('syki-lite-local-box');
-    const urlEl = document.getElementById('cfg-base-url');
-    const selEl = document.getElementById('cfg-text-provider');
-    const statusEl = document.getElementById('lite-local-status');
-    const installBtn = document.getElementById('btn-lite-install');
-    const cancelBtn = document.getElementById('btn-lite-cancel');
-    const removeBtn = document.getElementById('btn-lite-remove');
-    if (!box) return;
-    const isLite = (selEl && selEl.value === 'syki-lite') || (urlEl && urlEl.value.trim().toLowerCase().startsWith('syki-lite://'));
-    box.classList.toggle('hidden', !isLite);
-    if (!isLite) return;
-    if (installBtn) installBtn.disabled = S.liteDownloading;
-    if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = S.liteDownloading;
-    if (cancelBtn) cancelBtn.classList.toggle('hidden', !S.liteDownloading);
-    if (S.liteDownloading && removeBtn) removeBtn.classList.add('hidden');
-    if (!window.backend || !window.backend.getLiteStatus) {
-      if (removeBtn) removeBtn.classList.add('hidden');
-      return;
+  let liteController = null;
+  function ensureLiteController() {
+    if (!liteController && window.LocalModelController) {
+      liteController = window.LocalModelController.createLocalModelController({
+        visibilityMode: 'classList',
+        hideInstallWhileDownloading: false,
+        reqIdPrefix: 'lite_',
+        doneState: 'completed',
+        removeName: 'syki-lite',
+        removeSizeLabel: '~2.5 GB',
+        removedToastKey: 'liteRemoved',
+        statusErrorKey: 'modelStatusFailed',
+        installErrorKey: 'modelInstallFailed',
+        fallbackExecuteRemove: true,
+        elements: {
+          box: 'syki-lite-local-box',
+          status: 'lite-local-status',
+          installBtn: 'btn-lite-install',
+          cancelBtn: 'btn-lite-cancel',
+          removeBtn: 'btn-lite-remove',
+          feedback: 'lite-local-feedback',
+        },
+        rpc: {
+          getStatus: 'getLiteStatus',
+          install: 'installLiteAsync',
+          cancel: 'cancelLiteInstall',
+          remove: 'removeLite',
+        },
+        stateAdapter: {
+          getDownloading: () => S.liteDownloading,
+          setDownloading: (v) => { S.liteDownloading = v; },
+          getInstallReqId: () => S.liteInstallReqId,
+          setInstallReqId: (v) => { S.liteInstallReqId = v; },
+          getDownloadPct: () => S.liteDownloadPct,
+          setDownloadPct: (v) => { S.liteDownloadPct = v; },
+        },
+        beforeRefresh(els, { downloading, setVisible }) {
+          if (!els.box) return false;
+          const urlEl = document.getElementById('cfg-base-url');
+          const selEl = document.getElementById('cfg-text-provider');
+          const isLite = (selEl && selEl.value === 'syki-lite') || (urlEl && urlEl.value.trim().toLowerCase().startsWith('syki-lite://'));
+          els.box.classList.toggle('hidden', !isLite);
+          if (!isLite) return false;
+          if (els.installBtn) els.installBtn.disabled = downloading;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = downloading;
+          setVisible(els.cancelBtn, downloading);
+          if (downloading) setVisible(els.removeBtn, false);
+          return true;
+        },
+        onNoBackend(els, { setVisible }) {
+          setVisible(els.removeBtn, false);
+        },
+        applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
+          if (!downloading && els.statusEl && st) {
+            const anyLiteModelInstalled = Boolean(st.v5Installed || st.v4Installed || st.v3Installed);
+            const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
+            S.liteModelInstalled = anyLiteModelInstalled;
+            els.statusEl.classList.toggle('is-installed', readyOffline);
+            if (!preserveStatus) {
+              els.statusEl.textContent = tr(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
+            }
+            setVisible(els.removeBtn, anyLiteModelInstalled && !downloading);
+          }
+        },
+        onRefreshError(_err, els, { setVisible }) {
+          if (els.installBtn) els.installBtn.disabled = false;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          setVisible(els.cancelBtn, false);
+          setVisible(els.removeBtn, false);
+          if (els.statusEl) els.statusEl.classList.remove('is-installed');
+          refreshStatusAI();
+        },
+        prepareInstall() {
+          const modelEl = document.getElementById('cfg-model');
+          const keyEl = document.getElementById('cfg-api-key');
+          return {
+            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v5',
+            hfToken: (keyEl && keyEl.value.trim()) || '',
+          };
+        },
+        getPreparingText(ctx, tr) {
+          return tr('aiChoiceLitePreparing', { model: ctx.model });
+        },
+        getInstallArgs(reqId, ctx) {
+          return [reqId, ctx.model, ctx.hfToken];
+        },
+        onInstallStarted() {
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = true;
+          refreshStatusAI();
+          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+        },
+        onInstallStartError(_err, els, _ctx, _opts, { setVisible }) {
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          setVisible(els.removeBtn, Boolean(S.liteModelInstalled));
+          refreshStatusAI();
+          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+        },
+        canRefreshAfterError(els, backend) {
+          return Boolean(typeof refreshLiteLocalUi === 'function' && els.box && backend && backend.getLiteStatus);
+        },
+        onProgress(els, { stage, done, total, message, setDownloadPct, tr }) {
+          const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+          setDownloadPct(pct);
+          const mb = Math.round((done || 0) / (1024 * 1024));
+          if (els.statusEl) els.statusEl.textContent = tr('liteDownloadProgress', { stage: message || stage || '', pct, mb });
+          if (S.liteInstallFromAskBar || isAskBarOpen()) {
+            setInlinePromptChoiceState(true);
+            setInlineLiteInstallUi({ active: true, pct, statusText: tr('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
+          }
+          refreshStatusAI();
+        },
+        beforeTerminal() {
+          const fromAskBar = S.liteInstallFromAskBar;
+          const updateInline = fromAskBar || isAskBarOpen();
+          S.liteInstallFromAskBar = false;
+          if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
+          return { fromAskBar, updateInline };
+        },
+        onDone(els, { message, terminalCtx, tr, showToast, invalidateCapabilities }) {
+          if (els.statusEl) els.statusEl.textContent = tr('liteDownloadCompleted', { name: message || 'syki-lite' });
+          if (terminalCtx.fromAskBar) {
+            commitSykiLiteConfig();
+          }
+          invalidateCapabilities();
+          refreshStatusAI();
+          updateAskDestination(true);
+          setInlineLiteInstallUi({ active: false, statusText: '' });
+          setInlinePromptChoiceState(false);
+          if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !isLlmConfigured(false);
+          syncInlinePromptDiagramState();
+          showToast(tr('aiChoiceLiteDone'), 3000);
+          if (terminalCtx.fromAskBar && isAskBarOpen() && S.inlinePromptInput) S.inlinePromptInput.focus();
+        },
+        onCanceled(_els, { terminalCtx, tr }) {
+          refreshStatusAI();
+          if (terminalCtx.updateInline) {
+            setInlinePromptChoiceState(true);
+            setInlineLiteInstallUi({ active: false, statusText: tr('aiChoiceLiteCanceled') });
+            if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !isLlmConfigured(false);
+          }
+        },
+        onError(_els, { formatted, terminalCtx, tr }) {
+          refreshStatusAI();
+          if (terminalCtx.updateInline) {
+            setInlinePromptChoiceState(true);
+            setInlineLiteInstallUi({ active: false, statusText: tr('aiChoiceLiteFailed', { err: formatted.message }) });
+            if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !isLlmConfigured(false);
+          }
+        },
+        afterTerminal() {
+          if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+        },
+        onRemoved() {
+          S.liteModelInstalled = false;
+        },
+        afterRemoveSuccess() {
+          refreshStatusAI();
+        },
+        onBindExtra(_els, { refresh }) {
+          const provSel = document.getElementById('cfg-text-provider');
+          if (provSel) provSel.addEventListener('change', () => refresh());
+        },
+      }, localModelDeps());
     }
-    try {
-      const st = await window.backend.getLiteStatus();
-      if (!S.liteDownloading && statusEl && st) {
-        const anyLiteModelInstalled = Boolean(st.v5Installed || st.v4Installed || st.v3Installed);
-        const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
-        S.liteModelInstalled = anyLiteModelInstalled;
-        statusEl.classList.toggle('is-installed', readyOffline);
-        if (!preserveStatus) {
-          statusEl.textContent = t(readyOffline ? 'liteStatusInstalled' : 'liteStatusMissing');
-        }
-        if (removeBtn) removeBtn.classList.toggle('hidden', !anyLiteModelInstalled || S.liteDownloading);
-      }
-    } catch (err) {
-      S.liteDownloading = false;
-      S.liteDownloadPct = 0;
-      if (installBtn) installBtn.disabled = false;
-      if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
-      if (cancelBtn) cancelBtn.classList.add('hidden');
-      if (removeBtn) removeBtn.classList.add('hidden');
-      if (statusEl) statusEl.classList.remove('is-installed');
-      refreshStatusAI();
-      const formatted = renderLocalModelFeedbackError('lite-local-feedback', err, () => refreshLiteLocalUi());
-      if (statusEl) {
-        statusEl.textContent = formatted.rendered ? '' : t('modelStatusFailed', { err: formatted.message });
-      }
-    }
+    return liteController;
   }
 
-  async function startLiteInstallFromSettings() {
-    if (!window.backend || !window.backend.installLiteAsync || S.liteDownloading) return;
-    const modelEl = document.getElementById('cfg-model');
-    const keyEl = document.getElementById('cfg-api-key');
-    const statusEl = document.getElementById('lite-local-status');
-    const installBtn = document.getElementById('btn-lite-install');
-    const cancelBtn = document.getElementById('btn-lite-cancel');
-    const removeBtn = document.getElementById('btn-lite-remove');
-    const model = (modelEl && modelEl.value.trim()) || 'syki-lite-v5';
-    const hfToken = (keyEl && keyEl.value.trim()) || '';
-    clearLocalModelFeedback('lite-local-feedback');
-    S.liteInstallReqId = 'lite_' + Date.now();
-    S.liteDownloading = true;
-    S.liteDownloadPct = 0;
-    if (installBtn) installBtn.disabled = true;
-    if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = true;
-    if (cancelBtn) cancelBtn.classList.remove('hidden');
-    if (removeBtn) removeBtn.classList.add('hidden');
-    if (statusEl) {
-      statusEl.classList.remove('is-installed');
-      statusEl.textContent = t('aiChoiceLitePreparing', { model });
+  function refreshLiteLocalUi(opts) {
+    const c = ensureLiteController();
+    return c ? c.refresh(opts) : Promise.resolve();
+  }
+  function startLiteInstallFromSettings() {
+    const c = ensureLiteController();
+    return c ? c.startInstall() : Promise.resolve();
+  }
+  function executeRemoveLite() {
+    const c = ensureLiteController();
+    return c ? c.remove() : Promise.resolve();
+  }
+
+  let diagramController = null;
+  function ensureDiagramController() {
+    if (!diagramController && window.LocalModelController) {
+      diagramController = window.LocalModelController.createLocalModelController({
+        visibilityMode: 'classList',
+        reqIdPrefix: 'diagram_',
+        doneState: 'completed',
+        getRemoveName: (tr) => tr('sykiDiagramCardTitle'),
+        removeSizeLabel: '~510 MB',
+        removedToastKey: 'sykiDiagramRemoved',
+        canceledStatusKey: 'sykiDiagramInstallCanceled',
+        preparingKey: 'sykiDiagramInstallPreparing',
+        statusErrorKey: 'modelStatusFailed',
+        installErrorKey: 'modelInstallFailed',
+        fallbackExecuteRemove: true,
+        elements: {
+          status: 'diagram-local-status',
+          installBtn: 'btn-diagram-install',
+          cancelBtn: 'btn-diagram-cancel',
+          removeBtn: 'btn-diagram-remove',
+          feedback: 'diagram-local-feedback',
+          busyNote: 'diagram-local-busy-note',
+        },
+        rpc: {
+          getStatus: 'getLiteStatus',
+          install: 'installLiteAsync',
+          cancel: 'cancelLiteInstall',
+          remove: 'removeDiagram',
+        },
+        stateAdapter: {
+          getDownloading: () => S.diagramDownloading,
+          setDownloading: (v) => { S.diagramDownloading = v; },
+          getInstallReqId: () => S.diagramInstallReqId,
+          setInstallReqId: (v) => { S.diagramInstallReqId = v; },
+          getDownloadPct: () => S.diagramDownloadPct,
+          setDownloadPct: (v) => { S.diagramDownloadPct = v; },
+        },
+        beforeRefresh(els, { downloading, setVisible }) {
+          if (!els.statusEl) return false;
+          if (downloading) {
+            els.statusEl.classList.remove('is-installed');
+            if (els.installBtn) {
+              els.installBtn.disabled = true;
+              setVisible(els.installBtn, false);
+              syncDiagramDescribedBy(els.installBtn, 'diagram-local-busy-note', false);
+            }
+            setVisible(els.cancelBtn, true);
+            setVisible(els.removeBtn, false);
+            setVisible(els.busyNote, false);
+            syncDiagramEnabledToggleUi(false);
+            return false;
+          }
+          setVisible(els.cancelBtn, false);
+          return true;
+        },
+        onNoBackend(els, { preserveStatus, setVisible, tr }) {
+          const installed = S.diagramModelInstalled === true;
+          const busyWithLite = Boolean(S.liteDownloading);
+          els.statusEl.classList.toggle('is-installed', installed);
+          if (!preserveStatus) {
+            els.statusEl.textContent = tr(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+          }
+          if (els.installBtn) {
+            els.installBtn.disabled = busyWithLite;
+            setVisible(els.installBtn, !installed);
+            syncDiagramDescribedBy(els.installBtn, 'diagram-local-busy-note', busyWithLite && !installed);
+          }
+          setVisible(els.removeBtn, installed);
+          setVisible(els.busyNote, busyWithLite && !installed);
+          syncDiagramEnabledToggleUi(installed);
+        },
+        applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
+          if (!downloading && st) {
+            const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
+            const busyNow = Boolean(S.liteDownloading);
+            S.diagramModelInstalled = installed;
+            els.statusEl.classList.toggle('is-installed', installed);
+            if (!preserveStatus) {
+              els.statusEl.textContent = tr(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
+            }
+            if (els.installBtn) {
+              els.installBtn.disabled = busyNow;
+              setVisible(els.installBtn, !installed);
+              syncDiagramDescribedBy(els.installBtn, 'diagram-local-busy-note', busyNow && !installed);
+            }
+            setVisible(els.removeBtn, installed);
+            setVisible(els.busyNote, busyNow && !installed);
+            syncDiagramEnabledToggleUi(installed);
+          }
+        },
+        onRefreshError(_err, els, { setVisible }) {
+          const busyNow = Boolean(S.liteDownloading);
+          if (els.statusEl) els.statusEl.classList.remove('is-installed');
+          if (els.installBtn) {
+            els.installBtn.disabled = busyNow;
+            setVisible(els.installBtn, true);
+            syncDiagramDescribedBy(els.installBtn, 'diagram-local-busy-note', busyNow);
+          }
+          setVisible(els.removeBtn, false);
+          setVisible(els.busyNote, busyNow);
+          syncDiagramEnabledToggleUi(S.diagramModelInstalled === true);
+        },
+        canStartInstall(_els, startOpts) {
+          if (S.liteDownloading) {
+            if (startOpts && startOpts.fromAskBar) {
+              setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramBusyWaitLite') });
+            } else {
+              refreshDiagramLocalUi();
+            }
+            return false;
+          }
+          return true;
+        },
+        getInstallArgs(reqId) {
+          return [reqId, 'syki-diagram', ''];
+        },
+        onInstallStarted(els, _ctx, startOpts) {
+          const fromAskBar = Boolean(startOpts && startOpts.fromAskBar);
+          S.diagramInstallFromAskBar = fromAskBar;
+          if (els.installBtn) syncDiagramDescribedBy(els.installBtn, 'diagram-local-busy-note', false);
+          if (fromAskBar) {
+            if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
+            setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
+            refreshDiagramLocalUi();
+          }
+          refreshStatusAI();
+        },
+        onInstallStartError(err, els, _ctx, startOpts, { formatError, tr }) {
+          const fromAskBar = Boolean(startOpts && startOpts.fromAskBar);
+          S.diagramInstallFromAskBar = false;
+          if (els.installBtn) syncDiagramDescribedBy(els.installBtn, 'diagram-local-busy-note', false);
+          if (fromAskBar) {
+            const formatted = formatError(err);
+            setInlineDiagramInstallUi({ active: false, statusText: tr('modelInstallFailed', { err: formatted.message }) });
+            syncInlinePromptDiagramState();
+            refreshDiagramLocalUi();
+            refreshStatusAI();
+            return true;
+          }
+          refreshStatusAI();
+          return false;
+        },
+        onProgress(els, { done, total, setDownloadPct, tr }) {
+          const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
+          setDownloadPct(pct);
+          const mb = Math.round((done || 0) / (1024 * 1024));
+          const progressText = tr('sykiDiagramInstallProgress', { pct, mb });
+          if (els.statusEl) els.statusEl.textContent = progressText;
+          const updateInline = S.diagramInstallFromAskBar || (isAskBarOpen() && Boolean(S.currentInlinePromptContext && S.currentInlinePromptContext.diagramMode));
+          if (updateInline) {
+            if (S.inlinePromptDiagramSetup) S.inlinePromptDiagramSetup.classList.remove('hidden');
+            setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
+          }
+          refreshStatusAI();
+        },
+        beforeTerminal() {
+          const fromAskBar = S.diagramInstallFromAskBar;
+          const updateInline = fromAskBar || (isAskBarOpen() && Boolean(S.currentInlinePromptContext && S.currentInlinePromptContext.diagramMode));
+          S.diagramInstallFromAskBar = false;
+          refreshStatusAI();
+          return { fromAskBar, updateInline };
+        },
+        onDone(els, { terminalCtx, tr, showToast, invalidateCapabilities }) {
+          S.diagramModelInstalled = true;
+          if (els.statusEl) els.statusEl.textContent = tr('sykiDiagramStatusInstalled');
+          invalidateCapabilities();
+          setInlineDiagramInstallUi({ active: false, statusText: '' });
+          syncInlinePromptDiagramState();
+          showToast(tr('sykiDiagramInstallDone'), 3000);
+          if (terminalCtx.fromAskBar && isAskBarOpen() && S.inlinePromptInput) S.inlinePromptInput.focus();
+        },
+        onCanceled(_els, { terminalCtx, tr }) {
+          if (terminalCtx.updateInline) {
+            setInlineDiagramInstallUi({ active: false, statusText: tr('sykiDiagramInstallCanceled') });
+          }
+          syncInlinePromptDiagramState();
+        },
+        onError(_els, { formatted, terminalCtx, tr }) {
+          if (terminalCtx.updateInline) {
+            setInlineDiagramInstallUi({ active: false, statusText: tr('modelInstallFailed', { err: formatted.message }) });
+          }
+          syncInlinePromptDiagramState();
+        },
+        async onRemoved() {
+          S.diagramModelInstalled = false;
+          if (S.config && S.config.general) {
+            S.config.general.sykiDiagramEnabled = false;
+          }
+          if (typeof savePersistentConfig === 'function') {
+            await savePersistentConfig();
+          }
+        },
+        afterRemoveSuccess() {
+          syncInlineDiagramToggleUi();
+          syncInlinePromptDiagramState();
+        },
+      }, localModelDeps());
     }
-    refreshStatusAI();
-    if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-    try {
-      await window.backend.installLiteAsync(S.liteInstallReqId, model, hfToken);
-    } catch (err) {
-      S.liteDownloading = false;
-      S.liteDownloadPct = 0;
-      S.liteInstallReqId = '';
-      if (installBtn) installBtn.disabled = false;
-      if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
-      if (cancelBtn) cancelBtn.classList.add('hidden');
-      if (removeBtn) removeBtn.classList.toggle('hidden', !S.liteModelInstalled);
-      refreshStatusAI();
-      if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
-      const formatted = renderLocalModelFeedbackError(
-        'lite-local-feedback',
-        err,
-        () => startLiteInstallFromSettings(),
-        t('modelRetryInstallBtn')
-      );
-      if (formatted.rendered) {
-        if (typeof refreshLiteLocalUi === 'function' && document.getElementById('syki-lite-local-box') && window.backend && window.backend.getLiteStatus) {
-          await refreshLiteLocalUi();
-        } else if (statusEl) {
-          statusEl.textContent = '';
-        }
-      } else if (statusEl) {
-        statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
-      }
-    }
+    return diagramController;
   }
 
   window.__onLiteInstall = function (reqId, stage, state, done, total, message) {
     const reqStr = String(reqId || '');
     const isDiagramReq = reqStr.startsWith('diagram_') || (!reqStr && S.diagramDownloading && !S.liteDownloading);
-    if (isDiagramReq) {
-      if (S.diagramInstallReqId && reqStr && reqStr !== S.diagramInstallReqId) return;
-      const statusEl = document.getElementById('diagram-local-status');
-      const feedbackId = 'diagram-local-feedback';
-      const updateInline = S.diagramInstallFromAskBar || (isAskBarOpen() && Boolean(S.currentInlinePromptContext && S.currentInlinePromptContext.diagramMode));
-      if (state === 'progress') {
-        const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-        S.diagramDownloadPct = pct;
-        const mb = Math.round((done || 0) / (1024 * 1024));
-        const progressText = t('sykiDiagramInstallProgress', { pct, mb });
-        if (statusEl) statusEl.textContent = progressText;
-        if (updateInline) {
-          if (S.inlinePromptDiagramSetup) S.inlinePromptDiagramSetup.classList.remove('hidden');
-          setInlineDiagramInstallUi({ active: true, pct, statusText: progressText });
-        }
-        refreshStatusAI();
-        return;
-      }
-      S.diagramDownloading = false;
-      S.diagramDownloadPct = 0;
-      S.diagramInstallReqId = '';
-      const fromAskBar = S.diagramInstallFromAskBar;
-      S.diagramInstallFromAskBar = false;
-      refreshStatusAI();
-      let preserveDiagramStatus = false;
-      if (state === 'completed') {
-        S.diagramModelInstalled = true;
-        clearLocalModelFeedback(feedbackId);
-        if (statusEl) statusEl.textContent = t('sykiDiagramStatusInstalled');
-        invalidateLocalAiCapabilitiesCache();
-        setInlineDiagramInstallUi({ active: false, statusText: '' });
-        syncInlinePromptDiagramState();
-        showMessage(t('sykiDiagramInstallDone'), 3000);
-        if (fromAskBar && isAskBarOpen() && S.inlinePromptInput) S.inlinePromptInput.focus();
-      } else if (state === 'canceled') {
-        clearLocalModelFeedback(feedbackId);
-        if (statusEl) statusEl.textContent = t('sykiDiagramInstallCanceled');
-        if (updateInline) {
-          setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramInstallCanceled') });
-        }
-        syncInlinePromptDiagramState();
-      } else {
-        const formatted = renderLocalModelFeedbackError(
-          feedbackId,
-          message || 'unknown error',
-          () => startDiagramInstallFromSettings(),
-          t('modelRetryInstallBtn')
-        );
-        if (!formatted.rendered) {
-          preserveDiagramStatus = true;
-          if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
-        }
-        if (updateInline) {
-          setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
-        }
-        syncInlinePromptDiagramState();
-      }
-      refreshDiagramLocalUi(preserveDiagramStatus ? { preserveStatus: true } : undefined);
-      return;
-    }
-
-    if (S.liteInstallReqId && reqStr && reqStr !== S.liteInstallReqId) return;
-    const statusEl = document.getElementById('lite-local-status');
-    const feedbackId = 'lite-local-feedback';
-    const updateInline = S.liteInstallFromAskBar || isAskBarOpen();
-    if (state === 'progress') {
-      const pct = total > 0 ? Math.min(99, Math.floor((done / total) * 100)) : 0;
-      S.liteDownloadPct = pct;
-      const mb = Math.round((done || 0) / (1024 * 1024));
-      if (statusEl) statusEl.textContent = t('liteDownloadProgress', { stage: message || stage || '', pct, mb });
-      if (updateInline) {
-        setInlinePromptChoiceState(true);
-        setInlineLiteInstallUi({ active: true, pct, statusText: t('aiChoiceLiteProgress', { stage: message || stage || 'model', pct, mb }) });
-      }
-      refreshStatusAI();
-      return;
-    }
-    S.liteDownloading = false;
-    S.liteDownloadPct = 0;
-    S.liteInstallReqId = '';
-    const fromAskBar = S.liteInstallFromAskBar;
-    S.liteInstallFromAskBar = false;
-    if (S.btnAiChoiceLite) S.btnAiChoiceLite.disabled = false;
-    let preserveLiteStatus = false;
-    if (state === 'completed') {
-      clearLocalModelFeedback(feedbackId);
-      if (statusEl) statusEl.textContent = t('liteDownloadCompleted', { name: message || 'syki-lite' });
-      if (fromAskBar) {
-        commitSykiLiteConfig();
-      }
-      invalidateLocalAiCapabilitiesCache();
-      refreshStatusAI();
-      updateAskDestination(true);
-      setInlineLiteInstallUi({ active: false, statusText: '' });
-      setInlinePromptChoiceState(false);
-      if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !isLlmConfigured(false);
-      syncInlinePromptDiagramState();
-      showMessage(t('aiChoiceLiteDone'), 3000);
-      if (fromAskBar && isAskBarOpen() && S.inlinePromptInput) S.inlinePromptInput.focus();
-    } else if (state === 'canceled') {
-      clearLocalModelFeedback(feedbackId);
-      if (statusEl) statusEl.textContent = t('localDownloadCanceled');
-      if (!isDiagramReq) {
-        refreshStatusAI();
-        if (updateInline) {
-          setInlinePromptChoiceState(true);
-          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteCanceled') });
-          if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !isLlmConfigured(false);
-        }
-      }
-    } else {
-      const formatted = renderLocalModelFeedbackError(
-        feedbackId,
-        message || 'unknown error',
-        () => startLiteInstallFromSettings(),
-        t('modelRetryInstallBtn')
-      );
-      if (!formatted.rendered) {
-        preserveLiteStatus = true;
-        if (statusEl) statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
-      }
-      if (!isDiagramReq) {
-        refreshStatusAI();
-        if (updateInline) {
-          setInlinePromptChoiceState(true);
-          setInlineLiteInstallUi({ active: false, statusText: t('aiChoiceLiteFailed', { err: formatted.message }) });
-          if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !isLlmConfigured(false);
-        }
-      }
-    }
-    refreshLiteLocalUi(preserveLiteStatus ? { preserveStatus: true } : undefined);
-    if (typeof refreshDiagramLocalUi === 'function') refreshDiagramLocalUi();
+    const c = isDiagramReq ? ensureDiagramController() : ensureLiteController();
+    if (c) c.onInstallEvent(reqId, stage, state, done, total, message);
   };
 
   function syncInlineDiagramToggleUi() {
@@ -1008,33 +861,11 @@
   }
 
   async function startDiagramInstallFromAskBar() {
-    if (!window.backend || !window.backend.installLiteAsync || S.diagramDownloading) return;
-    if (S.liteDownloading) {
-      setInlineDiagramInstallUi({ active: false, statusText: t('sykiDiagramBusyWaitLite') });
-      return;
+    if (!window.LocalModelController && typeof ensureFeature === 'function') {
+      await ensureFeature('settings');
     }
-    clearLocalModelFeedback('diagram-local-feedback');
-    S.diagramInstallReqId = 'diagram_' + Date.now();
-    S.diagramDownloading = true;
-    S.diagramDownloadPct = 0;
-    S.diagramInstallFromAskBar = true;
-    if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = true;
-    setInlineDiagramInstallUi({ active: true, pct: 0, statusText: t('sykiDiagramInstallPreparing') });
-    refreshDiagramLocalUi();
-    refreshStatusAI();
-    try {
-      await window.backend.installLiteAsync(S.diagramInstallReqId, 'syki-diagram', '');
-    } catch (err) {
-      S.diagramDownloading = false;
-      S.diagramDownloadPct = 0;
-      S.diagramInstallReqId = '';
-      S.diagramInstallFromAskBar = false;
-      const formatted = formatStructuredBackendError(err);
-      setInlineDiagramInstallUi({ active: false, statusText: t('modelInstallFailed', { err: formatted.message }) });
-      syncInlinePromptDiagramState();
-      refreshDiagramLocalUi();
-      refreshStatusAI();
-    }
+    const c = ensureDiagramController();
+    return c ? c.startInstall({ fromAskBar: true }) : Promise.resolve();
   }
 
   function syncDiagramDescribedBy(el, tokenId, active) {
@@ -1049,79 +880,9 @@
     else if (typeof el.removeAttribute === 'function') el.removeAttribute('aria-describedby');
   }
 
-  async function refreshDiagramLocalUi() {
-    const opts = arguments[0];
-    const preserveStatus = !!(opts && opts.preserveStatus);
-    const statusEl = document.getElementById('diagram-local-status');
-    const installBtn = document.getElementById('btn-diagram-install');
-    const cancelBtn = document.getElementById('btn-diagram-cancel');
-    const removeBtn = document.getElementById('btn-diagram-remove');
-    const busyNote = document.getElementById('diagram-local-busy-note');
-    if (!statusEl) return;
-    if (S.diagramDownloading) {
-      statusEl.classList.remove('is-installed');
-      if (installBtn) {
-        installBtn.disabled = true;
-        installBtn.classList.add('hidden');
-        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', false);
-      }
-      if (cancelBtn) cancelBtn.classList.remove('hidden');
-      if (removeBtn) removeBtn.classList.add('hidden');
-      if (busyNote) busyNote.classList.add('hidden');
-      syncDiagramEnabledToggleUi(false);
-      return;
-    }
-    if (cancelBtn) cancelBtn.classList.add('hidden');
-    const busyWithLite = Boolean(S.liteDownloading);
-    if (!window.backend || !window.backend.getLiteStatus) {
-      const installed = S.diagramModelInstalled === true;
-      statusEl.classList.toggle('is-installed', installed);
-      if (!preserveStatus) {
-        statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
-      }
-      if (installBtn) {
-        installBtn.disabled = busyWithLite;
-        installBtn.classList.toggle('hidden', installed);
-        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', busyWithLite && !installed);
-      }
-      if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
-      if (busyNote) busyNote.classList.toggle('hidden', !busyWithLite || installed);
-      syncDiagramEnabledToggleUi(installed);
-      return;
-    }
-    try {
-      const st = await window.backend.getLiteStatus();
-      if (!S.diagramDownloading && st) {
-        const installed = Boolean(st.diagramInstalled && st.runtimeInstalled);
-        const busyNow = Boolean(S.liteDownloading);
-        S.diagramModelInstalled = installed;
-        statusEl.classList.toggle('is-installed', installed);
-        if (!preserveStatus) {
-          statusEl.textContent = t(installed ? 'sykiDiagramStatusInstalled' : 'sykiDiagramStatusMissing');
-        }
-        if (installBtn) {
-          installBtn.disabled = busyNow;
-          installBtn.classList.toggle('hidden', installed);
-          syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', busyNow && !installed);
-        }
-        if (removeBtn) removeBtn.classList.toggle('hidden', !installed);
-        if (busyNote) busyNote.classList.toggle('hidden', !busyNow || installed);
-        syncDiagramEnabledToggleUi(installed);
-      }
-    } catch (err) {
-      const busyNow = Boolean(S.liteDownloading);
-      statusEl.classList.remove('is-installed');
-      if (installBtn) {
-        installBtn.disabled = busyNow;
-        installBtn.classList.remove('hidden');
-        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', busyNow);
-      }
-      if (removeBtn) removeBtn.classList.add('hidden');
-      if (busyNote) busyNote.classList.toggle('hidden', !busyNow);
-      syncDiagramEnabledToggleUi(S.diagramModelInstalled === true);
-      const formatted = renderLocalModelFeedbackError('diagram-local-feedback', err, () => refreshDiagramLocalUi());
-      statusEl.textContent = formatted.rendered ? '' : t('modelStatusFailed', { err: formatted.message });
-    }
+  function refreshDiagramLocalUi(opts) {
+    const c = ensureDiagramController();
+    return c ? c.refresh(opts) : Promise.resolve();
   }
 
   function syncDiagramEnabledToggleUi(installed) {
@@ -1147,209 +908,21 @@
     }
   }
 
-  async function startDiagramInstallFromSettings() {
-    if (!window.backend || !window.backend.installLiteAsync || S.diagramDownloading) return;
-    if (S.liteDownloading) {
-      refreshDiagramLocalUi();
-      return;
-    }
-    const statusEl = document.getElementById('diagram-local-status');
-    const installBtn = document.getElementById('btn-diagram-install');
-    const cancelBtn = document.getElementById('btn-diagram-cancel');
-    const removeBtn = document.getElementById('btn-diagram-remove');
-    clearLocalModelFeedback('diagram-local-feedback');
-    S.diagramInstallReqId = 'diagram_' + Date.now();
-    S.diagramDownloading = true;
-    S.diagramDownloadPct = 0;
-    S.diagramInstallFromAskBar = false;
-    if (statusEl) {
-      statusEl.classList.remove('is-installed');
-      statusEl.textContent = t('sykiDiagramInstallPreparing');
-    }
-    if (installBtn) {
-      installBtn.disabled = true;
-      installBtn.classList.add('hidden');
-      syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', false);
-    }
-    if (removeBtn) removeBtn.classList.add('hidden');
-    if (cancelBtn) cancelBtn.classList.remove('hidden');
-    refreshStatusAI();
-    try {
-      await window.backend.installLiteAsync(S.diagramInstallReqId, 'syki-diagram', '');
-    } catch (err) {
-      S.diagramDownloading = false;
-      S.diagramDownloadPct = 0;
-      S.diagramInstallReqId = '';
-      if (installBtn) {
-        installBtn.disabled = false;
-        installBtn.classList.remove('hidden');
-        syncDiagramDescribedBy(installBtn, 'diagram-local-busy-note', false);
-      }
-      if (cancelBtn) cancelBtn.classList.add('hidden');
-      refreshStatusAI();
-      const formatted = renderLocalModelFeedbackError(
-        'diagram-local-feedback',
-        err,
-        () => startDiagramInstallFromSettings(),
-        t('modelRetryInstallBtn')
-      );
-      if (formatted.rendered) {
-        await refreshDiagramLocalUi();
-      } else if (statusEl) {
-        statusEl.textContent = t('modelInstallFailed', { err: formatted.message });
-      }
-    }
+  function startDiagramInstallFromSettings() {
+    const c = ensureDiagramController();
+    return c ? c.startInstall({ fromAskBar: false }) : Promise.resolve();
   }
 
-  async function executeRemoveDiagram() {
-    if (!window.backend || !window.backend.removeDiagram) return;
-    const statusEl = document.getElementById('diagram-local-status');
-    const removeBtn = document.getElementById('btn-diagram-remove');
-    if (removeBtn) removeBtn.disabled = true;
-    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
-    try {
-      await window.backend.removeDiagram();
-      S.diagramModelInstalled = false;
-      if (S.config && S.config.general) {
-        S.config.general.sykiDiagramEnabled = false;
-      }
-      if (typeof savePersistentConfig === 'function') {
-        await savePersistentConfig();
-      }
-      invalidateLocalAiCapabilitiesCache();
-      clearLocalModelFeedback('diagram-local-feedback');
-      showMessage(t('sykiDiagramRemoved'), 2500);
-      syncInlineDiagramToggleUi();
-      syncInlinePromptDiagramState();
-      await refreshDiagramLocalUi();
-    } catch (err) {
-      const formatted = renderLocalModelFeedbackError(
-        'diagram-local-feedback',
-        err,
-        () => executeRemoveDiagram(),
-        t('modelRetryBtn')
-      );
-      if (formatted.rendered) {
-        await refreshDiagramLocalUi();
-      } else if (statusEl) {
-        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
-      }
-    } finally {
-      if (removeBtn) removeBtn.disabled = false;
-    }
-  }
-
-  async function executeRemoveLite() {
-    if (!window.backend || !window.backend.removeLite) return;
-    const statusEl = document.getElementById('lite-local-status');
-    const removeBtn = document.getElementById('btn-lite-remove');
-    if (removeBtn) removeBtn.disabled = true;
-    if (statusEl) {
-      statusEl.classList.remove('is-installed');
-      statusEl.textContent = t('modelRemovingStatus');
-    }
-    try {
-      await window.backend.removeLite();
-      S.liteModelInstalled = false;
-      invalidateLocalAiCapabilitiesCache();
-      clearLocalModelFeedback('lite-local-feedback');
-      showMessage(t('liteRemoved'), 2500);
-      refreshStatusAI();
-      await refreshLiteLocalUi();
-    } catch (err) {
-      const formatted = renderLocalModelFeedbackError(
-        'lite-local-feedback',
-        err,
-        () => executeRemoveLite(),
-        t('modelRetryBtn')
-      );
-      if (formatted.rendered) {
-        if (typeof refreshLiteLocalUi === 'function' && document.getElementById('syki-lite-local-box') && window.backend && window.backend.getLiteStatus) {
-          await refreshLiteLocalUi();
-        } else if (statusEl) {
-          statusEl.textContent = '';
-        }
-      } else if (statusEl) {
-        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
-      }
-    } finally {
-      if (removeBtn) removeBtn.disabled = false;
-    }
+  function executeRemoveDiagram() {
+    const c = ensureDiagramController();
+    return c ? c.remove() : Promise.resolve();
   }
 
   function bindLiteLocalButtons() {
-    const installBtn = document.getElementById('btn-lite-install');
-    const cancelBtn = document.getElementById('btn-lite-cancel');
-    const removeBtn = document.getElementById('btn-lite-remove');
-    const provSel = document.getElementById('cfg-text-provider');
-    if (provSel) provSel.addEventListener('change', () => refreshLiteLocalUi());
-    if (installBtn) {
-      installBtn.onclick = () => { startLiteInstallFromSettings(); };
-    }
-    if (cancelBtn) {
-      cancelBtn.onclick = async () => {
-        try {
-          if (window.backend && window.backend.cancelLiteInstall) {
-            await window.backend.cancelLiteInstall();
-          }
-        } catch (err) {
-          renderLocalModelFeedbackError('lite-local-feedback', err);
-        }
-      };
-    }
-    if (removeBtn) {
-      removeBtn.onclick = () => {
-        if (!window.backend || !window.backend.removeLite) return;
-        const feedbackEl = document.getElementById('lite-local-feedback');
-        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
-          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
-            name: 'syki-lite',
-            sizeLabel: '~2.5 GB',
-            t: t,
-            returnFocusEl: removeBtn,
-            fallbackFocusEl: installBtn,
-            onConfirm: () => executeRemoveLite()
-          });
-        } else {
-          executeRemoveLite();
-        }
-      };
-    }
-    const diagInstallBtn = document.getElementById('btn-diagram-install');
-    const diagCancelBtn = document.getElementById('btn-diagram-cancel');
-    const diagRemoveBtn = document.getElementById('btn-diagram-remove');
-    if (diagInstallBtn) {
-      diagInstallBtn.onclick = () => { startDiagramInstallFromSettings(); };
-    }
-    if (diagCancelBtn) {
-      diagCancelBtn.onclick = async () => {
-        try {
-          if (window.backend && window.backend.cancelLiteInstall) {
-            await window.backend.cancelLiteInstall();
-          }
-        } catch (err) {
-          renderLocalModelFeedbackError('diagram-local-feedback', err);
-        }
-      };
-    }
-    if (diagRemoveBtn) {
-      diagRemoveBtn.onclick = () => {
-        if (!window.backend || !window.backend.removeDiagram) return;
-        const feedbackEl = document.getElementById('diagram-local-feedback');
-        if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
-          window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
-            name: t('sykiDiagramCardTitle'),
-            sizeLabel: '~510 MB',
-            t: t,
-            returnFocusEl: diagRemoveBtn,
-            fallbackFocusEl: diagInstallBtn,
-            onConfirm: () => executeRemoveDiagram()
-          });
-        } else {
-          executeRemoveDiagram();
-        }
-      };
-    }
+    const lite = ensureLiteController();
+    if (lite) lite.bindButtons();
+    const diag = ensureDiagramController();
+    if (diag) diag.bindButtons();
   }
 
 
@@ -1535,8 +1108,15 @@
         btn.disabled = !enabled;
       });
     }
-    const isFilterDownloading = typeof piiFilterDownloading !== 'undefined' && Boolean(piiFilterDownloading);
-    const isFilterRemoving = typeof piiFilterRemoving !== 'undefined' && Boolean(piiFilterRemoving);
+    const piiState = typeof ensurePiiFilterController === 'function' && ensurePiiFilterController()
+      ? ensurePiiFilterController().getState()
+      : null;
+    const isFilterDownloading = piiState
+      ? Boolean(piiState.downloading)
+      : (typeof piiFilterDownloading !== 'undefined' && Boolean(piiFilterDownloading));
+    const isFilterRemoving = piiState
+      ? Boolean(piiState.removing)
+      : (typeof piiFilterRemoving !== 'undefined' && Boolean(piiFilterRemoving));
     const filterInstallBtn = document.getElementById('btn-pii-filter-install');
     const filterCancelBtn = document.getElementById('btn-pii-filter-cancel');
     const filterRemoveBtn = document.getElementById('btn-pii-filter-remove');
@@ -1632,193 +1212,120 @@
     }
   }
 
-  let piiFilterDownloading = false;
-  let piiFilterRemoving = false;
-  let piiFilterUiBound = false;
-  let piiFilterLastStatus = null;
-
-  async function startPiiFilterInstall() {
-    const statusEl = document.getElementById('pii-filter-status');
-    const installBtn = document.getElementById('btn-pii-filter-install');
-    const cancelBtn = document.getElementById('btn-pii-filter-cancel');
-    const removeBtn = document.getElementById('btn-pii-filter-remove');
-    if (!window.backend || !window.backend.installPiiFilterAsync || piiFilterDownloading) return;
-    clearLocalModelFeedback('pii-filter-feedback');
-    piiFilterDownloading = true;
-    if (statusEl) statusEl.textContent = t('piiFilterStatusDownloading');
-    if (installBtn) { installBtn.classList.add('hidden'); installBtn.disabled = true; }
-    if (cancelBtn) cancelBtn.classList.remove('hidden');
-    if (removeBtn) removeBtn.classList.add('hidden');
-    try {
-      await window.backend.installPiiFilterAsync('pii_' + Date.now());
-    } catch (err) {
-      piiFilterDownloading = false;
-      if (installBtn) { installBtn.classList.remove('hidden'); installBtn.disabled = false; }
-      if (cancelBtn) cancelBtn.classList.add('hidden');
-      const formatted = renderLocalModelFeedbackError(
-        'pii-filter-feedback',
-        err,
-        () => startPiiFilterInstall(),
-        t('piiFilterInstallRetryBtn')
-      );
-      if (formatted.rendered) {
-        await refreshPiiFilterLocalUi();
-      } else if (statusEl) {
-        statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
-      }
-    }
-  }
-
-  async function executeRemovePiiFilter() {
-    const statusEl = document.getElementById('pii-filter-status');
-    const removeBtn = document.getElementById('btn-pii-filter-remove');
-    if (!window.backend || !window.backend.removePiiFilter) return;
-    piiFilterRemoving = true;
-    if (removeBtn) removeBtn.disabled = true;
-    if (statusEl) statusEl.textContent = t('modelRemovingStatus');
-    try {
-      await window.backend.removePiiFilter();
-      invalidateLocalAiCapabilitiesCache();
-      clearLocalModelFeedback('pii-filter-feedback');
-      await refreshPiiFilterLocalUi();
-    } catch (err) {
-      const formatted = renderLocalModelFeedbackError(
-        'pii-filter-feedback',
-        err,
-        () => executeRemovePiiFilter(),
-        t('modelRetryBtn')
-      );
-      if (formatted.rendered) {
-        await refreshPiiFilterLocalUi();
-      } else if (statusEl) {
-        statusEl.textContent = t('modelRemoveFailed', { err: formatted.message });
-      }
-    } finally {
-      piiFilterRemoving = false;
-      if (removeBtn) {
-        const piiEnabledEl = document.getElementById('cfg-pii-enabled');
-        removeBtn.disabled = Boolean(piiEnabledEl && piiEnabledEl.checked === false);
-      }
-    }
-  }
-
-  async function refreshPiiFilterLocalUi() {
-    const statusEl = document.getElementById('pii-filter-status');
-    const installBtn = document.getElementById('btn-pii-filter-install');
-    const cancelBtn = document.getElementById('btn-pii-filter-cancel');
-    const removeBtn = document.getElementById('btn-pii-filter-remove');
-    if (!statusEl || !installBtn) return;
-
-    if (!piiFilterUiBound) {
-      piiFilterUiBound = true;
-      installBtn.addEventListener('click', () => { startPiiFilterInstall(); });
-      if (cancelBtn) {
-        cancelBtn.addEventListener('click', async () => {
-          try {
-            if (window.backend && window.backend.cancelPiiFilterInstall) {
-              await window.backend.cancelPiiFilterInstall();
+  let piiFilterController = null;
+  function ensurePiiFilterController() {
+    if (!piiFilterController && window.LocalModelController) {
+      piiFilterController = window.LocalModelController.createLocalModelController({
+        visibilityMode: 'classList',
+        reqIdPrefix: 'pii_',
+        doneState: 'done',
+        fallbackSizeBytes: 133613962,
+        removeName: 'syki-filter',
+        preparingKey: 'piiFilterStatusDownloading',
+        canceledStatusKey: 'piiFilterStatusCanceled',
+        retryInstallBtnKey: 'piiFilterInstallRetryBtn',
+        defaultErrorMessage: 'failed',
+        elements: {
+          status: 'pii-filter-status',
+          installBtn: 'btn-pii-filter-install',
+          cancelBtn: 'btn-pii-filter-cancel',
+          removeBtn: 'btn-pii-filter-remove',
+          feedback: 'pii-filter-feedback',
+        },
+        rpc: {
+          getStatus: 'getPiiModelStatus',
+          install: 'installPiiFilterAsync',
+          cancel: 'cancelPiiFilterInstall',
+          remove: 'removePiiFilter',
+        },
+        formatErrorStatus(kind, formatted, tr) {
+          if (kind === 'remove') return tr('modelRemoveFailed', { err: formatted.message });
+          return `${tr('piiFilterStatusError')} (${formatted.message})`;
+        },
+        beforeRefresh(els) {
+          return Boolean(els.statusEl && els.installBtn);
+        },
+        onNoBackend(els, { tr }) {
+          els.statusEl.textContent = tr('piiFilterStatusNoBackend');
+        },
+        applyStatus(st, els, { preserveStatus, setDownloading, setVisible, tr }) {
+          const downloading = Boolean(st && st.downloading);
+          setDownloading(downloading);
+          if (downloading) {
+            setVisible(els.installBtn, false);
+            setVisible(els.cancelBtn, true);
+            setVisible(els.removeBtn, false);
+            return;
+          }
+          setVisible(els.cancelBtn, false);
+          if (st && st.available) {
+            if (!preserveStatus) {
+              const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
+              els.statusEl.textContent = `${tr('piiFilterStatusInstalled')} (${mb} MiB${st.installed ? '' : ' / Dev'})`;
             }
-          } catch (err) {
-            renderLocalModelFeedbackError('pii-filter-feedback', err);
-          }
-        });
-      }
-      if (removeBtn) {
-        removeBtn.addEventListener('click', () => {
-          if (!window.backend || !window.backend.removePiiFilter) return;
-          const bytes = (piiFilterLastStatus && piiFilterLastStatus.size_bytes) || 133613962;
-          const sizeLabel = formatGhostBytes(bytes);
-          const feedbackEl = document.getElementById('pii-filter-feedback');
-          if (feedbackEl && window.ModelLifecycle && typeof window.ModelLifecycle.renderRemoveConfirm === 'function') {
-            window.ModelLifecycle.renderRemoveConfirm(feedbackEl, {
-              name: 'syki-filter',
-              sizeLabel: sizeLabel,
-              t: t,
-              returnFocusEl: removeBtn,
-              fallbackFocusEl: installBtn,
-              onConfirm: () => executeRemovePiiFilter()
-            });
-          }
-        });
-      }
-      window.__onPiiInstall = (_reqId, stage, state, done, total, message) => {
-        if (state === 'progress') {
-          piiFilterDownloading = true;
-          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
-          statusEl.textContent = `${t('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
-        } else if (state === 'done') {
-          piiFilterDownloading = false;
-          clearLocalModelFeedback('pii-filter-feedback');
-          invalidateLocalAiCapabilitiesCache();
-          refreshPiiFilterLocalUi();
-        } else if (state === 'canceled') {
-          piiFilterDownloading = false;
-          clearLocalModelFeedback('pii-filter-feedback');
-          statusEl.textContent = t('piiFilterStatusCanceled');
-          installBtn.classList.remove('hidden');
-          installBtn.disabled = false;
-          if (cancelBtn) cancelBtn.classList.add('hidden');
-          if (removeBtn) removeBtn.classList.add('hidden');
-        } else if (state === 'error') {
-          piiFilterDownloading = false;
-          const formatted = renderLocalModelFeedbackError(
-            'pii-filter-feedback',
-            message || 'failed',
-            () => startPiiFilterInstall(),
-            t('piiFilterInstallRetryBtn')
-          );
-          installBtn.classList.remove('hidden');
-          installBtn.disabled = false;
-          if (cancelBtn) cancelBtn.classList.add('hidden');
-          if (removeBtn) removeBtn.classList.add('hidden');
-          if (formatted.rendered) {
-            refreshPiiFilterLocalUi();
+            setVisible(els.installBtn, false);
+            els.installBtn.disabled = false;
+            if (els.removeBtn) {
+              setVisible(els.removeBtn, Boolean(st.installed));
+              els.removeBtn.disabled = false;
+            }
           } else {
-            statusEl.textContent = `${t('piiFilterStatusError')} (${formatted.message})`;
+            if (!preserveStatus) {
+              els.statusEl.textContent = tr('piiFilterStatusNotInstalled');
+            }
+            setVisible(els.installBtn, true);
+            els.installBtn.disabled = false;
+            setVisible(els.removeBtn, false);
           }
-        }
-      };
+        },
+        onProgress(els, { stage, done, total, setDownloadPct, tr }) {
+          const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
+          setDownloadPct(pct);
+          if (els.statusEl) els.statusEl.textContent = `${tr('piiFilterStatusDownloading')} (${stage}: ${pct}%)`;
+        },
+        onCanceled(els, { setVisible }) {
+          setVisible(els.installBtn, true);
+          if (els.installBtn) els.installBtn.disabled = false;
+          setVisible(els.cancelBtn, false);
+          setVisible(els.removeBtn, false);
+          return { skipRefresh: true };
+        },
+        onError(els, { formatted, setVisible }) {
+          setVisible(els.installBtn, true);
+          if (els.installBtn) els.installBtn.disabled = false;
+          setVisible(els.cancelBtn, false);
+          setVisible(els.removeBtn, false);
+          return { skipRefresh: !formatted.rendered };
+        },
+        isRemoveBtnDisabled() {
+          const piiEnabledEl = document.getElementById('cfg-pii-enabled');
+          return Boolean(piiEnabledEl && piiEnabledEl.checked === false);
+        },
+      }, localModelDeps());
     }
-
-    if (!window.backend || !window.backend.getPiiModelStatus) {
-      statusEl.textContent = t('piiFilterStatusNoBackend');
-      return;
-    }
-    try {
-      const st = await window.backend.getPiiModelStatus();
-      piiFilterLastStatus = st || null;
-      piiFilterDownloading = Boolean(st && st.downloading);
-      if (piiFilterDownloading) {
-        installBtn.classList.add('hidden');
-        if (cancelBtn) cancelBtn.classList.remove('hidden');
-        if (removeBtn) removeBtn.classList.add('hidden');
-        return;
-      }
-      if (cancelBtn) cancelBtn.classList.add('hidden');
-      if (st && st.available) {
-        const mb = st.size_bytes ? (st.size_bytes / (1024 * 1024)).toFixed(1) : '127.4';
-        statusEl.textContent = `${t('piiFilterStatusInstalled')} (${mb} MiB${st.installed ? '' : ' / Dev'})`;
-        installBtn.classList.add('hidden');
-        installBtn.disabled = false;
-        if (removeBtn) {
-          removeBtn.classList.toggle('hidden', !st.installed);
-          removeBtn.disabled = false;
-        }
-      } else {
-        statusEl.textContent = t('piiFilterStatusNotInstalled');
-        installBtn.classList.remove('hidden');
-        installBtn.disabled = false;
-        if (removeBtn) removeBtn.classList.add('hidden');
-      }
-    } catch (e) {
-      piiFilterDownloading = false;
-      installBtn.classList.remove('hidden');
-      installBtn.disabled = false;
-      if (cancelBtn) cancelBtn.classList.add('hidden');
-      const formatted = renderLocalModelFeedbackError('pii-filter-feedback', e, () => refreshPiiFilterLocalUi());
-      statusEl.textContent = formatted.rendered ? '' : `${t('piiFilterStatusError')} (${formatted.message})`;
-    }
+    return piiFilterController;
   }
+
+  function startPiiFilterInstall() {
+    const c = ensurePiiFilterController();
+    return c ? c.startInstall() : Promise.resolve();
+  }
+  function executeRemovePiiFilter() {
+    const c = ensurePiiFilterController();
+    return c ? c.remove() : Promise.resolve();
+  }
+  function refreshPiiFilterLocalUi(opts) {
+    const c = ensurePiiFilterController();
+    return c ? c.refresh(opts) : Promise.resolve();
+  }
+  function bindPiiFilterLocalButtons() {
+    const c = ensurePiiFilterController();
+    if (c) c.bindButtons();
+  }
+  window.__onPiiInstall = function (reqId, stage, state, done, total, message) {
+    const c = ensurePiiFilterController();
+    if (c) c.onInstallEvent(reqId, stage, state, done, total, message);
+  };
 
   function closeSettings() {
     const ctrl = ensureSettingsModal();
@@ -2567,6 +2074,7 @@
     bindGhostLocalButtons();
     bindDecisionLocalButtons();
     bindLiteLocalButtons();
+    bindPiiFilterLocalButtons();
     bindSettingsProviderControls();
     bindSettingsModelListControls();
     wireAppearanceControls();

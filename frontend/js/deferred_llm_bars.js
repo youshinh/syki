@@ -3495,6 +3495,9 @@
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
       const model = (preset && preset.defaultModel) || 'syki-lite-v5';
       if (window.backend && window.backend.installLiteAsync) {
+        if (!window.LocalModelController && typeof ensureFeature === 'function') {
+          await ensureFeature('settings');
+        }
         S.liteInstallReqId = 'lite_' + Date.now();
         S.liteDownloading = true;
         S.liteDownloadPct = 0;

@@ -531,3 +531,108 @@ test('active important or interactive toast remains protected from routine modal
   assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full', 'routine modal notice must not clobber active important toast');
   assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
 });
+
+test('ensureAgentBridge showToast wrapper forwards opts to showMessage', () => {
+  const h = createToastHarness();
+  const bridgeLineMatch = appSrc.match(/showToast:\s*\(msg,\s*ms,\s*opts\)\s*=>\s*\{[^\n]+\}/);
+  assert.ok(bridgeLineMatch, 'ensureAgentBridge must define showToast wrapper accepting opts');
+
+  const wrapper = vm.runInNewContext(`({ ${bridgeLineMatch[0]} }).showToast`, {
+    showMessage: h.sandbox.showMessage,
+  });
+
+  wrapper('Agent launch failed', 4500, { important: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'forwarded important toast must float on desktop');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+  assert.strictEqual(h.floatingToast.textContent, 'Agent launch failed');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, 'Zen mode visibility relies on data-important');
+});
+
+test('showAgentMermaidOverlay invokes showMessage without important flag when no Mermaid block is found', async () => {
+  const h = createToastHarness();
+  const overlayStart = appSrc.indexOf('  async function showAgentMermaidOverlay() {');
+  const overlayEnd = appSrc.indexOf('\n  function syncSecondaryPrintButton()', overlayStart);
+  assert.ok(overlayStart > 0 && overlayEnd > overlayStart, 'should locate showAgentMermaidOverlay in app.js');
+
+  const calls = [];
+  const ctx = {
+    ensureAgentController: () => ({ getLatestMermaids: () => [] }),
+    secondaryAgentPane: {},
+    clearMermaidFocusIfPending: () => {},
+    t: (k, fallback) => fallback || k,
+    showMessage: (msg, ms, opts) => {
+      calls.push({ msg, ms, opts });
+      h.sandbox.showMessage(msg, ms, opts);
+    },
+  };
+  vm.runInNewContext(
+    appSrc.slice(overlayStart, overlayEnd) + '\nthis.showAgentMermaidOverlay = showAgentMermaidOverlay;',
+    ctx
+  );
+
+  await ctx.showAgentMermaidOverlay();
+  assert.strictEqual(calls.length, 1, 'missing Mermaid notice must invoke showMessage');
+  assert.strictEqual(calls[0].msg, 'No Mermaid block found in recent terminal output');
+  assert.strictEqual(calls[0].ms, 3500);
+  assert.strictEqual(Boolean(calls[0].opts && calls[0].opts.important), false, 'agentNoMermaidFound must stay non-important');
+  assert.strictEqual(h.statMessage.textContent, 'No Mermaid block found in recent terminal output');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'routine Mermaid notice must not float on desktop');
+});
+
+test('single-file non-text drop rejections in openDroppedMediaBatch and drop handler pass { important: true }', async () => {
+  const h = createToastHarness();
+  const dropStart = appSrc.indexOf('  async function openDroppedMediaBatch(items, rejectedNonText) {');
+  const dropEnd = appSrc.indexOf('\n  // The very first start only (first_run.js;', dropStart);
+  assert.ok(dropStart > 0 && dropEnd > dropStart, 'should locate drop handlers in app.js');
+
+  const calls = [];
+  const winListeners = {};
+  const ctx = {
+    window: {
+      backend: {},
+      addEventListener(type, fn) {
+        (winListeners[type] = winListeners[type] || []).push(fn);
+      },
+    },
+    DROP_CONFIRM_FILES: 10,
+    getDropZones: () => null,
+    editorUnderPointer: () => null,
+    droppedMediaKind: () => '',
+    looksLikeTextFile: async () => false,
+    t: (k, p) => (p && p.name ? `${k}:${p.name}` : k),
+    showMessage: (msg, ms, opts) => {
+      calls.push({ msg, ms, opts });
+      h.sandbox.showMessage(msg, ms, opts);
+    },
+    console,
+  };
+  vm.runInNewContext(
+    appSrc.slice(dropStart, dropEnd) + '\nthis.openDroppedMediaBatch = openDroppedMediaBatch;',
+    ctx
+  );
+
+  // 1. openDroppedMediaBatch without backend.processDroppedMedia (single rejected file)
+  await ctx.openDroppedMediaBatch([{ file: { name: 'photo.png' }, kind: 'image' }], []);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].msg, 'dropNotTextFile:photo.png');
+  assert.strictEqual(calls[0].ms, 4000);
+  assert.deepStrictEqual({ ...calls[0].opts }, { important: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false);
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
+
+  // 2. window drop handler with a single non-text file
+  assert.strictEqual((winListeners.drop || []).length, 1, 'window drop listener must be registered');
+  await winListeners.drop[0]({
+    dataTransfer: { files: [{ name: 'archive.bin' }] },
+    preventDefault() {},
+    stopPropagation() {},
+  });
+  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(calls[1].msg, 'dropNotTextFile:archive.bin');
+  assert.strictEqual(calls[1].ms, 4000);
+  assert.deepStrictEqual({ ...calls[1].opts }, { important: true });
+  assert.strictEqual(h.floatingToast.textContent, 'dropNotTextFile:archive.bin');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
+});

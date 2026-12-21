@@ -12,6 +12,7 @@
   const MIRROR_FULL_MAX_CHARS = 32768;
   const MIRROR_WINDOW_RADIUS_LINES = 20;
   const MIRROR_MAX_WINDOW_CHARS = 65536;
+  const COMPOSITION_RESET_EVENT = 'compositionreset';
 
   const _tw = (global && global.SykiTextWrap) || (typeof require === 'function' ? require('./text_wrap.js') : null);
   const WIDE_CHARS = _tw.WIDE_CHARS;
@@ -2871,6 +2872,13 @@
             self._syncRowLayout();
             return self._scrollHeightPx();
           }
+        },
+        isComposing: {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return self._isComposing;
+          }
         }
       });
 
@@ -2918,7 +2926,12 @@
       };
     }
 
+    get isComposing() {
+      return this._isComposing;
+    }
+
     _resetCompositionState() {
+      const wasComposing = this._isComposing;
       this._isComposing = false;
       this._compStart = 0;
       this._compEnd = 0;
@@ -2927,6 +2940,9 @@
       this._compSuffixLen = 0;
       this._clearCompDedupGuard();
       this._syncInputMirror(true);
+      if (wasComposing) {
+        this._dispatchSimpleEvent(COMPOSITION_RESET_EVENT, false);
+      }
     }
 
     _clearCompDedupGuard() {
@@ -3157,6 +3173,7 @@
     OVERSCAN_LINES: OVERSCAN_LINES,
     MIRROR_FULL_MAX_CHARS: MIRROR_FULL_MAX_CHARS,
     MIRROR_WINDOW_RADIUS_LINES: MIRROR_WINDOW_RADIUS_LINES,
+    COMPOSITION_RESET_EVENT: COMPOSITION_RESET_EVENT,
     LineBuffer: LineBuffer,
     ViewportRenderer: ViewportRenderer,
     SelectionOverlay: SelectionOverlay,

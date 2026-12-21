@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Playwright geometry regression tests for floating bars with pinned tabs.
+
+Verifies that #inline-prompt-bar, #cli-filter-bar, and #find-replace-bar stay
+completely to the right of #tab-index-left when body.tabs-pinned is active
+across narrow and resized viewports (800x540, 640x480, 480x540), resized
+--tab-pinned-w widths, and dual-strip layouts (#workspace[data-tabs="both"]).
+
+Usage:
+    python3 tests/playwright/floating_bars_pinned_tab_offset_test.py
+    python3 tests/playwright/floating_bars_pinned_tab_offset_test.py --screenshots-dir /tmp/pinned_floating_bars_shots
+"""
+
+import argparse
+import os
+import pathlib
+import subprocess
+import time
+from playwright.sync_api import sync_playwright
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+SERVER_LAUNCHER_JS = r"""
+import { startServer } from './tools/eval_server/server.mjs';
+const srv = await startServer({ title: 'syki-pinned-floating-bars-test' });
+console.log('PORT=' + srv.port);
+process.on('SIGTERM', () => { srv.server.close(() => process.exit(0)); });
+process.on('SIGINT', () => { srv.server.close(() => process.exit(0)); });
+"""
+
+
+def start_eval_server():
+    proc = subprocess.Popen(
+        ["node", "--input-type=module", "-e", SERVER_LAUNCHER_JS],
+        cwd=str(REPO_ROOT),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    deadline = time.time() + 15.0
+    port = None
+    while time.time() < deadline:
+        line = proc.stdout.readline()
+        if not line:
+            if proc.poll() is not None:
+                stderr = proc.stderr.read()
+                raise RuntimeError(f"eval_server exited early: {stderr}")
+            time.sleep(0.05)
+            continue
+        if line.startswith("PORT="):
+            port = int(line.strip().split("=", 1)[1])
+            break
+    if port is None:
+        proc.terminate()
+        raise RuntimeError("Timed out waiting for eval_server port")
+    return proc, f"http://127.0.0.1:{port}"
+
+
+def get_rect(page, selector):
+    rect = page.evaluate(
+        """(sel) => {
+            const el = document.querySelector(sel);
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return {
+                left: r.left,
+                right: r.right,
+                top: r.top,
+                bottom: r.bottom,
+                width: r.width,
+                height: r.height,
+            };
+        }""",
+        selector,
+    )
+    assert rect is not None and rect["width"] > 0 and rect["height"] > 0, (
+        f"Expected visible rect for {selector}, got {rect}"
+    )
+    return rect
+
+
+def ensure_tabs_pinned(page, pinned=True):
+    is_pinned = page.evaluate("() => document.body.classList.contains('tabs-pinned')")
+    if is_pinned != pinned:
+        page.locator("#btn-pin-tabs").click(force=True)
+        page.wait_for_function(
+            "(want) => document.body.classList.contains('tabs-pinned') === want",
+            arg=pinned,
+            timeout=5000,
+        )
+
+
+def close_all_bars(page):
+    page.keyboard.press("Escape")
+    page.evaluate(
+        """() => {
+            for (const id of ['inline-prompt-bar', 'cli-filter-bar', 'find-replace-bar']) {
+                const el = document.getElementById(id);
+                if (el) {
+                    el.classList.add('hidden');
+                    el.classList.remove('has-scope-badge', 'is-preview-scope');
+                }
+            }
+            const rep = document.getElementById('replace-row');
+            if (rep) rep.classList.add('hidden');
+            const badge = document.getElementById('find-scope-badge');
+            if (badge) badge.classList.add('hidden');
+        }"""
+    )
+
+
+def open_bar(page, bar_id, *, with_replace=False, with_scope_badge=False):
+    close_all_bars(page)
+    shortcut = {
+        "inline-prompt-bar": "Control+l",
+        "cli-filter-bar": "Control+e",
+        "find-replace-bar": "Control+h" if with_replace else "Control+f",
+    }[bar_id]
+    page.keyboard.press(shortcut)
+    page.wait_for_selector(f"#{bar_id}:not(.hidden)", state="visible", timeout=5000)
+    if bar_id == "find-replace-bar":
+        page.evaluate(
+            """([withReplace, withScopeBadge]) => {
+                const el = document.getElementById('find-replace-bar');
+                const rep = document.getElementById('replace-row');
+                if (rep) rep.classList.toggle('hidden', !withReplace);
+                const badge = document.getElementById('find-scope-badge');
+                if (badge) badge.classList.toggle('hidden', !withScopeBadge);
+                if (el) el.classList.toggle('has-scope-badge', !!withScopeBadge);
+            }""",
+            [with_replace, with_scope_badge],
+        )
+
+
+def assert_no_left_overlap(page, bar_id, viewport_w, label):
+    tab_rect = get_rect(page, "#tab-index-left")
+    bar_rect = get_rect(page, f"#{bar_id}")
+    overlap = tab_rect["right"] - bar_rect["left"]
+    assert bar_rect["left"] >= tab_rect["right"] - 0.5, (
+        f"[{label}] #{bar_id} overlaps #tab-index-left by {overlap:.1f}px "
+        f"(tab.right={tab_rect['right']:.1f}, bar.left={bar_rect['left']:.1f}, bar.width={bar_rect['width']:.1f})"
+    )
+    assert bar_rect["right"] <= viewport_w + 0.5, (
+        f"[{label}] #{bar_id} overflows right viewport edge "
+        f"(bar.right={bar_rect['right']:.1f}, viewport_w={viewport_w})"
+    )
+    return tab_rect, bar_rect
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--screenshots-dir", default=None)
+    args = parser.parse_args()
+
+    shots_dir = pathlib.Path(args.screenshots_dir) if args.screenshots_dir else None
+    if shots_dir:
+        shots_dir.mkdir(parents=True, exist_ok=True)
+
+    proc, base_url = start_eval_server()
+    try:
+        chrome_path = "/usr/bin/google-chrome"
+        launch_kwargs = {
+            "headless": True,
+            "args": ["--no-sandbox", "--disable-gpu"],
+        }
+        if os.path.exists(chrome_path):
+            launch_kwargs["executable_path"] = chrome_path
+
+        with sync_playwright() as p:
+            browser = p.chromium.launch(**launch_kwargs)
+            try:
+                context = browser.new_context(viewport={"width": 800, "height": 540})
+                page = context.new_page()
+                page.goto(base_url, wait_until="domcontentloaded")
+                page.wait_for_selector("#editor", state="visible", timeout=15000)
+                page.wait_for_selector("#btn-pin-tabs", state="attached", timeout=10000)
+
+                # Seed readable content in editor so screenshots are clear
+                page.evaluate(
+                    """() => {
+                        const ed = document.getElementById('editor');
+                        if (ed) {
+                            ed.value = '# Pinned Tab Offset Check\\n\\nFloating bars must stay clear of the pinned left tab strip.\\n';
+                            ed.dispatchEvent(new Event('input', { bubbles: true }));
+                        }
+                    }"""
+                )
+
+                # 1. Activate pinned tabs via #btn-pin-tabs
+                ensure_tabs_pinned(page, True)
+
+                # 2. Verify 800x540, 640x480, and 480x540 (<= 520px media query)
+                for vw, vh in [(800, 540), (640, 480), (480, 540)]:
+                    page.set_viewport_size({"width": vw, "height": vh})
+                    page.wait_for_timeout(50)
+
+                    for bar_id in ("inline-prompt-bar", "cli-filter-bar"):
+                        open_bar(page, bar_id)
+                        tab_r, bar_r = assert_no_left_overlap(page, bar_id, vw, f"{vw}x{vh}")
+                        print(
+                            f"PASS [{vw}x{vh}] #{bar_id}: "
+                            f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, "
+                            f"bar.right={bar_r['right']:.1f} <= {vw}"
+                        )
+                        if shots_dir and (vw, vh) in ((800, 540), (640, 480)) and bar_id == "inline-prompt-bar":
+                            page.screenshot(path=str(shots_dir / f"pinned_inline_prompt_{vw}x{vh}.png"))
+
+                    open_bar(page, "find-replace-bar", with_replace=True)
+                    tab_r, bar_r = assert_no_left_overlap(page, "find-replace-bar", vw, f"{vw}x{vh} find+replace")
+                    print(
+                        f"PASS [{vw}x{vh}] #find-replace-bar (replace open): "
+                        f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, "
+                        f"bar.right={bar_r['right']:.1f} <= {vw}"
+                    )
+                    if shots_dir and (vw, vh) in ((800, 540), (640, 480)):
+                        page.screenshot(path=str(shots_dir / f"pinned_find_replace_{vw}x{vh}.png"))
+
+                # 3. Verify resized --tab-pinned-w (240px) flows into --tab-open-w
+                page.set_viewport_size({"width": 800, "height": 540})
+                page.evaluate("() => document.documentElement.style.setProperty('--tab-pinned-w', '240px')")
+                page.wait_for_timeout(50)
+                for bar_id in ("inline-prompt-bar", "cli-filter-bar", "find-replace-bar"):
+                    open_bar(page, bar_id, with_replace=(bar_id == "find-replace-bar"))
+                    tab_r, bar_r = assert_no_left_overlap(page, bar_id, 800, "800x540 pinned-w=240")
+                    assert tab_r["right"] >= 239.0, f"Expected resized tab strip >= 240px, got {tab_r['right']}"
+                print("PASS [800x540 resized --tab-pinned-w=240px]: all 3 bars stay clear of #tab-index-left")
+                page.evaluate("() => document.documentElement.style.removeProperty('--tab-pinned-w')")
+
+                # 4. Verify dual-strip layout (#workspace[data-tabs="both"]) with .has-scope-badge
+                page.set_viewport_size({"width": 640, "height": 480})
+                page.evaluate("() => document.getElementById('workspace').setAttribute('data-tabs', 'both')")
+                open_bar(page, "find-replace-bar", with_replace=True, with_scope_badge=True)
+                tab_r, bar_r = assert_no_left_overlap(page, "find-replace-bar", 640, "640x480 dual-strip scope-badge")
+                overflow_x = page.evaluate(
+                    """() => {
+                        const bar = document.getElementById('find-replace-bar');
+                        return bar.scrollWidth - bar.clientWidth;
+                    }"""
+                )
+                assert overflow_x <= 1, f"Expected #find-replace-bar with .has-scope-badge to wrap cleanly, got horizontal overflow {overflow_x}px"
+                print(
+                    f"PASS [640x480 dual-strip .has-scope-badge]: "
+                    f"tab.right={tab_r['right']:.1f} <= bar.left={bar_r['left']:.1f}, overflow_x={overflow_x}px"
+                )
+                page.evaluate("() => document.getElementById('workspace').removeAttribute('data-tabs')")
+
+                # 5. Verify preview-only mode (#workspace[data-tabs="none"]) keeps full-workspace centering
+                page.set_viewport_size({"width": 800, "height": 540})
+                page.evaluate("() => document.getElementById('workspace').setAttribute('data-tabs', 'none')")
+                open_bar(page, "inline-prompt-bar")
+                preview_bar = get_rect(page, "#inline-prompt-bar")
+                expected_center = 400.0
+                actual_center = (preview_bar["left"] + preview_bar["right"]) / 2.0
+                assert abs(actual_center - expected_center) <= 2.0, (
+                    f"Expected preview-only mode to keep full-workspace centering (~{expected_center}), got {actual_center:.1f}"
+                )
+                print(f"PASS [800x540 data-tabs=none]: #inline-prompt-bar centered at {actual_center:.1f}px")
+                page.evaluate("() => document.getElementById('workspace').removeAttribute('data-tabs')")
+
+                # 6. Verify unpinned mode keeps full-workspace centering
+                ensure_tabs_pinned(page, False)
+                open_bar(page, "inline-prompt-bar")
+                unpinned_bar = get_rect(page, "#inline-prompt-bar")
+                actual_center = (unpinned_bar["left"] + unpinned_bar["right"]) / 2.0
+                assert abs(actual_center - expected_center) <= 2.0, (
+                    f"Expected unpinned mode to keep full-workspace centering (~{expected_center}), got {actual_center:.1f}"
+                )
+                print(f"PASS [800x540 unpinned]: #inline-prompt-bar centered at {actual_center:.1f}px")
+
+                context.close()
+            finally:
+                browser.close()
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+
+    print("ALL PLAYWRIGHT PINNED-TAB FLOATING BAR TESTS PASSED!")
+
+
+if __name__ == "__main__":
+    main()
