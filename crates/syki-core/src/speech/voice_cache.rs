@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::speech::temp_file::TempFileGuard;
 use crate::storage::atomic::write_atomic_bytes;
+#[cfg(unix)]
+use crate::storage::atomic::write_atomic_bytes_mode;
 
 static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -242,7 +244,6 @@ pub fn write_private_temp_file(
 ) -> Result<TempFileGuard, String> {
     ensure_private_dir(dir)?;
     let pid = std::process::id();
-
     for _ in 0..MAX_TEMP_CREATE_ATTEMPTS {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -299,9 +300,26 @@ pub fn save_audio_bytes_to_cache(
 ) -> Result<PathBuf, String> {
     let ext = audio_ext_for_mime(mime_type);
     let dir = voice_cache_dir(data_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|e| e.to_string())?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
     let path = dir.join(format!("voice-{stamp}.{ext}"));
+    #[cfg(unix)]
+    write_atomic_bytes_mode(&path, bytes, 0o600).map_err(|e| e.to_string())?;
+    #[cfg(not(unix))]
     write_atomic_bytes(&path, bytes).map_err(|e| e.to_string())?;
     Ok(path)
 }
@@ -537,6 +555,69 @@ mod tests {
 
         discard_all_voice_caches(dir.path()).unwrap();
         assert!(!voice_cache_dir(dir.path()).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn voice_cache_and_temp_audio_enforce_owner_only_unix_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // 1. Fresh voice-cache/ directory is created 0700 and cached audio is 0600.
+        let saved = save_audio_bytes_to_cache(dir.path(), b"OggS_DUMMY_MARKER", "audio/ogg")
+            .expect("save cached audio");
+        let cache_dir = voice_cache_dir(dir.path());
+        assert_eq!(
+            std::fs::symlink_metadata(&cache_dir)
+                .expect("stat voice-cache dir")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&saved)
+                .expect("stat cached audio")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 2. Pre-existing permissive voice-cache/ (0755) is tightened to 0700 on next write.
+        std::fs::set_permissions(&cache_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("loosen voice-cache dir");
+        let saved_again = save_audio_bytes_to_cache(dir.path(), b"RIFF1234WAVE", "audio/wav")
+            .expect("save cached audio into existing dir");
+        assert_eq!(
+            std::fs::symlink_metadata(&cache_dir)
+                .expect("stat tightened voice-cache dir")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            std::fs::symlink_metadata(&saved_again)
+                .expect("stat second cached audio")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        // 3. Temporary audio file in private speech tmp dir is created 0600.
+        let temp_guard = save_audio_bytes_to_temp(dir.path(), b"OggS_DUMMY_MARKER", "audio/ogg")
+            .expect("save temp audio");
+        assert_eq!(
+            std::fs::symlink_metadata(temp_guard.path())
+                .expect("stat temp audio")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 
     #[test]
