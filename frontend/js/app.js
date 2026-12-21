@@ -13463,6 +13463,12 @@ OUTPUT FORMAT:
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
+    if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden') && typeof closeInlinePromptBar === 'function') {
+      closeInlinePromptBar();
+    }
+    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
+      closeCliFilterBar();
+    }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
     if (showReplace) {

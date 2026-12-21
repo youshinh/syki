@@ -2206,6 +2206,9 @@
     if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating) {
       closeCliFilterBar();
     }
+    if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
+      closeFindBar();
+    }
 
     if (S.askBarFade) S.askBarFade.reset();
     const wasAskOpen = isAskBarOpen();

@@ -3727,6 +3727,84 @@ console.log('a11y_test: all assertions passed');
         assert.strictEqual(replaceRow.classList.contains('hidden'), false);
         assert.strictEqual(btnToggleReplace.textContent, '▼');
         assert.strictEqual(btnToggleReplace.getAttribute('aria-expanded'), 'true', 'toggleReplaceRow() from preview mode sets aria-expanded="true"');
+
+        // Mutual dismissal: openFindBar() closes visible Ask and Command bars before focusing Find,
+        // and safely ignores hidden or unhydrated (null) sibling bars.
+        {
+          const mFindBar = makeSimpleEl('find-replace-bar', ['hidden']);
+          const mReplaceRow = makeSimpleEl('replace-row', ['hidden']);
+          const mBtnToggle = makeSimpleEl('btn-toggle-replace', [], { 'aria-expanded': 'false', 'aria-controls': 'replace-row' });
+          const mFindInput = makeSimpleEl('find-input');
+          const mReplaceInput = makeSimpleEl('replace-input');
+          const mPreviewPane = makeSimpleEl('preview-pane', ['hidden']);
+          const mAskBar = makeSimpleEl('inline-prompt-bar', []);
+          const mCliBar = makeSimpleEl('cli-filter-bar', []);
+
+          const focusOrder = [];
+          mFindInput.focus = function () { this.focused = true; focusOrder.push('findInput'); };
+          mReplaceInput.focus = function () { this.focused = true; focusOrder.push('replaceInput'); };
+
+          let closeAskCalls = 0;
+          let closeCliCalls = 0;
+
+          const mutualSandbox = {
+            window: { FindReplaceEngine: {}, ScrapQuote: {} },
+            findBarEpoch: 0,
+            findReplaceBar: mFindBar,
+            replaceRow: mReplaceRow,
+            btnToggleReplace: mBtnToggle,
+            findInput: mFindInput,
+            replaceInput: mReplaceInput,
+            previewPane: mPreviewPane,
+            inlinePromptBar: mAskBar,
+            cliFilterBar: mCliBar,
+            isPreviewMode: false,
+            ensureFeature: async () => {},
+            ensureModalHydrated: async () => mFindBar,
+            bindFindReplaceBarOnce: () => {},
+            getSearchSeed: () => '',
+            togglePreview: async () => {},
+            syncFindScopeIndicator: () => {},
+            searchMatches: () => {},
+            closeInlinePromptBar: () => {
+              closeAskCalls++;
+              mAskBar.classList.add('hidden');
+              focusOrder.push('editor');
+            },
+            closeCliFilterBar: () => {
+              closeCliCalls++;
+              mCliBar.classList.add('hidden');
+              focusOrder.push('editor');
+            }
+          };
+          vm.runInNewContext(
+            appSrc.slice(syncFindStart, syncFindEnd) + '\nthis.openFindBar = openFindBar;',
+            mutualSandbox
+          );
+
+          await mutualSandbox.openFindBar(false);
+          assert.strictEqual(closeAskCalls, 1, 'openFindBar closes visible Ask bar');
+          assert.strictEqual(closeCliCalls, 1, 'openFindBar closes visible Command bar');
+          assert.strictEqual(mAskBar.classList.contains('hidden'), true, 'Ask bar is hidden when Find opens');
+          assert.strictEqual(mCliBar.classList.contains('hidden'), true, 'Command bar is hidden when Find opens');
+          assert.strictEqual(mFindBar.classList.contains('hidden'), false, 'Find bar is visible');
+          assert.strictEqual(focusOrder[focusOrder.length - 1], 'findInput', 'Find input receives focus after sibling bars restore editor focus');
+
+          // Hidden sibling bars must not trigger close wrappers
+          mFindInput.value = 'needle';
+          focusOrder.length = 0;
+          await mutualSandbox.openFindBar(true);
+          assert.strictEqual(closeAskCalls, 1, 'openFindBar skips closeInlinePromptBar when Ask bar is hidden');
+          assert.strictEqual(closeCliCalls, 1, 'openFindBar skips closeCliFilterBar when Command bar is hidden');
+          assert.strictEqual(focusOrder[focusOrder.length - 1], 'replaceInput', 'Replace input receives focus when showReplace=true and findInput has value');
+
+          // Unhydrated (null) sibling bars must be ignored without throwing
+          mutualSandbox.inlinePromptBar = null;
+          mutualSandbox.cliFilterBar = null;
+          await mutualSandbox.openFindBar(false);
+          assert.strictEqual(closeAskCalls, 1, 'openFindBar ignores null inlinePromptBar');
+          assert.strictEqual(closeCliCalls, 1, 'openFindBar ignores null cliFilterBar');
+        }
       }
 
       // 25b. CLI Command Bar: toggleCliFilterPreview(), openCommandBar(), closeCliFilterBar(), and AI auto-expand
