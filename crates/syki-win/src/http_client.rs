@@ -1474,6 +1474,36 @@ struct HttpBodyReaderInner {
     deadline: Option<Instant>,
 }
 
+impl HttpBodyReaderInner {
+    fn handle_common_wait_outcome(&mut self, outcome: WaitOutcome) -> Option<io::Result<usize>> {
+        match outcome {
+            WaitOutcome::Completed(AsyncCompletion::RequestError { error }) => {
+                self.phase = BodyReadPhase::Eof;
+                Some(Err(winhttp_read_io_error(error)))
+            }
+            WaitOutcome::Completed(_) => None,
+            WaitOutcome::TimedOut => {
+                if self.deadline.is_some_and(|dl| Instant::now() >= dl) {
+                    self.phase = BodyReadPhase::Eof;
+                    self.request.close_and_wait();
+                    return Some(Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "HTTP response read timed out",
+                    )));
+                }
+                // Idle read timeout before overall deadline: keep the in-flight
+                // `WinHttpQueryDataAvailable` / `WinHttpReadData` alive so callers can poll
+                // cancellation and resume reading when data arrives.
+                Some(Err(winhttp_read_io_error(ERROR_WINHTTP_TIMEOUT)))
+            }
+            WaitOutcome::Closed => {
+                self.phase = BodyReadPhase::Eof;
+                Some(Ok(0))
+            }
+        }
+    }
+}
+
 impl Read for HttpBodyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let inner = &mut *self.0;
@@ -1539,28 +1569,10 @@ impl Read for HttpBodyReader {
                         WaitOutcome::Completed(AsyncCompletion::DataAvailable(avail)) => {
                             inner.phase = BodyReadPhase::DataAvailable(avail);
                         }
-                        WaitOutcome::Completed(AsyncCompletion::RequestError { error }) => {
-                            inner.phase = BodyReadPhase::Eof;
-                            return Err(winhttp_read_io_error(error));
-                        }
-                        WaitOutcome::Completed(_) => {}
-                        WaitOutcome::TimedOut => {
-                            if inner.deadline.is_some_and(|dl| Instant::now() >= dl) {
-                                inner.phase = BodyReadPhase::Eof;
-                                inner.request.close_and_wait();
-                                return Err(io::Error::new(
-                                    io::ErrorKind::TimedOut,
-                                    "HTTP response read timed out",
-                                ));
+                        other => {
+                            if let Some(res) = inner.handle_common_wait_outcome(other) {
+                                return res;
                             }
-                            // Idle read timeout before overall deadline: keep the in-flight
-                            // `WinHttpQueryDataAvailable` alive so callers can poll cancellation
-                            // and resume reading when data arrives.
-                            return Err(winhttp_read_io_error(ERROR_WINHTTP_TIMEOUT));
-                        }
-                        WaitOutcome::Closed => {
-                            inner.phase = BodyReadPhase::Eof;
-                            return Ok(0);
                         }
                     }
                 }
@@ -1607,25 +1619,10 @@ impl Read for HttpBodyReader {
                             }
                             return Ok(n);
                         }
-                        WaitOutcome::Completed(AsyncCompletion::RequestError { error }) => {
-                            inner.phase = BodyReadPhase::Eof;
-                            return Err(winhttp_read_io_error(error));
-                        }
-                        WaitOutcome::Completed(_) => {}
-                        WaitOutcome::TimedOut => {
-                            if inner.deadline.is_some_and(|dl| Instant::now() >= dl) {
-                                inner.phase = BodyReadPhase::Eof;
-                                inner.request.close_and_wait();
-                                return Err(io::Error::new(
-                                    io::ErrorKind::TimedOut,
-                                    "HTTP response read timed out",
-                                ));
+                        other => {
+                            if let Some(res) = inner.handle_common_wait_outcome(other) {
+                                return res;
                             }
-                            return Err(winhttp_read_io_error(ERROR_WINHTTP_TIMEOUT));
-                        }
-                        WaitOutcome::Closed => {
-                            inner.phase = BodyReadPhase::Eof;
-                            return Ok(0);
                         }
                     }
                 }
