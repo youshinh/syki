@@ -195,6 +195,44 @@
     return ctx;
   }
 
+  function createFeatureRegistry() {
+    var ls = [], by = Object.create(null), ic = null, lc = null, ps = Object.create(null);
+    function run(fn, c) { if (typeof fn === 'function') try { fn(c); } catch (_) {} }
+    function all(h, c) { for (var i = 0; i < ls.length; i++) run(ls[i][h], c); }
+    return {
+      register: function (f) {
+        if (!f || typeof f !== 'object' || !f.id) return false;
+        var id = String(f.id), i = by[id] ? ls.indexOf(by[id]) : -1;
+        if (i >= 0) ls[i] = f; else ls.push(f);
+        by[id] = f;
+        if (ic) run(f.onInit, ic);
+        if (lc) run(f.onLanguageChange, lc);
+        for (var k = Object.keys(ps), j = 0; j < k.length; j++) run(f.onPaneMount, ps[k[j]]);
+        return true;
+      },
+      unregister: function (id) {
+        var k = String(id || ''), f = by[k];
+        if (!f) return false;
+        delete by[k];
+        var i = ls.indexOf(f);
+        if (i >= 0) ls.splice(i, 1);
+        run(f.onDestroy, { id: k });
+        return true;
+      },
+      emitInit: function (c) { all('onInit', ic = c || {}); },
+      emitLanguageChange: function (c) { all('onLanguageChange', lc = c || {}); },
+      emitPaneMount: function (c) { var x = c || {}; ps[String(x.paneId || 'default')] = x; all('onPaneMount', x); },
+      emitDestroy: function (c) {
+        for (var i = ls.length - 1, x = c || {}; i >= 0; i--) run(ls[i].onDestroy, x);
+        ic = lc = null; ps = Object.create(null);
+      },
+      list: function () { return ls.map(function (f) { return f.id; }); },
+      reset: function () { ls = []; by = Object.create(null); ic = lc = null; ps = Object.create(null); }
+    };
+  }
+
+  var featureRegistry = global.SykiFeatureRegistry || createFeatureRegistry();
+
   var api = {
     isMac: isMac,
     isWindows: isWindows,
@@ -212,9 +250,11 @@
     detectFlowDirection: detectFlowDirection,
     getBottomLayout: getBottomLayout,
     resolvePreflightReasonCodeKeys: resolvePreflightReasonCodeKeys,
-    getMeasureCanvasCtx: getMeasureCanvasCtx
+    getMeasureCanvasCtx: getMeasureCanvasCtx,
+    FeatureRegistry: featureRegistry
   };
 
   global.SykiPlatform = api;
+  global.SykiFeatureRegistry = featureRegistry;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : (typeof globalThis !== 'undefined' ? globalThis : this));

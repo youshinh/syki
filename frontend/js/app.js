@@ -1008,6 +1008,7 @@
     if (typeof syncInlinePromptBadgeA11y === 'function') syncInlinePromptBadgeA11y();
     if (typeof updateCliFilterBarModeUI === 'function') updateCliFilterBarModeUI();
     if (typeof updatePluginStatusPill === 'function') updatePluginStatusPill();
+    if (window.SykiFeatureRegistry) window.SykiFeatureRegistry.emitLanguageChange({ lang, deferHiddenModals, bootInitializing });
     if (typeof refreshPluginsHub === 'function' && document.getElementById('plugins-list')) {
       refreshPluginsHub();
     }
@@ -5662,6 +5663,7 @@
     if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document);
     }
+    if (window.SykiFeatureRegistry) window.SykiFeatureRegistry.emitPaneMount({ paneId: 'secondary', paneEl: secondaryPane, editorEl: editorSecondary, previewEl: secondaryPreviewPane, agentEl: secondaryAgentPane });
   }
 
   async function ensureSecondaryPaneHydrated() {
@@ -20043,6 +20045,10 @@ OUTPUT FORMAT:
     bootInitializing = false;
     if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === 'function') {
       try { window.chrome.webview.postMessage({ type: '__perf_trace', phase: 'app_ready' }); } catch (_) {}
+    }
+    if (window.SykiFeatureRegistry) {
+      window.SykiFeatureRegistry.emitInit({ config, editorEl, document });
+      window.addEventListener('beforeunload', () => window.SykiFeatureRegistry.emitDestroy({ reason: 'beforeunload' }));
     }
     focusEditorAtEnd(false);
     if (typeof requestAnimationFrame === 'function') {

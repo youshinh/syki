@@ -18,6 +18,7 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
   };
 
   const localeLoadPromises = Object.create(null);
+  const pendingBundles = { en: Object.create(null), ja: Object.create(null) };
 
   function normalizeDefaultLang(defaultLang) {
     return defaultLang === 'ja' ? 'ja' : 'en';
@@ -26,9 +27,21 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
   function registerLocale(lang, dict) {
     const norm = normalizeDefaultLang(lang);
     if (!dict || typeof dict !== 'object') return;
-    I18N[norm] = dict;
+    const merged = Object.assign({}, dict, pendingBundles[norm]);
+    I18N[norm] = merged;
     if (global && global.I18N && global.I18N !== I18N) {
-      global.I18N[norm] = dict;
+      global.I18N[norm] = merged;
+    }
+  }
+
+  function mergeTranslations(b) {
+    if (!b || typeof b !== 'object') return;
+    for (const l of ['en', 'ja']) {
+      const e = b[l];
+      if (!e || typeof e !== 'object') continue;
+      Object.assign(pendingBundles[l], e);
+      if (I18N[l]) Object.assign(I18N[l], e);
+      if (global && global.I18N && global.I18N !== I18N && global.I18N[l]) Object.assign(global.I18N[l], e);
     }
   }
 
@@ -150,6 +163,7 @@ const I18N = (typeof window !== 'undefined' && window.I18N && typeof window.I18N
     interpolate: interpolate,
     translate: translate,
     registerLocale: registerLocale,
+    mergeTranslations: mergeTranslations,
     hasLocale: hasLocale,
     ensureLocale: ensureLocale,
     LOCALE_SCRIPTS: LOCALE_SCRIPTS
