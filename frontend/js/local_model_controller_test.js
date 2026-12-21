@@ -1,0 +1,301 @@
+// Direct unit tests for frontend/js/local_model_controller.js (no VM slicing, no DOM globals required).
+// Covers install start, progress, request-ID filtering, cancel status preservation, error fallback,
+// two-step removal confirmation, and both `.hidden` and `.classList` visibility modes.
+const assert = require('node:assert/strict');
+const { createMockDocument, createMockNode } = require('../../tests/helpers/mock_dom.js');
+const { loadI18n, createTranslator } = require('../../tests/helpers/vm_harness.js');
+
+const ModelLifecycle = require('./model_lifecycle.js');
+const LocalModelController = require('./local_model_controller.js');
+
+const I18N = loadI18n(__dirname);
+const makeT = (lang) => createTranslator(I18N, lang);
+const findByClass = (root, cls) => (root ? (root.classList && root.classList.contains(cls) ? root : root.querySelector(`.${cls}`)) : null);
+
+function createTestEnv(visibilityMode = 'hidden') {
+  const doc = createMockDocument();
+  const byId = new Map();
+  const origGetById = doc.getElementById;
+  doc.getElementById = (id) => byId.get(id) || (typeof origGetById === 'function' ? origGetById.call(doc, id) : null);
+
+  function addEl(id, tag = 'div', classes = []) {
+    const el = createMockNode(tag, doc, { id, classes });
+    byId.set(id, el);
+    return el;
+  }
+
+  const els = {
+    status: addEl('m-status', 'div'),
+    installBtn: addEl('m-install', 'button'),
+    useBtn: addEl('m-use', 'button'),
+    cancelBtn: addEl('m-cancel', 'button', visibilityMode === 'classList' ? ['hidden'] : []),
+    removeBtn: addEl('m-remove', 'button', visibilityMode === 'classList' ? ['hidden'] : []),
+    progress: addEl('m-progress', 'progress', visibilityMode === 'classList' ? ['hidden'] : []),
+    feedback: addEl('m-feedback', 'div', ['model-lifecycle-feedback', 'hidden']),
+  };
+  if (visibilityMode === 'hidden') {
+    els.cancelBtn.hidden = true;
+    els.removeBtn.hidden = true;
+    els.progress.hidden = true;
+  }
+
+  const messages = [];
+  let invalidateCount = 0;
+  let nowValue = 1000;
+
+  return {
+    doc,
+    els,
+    byId,
+    messages,
+    getInvalidateCount: () => invalidateCount,
+    setNow: (v) => { nowValue = v; },
+    makeDeps: (backend, lang = 'en') => ({
+      doc,
+      backend,
+      modelLifecycle: ModelLifecycle,
+      t: makeT(lang),
+      now: () => nowValue,
+      formatError: (err) => ({ message: err && err.message ? err.message : String(err || 'unknown error'), detail: 'trace' }),
+      invalidateCapabilities: () => { invalidateCount++; },
+      showMessage: (msg, ms) => { messages.push({ msg, ms }); },
+    }),
+  };
+}
+
+function isHidden(el, mode) {
+  return mode === 'classList' ? el.classList.contains('hidden') : Boolean(el.hidden);
+}
+
+(async () => {
+  // 0. Public API check
+  {
+    assert.strictEqual(typeof LocalModelController.createLocalModelController, 'function');
+    assert.strictEqual(typeof LocalModelController.formatBytes, 'function');
+    assert.strictEqual(LocalModelController.formatBytes(171840224), '163.9 MB');
+    assert.strictEqual(LocalModelController.formatBytes(2048), '2 KB');
+    assert.strictEqual(LocalModelController.formatBytes(512), '512 B');
+    console.log('PASS: LocalModelController public API and formatBytes');
+  }
+
+  // 1. `.hidden` visibility mode: install start (including hiding useBtn), progress, reqId guard, cancel status preservation, done
+  {
+    const env = createTestEnv('hidden');
+    let installed = false;
+    let activePreset = false;
+    const installReqs = [];
+    const backend = {
+      getStatus: async () => ({ installed, installing: false, running: false, totalSize: 171840224 }),
+      installAsync: async (reqId) => { installReqs.push(reqId); },
+      cancelInstall: async () => {},
+      removeModel: async () => { installed = false; },
+    };
+
+    let doneCalls = 0;
+    let useCalls = 0;
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'hidden',
+      reqIdPrefix: 'decision_',
+      doneState: 'done',
+      fallbackSizeBytes: 171840224,
+      standbyKey: 'decisionStandby',
+      removeName: 'syki-decision v2',
+      removedToastKey: 'decisionRemoved',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        useBtn: 'm-use',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+        remove: 'removeModel',
+      },
+      isActivePreset: () => activePreset,
+      onDone: async (_els, { tr, showToast }) => {
+        doneCalls++;
+        activePreset = true;
+        showToast(tr('decisionInstallDone'), 3500);
+      },
+      onUse: async (_els, { tr, showToast, refresh }) => {
+        useCalls++;
+        activePreset = true;
+        showToast(tr('decisionSwitched'), 2500);
+        await refresh();
+      },
+    }, env.makeDeps(backend));
+
+    ctrl.bindButtons();
+    await ctrl.refresh();
+    assert.strictEqual(isHidden(env.els.installBtn, 'hidden'), false);
+    assert.strictEqual(isHidden(env.els.useBtn, 'hidden'), true);
+    assert.ok(env.els.status.textContent.includes('163.9 MB'), 'not-installed status uses 171840224 fallback size');
+
+    // Start install hides installBtn, useBtn, removeBtn; shows cancelBtn and progress
+    env.els.useBtn.hidden = false;
+    env.setNow(4242);
+    await ctrl.startInstall();
+    assert.deepStrictEqual(installReqs, ['decision_4242']);
+    assert.strictEqual(ctrl.getState().downloading, true);
+    assert.strictEqual(ctrl.getState().installReqId, 'decision_4242');
+    assert.strictEqual(isHidden(env.els.installBtn, 'hidden'), true);
+    assert.strictEqual(isHidden(env.els.useBtn, 'hidden'), true, 'useBtn must be hidden when install starts');
+    assert.strictEqual(isHidden(env.els.removeBtn, 'hidden'), true);
+    assert.strictEqual(isHidden(env.els.cancelBtn, 'hidden'), false);
+    assert.strictEqual(isHidden(env.els.progress, 'hidden'), false);
+    assert.strictEqual(env.els.progress.value, 0);
+
+    // Progress event with mismatched reqId is ignored
+    await ctrl.onInstallEvent('decision_9999', 'model', 'progress', 50, 100, '');
+    assert.strictEqual(env.els.progress.value, 0, 'stale reqId progress must be ignored');
+
+    // Progress event with matching reqId updates progress and status
+    await ctrl.onInstallEvent('decision_4242', 'model', 'progress', 50 * 1024 * 1024, 100 * 1024 * 1024, '');
+    assert.strictEqual(env.els.progress.value, 50);
+    assert.ok(env.els.status.textContent.includes('50%'));
+
+    // Stale cancel event is ignored
+    await ctrl.onInstallEvent('decision_9999', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(ctrl.getState().downloading, true, 'stale reqId cancel must be ignored');
+
+    // Matching cancel preserves localized canceled status text across refresh
+    await ctrl.onInstallEvent('decision_4242', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.strictEqual(ctrl.getState().installReqId, '');
+    assert.strictEqual(env.els.status.textContent, I18N.en.localDownloadCanceled, 'canceled status text must be preserved');
+    assert.strictEqual(isHidden(env.els.cancelBtn, 'hidden'), true);
+    assert.strictEqual(isHidden(env.els.installBtn, 'hidden'), false);
+
+    // Done event invokes onDone and refreshes
+    env.setNow(5555);
+    await ctrl.startInstall();
+    installed = true;
+    await ctrl.onInstallEvent('decision_5555', 'model', 'done', 100, 100, '');
+    assert.strictEqual(doneCalls, 1);
+    assert.strictEqual(env.messages[0].msg, I18N.en.decisionInstallDone);
+    assert.strictEqual(isHidden(env.els.removeBtn, 'hidden'), false);
+    assert.strictEqual(isHidden(env.els.useBtn, 'hidden'), true);
+
+    // Clicking useBtn when inactive invokes onUse
+    activePreset = false;
+    await ctrl.refresh();
+    assert.strictEqual(isHidden(env.els.useBtn, 'hidden'), false);
+    await env.els.useBtn.onclick();
+    assert.strictEqual(useCalls, 1);
+    assert.strictEqual(isHidden(env.els.useBtn, 'hidden'), true);
+
+    console.log('PASS: hidden mode install, reqId guard, cancel preservation, done, and useBtn');
+  }
+
+  // 2. `.classList` visibility mode: request-ID guard, completed terminal state, error fallback, two-step removal confirm
+  {
+    const env = createTestEnv('classList');
+    let installed = true;
+    let shouldFailRemove = false;
+    let removeCalls = 0;
+    const installReqs = [];
+    const backend = {
+      getStatus: async () => ({ installed, available: installed, downloading: false, size_bytes: 133613962 }),
+      installAsync: async (reqId) => { installReqs.push(reqId); },
+      cancelInstall: async () => { throw new Error('cancel boom'); },
+      removeModel: async () => {
+        removeCalls++;
+        if (shouldFailRemove) throw new Error('locked file');
+        installed = false;
+      },
+    };
+
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'classList',
+      reqIdPrefix: 'pii_',
+      doneState: 'completed',
+      fallbackSizeBytes: 133613962,
+      removeName: 'syki-filter',
+      canceledStatusKey: 'piiFilterStatusCanceled',
+      preparingKey: 'piiFilterStatusDownloading',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+        remove: 'removeModel',
+      },
+      applyStatus: (st, els, { preserveStatus, setVisible }) => {
+        setVisible(els.cancelBtn, false);
+        setVisible(els.installBtn, !st.available);
+        setVisible(els.removeBtn, Boolean(st.installed));
+        if (!preserveStatus) {
+          els.statusEl.textContent = st.available ? 'Installed' : 'Not installed';
+        }
+      },
+    }, env.makeDeps(backend));
+
+    ctrl.bindButtons();
+    await ctrl.refresh();
+    assert.strictEqual(isHidden(env.els.installBtn, 'classList'), true);
+    assert.strictEqual(isHidden(env.els.removeBtn, 'classList'), false);
+
+    // Two-step removal confirmation: first click shows confirm strip without calling removeModel
+    env.els.removeBtn.onclick();
+    assert.strictEqual(removeCalls, 0);
+    assert.strictEqual(env.els.feedback.classList.contains('hidden'), false);
+    const promptEl = findByClass(env.els.feedback, 'model-remove-confirm-msg');
+    assert.ok(promptEl.textContent.includes('syki-filter'));
+    assert.ok(promptEl.textContent.includes('127.4 MB'));
+
+    // Confirm failure renders retryable error strip and resets removing flag
+    shouldFailRemove = true;
+    findByClass(env.els.feedback, 'model-confirm-remove-btn').click();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(removeCalls, 1);
+    assert.strictEqual(ctrl.getState().removing, false);
+    assert.ok(findByClass(env.els.feedback, 'model-error-strip-msg').textContent.includes('locked file'));
+
+    // Retry remove succeeds
+    shouldFailRemove = false;
+    findByClass(env.els.feedback, 'model-error-retry-btn').click();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(removeCalls, 2);
+    assert.strictEqual(env.getInvalidateCount(), 1);
+    assert.strictEqual(isHidden(env.els.installBtn, 'classList'), false);
+    assert.strictEqual(isHidden(env.els.removeBtn, 'classList'), true);
+
+    // Start install and verify classList toggling + cancel error inline reporting + stale reqId filtering
+    env.setNow(7777);
+    await ctrl.startInstall();
+    assert.deepStrictEqual(installReqs, ['pii_7777']);
+    assert.strictEqual(isHidden(env.els.installBtn, 'classList'), true);
+    assert.strictEqual(isHidden(env.els.cancelBtn, 'classList'), false);
+
+    await env.els.cancelBtn.onclick();
+    assert.ok(findByClass(env.els.feedback, 'model-error-strip-msg').textContent.includes('cancel boom'));
+
+    // Stale completed event ignored
+    await ctrl.onInstallEvent('pii_1111', 'model', 'completed', 100, 100, '');
+    assert.strictEqual(ctrl.getState().downloading, true, 'stale reqId completed event must be ignored');
+
+    // Matching error event without feedback element falls back to statusEl
+    env.byId.delete('m-feedback');
+    await ctrl.onInstallEvent('pii_7777', 'model', 'error', 0, 100, 'checksum failed');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.ok(env.els.status.textContent.includes('checksum failed'), 'error falls back to statusEl when feedback element is absent');
+
+    console.log('PASS: classList mode remove confirmation, error fallback, and reqId filtering');
+  }
+
+  console.log('All local_model_controller tests passed.');
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

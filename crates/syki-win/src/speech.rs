@@ -1806,22 +1806,16 @@ pub fn keep_voice_cache_to_note_dir(
         return Err("noteDir outside allowed roots".to_string());
     }
 
-    let assets_dir = canon_note_dir.join("assets");
-    if let Ok(meta) = std::fs::symlink_metadata(&assets_dir) {
-        if meta.file_type().is_symlink() {
-            return Err(format!(
-                "assets directory must not be a symlink: {}",
-                assets_dir.display()
-            ));
-        }
-    }
-    std::fs::create_dir_all(&assets_dir)
-        .map_err(|e| format!("failed to create assets dir: {e}"))?;
-    let canon_assets = std::fs::canonicalize(&assets_dir)
-        .map_err(|e| format!("failed to resolve assets dir: {e}"))?;
-    if !canon_assets.starts_with(&canon_note_dir) {
-        return Err("assets directory resolves outside noteDir".to_string());
-    }
+    let (_assets_dir, canon_assets) =
+        crate::assets_store::ensure_confined_assets_dir(&canon_note_dir, &canon_note_dir).map_err(
+            |e| {
+                if e.starts_with("assets directory resolves outside allowed root:") {
+                    "assets directory resolves outside noteDir".to_string()
+                } else {
+                    e
+                }
+            },
+        )?;
 
     let orig_name = confined
         .file_name()
@@ -2938,7 +2932,7 @@ mod tests {
         spawn_one_shot_http_server, spawn_one_shot_json_server, unused_loopback_port,
         MockHttpResponse, MockHttpServer,
     };
-    use crate::test_support::make_stored_zip;
+    use crate::test_support::{make_stored_zip, make_zip};
 
     #[test]
     fn pure_rust_wav_encoder_writes_valid_riff_header_and_pcm16_samples() {
@@ -5008,67 +5002,6 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    fn make_mixed_zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
-        use std::io::Write;
-        let mut body = Vec::new();
-        let mut cd = Vec::new();
-        for (name, data, deflate) in entries {
-            let off = body.len() as u32;
-            let nb = name.as_bytes();
-            let (method, payload): (u16, Vec<u8>) = if *deflate {
-                let mut enc =
-                    flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-                enc.write_all(data).unwrap();
-                (8, enc.finish().unwrap())
-            } else {
-                (0, data.to_vec())
-            };
-
-            body.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-            body.extend_from_slice(&20u16.to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(&method.to_le_bytes());
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&0u32.to_le_bytes());
-            body.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            body.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            body.extend_from_slice(&0u16.to_le_bytes());
-            body.extend_from_slice(nb);
-            body.extend_from_slice(&payload);
-
-            cd.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&20u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&method.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(data.len() as u32).to_le_bytes());
-            cd.extend_from_slice(&(nb.len() as u16).to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u16.to_le_bytes());
-            cd.extend_from_slice(&0u32.to_le_bytes());
-            cd.extend_from_slice(&off.to_le_bytes());
-            cd.extend_from_slice(nb);
-        }
-        let cd_off = body.len() as u32;
-        let cd_size = cd.len() as u32;
-        body.extend_from_slice(&cd);
-        body.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        body.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-        body.extend_from_slice(&cd_size.to_le_bytes());
-        body.extend_from_slice(&cd_off.to_le_bytes());
-        body.extend_from_slice(&0u16.to_le_bytes());
-        body
-    }
-
     #[test]
     fn extract_zip_filtered_from_path_streams_stored_and_deflated_entries_and_honors_cancel() {
         let nanos = SystemTime::now()
@@ -5080,7 +5013,7 @@ mod tests {
 
         let stored_payload = b"stored-speech-runtime-binary".to_vec();
         let deflated_payload = b"deflated-nemotron-onnx-chunk-".repeat(2048);
-        let zip_bytes = make_mixed_zip(&[
+        let zip_bytes = make_zip(&[
             ("nested/stored.dll", &stored_payload, false),
             ("nested/model.onnx", &deflated_payload, true),
             ("nested/ignored.txt", b"ignored", true),

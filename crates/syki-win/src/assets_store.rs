@@ -188,7 +188,10 @@ fn resolve_asset_root(
     Ok((abs, canon_abs, true))
 }
 
-fn ensure_confined_assets_dir(root: &Path, canon_root: &Path) -> Result<PathBuf, String> {
+pub(crate) fn ensure_confined_assets_dir(
+    root: &Path,
+    canon_root: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
     let assets_dir = root.join("assets");
     if let Ok(meta) = std::fs::symlink_metadata(&assets_dir) {
         if meta.file_type().is_symlink() {
@@ -208,7 +211,7 @@ fn ensure_confined_assets_dir(root: &Path, canon_root: &Path) -> Result<PathBuf,
             assets_dir.display()
         ));
     }
-    Ok(assets_dir)
+    Ok((assets_dir, canon_assets))
 }
 
 fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
@@ -247,7 +250,7 @@ fn write_confined_asset(
     let data = decode_capped_base64(data_base64, MAX_ASSET_BYTES)?;
     let (root, canon_root, has_base_dir) =
         resolve_asset_root(base_dir, app_data_dir, allowed_roots)?;
-    let assets_dir = ensure_confined_assets_dir(&root, &canon_root)?;
+    let (assets_dir, _canon_assets) = ensure_confined_assets_dir(&root, &canon_root)?;
 
     let (abs_path, name) = unique_asset_path(&assets_dir, base_name, ext);
     std::fs::write(&abs_path, &data).map_err(|e| format!("failed to write asset: {e}"))?;
@@ -1070,20 +1073,9 @@ mod tests {
         let allowed = [app_dir.clone(), note_dir.clone()];
         let b64 = STANDARD.encode(b"marker");
 
-        fn create_dir_symlink(target: &Path, link: &Path) -> std::io::Result<()> {
-            #[cfg(unix)]
-            {
-                std::os::unix::fs::symlink(target, link)
-            }
-            #[cfg(windows)]
-            {
-                std::os::windows::fs::symlink_dir(target, link)
-            }
-        }
-
         // 1. Symlinked base_dir inside allowed note_dir pointing to outside_dir must be rejected.
         let escape_base = note_dir.join("escape-base");
-        match create_dir_symlink(&outside_dir, &escape_base) {
+        match crate::test_support::create_dir_symlink(&outside_dir, &escape_base) {
             Ok(()) => {
                 let escape_base_str = escape_base.to_str().unwrap();
                 assert!(
@@ -1099,7 +1091,8 @@ mod tests {
 
                 // 2. Symlinked `<note_dir>/assets` pointing to outside_dir must also be rejected.
                 let assets_link = note_dir.join("assets");
-                create_dir_symlink(&outside_dir, &assets_link).expect("create assets symlink");
+                crate::test_support::create_dir_symlink(&outside_dir, &assets_link)
+                    .expect("create assets symlink");
                 let note_dir_str = note_dir.to_str().unwrap();
                 assert!(
                     save_asset(&app_dir, &allowed, note_dir_str, "png", &b64).is_err(),
