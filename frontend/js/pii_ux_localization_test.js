@@ -6,12 +6,13 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const i18nSrc = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(__dirname, f), 'utf8')).join('\n');
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 global.window = global;
 const PiiMasker = require('./pii_masker.js');
 const GoText = require('./go_text.js');
 
 const i18nCtx = {};
+i18nCtx.S = i18nCtx;
 vm.createContext(i18nCtx);
 vm.runInContext(i18nSrc + '; this.I18N = I18N;', i18nCtx);
 const I18N = i18nCtx.I18N;
@@ -135,6 +136,8 @@ function createPiiSandbox(lang, opts = {}) {
     PiiMasker,
     localStorage
   };
+
+  sandbox.S = sandbox;
 
   vm.createContext(sandbox);
   vm.runInContext(
@@ -305,6 +308,7 @@ function createPiiSandbox(lang, opts = {}) {
       Promise,
       setTimeout: () => {}
     };
+    sCtx.S = sCtx;
     vm.createContext(sCtx);
     vm.runInContext(fnOpenSettings + '\nthis.openSettings = openSettings;', sCtx);
     await sCtx.openSettings('model', { scrollTo: 'pii-filter-status' });
@@ -414,6 +418,7 @@ function createPiiSandbox(lang, opts = {}) {
       String,
       BigInt
     };
+    ctx.S = ctx;
     vm.createContext(ctx);
     vm.runInContext(fnHash + '\n' + fnConfirm + '\nthis.computePayloadFnv1a64 = computePayloadFnv1a64; this.showPiiConfirmModalAsync = showPiiConfirmModalAsync;', ctx);
 
@@ -570,6 +575,7 @@ function createPiiSandbox(lang, opts = {}) {
       Math,
       Boolean
     };
+    ctx.S = ctx;
     vm.createContext(ctx);
     vm.runInContext(
       'let piiMaskUiBound = false; let pendingPiiDictionary = []; let piiFilterDownloading = false; let piiFilterRemoving = false;\n' +
@@ -773,6 +779,7 @@ function createPiiSandbox(lang, opts = {}) {
       String,
       BigInt
     };
+    ctx.S = ctx;
     vm.createContext(ctx);
     vm.runInContext(fnHash + '\n' + fnConfirm + '\nthis.showPiiConfirmModalAsync = showPiiConfirmModalAsync;', ctx);
 
@@ -880,6 +887,7 @@ function createPiiSandbox(lang, opts = {}) {
       String,
       JSON
     };
+    ctx.S = ctx;
     vm.createContext(ctx);
     vm.runInContext(
       'let pendingPiiDictionary = [];\n' +

@@ -11,7 +11,7 @@ const vm = require('node:vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n, createMemoryStorage: makeMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
 const I18N = loadI18n(__dirname);
 const IntentRouter = require('./intent_router.js');
 
@@ -280,6 +280,7 @@ function makeHarness({
     console
   };
 
+  ctx.S = ctx;
   vm.createContext(ctx);
   vm.runInContext(
     `${presetsMatch[0]}\n${isJaFnSrc}\n${resolvePresetFnSrc}\n${execFnSrc}\nthis.executeInlinePromptQuery = executeInlinePromptQuery;`,

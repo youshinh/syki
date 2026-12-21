@@ -14,6 +14,7 @@ const TabUndoHistory = require('./tab_undo_history.js');
 const DiskSync = require('./disk_sync.js');
 const { extractFunctionSource, extractFunctionSources } = require('../../tests/helpers/source_extract.js');
 
+const RPC_SRC = fs.readFileSync(path.join(__dirname, 'deferred_rpc.js'), 'utf8');
 const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 
 const CORE_FN_SOURCES = extractFunctionSources(APP_SRC, [
@@ -30,10 +31,11 @@ const CORE_FN_SOURCES = extractFunctionSources(APP_SRC, [
   'function onEditorInput(',
   'window.onScrapAppended = async function(',
   'function normalizeSessionTabs(',
-  'function afterRpcTabEdit(',
-  'function writeTabText(',
   'function applyHydratedDiskContent(',
   'function reconcileWithDisk(',
+]) + '\n\n' + extractFunctionSources(RPC_SRC, [
+  'function afterRpcTabEdit(',
+  'function writeTabText(',
 ]);
 
 const ON_TAB_TEXT_REPLACED_PROP = extractFunctionSource(APP_SRC, 'onTabTextReplaced: (');
@@ -308,6 +310,7 @@ function createHarness(opts = {}) {
     async refreshTabFromDisk() { return opts.refreshResult || 'kept'; },
   };
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
     `${CORE_FN_SOURCES}\n\n${ON_TAB_TEXT_REPLACED_FN}\nthis.__onTabTextReplaced = onTabTextReplaced;`,

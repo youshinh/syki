@@ -23,6 +23,7 @@ const agentCss = readFileSync(path.join(repoRoot, 'frontend/css/agent.css'), 'ut
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
 const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
 const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
+const deferredLlmBarsJs = readFileSync(path.join(repoRoot, 'frontend/js/deferred_llm_bars.js'), 'utf8');
 const imageDrawJs = readFileSync(path.join(repoRoot, 'frontend/js/image_draw.js'), 'utf8');
 const partialsDir = path.join(repoRoot, 'frontend/partials');
 const partialFiles = readdirSync(partialsDir)
@@ -622,8 +623,8 @@ for (const [label, css, re] of [
 }
 
 // 2h. Guardrail: openAiActivityLogModal() uses semantic status classes (no inline color) and announces Clear via A11y.announce.
-const activityModalMatch = /function\s+openAiActivityLogModal\s*\(\)\s*\{([\s\S]*?)\n\s{2}\}/.exec(appJs);
-assert.ok(activityModalMatch, 'frontend/js/app.js must define openAiActivityLogModal()');
+const activityModalMatch = /function\s+openAiActivityLogModal\s*\(\)\s*\{([\s\S]*?)\n\s{2}\}/.exec(deferredLlmBarsJs);
+assert.ok(activityModalMatch, 'frontend/js/deferred_llm_bars.js must define openAiActivityLogModal()');
 const activityModalBody = activityModalMatch[1];
 assert.ok(
   !/right\.style\.color\b/.test(activityModalBody) && !/#ef4444/i.test(activityModalBody),

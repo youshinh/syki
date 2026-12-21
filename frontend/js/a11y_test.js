@@ -2394,11 +2394,12 @@ console.log('a11y_test: all assertions passed');
   assert.strictEqual(diagBarEl.getAttribute('aria-label'), I18N.en.sykiDiagramInstallProgressLabel);
   assert.strictEqual(liteBarEl.getAttribute('aria-label'), I18N.en.aiChoiceLiteProgressLabel);
 
-  // Extract and exercise the #btn-inline-diagram-mode click handler from app.js
-  const clickStart = appSrc.indexOf('  if (btnInlineDiagramMode) {');
-  const clickEnd = appSrc.indexOf('\n  if (btnInlineDiagramInstall) {', clickStart);
-  assert.ok(clickStart > 0 && clickEnd > clickStart, 'should locate #btn-inline-diagram-mode click handler in app.js');
-  const clickHandlerSrc = appSrc.slice(clickStart, clickEnd);
+  // Extract and exercise the #btn-inline-diagram-mode click handler from deferred_settings_help.js
+  const settingsHelpSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_settings_help.js'), 'utf8');
+  const clickStart = settingsHelpSrc.indexOf('  if (S.btnInlineDiagramMode) {');
+  const clickEnd = settingsHelpSrc.indexOf('\n  if (S.btnInlineDiagramInstall) {', clickStart);
+  assert.ok(clickStart > 0 && clickEnd > clickStart, 'should locate #btn-inline-diagram-mode click handler in deferred_settings_help.js');
+  const clickHandlerSrc = settingsHelpSrc.slice(clickStart, clickEnd);
 
   function createDiagramToggleHarness(opts) {
     let clickFn = null;
@@ -2434,6 +2435,7 @@ console.log('a11y_test: all assertions passed');
         }
       }
     };
+    sandbox.S = sandbox;
     vm.runInNewContext(clickHandlerSrc, sandbox);
     assert.strictEqual(typeof clickFn, 'function', 'click listener must be registered on #btn-inline-diagram-mode');
     return { clickFn, announcements, messages, sandbox, getSyncCalls: () => syncCalls };
@@ -3729,21 +3731,22 @@ console.log('a11y_test: all assertions passed');
 
       // 25b. CLI Command Bar: toggleCliFilterPreview(), openCommandBar(), closeCliFilterBar(), and AI auto-expand
       {
-        const cliSyncStart = appSrc.indexOf('  function syncCliFilterPreviewExpanded() {');
-        const cliSyncEnd = appSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
-        assert.ok(cliSyncStart !== -1 && cliSyncEnd !== -1, 'should locate syncCliFilterPreviewExpanded and toggleCliFilterPreview in app.js');
+        const llmBarsSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_llm_bars.js'), 'utf8');
+        const cliSyncStart = llmBarsSrc.indexOf('  function syncCliFilterPreviewExpanded() {');
+        const cliSyncEnd = llmBarsSrc.indexOf('  function positionCliBar(editor) {', cliSyncStart);
+        assert.ok(cliSyncStart !== -1 && cliSyncEnd !== -1, 'should locate syncCliFilterPreviewExpanded and toggleCliFilterPreview in deferred_llm_bars.js');
 
-        const openCmdStart = appSrc.indexOf('  function openCommandBar(mode) {');
-        const openCmdEnd = appSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
-        assert.ok(openCmdStart !== -1 && openCmdEnd !== -1, 'should locate openCommandBar in app.js');
+        const openCmdStart = llmBarsSrc.indexOf('  function openCommandBar(mode) {');
+        const openCmdEnd = llmBarsSrc.indexOf('  let activeCliReqId = null;', openCmdStart);
+        assert.ok(openCmdStart !== -1 && openCmdEnd !== -1, 'should locate openCommandBar in deferred_llm_bars.js');
 
-        const closeCliStart = appSrc.indexOf('  function closeCliFilterBar() {');
-        const closeCliEnd = appSrc.indexOf('  // An API key belongs to the provider', closeCliStart);
-        assert.ok(closeCliStart !== -1 && closeCliEnd !== -1, 'should locate closeCliFilterBar in app.js');
+        const closeCliStart = llmBarsSrc.indexOf('  function closeCliFilterBar() {');
+        const closeCliEnd = llmBarsSrc.indexOf('  // An API key belongs to the provider', closeCliStart);
+        assert.ok(closeCliStart !== -1 && closeCliEnd !== -1, 'should locate closeCliFilterBar in deferred_llm_bars.js');
 
-        const genAiStart = appSrc.indexOf('  async function generateAiCliCommand() {');
-        const genAiEnd = appSrc.indexOf('  async function executeCliFilter(', genAiStart);
-        assert.ok(genAiStart !== -1 && genAiEnd !== -1, 'should locate generateAiCliCommand in app.js');
+        const genAiStart = llmBarsSrc.indexOf('  async function generateAiCliCommand() {');
+        const genAiEnd = llmBarsSrc.indexOf('  async function executeCliFilter(', genAiStart);
+        assert.ok(genAiStart !== -1 && genAiEnd !== -1, 'should locate generateAiCliCommand in deferred_llm_bars.js');
 
         const cliFilterBar = makeSimpleEl('cli-filter-bar', ['hidden']);
         const cliFilterPreview = makeSimpleEl('cli-filter-preview', ['hidden']);
@@ -3807,12 +3810,13 @@ console.log('a11y_test: all assertions passed');
           t: (k) => k,
           goErr: (e) => String(e || '')
         };
+        cliSandbox.S = cliSandbox;
 
         vm.runInNewContext(
-          appSrc.slice(cliSyncStart, cliSyncEnd) + '\n' +
-          appSrc.slice(openCmdStart, openCmdEnd) + '\n' +
-          appSrc.slice(closeCliStart, closeCliEnd) + '\n' +
-          appSrc.slice(genAiStart, genAiEnd) + '\n' +
+          llmBarsSrc.slice(cliSyncStart, cliSyncEnd) + '\n' +
+          llmBarsSrc.slice(openCmdStart, openCmdEnd) + '\n' +
+          llmBarsSrc.slice(closeCliStart, closeCliEnd) + '\n' +
+          llmBarsSrc.slice(genAiStart, genAiEnd) + '\n' +
           'this.toggleCliFilterPreview = toggleCliFilterPreview;\n' +
           'this.openCommandBar = openCommandBar;\n' +
           'this.closeCliFilterBar = closeCliFilterBar;\n' +
@@ -4631,15 +4635,15 @@ console.log('a11y_test: all assertions passed');
       assert.match(helpMenuOpenMatch[0], /\baria-modal="false"/, '#help-menu must declare aria-modal="false"');
       assert.ok(!/\brole="group"/.test(helpMenuOpenMatch[0]), '#help-menu must not declare role="group"');
 
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_settings_help.js'), 'utf8');
       assert.ok(
         !/btnHelp\.setAttribute\(\s*['"]aria-haspopup['"]\s*,\s*['"]true['"]\s*\)/.test(appSrc),
-        'app.js must not set manual aria-haspopup="true" on btnHelp'
+        'deferred_settings_help.js must not set manual aria-haspopup="true" on btnHelp'
       );
 
       const helpStart = appSrc.indexOf('  let helpMenuHandlers = null;');
-      const helpEnd = appSrc.indexOf('\n  // ---- Support for the JSON-RPC writes', helpStart);
-      assert.ok(helpStart > 0 && helpEnd > helpStart, 'should locate help menu section in app.js');
+      const helpEnd = appSrc.indexOf('\n    return {', helpStart);
+      assert.ok(helpStart > 0 && helpEnd > helpStart, 'should locate help menu section in deferred_settings_help.js');
       const helpSrc = appSrc.slice(helpStart, helpEnd);
       assert.match(helpSrc, /window\.A11y\.bindPopover\(/, 'help menu must be wired via window.A11y.bindPopover');
 
@@ -4832,6 +4836,7 @@ console.log('a11y_test: all assertions passed');
           ensureModalHydrated: async () => helpMenu,
         };
 
+        ctx.S = ctx;
         vm.runInNewContext(
           helpSrc + '\nthis.openHelpMenu = openHelpMenu; this.closeHelpMenu = closeHelpMenu; this.isHelpMenuOpen = isHelpMenuOpen; this.helpMenuController = helpMenuController;',
           ctx
@@ -5292,11 +5297,12 @@ console.log('a11y_test: all assertions passed');
 
       // Static & i18n contracts
       const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const llmBarsSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_llm_bars.js'), 'utf8');
       const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'panels.css'), 'utf8');
       const tasksPartialHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'running-tasks-panel.html'), 'utf8');
       assert.match(cssSrc, /\[data-a11y-scroll-region="1"\]:focus-visible\s*\{[^}]*outline:\s*2px solid var\(--focus-ring\);[^}]*outline-offset:\s*-2px;/, 'panels.css must style [data-a11y-scroll-region="1"]:focus-visible with inset 2px focus ring');
       assert.ok(tasksPartialHtml.includes('id="tasks-panel-list" data-i18n-aria-label="runningTasksListLabel"'), 'running-tasks-panel.html must bind data-i18n-aria-label on #tasks-panel-list');
-      assert.ok(appSrc.includes("makeScrollableRegion(body, t('aiHistoryLogRegionLabel'"), 'openAiActivityLogModal must wire makeScrollableRegion on .ai-activity-modal-body');
+      assert.ok((appSrc + '\n' + llmBarsSrc).includes("makeScrollableRegion(body, t('aiHistoryLogRegionLabel'"), 'openAiActivityLogModal must wire makeScrollableRegion on .ai-activity-modal-body');
       assert.ok(appSrc.includes("makeScrollableRegion(body, t('agentMermaidBodyLabel'"), 'Agent Mermaid overlay must wire makeScrollableRegion on .agent-mermaid-body');
       assert.ok(appSrc.includes("makeScrollableRegion(svgWrap, t('agentMermaidCardRegionLabel'"), 'Agent Mermaid multi-diagram card must wire makeScrollableRegion on .agent-mermaid-card-svg');
 
@@ -5348,7 +5354,7 @@ console.log('a11y_test: all assertions passed');
     {
       const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
       const cssSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
-      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
+      const appSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_settings_help.js'), 'utf8');
 
       assert.ok(
         !/<label\b[^>]*\bfor="cfg-theme"/.test(settingsHtml),

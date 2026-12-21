@@ -10,7 +10,7 @@ const vm = require('vm');
 const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 const { loadI18n, createTranslator, createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
 
-const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const appSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const I18N = loadI18n();
 
 function makeOnLlmResult(llmResults, sandbox) {
@@ -102,6 +102,8 @@ async function runFailClosedScenario(lang, rpcError) {
     __onLLMResult: makeOnLlmResult(llmResults, sandbox),
   };
 
+  sandbox.S = sandbox;
+
   vm.createContext(sandbox);
   vm.runInContext(
     [fnFormatStructured, fnExtractL2, fnShowNotice, fnPrepare, fnDispatch].join('\n\n') +
@@ -181,6 +183,8 @@ async function runRoutedScenario(opts) {
     },
     __onLLMResult: makeOnLlmResult(llmResults, sandbox),
   };
+
+  sandbox.S = sandbox;
 
   vm.createContext(sandbox);
   vm.runInContext(
@@ -289,6 +293,8 @@ async function runRoutedScenario(opts) {
       },
       __onLLMResult: () => {}
     };
+
+    sandbox.S = sandbox;
 
     vm.createContext(sandbox);
     vm.runInContext(
@@ -420,6 +426,7 @@ async function runRoutedScenario(opts) {
       String,
       Boolean
     };
+    statusSandbox.S = statusSandbox;
     vm.createContext(statusSandbox);
     vm.runInContext(
       [fnIsCloudEndpoint, fnRefreshStatusAI].join('\n\n') +
@@ -543,6 +550,8 @@ async function runRoutedScenario(opts) {
         }
       }
     };
+
+    sandbox.S = sandbox;
 
     vm.createContext(sandbox);
     vm.runInContext(
@@ -923,6 +932,8 @@ async function runRoutedScenario(opts) {
         }
       }
     };
+
+    sandbox.S = sandbox;
 
     vm.createContext(sandbox);
     vm.runInContext(
@@ -1439,6 +1450,7 @@ async function runRoutedScenario(opts) {
         console: { warn: () => {}, log: () => {}, error: () => {} }
       };
       sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
+      sandbox.S = sandbox;
       vm.createContext(sandbox);
       vm.runInContext([
         fnIsCloudEndpoint,
@@ -1511,6 +1523,7 @@ async function runRoutedScenario(opts) {
         console: { warn: () => {}, log: () => {}, error: () => {} }
       };
       sandbox.window.__onLLMResult = makeOnLlmResult(llmResults, sandbox);
+      sandbox.S = sandbox;
       vm.createContext(sandbox);
       vm.runInContext([
         fnIsCloudEndpoint,
@@ -1582,6 +1595,7 @@ async function runRoutedScenario(opts) {
           },
           console: { warn: () => {}, log: () => {}, error: () => {} }
         };
+        sandbox.S = sandbox;
         vm.createContext(sandbox);
         vm.runInContext([
           fnFormatStructured,
@@ -1651,6 +1665,7 @@ async function runRoutedScenario(opts) {
           },
           console: { warn: () => {}, log: () => {}, error: () => {} }
         };
+        sandbox.S = sandbox;
         vm.createContext(sandbox);
         vm.runInContext([fnQuickCaptureOf, fnSyncGlobalShortcuts].join('\n'), sandbox);
 

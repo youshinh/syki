@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { extractSlice } = require('../../tests/helpers/source_extract.js');
 
-const APP_SRC = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const APP_SRC = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
 const MODAL_HTML = fs.readFileSync(path.join(__dirname, '..', 'partials', 'settings-modal.html'), 'utf8');
 const ModelLifecycle = require('./model_lifecycle.js');
 
@@ -155,6 +155,7 @@ function createHarness(opts = {}) {
     sandbox.ensureSettingsModal = opts.ensureSettingsModal;
   }
 
+  sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
     `${GHOST_AND_DECISION_SRC}\n${LITE_INSTALL_SRC}\n` +
