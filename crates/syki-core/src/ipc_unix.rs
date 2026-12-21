@@ -471,12 +471,30 @@ impl Drop for IpcPipeServer {
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "full")]
-    use super::super::tests::temp_env;
+    use super::super::tests::{assert_auth_roundtrip_and_stop, temp_env};
     use super::*;
     #[cfg(feature = "full")]
-    use crate::ipc::{load_ipc_session, make_auth_envelope, session_file_path};
+    use crate::ipc::{load_ipc_session, session_file_path};
     #[cfg(feature = "full")]
     use serde_json::json;
+
+    #[cfg(feature = "full")]
+    fn assert_canary_socket_rejected(sock_path: &Path, expect_err_msg: &str) -> String {
+        let req = IpcEnvelope {
+            id: "1".to_string(),
+            auth: "canary-secret-token".to_string(),
+            action: String::new(),
+            method: "ui.state".to_string(),
+            params: json!({}),
+            content: String::new(),
+            path: String::new(),
+            cwd: String::new(),
+            headless: false,
+        };
+        let sock_str = sock_path.to_string_lossy().into_owned();
+        assert!(!is_pipe_available(&sock_str));
+        send_ipc_request(&sock_str, &req).expect_err(expect_err_msg)
+    }
 
     #[test]
     fn pipe_name_for_never_places_socket_directly_in_temp_dir_and_bounds_length() {
@@ -559,19 +577,7 @@ mod tests {
             0o600
         );
 
-        let ok_req = make_auth_envelope(&session, "activate", "", json!({}));
-        let ok_reply = send_ipc_request(&session.pipe_name, &ok_req).expect("send ok");
-        assert!(ok_reply.ok);
-        assert_eq!(ok_reply.result.unwrap()["activated"], true);
-
-        let mut bad_req = make_auth_envelope(&session, "", "config.get", json!({}));
-        bad_req.auth = "wrong-token".to_string();
-        let bad_reply = send_ipc_request(&session.pipe_name, &bad_req).expect("send bad");
-        assert!(!bad_reply.ok);
-        assert!(bad_reply.error.unwrap().contains("unauthorized"));
-
-        server.stop();
-        assert!(!session_path.exists());
+        assert_auth_roundtrip_and_stop(&env, &session, &mut server);
         assert!(!sock_path.exists());
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -590,21 +596,10 @@ mod tests {
             .set_nonblocking(true)
             .expect("set nonblocking on rogue listener");
 
-        let req = IpcEnvelope {
-            id: "1".to_string(),
-            auth: "canary-secret-token".to_string(),
-            action: String::new(),
-            method: "ui.state".to_string(),
-            params: json!({}),
-            content: String::new(),
-            path: String::new(),
-            cwd: String::new(),
-            headless: false,
-        };
-        let rogue_str = rogue_sock.to_string_lossy().into_owned();
-        assert!(!is_pipe_available(&rogue_str));
-        let err = send_ipc_request(&rogue_str, &req)
-            .expect_err("client must refuse world-writable socket dir");
+        let err = assert_canary_socket_rejected(
+            &rogue_sock,
+            "client must refuse world-writable socket dir",
+        );
         assert!(
             err.contains("mode 0700"),
             "expected mode 0700 rejection, got: {err}"
@@ -643,21 +638,10 @@ mod tests {
         std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o666))
             .expect("chmod 0666");
 
-        let req = IpcEnvelope {
-            id: "1".to_string(),
-            auth: "canary-secret-token".to_string(),
-            action: String::new(),
-            method: "ui.state".to_string(),
-            params: json!({}),
-            content: String::new(),
-            path: String::new(),
-            cwd: String::new(),
-            headless: false,
-        };
-        let sock_str = sock.to_string_lossy().into_owned();
-        assert!(!is_pipe_available(&sock_str));
-        let err = send_ipc_request(&sock_str, &req)
-            .expect_err("client must refuse group/world-accessible socket");
+        let err = assert_canary_socket_rejected(
+            &sock,
+            "client must refuse group/world-accessible socket",
+        );
         assert!(
             err.contains("group or world permissions"),
             "unexpected error: {err}"

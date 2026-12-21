@@ -1565,6 +1565,35 @@ where
     })
 }
 
+fn complete_mic_transcription(target_hwnd: isize, job_gen: u64, result: MicTranscriptionResult) {
+    let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
+        if let Some(ctx) = guard.as_mut() {
+            store_transcription_result(
+                ctx.transcription_gen,
+                &mut ctx.pending_mic_result,
+                job_gen,
+                result,
+            )
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if stored && target_hwnd != 0 && POPUP_HWND.load(Ordering::Acquire) == target_hwnd {
+        // SAFETY: `target_hwnd` matches the currently live `POPUP_HWND` and
+        // `WM_APP_MIC_TRANSCRIBED` carries only the generation token in `WPARAM`.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(target_hwnd as *mut _)),
+                WM_APP_MIC_TRANSCRIBED,
+                WPARAM(job_gen as usize),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RetryAudioAction {
     IgnoreBusy,
@@ -2974,31 +3003,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                         gen,
                         move || retry_staged_wav_with(&dir, wav_path, transcribe_staged_wav),
                         move |job_gen, result| {
-                            let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
-                                if let Some(ctx) = guard.as_mut() {
-                                    store_transcription_result(
-                                        ctx.transcription_gen,
-                                        &mut ctx.pending_mic_result,
-                                        job_gen,
-                                        result,
-                                    )
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-                            if stored
-                                && target_hwnd != 0
-                                && POPUP_HWND.load(Ordering::Acquire) == target_hwnd
-                            {
-                                let _ = PostMessageW(
-                                    Some(HWND(target_hwnd as *mut _)),
-                                    WM_APP_MIC_TRANSCRIBED,
-                                    WPARAM(job_gen as usize),
-                                    LPARAM(0),
-                                );
-                            }
+                            complete_mic_transcription(target_hwnd, job_gen, result);
                         },
                     );
                 }
@@ -3161,31 +3166,7 @@ unsafe extern "system" fn quick_capture_wnd_proc(
                             })
                         },
                         move |job_gen, result| {
-                            let stored = if let Ok(mut guard) = ACTIVE_CTX.lock() {
-                                if let Some(ctx) = guard.as_mut() {
-                                    store_transcription_result(
-                                        ctx.transcription_gen,
-                                        &mut ctx.pending_mic_result,
-                                        job_gen,
-                                        result,
-                                    )
-                                } else {
-                                    false
-                                }
-                            } else {
-                                false
-                            };
-                            if stored
-                                && target_hwnd != 0
-                                && POPUP_HWND.load(Ordering::Acquire) == target_hwnd
-                            {
-                                let _ = PostMessageW(
-                                    Some(HWND(target_hwnd as *mut _)),
-                                    WM_APP_MIC_TRANSCRIBED,
-                                    WPARAM(job_gen as usize),
-                                    LPARAM(0),
-                                );
-                            }
+                            complete_mic_transcription(target_hwnd, job_gen, result);
                         },
                     );
                 }
