@@ -718,7 +718,7 @@
     hoverTimer = null;
     cancelHideTooltip();
     isTooltipHovered = false;
-    if (tooltipEl) tooltipEl.style.display = 'none';
+    if (tooltipEl && tooltipEl.style.display !== 'none') tooltipEl.style.display = 'none';
   }
 
   function scheduleHideTooltip() {
