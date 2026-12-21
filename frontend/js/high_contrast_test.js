@@ -8,6 +8,7 @@ const indexHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'index.html'), 'utf8')
 const settingsHtml = fs.readFileSync(path.join(FRONTEND_DIR, 'partials', 'settings-modal.html'), 'utf8');
 const chromeCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'chrome.css'), 'utf8');
 const styleCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'style.css'), 'utf8');
+const modalsCss = fs.readFileSync(path.join(FRONTEND_DIR, 'css', 'modals.css'), 'utf8');
 const appJs = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'app.js'), 'utf8');
 
 // 1. Native <button> semantics with aria-pressed in status bar and Settings > Appearance
@@ -67,7 +68,7 @@ for (const snippet of [
   '#status-bar #stat-high-contrast',
   '.btn-high-contrast-toggle',
 ]) {
-  const haystack = snippet === '.btn-high-contrast-toggle' ? styleCss : chromeCss;
+  const haystack = snippet === '.btn-high-contrast-toggle' ? modalsCss : chromeCss;
   assert.ok(haystack.includes(snippet), 'expected CSS selector: ' + snippet);
 }
 

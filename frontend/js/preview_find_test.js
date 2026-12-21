@@ -473,14 +473,14 @@ function createMockDocument() {
   const findReplaceBarHtml = fs.readFileSync(path.join(repoRoot, 'frontend', 'partials', 'find-replace-bar.html'), 'utf8');
   const i18nJs = ['i18n.js', 'i18n_en.js', 'i18n_ja.js'].map(f => fs.readFileSync(path.join(repoRoot, 'frontend', 'js', f), 'utf8')).join('\n');
   const chromeCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'chrome.css'), 'utf8');
-  const styleCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'style.css'), 'utf8');
+  const previewCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'preview.css'), 'utf8');
   const tokensCss = fs.readFileSync(path.join(repoRoot, 'frontend', 'css', 'tokens.css'), 'utf8');
 
   assert.ok(findReplaceBarHtml.includes('id="find-scope-badge"'), 'partials/find-replace-bar.html contains #find-scope-badge');
   assert.ok(/id="preview-pane"[^>]*tabindex="-1"/.test(indexHtml), 'index.html adds tabindex="-1" to #preview-pane');
   assert.ok(i18nJs.includes('findInvalidRegex:'), 'i18n.js defines findInvalidRegex');
   assert.ok(tokensCss.includes('--preview-find-match-bg:'), 'tokens.css defines --preview-find-match-bg');
-  assert.ok(styleCss.includes('mark.preview-find-match.active'), 'style.css styles active preview find matches');
+  assert.ok(previewCss.includes('mark.preview-find-match.active'), 'preview.css styles active preview find matches');
   assert.ok(chromeCss.includes('mark.preview-find-match.active'), 'chrome.css adds forced-colors support for preview find matches');
 
   // Verify replaceOne and replaceAll use getActivePaneTarget, expandReplacement, and refresh live preview

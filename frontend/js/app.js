@@ -1482,14 +1482,14 @@
     return promise;
   }
 
-  function loadStylesheet(href) {
+  function loadStylesheet(href, before) {
     return new Promise((resolve) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = href;
-      link.onload = resolve;
-      link.onerror = resolve;
-      document.head.appendChild(link);
+      link.onload = link.onerror = resolve;
+      if (before && before.parentNode === document.head) document.head.insertBefore(link, before);
+      else document.head.appendChild(link);
     });
   }
 
@@ -1497,10 +1497,18 @@
   function ensureDeferredBootCss() {
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     if (!cssUrl || window.__bootDeferredCSSLoaded) return Promise.resolve();
-    if (deferredBootCssPromise) return deferredBootCssPromise;
-    window.__bootDeferredCSSLoaded = true;
-    deferredBootCssPromise = loadStylesheet(cssUrl);
+    if (!deferredBootCssPromise) {
+      window.__bootDeferredCSSLoaded = true;
+      deferredBootCssPromise = loadStylesheet(
+        cssUrl,
+        document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css')
+      );
+    }
     return deferredBootCssPromise;
+  }
+
+  function ensureDeferredBoot() {
+    return Promise.all([ensureDeferredBootCss(), ensureDeferredBootScripts()]);
   }
 
   let deferredBootJsPromise = null;
@@ -1519,15 +1527,15 @@
         if (typeof bindDeferredMenuSubmenus === 'function') bindDeferredMenuSubmenus();
         if (typeof bindDeferredFormatSubmenu === 'function') bindDeferredFormatSubmenu();
       }
-      if (window.A11y) {
-        if (typeof window.A11y.init === 'function') window.A11y.init(document);
-        if (typeof window.A11y.refresh === 'function') window.A11y.refresh();
-        if (typeof window.A11y.syncEditorExitHint === 'function') {
-          const exitKey = formatShortcutForDisplay((config && config.shortcuts && config.shortcuts.focusChrome) || 'F6');
-          window.A11y.syncEditorExitHint(document, exitKey);
+      const a11y = window.A11y;
+      if (a11y) {
+        a11y.init?.(document);
+        a11y.refresh?.();
+        if (typeof a11y.syncEditorExitHint === 'function') {
+          a11y.syncEditorExitHint(document, formatShortcutForDisplay(config?.shortcuts?.focusChrome || 'F6'));
         }
-      } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
-        window.MenuA11y.refresh(document);
+      } else {
+        window.MenuA11y?.refresh?.(document);
       }
     }
   }
@@ -1623,17 +1631,15 @@
     const scripts = FEATURE_SCRIPTS[featureName];
     if (!scripts || scripts.length === 0) return Promise.resolve();
     const promise = (async () => {
-      await ensureDeferredBootScripts();
+      await ensureDeferredBoot();
       for (let i = 0; i < scripts.length; i++) {
         await loadScript(scripts[i]);
       }
       if (featureName === 'ai') {
         initStatusAI();
       } else if (featureName === 'editorTools') {
-        if (window.FileAnchor) {
-          if (typeof window.FileAnchor.init === 'function') window.FileAnchor.init();
-          if (typeof window.FileAnchor.scheduleMarks === 'function') window.FileAnchor.scheduleMarks();
-        }
+        window.FileAnchor?.init?.();
+        window.FileAnchor?.scheduleMarks?.();
       }
     })().catch((err) => {
       featureLoadPromises.delete(featureName);
@@ -1648,7 +1654,7 @@
     const existing = document.getElementById(modalId);
     if (existing) {
       if (typeof onHydrated === 'function') onHydrated(existing);
-      return Promise.resolve(existing);
+      return ensureDeferredBootCss().then(() => existing);
     }
     if (modalHydrationPromises.has(modalId)) return modalHydrationPromises.get(modalId);
     const opts = options || {};
@@ -5428,6 +5434,7 @@
 
     isPreviewMode = !isPreviewMode;
     if (isPreviewMode) {
+      if (typeof ensureDeferredBootCss === 'function') await ensureDeferredBootCss();
       const activeTab = getActiveTab();
       if (activeTab) activeTab.content = editorEl.value;
       const isTable = isTableDocument(activeTab && (activeTab.path || activeTab.title));
@@ -5742,6 +5749,7 @@
 
   // Open Preview to the Side (Right Pane) with Smart Sync Scroll
   async function openPreviewToSide(tabId, opts) {
+    if (typeof ensureDeferredBootCss === 'function') await ensureDeferredBootCss();
     const seq = await prepareSecondaryPane();
     if (!seq) return;
     const o = opts || {};
@@ -5874,6 +5882,7 @@
   }
 
   async function openAgentPane(opts) {
+    if (typeof ensureDeferredBootCss === 'function') await ensureDeferredBootCss();
     const seq = await prepareSecondaryPane();
     if (!seq) return;
     const o = opts || {};
@@ -21170,18 +21179,14 @@ OUTPUT FORMAT:
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     const jsUrl = typeof window !== 'undefined' ? window.__bootDeferredURL : '';
     if (jsUrl && !window.__bootDeferredJSLoaded && typeof document !== 'undefined') {
+      const openDeferredTasks = () => {
+        ensureDeferredBoot().then(() => window.TaskManager?.togglePanel?.()).catch(() => {});
+      };
       const statTasksEl = document.getElementById('stat-tasks');
       if (statTasksEl && !statTasksEl.dataset.deferredTaskHook) {
         statTasksEl.dataset.deferredTaskHook = '1';
         statTasksEl.addEventListener('click', () => {
-          if (window.TaskManager) return;
-          ensureDeferredBootScripts()
-            .then(() => {
-              if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
-                window.TaskManager.togglePanel();
-              }
-            })
-            .catch(() => {});
+          if (!window.TaskManager) openDeferredTasks();
         });
       }
       if (!window.__sykiDeferredAltTHook) {
@@ -21190,13 +21195,7 @@ OUTPUT FORMAT:
           if (window.TaskManager) return;
           if (e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 't' || e.key === 'T' || e.code === 'KeyT')) {
             e.preventDefault();
-            ensureDeferredBootScripts()
-              .then(() => {
-                if (window.TaskManager && typeof window.TaskManager.togglePanel === 'function') {
-                  window.TaskManager.togglePanel();
-                }
-              })
-              .catch(() => {});
+            openDeferredTasks();
           }
         });
       }

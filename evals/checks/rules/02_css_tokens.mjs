@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { walkFiles, stripCssCommentsPreserveLines, stripJsCommentsPreserveLines } from './_lib.mjs';
 
-const SCREEN_CSS_LOAD_ORDER = ['style.css', 'panels.css', 'modals.css', 'chrome.css'];
+const SCREEN_CSS_LOAD_ORDER = ['style.css', 'preview.css', 'panels.css', 'modals.css', 'agent.css', 'chrome.css'];
 
 function extractCssRules(stripped, mediaContext = '', baseLineOffset = 0) {
   const len = stripped.length;

@@ -44,41 +44,9 @@ fn extract_attr_href_or_src(line: &str, attr: &str) -> Option<String> {
     Some(raw.split('?').next().unwrap_or(raw).to_string())
 }
 
-fn minify_css(src: &str) -> String {
-    let mut out = String::with_capacity(src.len());
-    let mut in_comment = false;
-    for raw_line in src.lines() {
-        let mut s = raw_line;
-        loop {
-            if in_comment {
-                if let Some(end) = s.find("*/") {
-                    s = &s[end + 2..];
-                    in_comment = false;
-                } else {
-                    s = "";
-                    break;
-                }
-            } else if let Some(start) = s.find("/*") {
-                out.push_str(s[..start].trim());
-                if let Some(end) = s[start + 2..].find("*/") {
-                    s = &s[start + 2 + end + 2..];
-                } else {
-                    in_comment = true;
-                    s = "";
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
-        let t = s.trim();
-        if !t.is_empty() {
-            out.push_str(t);
-            out.push('\n');
-        }
-    }
-    out
-}
+#[path = "src/css_minify.rs"]
+mod css_minify;
+use css_minify::minify_css;
 
 fn minify_js(src: &str) -> String {
     let allocator = oxc_allocator::Allocator::default();
@@ -137,7 +105,12 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/deferred_rpc.js",
 ];
 
-const DEFERRED_BOOT_CSS: &[&str] = &["css/panels.css", "css/modals.css"];
+const DEFERRED_BOOT_CSS: &[&str] = &[
+    "css/preview.css",
+    "css/panels.css",
+    "css/modals.css",
+    "css/agent.css",
+];
 
 struct BundledAssets {
     index_html: Vec<u8>,
@@ -374,7 +347,8 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     });
 
     let mut bundled_css = String::with_capacity(64 * 1024);
-    let mut deferred_css = String::with_capacity(32 * 1024);
+    let mut chrome_css = String::with_capacity(24 * 1024);
+    let mut deferred_css = String::with_capacity(128 * 1024);
     let mut boot_head_js = String::with_capacity(8 * 1024);
     let mut bundled_js = String::with_capacity(1024 * 1024);
     let mut deferred_js = String::with_capacity(128 * 1024);
@@ -402,16 +376,20 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
                     });
                     inlined_urls.insert(format!("/{rel}"));
                     if trimmed.contains("media=\"print\"") {
-                        deferred_css.push_str("@media print {\n");
+                        deferred_css.push_str("@media print{");
                         deferred_css.push_str(&minify_css(&css));
-                        deferred_css.push_str("}\n");
+                        deferred_css.push('}');
                         continue;
                     }
                     if DEFERRED_BOOT_CSS.contains(&rel.as_str()) {
                         deferred_css.push_str(&minify_css(&css));
                         continue;
                     }
-                    bundled_css.push_str(&minify_css(&css));
+                    if rel == "css/chrome.css" {
+                        chrome_css.push_str(&minify_css(&css));
+                    } else {
+                        bundled_css.push_str(&minify_css(&css));
+                    }
                     if !css_slot_inserted {
                         out_html.push_str("  <!--SYKI_BUNDLED_CSS-->\n");
                         css_slot_inserted = true;
@@ -535,10 +513,18 @@ fn build_bundled_assets(frontend_root: &Path) -> BundledAssets {
     };
     let boot_bundle_js = format!("{deferred_css_hint}{deferred_js_hint}{bundled_js}");
     let bundle_hash = fnv1a_hex(boot_bundle_js.as_bytes());
-    let style_tag = format!(
-        "<style>{}</style>\n",
-        bundled_css.replace("</style>", "<\\/style>")
-    );
+    let style_tag = if chrome_css.is_empty() {
+        format!(
+            "<style id=\"syki-boot-css\">{}</style>\n",
+            bundled_css.replace("</style>", "<\\/style>")
+        )
+    } else {
+        format!(
+            "<style id=\"syki-boot-css\">{}</style>\n<style id=\"syki-chrome-css\" media=\"screen\">{}</style>\n",
+            bundled_css.replace("</style>", "<\\/style>"),
+            chrome_css.replace("</style>", "<\\/style>")
+        )
+    };
     let script_tag = format!(
         "<meta charset=\"UTF-8\">\n<link rel=\"preload\" as=\"script\" fetchpriority=\"high\" href=\"/__boot_bundle.js?v={bundle_hash}\">\n<script defer fetchpriority=\"high\" src=\"/__boot_bundle.js?v={bundle_hash}\"></script>\n"
     );

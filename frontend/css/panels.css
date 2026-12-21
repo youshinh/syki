@@ -1,3 +1,1740 @@
+/* Deferred feature stylesheet: Floating panels, popovers, submenus & drawers (extracted from style.css) */
+/* Plugin review status pill (non-blocking startup & crash notice) */
+.plugin-status-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: var(--target-min);
+  border-radius: var(--radius-pill);
+  background: rgb(var(--accent-rgb) / 0.22);
+  border: 0;
+  box-shadow: inset 0 0 0 1px rgb(var(--accent-rgb) / 0.5);
+  box-sizing: border-box;
+  overflow: hidden;
+}
+.plugin-status-pill.hidden {
+  display: none;
+}
+.plugin-status-review-btn.clickable-badge {
+  height: 100%;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 0 8px;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-active);
+}
+.plugin-status-review-btn.clickable-badge::before {
+  display: none;
+}
+.plugin-status-review-btn.clickable-badge:hover {
+  background: rgb(var(--accent-rgb) / 0.32);
+}
+.plugin-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-label);
+  flex-shrink: 0;
+}
+.plugin-status-dismiss-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  width: var(--target-min);
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-left: 1px solid rgb(var(--accent-rgb) / 0.35);
+  background: transparent;
+  color: var(--text-on-statusbar);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.plugin-status-dismiss-btn:hover {
+  background: rgb(var(--accent-rgb) / 0.32);
+  color: var(--text-active);
+}
+.plugin-status-dismiss-btn:focus-visible {
+  outline: 2px solid var(--text-on-statusbar);
+  outline-offset: -2px;
+}
+
+/* The AI popover (status_ai.js). A panel like the others (docs/design/panel-template.md): a sticky note (the face is at the end of this
+   file). The label is bright accent text over a divider, rows are 36px or more, the switch is the 32 x 18 one of Settings, the one
+   button is 28px. It opens upwards from the item and is placed by script (right / bottom). */
+.status-ai-pop {
+  position: fixed;
+  right: 16px;
+  width: 320px;
+  max-width: calc(100vw - 16px);
+  color: var(--text-main);
+  font-size: 13px;
+  z-index: var(--z-popover);
+  overflow: hidden;
+  animation: status-ai-pop-in 0.12s ease-out;
+}
+.status-ai-pop.hidden {
+  display: none !important;
+}
+@keyframes status-ai-pop-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.status-ai-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 40px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--panel-line);
+}
+.status-ai-label {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--accent-label, var(--accent-color));
+}
+/* The model in use: information, not a control (a pale grey pill, like the target chip of the ask bar). */
+.status-ai-chip {
+  min-width: 0;
+  max-width: 220px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  background: var(--veil-07);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.status-ai-body {
+  padding: 4px 0;
+}
+.status-ai-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.status-ai-row:hover {
+  background: var(--bg-btn);
+}
+.status-ai-row:focus-visible {
+  outline-offset: -2px;
+}
+.status-ai-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.status-ai-row-name {
+  font-size: 13px;
+  color: var(--text-main);
+}
+.status-ai-row-hint {
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+.status-ai-row-hint.hidden {
+  display: none !important;
+}
+.status-ai-row.hidden {
+  display: none !important;
+}
+.status-ai-track {
+  position: relative;
+  flex-shrink: 0;
+  width: 32px;
+  height: 18px;
+  border-radius: 9px;
+}
+.status-ai-track::after {
+  content: '';
+  position: absolute;
+  left: 1px;
+  top: 1px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+}
+.status-ai-row[aria-checked="true"] .status-ai-track::after {
+  left: 15px;
+}
+/* The last text prediction failed: one line of red under the switches. */
+.status-ai-error-line {
+  margin: 4px 12px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--red-50);
+  border-radius: 4px;
+  background: var(--red-12);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.status-ai-error-line.hidden {
+  display: none !important;
+}
+.status-ai-paused-line {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 4px 12px 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: var(--bg-input);
+  color: var(--text-main);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.status-ai-paused-line.hidden {
+  display: none !important;
+}
+.status-ai-paused-text {
+  overflow-wrap: anywhere;
+}
+.status-ai-paused-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12px;
+  cursor: pointer;
+}
+.status-ai-paused-btn:hover {
+  background: var(--bg-btn);
+}
+.status-ai-paused-btn.hidden {
+  display: none !important;
+}
+.status-ai-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--panel-line);
+}
+/* The one button: an outline (secondary), 28px. */
+.status-ai-settings {
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-main);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.status-ai-settings:hover {
+  background: var(--bg-btn);
+}
+@media (prefers-reduced-motion: reduce) {
+  .status-ai-pop { animation: none; }
+  .status-ai-track, .status-ai-track::after { transition: none; }
+}
+
+.encoding-popover {
+  position: fixed;
+  z-index: var(--z-popover);
+  width: 156px;
+  padding: 6px 0;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: var(--shadow-popover);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.encoding-popover.hidden {
+  display: none !important;
+}
+.encoding-popover-title {
+  padding: 3px 12px 5px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+.encoding-popover-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 4px;
+}
+.encoding-popover-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-soft, var(--text-main));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.encoding-popover-opt:hover {
+  background: var(--bg-btn);
+  color: var(--text-main);
+}
+.encoding-popover-opt:focus-visible {
+  outline-offset: -2px;
+}
+.encoding-popover-opt.is-active {
+  background: var(--bg-btn);
+  color: var(--text-main);
+  font-weight: 500;
+}
+.encoding-popover-opt .encoding-check {
+  opacity: 0;
+  flex-shrink: 0;
+}
+.encoding-popover-opt.is-active .encoding-check {
+  opacity: 1;
+}
+
+#stat-selection {
+  background: var(--veil-15);
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  letter-spacing: 0.2px;
+  user-select: none;
+}
+
+.spinner {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--veil-30);
+  border-radius: 50%;
+  border-top-color: var(--text-active);
+  animation: spin 0.8s linear infinite;
+}
+
+.cli-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--veil-25);
+  border-top-color: var(--text-active);
+  border-radius: 50%;
+  animation: spin 0.75s linear infinite;
+  vertical-align: middle;
+  box-sizing: border-box;
+}
+
+.cli-spinner-sm {
+  width: 10px;
+  height: 10px;
+  border-width: 1.8px;
+  margin-right: 5px;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+/* Context Submenu */
+.menu-item.has-submenu {
+  position: relative;
+}
+
+.menu-item.has-submenu .submenu-arrow {
+  margin-left: auto;
+  font-size: 9px;
+  opacity: 0.6;
+  padding-left: 8px;
+}
+
+.context-submenu {
+  position: fixed;
+  background: var(--bg-context);
+  border: 1px solid var(--border-color);
+  box-shadow: var(--shadow-menu);
+  border-radius: 4px;
+  padding: 4px 0;
+  min-width: 170px;
+  max-width: 280px;
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  z-index: calc(var(--z-popover) + 10);
+}
+
+.submenu-item {
+  padding: 6px 10px;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  cursor: pointer;
+  font-size: 13px;
+  border-radius: 4px;
+  margin: 1px 4px;
+  transition: background 0.08s ease, color 0.08s ease;
+}
+
+.submenu-item:hover,
+.submenu-item:focus-visible {
+  background: var(--bg-context-hover);
+  color: var(--text-active);
+}
+
+.submenu-item:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.submenu-item.active {
+  color: var(--accent-label, var(--accent-color));
+  font-weight: 500;
+}
+
+.submenu-item .tab-check {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  flex-shrink: 0;
+  color: var(--accent-label, var(--accent-color));
+}
+
+.submenu-item .submenu-tab-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 1 !important;
+  pointer-events: auto;
+  color: inherit;
+  margin: 0;
+}
+
+.submenu-item .menu-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.submenu-item:hover .menu-icon,
+.submenu-item:focus-visible .menu-icon {
+  opacity: 1;
+  color: var(--text-active);
+}
+
+.submenu-item .shortcut {
+  color: var(--text-muted);
+  font-size: 11px;
+  margin-left: auto;
+  padding-left: 16px;
+}
+
+.submenu-item:hover .shortcut,
+.submenu-item:focus-visible .shortcut {
+  color: var(--text-active);
+}
+
+
+/* Floating Find & Replace Bar */
+.find-replace-bar {
+  position: absolute;
+  right: 24px;
+  max-width: calc(100% - 32px);
+  box-sizing: border-box;
+  z-index: var(--z-floating);
+  background: var(--bg-modal);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  box-shadow: var(--shadow-bar);
+  padding: 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  user-select: none;
+}
+
+.find-row, .replace-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.find-field-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+  min-width: 44px;
+}
+
+.find-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 170px;
+  min-width: 110px;
+}
+
+.find-input-wrap input {
+  background: var(--bg-field);
+  border: 1px solid var(--border-input);
+  color: var(--text-main);
+  font-size: 12px;
+  padding: 3px 56px 3px 8px;
+  border-radius: 4px;
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  box-sizing: border-box;
+  font-family: inherit;
+}
+
+.find-input-wrap input:focus {
+  border-color: var(--focus-ring);
+}
+
+.replace-input-wrap input {
+  padding-right: 8px;
+}
+
+.find-input-meta {
+  position: absolute;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+
+.find-count {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+.find-scope-badge {
+  font-size: 10px;
+  line-height: 1.2;
+  color: var(--accent-label);
+  background: var(--bg-header);
+  border: 1px solid var(--hair);
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  pointer-events: auto;
+  cursor: default;
+}
+
+.find-replace-bar.is-preview-scope .find-input-wrap,
+.find-replace-bar.has-scope-badge .find-input-wrap {
+  flex: 1 1 230px;
+  min-width: 170px;
+}
+
+.find-replace-bar.is-preview-scope .find-input-wrap input,
+.find-replace-bar.has-scope-badge .find-input-wrap input {
+  padding-right: 124px;
+}
+
+.find-replace-bar .btn-toggle {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0 4px;
+  font-size: 11px;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.find-replace-bar .btn-toggle:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-active);
+}
+
+.find-replace-bar .btn-toggle.active {
+  background: var(--accent-active-bg);
+  border-color: var(--accent-color);
+  color: var(--text-active);
+}
+
+.find-replace-bar .btn-icon {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+  font-size: 11px;
+  height: var(--target-min);
+  width: var(--target-min);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+
+.find-replace-bar .btn-icon:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-active);
+}
+
+.find-replace-bar .btn-action {
+  background: var(--bg-btn-action);
+  border: 1px solid var(--border-btn-action);
+  color: var(--text-main);
+  font-size: 11px;
+  padding: 0 8px;
+  border-radius: 4px;
+  cursor: pointer;
+  height: var(--target-min);
+  min-width: var(--target-min);
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.find-replace-bar .btn-action:hover {
+  background: var(--bg-btn-action-hover);
+  color: var(--text-active);
+}
+
+@media (max-width: 520px) {
+  .find-replace-bar {
+    left: 8px;
+    right: 8px;
+    max-width: calc(100% - 16px);
+  }
+  .find-row,
+  .replace-row {
+    flex-wrap: wrap;
+  }
+  .find-input-wrap {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+}
+
+/* In-Place Non-Modal Ask Bar (Ctrl+L) and Command Bar (Ctrl+E) */
+/* Every floating panel shares this shell (docs/design/panel-template.md): 560px wide, centred, 16px under the header, one
+   face (a sticky note: the face is at the end of this file). It moves to the bottom edge only when the text it is about would sit
+   underneath it. */
+.inline-prompt-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: min(var(--panel-width, 560px), calc(100% - 32px));
+  z-index: var(--z-floating);
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  user-select: none;
+  overflow: hidden;
+  animation: promptFadeIn 0.12s ease-out;
+}
+
+/* A floating input panel (ask, rewrite, command, suggest) that lost focus: panel_fade.js adds this after a 0.4 s grace and closes it
+   0.2 s later. Focus coming back removes it again. */
+.panel-fading {
+  opacity: 0;
+  transition: opacity 0.2s ease-out;
+}
+
+@keyframes promptFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* The header: kind label, the field, the main button, close. 44px, the same in every panel. */
+.inline-prompt-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  padding: 0 10px 0 12px;
+}
+
+/* The kind of panel (Ask, Rewrite, CLI) is a label: bright accent text and a thin divider, no fill. A filled shape is what a
+   button looks like, and the Run button beside it is the only one here (docs/design/panel-template.md). The command
+   bar's badge also switches the mode when clicked; JS sets its colour (style.color) for the running / error states. */
+.inline-prompt-badge {
+  position: relative;
+  color: var(--accent-label);
+  font-weight: 600;
+  font-size: 12px;
+  line-height: 20px;
+  padding: 0 10px 0 0;
+  letter-spacing: 0.03em;
+  flex-shrink: 0;
+}
+.inline-prompt-badge::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  top: 2px;
+  bottom: 2px;
+  width: 1px;
+  background: var(--border-color);
+}
+button.inline-prompt-badge {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  margin: 0;
+  font-family: inherit;
+  border-radius: 4px;
+  cursor: pointer;
+  user-select: none;
+}
+button.inline-prompt-badge:hover:not(:disabled) {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+button.inline-prompt-badge:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+button.inline-prompt-badge:disabled {
+  cursor: default;
+  opacity: 0.85;
+}
+
+/* Ctrl+K rewrite mode replaces the target in place instead of inserting below it. It looks like every other panel; the label
+   says Rewrite and the hint line says "replace". */
+
+/* What the ask bar is about (selection / current line / whole note), and a short hint on the right: the 28px context row */
+.inline-prompt-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 12px;
+  border-top: 1px solid var(--panel-line);
+  font-size: 12px;
+}
+
+/* The target chip is information, not a control: a pale grey pill, unlike the accent-filled Run button. */
+.inline-prompt-chip {
+  flex-shrink: 0;
+  padding: 1px 9px;
+  border-radius: 999px;
+  color: var(--text-soft);
+  background: var(--veil-07);
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Shown in the ask bar when no AI model can answer yet: what is wrong and the way to fix it. */
+.inline-prompt-setup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 8px 12px 10px;
+  padding: 6px 8px;
+  border: 1px solid var(--amber-40);
+  border-radius: 4px;
+  background: var(--amber-12);
+  color: var(--text-main);
+  font-size: 12px;
+}
+.inline-prompt-setup .btn-action {
+  height: 24px;
+  flex-shrink: 0;
+}
+
+/* A failed AI request: what happened in plain words, Retry, AI settings; the raw line behind "Details". */
+.inline-prompt-error {
+  flex-wrap: wrap;
+  border-color: var(--red-50);
+  background: var(--red-12);
+}
+.inline-prompt-error > span:first-child {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.inline-prompt-error-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.inline-prompt-error .btn-action {
+  height: 24px;
+}
+.inline-prompt-bar .btn-action.btn-outline {
+  background: transparent;
+  border: 1px solid var(--border-button);
+  color: var(--text-main);
+}
+/* The third kind of button (docs/design/panel-template.md): a pale fill, for the quiet choice next to a primary and an outline one. */
+.inline-prompt-bar .btn-action.btn-pale {
+  background: var(--veil-07);
+  border: 1px solid transparent;
+  color: var(--text-main);
+}
+
+/* First use of the ask bar with the untouched default model: a choice, not a problem, so it is neutral (no amber). The sentence
+   takes the first line, the three buttons (primary, outline, pale) sit under it and wrap on a narrow window. */
+.inline-prompt-choice {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  border-color: var(--border-color);
+  background: var(--veil-04);
+}
+.inline-prompt-choice > span:first-child {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+.inline-prompt-choice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.inline-prompt-choice-later {
+  margin-left: auto;
+}
+.inline-prompt-choice .btn-action {
+  height: 28px;
+}
+.inline-prompt-lite-progress {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+.inline-prompt-lite-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inline-prompt-lite-bar {
+  width: 110px;
+  height: 6px;
+  flex-shrink: 0;
+  accent-color: var(--accent-color);
+}
+.inline-prompt-error-details {
+  flex-basis: 100%;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.inline-prompt-error-details summary {
+  cursor: pointer;
+  width: max-content;
+}
+.inline-prompt-error-details div {
+  margin-top: 4px;
+  user-select: text;
+  word-break: break-all;
+}
+
+.inline-prompt-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+}
+
+/* Where the text goes ("-> Local Ollama (model)" or "-> model (cloud)", UX review I3): between the target chip and the key hint. It is
+   cut with an ellipsis before the hint is (the whole sentence is in the tooltip). A cloud host takes the warm tone of the question
+   below it so the two read as one; the word "cloud" is in the text for anyone who does not see colour. */
+.inline-prompt-dest {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 96px;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+.inline-prompt-dest > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inline-prompt-dest-arrow {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.inline-prompt-dest[data-kind="cloud"] {
+  color: var(--cloud-mark);
+}
+.inline-prompt-dest[data-kind="cloud"] .inline-prompt-dest-arrow {
+  color: inherit;
+}
+.inline-prompt-dest ~ .inline-prompt-hint {
+  flex: 0 1 auto;
+}
+
+/* The one-time question before text goes to a cloud host: the same banner as "no model yet", with the answer buttons on the right. */
+.inline-prompt-consent {
+  flex-wrap: wrap;
+}
+.inline-prompt-consent > span:first-child {
+  flex: 1 1 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+.inline-prompt-consent .inline-prompt-error-actions {
+  margin-left: auto;
+}
+
+/* The field has no box of its own: the panel is the box (its adhesive strip turns solid accent while it has focus). */
+#inline-prompt-input,
+#cli-filter-input {
+  flex: 1;
+  align-self: stretch;
+  background: transparent;
+  border: 0;
+  color: var(--text-main);
+  font-size: 14px;
+  /* Side room so the inset focus outline (2px, offset -2px) never sits on the first/last character. */
+  padding: 0 8px;
+  box-sizing: border-box;
+  font-family: inherit;
+  min-width: 0;
+}
+#inline-prompt-input::placeholder,
+#cli-filter-input::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+#cli-filter-input {
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+  font-size: 13px;
+  letter-spacing: 0.2px;
+}
+
+#inline-prompt-input:focus-visible,
+#cli-filter-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+  box-shadow: none;
+}
+
+/* The generated command / long command: the body row, edge to edge; it grows in height, never in width. */
+.cli-filter-preview {
+  margin: 0;
+  padding: 8px 12px;
+  background: var(--bg-field);
+  border: 0;
+  border-top: 1px solid var(--panel-line);
+  border-radius: 0;
+  font-family: ui-monospace, "Cascadia Code", "Fira Code", Consolas, "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-code-preview);
+  word-break: break-all;
+  white-space: pre-wrap;
+  max-height: 132px;
+  overflow-y: auto;
+  user-select: text;
+}
+
+.cli-filter-preview:focus-visible,
+#pii-confirm-preview:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+[data-a11y-scroll-region="1"]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.inline-prompt-bar .btn-action {
+  background: var(--accent-color);
+  border: none;
+  color: var(--text-on-accent);
+  font-weight: 600;
+  font-size: 12px;
+  padding: 0 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  height: 28px;
+  white-space: nowrap;
+  transition: opacity 0.15s ease;
+}
+
+.inline-prompt-bar .btn-action:hover {
+  opacity: 0.88;
+}
+
+.inline-prompt-bar .btn-icon {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  width: 24px;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.inline-prompt-bar .btn-icon:hover {
+  background: var(--bg-hover-subtle);
+  color: var(--text-active);
+}
+
+/* Quick Pick Command & Search Palette (Ctrl+Shift+P / Ctrl+P) */
+.quick-pick-modal {
+  position: absolute;
+  top: var(--panel-modal-top, 54px);
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  width: min(var(--panel-width, 560px), calc(100% - 32px));
+  max-height: calc(100vh - var(--panel-modal-top, 54px) - 16px);
+  max-height: calc(100dvh - var(--panel-modal-top, 54px) - 16px);
+  z-index: var(--z-modal);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.quick-pick-input-wrap {
+  min-height: 44px;
+  padding: 6px 10px 6px 12px;
+  row-gap: 6px;
+  column-gap: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.quick-pick-input {
+  flex: 1 1 140px;
+  min-width: 0;
+  min-height: var(--target-min);
+  background: transparent;
+  border: none;
+  color: var(--text-main);
+  font-size: 14px;
+  font-family: inherit;
+}
+.quick-pick-input:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+.quick-pick-input::placeholder {
+  color: var(--text-placeholder);
+  opacity: 1;
+}
+
+.quick-pick-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 324px;
+  overflow-y: auto;
+  padding: 0;
+  border-top: 1px solid var(--panel-line);
+}
+
+/* A row is one line, 36px: icon, name, then the explanation (or shortcut) at the right in muted text. */
+.quick-pick-item {
+  padding: 0 12px;
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  border-left: 2px solid transparent;
+  border-bottom: 1px solid var(--line-row);
+  transition: background 0.1s ease;
+}
+
+.quick-pick-item:hover, .quick-pick-item.active {
+  background: var(--accent-active-bg, var(--bg-context-hover));
+  border-left-color: var(--accent-hover, var(--accent-color));
+}
+
+.quick-pick-item-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+}
+
+.quick-pick-item-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  width: 16px;
+}
+
+.quick-pick-item-icon .menu-icon {
+  width: 14px;
+  height: 14px;
+  color: inherit;
+  opacity: 0.85;
+}
+
+.quick-pick-item:hover .quick-pick-item-icon,
+.quick-pick-item.active .quick-pick-item-icon {
+  color: var(--accent-label, var(--accent-color));
+}
+
+.quick-pick-item:hover .quick-pick-item-icon .menu-icon,
+.quick-pick-item.active .quick-pick-item-icon .menu-icon {
+  opacity: 1;
+}
+
+.quick-pick-item-content {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+  flex: 1;
+}
+
+.quick-pick-item-title {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--text-main);
+  flex: 0 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-pick-item-desc {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex: 1 1 0;
+  min-width: 0;
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-pick-item:hover .quick-pick-item-desc,
+.quick-pick-item.active .quick-pick-item-desc {
+  color: var(--text-soft);
+}
+
+body.high-contrast .quick-pick-item:hover .quick-pick-item-desc,
+body.high-contrast .quick-pick-item.active .quick-pick-item-desc {
+  color: var(--text-active);
+}
+
+@media (prefers-contrast: more) {
+  .quick-pick-item:hover .quick-pick-item-desc,
+  .quick-pick-item.active .quick-pick-item-desc {
+    color: var(--text-active);
+  }
+}
+
+/* Ghost Diff Glowing & Fadeout (Spec 3.4.4)
+   A band over just the rows that changed (ghost_diff.js), not the whole editor. It is a separate element over the
+   text (pointer-events: none), so it never re-wraps anything. The left marker is an INSET box-shadow. */
+@keyframes ghostDiffGlow {
+  0% {
+    background-color: var(--amber-28);
+    box-shadow: inset 3px 0 0 var(--amber), 0 0 12px var(--amber-25);
+  }
+  60% {
+    background-color: var(--amber-18);
+    box-shadow: inset 3px 0 0 var(--amber), 0 0 6px var(--amber-15);
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: inset 3px 0 0 var(--amber);
+  }
+}
+
+.ghost-diff-band {
+  position: absolute;
+  left: 0;
+  right: 0;
+  z-index: 3; /* over the textarea (2), under nothing that takes input */
+  pointer-events: none;
+  border-radius: 4px;
+  /* --ghost-diff-duration is set on the band by ghost_diff.js from ghost_diff_duration_ms */
+  animation: ghostDiffGlow var(--ghost-diff-duration, 4000ms) ease-out forwards;
+}
+
+/* The find bar's current match (findMark in app.js). A textarea paints its selection only while it has the focus, and Enter in
+   the find box keeps the focus there, so the match is drawn as boxes BEHIND the text (z-index 1; the textarea is 2). The layer
+   sits exactly over the textarea and its inner box follows the scroll. It exists only while a match is shown from the bar. */
+.find-match-layer {
+  position: absolute;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.find-match-inner {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 0;
+}
+
+.find-match-rect {
+  position: absolute;
+  background: var(--accent-active-bg);
+  box-shadow: 0 0 0 1px var(--accent-hover);
+  border-radius: 2px;
+}
+
+#stat-tasks {
+  color: var(--text-main);
+  font-weight: 500;
+  gap: 4px;
+}
+
+#stat-tasks:hover::before {
+  background: var(--shade-40);
+}
+
+#stat-tasks.task-running {
+  color: var(--text-active);
+}
+#stat-tasks.task-running::before {
+  background: var(--accent-active-bg);
+  box-shadow: inset 0 0 0 1px var(--accent-hover, var(--accent-color));
+}
+
+.task-badge-spinner {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-hover);
+  animation: pulse-dot 1.8s infinite ease-in-out;
+}
+
+@keyframes pulse-dot {
+  0% { transform: scale(0.85); opacity: 0.6; }
+  50% { transform: scale(1.15); opacity: 1; }
+  100% { transform: scale(0.85); opacity: 0.6; }
+}
+
+.running-tasks-panel {
+  position: fixed;
+  right: 16px;
+  width: 380px;
+  max-width: calc(100vw - 32px);
+  max-height: 480px;
+  background: var(--bg-modal);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: var(--shadow-tasks);
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  font-family: inherit;
+}
+
+.running-tasks-panel.hidden {
+  display: none !important;
+}
+
+.tasks-panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  background: var(--bg-header);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.tasks-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.tasks-title-icon {
+  color: var(--accent-hover);
+  display: inline-flex;
+  align-items: center;
+}
+
+.tasks-active-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  background: var(--accent-active-bg);
+  color: var(--text-active);
+  font-size: 11px;
+  font-weight: 600;
+  border-radius: 4px;
+  border: 1px solid var(--accent-hover, var(--accent-color));
+}
+
+.tasks-panel-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.tasks-panel-body {
+  padding: 10px 12px;
+  overflow-y: auto;
+  max-height: 420px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tasks-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 12px;
+  color: var(--text-muted);
+  gap: 8px;
+  font-size: 12px;
+}
+
+.tasks-empty-icon {
+  font-size: 16px;
+  color: var(--accent-hover);
+}
+
+.tasks-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-top: 2px;
+  margin-bottom: 2px;
+  letter-spacing: 0.5px;
+}
+
+.task-card {
+  background: var(--bg-main);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.task-card-running {
+  border-left: 2px solid var(--accent-hover, var(--accent-color));
+  background: var(--accent-active-bg);
+}
+
+.task-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.task-agent-badge {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-active-bg);
+  color: var(--text-active);
+  border: 1px solid var(--accent-hover, var(--accent-color));
+  letter-spacing: 0.3px;
+  flex-shrink: 0;
+}
+
+.task-agent-badge.badge-dim {
+  background: var(--veil-05);
+  color: var(--text-muted);
+  border: 1px solid var(--border-color);
+}
+
+.task-instruction {
+  flex: 1;
+  font-weight: 500;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn-task-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  background: var(--rose-10);
+  border: 1px solid var(--rose-25);
+  color: var(--text-error);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s;
+  flex-shrink: 0;
+}
+
+.btn-task-cancel:hover {
+  background: var(--rose-20);
+  border-color: var(--rose-45);
+  color: var(--text-error-hover);
+}
+
+.task-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.task-card-log {
+  background: var(--bg-editor);
+  border-radius: 4px;
+  padding: 4px 6px;
+  max-height: 48px;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+}
+
+.task-log-text {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: pre-wrap;
+  word-break: break-all;
+  display: block;
+}
+
+.task-card-history {
+  opacity: 0.85;
+  border-left: 2px solid transparent;
+}
+
+.task-card-history.task-status-completed {
+  border-left-color: var(--ok-line);
+}
+
+.task-card-history.task-status-canceled {
+  border-left-color: var(--caution);
+}
+
+.task-card-history.task-status-failed {
+  border-left-color: var(--fail-line);
+}
+
+.task-status-pill {
+  font-size: 11px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.task-status-pill.task-status-completed {
+  background: var(--ok-bg);
+  color: var(--ok-text);
+}
+
+.task-status-pill.task-status-canceled {
+  background: var(--caution-15);
+  color: var(--caution);
+}
+
+.task-status-pill.task-status-failed {
+  background: var(--fail-bg);
+  color: var(--fail-text);
+}
+
+.task-card-error {
+  font-size: 11px;
+  color: var(--text-error);
+  margin-top: 2px;
+}
+
+/* ---- The sticky note (v2 P5: docs/design/panel-template.md, "The face of a panel") --------------------------------------------------------------
+   Every floating panel is a sticky note: the ask / rewrite bar and the command bar (.inline-prompt-bar), the command
+   palette and the notes search (.quick-pick-modal), the All tabs list, and the AI popover.
+   Position, width, the fade and the field's rules are those of v1.10.5 (they are above, in chrome.css and in js/panel_fade.js); only the face changed.
+   - The paper is the ::before layer, three backgrounds stacked: the adhesive strip on top (a 6px band, the accent at 35%), a light tint of the accent,
+     and --sheet under both. No color-mix(): the tint is rgb(var(--accent-rgb) / alpha), so a self-chosen accent colours the note by itself. On the ink
+     look it is a dark paper (--sheet is lighter than the page), never a bright one.
+   - The folded corner is cut from that paper layer only (clip-path on ::before) and the flap is ::after, a triangle of --note-flap (darker than the
+     paper on the paper look, lighter than it on ink, where a dark triangle on a dark paper would not be seen): the two lie in the square of --note-fold
+     at the bottom right. The note itself carries no clip-path, filter or backdrop-filter: a clip-path on it would clip its
+     shadow, and a filter would make the text grey-scale anti-aliased (and cost a repaint of the whole note). Its shadow is a plain box-shadow, static.
+   - padding-bottom: --note-fold keeps every child out of the band that holds the fold, so no row (a selected row's fill, a hint at the right edge)
+     is ever drawn into the notch.
+   - Focus: while focus is inside the note, the strip is solid accent (--note-tape-focus). That replaces the border that turned accent in v1.10.5.
+   Compatibility (macOS 10.15 = Safari 15.6 is the oldest engine): clip-path: polygon() with calc() is Chrome 55 / Safari 13.1, inset is Chrome 87 /
+   Safari 14.1, stacked backgrounds and rgb(r g b / a) with var() channels are older than both. */
+.inline-prompt-bar,
+.quick-pick-modal,
+.tab-list-panel,
+.status-ai-pop {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: var(--note-shadow);
+  padding-bottom: var(--note-fold);
+  isolation: isolate;
+}
+
+.inline-prompt-bar::before,
+.quick-pick-modal::before,
+.tab-list-panel::before,
+.status-ai-pop::before {
+  --note-strip: var(--note-tape);
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  box-sizing: border-box;
+  border: 1px solid var(--panel-line);
+  background:
+    linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
+    linear-gradient(var(--note-tint), var(--note-tint)),
+    var(--sheet);
+  background-origin: border-box;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - var(--note-fold)), calc(100% - var(--note-fold)) 100%, 0 100%);
+}
+
+.inline-prompt-bar:focus-within::before,
+.quick-pick-modal:focus-within::before,
+.tab-list-panel:focus-within::before,
+.status-ai-pop:focus-within::before {
+  --note-strip: var(--note-tape-focus);
+}
+
+.inline-prompt-bar::after,
+.quick-pick-modal::after,
+.tab-list-panel::after,
+.status-ai-pop::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: var(--note-fold);
+  height: var(--note-fold);
+  pointer-events: none;
+  background: linear-gradient(to bottom right, var(--note-flap) 50%, transparent 50%);
+}
+
+/* Opaque Sticky Notes in light bar mode (no backdrop-filter repaint cost; header & status-bar stay translucent) */
+body[data-bars="light"] .inline-prompt-bar::before,
+body[data-bars="light"] .quick-pick-modal::before,
+body[data-bars="light"] .tab-list-panel::before,
+body[data-bars="light"] .status-ai-pop::before {
+  background:
+    linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
+    linear-gradient(var(--note-tint), var(--note-tint)),
+    var(--sheet);
+  background-origin: border-box;
+}
+
+@supports ((-webkit-backdrop-filter: blur(1px)) or (backdrop-filter: blur(1px))) {
+  body[data-bars="glass"] .inline-prompt-bar,
+  body[data-bars="glass"] .quick-pick-modal,
+  body[data-bars="glass"] .tab-list-panel,
+  body[data-bars="glass"] .status-ai-pop {
+    -webkit-backdrop-filter: blur(8px) saturate(1.15);
+    backdrop-filter: blur(8px) saturate(1.15);
+  }
+
+  body[data-bars="glass"] .inline-prompt-bar::before,
+  body[data-bars="glass"] .quick-pick-modal::before,
+  body[data-bars="glass"] .tab-list-panel::before,
+  body[data-bars="glass"] .status-ai-pop::before {
+    background:
+      linear-gradient(var(--note-strip), var(--note-strip)) top / 100% 6px no-repeat,
+      linear-gradient(var(--note-tint), var(--note-tint)),
+      rgb(var(--sheet-rgb) / 0.62);
+  }
+}
+
+/* Draggable Sticky Notes (cursor and drag state) */
+.inline-prompt-bar,
+.quick-pick-modal,
+.tab-list-panel,
+#settings-modal .modal-header {
+  cursor: grab;
+}
+
+.inline-prompt-bar input,
+.quick-pick-modal input,
+.modal-card input,
+.modal-card textarea {
+  cursor: auto;
+}
+
+.inline-prompt-bar button:not(:disabled):not([aria-disabled="true"]),
+.inline-prompt-bar select:not(:disabled),
+.inline-prompt-bar a,
+.quick-pick-modal button:not(:disabled):not([aria-disabled="true"]),
+.quick-pick-modal select:not(:disabled),
+.quick-pick-modal a,
+.modal-card button:not(:disabled):not([aria-disabled="true"]),
+.modal-card select:not(:disabled),
+.modal-card a {
+  cursor: pointer;
+}
+
+.inline-prompt-bar button:disabled,
+.inline-prompt-bar button[aria-disabled="true"],
+.inline-prompt-bar select:disabled,
+.quick-pick-modal button:disabled,
+.quick-pick-modal button[aria-disabled="true"],
+.quick-pick-modal select:disabled,
+.modal-card button:disabled,
+.modal-card button[aria-disabled="true"],
+.modal-card select:disabled {
+  cursor: default;
+}
+
+body.is-panel-dragging,
+body.is-panel-dragging * {
+  cursor: grabbing !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+
+/* The notes that are modal (the palette, the notes search) dim the page less than a dialog does: a note is a quick
+   call, not a screen of its own. No blur: a blur over the whole window would cost a repaint of everything under it. */
+#quick-pick-modal,
+#scraps-search-modal {
+  background: var(--bg-scrim-note);
+}
+
+/* Forced colours (Windows high contrast): tints and shadows are not drawn, so the note is told from the page by a line and the focus by an outline. */
+@media (forced-colors: active) {
+  .inline-prompt-bar,
+  .quick-pick-modal,
+  .tab-list-panel,
+  .status-ai-pop {
+    background: Canvas;
+    border: 1px solid CanvasText;
+    box-shadow: none;
+    padding-bottom: 0;
+  }
+
+  .inline-prompt-bar::before,
+  .quick-pick-modal::before,
+  .tab-list-panel::before,
+  .status-ai-pop::before,
+  .inline-prompt-bar::after,
+  .quick-pick-modal::after,
+  .tab-list-panel::after,
+  .status-ai-pop::after {
+    display: none;
+  }
+
+  .inline-prompt-bar:focus-within,
+  .quick-pick-modal:focus-within,
+  .tab-list-panel:focus-within,
+  .status-ai-pop:focus-within {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .modal-card {
+    border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+}
+
+.btn-task-action {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--target-min);
+  min-height: var(--target-min);
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-tab);
+  color: var(--text-main);
+  font-size: 11px;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+
+.btn-task-action:hover {
+  border-color: var(--accent-color);
+  color: var(--accent-label);
+}
+
 /* ---- Help menu (the ? button) and About syki (js/about_dialog.js) ----
    The same measures and parts as the other dialogs (docs/design/settings-dialog.md): 560px wide, a 48px header, 36px rows, 28px buttons,
    section names in the bright accent over a rule, a filled main button and outlined or pale secondary ones. The body scrolls; the

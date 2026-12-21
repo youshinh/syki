@@ -16,8 +16,10 @@ const Appearance = globalThis.Appearance;
 
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
+const previewCss = readFileSync(path.join(repoRoot, 'frontend/css/preview.css'), 'utf8');
 const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
+const agentCss = readFileSync(path.join(repoRoot, 'frontend/css/agent.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
 const indexHtml = readFileSync(path.join(repoRoot, 'frontend/index.html'), 'utf8');
 const appJs = readFileSync(path.join(repoRoot, 'frontend/js/app.js'), 'utf8');
@@ -125,12 +127,14 @@ const imageDrawCssLines = [...imageDrawCssBlockMatch[1].matchAll(/'((?:\\'|[^'])
 assert.ok(imageDrawCssLines.length > 0, 'frontend/js/image_draw.js injectStyles() must contain CSS rules');
 const imageDrawCss = imageDrawCssLines.join('\n');
 
-// 1. Guardrail: no color-mix() in tokens.css, chrome.css, modals.css, panels.css, style.css, or image_draw.js (Safari 15.6 compat).
+// 1. Guardrail: no color-mix() in tokens.css, chrome.css, preview.css, modals.css, panels.css, agent.css, style.css, or image_draw.js (Safari 15.6 compat).
 for (const [name, content] of [
   ['tokens.css', tokensCss],
   ['chrome.css', chromeCss],
+  ['preview.css', previewCss],
   ['modals.css', modalsCss],
   ['panels.css', panelsCss],
+  ['agent.css', agentCss],
   ['style.css', styleCss],
   ['image_draw.js', imageDrawCss],
 ]) {
@@ -163,55 +167,55 @@ assert.ok(
   'modals.css must set .section-status-badge.is-off color to var(--text-soft)',
 );
 assert.ok(
-  /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(styleCss)),
-  'style.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
+  /\.btn-primary:hover\s*\{[^}]*background:\s*var\(--accent-hover\)[^}]*color:\s*var\(--text-on-accent-hover\)/s.test(stripComments(modalsCss)),
+  'modals.css must pair .btn-primary:hover background with var(--text-on-accent-hover)',
 );
 assert.ok(
   /\.menu-item:hover\s+\.shortcut\s*,\s*\.menu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
   'style.css must set .menu-item:hover/.menu-item:focus-visible .shortcut color to var(--text-active)',
 );
 assert.ok(
-  /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
-  'style.css must set .submenu-item:hover/.submenu-item:focus-visible .shortcut color to var(--text-active)',
+  /\.submenu-item:hover\s+\.shortcut\s*,\s*\.submenu-item:focus-visible\s+\.shortcut\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
+  'panels.css must set .submenu-item:hover/.submenu-item:focus-visible .shortcut color to var(--text-active)',
 );
 assert.ok(
-  /\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(styleCss)),
-  'style.css must set .quick-pick-item:hover/.quick-pick-item.active .quick-pick-item-desc color to var(--text-soft)',
+  /\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-soft\)/s.test(stripComments(panelsCss)),
+  'panels.css must set .quick-pick-item:hover/.quick-pick-item.active .quick-pick-item-desc color to var(--text-soft)',
 );
 assert.ok(
-  /body\.high-contrast\s+\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*body\.high-contrast\s+\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
-  'style.css must boost active/hovered .quick-pick-item-desc to var(--text-active) under body.high-contrast',
+  /body\.high-contrast\s+\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*body\.high-contrast\s+\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
+  'panels.css must boost active/hovered .quick-pick-item-desc to var(--text-active) under body.high-contrast',
 );
 assert.ok(
-  /@media\s*\(prefers-contrast:\s*more\)\s*\{[^}]*\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(styleCss)),
-  'style.css must boost active/hovered .quick-pick-item-desc to var(--text-active) under @media (prefers-contrast: more)',
+  /@media\s*\(prefers-contrast:\s*more\)\s*\{[^}]*\.quick-pick-item:hover\s+\.quick-pick-item-desc\s*,\s*\.quick-pick-item\.active\s+\.quick-pick-item-desc\s*\{[^}]*color:\s*var\(--text-active\)/s.test(stripComments(panelsCss)),
+  'panels.css must boost active/hovered .quick-pick-item-desc to var(--text-active) under @media (prefers-contrast: more)',
 );
 
 // 2a. Guardrail: sticky-note floating sheets stay opaque in default data-bars="light" with hairline border,
 // no backdrop-filter in light mode, and preserved frosted blur in data-bars="glass".
-const stickySheetBaseRule = /\.inline-prompt-bar::before\s*,\s*\.quick-pick-modal::before\s*,\s*\.tab-list-panel::before\s*,\s*\.status-ai-pop::before\s*\{([^}]*)\}/s.exec(stripComments(styleCss));
-assert.ok(stickySheetBaseRule, 'style.css must define shared sticky-note ::before sheet rule');
+const stickySheetBaseRule = /\.inline-prompt-bar::before\s*,\s*\.quick-pick-modal::before\s*,\s*\.tab-list-panel::before\s*,\s*\.status-ai-pop::before\s*\{([^}]*)\}/s.exec(stripComments(panelsCss));
+assert.ok(stickySheetBaseRule, 'panels.css must define shared sticky-note ::before sheet rule');
 assert.ok(
   /border:\s*1px\s+solid\s+var\(--panel-line\)/.test(stickySheetBaseRule[1]),
   'sticky-note ::before sheet rule must include 1px solid var(--panel-line) border separation',
 );
-const lightOverlayRule = /body\[data-bars="light"\]\s+\.inline-prompt-bar::before\s*,\s*body\[data-bars="light"\]\s+\.quick-pick-modal::before\s*,\s*body\[data-bars="light"\]\s+\.tab-list-panel::before\s*,\s*body\[data-bars="light"\]\s+\.status-ai-pop::before\s*\{([^}]*)\}/s.exec(stripComments(styleCss));
-assert.ok(lightOverlayRule, 'style.css must define shared body[data-bars="light"] sticky-note ::before rule');
+const lightOverlayRule = /body\[data-bars="light"\]\s+\.inline-prompt-bar::before\s*,\s*body\[data-bars="light"\]\s+\.quick-pick-modal::before\s*,\s*body\[data-bars="light"\]\s+\.tab-list-panel::before\s*,\s*body\[data-bars="light"\]\s+\.status-ai-pop::before\s*\{([^}]*)\}/s.exec(stripComments(panelsCss));
+assert.ok(lightOverlayRule, 'panels.css must define shared body[data-bars="light"] sticky-note ::before rule');
 assert.ok(
   /var\(--sheet\)/.test(lightOverlayRule[1]) &&
     !/rgb\(\s*var\(--sheet-rgb\)\s*\//.test(lightOverlayRule[1]),
   'body[data-bars="light"] floating sheets must use opaque var(--sheet) instead of translucent rgb(var(--sheet-rgb) / ...)',
 );
 assert.ok(
-  !/body\[data-bars="light"\][^{]*\.(?:inline-prompt-bar|quick-pick-modal|tab-list-panel|status-ai-pop)[^{]*\{[^}]*backdrop-filter/s.test(stripComments(styleCss)),
+  !/body\[data-bars="light"\][^{]*\.(?:inline-prompt-bar|quick-pick-modal|tab-list-panel|status-ai-pop)[^{]*\{[^}]*backdrop-filter/s.test(stripComments(panelsCss)),
   'body[data-bars="light"] floating sheets must not use backdrop-filter',
 );
 assert.ok(
-  /body\[data-bars="glass"\]\s+\.inline-prompt-bar\s*,\s*body\[data-bars="glass"\]\s+\.quick-pick-modal\s*,\s*body\[data-bars="glass"\]\s+\.tab-list-panel\s*,\s*body\[data-bars="glass"\]\s+\.status-ai-pop\s*\{[^}]*backdrop-filter:\s*blur\(8px\)\s+saturate\(1\.15\)/s.test(stripComments(styleCss)),
+  /body\[data-bars="glass"\]\s+\.inline-prompt-bar\s*,\s*body\[data-bars="glass"\]\s+\.quick-pick-modal\s*,\s*body\[data-bars="glass"\]\s+\.tab-list-panel\s*,\s*body\[data-bars="glass"\]\s+\.status-ai-pop\s*\{[^}]*backdrop-filter:\s*blur\(8px\)\s+saturate\(1\.15\)/s.test(stripComments(panelsCss)),
   'body[data-bars="glass"] floating sheets must preserve backdrop-filter: blur(8px) saturate(1.15)',
 );
 assert.ok(
-  /body\[data-bars="glass"\]\s+\.inline-prompt-bar::before\s*,\s*body\[data-bars="glass"\]\s+\.quick-pick-modal::before\s*,\s*body\[data-bars="glass"\]\s+\.tab-list-panel::before\s*,\s*body\[data-bars="glass"\]\s+\.status-ai-pop::before\s*\{[^}]*rgb\(var\(--sheet-rgb\)\s*\/\s*0\.62\)/s.test(stripComments(styleCss)),
+  /body\[data-bars="glass"\]\s+\.inline-prompt-bar::before\s*,\s*body\[data-bars="glass"\]\s+\.quick-pick-modal::before\s*,\s*body\[data-bars="glass"\]\s+\.tab-list-panel::before\s*,\s*body\[data-bars="glass"\]\s+\.status-ai-pop::before\s*\{[^}]*rgb\(var\(--sheet-rgb\)\s*\/\s*0\.62\)/s.test(stripComments(panelsCss)),
   'body[data-bars="glass"] floating sheets must preserve rgb(var(--sheet-rgb) / 0.62)',
 );
 
@@ -224,8 +228,11 @@ assert.ok(
 // 2b. Guardrail: unified --focus-ring outlines and restored split-pane focus bar (SC 2.4.7 & SC 1.4.11).
 const cleanTokensCss = stripComments(tokensCss);
 const cleanChromeCss = stripComments(chromeCss);
+const cleanPreviewCss = stripComments(previewCss);
 const cleanModalsCss = stripComments(modalsCss);
+const cleanAgentCss = stripComments(agentCss);
 const cleanStyleCss = stripComments(styleCss);
+const cleanAllFeatureCss = [cleanStyleCss, cleanPreviewCss, cleanPanelsCss, cleanModalsCss, cleanAgentCss].join('\n');
 
 assert.ok(
   /--pane-focus:\s*var\(--focus-ring\)/.test(cleanTokensCss),
@@ -251,7 +258,7 @@ for (const [label, selRe] of [
   ['#settings-modal .form-group input:focus', /#settings-modal\s+\.form-group\s+input:focus[^{]*\{[^}]*outline:\s*none/s],
   ['.overflow-menu-item:focus-visible', /\.overflow-menu-item:focus(?:-visible)?[^{]*\{[^}]*outline:\s*none/s],
 ]) {
-  assert.ok(!selRe.test(cleanStyleCss), `style.css must not suppress focus outline with outline: none on ${label}`);
+  assert.ok(!selRe.test(cleanAllFeatureCss), `feature CSS must not suppress focus outline with outline: none on ${label}`);
 }
 
 function assertNoAccentFocusTokens(name, cleanCss) {
@@ -275,8 +282,10 @@ function assertNoAccentFocusTokens(name, cleanCss) {
 
 for (const [name, clean] of [
   ['chrome.css', cleanChromeCss],
+  ['preview.css', cleanPreviewCss],
   ['modals.css', cleanModalsCss],
   ['panels.css', cleanPanelsCss],
+  ['agent.css', cleanAgentCss],
   ['style.css', cleanStyleCss],
   ['image_draw.js', stripComments(imageDrawCss)],
 ]) {
@@ -308,7 +317,7 @@ for (const [label, re] of [
   ['.accent-swatch:focus-visible', /\.accent-swatch:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
   ['button.inline-prompt-badge:focus-visible', /button\.inline-prompt-badge:focus-visible\s*\{[^}]*outline:\s*2px\s+solid\s+var\(--focus-ring\)/s],
 ]) {
-  assert.ok(re.test(cleanStyleCss), `style.css must style ${label} with 2px solid var(--focus-ring)`);
+  assert.ok(re.test(cleanAllFeatureCss), `feature CSS must style ${label} with 2px solid var(--focus-ring)`);
 }
 assert.ok(
   !/#cfg-settings-search:focus\s*\{[^}]*outline:\s*none/s.test(cleanModalsCss),
@@ -447,15 +456,15 @@ for (const tok of ['--sheet', '--text-main', '--border-color', '--shadow-popover
   );
 }
 
-const encodingPopRule = /\.encoding-popover\s*\{([^}]*)\}/s.exec(cleanStyleCss);
-assert.ok(encodingPopRule, 'style.css must define .encoding-popover rule');
+const encodingPopRule = /\.encoding-popover\s*\{([^}]*)\}/s.exec(cleanPanelsCss);
+assert.ok(encodingPopRule, 'panels.css must define .encoding-popover rule');
 assert.ok(
   /box-shadow:\s*var\(--shadow-popover\)/.test(encodingPopRule[1]),
-  'style.css .encoding-popover must use box-shadow: var(--shadow-popover)',
+  'panels.css .encoding-popover must use box-shadow: var(--shadow-popover)',
 );
 assert.ok(
   !/box-shadow:[^;]*rgba\(/i.test(encodingPopRule[1]),
-  'style.css .encoding-popover must not hardcode an rgba() box-shadow literal',
+  'panels.css .encoding-popover must not hardcode an rgba() box-shadow literal',
 );
 
 const definedTokens = new Set([...cleanTokensCss.matchAll(/(--[a-z0-9-]+)\s*:/gi)].map((m) => m[1]));
@@ -503,8 +512,10 @@ function checkColorVarsInDecls(label, declBlock, localDefined = new Set()) {
 for (const [name, content] of [
   ['tokens.css', tokensCss],
   ['chrome.css', chromeCss],
+  ['preview.css', previewCss],
   ['modals.css', modalsCss],
   ['panels.css', panelsCss],
+  ['agent.css', agentCss],
   ['style.css', styleCss],
   ['image_draw.js', imageDrawCss],
 ]) {
@@ -563,8 +574,10 @@ assert.ok(
 // 2f. Guardrail: no raw hex color literals and no foreground color: var(--accent-color) outside tokens.css.
 for (const [name, clean] of [
   ['chrome.css', cleanChromeCss],
+  ['preview.css', cleanPreviewCss],
   ['modals.css', cleanModalsCss],
   ['panels.css', cleanPanelsCss],
+  ['agent.css', cleanAgentCss],
   ['style.css', cleanStyleCss],
 ]) {
   for (const m of clean.matchAll(/\{([^{}]+)\}/g)) {
@@ -589,11 +602,11 @@ for (const [name, clean] of [
 
 // 2g. Guardrail: remapped foreground badges, hover/active icons, links, and Mermaid gray tokens.
 for (const [label, css, re] of [
-  ['.pty-loop-badge', cleanStyleCss, /\.pty-loop-badge\s*\{[^}]*color:\s*var\(--accent-label\)/s],
-  ['.diagram-status-badge.is-installed', cleanStyleCss, /\.diagram-status-badge\.is-installed\s*\{[^}]*color:\s*var\(--accent-label\)/s],
-  ['.btn-task-action:hover', cleanStyleCss, /\.btn-task-action:hover\s*\{[^}]*color:\s*var\(--accent-label\)/s],
-  ['#btn-pty-loop-stop.stop-pending', cleanStyleCss, /#btn-pty-loop-stop\.stop-pending\s*\{[^}]*color:\s*var\(--text-active\)/s],
-  ['.tab-loop-badge', cleanStyleCss, /\.tab-loop-badge\s*\{[^}]*color:\s*var\(--text-active\)/s],
+  ['.pty-loop-badge', cleanAgentCss, /\.pty-loop-badge\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.diagram-status-badge.is-installed', cleanPreviewCss, /\.diagram-status-badge\.is-installed\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['.btn-task-action:hover', cleanPanelsCss, /\.btn-task-action:hover\s*\{[^}]*color:\s*var\(--accent-label\)/s],
+  ['#btn-pty-loop-stop.stop-pending', cleanAgentCss, /#btn-pty-loop-stop\.stop-pending\s*\{[^}]*color:\s*var\(--text-active\)/s],
+  ['.tab-loop-badge', cleanAgentCss, /\.tab-loop-badge\s*\{[^}]*color:\s*var\(--text-active\)/s],
   ['.immersive-exit:hover', cleanPanelsCss, /\.immersive-exit:hover\s*\{[^}]*color:\s*var\(--accent-label\)/s],
   ['.voice-recovery-icon', cleanPanelsCss, /\.voice-recovery-icon\s*\{[^}]*color:\s*var\(--accent-label\)/s],
   ['.drop-zone.is-hot .drop-zone-icon', cleanModalsCss, /\.drop-zone\.is-hot\s+\.drop-zone-icon\s*\{[^}]*color:\s*var\(--accent-label\)/s],
@@ -604,7 +617,7 @@ for (const [label, css, re] of [
   ['.ai-activity-status.is-ok', cleanModalsCss, /\.ai-activity-status\.is-ok\s*\{[^}]*color:\s*var\(--text-ok\)/s],
   ['.ai-activity-status.is-error', cleanModalsCss, /\.ai-activity-status\.is-error\s*\{[^}]*color:\s*var\(--text-danger-badge\)/s],
   ['.markdown-body a & #settings-modal a', cleanStyleCss, /\.markdown-body\s+a\s*,\s*#settings-modal\s+a\s*\{[^}]*color:\s*var\(--accent-label\)/s],
-  ['body.look-paper .markdown-body a', cleanStyleCss, /body\.look-paper\s+\.markdown-body\s+a\s*\{[^}]*color:\s*var\(--accent-hover\)/s],
+  ['body.look-paper .markdown-body a', cleanPreviewCss, /body\.look-paper\s+\.markdown-body\s+a\s*\{[^}]*color:\s*var\(--accent-hover\)/s],
 ]) {
   assert.ok(re.test(css), `CSS guardrail failed for ${label}`);
 }
@@ -635,7 +648,7 @@ for (const tok of [
   '--text-mermaid-gray-header',
 ]) {
   assert.ok(definedTokens.has(tok), `tokens.css must define ${tok}`);
-  assert.ok(cleanStyleCss.includes(`var(${tok})`), `style.css must reference var(${tok})`);
+  assert.ok(cleanAllFeatureCss.includes(`var(${tok})`), `feature CSS must reference var(${tok})`);
 }
 
 for (const { name, content } of [{ name: 'index.html', content: indexHtml }, ...partialFiles]) {

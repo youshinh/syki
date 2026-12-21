@@ -12,8 +12,10 @@ const repoRoot = path.resolve(__dirname, '..');
 const tokensCss = readFileSync(path.join(repoRoot, 'frontend/css/tokens.css'), 'utf8');
 const chromeCss = readFileSync(path.join(repoRoot, 'frontend/css/chrome.css'), 'utf8');
 const styleCss = readFileSync(path.join(repoRoot, 'frontend/css/style.css'), 'utf8');
+const previewCss = readFileSync(path.join(repoRoot, 'frontend/css/preview.css'), 'utf8');
 const panelsCss = readFileSync(path.join(repoRoot, 'frontend/css/panels.css'), 'utf8');
 const modalsCss = readFileSync(path.join(repoRoot, 'frontend/css/modals.css'), 'utf8');
+const agentCss = readFileSync(path.join(repoRoot, 'frontend/css/agent.css'), 'utf8');
 
 function stripComments(css) {
   return css.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -22,16 +24,21 @@ function stripComments(css) {
 const cleanTokens = stripComments(tokensCss);
 const cleanChrome = stripComments(chromeCss);
 const cleanStyle = stripComments(styleCss);
+const cleanPreview = stripComments(previewCss);
 const cleanPanels = stripComments(panelsCss);
 const cleanModals = stripComments(modalsCss);
+const cleanAgent = stripComments(agentCss);
+const cleanAllFeature = [cleanStyle, cleanPreview, cleanPanels, cleanModals, cleanAgent].join('\n');
 
 // 1. Safari 15.6 / macOS 10.15 compatibility guardrails (no @container, :has(), color-mix())
 for (const [name, content] of [
   ['tokens.css', cleanTokens],
   ['chrome.css', cleanChrome],
   ['style.css', cleanStyle],
+  ['preview.css', cleanPreview],
   ['panels.css', cleanPanels],
   ['modals.css', cleanModals],
+  ['agent.css', cleanAgent],
 ]) {
   assert.ok(!/@container\b/i.test(content), `${name} must not use @container (Safari 15.6 compat)`);
   assert.ok(!/:has\(/i.test(content), `${name} must not use :has() (Safari 15.6 compat)`);
@@ -74,7 +81,7 @@ assert.match(
 
 // 4. Settings .hint-toggle and switch checkboxes meet 24px minimum via --target-min
 assert.match(
-  cleanStyle,
+  cleanModals,
   /\.hint-toggle\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)/s,
   '.hint-toggle must size to var(--target-min) x var(--target-min)'
 );
@@ -95,7 +102,7 @@ assert.ok(
   '.btn-task-action must not clamp height to 20px'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /\.btn-task-action\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
   '.btn-task-action must set min-width and min-height to var(--target-min)'
 );
@@ -116,7 +123,7 @@ assert.ok(
   '.tab-item .tab-close::before pseudo-element must be removed now that native box meets --target-min'
 );
 assert.match(
-  cleanStyle,
+  cleanPreview,
   /\.preview-print-btn\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*width:\s*28px[^}]*min-height:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)/s,
   '.preview-print-btn must size to 28px x var(--target-min) with min-width and min-height set to var(--target-min)'
 );
@@ -148,14 +155,14 @@ assert.match(
   'chrome.css must allow #status-bar height: auto below 520px'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.find-replace-bar\s*\{[^}]*left:\s*8px[^}]*right:\s*8px[^}]*max-width:\s*calc\(100%\s*-\s*16px\)/s,
-  'style.css must constrain .find-replace-bar within the viewport below 520px'
+  'panels.css must constrain .find-replace-bar within the viewport below 520px'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.find-row,\s*\.replace-row\s*\{[^}]*flex-wrap:\s*wrap/s,
-  'style.css must wrap .find-row and .replace-row below 520px'
+  'panels.css must wrap .find-row and .replace-row below 520px'
 );
 
 // 7. Responsive overflow menus, floating toast, narrow #header-title, and stacked .ai-tier-tabs
@@ -187,14 +194,14 @@ assert.match(
 
 // 8. Settings modal narrow-viewport reflow (WCAG 2.2 SC 1.4.10): shared wrapping input rows, wrapped .settings-tabs, stacked .form-row
 assert.match(
-  cleanStyle,
+  cleanModals,
   /\.font-row,\s*\.settings-input-row\s*\{[^}]*display:\s*flex[^}]*flex-wrap:\s*wrap/s,
-  'style.css must define shared flex-wrap: wrap rules on .font-row and .settings-input-row'
+  'modals.css must define shared flex-wrap: wrap rules on .font-row and .settings-input-row'
 );
 assert.match(
-  cleanStyle,
+  cleanModals,
   /\.font-row\s+input,\s*\.settings-input-row\s+input\[type="text"\],\s*\.settings-input-row\s+input\[type="password"\]\s*\{[^}]*flex:\s*1\s+1\s+140px[^}]*min-width:\s*0/s,
-  'style.css must set flex: 1 1 140px and min-width: 0 on .font-row and .settings-input-row inputs'
+  'modals.css must set flex: 1 1 140px and min-width: 0 on .font-row and .settings-input-row inputs'
 );
 assert.match(
   cleanModals,
@@ -258,32 +265,32 @@ assert.match(
 
 // 12. Shared quick-pick / scraps-search modal header reflow (WCAG 2.2 SC 1.4.10 / C31)
 assert.ok(
-  !/\.quick-pick-input-wrap\s*\{[^}]*(?<!min-)height:\s*44px/s.test(cleanStyle),
+  !/\.quick-pick-input-wrap\s*\{[^}]*(?<!min-)height:\s*44px/s.test(cleanPanels),
   '.quick-pick-input-wrap must not clamp height to a fixed 44px'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /\.quick-pick-input-wrap\s*\{[^}]*min-height:\s*44px[^}]*flex-wrap:\s*wrap/s,
-  'style.css must set min-height: 44px and flex-wrap: wrap on .quick-pick-input-wrap'
+  'panels.css must set min-height: 44px and flex-wrap: wrap on .quick-pick-input-wrap'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /\.quick-pick-input\s*\{[^}]*flex:\s*1\s+1\s+140px[^}]*min-width:\s*0[^}]*min-height:\s*var\(--target-min\)/s,
-  'style.css must set flex: 1 1 140px, min-width: 0, and min-height: var(--target-min) on .quick-pick-input'
+  'panels.css must set flex: 1 1 140px, min-width: 0, and min-height: var(--target-min) on .quick-pick-input'
 );
 assert.ok(
-  !/\.scraps-mode\s*\{[^}]*(?<!min-)height:\s*24px/s.test(cleanStyle),
+  !/\.scraps-mode\s*\{[^}]*(?<!min-)height:\s*24px/s.test(cleanModals),
   '.scraps-mode must not clamp height to a fixed 24px'
 );
 assert.match(
-  cleanStyle,
+  cleanModals,
   /\.scraps-mode\s*\{[^}]*min-height:\s*var\(--target-min\)[^}]*max-width:\s*100%/s,
-  'style.css must set min-height: var(--target-min) and max-width: 100% on .scraps-mode'
+  'modals.css must set min-height: var(--target-min) and max-width: 100% on .scraps-mode'
 );
 assert.match(
-  cleanStyle,
+  cleanModals,
   /@media\s*\(max-width:\s*520px\)\s*\{[\s\S]*?\.scraps-mode\s*\{[^}]*flex-wrap:\s*wrap/s,
-  'style.css must allow .scraps-mode to wrap below 520px'
+  'modals.css must allow .scraps-mode to wrap below 520px'
 );
 
 // 13. Voice inline banner and recovery bar narrow-viewport reflow (WCAG 2.2 SC 1.4.10 / C31 / C32)
@@ -337,20 +344,20 @@ assert.match(
   '#stat-recording .rec-split and .rec-stop must define visible focus-visible outlines'
 );
 assert.ok(
-  !/\.plugin-status-pill\s*\{[^}]*border:\s*1px/s.test(cleanStyle),
+  !/\.plugin-status-pill\s*\{[^}]*border:\s*1px/s.test(cleanPanels),
   '.plugin-status-pill must not use a 1px border that shrinks inner child height below var(--target-min)'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /\.plugin-status-pill\s*\{[^}]*height:\s*var\(--target-min\)[^}]*box-shadow:\s*inset\s+0\s+0\s+0\s+1px/s,
   '.plugin-status-pill must preserve var(--target-min) inner height using an inset box-shadow border'
 );
 assert.ok(
-  !/\.plugin-status-dismiss-btn\s*\{[^}]*width:\s*22px/s.test(cleanStyle),
+  !/\.plugin-status-dismiss-btn\s*\{[^}]*width:\s*22px/s.test(cleanPanels),
   '.plugin-status-dismiss-btn must not clamp width to 22px'
 );
 assert.match(
-  cleanStyle,
+  cleanPanels,
   /\.plugin-status-dismiss-btn\s*\{[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
   '.plugin-status-dismiss-btn must set min-width and min-height to var(--target-min)'
 );
@@ -430,11 +437,11 @@ assert.match(
 
 // 17. PII settings dictionary remove button and confirm preview toggle target sizes (WCAG 2.2 SC 2.5.8 / C42)
 assert.ok(
-  !/\.pii-dict-item-remove\s*\{[^}]*(?:width:\s*18px|height:\s*18px)/s.test(cleanStyle),
+  !/\.pii-dict-item-remove\s*\{[^}]*(?:width:\s*18px|height:\s*18px)/s.test(cleanModals),
   '.pii-dict-item-remove must not clamp width or height to 18px'
 );
 assert.match(
-  cleanStyle,
+  cleanModals,
   /\.pii-dict-item-remove\s*\{[^}]*width:\s*var\(--target-min\)[^}]*height:\s*var\(--target-min\)[^}]*min-width:\s*var\(--target-min\)[^}]*min-height:\s*var\(--target-min\)/s,
   '.pii-dict-item-remove must set width, height, min-width, and min-height to var(--target-min)'
 );
