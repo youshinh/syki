@@ -72,6 +72,13 @@ use crate::host_lifecycle::{
     TRAY_CMD_EXIT, TRAY_CMD_QUICK_CAPTURE, TRAY_CMD_SHOW, WM_TRAY_ICON,
 };
 use crate::rpc_dispatch::{classify_rpc_lane, EventSender, RpcLane};
+use crate::ui_locale::UiLocale;
+
+fn resolve_tray_menu_locale(data_dir: Option<&std::path::Path>) -> UiLocale {
+    data_dir
+        .map(UiLocale::load_from_data_dir)
+        .unwrap_or(UiLocale::Ja)
+}
 
 const WM_APP_PUSH_EVENT: u32 = WM_APP + 1;
 const WM_APP_ACTIVATE: u32 = WM_APP + 2;
@@ -5230,7 +5237,17 @@ extern "system" fn host_wnd_proc(
             if kind == WM_LBUTTONUP || kind == WM_LBUTTONDBLCLK {
                 let _ = unsafe { PostMessageW(Some(hwnd), WM_APP_ACTIVATE, WPARAM(0), LPARAM(0)) };
             } else if kind == WM_RBUTTONUP {
-                match show_tray_menu(hwnd) {
+                let locale = {
+                    let ptr =
+                        unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
+                    let data_dir = if !ptr.is_null() {
+                        Some(unsafe { &*ptr }.data_dir.as_path())
+                    } else {
+                        None
+                    };
+                    resolve_tray_menu_locale(data_dir)
+                };
+                match show_tray_menu(hwnd, locale) {
                     Some(TRAY_CMD_SHOW) => {
                         let _ = unsafe {
                             PostMessageW(Some(hwnd), WM_APP_ACTIVATE, WPARAM(0), LPARAM(0))
@@ -10021,5 +10038,27 @@ mod tests {
         reap_local_ai_sidecars_on_hide();
         assert_eq!(ghost.status(), (false, 0));
         assert_eq!(lite.status(), (false, 0));
+    }
+
+    #[test]
+    fn resolve_tray_menu_locale_defaults_to_ja_and_follows_config() {
+        assert_eq!(resolve_tray_menu_locale(None), UiLocale::Ja);
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("syki-tray-locale-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert_eq!(resolve_tray_menu_locale(Some(dir.as_path())), UiLocale::Ja);
+
+        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"en"}}"#).unwrap();
+        assert_eq!(resolve_tray_menu_locale(Some(dir.as_path())), UiLocale::En);
+
+        std::fs::write(dir.join("config.json"), r#"{"general":{"language":"ja"}}"#).unwrap();
+        assert_eq!(resolve_tray_menu_locale(Some(dir.as_path())), UiLocale::Ja);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
