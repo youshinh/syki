@@ -1480,11 +1480,15 @@
   }
 
   function loadStylesheet(href, before) {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
       link.href = href;
-      link.onload = link.onerror = resolve;
+      link.onload = () => resolve();
+      link.onerror = (err) => {
+        if (link.parentNode) link.parentNode.removeChild(link);
+        reject(err || new Error(`Failed to load stylesheet: ${href}`));
+      };
       if (before && before.parentNode === document.head) document.head.insertBefore(link, before);
       else document.head.appendChild(link);
     });
@@ -1494,13 +1498,18 @@
   function ensureDeferredBootCss() {
     const cssUrl = typeof window !== 'undefined' ? window.__bootDeferredCSS : '';
     if (!cssUrl || window.__bootDeferredCSSLoaded) return Promise.resolve();
-    if (!deferredBootCssPromise) {
-      window.__bootDeferredCSSLoaded = true;
-      deferredBootCssPromise = loadStylesheet(
-        cssUrl,
-        document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css')
-      );
-    }
+    if (deferredBootCssPromise) return deferredBootCssPromise;
+    deferredBootCssPromise = loadStylesheet(
+      cssUrl,
+      document.getElementById('syki-chrome-css') || document.getElementById('syki-user-css')
+    )
+      .then(() => {
+        window.__bootDeferredCSSLoaded = true;
+      })
+      .catch((err) => {
+        deferredBootCssPromise = null;
+        throw err;
+      });
     return deferredBootCssPromise;
   }
 
@@ -21236,7 +21245,7 @@ OUTPUT FORMAT:
     window.__bootDeferredLoading = true;
     const inject = () => {
       if (typeof document === 'undefined' || !document.head) return;
-      ensureDeferredBootCss();
+      ensureDeferredBootCss().catch(() => {});
       ensureDeferredBootScripts().catch(() => {});
     };
     setTimeout(inject, Math.max(BOOT_POLICY.deferredScriptDelayMs, 3000));
