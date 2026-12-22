@@ -21,13 +21,8 @@ pub const LITE_HF_REPO_BASE: &str = "https://huggingface.co/youshinh/syki-lite/r
 
 pub const LITE_V6_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q4_K_M.gguf";
 pub const LITE_V6_MODEL_SHA256: &str =
-    "b35bc3008c1790eb1350c869cb016cfd0cb55c9ea0504eb51f2c662e5fe3bd02";
+    "73b03332c4c817ac259d8684b327f000e26b1468eb2bc8a0eeb1854e7901465e";
 pub const LITE_V6_MODEL_SIZE: u64 = 1_285_207_712;
-
-pub const LITE_V6_Q5_MODEL_FILE: &str = "syki-lite-qwen35-2b-edama-Q5_K_M.gguf";
-pub const LITE_V6_Q5_MODEL_SHA256: &str =
-    "165424a6104e1668dcc2f69e950e29e5068997e6a0cdac385ad265697fd93436";
-pub const LITE_V6_Q5_MODEL_SIZE: u64 = 1_416_689_312;
 
 pub const LITE_V5_MODEL_FILE: &str = "syki-lite-v5-qwen3-Q4_K_M.gguf";
 pub const LITE_V5_MODEL_SHA256: &str =
@@ -112,16 +107,9 @@ pub fn model_filename_candidates(model: &str) -> Vec<String> {
     if lower.contains("diagram") {
         return vec![DIAGRAM_MODEL_FILE.to_string()];
     }
-    if lower.contains("v6") && (lower.contains("q5") || lower.contains("q5_k_m")) {
-        return vec![
-            LITE_V6_Q5_MODEL_FILE.to_string(),
-            LITE_V6_MODEL_FILE.to_string(),
-        ];
-    }
     if lower.contains("v6") {
         return vec![
             LITE_V6_MODEL_FILE.to_string(),
-            LITE_V6_Q5_MODEL_FILE.to_string(),
             LITE_V5_MODEL_FILE.to_string(),
         ];
     }
@@ -319,12 +307,8 @@ pub fn get_lite_status(data_dir: Option<&Path>) -> Value {
             Some("syki-lite-v5-qwen3-Q4_K_M.gguf" | "syki-lite-v5-Q4_K_M.gguf")
         )
     });
-    let v6_path = resolve_lite_model_path("syki-lite-v6", data_dir).filter(|p| {
-        matches!(
-            p.file_name().and_then(|n| n.to_str()),
-            Some(f) if f == LITE_V6_MODEL_FILE || f == LITE_V6_Q5_MODEL_FILE
-        )
-    });
+    let v6_path = resolve_lite_model_path("syki-lite-v6", data_dir)
+        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(LITE_V6_MODEL_FILE));
     let diagram_path = resolve_lite_model_path("syki-diagram", data_dir)
         .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some(DIAGRAM_MODEL_FILE));
     let (lite_running, _lite_port) = LITE_SIDECAR.status();
@@ -377,7 +361,6 @@ pub fn remove_lite(data_dir: &Path) -> Result<(), String> {
     let models_dir = data_dir.join("models");
     for filename in [
         LITE_V6_MODEL_FILE,
-        LITE_V6_Q5_MODEL_FILE,
         LITE_V5_MODEL_FILE,
         "syki-lite-v5-Q4_K_M.gguf",
         LITE_V4_MODEL_FILE,
@@ -401,13 +384,6 @@ pub fn resolve_download_spec(model: &str) -> LiteModelDownloadSpec {
             filename: DIAGRAM_MODEL_FILE,
             sha256: DIAGRAM_MODEL_SHA256,
             expected_size: DIAGRAM_MODEL_SIZE,
-        }
-    } else if lower.contains("v6") && (lower.contains("q5") || lower.contains("q5_k_m")) {
-        LiteModelDownloadSpec {
-            repo_base: LITE_HF_REPO_BASE,
-            filename: LITE_V6_Q5_MODEL_FILE,
-            sha256: LITE_V6_Q5_MODEL_SHA256,
-            expected_size: LITE_V6_Q5_MODEL_SIZE,
         }
     } else if lower.contains("v6") {
         LiteModelDownloadSpec {
@@ -602,7 +578,7 @@ mod tests {
         let v6 = model_filename_candidates("syki-lite-v6");
         assert_eq!(v6[0], LITE_V6_MODEL_FILE);
         let v6_q5 = model_filename_candidates("syki-lite-v6-q5");
-        assert_eq!(v6_q5[0], LITE_V6_Q5_MODEL_FILE);
+        assert_eq!(v6_q5[0], LITE_V6_MODEL_FILE);
         let v5 = model_filename_candidates("syki-lite-v5");
         assert_eq!(v5[0], "syki-lite-v5-qwen3-Q4_K_M.gguf");
         let v4 = model_filename_candidates("syki-lite-v4");
@@ -655,7 +631,7 @@ mod tests {
         );
         assert_eq!(
             resolve_download_spec("syki-lite-v6-q5").filename,
-            LITE_V6_Q5_MODEL_FILE
+            LITE_V6_MODEL_FILE
         );
         assert_eq!(
             resolve_download_spec("syki-lite").filename,
@@ -839,7 +815,6 @@ mod tests {
     fn lite_download_specs_have_valid_pinned_sha256_digests() {
         for model in [
             "syki-lite-v6",
-            "syki-lite-v6-q5",
             "syki-lite-v5",
             "syki-lite-v4",
             "syki-lite-v3",
@@ -859,10 +834,6 @@ mod tests {
         assert_eq!(
             resolve_download_spec("syki-lite-v6").filename,
             LITE_V6_MODEL_FILE
-        );
-        assert_eq!(
-            resolve_download_spec("syki-lite-v6-q5").filename,
-            LITE_V6_Q5_MODEL_FILE
         );
         assert_eq!(
             resolve_download_spec("syki-lite-v5").filename,

@@ -1503,8 +1503,7 @@
       fastModel: 'syki-lite-v6',
       thinkingModel: 'syki-lite-v6',
       models: [
-        { id: 'syki-lite-v6', label: 'syki-lite v6 (Qwen3.5-2B edama / Q4_K_M Default)' },
-        { id: 'syki-lite-v6-q5', label: 'syki-lite v6 Q5_K_M (Qwen3.5-2B edama / High Precision)' },
+        { id: 'syki-lite-v6', label: 'syki-lite v6.1 (Qwen3.5-2B edama / Q4_K_M Default)' },
         { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Legacy)' }
       ]
     }
