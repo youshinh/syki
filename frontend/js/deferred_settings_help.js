@@ -408,7 +408,7 @@
         },
         applyStatus(st, els, { preserveStatus, downloading, setVisible, tr }) {
           if (!downloading && els.statusEl && st) {
-            const anyLiteModelInstalled = Boolean(st.v6Installed || st.v5Installed || st.v4Installed || st.v3Installed);
+            const anyLiteModelInstalled = Boolean(st.v7Installed || st.v7MiniInstalled || st.v6Installed || st.v5Installed || st.v4Installed || st.v3Installed);
             const readyOffline = Boolean(st.runtimeInstalled && anyLiteModelInstalled);
             S.liteModelInstalled = anyLiteModelInstalled;
             els.statusEl.classList.toggle('is-installed', readyOffline);
@@ -430,7 +430,7 @@
           const modelEl = document.getElementById('cfg-model');
           const keyEl = document.getElementById('cfg-api-key');
           return {
-            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v6',
+            model: (modelEl && modelEl.value.trim()) || 'syki-lite-v7',
             hfToken: (keyEl && keyEl.value.trim()) || '',
           };
         },
@@ -1499,11 +1499,12 @@
     },
     'syki-lite': {
       baseUrl: 'syki-lite://local',
-      defaultModel: 'syki-lite-v6',
-      fastModel: 'syki-lite-v6',
-      thinkingModel: 'syki-lite-v6',
+      defaultModel: 'syki-lite-v7',
+      fastModel: 'syki-lite-v7-mini',
+      thinkingModel: 'syki-lite-v7',
       models: [
-        { id: 'syki-lite-v6', label: 'syki-lite v6.1 (Qwen3.5-2B edama / Q4_K_M Default)' },
+        { id: 'syki-lite-v7', label: 'syki-lite v7 (Qwen3.5-4B edama / Q4_K_M Recommended)' },
+        { id: 'syki-lite-v7-mini', label: 'syki-lite v7-mini (Qwen3.5-2B edama / Q4_K_M Ultra-Light)' },
         { id: 'syki-lite-v5', label: 'syki-lite v5 (Qwen3-4B / Legacy)' }
       ]
     }

@@ -121,7 +121,7 @@
       || String(baseCfg.baseUrl || '').toLowerCase().startsWith('syki-lite://');
     const model = isAlreadyLite && String(baseCfg.model || '').trim()
       ? String(baseCfg.model).trim()
-      : 'syki-lite-v6';
+      : 'syki-lite-v7';
     return {
       tier: 'local_lite',
       provider: 'syki-lite',

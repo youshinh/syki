@@ -252,7 +252,7 @@ fn handle_install_lite_async(state: &CoreState, req: &RpcRequest) -> RpcResponse
     {
                 let req_id = param_str(&req.params, 0, "reqId").unwrap_or_default();
                 let model =
-                    param_str(&req.params, 1, "model").unwrap_or_else(|| "syki-lite-v6".into());
+                    param_str(&req.params, 1, "model").unwrap_or_else(|| "syki-lite-v7".into());
                 let hf_token = param_str(&req.params, 2, "hfToken").unwrap_or_default();
                 let data_dir = state.workspace.env.data_dir.clone();
                 let sender = state

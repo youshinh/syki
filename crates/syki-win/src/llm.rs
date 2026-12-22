@@ -910,6 +910,9 @@ fn strip_think_tags(s: &str) -> String {
             break;
         }
     }
+    while let Some(end_tag) = out.find("</think>") {
+        out.drain(..end_tag + "</think>".len());
+    }
     out.trim().to_string()
 }
 
@@ -3840,6 +3843,22 @@ mod tests {
             "local OpenAI-compat request must enable stream:true, got: {}",
             captured[0].raw()
         );
+        assert!(
+            captured[0]
+                .body()
+                .contains("\"chat_template_kwargs\":{\"enable_thinking\":false}"),
+            "local OpenAI-compat request must disable thinking via chat_template_kwargs, got: {}",
+            captured[0].raw()
+        );
+    }
+
+    #[test]
+    fn strip_think_tags_handles_unclosed_and_orphan_closing_tags() {
+        assert_eq!(strip_think_tags("<think>secret</think>回答"), "回答");
+        assert_eq!(strip_think_tags("回答<think>unclosed reasoning"), "回答");
+        assert_eq!(strip_think_tags("<think>only unclosed"), "");
+        assert_eq!(strip_think_tags("internal thought</think>\n最終回答"), "最終回答");
+        assert_eq!(strip_think_tags("</think>こんにちは"), "こんにちは");
     }
 
     #[test]

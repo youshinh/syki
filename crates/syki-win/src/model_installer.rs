@@ -102,6 +102,8 @@ pub fn resolve_llama_runtime_path(data_dir: Option<&Path>) -> Option<PathBuf> {
 pub fn has_any_managed_local_model(data_dir: &Path) -> bool {
     let models_dir = data_dir.join("models");
     let lite_and_diagram_files = [
+        crate::lite_sidecar::LITE_V7_MODEL_FILE,
+        crate::lite_sidecar::LITE_V7_MINI_MODEL_FILE,
         crate::lite_sidecar::LITE_V6_MODEL_FILE,
         crate::lite_sidecar::LITE_V5_MODEL_FILE,
         "syki-lite-v5-Q4_K_M.gguf",
