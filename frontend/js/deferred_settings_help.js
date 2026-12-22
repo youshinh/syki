@@ -934,7 +934,7 @@
 
   async function openSettings(initialTab, options) {
     await Promise.all([
-      ensureModalHydrated('settings-modal', 'partials/settings-modal.html', bindSettingsModalControlsOnce),
+      ensureModalHydrated('settings-modal', 'partials/settings-modal.html'),
       ensureFeature('settings')
     ]);
     bindSettingsModalControlsOnce();
