@@ -649,43 +649,6 @@ body.zen-mode.high-contrast {
   padding-left: 8px;
 }
 
-/* 3. Low-contrast quiet scrollbars */
-#editor,
-#editor-secondary,
-#preview-pane,
-.secondary-preview-pane {
-  scrollbar-color: rgb(var(--ink-rgb) / 0.2) transparent;
-}
-
-#editor::-webkit-scrollbar,
-#editor-secondary::-webkit-scrollbar,
-#preview-pane::-webkit-scrollbar,
-.secondary-preview-pane::-webkit-scrollbar {
-  width: 8px;
-}
-
-#editor::-webkit-scrollbar-track,
-#editor-secondary::-webkit-scrollbar-track,
-#preview-pane::-webkit-scrollbar-track,
-.secondary-preview-pane::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-#editor::-webkit-scrollbar-thumb,
-#editor-secondary::-webkit-scrollbar-thumb,
-#preview-pane::-webkit-scrollbar-thumb,
-.secondary-preview-pane::-webkit-scrollbar-thumb {
-  background: rgb(var(--ink-rgb) / 0.2);
-  border-radius: 4px;
-}
-
-#editor::-webkit-scrollbar-thumb:hover,
-#editor-secondary::-webkit-scrollbar-thumb:hover,
-#preview-pane::-webkit-scrollbar-thumb:hover,
-.secondary-preview-pane::-webkit-scrollbar-thumb:hover {
-  background: rgb(var(--ink-rgb) / 0.35);
-}
-
 /* 4. Status bar text: calm contrast foreground token & quiet badge borders */
 #status-bar .status-left,
 #status-bar .status-center,
