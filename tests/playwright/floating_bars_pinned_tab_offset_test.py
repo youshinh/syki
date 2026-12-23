@@ -147,6 +147,79 @@ def assert_no_left_overlap(page, bar_id, viewport_w, label):
     return tab_rect, bar_rect
 
 
+def rects_overlap(a, b, tol=0.5):
+    return (
+        a["left"] < b["right"] - tol
+        and a["right"] > b["left"] + tol
+        and a["top"] < b["bottom"] - tol
+        and a["bottom"] > b["top"] + tol
+    )
+
+
+def assert_no_pairwise_overlap(rects_by_id, label):
+    items = list(rects_by_id.items())
+    for i in range(len(items)):
+        id_a, rect_a = items[i]
+        for j in range(i + 1, len(items)):
+            id_b, rect_b = items[j]
+            assert not rects_overlap(rect_a, rect_b), (
+                f"[{label}] #{id_a} overlaps #{id_b}: "
+                f"{id_a}=({rect_a['left']:.1f},{rect_a['top']:.1f}..{rect_a['right']:.1f},{rect_a['bottom']:.1f}) vs "
+                f"{id_b}=({rect_b['left']:.1f},{rect_b['top']:.1f}..{rect_b['right']:.1f},{rect_b['bottom']:.1f})"
+            )
+
+
+def ensure_voice_bars_hydrated(page):
+    page.evaluate(
+        """async () => {
+            const ws = document.getElementById('workspace');
+            if (!document.getElementById('voice-inline-banner')) {
+                const html = await (await fetch('partials/voice-inline-banner.html')).text();
+                const tmp = document.createElement('div');
+                tmp.innerHTML = html;
+                const node = tmp.firstElementChild;
+                if (node && ws) ws.appendChild(node);
+            }
+            if (!document.getElementById('voice-recovery-bar')) {
+                const html = await (await fetch('partials/voice-recovery-bar.html')).text();
+                const tmp = document.createElement('div');
+                tmp.innerHTML = html;
+                const node = tmp.firstElementChild;
+                if (node && ws) ws.appendChild(node);
+            }
+        }"""
+    )
+
+
+def set_voice_bars(page, *, banner=False, recovery=False, banner_text=None):
+    ensure_voice_bars_hydrated(page)
+    page.evaluate(
+        """([showBanner, showRecovery, text]) => {
+            const b = document.getElementById('voice-inline-banner');
+            const bText = document.getElementById('voice-inline-banner-text');
+            const bCheck = document.getElementById('btn-voice-banner-check-audio');
+            const bInstall = document.getElementById('btn-voice-banner-install-local');
+            if (b) {
+                if (bText) bText.textContent = text || 'Microphone unavailable during meeting recording. Check audio devices or Voice Settings.';
+                if (bCheck) bCheck.classList.toggle('hidden', !showBanner);
+                if (bInstall) bInstall.classList.toggle('hidden', !showBanner);
+                b.classList.toggle('hidden', !showBanner);
+            }
+            const r = document.getElementById('voice-recovery-bar');
+            const rText = document.getElementById('voice-recovery-text');
+            if (r) {
+                if (rText) rText.textContent = '1 unprocessed voice recording available (2026-12-23 07:10, 1.4 MB)';
+                r.classList.toggle('hidden', !showRecovery);
+            }
+            if (window.ChromeOverlay && window.ChromeOverlay.topLayout) {
+                window.ChromeOverlay.topLayout.recalculate();
+            }
+        }""",
+        [banner, recovery, banner_text],
+    )
+    page.wait_for_timeout(40)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--screenshots-dir", default=None)
@@ -266,6 +339,140 @@ def main():
                     f"Expected unpinned mode to keep full-workspace centering (~{expected_center}), got {actual_center:.1f}"
                 )
                 print(f"PASS [800x540 unpinned]: #inline-prompt-bar centered at {actual_center:.1f}px")
+
+                # 7. Verify voice bars (#voice-inline-banner & #voice-recovery-bar) with pinned tabs and top overlays
+                #    across 960x640, 800x500, and 640x480
+                close_all_bars(page)
+                page.evaluate("() => { if (!document.body.classList.contains('tabs-pinned')) document.getElementById('btn-pin-tabs')?.click(); }")
+                page.wait_for_function("() => document.body.classList.contains('tabs-pinned')", timeout=5000)
+
+                # Capture baseline top positions with voice bars closed (force top-docked for #inline-prompt-bar)
+                page.set_viewport_size({"width": 960, "height": 640})
+                page.wait_for_timeout(40)
+                set_voice_bars(page, banner=False, recovery=False)
+                open_bar(page, "find-replace-bar")
+                baseline_find_top = get_rect(page, "#find-replace-bar")["top"]
+                open_bar(page, "inline-prompt-bar")
+                page.evaluate("() => document.getElementById('inline-prompt-bar')?.classList.remove('panel-dock-bottom')")
+                page.wait_for_timeout(180)
+                baseline_prompt_top = get_rect(page, "#inline-prompt-bar")["top"]
+                close_all_bars(page)
+
+                for vw, vh in [(960, 640), (800, 500), (640, 480)]:
+                    page.set_viewport_size({"width": vw, "height": vh})
+                    page.wait_for_timeout(50)
+
+                    # 7a. #voice-inline-banner alone + #find-replace-bar
+                    set_voice_bars(page, banner=True, recovery=False)
+                    open_bar(page, "find-replace-bar")
+                    tab_r, banner_r = assert_no_left_overlap(page, "voice-inline-banner", vw, f"{vw}x{vh} voice-banner")
+                    _, find_r = assert_no_left_overlap(page, "find-replace-bar", vw, f"{vw}x{vh} find+voice-banner")
+                    assert_no_pairwise_overlap(
+                        {"tab-index-left": tab_r, "voice-inline-banner": banner_r, "find-replace-bar": find_r},
+                        f"{vw}x{vh} banner+find",
+                    )
+                    if shots_dir and (vw, vh) == (960, 640):
+                        page.screenshot(path=str(shots_dir / "voice_banner_find_pinned_960x640.png"))
+
+                    # 7b. #voice-recovery-bar alone + top-docked #inline-prompt-bar and #cli-filter-bar
+                    set_voice_bars(page, banner=False, recovery=True)
+                    tab_r, rec_r = assert_no_left_overlap(page, "voice-recovery-bar", vw, f"{vw}x{vh} voice-recovery")
+                    expected_rec_center = (tab_r["right"] + vw) / 2.0
+                    actual_rec_center = (rec_r["left"] + rec_r["right"]) / 2.0
+                    assert abs(actual_rec_center - expected_rec_center) <= 2.5, (
+                        f"[{vw}x{vh}] #voice-recovery-bar not centered in open workspace "
+                        f"(expected ~{expected_rec_center:.1f}, got {actual_rec_center:.1f})"
+                    )
+                    for top_bar_id in ("inline-prompt-bar", "cli-filter-bar"):
+                        open_bar(page, top_bar_id)
+                        page.evaluate(
+                            "(id) => document.getElementById(id)?.classList.remove('panel-dock-bottom')",
+                            top_bar_id,
+                        )
+                        page.wait_for_timeout(180)
+                        _, top_r = assert_no_left_overlap(page, top_bar_id, vw, f"{vw}x{vh} {top_bar_id}+recovery")
+                        assert top_r["top"] >= rec_r["bottom"] - 0.5, (
+                            f"[{vw}x{vh}] top-docked #{top_bar_id} overlaps #voice-recovery-bar vertically "
+                            f"(recovery.bottom={rec_r['bottom']:.1f}, bar.top={top_r['top']:.1f})"
+                        )
+                        assert_no_pairwise_overlap(
+                            {"tab-index-left": tab_r, "voice-recovery-bar": rec_r, top_bar_id: top_r},
+                            f"{vw}x{vh} recovery+{top_bar_id}",
+                        )
+
+                    # 7c. Both voice bars open simultaneously + top-docked #inline-prompt-bar & #find-replace-bar
+                    set_voice_bars(
+                        page,
+                        banner=True,
+                        recovery=True,
+                        banner_text="No microphone is active for meeting recording. Check your audio devices or open Voice Settings to configure a local model.",
+                    )
+                    tab_r, banner_r = assert_no_left_overlap(page, "voice-inline-banner", vw, f"{vw}x{vh} both:banner")
+                    _, rec_r = assert_no_left_overlap(page, "voice-recovery-bar", vw, f"{vw}x{vh} both:recovery")
+                    assert rec_r["top"] >= banner_r["bottom"] - 0.5, (
+                        f"[{vw}x{vh}] #voice-recovery-bar overlaps #voice-inline-banner vertically "
+                        f"(banner.bottom={banner_r['bottom']:.1f}, recovery.top={rec_r['top']:.1f})"
+                    )
+                    for top_bar_id in ("inline-prompt-bar", "find-replace-bar"):
+                        open_bar(page, top_bar_id)
+                        if top_bar_id == "inline-prompt-bar":
+                            page.evaluate("() => document.getElementById('inline-prompt-bar')?.classList.remove('panel-dock-bottom')")
+                            page.wait_for_timeout(180)
+                        _, top_r = assert_no_left_overlap(page, top_bar_id, vw, f"{vw}x{vh} both+{top_bar_id}")
+                        assert top_r["top"] >= rec_r["bottom"] - 0.5, (
+                            f"[{vw}x{vh}] #{top_bar_id} overlaps #voice-recovery-bar vertically "
+                            f"(recovery.bottom={rec_r['bottom']:.1f}, bar.top={top_r['top']:.1f})"
+                        )
+                        assert_no_pairwise_overlap(
+                            {
+                                "tab-index-left": tab_r,
+                                "voice-inline-banner": banner_r,
+                                "voice-recovery-bar": rec_r,
+                                top_bar_id: top_r,
+                            },
+                            f"{vw}x{vh} both+{top_bar_id}",
+                        )
+                        if shots_dir and (vw, vh) == (800, 500) and top_bar_id == "inline-prompt-bar":
+                            page.screenshot(path=str(shots_dir / "voice_both_prompt_pinned_800x500.png"))
+                        if shots_dir and (vw, vh) == (640, 480) and top_bar_id == "find-replace-bar":
+                            page.screenshot(path=str(shots_dir / "voice_both_find_pinned_640x480.png"))
+
+                    if (vw, vh) == (640, 480):
+                        banner_overflow = page.evaluate(
+                            "() => { const el = document.getElementById('voice-inline-banner'); return el.scrollWidth - el.clientWidth; }"
+                        )
+                        assert banner_overflow <= 1, (
+                            f"[640x480] #voice-inline-banner overflowed horizontally by {banner_overflow}px"
+                        )
+                    print(
+                        f"PASS [{vw}x{vh}] voice bars + top overlays: "
+                        f"tab.right={tab_r['right']:.1f}, banner=({banner_r['left']:.1f},{banner_r['top']:.1f}..{banner_r['bottom']:.1f}), "
+                        f"recovery=({rec_r['left']:.1f},{rec_r['top']:.1f}..{rec_r['bottom']:.1f})"
+                    )
+
+                # 7d. Closing voice bars resets --ov-top-banner-h to 0px and restores baseline top positions
+                page.set_viewport_size({"width": 960, "height": 640})
+                set_voice_bars(page, banner=False, recovery=False)
+                top_banner_h = page.evaluate(
+                    "() => getComputedStyle(document.documentElement).getPropertyValue('--ov-top-banner-h').trim()"
+                )
+                assert top_banner_h == "0px", f"Expected --ov-top-banner-h to reset to 0px, got {top_banner_h!r}"
+                open_bar(page, "find-replace-bar")
+                restored_find_top = get_rect(page, "#find-replace-bar")["top"]
+                assert abs(restored_find_top - baseline_find_top) <= 0.5, (
+                    f"Expected #find-replace-bar top to restore to {baseline_find_top}, got {restored_find_top}"
+                )
+                open_bar(page, "inline-prompt-bar")
+                page.evaluate("() => document.getElementById('inline-prompt-bar')?.classList.remove('panel-dock-bottom')")
+                page.wait_for_timeout(180)
+                restored_prompt_top = get_rect(page, "#inline-prompt-bar")["top"]
+                assert abs(restored_prompt_top - baseline_prompt_top) <= 0.5, (
+                    f"Expected #inline-prompt-bar top to restore to {baseline_prompt_top}, got {restored_prompt_top}"
+                )
+                print(
+                    f"PASS [960x640 voice bars closed]: --ov-top-banner-h={top_banner_h}, "
+                    f"find.top={restored_find_top:.1f}, prompt.top={restored_prompt_top:.1f}"
+                )
 
                 context.close()
             finally:

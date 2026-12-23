@@ -162,11 +162,11 @@ const SAMPLE_TOKENS_CSS = `
   assert.ok(tokens.get('--z-popover') < tokens.get('--z-modal'), 'repo --z-popover must be < --z-modal');
   assert.match(chromeCss, /\.skip-link:focus-visible\s*\{[^}]*z-index:\s*calc\(var\(--z-floating\)\s*\+\s*50\)/);
   assert.match(chromeCss, /\.preview-print-btn\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*5px\)/);
-  assert.match(chromeCss, /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/);
+  assert.match(chromeCss, /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/);
   assert.match(chromeCss, /\.inline-prompt-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--panel-top,\s*16px\)\)/);
   assert.match(chromeCss, /--panel-modal-top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*15px\)/);
   assert.match(panelsCss, /\.voice-inline-banner\s*\{[^}]*top:\s*var\(--ov-inset-top,\s*var\(--ov-top\)\)/);
-  assert.match(panelsCss, /\.voice-recovery-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*46px\)/);
+  assert.match(panelsCss, /\.voice-recovery-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--ov-voice-banner-h,\s*0px\)\s*\+\s*8px\)/);
   assert.match(panelsCss, /\.syki-plugin-panel-host\s*\{[^}]*position:\s*fixed[^}]*z-index:\s*var\(--z-floating\)/s);
 }
 

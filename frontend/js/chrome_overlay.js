@@ -588,6 +588,8 @@
   const POPOVER_GAP = 6;
   const TOP_SAFE_MARGIN = 8;
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
+  const TOP_BANNER_PROP = '--ov-top-banner-h';
+  const VOICE_BANNER_HEIGHT_PROP = '--ov-voice-banner-h';
 
   function isElVisible(el, win) {
     if (!el) return false;
@@ -1006,6 +1008,167 @@
     return sharedBottomLayout;
   }
 
+  // ---- top-edge overlay layout coordinator -------------------------------------------------------------------------------
+  // Measures visible top voice bars (#voice-inline-banner and #voice-recovery-bar) and publishes --ov-voice-banner-h and
+  // --ov-top-banner-h on documentElement so #voice-recovery-bar stacks below #voice-inline-banner and top-docked overlays
+  // (#find-replace-bar, #inline-prompt-bar, #cli-filter-bar) clear both bars. Observers and resize listeners are attached
+  // only while at least one voice bar is visible to keep startup and idle cost minimal.
+
+  function createTopLayout(opts) {
+    const o = opts || {};
+    const doc = o.doc || (typeof document !== 'undefined' ? document : null);
+    const win = o.win || (typeof window !== 'undefined' ? window : null);
+    const ResizeObs = o.ResizeObserver !== undefined
+      ? o.ResizeObserver
+      : (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : (typeof ResizeObserver === 'function' ? ResizeObserver : null));
+
+    let started = false;
+    let resizeObserver = null;
+    let observedEls = [];
+    let listeningResize = false;
+    let lastTopBannerH = null;
+    let lastVoiceBannerH = null;
+    let recalculating = false;
+
+    function getEl(optKey, id) {
+      if (o[optKey]) return o[optKey];
+      return doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null;
+    }
+
+    function publishProp(prop, px, prev) {
+      if (px === prev) return px;
+      const root = doc && doc.documentElement;
+      if (root && root.style && typeof root.style.setProperty === 'function') {
+        root.style.setProperty(prop, px + 'px');
+      }
+      return px;
+    }
+
+    function onViewportResize() {
+      recalculate();
+    }
+
+    function detachWatchers() {
+      if (resizeObserver) {
+        try { resizeObserver.disconnect(); } catch (e) { /* ignore */ }
+        resizeObserver = null;
+      }
+      observedEls = [];
+      if (listeningResize && win && typeof win.removeEventListener === 'function') {
+        win.removeEventListener('resize', onViewportResize);
+      }
+      listeningResize = false;
+    }
+
+    function syncWatchers(targets) {
+      if (!targets.length) {
+        detachWatchers();
+        return;
+      }
+      if (!listeningResize && win && typeof win.addEventListener === 'function') {
+        win.addEventListener('resize', onViewportResize, { passive: true });
+        listeningResize = true;
+      }
+      if (!ResizeObs) return;
+      const sameTargets = resizeObserver &&
+        observedEls.length === targets.length &&
+        targets.every((el, idx) => observedEls[idx] === el);
+      if (sameTargets) return;
+      if (resizeObserver) {
+        try { resizeObserver.disconnect(); } catch (e) { /* ignore */ }
+      }
+      try {
+        resizeObserver = new ResizeObs(() => {
+          recalculate();
+        });
+        for (let i = 0; i < targets.length; i++) {
+          resizeObserver.observe(targets[i]);
+        }
+        observedEls = targets.slice();
+      } catch (e) {
+        resizeObserver = null;
+        observedEls = [];
+      }
+    }
+
+    function recalculate() {
+      if (recalculating) {
+        return {
+          bannerHeight: lastVoiceBannerH || 0,
+          recoveryHeight: 0,
+          topBannerHeight: lastTopBannerH || 0
+        };
+      }
+      recalculating = true;
+      try {
+        const bannerEl = getEl('voiceBanner', 'voice-inline-banner');
+        const recoveryEl = getEl('voiceRecoveryBar', 'voice-recovery-bar');
+        const bannerVisible = isElVisible(bannerEl, win);
+        const recoveryVisible = isElVisible(recoveryEl, win);
+
+        if (!bannerVisible && !recoveryVisible) {
+          lastVoiceBannerH = publishProp(VOICE_BANNER_HEIGHT_PROP, 0, lastVoiceBannerH);
+          lastTopBannerH = publishProp(TOP_BANNER_PROP, 0, lastTopBannerH);
+          detachWatchers();
+          return { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 };
+        }
+
+        const bannerH = bannerVisible ? measureBarHeight(bannerEl, win) : 0;
+        const recoveryH = recoveryVisible ? measureBarHeight(recoveryEl, win) : 0;
+        let topBannerH = 0;
+        if (bannerH > 0 && recoveryH > 0) {
+          topBannerH = bannerH + OVERLAY_GAP + recoveryH;
+        } else if (bannerH > 0) {
+          topBannerH = bannerH;
+        } else if (recoveryH > 0) {
+          topBannerH = OVERLAY_GAP + recoveryH;
+        }
+
+        lastVoiceBannerH = publishProp(VOICE_BANNER_HEIGHT_PROP, bannerH, lastVoiceBannerH);
+        lastTopBannerH = publishProp(TOP_BANNER_PROP, topBannerH, lastTopBannerH);
+
+        const activeTargets = [];
+        if (bannerVisible && bannerEl) activeTargets.push(bannerEl);
+        if (recoveryVisible && recoveryEl) activeTargets.push(recoveryEl);
+        syncWatchers(activeTargets);
+
+        return { bannerHeight: bannerH, recoveryHeight: recoveryH, topBannerHeight: topBannerH };
+      } finally {
+        recalculating = false;
+      }
+    }
+
+    function start() {
+      started = true;
+      return recalculate();
+    }
+
+    function stop() {
+      started = false;
+      detachWatchers();
+    }
+
+    return {
+      start: start,
+      stop: stop,
+      recalculate: recalculate,
+      notifyChange: recalculate,
+      notifyOpen: recalculate,
+      notifyClose: recalculate,
+      isStarted: () => started,
+      getLastTopBannerHeight: () => lastTopBannerH || 0,
+      getLastVoiceBannerHeight: () => lastVoiceBannerH || 0
+    };
+  }
+
+  let sharedTopLayout = null;
+  function getTopLayout() {
+    if (!sharedTopLayout) {
+      sharedTopLayout = createTopLayout();
+    }
+    return sharedTopLayout;
+  }
+
   const api = {
     DEAD_ZONE: DEAD_ZONE,
     HOT_ZONE: HOT_ZONE,
@@ -1020,6 +1183,8 @@
     TOAST_GAP: TOAST_GAP,
     POPOVER_GAP: POPOVER_GAP,
     LIVE_BOTTOM_PROP: LIVE_BOTTOM_PROP,
+    TOP_BANNER_PROP: TOP_BANNER_PROP,
+    VOICE_BANNER_HEIGHT_PROP: VOICE_BANNER_HEIGHT_PROP,
     coverage: coverage,
     insets: insets,
     hotZoneOf: hotZoneOf,
@@ -1030,7 +1195,9 @@
     computeStackedBottom: computeStackedBottom,
     create: create,
     createBottomLayout: createBottomLayout,
+    createTopLayout: createTopLayout,
     get bottomLayout() { return getBottomLayout(); },
+    get topLayout() { return getTopLayout(); },
     current: null
   };
   global.ChromeOverlay = api;

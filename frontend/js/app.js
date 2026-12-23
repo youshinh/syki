@@ -740,6 +740,22 @@
   function getBottomLayout() {
     return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout) || null;
   }
+  function getTopLayout() {
+    return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.topLayout) || null;
+  }
+  function syncTopOverlayLayout() {
+    const tl = getTopLayout();
+    if (tl && typeof tl.recalculate === 'function') {
+      tl.recalculate();
+      return;
+    }
+    if (typeof ensureDeferredBootScripts === 'function' && typeof document !== 'undefined') {
+      const banner = document.getElementById('voice-inline-banner');
+      const recovery = document.getElementById('voice-recovery-bar');
+      const anyOpen = (banner && !banner.classList.contains('hidden')) || (recovery && !recovery.classList.contains('hidden'));
+      if (anyOpen) ensureDeferredBootScripts();
+    }
+  }
 
   function applyAppearance(appearance) {
     const A = window.Appearance;
@@ -1529,6 +1545,7 @@
     deferredBootPostInitDone = true;
     initChromeOverlay();
     initBottomLayout();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     initImmersiveExit();
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
@@ -20385,6 +20402,7 @@ OUTPUT FORMAT:
     if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
     if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
     banner.classList.remove('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     if (voiceBannerA11y) {
       voiceBannerA11y.handoffFocus([btnInstallLocal, btnCheckAudio, btnSettings, btnClose]);
     }
@@ -20425,6 +20443,7 @@ OUTPUT FORMAT:
     const banner = document.getElementById('voice-inline-banner');
     const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     voiceBannerKind = '';
     voiceBannerPendingKind = '';
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
@@ -20458,6 +20477,7 @@ OUTPUT FORMAT:
         const wasOpen = !bar.classList.contains('hidden');
         if (running) cancelRequested = true;
         bar.classList.add('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
         if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
       };
 
@@ -20488,6 +20508,7 @@ OUTPUT FORMAT:
             voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
           }
         }
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       const renderIdle = () => {
@@ -20500,6 +20521,7 @@ OUTPUT FORMAT:
         if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
         setBarMode('idle');
         bar.classList.remove('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       renderIdle();

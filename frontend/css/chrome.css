@@ -19,6 +19,8 @@
   --ov-top: 38px;
   --ov-bottom: 24px;
   --ov-live-bottom: var(--ov-bottom);
+  --ov-top-banner-h: 0px;
+  --ov-voice-banner-h: 0px;
   --ov-inset-top: var(--ov-top);
   --ov-inset-bottom: var(--ov-bottom);
   --pad-x: 14px;
@@ -210,11 +212,15 @@ body[data-bars="glass"] #status-bar {
 }
 
 .find-replace-bar {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--target-min) + 12px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--target-min) + 12px + var(--ov-top-banner-h, 0px));
 }
 
 .inline-prompt-bar {
   top: calc(var(--ov-inset-top, var(--ov-top)) + var(--panel-top, 16px));
+}
+
+.inline-prompt-bar:not(.panel-dock-bottom) {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--panel-top, 16px) + var(--ov-top-banner-h, 0px));
 }
 
 .inline-prompt-bar.panel-dock-bottom {
@@ -224,11 +230,14 @@ body[data-bars="glass"] #status-bar {
 
 body[data-view="side"] .quick-pick-modal,
 body[data-view="pair"] .quick-pick-modal,
-body[data-view="agent"] .quick-pick-modal,
+body[data-view="agent"] .quick-pick-modal {
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--pane-band-h, 28px) + 8px);
+}
+
 body[data-view="side"] .inline-prompt-bar:not(.panel-dock-bottom),
 body[data-view="pair"] .inline-prompt-bar:not(.panel-dock-bottom),
 body[data-view="agent"] .inline-prompt-bar:not(.panel-dock-bottom) {
-  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--pane-band-h, 28px) + 8px);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--pane-band-h, 28px) + 8px + var(--ov-top-banner-h, 0px));
 }
 
 body.dark-theme {
