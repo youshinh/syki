@@ -422,9 +422,9 @@
       this._estMeta = null;
       this._estDirtyLine = -2;
       this._estPatch = null;
-      this._gutterPatch = null;
-      this._gutterActive = false;
-      this._rowOffsetDirtyFrom = 0;
+      this._gPatch = null;
+      this._gActive = false;
+      this._roDirty = 0;
       this._syntaxVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
@@ -690,8 +690,8 @@
       this._lastSpacerHeight = -1;
       this._estDirtyLine = -2;
       this._estPatch = null;
-      this._gutterPatch = null;
-      this._rowOffsetDirtyFrom = 0;
+      this._gPatch = null;
+      this._roDirty = 0;
       this._scrollTopSynced = false;
       this._wrapSliceCache.clear();
       this._wrapSliceKey = '';
@@ -1024,34 +1024,32 @@
         return;
       }
       const widthChanged = this._rowsWidth !== this._clientWidth;
-      if (widthChanged) {
-        this._rowOffsetDirtyFrom = 0;
-      }
+      if (widthChanged) this._roDirty = 0;
       const prevRows = this._rows;
       this._rowsVersion = this.buffer.version;
       this._rowsWidth = this._clientWidth;
       this._dirtyRows = false;
       this._rowsRevision = (this._rowsRevision || 0) + 1;
 
-      const LINE_GUTTER_LIMIT = 150000;
+      const lg = global.LineGutter;
       let rows = null;
       let fromLineGutter = false;
-      if (this.buffer.totalLength <= LINE_GUTTER_LIMIT) {
-        if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
-          if (!this._reconcileBound && typeof global.LineGutter.onReconcile === 'function') {
+      if (this.buffer.totalLength <= 150000) {
+        if (this._clientWidth > 0 && lg && typeof lg.rowsFor === 'function') {
+          if (!this._reconcileBound && typeof lg.onReconcile === 'function') {
             this._reconcileBound = true;
-            global.LineGutter.onReconcile(this.host, () => {
+            lg.onReconcile(this.host, () => {
               if (this._destroyed) return;
               this._dirtyRows = true;
-              this._gutterPatch = null;
-              this._rowOffsetDirtyFrom = 0;
+              this._gPatch = null;
+              this._roDirty = 0;
               this._wrapSliceCache.clear();
               this.scheduleRender();
             });
           }
           try {
-            this._gutterActive = true;
-            const computed = global.LineGutter.rowsFor(this.host, LINE_GUTTER_LIMIT);
+            this._gActive = true;
+            const computed = lg.rowsFor(this.host, 150000);
             if (computed && computed.length === lineCount) {
               rows = computed;
               fromLineGutter = true;
@@ -1061,12 +1059,10 @@
           }
         }
       } else {
-        this._gutterPatch = null;
-        if (this._gutterActive && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
-          this._gutterActive = false;
-          try {
-            global.LineGutter.rowsFor(this.host, LINE_GUTTER_LIMIT);
-          } catch (_) { /* ignore reset errors */ }
+        this._gPatch = null;
+        if (this._gActive && lg && typeof lg.rowsFor === 'function') {
+          this._gActive = false;
+          try { lg.rowsFor(this.host, 150000); } catch (_) { /* ignore */ }
         }
       }
 
@@ -1081,18 +1077,18 @@
         this._rows = null;
         this._rowOffsets = null;
         this._totalRows = lineCount;
-        this._rowOffsetDirtyFrom = 0;
+        this._roDirty = 0;
         return;
       }
 
       this._rows = rows;
       let offsets = this._rowOffsets;
       if (fromLineGutter && rows === prevRows && offsets && offsets.length === lineCount && !widthChanged) {
-        this._rowOffsetDirtyFrom = lineCount;
+        this._roDirty = lineCount;
         return;
       }
       let startIdx = 0;
-      const dirtyFrom = this._rowOffsetDirtyFrom;
+      const dirtyFrom = this._roDirty;
       if (!offsets || offsets.length !== lineCount) {
         const prevOffsets = offsets;
         offsets = new Int32Array(lineCount);
@@ -1110,7 +1106,7 @@
         acc += rows[i] || 1;
       }
       this._totalRows = acc;
-      this._rowOffsetDirtyFrom = lineCount;
+      this._roDirty = lineCount;
     }
 
     _lineTopPx(lineIndex) {
@@ -2009,12 +2005,9 @@
     }
 
     consumeGutterPatch(expectedBaseVersion) {
-      const p = this._gutterPatch;
-      this._gutterPatch = null;
-      if (p && p.baseVersion === expectedBaseVersion) {
-        return p;
-      }
-      return null;
+      const p = this._gPatch;
+      this._gPatch = null;
+      return (p && p.baseVersion === expectedBaseVersion) ? p : null;
     }
 
     getCachedRows() {
@@ -2040,16 +2033,12 @@
       }
       const res = this.buffer.replaceRange(s, e, replacement);
       if (this.buffer.version !== prevVersion) {
-        if (this._gutterPatch === null) {
-          this._gutterPatch = {
-            baseVersion: prevVersion,
-            startLine: res.startLine,
-            removedLineCount: res.removedLineCount,
-            insertedLineCount: res.insertedLineCount
-          };
-        } else {
-          this._gutterPatch = null;
-        }
+        this._gPatch = this._gPatch === null ? {
+          baseVersion: prevVersion,
+          startLine: res.startLine,
+          removedLineCount: res.removedLineCount,
+          insertedLineCount: res.insertedLineCount
+        } : null;
       }
       if (res.removedLineCount === 1 && res.insertedLineCount === 1 && (this._estDirtyLine === -1 || this._estDirtyLine === res.startLine)) {
         this._estDirtyLine = res.startLine;
@@ -2155,8 +2144,8 @@
         this._rowsVersion = this.buffer.version;
       } else {
         this._dirtyRows = true;
-        if (this.buffer.version !== prevVersion && res.startLine < this._rowOffsetDirtyFrom) {
-          this._rowOffsetDirtyFrom = res.startLine;
+        if (this.buffer.version !== prevVersion && res.startLine < this._roDirty) {
+          this._roDirty = res.startLine;
         }
       }
 
@@ -2830,8 +2819,8 @@
             self._dirtyRows = true;
             self._estDirtyLine = -2;
             self._estPatch = null;
-            self._gutterPatch = null;
-            self._rowOffsetDirtyFrom = 0;
+            self._gPatch = null;
+            self._roDirty = 0;
             self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
             self._lastEdit = null;
