@@ -1227,9 +1227,6 @@
     zenModeDisabled: "Zen Mode OFF",
     zenShortcutMoved: "Zen Mode is now {sc}. {key:Ctrl+Shift+Z} is Redo again.",
     confirmCloseUnsaved: 'Do you want to save changes to "{title}"?',
-    confirmTitle: "Confirm",
-    unsavedCloseWindowConfirm: "There are unsaved changes in this window. Close without saving?",
-    closeWindowAction: "Close",
 
     // Command Palette
     cmdPalettePlaceholder: "Type a command or search notes...",

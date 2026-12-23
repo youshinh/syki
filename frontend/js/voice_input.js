@@ -1502,7 +1502,6 @@
       recorder.ondataavailable = (ev) => { if (mediaRecorder === recorder && ev.data && ev.data.size > 0) chunks.push(ev.data); };
       recorder.onstop = () => { if (mediaRecorder === recorder) onRecorderStop(); };
       recorder.start();
-      logVoice(true);
 
       const cfg = resolveVoiceConfig(bridge.getConfig ? bridge.getConfig() : {});
 
@@ -1714,13 +1713,7 @@
     if (anchorText) removeMarker(bridge, tabId, anchorText, currentId);
   }
 
-  // The operation-rhythm log is told only that a recording started and stopped (js/telemetry.js): never the audio, never what was said.
-  function logVoice(on) {
-    
-  }
-
   function onRecorderStop() {
-    logVoice(false);
     recording = false;
     stopping = false;
     hideIndicator();
@@ -2102,13 +2095,7 @@
     return false;
   }
 
-  function init() {
-    // Listener wiring is done by the integrator (Ctrl/Cmd+Shift+R -> toggle(), ESC -> handleKeydown,
-    // editor click -> handleEditorClick). Nothing here needs to run eagerly.
-  }
-
   global.VoiceInput = {
-    init: init,
     toggle: toggle,
     splitAndContinue: splitAndContinue,
     abort: abort,

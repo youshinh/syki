@@ -1228,9 +1228,6 @@
     zenModeDisabled: "集中（Zen）モード OFF",
     zenShortcutMoved: "集中（Zen）モードのキーを {sc} に変更しました。{key:Ctrl+Shift+Z} は「やり直し」に戻ります。",
     confirmCloseUnsaved: '"{title}" への変更内容を保存しますか？',
-    confirmTitle: "確認",
-    unsavedCloseWindowConfirm: "このウィンドウには未保存の変更があります。保存せずに閉じますか？",
-    closeWindowAction: "閉じる",
 
     // Command Palette
     cmdPalettePlaceholder: "コマンド実行またはメモ検索...",
