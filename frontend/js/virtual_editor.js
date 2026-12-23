@@ -291,97 +291,39 @@
     );
   }
 
-  function findWordBoundaryLeft(source, pos) {
-    if (source && Array.isArray(source.lines)) {
-      const len = source.totalLength;
-      let i = clamp(pos, 0, len);
-      if (i <= 0) return 0;
-      const lines = source.lines;
-      const lc = source.offsetToLineCol(i);
-      let lineIdx = lc.line;
-      let col = lc.col;
-      let line = lines[lineIdx];
-      while (i > 0) {
-        if (col === 0) {
-          lineIdx--;
-          line = lines[lineIdx];
-          col = line.length;
-          i--;
-        } else if (/\s/.test(line.charAt(col - 1))) {
-          col--;
-          i--;
-        } else {
-          break;
-        }
-      }
-      if (i > 0 && isWordChar(line.charAt(col - 1))) {
-        while (col > 0 && isWordChar(line.charAt(col - 1))) {
-          col--;
-          i--;
-        }
-      } else if (i > 0) {
-        while (col > 0 && !isWordChar(line.charAt(col - 1)) && !/\s/.test(line.charAt(col - 1))) {
-          col--;
-          i--;
-        }
-      }
-      return i;
+  function findWordBoundaryLeft(buffer, pos) {
+    let i = clamp(pos, 0, buffer.totalLength);
+    if (i <= 0) return 0;
+    const lines = buffer.lines;
+    let { line: li, col } = buffer.offsetToLineCol(i);
+    let ln = lines[li];
+    while (i > 0) {
+      if (!col) { ln = lines[--li]; col = ln.length; i--; }
+      else if (/\s/.test(ln[col - 1])) { col--; i--; }
+      else break;
     }
-    const text = String(source == null ? '' : source);
-    let i = clamp(pos, 0, text.length);
-    while (i > 0 && /\s/.test(text.charAt(i - 1))) i--;
-    if (i > 0 && isWordChar(text.charAt(i - 1))) {
-      while (i > 0 && isWordChar(text.charAt(i - 1))) i--;
-    } else if (i > 0) {
-      while (i > 0 && !isWordChar(text.charAt(i - 1)) && !/\s/.test(text.charAt(i - 1))) i--;
+    if (i > 0) {
+      const w = isWordChar(ln[col - 1]);
+      while (col > 0 && (w ? isWordChar(ln[col - 1]) : (!isWordChar(ln[col - 1]) && !/\s/.test(ln[col - 1])))) { col--; i--; }
     }
     return i;
   }
 
-  function findWordBoundaryRight(source, pos) {
-    if (source && Array.isArray(source.lines)) {
-      const len = source.totalLength;
-      let i = clamp(pos, 0, len);
-      if (i >= len) return len;
-      const lines = source.lines;
-      const lc = source.offsetToLineCol(i);
-      let lineIdx = lc.line;
-      let col = lc.col;
-      let line = lines[lineIdx];
-      while (i < len) {
-        if (col === line.length) {
-          lineIdx++;
-          line = lines[lineIdx];
-          col = 0;
-          i++;
-        } else if (/\s/.test(line.charAt(col))) {
-          col++;
-          i++;
-        } else {
-          break;
-        }
-      }
-      if (i < len && isWordChar(line.charAt(col))) {
-        while (col < line.length && isWordChar(line.charAt(col))) {
-          col++;
-          i++;
-        }
-      } else if (i < len) {
-        while (col < line.length && !isWordChar(line.charAt(col)) && !/\s/.test(line.charAt(col))) {
-          col++;
-          i++;
-        }
-      }
-      return i;
+  function findWordBoundaryRight(buffer, pos) {
+    const len = buffer.totalLength;
+    let i = clamp(pos, 0, len);
+    if (i >= len) return len;
+    const lines = buffer.lines;
+    let { line: li, col } = buffer.offsetToLineCol(i);
+    let ln = lines[li];
+    while (i < len) {
+      if (col === ln.length) { ln = lines[++li]; col = 0; i++; }
+      else if (/\s/.test(ln[col])) { col++; i++; }
+      else break;
     }
-    const text = String(source == null ? '' : source);
-    let i = clamp(pos, 0, text.length);
-    const len = text.length;
-    while (i < len && /\s/.test(text.charAt(i))) i++;
-    if (i < len && isWordChar(text.charAt(i))) {
-      while (i < len && isWordChar(text.charAt(i))) i++;
-    } else if (i < len) {
-      while (i < len && !isWordChar(text.charAt(i)) && !/\s/.test(text.charAt(i))) i++;
+    if (i < len) {
+      const w = isWordChar(ln[col]);
+      while (col < ln.length && (w ? isWordChar(ln[col]) : (!isWordChar(ln[col]) && !/\s/.test(ln[col])))) { col++; i++; }
     }
     return i;
   }

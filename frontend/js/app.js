@@ -5076,16 +5076,10 @@
     const ve = editor.__sykiVirtualEditor;
     if (ve && st && !st.overlay && st.lastEmptySyntaxVersion === ve._syntaxVersion) return;
     if (!ve && st && !st.overlay && st.lastEmptyText === editor.value) return;
+    const cb = ve && st && st.cb;
     let blocks;
-    if (
-      ve &&
-      st &&
-      st.cachedBlocksVe === ve &&
-      Array.isArray(st.cachedBlocks) &&
-      st.cachedBlocksSyntaxVersion === ve._syntaxVersion &&
-      st.cachedBlocksLineStructureVersion === ve._lineStructureVersion
-    ) {
-      blocks = st.cachedBlocks;
+    if (cb && cb.ve === ve && cb.sv === ve._syntaxVersion && cb.lv === ve._lineStructureVersion) {
+      blocks = cb.b;
     } else {
       const text = editor.value;
       blocks = RB.findResultBlocks(text);
@@ -5095,45 +5089,16 @@
           st.overlay = null;
           st.sig = '';
         }
-        if (!st) {
-          st = {
-            overlay: null,
-            sig: '',
-            lastEmptyText: ve ? null : text,
-            lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1,
-            cachedBlocks: null,
-            cachedBlocksVe: null,
-            cachedBlocksSyntaxVersion: -1,
-            cachedBlocksLineStructureVersion: -1,
-          };
-          resultAccents.set(el, st);
-        } else {
-          st.lastEmptyText = ve ? null : text;
-          st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
-          st.cachedBlocks = null;
-          st.cachedBlocksVe = null;
-          st.cachedBlocksSyntaxVersion = -1;
-          st.cachedBlocksLineStructureVersion = -1;
-        }
+        if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
+        st.lastEmptyText = ve ? null : text;
+        st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
+        st.cb = null;
         return;
       }
-      if (!st) {
-        st = { overlay: null, sig: '' };
-        resultAccents.set(el, st);
-      }
+      if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
       st.lastEmptyText = null;
       st.lastEmptySyntaxVersion = -1;
-      if (ve) {
-        st.cachedBlocks = blocks;
-        st.cachedBlocksVe = ve;
-        st.cachedBlocksSyntaxVersion = ve._syntaxVersion;
-        st.cachedBlocksLineStructureVersion = ve._lineStructureVersion;
-      } else {
-        st.cachedBlocks = null;
-        st.cachedBlocksVe = null;
-        st.cachedBlocksSyntaxVersion = -1;
-        st.cachedBlocksLineStructureVersion = -1;
-      }
+      st.cb = ve ? { ve, sv: ve._syntaxVersion, lv: ve._lineStructureVersion, b: blocks } : null;
     }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
@@ -10317,34 +10282,30 @@
     const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
     let committedText = null;
+    const tryDelta = (selBefore, selAfter, scrollTop) => {
+      if (!ve || !ve.consumeLastEdit || !tabUndoHistory.recordDelta) return null;
+      const d = ve.consumeLastEdit();
+      if (!d) return null;
+      if (!d.removed.length && !d.inserted.length) return true;
+      return tabUndoHistory.recordDelta(activeTabId, d, {
+        selBefore: selBefore || d.selBefore,
+        selAfter,
+        scrollTop,
+        atomic: true,
+      }) ? true : d;
+    };
     if (tabUndoHistory && activeTabId) {
-      let recordedViaDelta = false;
-      let delta = null;
-      if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
-        delta = ve.consumeLastEdit();
-        if (delta) {
-          if (delta.removed.length === 0 && delta.inserted.length === 0) {
-            recordedViaDelta = true;
-          } else {
-            recordedViaDelta = !!tabUndoHistory.recordDelta(activeTabId, delta, {
-              selBefore: (compSnap && compSnap.sel) || delta.selBefore,
-              selAfter: committedSel,
-              scrollTop: compScrollTop,
-              atomic: true,
-            });
-          }
-        }
-      }
-      if (!recordedViaDelta) {
+      const r = tryDelta(compSnap && compSnap.sel, committedSel, compScrollTop);
+      if (r !== true) {
         committedText = editorEl.value;
-        const lastText = tabUndoHistory.getLastText(activeTabId);
-        const prevText = (compSnap && typeof compSnap.text === 'string')
+        const last = tabUndoHistory.getLastText(activeTabId);
+        const prevText = compSnap && typeof compSnap.text === 'string'
           ? compSnap.text
-          : (typeof lastText === 'string'
-            ? lastText
-            : (delta ? committedText.slice(0, delta.pos) + delta.removed + committedText.slice(delta.newEnd) : ''));
+          : typeof last === 'string'
+            ? last
+            : (r ? committedText.slice(0, r.pos) + r.removed + committedText.slice(r.newEnd) : '');
         tabUndoHistory.record(activeTabId, committedText, {
-          prevText: prevText,
+          prevText,
           selBefore: compSnap ? compSnap.sel : undefined,
           selAfter: committedSel,
           scrollTop: compScrollTop,
@@ -10364,30 +10325,15 @@
       suppressAutoHistoryDepth--;
     }
     if (guardHandled && tabUndoHistory && activeTabId) {
-      let guardRecorded = false;
-      if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
-        const guardDelta = ve.consumeLastEdit();
-        if (guardDelta) {
-          if (guardDelta.removed.length === 0 && guardDelta.inserted.length === 0) {
-            guardRecorded = true;
-          } else {
-            guardRecorded = !!tabUndoHistory.recordDelta(activeTabId, guardDelta, {
-              selBefore: committedSel,
-              selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-              scrollTop: cachedPrimaryScrollTop,
-              atomic: true,
-            });
-          }
-        }
-      }
-      if (!guardRecorded) {
+      const afterSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
+      if (tryDelta(committedSel, afterSel, cachedPrimaryScrollTop) !== true) {
         const afterGuardText = editorEl.value;
         const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(activeTabId);
         if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
           tabUndoHistory.record(activeTabId, afterGuardText, {
             prevText: typeof prevGuardText === 'string' ? prevGuardText : '',
             selBefore: committedSel,
-            selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+            selAfter: afterSel,
             scrollTop: cachedPrimaryScrollTop,
             atomic: true,
           });
@@ -10584,34 +10530,30 @@
       const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
       const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
       let committedText = null;
+      const tryDelta = (selBefore, selAfter, scrollTop) => {
+        if (!ve || !ve.consumeLastEdit || !tabUndoHistory.recordDelta) return null;
+        const d = ve.consumeLastEdit();
+        if (!d) return null;
+        if (!d.removed.length && !d.inserted.length) return true;
+        return tabUndoHistory.recordDelta(secondaryTabId, d, {
+          selBefore: selBefore || d.selBefore,
+          selAfter,
+          scrollTop,
+          atomic: true,
+        }) ? true : d;
+      };
       if (tabUndoHistory && secondaryTabId) {
-        let recordedViaDelta = false;
-        let delta = null;
-        if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
-          delta = ve.consumeLastEdit();
-          if (delta) {
-            if (delta.removed.length === 0 && delta.inserted.length === 0) {
-              recordedViaDelta = true;
-            } else {
-              recordedViaDelta = !!tabUndoHistory.recordDelta(secondaryTabId, delta, {
-                selBefore: (compSnap && compSnap.sel) || delta.selBefore,
-                selAfter: committedSel,
-                scrollTop: compScrollTop,
-                atomic: true,
-              });
-            }
-          }
-        }
-        if (!recordedViaDelta) {
+        const r = tryDelta(compSnap && compSnap.sel, committedSel, compScrollTop);
+        if (r !== true) {
           committedText = editorSecondary.value;
-          const lastText = tabUndoHistory.getLastText(secondaryTabId);
-          const prevText = (compSnap && typeof compSnap.text === 'string')
+          const last = tabUndoHistory.getLastText(secondaryTabId);
+          const prevText = compSnap && typeof compSnap.text === 'string'
             ? compSnap.text
-            : (typeof lastText === 'string'
-              ? lastText
-              : (delta ? committedText.slice(0, delta.pos) + delta.removed + committedText.slice(delta.newEnd) : ''));
+            : typeof last === 'string'
+              ? last
+              : (r ? committedText.slice(0, r.pos) + r.removed + committedText.slice(r.newEnd) : '');
           tabUndoHistory.record(secondaryTabId, committedText, {
-            prevText: prevText,
+            prevText,
             selBefore: compSnap ? compSnap.sel : undefined,
             selAfter: committedSel,
             scrollTop: compScrollTop,
@@ -10630,30 +10572,15 @@
         suppressAutoHistoryDepth--;
       }
       if (guardHandled && tabUndoHistory && secondaryTabId) {
-        let guardRecorded = false;
-        if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
-          const guardDelta = ve.consumeLastEdit();
-          if (guardDelta) {
-            if (guardDelta.removed.length === 0 && guardDelta.inserted.length === 0) {
-              guardRecorded = true;
-            } else {
-              guardRecorded = !!tabUndoHistory.recordDelta(secondaryTabId, guardDelta, {
-                selBefore: committedSel,
-                selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-                scrollTop: cachedSecondaryScrollTop,
-                atomic: true,
-              });
-            }
-          }
-        }
-        if (!guardRecorded) {
+        const afterSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
+        if (tryDelta(committedSel, afterSel, cachedSecondaryScrollTop) !== true) {
           const afterGuardText = editorSecondary.value;
           const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(secondaryTabId);
           if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
             tabUndoHistory.record(secondaryTabId, afterGuardText, {
               prevText: typeof prevGuardText === 'string' ? prevGuardText : '',
               selBefore: committedSel,
-              selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+              selAfter: afterSel,
               scrollTop: cachedSecondaryScrollTop,
               atomic: true,
             });
