@@ -3565,33 +3565,31 @@
   bindAiChoiceButtons();
 
   const CLI_PRESET_SNIPPETS = [
-    { value: 'sort', label: '行を昇順ソート (Sort ascending)' },
-    { value: 'sort -r', label: '行を降順ソート (Sort descending)' },
-    { value: 'sort -u', label: '重複行を排除してソート (Sort unique)' },
-    { value: 'uniq', label: '連続する重複行を排除 (Remove repeated adjacent lines)' },
-    { value: 'jq .', label: 'JSON整形・インデント (Pretty-print JSON)' },
-    { value: 'jq -c .', label: 'JSONを1行に圧縮 (Minify JSON)' },
-    { value: 'tr a-z A-Z', label: '大文字に変換 (Convert to uppercase)' },
-    { value: 'tr A-Z a-z', label: '小文字に変換 (Convert to lowercase)' },
-    { value: 'wc -l', label: '行数をカウント (Count lines)' },
-    { value: 'wc -w', label: '単語数をカウント (Count words)' },
-    { value: 'base64 -d', label: 'Base64デコード (Decode base64)' },
-    { value: 'base64', label: 'Base64エンコード (Encode base64)' },
-    { value: 'npx prettier --parser markdown', label: 'Markdown整形 (Prettier format)' },
-    { value: 'duckdb -box', label: 'SQL実行: DuckDB 表形式 (DuckDB query)' },
-    { value: 'sqlite3 -header -column', label: 'SQL実行: SQLite 表形式 (SQLite query)' },
-    { value: 'psql -f -', label: 'SQL実行: PostgreSQL (psql execute stdin)' },
-    { value: 'mysql -t', label: 'SQL実行: MySQL 表形式 (MySQL execute stdin)' }
+    { value: 'sort', labelKey: 'cliPresetSortAsc' },
+    { value: 'sort -r', labelKey: 'cliPresetSortDesc' },
+    { value: 'sort -u', labelKey: 'cliPresetSortUnique' },
+    { value: 'uniq', labelKey: 'cliPresetUniq' },
+    { value: 'jq .', labelKey: 'cliPresetJqPretty' },
+    { value: 'jq -c .', labelKey: 'cliPresetJqMinify' },
+    { value: 'tr a-z A-Z', labelKey: 'cliPresetUpper' },
+    { value: 'tr A-Z a-z', labelKey: 'cliPresetLower' },
+    { value: 'wc -l', labelKey: 'cliPresetCountLines' },
+    { value: 'wc -w', labelKey: 'cliPresetCountWords' },
+    { value: 'base64 -d', labelKey: 'cliPresetBase64Decode' },
+    { value: 'base64', labelKey: 'cliPresetBase64Encode' },
+    { value: 'npx prettier --parser markdown', labelKey: 'cliPresetPrettierMd' },
+    { value: 'duckdb -box', labelKey: 'cliPresetDuckdb' },
+    { value: 'sqlite3 -header -column', labelKey: 'cliPresetSqlite' },
+    { value: 'psql -f -', labelKey: 'cliPresetPsql' },
+    { value: 'mysql -t', labelKey: 'cliPresetMysql' }
   ];
 
-  function cliPresetLabel(label) {
-    if (((S.config.general && S.config.general.language) || 'en') === 'ja') return label;
-    const m = /\(([^()]*)\)\s*$/.exec(label);
-    return m ? m[1] : label;
+  function cliPresetLabel(preset) {
+    return t(preset.labelKey);
   }
 
   function cliPresetSnippets() {
-    return CLI_PRESET_SNIPPETS.map((p) => ({ value: p.value, label: cliPresetLabel(p.label) }));
+    return CLI_PRESET_SNIPPETS.map((p) => ({ value: p.value, label: cliPresetLabel(p) }));
   }
 
   function commandPresetItems() {
@@ -3841,8 +3839,8 @@
     if (!S.cliFilterBar.classList.contains('hidden')) {
       if ((mode === 'ai' || mode === 'cli') && wantAi !== S.isAiCliMode && !isCliFilterRunning && !isAiCliGenerating) {
         setCliMode(wantAi, true);
-        if (!wantAi) refreshCommandPresets();
       }
+      if (!S.isAiCliMode) refreshCommandPresets();
       if (S.cliFilterInput) S.cliFilterInput.focus();
       return;
     }
@@ -4254,22 +4252,19 @@
 
         if (openErrorInNewTab) {
           const cleanCmdPreview = cmdStr.length > 20 ? cmdStr.substring(0, 20) + '...' : cmdStr;
-          const errTitle = `[Error] ${cleanCmdPreview}.md`;
-          const isJa = (S.config.general && S.config.general.language) === 'ja';
-          const tipText = isJa
-            ? '> **ヒント**: 上部のコマンド入力バーからコマンドを修正し、`Enter` を押すと即座に再実行できます。キャンセルする場合は `Escape` を押してください。'
-            : '> **Tip**: Modify your command in the top bar and press `Enter` to re-execute immediately, or `Escape` to cancel.';
-          const errContent = `# CLI Execution Error
+          const errTitle = t('cliErrorTabTitle', { cmd: cleanCmdPreview });
+          const tipText = t('cliErrorTabTip');
+          const errContent = `# ${t('cliErrorTabHeading')}
 
-- **Command**: \`${cmdStr}\`
-- **Exit Code**: \`${res.exitCode}\`
-- **Timestamp**: ${getFormattedDateTime('header').trim()}
+- **${t('cliErrorTabCommand')}**: \`${cmdStr}\`
+- **${t('cliErrorTabExitCode')}**: \`${res.exitCode}\`
+- **${t('cliErrorTabTimestamp')}**: ${getFormattedDateTime('header').trim()}
 
-## Standard Error / Failure Details
+## ${t('cliErrorTabStderrHeading')}
 \`\`\`
-${res.error || '(no error output)'}
+${res.error || t('cliErrorTabNoErrorOutput')}
 \`\`\`
-${res.output ? `\n## Standard Output\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}
+${res.output ? `\n## ${t('cliErrorTabStdoutHeading')}\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}
 ---
 ${tipText}
 `;
@@ -4358,24 +4353,21 @@ ${res.output || '(no output)'}
       const openErrorInNewTab = !S.config.cli || S.config.cli.openErrorInNewTab !== false;
 
       if (openErrorInNewTab) {
-        const isJa = (S.config.general && S.config.general.language) === 'ja';
-        const tipText = isJa
-          ? '> **ヒント**: 上部のコマンド入力バーからコマンドを修正し、`Enter` を押すと即座に再実行できます。キャンセルする場合は `Escape` を押してください。'
-          : '> **Tip**: Modify your command in the top bar and press `Enter` to re-execute immediately, or `Escape` to cancel.';
-        const errContent = `# CLI Execution Exception
+        const tipText = t('cliErrorTabTip');
+        const errContent = `# ${t('cliErrorTabExceptionHeading')}
 
-- **Command**: \`${cmdStr}\`
-- **Error**: \`${e.message || String(e)}\`
-- **Timestamp**: ${getFormattedDateTime('header').trim()}
+- **${t('cliErrorTabCommand')}**: \`${cmdStr}\`
+- **${t('cliErrorTabError')}**: \`${e.message || String(e)}\`
+- **${t('cliErrorTabTimestamp')}**: ${getFormattedDateTime('header').trim()}
 
-## Exception Details
+## ${t('cliErrorTabExceptionDetails')}
 \`\`\`
 ${e.stack || e.message || String(e)}
 \`\`\`
 ---
 ${tipText}
 `;
-        const errTab = createTab('[Error] cli-exception.md', errContent);
+        const errTab = createTab(t('cliErrorTabTitle', { cmd: 'cli-exception' }), errContent);
         errTab.isAutoTitle = false;
         selectTab(errTab.id);
         showMessage(t('cliErrorTabOpened'), 6000, { important: true });
@@ -4425,7 +4417,7 @@ ${tipText}
 
 
     return {
-      isLlmConfigured, finishLlmTask, isCloudEndpoint, getActivePiiMaskConfig, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
+      isLlmConfigured, finishLlmTask, isCloudEndpoint, getActivePiiMaskConfig, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, refreshCliSnippetsDatalist, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
     };
   }
 

@@ -7,7 +7,7 @@
   const DEFAULT_PRESETS = [
     { id: 'cc', label: 'Claude Code', short: 'cc', installCmd: 'npm install -g @anthropic-ai/claude-code', copyableCmd: 'npm install -g @anthropic-ai/claude-code' },
     { id: 'codex', label: 'Codex', short: 'codex', installCmd: 'npm install -g @openai/codex', copyableCmd: 'npm install -g @openai/codex' },
-    { id: 'agy', label: 'Agy', short: 'agy', installCmd: 'Install Antigravity (agy) CLI on PATH' },
+    { id: 'agy', label: 'Agy', short: 'agy', installGuideKey: 'agentPresetAgyInstallGuide', installGuideFallback: 'Install Antigravity (agy) CLI on PATH' },
     { id: 'shell', label: 'PowerShell', short: 'ps' },
     { id: 'cmd', label: 'CMD', short: 'cmd' }
   ];
@@ -2030,10 +2030,11 @@
         currentCopyableCmd = (!available && found && found.copyableCmd) ? found.copyableCmd : '';
         if (!available) {
           if (isMac) {
-            const macFallback = getControllerLang() === 'ja'
-              ? '{preset} はインストールされていません。PATH にインストールするか、利用可能なプリセット（zsh など）を選択してください。'
-              : '{preset} is not installed. Install it on PATH or choose an installed preset (such as zsh).';
-            presetGuideMsg.textContent = interpolateTemplate(macFallback, { preset: presetLabel });
+            presetGuideMsg.textContent = t(
+              'agentPresetUnavailableGuideMac',
+              '{preset} is not installed. Install it on PATH or choose an installed preset (such as zsh).',
+              { preset: presetLabel }
+            );
           } else {
             presetGuideMsg.textContent = t(
               'agentPresetUnavailableGuide',
@@ -2041,7 +2042,15 @@
               { preset: presetLabel }
             );
           }
-          if (found && found.installCmd) {
+          if (found && found.installGuideKey) {
+            presetGuideCmd.textContent = t(
+              found.installGuideKey,
+              found.installGuideFallback || ''
+            );
+            if (presetGuideCmd.classList && typeof presetGuideCmd.classList.remove === 'function') {
+              presetGuideCmd.classList.remove('hidden');
+            }
+          } else if (found && found.installCmd) {
             presetGuideCmd.textContent = t('agentPresetInstallCmd', 'Install: {cmd}', { cmd: found.installCmd });
             if (presetGuideCmd.classList && typeof presetGuideCmd.classList.remove === 'function') {
               presetGuideCmd.classList.remove('hidden');
