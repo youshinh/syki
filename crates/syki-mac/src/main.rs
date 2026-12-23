@@ -86,7 +86,8 @@ mod mac {
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
-    use muda::{Menu, PredefinedMenuItem, Submenu};
+    use muda::accelerator::{Accelerator, Code, Modifiers};
+    use muda::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 
     use serde_json::{json, Value};
     use syki_core::rpc::{RpcRequest, RpcResponse, RuntimeEnv};
@@ -438,6 +439,7 @@ mod mac {
         EvalJs(String),
         WindowAction(WindowAction),
         FinalizeClose,
+        UpdateMenuLocale(dialogs_mac::UiLocale),
         RunDialog {
             request: dialogs_mac::DialogRequest,
             reply: mpsc::SyncSender<Result<Option<PathBuf>, String>>,
@@ -927,7 +929,12 @@ mod mac {
                 .map_err(|e| e.to_string()),
             MacRpcMethod::SaveConfig => param_json_string(params, 0)
                 .and_then(|raw| state.config.merge_save_raw(&raw).map_err(|e| e.to_string()))
-                .map(|_| json!(true)),
+                .map(|_| {
+                    if let Some(proxy) = &state.proxy {
+                        let _ = proxy.send_event(UserEvent::UpdateMenuLocale(state.ui_locale()));
+                    }
+                    json!(true)
+                }),
 
             MacRpcMethod::GetSession => state
                 .session
@@ -1527,7 +1534,28 @@ mod mac {
         }
     }
 
-    fn init_macos_menu_bar() -> Result<Menu, muda::Error> {
+    struct MacMenuBar {
+        _menu: Menu,
+        quit_item: MenuItem,
+        edit_menu: Submenu,
+    }
+
+    impl MacMenuBar {
+        fn apply_locale(&self, locale: dialogs_mac::UiLocale) {
+            let labels = dialogs_mac::macos_menu_labels(locale);
+            self.quit_item.set_text(labels.quit);
+            self.edit_menu.set_text(labels.edit_menu);
+        }
+    }
+
+    fn init_macos_menu_bar(locale: dialogs_mac::UiLocale) -> Result<MacMenuBar, muda::Error> {
+        let labels = dialogs_mac::macos_menu_labels(locale);
+        let quit_item = MenuItem::with_id(
+            dialogs_mac::MENU_ID_QUIT,
+            labels.quit,
+            true,
+            Some(Accelerator::new(Modifiers::META, Code::KeyQ)),
+        );
         let app_menu = Submenu::with_items(
             "syki",
             true,
@@ -1538,12 +1566,12 @@ mod mac {
                 &PredefinedMenuItem::hide_others(None),
                 &PredefinedMenuItem::show_all(None),
                 &PredefinedMenuItem::separator(),
-                &PredefinedMenuItem::quit(None),
+                &quit_item,
             ],
         )?;
 
         let edit_menu = Submenu::with_items(
-            "Edit",
+            labels.edit_menu,
             true,
             &[
                 &PredefinedMenuItem::undo(None),
@@ -1559,7 +1587,11 @@ mod mac {
         let menu_bar = Menu::new();
         menu_bar.append_items(&[&app_menu, &edit_menu])?;
         menu_bar.init_for_nsapp();
-        Ok(menu_bar)
+        Ok(MacMenuBar {
+            _menu: menu_bar,
+            quit_item,
+            edit_menu,
+        })
     }
 
     pub fn run() {
@@ -1574,15 +1606,22 @@ mod mac {
             .build(&event_loop)
             .expect("failed to create macOS window");
 
-        let menu_bar = match init_macos_menu_bar() {
+        let env = resolve_mac_runtime_env();
+        let initial_locale = dialogs_mac::UiLocale::load_from_data_dir(&env.data_dir);
+        let menu_bar = match init_macos_menu_bar(initial_locale) {
             Ok(menu) => Some(menu),
             Err(err) => {
                 eprintln!("[syki-mac] failed to initialize macOS menu bar: {err}");
                 None
             }
         };
+        let menu_proxy = proxy.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if event.id() == dialogs_mac::MENU_ID_QUIT {
+                let _ = menu_proxy.send_event(UserEvent::WindowAction(WindowAction::Close));
+            }
+        })));
 
-        let env = resolve_mac_runtime_env();
         let frontend_dir = find_frontend_dir();
         eprintln!(
             "[syki-mac] v{} starting (dataDir={}, frontend={}, e2e={})",
@@ -1696,6 +1735,11 @@ mod mac {
                         finalize_shutdown(&state, control_flow);
                     }
                 }
+                Event::UserEvent(UserEvent::UpdateMenuLocale(locale)) => {
+                    if let Some(menu) = &menu_bar {
+                        menu.apply_locale(locale);
+                    }
+                }
                 Event::UserEvent(UserEvent::RunDialog { request, reply }) => {
                     let result = dialogs_mac::run_dialog(&window, request);
                     let _ = reply.send(result);
@@ -1724,6 +1768,9 @@ mod mac {
                     ..
                 } => {
                     begin_graceful_close(&close_handshake, &webview, &state, control_flow);
+                }
+                Event::LoopDestroyed if close_handshake.force_complete() => {
+                    finalize_shutdown(&state, control_flow);
                 }
                 _ => {}
             }
