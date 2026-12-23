@@ -4776,34 +4776,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    struct SpeechInstallFixture {
+        state: &'static crate::model_installer::InstallState,
+        active_req: &'static Mutex<Option<String>>,
+        temp_dir: crate::test_support::TempTestDir,
+    }
+
+    impl SpeechInstallFixture {
+        fn new(prefix: &str) -> Self {
+            Self {
+                state: Box::leak(Box::new(crate::model_installer::InstallState::new())),
+                active_req: Box::leak(Box::new(Mutex::new(None))),
+                temp_dir: crate::test_support::TempTestDir::new(prefix),
+            }
+        }
+
+        fn data_dir(&self) -> &std::path::Path {
+            self.temp_dir.path()
+        }
+    }
+
+    fn run_stalled_speech_install(
+        fixture: &SpeechInstallFixture,
+        req_id: &str,
+        part: CatalogPart,
+        timeout: std::time::Duration,
+    ) -> (
+        crate::host_lifecycle::ActiveTaskGuard,
+        std::sync::mpsc::Receiver<RpcEvent>,
+        std::time::Duration,
+    ) {
+        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
+        let guard_token = task_guard_owner.acquire();
+        assert!(task_guard_owner.is_active());
+
+        let (sender, rx) = crate::test_support::event_sender_channel();
+        let started = std::time::Instant::now();
+        let handle = install_speech_part_async_with_test_part(
+            fixture.state,
+            fixture.active_req,
+            fixture.data_dir().to_path_buf(),
+            req_id.to_string(),
+            part,
+            timeout,
+            Some(sender),
+            Some(guard_token),
+        )
+        .expect("stalled install should spawn");
+
+        handle
+            .join()
+            .expect("worker should exit cleanly on timeout");
+        (task_guard_owner, rx, started.elapsed())
+    }
+
     #[test]
     fn speech_install_state_rejects_concurrent_call_and_preserves_cancel_flag() {
-        static TEST_STATE: crate::model_installer::InstallState =
-            crate::model_installer::InstallState::new();
-        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki_speech_busy_{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
+        let fixture = SpeechInstallFixture::new("syki_speech_busy");
+        let active_req = fixture.active_req;
 
         let barrier_entered = std::sync::Arc::new(std::sync::Barrier::new(2));
         let barrier_release = std::sync::Arc::new(std::sync::Barrier::new(2));
         let b1 = std::sync::Arc::clone(&barrier_entered);
         let b2 = std::sync::Arc::clone(&barrier_release);
 
-        // Acquire TEST_STATE with a simulated active worker
+        // Acquire fixture.state with a simulated active worker
         *active_req.lock().unwrap() = Some("req-first".to_string());
         let first_handle = crate::model_installer::spawn_install_with_guard(
-            &TEST_STATE,
+            fixture.state,
             "speech:install",
             "busy",
             "req-first".to_string(),
             None,
-            speech_dir(&data_dir),
+            speech_dir(fixture.data_dir()),
             None,
             move |ctx| {
                 b1.wait();
@@ -4820,29 +4865,26 @@ mod tests {
 
         // Stale reqId must not cancel active install
         assert!(!cancel_speech_install_with_state(
-            &TEST_STATE,
+            fixture.state,
             active_req,
             Some("req-stale")
         ));
-        assert!(!TEST_STATE.cancel_flag().load(Ordering::Acquire));
+        assert!(!fixture.state.cancel_flag().load(Ordering::Acquire));
 
         // Active reqId cancels active install
         assert!(cancel_speech_install_with_state(
-            &TEST_STATE,
+            fixture.state,
             active_req,
             Some("req-first")
         ));
-        assert!(TEST_STATE.cancel_flag().load(Ordering::Acquire));
+        assert!(fixture.state.cancel_flag().load(Ordering::Acquire));
 
         // Second concurrent install must fail fast with error and NOT reset cancel flag
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sender: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx.send(evt);
-        });
+        let (sender, rx) = crate::test_support::event_sender_channel();
         let second_handle = install_speech_part_async_with_state(
-            &TEST_STATE,
+            fixture.state,
             active_req,
-            data_dir.clone(),
+            fixture.data_dir().to_path_buf(),
             "req-second".to_string(),
             "model".to_string(),
             "{}".to_string(),
@@ -4860,7 +4902,7 @@ mod tests {
         assert_eq!(evt.payload["reqId"], "req-second");
         assert_eq!(evt.payload["state"], "error");
         assert!(
-            TEST_STATE.cancel_flag().load(Ordering::Acquire),
+            fixture.state.cancel_flag().load(Ordering::Acquire),
             "busy rejection must not clear first worker's cancel flag"
         );
         assert_eq!(active_req.lock().unwrap().as_deref(), Some("req-first"));
@@ -4868,33 +4910,22 @@ mod tests {
         barrier_release.wait();
         first_handle.join().unwrap();
         *active_req.lock().unwrap() = None;
-        assert!(!TEST_STATE.is_in_progress());
-
-        let _ = std::fs::remove_dir_all(&data_dir);
+        assert!(!fixture.state.is_in_progress());
     }
 
     #[test]
     fn speech_install_state_drop_guard_recovers_after_worker_panic() {
-        static TEST_STATE: crate::model_installer::InstallState =
-            crate::model_installer::InstallState::new();
-        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki_speech_panic_{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
+        let fixture = SpeechInstallFixture::new("syki_speech_panic");
+        let active_req = fixture.active_req;
 
         *active_req.lock().unwrap() = Some("req-panic".to_string());
         let panic_handle = crate::model_installer::spawn_install_with_guard(
-            &TEST_STATE,
+            fixture.state,
             "speech:install",
             "busy",
             "req-panic".to_string(),
             None,
-            speech_dir(&data_dir),
+            speech_dir(fixture.data_dir()),
             None,
             move |_ctx| {
                 struct ClearOnDrop(&'static Mutex<Option<String>>);
@@ -4911,20 +4942,17 @@ mod tests {
 
         assert!(panic_handle.join().is_err(), "worker should have panicked");
         assert!(
-            !TEST_STATE.is_in_progress(),
+            !fixture.state.is_in_progress(),
             "Drop guard must reset in_progress after panic"
         );
         assert_eq!(*active_req.lock().unwrap(), None);
 
         // Subsequent install can proceed cleanly
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sender: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx.send(evt);
-        });
+        let (sender, rx) = crate::test_support::event_sender_channel();
         let next_handle = install_speech_part_async_with_state(
-            &TEST_STATE,
+            fixture.state,
             active_req,
-            data_dir.clone(),
+            fixture.data_dir().to_path_buf(),
             "req-after-panic".to_string(),
             "unsupported-part".to_string(),
             "{}".to_string(),
@@ -4938,10 +4966,8 @@ mod tests {
             .expect("should emit unsupported error from worker, not busy");
         assert_eq!(evt.payload["reqId"], "req-after-panic");
         assert_eq!(evt.payload["code"], "SPEECH_PART_UNSUPPORTED");
-        assert!(!TEST_STATE.is_in_progress());
+        assert!(!fixture.state.is_in_progress());
         assert_eq!(*active_req.lock().unwrap(), None);
-
-        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]
@@ -5185,17 +5211,7 @@ mod tests {
 
     #[test]
     fn speech_install_midstream_stall_times_out_cleans_tmp_and_releases_lock_and_idle_guard() {
-        static TEST_STATE: crate::model_installer::InstallState =
-            crate::model_installer::InstallState::new();
-        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki_speech_midstream_stall_{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
+        let fixture = SpeechInstallFixture::new("syki_speech_midstream_stall");
 
         let server =
             crate::test_http::StallingHttpServer::mid_stream(8192, b"partial-speech-model-bytes");
@@ -5218,38 +5234,19 @@ mod tests {
 
         // Production HTTPS-only validation must still reject loopback HTTP URLs.
         assert!(validate_custom_model_url(&part.url).is_err());
-        assert!(validate_install_part(&part, &speech_dir(&data_dir)).is_err());
+        assert!(validate_install_part(&part, &speech_dir(fixture.data_dir())).is_err());
 
-        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
-        let guard_token = task_guard_owner.acquire();
-        assert!(task_guard_owner.is_active());
-
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sender: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx.send(evt);
-        });
-
-        let started = std::time::Instant::now();
-        let handle = install_speech_part_async_with_test_part(
-            &TEST_STATE,
-            active_req,
-            data_dir.clone(),
-            "req-midstream-stall".to_string(),
+        let (task_guard_owner, rx, elapsed) = run_stalled_speech_install(
+            &fixture,
+            "req-midstream-stall",
             part,
             std::time::Duration::from_millis(400),
-            Some(sender),
-            Some(guard_token),
-        )
-        .expect("stalled install should spawn");
-
-        handle
-            .join()
-            .expect("worker should exit cleanly on timeout");
+        );
         drop(server);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            elapsed < std::time::Duration::from_secs(5),
             "mid-stream stall should time out promptly, took {:?}",
-            started.elapsed()
+            elapsed
         );
 
         let events: Vec<RpcEvent> = rx.try_iter().collect();
@@ -5272,15 +5269,15 @@ mod tests {
         );
 
         // Partial temp file must be removed.
-        let tmp_path = speech_dir(&data_dir).join(".dl-req-midstream-stall.tmp");
+        let tmp_path = speech_dir(fixture.data_dir()).join(".dl-req-midstream-stall.tmp");
         assert!(
             !tmp_path.exists(),
             "partial temp file must be deleted on read timeout"
         );
 
         // Process-wide install lock, active reqId, and idle memory-reclamation guard must all be released.
-        assert!(!TEST_STATE.is_in_progress());
-        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!fixture.state.is_in_progress());
+        assert_eq!(*fixture.active_req.lock().unwrap(), None);
         assert!(
             !task_guard_owner.is_active(),
             "idle memory-reclamation guard must be released after timeout"
@@ -5308,14 +5305,11 @@ mod tests {
             is_zip: false,
             extract_patterns: &[],
         };
-        let (tx2, rx2) = std::sync::mpsc::channel();
-        let sender2: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx2.send(evt);
-        });
+        let (sender2, rx2) = crate::test_support::event_sender_channel();
         let retry_handle = install_speech_part_async_with_test_part(
-            &TEST_STATE,
-            active_req,
-            data_dir.clone(),
+            fixture.state,
+            fixture.active_req,
+            fixture.data_dir().to_path_buf(),
             "req-retry-ok".to_string(),
             ok_part,
             std::time::Duration::from_secs(5),
@@ -5332,29 +5326,17 @@ mod tests {
             "retry install should complete with done, got: {retry_events:?}"
         );
         assert_eq!(
-            std::fs::read(speech_dir(&data_dir).join("recovered.gguf")).unwrap(),
+            std::fs::read(speech_dir(fixture.data_dir()).join("recovered.gguf")).unwrap(),
             ok_payload
         );
-        assert!(!TEST_STATE.is_in_progress());
-        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!fixture.state.is_in_progress());
+        assert_eq!(*fixture.active_req.lock().unwrap(), None);
         assert!(!task_guard_owner.is_active());
-
-        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]
     fn speech_install_header_stall_times_out_redacts_secrets_and_releases_guards() {
-        static TEST_STATE: crate::model_installer::InstallState =
-            crate::model_installer::InstallState::new();
-        static TEST_REQ: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-        let active_req = TEST_REQ.get_or_init(|| Mutex::new(None));
-
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let data_dir = std::env::temp_dir().join(format!("syki_speech_header_stall_{nanos}"));
-        std::fs::create_dir_all(&data_dir).unwrap();
+        let fixture = SpeechInstallFixture::new("syki_speech_header_stall");
 
         let server = crate::test_http::StallingHttpServer::before_headers();
         let part = CatalogPart {
@@ -5374,33 +5356,17 @@ mod tests {
             extract_patterns: &["*.exe"],
         };
 
-        let task_guard_owner = crate::host_lifecycle::ActiveTaskGuard::new();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let sender: EventSender = std::sync::Arc::new(move |evt| {
-            let _ = tx.send(evt);
-        });
-
-        let started = std::time::Instant::now();
-        let handle = install_speech_part_async_with_test_part(
-            &TEST_STATE,
-            active_req,
-            data_dir.clone(),
-            "req-header-stall".to_string(),
+        let (task_guard_owner, rx, elapsed) = run_stalled_speech_install(
+            &fixture,
+            "req-header-stall",
             part,
             std::time::Duration::from_millis(400),
-            Some(sender),
-            Some(task_guard_owner.acquire()),
-        )
-        .expect("header stall install should spawn");
-
-        handle
-            .join()
-            .expect("worker should exit cleanly on timeout");
+        );
         drop(server);
         assert!(
-            started.elapsed() < std::time::Duration::from_secs(5),
+            elapsed < std::time::Duration::from_secs(5),
             "header stall should time out promptly, took {:?}",
-            started.elapsed()
+            elapsed
         );
 
         let events: Vec<RpcEvent> = rx.try_iter().collect();
@@ -5419,14 +5385,12 @@ mod tests {
             !msg.contains("header-stall-secret"),
             "error message must redact URL secrets: {msg}"
         );
-        assert!(!speech_dir(&data_dir)
+        assert!(!speech_dir(fixture.data_dir())
             .join(".dl-req-header-stall.tmp")
             .exists());
-        assert!(!TEST_STATE.is_in_progress());
-        assert_eq!(*active_req.lock().unwrap(), None);
+        assert!(!fixture.state.is_in_progress());
+        assert_eq!(*fixture.active_req.lock().unwrap(), None);
         assert!(!task_guard_owner.is_active());
-
-        let _ = std::fs::remove_dir_all(&data_dir);
     }
 
     #[test]

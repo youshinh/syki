@@ -3028,18 +3028,7 @@ mod tests {
 
     #[test]
     fn elevated_bridge_natural_exit_reports_exit_code_and_releases_task_guard() {
-        let (auth_token, in_h, out_h, helper) =
-            spawn_test_elevated_bridge("syki-test-elev-exit", true);
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
-        connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
-
-        let mut ctrl_w = OverlappedPipeHandle::from_raw(in_h);
-        let mut data_r = OverlappedPipeHandle::from_raw(out_h);
-
-        verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
-        write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
+        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-exit");
 
         let mgr = PtyManager::new();
         let guard = crate::host_lifecycle::ActiveTaskGuard::new();
@@ -3052,25 +3041,14 @@ mod tests {
             .expect("pty sessions mutex")
             .insert("elev-exit".to_string(), Arc::clone(&session));
 
-        let (ev_tx, ev_rx) = mpsc::channel::<RpcEvent>();
-        let sender: EventSender = Arc::new(move |ev| {
-            let _ = ev_tx.send(ev);
-        });
-        let sessions_bg = Arc::clone(&mgr.sessions);
-        let recent_bg = Arc::clone(&mgr.recent_sessions);
-        let recent_path_bg = mgr.recent_sessions_path.clone();
-        let session_bg = Arc::clone(&session);
-        let bg = std::thread::spawn(move || {
-            run_elevated_session_lifecycle(
-                data_r,
-                "elev-exit".to_string(),
-                sessions_bg,
-                recent_bg,
-                recent_path_bg,
-                session_bg,
-                Some(sender),
-            );
-        });
+        let (sender, ev_rx) = crate::test_support::event_sender_channel();
+        let bg = spawn_test_elevated_lifecycle(
+            &mgr,
+            "elev-exit",
+            data_r,
+            Arc::clone(&session),
+            Some(sender),
+        );
 
         std::thread::sleep(Duration::from_millis(400));
         mgr.write("elev-exit", "exit 7\r\n")
@@ -3136,14 +3114,18 @@ mod tests {
         assert_mock_elevated_output_loop_exit("syki-test-loop-eof", "elev-eof", wire, 0);
     }
 
-    fn connect_test_elevated_bridge(
+    fn connect_test_elevated_bridge_in_dir(
         prefix: &str,
+        work_dir: Option<&str>,
     ) -> (
         OverlappedPipeHandle,
         OverlappedPipeHandle,
         std::thread::JoinHandle<i32>,
     ) {
-        let (auth_token, in_h, out_h, helper) = spawn_test_elevated_bridge(prefix, true);
+        let (auth_token, in_h, out_h, helper) = match work_dir {
+            Some(dir) => spawn_test_elevated_bridge_in_dir(prefix, true, dir),
+            None => spawn_test_elevated_bridge(prefix, true),
+        };
         let deadline = Instant::now() + Duration::from_secs(10);
         connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
         connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
@@ -3153,6 +3135,67 @@ mod tests {
         verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
         write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
         (ctrl_w, data_r, helper)
+    }
+
+    fn connect_test_elevated_bridge(
+        prefix: &str,
+    ) -> (
+        OverlappedPipeHandle,
+        OverlappedPipeHandle,
+        std::thread::JoinHandle<i32>,
+    ) {
+        connect_test_elevated_bridge_in_dir(prefix, None)
+    }
+
+    fn spawn_test_elevated_lifecycle(
+        mgr: &PtyManager,
+        session_id: &str,
+        data_r: OverlappedPipeHandle,
+        session: Arc<PtySession>,
+        sender: Option<EventSender>,
+    ) -> std::thread::JoinHandle<()> {
+        let sessions_bg = Arc::clone(&mgr.sessions);
+        let recent_bg = Arc::clone(&mgr.recent_sessions);
+        let recent_path_bg = mgr.recent_sessions_path.clone();
+        let id_bg = session_id.to_string();
+        std::thread::spawn(move || {
+            run_elevated_session_lifecycle(
+                data_r,
+                id_bg,
+                sessions_bg,
+                recent_bg,
+                recent_path_bg,
+                session,
+                sender,
+            );
+        })
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn setup_test_elevated_dormant_session(
+        bridge_prefix: &str,
+        session_id: &str,
+        data_dir: &std::path::Path,
+    ) -> (
+        PtyManager,
+        crate::host_lifecycle::ActiveTaskGuard,
+        Arc<PtySession>,
+        std::thread::JoinHandle<()>,
+        std::thread::JoinHandle<i32>,
+    ) {
+        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge(bridge_prefix);
+        let mgr = PtyManager::with_data_dir(data_dir);
+        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
+        let session = create_test_elevated_session(session_id, ctrl_w, &guard);
+        mgr.sessions
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Arc::clone(&session));
+        mgr.record_recent_session(session.to_recent_entry("dormant"));
+        assert!(guard.is_active());
+        let bg =
+            spawn_test_elevated_lifecycle(&mgr, session_id, data_r, Arc::clone(&session), None);
+        (mgr, guard, session, bg, helper)
     }
 
     fn assert_elevated_ctrl_writer_severed(session: &PtySession) {
@@ -3239,26 +3282,14 @@ mod tests {
                 .insert(session_id.clone(), Arc::clone(&session));
             mgr.record_recent_session(session.to_recent_entry("dormant"));
 
-            let (ev_tx, ev_rx) = mpsc::channel::<RpcEvent>();
-            let sender: EventSender = Arc::new(move |ev| {
-                let _ = ev_tx.send(ev);
-            });
-            let sessions_bg = Arc::clone(&mgr.sessions);
-            let recent_bg = Arc::clone(&mgr.recent_sessions);
-            let recent_path_bg = mgr.recent_sessions_path.clone();
-            let session_bg = Arc::clone(&session);
-            let id_bg = session_id.clone();
-            let bg = std::thread::spawn(move || {
-                run_elevated_session_lifecycle(
-                    data_r,
-                    id_bg,
-                    sessions_bg,
-                    recent_bg,
-                    recent_path_bg,
-                    session_bg,
-                    Some(sender),
-                );
-            });
+            let (sender, ev_rx) = crate::test_support::event_sender_channel();
+            let bg = spawn_test_elevated_lifecycle(
+                &mgr,
+                &session_id,
+                data_r,
+                Arc::clone(&session),
+                Some(sender),
+            );
 
             let marker = format!("SYKI_IMM_OUT_{expected_code}");
             mgr.write(
@@ -3337,21 +3368,7 @@ mod tests {
             let _ = ev_tx.send(ev);
         });
 
-        let sessions_bg = Arc::clone(&mgr.sessions);
-        let recent_bg = Arc::clone(&mgr.recent_sessions);
-        let recent_path_bg = mgr.recent_sessions_path.clone();
-        let session_bg = Arc::clone(&session);
-        let bg = std::thread::spawn(move || {
-            run_elevated_session_lifecycle(
-                data_r,
-                "elev-nat".to_string(),
-                sessions_bg,
-                recent_bg,
-                recent_path_bg,
-                session_bg,
-                Some(sender),
-            );
-        });
+        let bg = spawn_test_elevated_lifecycle(&mgr, "elev-nat", data_r, session, Some(sender));
 
         mgr.write("elev-nat", "exit 9\r\n")
             .expect("write exit 9 to elevated shell");
@@ -3376,35 +3393,9 @@ mod tests {
 
     #[test]
     fn elevated_session_sleep_severs_control_pipe_and_preserves_dormant_status() {
-        let data_dir = std::env::temp_dir().join(format!("syki-elev-sleep-{}", generate_token()));
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-sleep");
-        let mgr = PtyManager::with_data_dir(&data_dir);
-        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = create_test_elevated_session("elev-sleep", ctrl_w, &guard);
-        mgr.sessions
-            .lock()
-            .unwrap()
-            .insert("elev-sleep".to_string(), Arc::clone(&session));
-        mgr.record_recent_session(session.to_recent_entry("dormant"));
-        assert!(guard.is_active());
-
-        let sessions_bg = Arc::clone(&mgr.sessions);
-        let recent_bg = Arc::clone(&mgr.recent_sessions);
-        let recent_path_bg = mgr.recent_sessions_path.clone();
-        let session_bg = Arc::clone(&session);
-        let bg = std::thread::spawn(move || {
-            run_elevated_session_lifecycle(
-                data_r,
-                "elev-sleep".to_string(),
-                sessions_bg,
-                recent_bg,
-                recent_path_bg,
-                session_bg,
-                None,
-            );
-        });
+        let data_dir = crate::test_support::TempTestDir::new("syki-elev-sleep");
+        let (mgr, guard, session, bg, helper) =
+            setup_test_elevated_dormant_session("syki-test-elev-sleep", "elev-sleep", &data_dir);
 
         assert!(mgr.sleep("elev-sleep"));
         assert!(
@@ -3437,35 +3428,9 @@ mod tests {
 
     #[test]
     fn elevated_session_close_all_preserves_dormant_status_and_releases_task_guard() {
-        let data_dir = std::env::temp_dir().join(format!("syki-elev-shut-{}", generate_token()));
-        std::fs::create_dir_all(&data_dir).unwrap();
-
-        let (ctrl_w, data_r, helper) = connect_test_elevated_bridge("syki-test-elev-shut");
-        let mgr = PtyManager::with_data_dir(&data_dir);
-        let guard = crate::host_lifecycle::ActiveTaskGuard::new();
-        let session = create_test_elevated_session("elev-shut", ctrl_w, &guard);
-        mgr.sessions
-            .lock()
-            .unwrap()
-            .insert("elev-shut".to_string(), Arc::clone(&session));
-        mgr.record_recent_session(session.to_recent_entry("dormant"));
-        assert!(guard.is_active());
-
-        let sessions_bg = Arc::clone(&mgr.sessions);
-        let recent_bg = Arc::clone(&mgr.recent_sessions);
-        let recent_path_bg = mgr.recent_sessions_path.clone();
-        let session_bg = Arc::clone(&session);
-        let bg = std::thread::spawn(move || {
-            run_elevated_session_lifecycle(
-                data_r,
-                "elev-shut".to_string(),
-                sessions_bg,
-                recent_bg,
-                recent_path_bg,
-                session_bg,
-                None,
-            );
-        });
+        let data_dir = crate::test_support::TempTestDir::new("syki-elev-shut");
+        let (mgr, guard, session, bg, helper) =
+            setup_test_elevated_dormant_session("syki-test-elev-shut", "elev-shut", &data_dir);
 
         mgr.close_all();
         assert!(
@@ -4526,18 +4491,8 @@ mod tests {
             };
             let lock_name = format!("{prefix}-{}.tmp", generate_token());
             let lock_file = tmp_dir.join(&lock_name);
-            let (auth_token, in_h, out_h, helper) =
-                spawn_test_elevated_bridge_in_dir(prefix, true, &tmp_dir_str);
-
-            let deadline = Instant::now() + Duration::from_secs(10);
-            connect_named_pipe_with_deadline(in_h, deadline).expect("connect in pipe");
-            connect_named_pipe_with_deadline(out_h, deadline).expect("connect out pipe");
-
-            let mut ctrl_w = OverlappedPipeHandle::from_raw(in_h);
-            let mut data_r = OverlappedPipeHandle::from_raw(out_h);
-
-            verify_auth_handshake(&mut data_r, &auth_token).expect("helper auth handshake");
-            write_auth_handshake(&mut ctrl_w, &auth_token).expect("host auth ack");
+            let (mut ctrl_w, data_r, helper) =
+                connect_test_elevated_bridge_in_dir(prefix, Some(&tmp_dir_str));
 
             std::thread::sleep(Duration::from_millis(300));
             let cmd = format!("start \"\" /b cmd /c \"ping -n 60 127.0.0.1 > {lock_name}\"\r\n");
