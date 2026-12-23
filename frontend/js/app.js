@@ -8335,9 +8335,9 @@
       try {
         if (!window.PiiMasker && typeof loadScript === 'function') {
           await loadScript('js/pii_masker.js?v=1.0.0');
-          if (!window.PiiMasker) return;
           if (reqId !== currentAutocompleteReqId || isComposing || isPreviewMode || !config.autocomplete.enabled) return;
         }
+        if (!window.PiiMasker) return;
 
         if (window.PiiMasker) {
           const { settings, enabledCategories } = getActivePiiMaskConfig();
@@ -8471,12 +8471,57 @@
   }
   function isLlmConfigured(showToast) { const m = _llmMod(); return m ? m.isLlmConfigured(showToast) : false; }
   function finishLlmTask(...a) { const m = _llmMod(); if (m) return m.finishLlmTask(...a); }
-  function isCloudEndpoint(cfg) { const m = _llmMod(); return m ? m.isCloudEndpoint(cfg) : false; }
-  function getActivePiiMaskConfig() { const m = _llmMod(); return m ? m.getActivePiiMaskConfig() : { enabled: false, mode: 'mask', confirmMode: 'ask', categories: {}, customEntries: [] }; }
-  async function extractLayer2PiiSpansAsync(...a) { return _callLlmAsync('extractLayer2PiiSpansAsync', a); }
+  function isCloudEndpoint(cfg) {
+    const m = _llmMod();
+    if (m && typeof m.isCloudEndpoint === 'function') return m.isCloudEndpoint(cfg);
+    const c = cfg || (typeof config !== 'undefined' && config && config.text) || {};
+    const provider = String(c.provider || '').trim().toLowerCase();
+    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
+      return false;
+    }
+    const base = String(c.baseUrl || '').trim().toLowerCase();
+    if (!base) {
+      return provider !== 'ollama';
+    }
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+      return false;
+    }
+    try {
+      const host = new URL(base).hostname.toLowerCase();
+      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
+    } catch (_) {
+      return true;
+    }
+  }
+  function getActivePiiMaskConfig() {
+    const m = _llmMod();
+    if (m && typeof m.getActivePiiMaskConfig === 'function') return m.getActivePiiMaskConfig();
+    if (typeof window !== 'undefined' && window.PiiMasker &&
+        typeof window.PiiMasker.loadMaskSettings === 'function' &&
+        typeof window.PiiMasker.resolveEnabledCategories === 'function') {
+      const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+      const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
+      return { settings, enabledCategories };
+    }
+    return { settings: { enabled: true, confirmMode: 'ask' }, enabledCategories: null };
+  }
+  async function extractLayer2PiiSpansAsync(...a) {
+    const res = await _callLlmAsync('extractLayer2PiiSpansAsync', a);
+    if (res !== undefined) return res;
+    if (typeof window !== 'undefined' && window.PiiMasker &&
+        typeof window.PiiMasker.needsLayer2Model === 'function' &&
+        window.PiiMasker.needsLayer2Model(a[1])) {
+      return { spans: [], error: 'Layer 2 PII extractor unavailable', ran: false };
+    }
+    return { spans: [], error: null, ran: false };
+  }
   function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String((err && err.message) || err || ''); }
   function showPiiFailClosedNotice(...a) { const m = _llmMod(); if (m) return m.showPiiFailClosedNotice(...a); }
-  async function preparePromptWithPiiMaskAsync(...a) { return _callLlmAsync('preparePromptWithPiiMaskAsync', a); }
+  async function preparePromptWithPiiMaskAsync(...a) {
+    const res = await _callLlmAsync('preparePromptWithPiiMaskAsync', a);
+    if (res !== undefined) return res;
+    return { prompt: String(a[0] == null ? '' : a[0]), mappings: null, cancelled: true, failClosed: true, error: 'PII masker unavailable' };
+  }
   function invalidateLocalAiCapabilitiesCache() { const m = _llmMod(); if (m) m.invalidateLocalAiCapabilitiesCache(); }
   async function resolveRoutedTextModelAsync(...a) { return _callLlmAsync('resolveRoutedTextModelAsync', a); }
   function dispatchProtectedQueryLLM(...a) { return _callLlmAsync('dispatchProtectedQueryLLM', a); }
@@ -8487,7 +8532,31 @@
   function clearPendingLLMTimer(reqId) { const m = _llmMod(); if (m) m.clearPendingLLMTimer(reqId); }
   function openAiActivityLogModal() { return _callLlmAsync('openAiActivityLogModal', []); }
   function updateLLMIndicator() { const m = _llmMod(); if (m) m.updateLLMIndicator(); }
-  function redactLlmSecrets(text) { const m = _llmMod(); return m ? m.redactLlmSecrets(text) : String(text || ''); }
+  function redactLlmSecrets(text) {
+    const m = _llmMod();
+    if (m && typeof m.redactLlmSecrets === 'function') return m.redactLlmSecrets(text);
+    let s = String(text == null ? '' : text);
+    if (!s) return s;
+    const secrets = [];
+    const cfgObj = (typeof config !== 'undefined' && config && typeof config === 'object') ? config : null;
+    if (cfgObj) {
+      Object.keys(cfgObj).forEach((group) => {
+        const entry = cfgObj[group];
+        if (entry && typeof entry === 'object' && typeof entry.apiKey === 'string' && entry.apiKey) secrets.push(entry.apiKey);
+      });
+    }
+    if (typeof window !== 'undefined' && window.LlmError && typeof window.LlmError.redact === 'function') {
+      return window.LlmError.redact(s, secrets);
+    }
+    for (const secret of secrets) {
+      if (secret.length >= 6) s = s.split(secret).join('***');
+    }
+    return s
+      .replace(/([?&;](?:key|api[_-]?key|apikey|access[_-]?token|token)=)[^&\s"'<>)\]]+/gi, '$1***')
+      .replace(/AIza[0-9A-Za-z_-]{16,}/g, '***')
+      .replace(/(\bBearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1***')
+      .replace(/\bsk-[A-Za-z0-9_-]{16,}/g, '***');
+  }
   function plainLlmError(e, c) { const m = _llmMod(); return m ? m.plainLlmError(e, c) : String(e || ''); }
   function isAskBarOpen() { const m = _llmMod(); return !!(m && m.isAskBarOpen()); }
   function makeAskBarFade() { const m = _llmMod(); if (m) m.makeAskBarFade(); }
@@ -11894,23 +11963,25 @@ OUTPUT FORMAT:
 
     if (window.backend && window.backend.generateImageAsync) {
       preparePromptWithPiiMaskAsync(imageGenPrompt, imageConfig).then((piiImg) => {
-        if (piiImg && piiImg.cancelled) {
+        if (!piiImg || piiImg.cancelled || piiImg.failClosed) {
+          const failClosed = !piiImg || Boolean(piiImg.failClosed);
           window.__onLLMResult(
             reqId,
             '',
-            piiImg.failClosed ? (piiImg.error || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
-            { suppressToast: Boolean(piiImg.alreadyNotified) }
+            failClosed ? ((piiImg && piiImg.error) || t('errCodePiiInferenceFailed')) : t('piiSendCancelled'),
+            { suppressToast: Boolean(piiImg && piiImg.alreadyNotified) }
           );
           return;
         }
-        let finalPrompt = piiImg ? piiImg.prompt : imageGenPrompt;
-        if (piiImg && piiImg.mappings && piiImg.mappings.length > 0) {
+        let finalPrompt = piiImg.prompt;
+        if (piiImg.mappings && piiImg.mappings.length > 0) {
           finalPrompt += '\n\n(Note: Do not render literal bracketed placeholders such as [[ORG_A]] or [[PER_A]] as visible text in the image.)';
         }
         window.backend.generateImageAsync(reqId, finalPrompt, JSON.stringify(imageConfig), curTab.path || '');
       }).catch((err) => {
         const notice = showPiiFailClosedNotice(err);
-        window.__onLLMResult(reqId, '', notice.reason, { suppressToast: true });
+        const reason = (notice && notice.reason) || String((err && err.message) || err || t('errCodePiiInferenceFailed'));
+        window.__onLLMResult(reqId, '', reason, { suppressToast: Boolean(notice && notice.reason) });
       });
     } else {
       setTimeout(() => {
