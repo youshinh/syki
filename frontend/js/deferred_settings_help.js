@@ -1917,9 +1917,22 @@
       prepareSearch: () => {
         const toolbarHost = getLayoutToolbarHostEl();
         const contextHost = getLayoutContextHostEl();
-        const layoutUnrendered = (!toolbarHost || toolbarHost.children.length === 0) && (!contextHost || contextHost.children.length === 0);
-        if (layoutUnrendered) {
-          renderLayoutEditors();
+        const toolbarEmpty = !toolbarHost || toolbarHost.children.length === 0;
+        const contextEmpty = !contextHost || contextHost.children.length === 0;
+        if (toolbarEmpty || contextEmpty) {
+          const hadContextMenu = !!document.getElementById('context-menu');
+          const pending = renderLayoutEditors();
+          if (!hadContextMenu && pending && typeof pending.then === 'function') {
+            pending.then(() => {
+              const currentContextHost = getLayoutContextHostEl();
+              const searchEl = document.getElementById('cfg-settings-search');
+              if (currentContextHost && currentContextHost.children.length > 0
+                && searchEl && String(searchEl.value || '').trim()
+                && window.SettingsCompact && typeof window.SettingsCompact.reapplySearch === 'function') {
+                window.SettingsCompact.reapplySearch(document);
+              }
+            });
+          }
         }
       },
       syncShortcutsFilter: (query) => {
@@ -1999,12 +2012,12 @@
 
     const btnLayoutReset = getBtnLayoutReset();
     if (btnLayoutReset) {
-      btnLayoutReset.onclick = () => {
+      btnLayoutReset.onclick = async () => {
         const layoutApi = window.ChromeLayout;
         if (!layoutApi) return;
         layoutApi.reset('toolbar', layoutApi.ensureLayout(S.config, 'toolbar'));
         layoutApi.reset('context', layoutApi.ensureLayout(S.config, 'context'));
-        renderLayoutEditors();
+        await renderLayoutEditors();
         const ctrl = ensureSettingsModal();
         if (ctrl && typeof ctrl.updateDirtyUi === 'function') ctrl.updateDirtyUi();
       };
