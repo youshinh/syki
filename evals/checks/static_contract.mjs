@@ -95,6 +95,10 @@ export {
 } from './rules/04_syntax_and_tests.mjs';
 export { checkI18nContract } from './rules/05_i18n.mjs';
 export { checkBackendProxyRpcParity } from './rules/06_seam_and_fixtures.mjs';
+export {
+  DEFERRED_HOST_META_KEYS,
+  checkDeferredBridgeContract,
+} from './rules/09_deferred_bridge.mjs';
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const res = runStaticChecks(DEFAULT_ROOT);

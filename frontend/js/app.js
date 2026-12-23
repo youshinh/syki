@@ -8514,7 +8514,6 @@
   function makeCliBarFade() { const m = _llmMod(); if (m) m.makeCliBarFade(); }
   function positionCliBar(ed) { const m = _llmMod(); if (m) m.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
-  const openCliFilterBar = openCommandBar;
   function resetCliFilterUI() { const m = _llmMod(); if (m) m.resetCliFilterUI(); }
   function closeCliFilterBar() { const m = _llmMod(); if (m) m.closeCliFilterBar(); }
   function borrowedApiKey(u, g) { const m = _llmMod(); return m ? m.borrowedApiKey(u, g) : ''; }
@@ -17521,11 +17520,6 @@ OUTPUT FORMAT:
       getConfig: () => config,
       getSnapshot: () => openedConfigSnapshot,
       setSnapshot: (snap) => { openedConfigSnapshot = snap; },
-      consumeRefreshRequested: () => {
-        const requested = settingsRefreshRequested;
-        settingsRefreshRequested = false;
-        return requested;
-      },
       getElements: () => ({
         settingsModal: getSettingsModal(),
         contextMenu,
@@ -18492,17 +18486,12 @@ OUTPUT FORMAT:
   // (Windows). On any other platform/preview, hide it instead of wiring buttons that would fail.
   const hasSendToBackend = !!(window.backend && window.backend.isSendToShortcutInstalled);
 
-  let openedConfigSnapshot = null, settingsRefreshRequested = false;
+  let openedConfigSnapshot = null;
   function _setMod() { return deferredHost && deferredHost.m.settings; }
   function refreshSendToStatus() { const m = _setMod(); return m ? m.refreshSendToStatus() : Promise.resolve(); }
   function updateApiKeyPlaceholders() { const m = _setMod(); if (m) m.updateApiKeyPlaceholders(); }
-  function formatGhostBytes(b) { const m = _setMod(); return m ? m.formatGhostBytes(b) : String(b || 0); }
   function refreshGhostLocalUi(o) { const m = _setMod(); return m ? m.refreshGhostLocalUi(o) : Promise.resolve(); }
-  function bindGhostLocalButtons() { const m = _setMod(); if (m) m.bindGhostLocalButtons(); }
-  function renderLocalModelFeedbackError(...a) { const m = _setMod(); if (m) m.renderLocalModelFeedbackError(...a); }
-  function clearLocalModelFeedback(id) { const m = _setMod(); if (m) m.clearLocalModelFeedback(id); }
   function refreshDecisionLocalUi(o) { const m = _setMod(); return m ? m.refreshDecisionLocalUi(o) : Promise.resolve(); }
-  function bindDecisionLocalButtons() { const m = _setMod(); if (m) m.bindDecisionLocalButtons(); }
   async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod() ? _setMod().checkDiagramModelInstalled() : false; }
   function refreshLiteLocalUi(o) { const m = _setMod(); return m ? m.refreshLiteLocalUi(o) : Promise.resolve(); }
   function syncInlineDiagramToggleUi() { const m = _setMod(); if (m) m.syncInlineDiagramToggleUi(); }
@@ -18510,7 +18499,6 @@ OUTPUT FORMAT:
   function bindInlineDiagramListeners() { const m = _setMod(); if (m) m.bindInlineDiagramListeners(); }
   function setInlineDiagramInstallUi(o) { const m = _setMod(); if (m) m.setInlineDiagramInstallUi(o); }
   function refreshDiagramLocalUi() { const m = _setMod(); return m ? m.refreshDiagramLocalUi() : Promise.resolve(); }
-  function bindLiteLocalButtons() { const m = _setMod(); if (m) m.bindLiteLocalButtons(); }
   async function openSettings(initialTab, options) {
     if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
     return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openSettings(initialTab, options);
@@ -20677,14 +20665,10 @@ OUTPUT FORMAT:
     if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
     return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openAboutDialog();
   }
-  const openAboutModal = openAboutDialog;
-  function isHelpMenuOpen() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isHelpMenuOpen()); }
-  function closeHelpMenu(refocus) { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.closeHelpMenu(refocus); }
   async function openHelpMenu() {
     if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
     return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openHelpMenu();
   }
-  const toggleHelpMenu = openHelpMenu;
   if (btnHelp) btnHelp.onclick = () => { openHelpMenu(); };
   // Text in the editor has LF line endings (a textarea hands back LF whatever it was given).
   const lfText = function (text) {
@@ -20970,26 +20954,26 @@ OUTPUT FORMAT:
 
   // Narrow internal host-context bridge for deferred non-boot modules in /__boot_deferred.js.
   const deferredHostState = {
-    get tabs() { return tabs; }, set tabs(v) { tabs = v; },
-    get activeTabId() { return activeTabId; }, set activeTabId(v) { activeTabId = v; },
-    get isPreviewMode() { return isPreviewMode; }, set isPreviewMode(v) { isPreviewMode = v; },
-    get ghostSuggestion() { return ghostSuggestion; }, set ghostSuggestion(v) { ghostSuggestion = v; },
+    get tabs() { return tabs; },
+    get activeTabId() { return activeTabId; },
+    get isPreviewMode() { return isPreviewMode; },
+    get ghostSuggestion() { return ghostSuggestion; },
     get cachedLineCount() { return cachedLineCount; }, set cachedLineCount(v) { cachedLineCount = v; },
-    get config() { return config; }, set config(v) { config = v; },
-    get isSplitMode() { return isSplitMode; }, set isSplitMode(v) { isSplitMode = v; },
+    get config() { return config; },
+    get isSplitMode() { return isSplitMode; },
     get activePane() { return activePane; }, set activePane(v) { activePane = v; },
-    get secondaryTabId() { return secondaryTabId; }, set secondaryTabId(v) { secondaryTabId = v; },
-    get secondaryViewMode() { return secondaryViewMode; }, set secondaryViewMode(v) { secondaryViewMode = v; },
-    get secondaryLineNumbers() { return secondaryLineNumbers; }, set secondaryLineNumbers(v) { secondaryLineNumbers = v; },
-    get editorSecondary() { return editorSecondary; }, set editorSecondary(v) { editorSecondary = v; },
-    get agentBridge() { return agentBridge; }, set agentBridge(v) { agentBridge = v; },
+    get secondaryTabId() { return secondaryTabId; },
+    get secondaryViewMode() { return secondaryViewMode; },
+    get secondaryLineNumbers() { return secondaryLineNumbers; },
+    get editorSecondary() { return editorSecondary; },
+    get agentBridge() { return agentBridge; },
     get mermaidAppliedTone() { return mermaidAppliedTone; }, set mermaidAppliedTone(v) { mermaidAppliedTone = v; },
     get suppressAutoHistoryDepth() { return suppressAutoHistoryDepth; }, set suppressAutoHistoryDepth(v) { suppressAutoHistoryDepth = v; },
-    get printPanelOpen() { return printPanelOpen; }, set printPanelOpen(v) { printPanelOpen = v; },
+    get printPanelOpen() { return printPanelOpen; },
     get rpcPrintBusy() { return rpcPrintBusy; }, set rpcPrintBusy(v) { rpcPrintBusy = v; },
-    get currentFontSize() { return currentFontSize; }, set currentFontSize(v) { currentFontSize = v; },
-    get platformCapabilities() { return platformCapabilities; }, set platformCapabilities(v) { platformCapabilities = v; },
-    get hasPersistedImeGuardianSetting() { return hasPersistedImeGuardianSetting; }, set hasPersistedImeGuardianSetting(v) { hasPersistedImeGuardianSetting = v; },
+    get currentFontSize() { return currentFontSize; },
+    get platformCapabilities() { return platformCapabilities; },
+    get hasPersistedImeGuardianSetting() { return hasPersistedImeGuardianSetting; },
     get appearancePreviewing() { return appearancePreviewing; }, set appearancePreviewing(v) { appearancePreviewing = v; },
     get shortcutsTableDirty() { return shortcutsTableDirty; }, set shortcutsTableDirty(v) { shortcutsTableDirty = v; },
     get helpMenu() { return helpMenu; }, set helpMenu(v) { helpMenu = v; },
@@ -21000,14 +20984,14 @@ OUTPUT FORMAT:
     get btnHelpMenuShortcuts() { return btnHelpMenuShortcuts; }, set btnHelpMenuShortcuts(v) { btnHelpMenuShortcuts = v; },
     get btnHelpMenuAbout() { return btnHelpMenuAbout; }, set btnHelpMenuAbout(v) { btnHelpMenuAbout = v; },
     get diagramModelInstalled() { return diagramModelInstalled; }, set diagramModelInstalled(v) { diagramModelInstalled = v; },
-    get barVoice() { return barVoice; }, set barVoice(v) { barVoice = v; },
+    get barVoice() { return barVoice; },
     get aiChoiceDismissedForSession() { return aiChoiceDismissedForSession; }, set aiChoiceDismissedForSession(v) { aiChoiceDismissedForSession = v; },
-    get settingsModalController() { return settingsModalController; }, set settingsModalController(v) { settingsModalController = v; },
+    get settingsModalController() { return settingsModalController; },
     get activeRecordingAction() { return activeRecordingAction; }, set activeRecordingAction(v) { activeRecordingAction = v; },
-    get openedConfigSnapshot() { return openedConfigSnapshot; }, set openedConfigSnapshot(v) { openedConfigSnapshot = v; },
-    get pendingLLMRequests(){return pendingLLMRequests},set pendingLLMRequests(v){pendingLLMRequests=v},
-    get llmRequestTimers(){return llmRequestTimers},set llmRequestTimers(v){llmRequestTimers=v},
-    get findReplaceBar(){return findReplaceBar},set findReplaceBar(v){findReplaceBar=v},
+    get openedConfigSnapshot() { return openedConfigSnapshot; },
+    get pendingLLMRequests(){return pendingLLMRequests},
+    get llmRequestTimers(){return llmRequestTimers},
+    get findReplaceBar(){return findReplaceBar},
     get inlinePromptBar(){return inlinePromptBar},set inlinePromptBar(v){inlinePromptBar=v},
     get inlinePromptBadge(){return inlinePromptBadge},set inlinePromptBadge(v){inlinePromptBadge=v},
     get btnInlineDiagramMode(){return btnInlineDiagramMode},set btnInlineDiagramMode(v){btnInlineDiagramMode=v},
@@ -21062,7 +21046,6 @@ OUTPUT FORMAT:
     get isAiCliMode(){return isAiCliMode},set isAiCliMode(v){isAiCliMode=v},
     get cliBadgeVerdict(){return cliBadgeVerdict},set cliBadgeVerdict(v){cliBadgeVerdict=v},
     get cliBarFade(){return cliBarFade},set cliBarFade(v){cliBarFade=v},
-    get settingsRefreshRequested(){return settingsRefreshRequested},set settingsRefreshRequested(v){settingsRefreshRequested=v},
     get liteModelInstalled(){return liteModelInstalled},set liteModelInstalled(v){liteModelInstalled=v},
     get diagramDownloadPct(){return diagramDownloadPct},set diagramDownloadPct(v){diagramDownloadPct=v},
     get diagramInstallReqId(){return diagramInstallReqId},set diagramInstallReqId(v){diagramInstallReqId=v},
@@ -21077,37 +21060,44 @@ OUTPUT FORMAT:
       deferredHost.m[name] = mod || {};
       return deferredHost.m[name];
     },
-    previewPane, editorEl, lineNumbersEl, statEncoding, setPrintButtonsDisabled,
-    t, lfText, loadScript, ensureDeferredBootScripts, ensureFeature, ensureModalHydrated,
-    getMermaidStyleOpts, applyMermaidTone, syncTabContent, recordAtomicTabEdit,
-    mutateEditorRange, execInsertTextExact, restoreEditorUserContext, deriveTitleFromContent,
-    createTab, showTab, updatePaneFocusClasses, selectTab, closeTab, removeTab,
-    getTab, getActiveEditor, getTabOverflow, syncSecondaryTitle, renderTabs,
-    updateLineNumbers, updateStatusBar, flushPreviewMountIfPending, togglePreview,
-    openSplitEditor, openPreviewToSide, closeSecondaryPane, toggleSplitMode,
-    updateSecondaryLineNumbers, renderPreview, renderSecondaryPreview, expandPreviewForPrint,
-    syncGhostScroll, clearGhostText, getTabText, armAutoSave, showMessage, onEditorInput,
-    toggleZenMode, isFullscreenNow, overlayInsets, editorForTab, openQuickPick,
-    getCharPixelTop, revealCaretInHugeNote, openFindBar, ensureSearchWorkbench,
-    openSettings, saveSessionDebounced, openAboutDialog, findTabByPath, adoptDiskText,
-    rememberDiskText, releasePathFromOtherTabs, sameTextIgnoringEol, getTabIdForEditor, getNoteDir,
-    DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts,
-    btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend,
-    textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, redrawAllMermaidPreviews,
-    invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showStartupNotice,
-    renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced,
-    copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels,
-    countMatchingShortcuts, renderShortcutsTable, refreshSendToStatus, formatGhostBytes, refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError,
-    clearLocalModelFeedback, refreshDecisionLocalUi, bindDecisionLocalButtons, refreshLiteLocalUi, syncInlineDiagramToggleUi, refreshDiagramLocalUi, bindLiteLocalButtons,
-    quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce,
-    LLM_REQUEST_TIMEOUT_MS, btnAgentSide, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS,
-    assetExtForMime, genReqId, reopenCliFilterAfterError, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel,
-    holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, selectSecondaryTab, getActiveTab,
-    getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
-    convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
-    mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-    syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    DEFAULT_SHORTCUTS, LLM_REQUEST_TIMEOUT_MS, TEXT_PROVIDER_PRESETS,
+    adoptDiskText, aiChoiceNeeded, appearanceSignature, applyAnchorReplacement, applyAppearance,
+    applyLanguage, applyMermaidTone, applyTabBarTop, applyTabDock, applyTheme, armAutoSave,
+    assetExtForMime, bindInlineDiagramListeners, bindPluginsHubToolbarOnce, borrowedApiKey,
+    btnAgentSide, btnHeaderOverflow, btnHelp, checkDiagramModelInstalled, clampNumber,
+    clearGhostText, clearShortcutParseCache, closeFindBar, closeSecondaryPane, closeTab,
+    commitSykiLiteConfig, convertBlobToBase64, copyTextToClipboard, countMatchingShortcuts,
+    createTab, deriveTitleFromContent, dockPanelBar, editorEl, editorForTab, ensureAgentController,
+    ensureDeferredBootScripts, ensureFeature, ensureModalHydrated, ensureSearchWorkbench,
+    ensureSettingsModal, execInsertTextExact, expandPreviewForPrint, findTabByPath, flashGhostDiff,
+    flushPreviewMountIfPending, formatStructuredBackendError, genReqId, generateImageFromMermaid,
+    getActiveEditor, getActivePaneTarget, getActiveTab, getBtnForgetCloudConsent,
+    getBtnLayoutReset, getBtnResetShortcuts, getCharPixelTop, getFormattedDateTime,
+    getLayoutContextHostEl, getLayoutToolbarHostEl, getMermaidStyleOpts, getNoteDir,
+    getPaneShortcuts, getSettingsModal, getTab, getTabBtnGeneral, getTabBtnMedia, getTabBtnModel,
+    getTabBtnShortcuts, getTabBtnTools, getTabIdForEditor, getTabOverflow, getTabText, goErr,
+    hasSendToBackend, helpUpdateBadge, hideCursorAura, holdsWaitingAnchor, insertTextWithUndo,
+    invalidateLocalAiCapabilitiesCache, isAskBarOpen, isFullscreenNow, isImeComposingKey,
+    isLlmConfigured, isNewerVersion, lfText, lineNumbersEl, loadScript, mirrorEditorText,
+    mutateEditorRange, onEditorInput, openAboutDialog, openAgentPane, openFindBar,
+    openPreviewToSide, openQuickPick, openSettings, openSplitEditor, openWelcomeNoteTab,
+    overlayInsets, previewPane, queryDecisionModel, quickCaptureShortcutOf, recordAtomicTabEdit,
+    redrawAllMermaidPreviews, refreshDiagramLocalUi, refreshLiteLocalUi, refreshStatusAI,
+    releasePathFromOtherTabs, rememberDiskText, removeTab, renderAutosaveStatus,
+    renderCloudConsentRow, renderImeStatus, renderLayoutEditors, renderPreview,
+    renderSecondaryPreview, renderShortcutsTable, renderTabs, reopenCliFilterAfterError,
+    restoreEditorUserContext, revealCaretInHugeNote, sameTextIgnoringEol, savePersistentConfig,
+    saveSessionDebounced, selectTab, setAiSetupIntentUi, setInlineLiteInstallUi,
+    setInlinePromptChoiceState, setInlinePromptSetupState, setPredictStatus,
+    setPrintButtonsDisabled, showMessage, showStartupNotice, showTab, statEncoding,
+    statLlmIndicator, statLlmText, switchSettingsTab, syncCloudQuickPickChips, syncGhostScroll,
+    syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi,
+    syncInlinePromptDiagramState, syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t,
+    tabUndoHistory, textToList, togglePreview, toggleSplitMode, toggleZenMode,
+    triggerCursorAuraDebounced, uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus,
+    updateAskDestination, updateCheckAtStartup, updateLineNumbers, updatePaneFocusClasses,
+    updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels, updateStatusBar,
+    withNativeDialog,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;
