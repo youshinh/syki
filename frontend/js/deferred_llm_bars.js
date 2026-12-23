@@ -4028,7 +4028,12 @@
           apiKey: (S.config.cli && S.config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: S.config.text.baseUrl || 'http://localhost:11434', apiKey: S.config.text.apiKey }]),
           systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
         };
-        preparePromptWithPiiMaskAsync(promptText, effectiveCliConfig).then((piiCli) => {
+        const isCloudCli = typeof isCloudEndpoint === 'function' ? isCloudEndpoint(effectiveCliConfig) : false;
+        const sanitizedFileName = activeFileName ? activeFileName.replace(/[\r\n]+/g, ' ') : '';
+        const ctxMarker = '\n\nContext (fileName): ';
+        const includeCloudFileName = isCloudCli && Boolean(sanitizedFileName);
+        const piiInput = includeCloudFileName ? (promptText + ctxMarker + sanitizedFileName) : promptText;
+        preparePromptWithPiiMaskAsync(piiInput, effectiveCliConfig).then((piiCli) => {
           if (piiCli && piiCli.cancelled) {
             window.__aiCliGenCallbacks.delete(reqID);
             const cancelErr = new Error(piiCli.error || t('piiSendCancelled'));
@@ -4036,14 +4041,36 @@
             reject(cancelErr);
             return;
           }
+          let outboundPrompt = (piiCli && typeof piiCli.prompt === 'string') ? piiCli.prompt : piiInput;
+          let outboundContextMeta = contextMeta;
+          if (isCloudCli) {
+            let maskedFileName = '';
+            if (includeCloudFileName) {
+              const splitIdx = outboundPrompt.lastIndexOf(ctxMarker);
+              if (splitIdx !== -1) {
+                maskedFileName = outboundPrompt.slice(splitIdx + ctxMarker.length);
+                outboundPrompt = outboundPrompt.slice(0, splitIdx);
+              }
+            }
+            outboundContextMeta = {
+              filePath: '',
+              fileDir: '',
+              fileName: maskedFileName
+            };
+          }
           const origCb = window.__aiCliGenCallbacks.get(reqID);
           if (origCb && piiCli && piiCli.mappings && piiCli.mappings.length > 0 && window.PiiMasker) {
-            window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
-              const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, piiCli.mappings) : cmd;
-              origCb(restoredCmd, errStr, valResult);
-            });
+            const promptMappings = includeCloudFileName
+              ? piiCli.mappings.filter((m) => m && m.token && outboundPrompt.includes(m.token))
+              : piiCli.mappings;
+            if (promptMappings.length > 0) {
+              window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
+                const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, promptMappings) : cmd;
+                origCb(restoredCmd, errStr, valResult);
+              });
+            }
           }
-          window.backend.generateCliCommandAsync(reqID, piiCli ? piiCli.prompt : promptText, JSON.stringify(effectiveCliConfig), JSON.stringify(contextMeta));
+          window.backend.generateCliCommandAsync(reqID, outboundPrompt, JSON.stringify(effectiveCliConfig), JSON.stringify(outboundContextMeta));
         }).catch((err) => {
           window.__aiCliGenCallbacks.delete(reqID);
           reject(err);
