@@ -3120,17 +3120,28 @@
       return isEn ? 'Maker exited unexpectedly' : 'Maker異常終了';
     }
 
+    function formatUserStoppedStatus(loop, isEn) {
+      return isEn
+        ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
+        : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
+    }
+
+    function finalizeLoopTerminalState(loop, phase, statusText, opts) {
+      const o = opts || {};
+      if (o.clearTransitioning) loop.transitioning = false;
+      loop.phase = phase;
+      loop.statusText = statusText;
+      if (o.clearTimers !== false) clearLoopTimers(loop);
+      releaseLoopBuffers(loop);
+      notifyLoopChange(loop);
+      notifyChange();
+    }
+
     function finalizeCancelledTransition(loop, isEn) {
       loop.transitioning = false;
       clearLoopTimers(loop);
       if (!isTerminalLoopPhase(loop.phase)) {
-        loop.phase = 'stopped';
-        loop.statusText = isEn
-          ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
-          : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(loop, 'stopped', formatUserStoppedStatus(loop, isEn), { clearTimers: false });
       } else {
         releaseLoopBuffers(loop);
       }
@@ -3179,13 +3190,12 @@
           notifyLoopChange(loop);
           notifyChange();
           if (!targetSess.running || !sessions.includes(targetSess)) {
-            loop.transitioning = false;
-            loop.phase = 'failed';
-            loop.statusText = formatTransitionFailureStatus(config, targetSess, isEn, false);
-            clearLoopTimers(loop);
-            releaseLoopBuffers(loop);
-            notifyLoopChange(loop);
-            notifyChange();
+            finalizeLoopTerminalState(
+              loop,
+              'failed',
+              formatTransitionFailureStatus(config, targetSess, isEn, false),
+              { clearTransitioning: true }
+            );
             return;
           }
         }
@@ -3204,15 +3214,14 @@
           finalizeCancelledTransition(loop, isEn);
           return;
         }
-        loop.phase = 'failed';
-        loop.statusText = isEn
-          ? `${config.roleLabel} start failed: ${err && err.message ? err.message : 'unknown'}`
-          : `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`;
-        clearLoopTimers(loop);
-        loop.transitioning = false;
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(
+          loop,
+          'failed',
+          isEn
+            ? `${config.roleLabel} start failed: ${err && err.message ? err.message : 'unknown'}`
+            : `${config.roleLabel}起動失敗: ${err && err.message ? err.message : 'unknown'}`,
+          { clearTransitioning: true }
+        );
         return;
       }
       if (loop.transitionGen !== gen || loop.stopRequested || loop.phase !== config.phase) {
@@ -3220,13 +3229,12 @@
         return;
       }
       if (!ready || !targetSess || !targetSess.running || !sessions.includes(targetSess)) {
-        loop.transitioning = false;
-        loop.phase = 'failed';
-        loop.statusText = formatTransitionFailureStatus(config, targetSess, isEn, false);
-        clearLoopTimers(loop);
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(
+          loop,
+          'failed',
+          formatTransitionFailureStatus(config, targetSess, isEn, false),
+          { clearTransitioning: true }
+        );
         return;
       }
       loop.transitioning = false;
@@ -3247,12 +3255,7 @@
         loopRef: loop
       });
       if (!sent) {
-        loop.phase = 'failed';
-        loop.statusText = formatTransitionFailureStatus(config, targetSess, isEn, true);
-        clearLoopTimers(loop);
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(loop, 'failed', formatTransitionFailureStatus(config, targetSess, isEn, true));
       }
     }
 
@@ -3338,36 +3341,32 @@
       clearLoopTimers(loop);
       const isEn = resolveAgentLang(loop, getControllerLang(), doc) === 'en';
       if (verdict === 'PASS') {
-        loop.phase = 'done';
-        loop.statusText = isEn
-          ? `PASS (approved on round ${loop.round}/${loop.maxRounds})`
-          : `PASS (${loop.round}/${loop.maxRounds}回目で承認済み)`;
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(
+          loop,
+          'done',
+          isEn
+            ? `PASS (approved on round ${loop.round}/${loop.maxRounds})`
+            : `PASS (${loop.round}/${loop.maxRounds}回目で承認済み)`,
+          { clearTimers: false }
+        );
         return;
       }
       const cleanReason = String(reason || '').trim()
         || (isEn ? 'Verification test or criteria not met' : '検収テストまたは評価軸が未達成');
       loop.failedMemory.push(isEn ? `[Round ${loop.round} FAIL] ${cleanReason}` : `[${loop.round}回目NG] ${cleanReason}`);
       if (loop.stopRequested) {
-        loop.phase = 'stopped';
-        loop.statusText = isEn
-          ? `Stopped safely by user (${loop.round}/${loop.maxRounds})`
-          : `ユーザーにより安全中断 (${loop.round}/${loop.maxRounds})`;
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(loop, 'stopped', formatUserStoppedStatus(loop, isEn), { clearTimers: false });
         return;
       }
       if (loop.round >= loop.maxRounds) {
-        loop.phase = 'failed';
-        loop.statusText = isEn
-          ? `Max rounds reached (${loop.round}/${loop.maxRounds} FAIL)`
-          : `上限到達 (${loop.round}/${loop.maxRounds} FAIL)`;
-        releaseLoopBuffers(loop);
-        notifyLoopChange(loop);
-        notifyChange();
+        finalizeLoopTerminalState(
+          loop,
+          'failed',
+          isEn
+            ? `Max rounds reached (${loop.round}/${loop.maxRounds} FAIL)`
+            : `上限到達 (${loop.round}/${loop.maxRounds} FAIL)`,
+          { clearTimers: false }
+        );
         return;
       }
       loop.round += 1;

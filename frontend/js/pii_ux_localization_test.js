@@ -444,6 +444,7 @@ function createPiiSandbox(lang, opts = {}) {
     const fnRenderDict = extractFunctionSource(appSrc, 'function renderPiiDictionaryList(');
     const fnAddDict = extractFunctionSource(appSrc, 'function addPendingPiiDictionaryEntry(');
     const fnApplyDetails = extractFunctionSource(appSrc, 'function applyPiiMaskDetailsState(');
+    const fnGetPiiEls = extractFunctionSource(appSrc, 'function getPiiSettingsElements(');
     const fnSync = extractFunctionSource(appSrc, 'function syncPiiMaskSettingsUi(');
 
     const store = Object.create(null);
@@ -539,7 +540,7 @@ function createPiiSandbox(lang, opts = {}) {
     vm.createContext(ctx);
     vm.runInContext(
       'let piiMaskUiBound = false; let pendingPiiDictionary = []; let piiFilterDownloading = false; let piiFilterRemoving = false;\n' +
-      fnRenderDict + '\n' + fnAddDict + '\n' + fnApplyDetails + '\n' + fnSync +
+      fnRenderDict + '\n' + fnAddDict + '\n' + fnApplyDetails + '\n' + fnGetPiiEls + '\n' + fnSync +
       '\nthis.syncPiiMaskSettingsUi = syncPiiMaskSettingsUi; this.renderPiiDictionaryList = renderPiiDictionaryList; this.applyPiiMaskDetailsState = applyPiiMaskDetailsState; this.getPending = () => pendingPiiDictionary; this.setFilterState = (dl, rm) => { piiFilterDownloading = dl; piiFilterRemoving = rm; };',
       ctx
     );

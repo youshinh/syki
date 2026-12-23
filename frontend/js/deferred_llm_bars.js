@@ -956,6 +956,16 @@
     }
   }
 
+  function insertTransientLlmAnchor(editor, curTab, start, end, text) {
+    editor.setSelectionRange(start, end);
+    insertTextWithUndo(text, editor, { transient: true });
+    curTab.content = editor.value;
+    curTab.isDirty = true;
+    renderTabs();
+    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
+    updateStatusBar();
+  }
+
   async function triggerClipboardImageOCR(imageFileOrBlob, targetEditor) {
     const target = targetEditor
       ? { editor: targetEditor, tab: getTab(getTabIdForEditor(targetEditor)) }
@@ -981,14 +991,8 @@
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('ocrTranscribingAnchor', { target: visionTargetLabel() }))}]`;
 
     const insertPos = editor.selectionEnd;
-    editor.setSelectionRange(insertPos, insertPos);
     const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion, editor, { transient: true });
-    curTab.content = editor.value;
-    curTab.isDirty = true;
-    renderTabs();
-    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-    updateStatusBar();
+    insertTransientLlmAnchor(editor, curTab, insertPos, insertPos, insertion);
 
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
@@ -3086,13 +3090,7 @@
       const baseline = { content: editor.value, dirty: !!curTab.isDirty };
       const preRewriteTitle = (curTab.isAutoTitle && !curTab.path && window.NoteTitle ? window.NoteTitle.deriveTitle(baseline.content) : '') || curTab.title || 'untitled';
 
-      editor.setSelectionRange(span.start, span.end);
-      insertTextWithUndo(anchorId, editor, { transient: true });
-      curTab.content = editor.value;
-      curTab.isDirty = true;
-      renderTabs();
-      if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-      updateStatusBar();
+      insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
 
       let landedRewriteText = null;
       const isRoutedEditNote = !!(routedIntentMeta && routedIntentMeta.route === 'edit_note');
@@ -3360,13 +3358,7 @@
     if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
 
-    editor.setSelectionRange(span.start, span.end);
-    insertTextWithUndo(anchorId, editor, { transient: true });
-    curTab.content = editor.value;
-    curTab.isDirty = true;
-    renderTabs();
-    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-    updateStatusBar();
+    insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
 
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
