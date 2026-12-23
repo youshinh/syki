@@ -370,6 +370,7 @@
       this._mirrorSelStart = 0;
       this._mirrorSelEnd = 0;
       this._mirrorSelDir = 'none';
+      this._pendingMirrorSync = false;
 
       this._metricsValid = false;
       this._lineHeight = DEFAULT_LINE_HEIGHT;
@@ -475,7 +476,13 @@
       this.host.appendChild(this.inputEl);
     }
 
+    _scheduleInputMirrorSync() {
+      this._pendingMirrorSync = true;
+      this.scheduleRender();
+    }
+
     _syncInputMirror(force) {
+      this._pendingMirrorSync = false;
       if (!this.inputEl || this._isComposing) return;
       const totalLen = this.buffer.totalLength;
       let winStart = 0;
@@ -1573,6 +1580,11 @@
         this.placeholderEl.style.right = padR;
       }
 
+      if (this._pendingMirrorSync) {
+        this._pendingMirrorSync = false;
+        this._syncInputMirror();
+      }
+
       this._renderCaretAndSelection(firstLine, lastLine, cachedCaretCoords);
 
       const vp = {
@@ -2090,14 +2102,27 @@
       if (o.syncMirrorFromInputEl && this.inputEl) {
         const raw = this.inputEl.value;
         const winEnd = this._mirrorStart + raw.length;
+        const fullBufferMatches =
+          this.buffer.totalLength > MIRROR_FULL_MAX_CHARS ||
+          (this._mirrorStart === 0 && winEnd === this.buffer.totalLength);
         const localStart = clamp(this._selStart - this._mirrorStart, 0, raw.length);
         const localEnd = clamp(this._selEnd - this._mirrorStart, localStart, raw.length);
         const localDir = (this._selDir === 'forward' || this._selDir === 'backward') ? this._selDir : 'none';
-        this._mirrorEnd = winEnd;
-        this._mirrorText = raw;
-        this._mirrorSelStart = localStart;
-        this._mirrorSelEnd = localEnd;
-        this._mirrorSelDir = localDir;
+        const curDir = this.inputEl.selectionDirection || 'none';
+        const selMatches =
+          this.inputEl.selectionStart === localStart &&
+          this.inputEl.selectionEnd === localEnd &&
+          (localStart === localEnd || curDir === localDir);
+        if (fullBufferMatches && selMatches) {
+          this._pendingMirrorSync = false;
+          this._mirrorEnd = winEnd;
+          this._mirrorText = raw;
+          this._mirrorSelStart = localStart;
+          this._mirrorSelEnd = localEnd;
+          this._mirrorSelDir = localStart === localEnd ? curDir : localDir;
+        } else {
+          this._syncInputMirror();
+        }
       } else {
         this._syncInputMirror();
       }
@@ -2211,6 +2236,12 @@
         }
       });
 
+      inputEl.addEventListener('beforeinput', () => {
+        if (this._pendingMirrorSync) {
+          this._syncInputMirror();
+        }
+      });
+
       inputEl.addEventListener('input', (e) => {
         if (e && typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
         if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
@@ -2242,8 +2273,9 @@
         const rawVal = inputEl.value;
         const canSkipMirrorSync =
           !this._isComposing &&
+          !this._pendingMirrorSync &&
           rawVal.length <= MIRROR_MAX_WINDOW_CHARS &&
-          diff.inserted.indexOf('\r') === -1 &&
+          rawVal.indexOf('\r') === -1 &&
           diff.start >= this._mirrorStart &&
           diff.end <= this._mirrorEnd &&
           (this._mirrorEnd - this._mirrorStart) - (diff.end - diff.start) + diff.inserted.length === rawVal.length;
@@ -2256,6 +2288,7 @@
       });
 
       inputEl.addEventListener('copy', (e) => {
+        if (this._pendingMirrorSync) this._syncInputMirror();
         if (this._selStart === this._selEnd) return;
         if (e.clipboardData && typeof e.clipboardData.setData === 'function') {
           e.clipboardData.setData('text/plain', this.buffer.slice(this._selStart, this._selEnd));
@@ -2264,6 +2297,7 @@
       });
 
       inputEl.addEventListener('cut', (e) => {
+        if (this._pendingMirrorSync) this._syncInputMirror();
         if (this._selStart === this._selEnd) return;
         if (e.clipboardData && typeof e.clipboardData.setData === 'function') {
           e.clipboardData.setData('text/plain', this.buffer.slice(this._selStart, this._selEnd));
@@ -2286,6 +2320,9 @@
           if (e.target !== inputEl && e.target !== host) return;
           this._clearCompDedupGuard();
           this._handleDefaultKeyDown(e);
+          if (!e.defaultPrevented && this._pendingMirrorSync && e.key && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+            this._syncInputMirror();
+          }
         };
         this._onDefaultPaste = (e) => {
           if (e.defaultPrevented || this._disabled || this._readOnly) return;
@@ -2482,7 +2519,7 @@
       return this.buffer.lineColToOffset(lineIdx, col);
     }
 
-    _setSelectionInternal(start, end, dir) {
+    _setSelectionInternal(start, end, dir, syncImmediate) {
       const len = this.buffer.totalLength;
       const s = clamp(start, 0, len);
       const e = clamp(end, s, len);
@@ -2492,8 +2529,12 @@
       this._selDir = dir || 'none';
       this._desiredCol = -1;
       this._desiredX = -1;
-      this._syncInputMirror();
-      this.scheduleRender();
+      if (syncImmediate) {
+        this._syncInputMirror();
+        this.scheduleRender();
+      } else {
+        this._scheduleInputMirrorSync();
+      }
       if (changed && s !== e) {
         this._dispatchSimpleEvent('select', true);
       }
@@ -2896,7 +2937,7 @@
       };
 
       host.select = function () {
-        self._setSelectionInternal(0, self.buffer.totalLength, 'forward');
+        self._setSelectionInternal(0, self.buffer.totalLength, 'forward', true);
       };
 
       host.setRangeText = function (replacement, start, end, selectMode) {
@@ -3029,6 +3070,7 @@
 
     const inputEl = doc.createElement('textarea');
     inputEl.className = 'syki-ve-input';
+    inputEl.setAttribute('wrap', 'off');
     inputEl.setAttribute('tabindex', '0');
     inputEl.setAttribute('spellcheck', 'false');
     inputEl.setAttribute('autocomplete', 'off');
