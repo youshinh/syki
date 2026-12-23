@@ -1874,7 +1874,6 @@ body.is-panel-dragging * {
 @media (prefers-reduced-motion: reduce) {
   .immersive-exit {
     transform: translate(-50%, 12px);
-    transition: opacity 0.12s ease;
   }
 }
 
