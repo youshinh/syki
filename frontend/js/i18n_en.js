@@ -495,6 +495,8 @@
     aiCliGenerating: "Generating CLI command with AI...",
     aiCliGenerated: "Command generated: review and press Enter to execute",
     cliBlockedError: "Security Block: {reason}",
+    cliApproveProgramPrompt: "Allow executing unapproved program \"{subject}\"?\n\nReason: {reason}\nCommand: {cmd}\n\n(Once approved, it is saved in the trust registry for future runs.)",
+    cliApproveProgramOk: "Allow and run",
     cliSuccess: "CLI command '{cmd}' completed",
     cliNoChange: "CLI command '{cmd}' gave back the same text, so nothing was added to the note",
     cliNoteLeft: "CLI finished after you left the note it ran on, so nothing was put into any note. The output is in a new tab.",

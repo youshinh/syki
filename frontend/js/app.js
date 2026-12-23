@@ -21106,7 +21106,7 @@ OUTPUT FORMAT:
     getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
     convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-    syncPiiMaskSettingsUi, queryDecisionModel,
+    syncPiiMaskSettingsUi, queryDecisionModel, customConfirm,
     isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
   };
   if (typeof window !== 'undefined') {
