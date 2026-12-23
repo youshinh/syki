@@ -1460,7 +1460,7 @@ mod tests {
         let outside_bin = outside_dir.join("escape.exe");
         std::fs::write(&outside_bin, b"outside").unwrap();
         assert_eq!(
-            resolve_in_trusted_dirs(&[trusted_dir.clone()], "../outside/escape.exe"),
+            resolve_in_trusted_dirs(std::slice::from_ref(&trusted_dir), "../outside/escape.exe"),
             None
         );
 
