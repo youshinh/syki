@@ -13322,6 +13322,24 @@ OUTPUT FORMAT:
     return !!getActivePreviewFindPane();
   }
 
+  async function exitPreviewFindForReplace() {
+    if (isPreviewMode) {
+      await togglePreview();
+      return true;
+    }
+    if (isPreviewFindActive()) {
+      activePane = 'primary';
+      clearPreviewFindHighlights();
+      if (typeof updatePaneFocusClasses === 'function') {
+        updatePaneFocusClasses();
+      } else if (typeof syncFindScopeIndicator === 'function') {
+        syncFindScopeIndicator();
+      }
+      return true;
+    }
+    return false;
+  }
+
   function clearPreviewFindHighlights() {
     previewFindMatches = [];
     if (!hasPreviewFindHighlights) return;
@@ -13495,7 +13513,14 @@ OUTPUT FORMAT:
       if (epoch !== findBarEpoch) return;
     }
     const seed = window.ScrapQuote ? getSearchSeed(false) : '';
-    if (isPreviewMode && (showReplace || (previewPane && previewPane.classList.contains('html-mode')))) {
+    if (showReplace) {
+      if (typeof exitPreviewFindForReplace === 'function') {
+        if (await exitPreviewFindForReplace() && epoch !== findBarEpoch) return;
+      } else if (isPreviewMode) {
+        await togglePreview();
+        if (epoch !== findBarEpoch) return;
+      }
+    } else if (isPreviewMode && previewPane && previewPane.classList.contains('html-mode')) {
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
@@ -13521,7 +13546,7 @@ OUTPUT FORMAT:
     if (showReplace) {
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
-    } else if (isPreviewMode) {
+    } else if (isPreviewMode || (typeof isPreviewFindActive === 'function' && isPreviewFindActive())) {
       replaceRow.classList.add('hidden');
       btnToggleReplace.textContent = '▶';
     }
@@ -13598,8 +13623,12 @@ OUTPUT FORMAT:
 
   async function toggleReplaceRow() {
     const openingReplace = replaceRow.classList.contains('hidden');
-    if (openingReplace && isPreviewMode) {
-      await togglePreview();
+    if (openingReplace && (isPreviewMode || (typeof isPreviewFindActive === 'function' && isPreviewFindActive()))) {
+      if (typeof exitPreviewFindForReplace === 'function') {
+        await exitPreviewFindForReplace();
+      } else if (isPreviewMode) {
+        await togglePreview();
+      }
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
       syncReplaceRowExpanded();
@@ -13958,7 +13987,9 @@ OUTPUT FORMAT:
       }).catch(() => {});
       return;
     }
-    if (isPreviewMode) {
+    if (typeof exitPreviewFindForReplace === 'function') {
+      await exitPreviewFindForReplace();
+    } else if (isPreviewMode) {
       await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
@@ -14020,7 +14051,9 @@ OUTPUT FORMAT:
       }).catch(() => {});
       return;
     }
-    if (isPreviewMode) {
+    if (typeof exitPreviewFindForReplace === 'function') {
+      await exitPreviewFindForReplace();
+    } else if (isPreviewMode) {
       await togglePreview();
     }
     ensureFreshMatches();
