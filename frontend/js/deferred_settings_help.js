@@ -1993,6 +1993,8 @@
         if (!S.config.general) return;
         S.config.general.cloudConsent = {};
         renderCloudConsentRow();
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.notifyUserEdit === 'function') ctrl.notifyUserEdit();
         showMessage(t('cloudConsentForgotten'), 4000);
       };
     }

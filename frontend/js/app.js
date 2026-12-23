@@ -14273,6 +14273,10 @@ OUTPUT FORMAT:
         movedUp: t('layoutMovedUp'),
         movedDown: t('layoutMovedDown'),
         locked: t('layoutAlwaysShown')
+      },
+      onChange: () => {
+        const ctrl = ensureSettingsModal();
+        if (ctrl && typeof ctrl.notifyUserEdit === 'function') ctrl.notifyUserEdit();
       }
     };
     layoutApi.renderEditor('toolbar', layoutToolbarHostEl, layoutApi.ensureLayout(config, 'toolbar'), opts);
