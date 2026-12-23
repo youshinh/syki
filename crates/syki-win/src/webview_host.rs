@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
+use syki_core::shutdown::{
+    is_close_ack_message, CloseDecision, CloseHandshake, CLOSE_HANDSHAKE_TIMEOUT_MS,
+};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Deferral, ICoreWebView2Environment,
@@ -194,80 +197,12 @@ const TIMER_PRE_SUSPEND_TRIM: usize = 7;
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
 
-const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
-const MAX_CLOSE_COMMIT_MS: u32 = 1500;
+const DEFAULT_CLOSE_COMMIT_MS: u32 = CLOSE_HANDSHAKE_TIMEOUT_MS as u32;
+const MAX_CLOSE_COMMIT_MS: u32 = CLOSE_HANDSHAKE_TIMEOUT_MS as u32;
 const DEFAULT_HIDE_COMMIT_MS: u32 = 1500;
 const MAX_HIDE_COMMIT_MS: u32 = 1500;
 const DEFAULT_PRE_SUSPEND_TRIM_MS: u32 = 200;
 const MAX_PRE_SUSPEND_TRIM_MS: u32 = 250;
-
-/// Outcome of requesting a graceful two-phase window close.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CloseDecision {
-    /// First close request with an attached WebView2: post `host:flushSession`
-    /// with `{"close":true}` and arm `TIMER_CLOSE_COMMIT`.
-    StartFlush,
-    /// A close handshake is already in flight; ignore duplicate requests
-    /// without restarting the fallback timer.
-    AlreadyClosing,
-    /// No WebView2 is attached; destroy the window immediately.
-    DestroyNow,
-}
-
-/// Bounded, idempotent state machine for the two-phase close handshake.
-struct CloseHandshake {
-    closing: AtomicBool,
-    completed: AtomicBool,
-    timeout_ms: u32,
-}
-
-impl CloseHandshake {
-    fn new(timeout_ms: u32) -> Self {
-        Self {
-            closing: AtomicBool::new(false),
-            completed: AtomicBool::new(false),
-            timeout_ms: timeout_ms.clamp(100, MAX_CLOSE_COMMIT_MS),
-        }
-    }
-
-    fn begin(&self, has_webview: bool) -> CloseDecision {
-        if self.closing.swap(true, Ordering::AcqRel) {
-            return CloseDecision::AlreadyClosing;
-        }
-        if !has_webview {
-            self.completed.store(true, Ordering::Release);
-            return CloseDecision::DestroyNow;
-        }
-        CloseDecision::StartFlush
-    }
-
-    /// Marks the handshake complete and returns `true` only for the first
-    /// completion (either frontend ack or fallback timer expiration).
-    fn complete(&self) -> bool {
-        if !self.closing.load(Ordering::Acquire) {
-            return false;
-        }
-        !self.completed.swap(true, Ordering::AcqRel)
-    }
-
-    fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
-    }
-
-    fn timeout_ms(&self) -> u32 {
-        self.timeout_ms
-    }
-}
-
-fn is_close_ack_message(raw_json: &str) -> bool {
-    if !raw_json.contains("__host_close_ack") {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(raw_json)
-        .ok()
-        .and_then(|v| v.get("__host_close_ack").and_then(|flag| flag.as_bool()))
-        .unwrap_or(false)
-}
 
 fn parse_hide_ack_token(raw_json: &str) -> Option<u64> {
     if !raw_json.contains("__host_hide_ack") {
@@ -3652,7 +3587,7 @@ fn run_graceful_close_step(
 ) -> GracefulCloseOutcome {
     match close_handshake.begin(has_webview) {
         CloseDecision::AlreadyClosing => GracefulCloseOutcome::AlreadyClosing,
-        CloseDecision::DestroyNow => {
+        CloseDecision::CompleteNow => {
             hide_suspend.cancel();
             on_kill_timers();
             on_destroy_now();
@@ -5505,7 +5440,7 @@ pub fn run_webview_host_with_handle(
         perf_params: perf_params.clone(),
         idle_detach_ms,
         detach_commit_ms,
-        close_handshake: CloseHandshake::new(close_commit_ms),
+        close_handshake: CloseHandshake::new(u64::from(close_commit_ms)),
         hide_suspend: HideSuspendCoordinator::new(hide_commit_ms),
         pre_suspend_trim: PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS),
         detach_guard: Some(detach_guard_fn),
@@ -8174,7 +8109,7 @@ mod tests {
     #[test]
     fn close_handshake_is_idempotent_bounded_and_handles_detached_webview() {
         // Attached WebView2 starts flush once; repeated close requests are idempotent.
-        let hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let hs = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         assert!(!hs.is_closing());
         assert_eq!(hs.timeout_ms(), 1500);
         assert_eq!(hs.begin(true), CloseDecision::StartFlush);
@@ -8193,7 +8128,7 @@ mod tests {
             MAX_CLOSE_COMMIT_MS,
             "close timeout must be clamped to <= 1500 ms"
         );
-        assert_eq!(detached.begin(false), CloseDecision::DestroyNow);
+        assert_eq!(detached.begin(false), CloseDecision::CompleteNow);
         assert!(!detached.complete());
 
         // Ack before close began must be ignored.
@@ -8323,7 +8258,7 @@ mod tests {
     fn graceful_close_wakes_suspended_webview_and_supersedes_pending_hide() {
         // 1) Exit while suspended: wakes canvas, clears low-memory flag, resumes strictly before
         //    posting host:flushSession, and invalidates stale TrySuspend callbacks.
-        let close_hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas = CanvasHostState::new();
         assert!(canvas.suspend());
@@ -8387,7 +8322,7 @@ mod tests {
 
         // 2) Exit during in-flight hide-save: cancels pending hide token so late hide ack
         //    and timeout cannot suspend, and starts close flush without unnecessary Resume.
-        let close_hs2 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs2 = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord2 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas2 = CanvasHostState::new();
         let mem_low2 = Cell::new(false);
@@ -8433,7 +8368,7 @@ mod tests {
         );
 
         // 3) Exit when PostWebMessageAsJson fails destroys immediately without stalling.
-        let close_hs3 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs3 = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord3 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas3 = CanvasHostState::new();
         assert!(canvas3.suspend());
