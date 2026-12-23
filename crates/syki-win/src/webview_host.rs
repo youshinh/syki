@@ -4,6 +4,7 @@
 //! `https://app.syki.local/` and routes dynamic endpoints such as
 //! `/api/print/preview.pdf` through an optional `DynamicRouteHandler`.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -259,39 +260,28 @@ impl CloseHandshake {
     }
 }
 
+#[cfg(test)]
 fn is_close_ack_message(raw_json: &str) -> bool {
-    if !raw_json.contains("__host_close_ack") {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(raw_json)
-        .ok()
-        .and_then(|v| v.get("__host_close_ack").and_then(|flag| flag.as_bool()))
-        .unwrap_or(false)
+    matches!(
+        classify_inbound_web_message(raw_json),
+        InboundWebMessage::CloseAck
+    )
 }
 
+#[cfg(test)]
 fn parse_hide_ack_token(raw_json: &str) -> Option<u64> {
-    if !raw_json.contains("__host_hide_ack") {
-        return None;
+    match classify_inbound_web_message(raw_json) {
+        InboundWebMessage::HideAck { token } => Some(token),
+        _ => None,
     }
-    let v = serde_json::from_str::<serde_json::Value>(raw_json).ok()?;
-    if v.get("__host_hide_ack").and_then(|flag| flag.as_bool()) != Some(true) {
-        return None;
-    }
-    let token = v.get("token").and_then(|t| t.as_u64())?;
-    if token == 0 {
-        return None;
-    }
-    Some(token)
 }
 
+#[cfg(test)]
 fn is_trim_ack_message(raw_json: &str) -> bool {
-    if !raw_json.contains("__host_trim_ack") {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(raw_json)
-        .ok()
-        .and_then(|v| v.get("__host_trim_ack").and_then(|flag| flag.as_bool()))
-        .unwrap_or(false)
+    matches!(
+        classify_inbound_web_message(raw_json),
+        InboundWebMessage::TrimAck
+    )
 }
 
 /// Outcome of requesting the pre-suspend memory trim handshake.
@@ -1340,55 +1330,232 @@ fn skip_json_value(bytes: &[u8], i: &mut usize) -> bool {
     }
 }
 
-/// Extracts only the top-level `"method"` string from a raw JSON RPC message
-/// without building a `serde_json::Value` tree for `"params"`.
-fn extract_rpc_method(raw_json: &str) -> Option<String> {
+/// Single-pass classification of an inbound WebView2 JSON message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InboundWebMessage<'a> {
+    CloseAck,
+    HideAck { token: u64 },
+    TrimAck,
+    PerfTrace { phase: &'static str },
+    Rpc { method: Cow<'a, str> },
+    Other,
+}
+
+fn scan_json_string_cow<'a>(raw_json: &'a str, i: &mut usize) -> Option<Cow<'a, str>> {
+    let (start, end, escaped) = scan_json_string(raw_json.as_bytes(), i)?;
+    if escaped {
+        serde_json::from_str::<String>(&raw_json[start - 1..end + 1])
+            .ok()
+            .map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(&raw_json[start..end]))
+    }
+}
+
+fn is_json_value_delimiter(byte: Option<&u8>) -> bool {
+    matches!(
+        byte,
+        None | Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']')
+    )
+}
+
+/// Parses a JSON boolean at `i`, or skips any other JSON value.
+/// Returns `None` on malformed syntax, `Some(Some(b))` for `true`/`false`,
+/// and `Some(None)` for any other JSON value.
+fn scan_json_bool_or_skip(bytes: &[u8], i: &mut usize) -> Option<Option<bool>> {
+    if bytes[*i..].starts_with(b"true") && is_json_value_delimiter(bytes.get(*i + 4)) {
+        *i += 4;
+        return Some(Some(true));
+    }
+    if bytes[*i..].starts_with(b"false") && is_json_value_delimiter(bytes.get(*i + 5)) {
+        *i += 5;
+        return Some(Some(false));
+    }
+    if skip_json_value(bytes, i) {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// Parses an unsigned JSON integer (`u64`) at `i`, or skips any other JSON value.
+/// Returns `None` on malformed syntax, `Some(Some(n))` for a valid `u64`,
+/// and `Some(None)` for any other JSON value (negative, float, non-number, or overflow).
+fn scan_json_u64_or_skip(bytes: &[u8], i: &mut usize) -> Option<Option<u64>> {
+    let start = *i;
+    if let Some(&first) = bytes.get(start) {
+        if first.is_ascii_digit() {
+            let mut end = start + 1;
+            while let Some(&b) = bytes.get(end) {
+                if b.is_ascii_digit() {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if is_json_value_delimiter(bytes.get(end)) && (first != b'0' || end == start + 1) {
+                *i = end;
+                let parsed = std::str::from_utf8(&bytes[start..end])
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok());
+                return Some(parsed);
+            }
+        }
+    }
+    if skip_json_value(bytes, i) {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// Classifies an inbound WebView2 JSON message in a single top-level scan without
+/// allocating a `serde_json::Value` tree.
+///
+/// Exits immediately when top-level `"method"` is encountered so `"params"` is never
+/// traversed for standard `{ id, method, params }` RPC messages. Control messages
+/// (`__host_close_ack`, `__host_hide_ack`, `__host_trim_ack`, and `type: "__perf_trace"`)
+/// are recognized only when top-level `"method"` is absent and the object terminates cleanly.
+fn classify_inbound_web_message(raw_json: &str) -> InboundWebMessage<'_> {
     let bytes = raw_json.as_bytes();
     let mut i = 0;
     skip_json_ws(bytes, &mut i);
     if bytes.get(i) != Some(&b'{') {
-        return None;
+        return InboundWebMessage::Other;
     }
     i += 1;
+    skip_json_ws(bytes, &mut i);
+    if bytes.get(i) == Some(&b'}') {
+        return InboundWebMessage::Other;
+    }
+
+    let mut close_ack = false;
+    let mut hide_ack = false;
+    let mut trim_ack = false;
+    let mut hide_token: Option<u64> = None;
+    let mut is_perf_trace = false;
+    let mut perf_phase: Option<&'static str> = None;
+
     loop {
         skip_json_ws(bytes, &mut i);
-        if bytes.get(i) == Some(&b'}') {
-            return None;
-        }
-        let (key_start, key_end, key_escaped) = scan_json_string(bytes, &mut i)?;
-        let is_method = if key_escaped {
-            serde_json::from_str::<String>(&raw_json[key_start - 1..key_end + 1])
-                .ok()
-                .as_deref()
-                == Some("method")
-        } else {
-            &raw_json[key_start..key_end] == "method"
+        let Some(key) = scan_json_string_cow(raw_json, &mut i) else {
+            return InboundWebMessage::Other;
         };
         skip_json_ws(bytes, &mut i);
         if bytes.get(i) != Some(&b':') {
-            return None;
+            return InboundWebMessage::Other;
         }
         i += 1;
         skip_json_ws(bytes, &mut i);
-        if is_method {
-            let (val_start, val_end, val_escaped) = scan_json_string(bytes, &mut i)?;
-            return if val_escaped {
-                serde_json::from_str::<String>(&raw_json[val_start - 1..val_end + 1]).ok()
-            } else {
-                Some(raw_json[val_start..val_end].to_string())
-            };
+
+        match key.as_ref() {
+            "method" => {
+                return match scan_json_string_cow(raw_json, &mut i) {
+                    Some(method) => InboundWebMessage::Rpc { method },
+                    None => InboundWebMessage::Other,
+                };
+            }
+            "__host_close_ack" => {
+                let Some(val) = scan_json_bool_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                close_ack = val == Some(true);
+            }
+            "__host_hide_ack" => {
+                let Some(val) = scan_json_bool_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                hide_ack = val == Some(true);
+            }
+            "__host_trim_ack" => {
+                let Some(val) = scan_json_bool_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                trim_ack = val == Some(true);
+            }
+            "token" => {
+                let Some(val) = scan_json_u64_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                hide_token = val;
+            }
+            "type" => {
+                if bytes.get(i) == Some(&b'"') {
+                    let Some(val) = scan_json_string_cow(raw_json, &mut i) else {
+                        return InboundWebMessage::Other;
+                    };
+                    is_perf_trace = val.as_ref() == "__perf_trace";
+                } else if skip_json_value(bytes, &mut i) {
+                    is_perf_trace = false;
+                } else {
+                    return InboundWebMessage::Other;
+                }
+            }
+            "phase" => {
+                if bytes.get(i) == Some(&b'"') {
+                    let Some(val) = scan_json_string_cow(raw_json, &mut i) else {
+                        return InboundWebMessage::Other;
+                    };
+                    perf_phase = match val.as_ref() {
+                        "js_exec_start" => Some("js_exec_start"),
+                        "init_app_start" => Some("init_app_start"),
+                        "app_ready" => Some("app_ready"),
+                        _ => None,
+                    };
+                } else if skip_json_value(bytes, &mut i) {
+                    perf_phase = None;
+                } else {
+                    return InboundWebMessage::Other;
+                }
+            }
+            _ => {
+                if !skip_json_value(bytes, &mut i) {
+                    return InboundWebMessage::Other;
+                }
+            }
         }
-        if !skip_json_value(bytes, &mut i) {
-            return None;
-        }
+
         skip_json_ws(bytes, &mut i);
         match bytes.get(i) {
             Some(b',') => {
                 i += 1;
             }
-            Some(b'}') => return None,
-            _ => return None,
+            Some(b'}') => {
+                i += 1;
+                skip_json_ws(bytes, &mut i);
+                if i != bytes.len() {
+                    return InboundWebMessage::Other;
+                }
+                if close_ack {
+                    return InboundWebMessage::CloseAck;
+                }
+                if hide_ack {
+                    if let Some(token) = hide_token.filter(|&t| t > 0) {
+                        return InboundWebMessage::HideAck { token };
+                    }
+                }
+                if trim_ack {
+                    return InboundWebMessage::TrimAck;
+                }
+                if is_perf_trace {
+                    if let Some(phase) = perf_phase {
+                        return InboundWebMessage::PerfTrace { phase };
+                    }
+                }
+                return InboundWebMessage::Other;
+            }
+            _ => return InboundWebMessage::Other,
         }
+    }
+}
+
+/// Extracts only the top-level `"method"` string from a raw JSON RPC message
+/// without building a `serde_json::Value` tree for `"params"`.
+#[cfg(test)]
+fn extract_rpc_method(raw_json: &str) -> Option<String> {
+    match classify_inbound_web_message(raw_json) {
+        InboundWebMessage::Rpc { method } => Some(method.into_owned()),
+        _ => None,
     }
 }
 
@@ -1548,20 +1715,31 @@ impl RpcWorkerPool {
         }
     }
 
+    fn classify_lane(&self, method: &str) -> RpcLane {
+        (self.lane_classifier)(method)
+    }
+
+    /// Routes an already-classified raw JSON RPC payload to its lane without rescanning `"method"`.
+    fn submit_raw_with_method(&self, raw_json: impl Into<String>, method: &str) {
+        let lane = self.classify_lane(method);
+        self.send_to_lane(lane, raw_json.into());
+    }
+
     /// Peeks the top-level `"method"` field without allocating a `serde_json::Value` tree
     /// and routes the raw JSON string to the fast, session, io, search, or blocking lane
     /// for full parsing and execution on a worker thread.
     /// Malformed JSON or requests missing `"method"` enqueue the exact `invalid rpc request:` error envelope.
     fn submit_raw(&self, raw_json: impl Into<String>) {
         let raw_json = raw_json.into();
-        if let Some(method) = extract_rpc_method(&raw_json) {
-            let lane = (self.lane_classifier)(method.as_str());
+        if let InboundWebMessage::Rpc { method } = classify_inbound_web_message(&raw_json) {
+            let lane = self.classify_lane(method.as_ref());
+            drop(method);
             self.send_to_lane(lane, raw_json);
             return;
         }
         match serde_json::from_str::<RpcRequest>(&raw_json) {
             Ok(req) => {
-                let lane = (self.lane_classifier)(req.method.as_str());
+                let lane = self.classify_lane(req.method.as_str());
                 self.send_to_lane(lane, raw_json);
             }
             Err(err) => {
@@ -4276,92 +4454,109 @@ fn finish_attach_webview_controller(
                 let mut raw_pwstr = PWSTR::null();
                 if args.WebMessageAsJson(&mut raw_pwstr).is_ok() {
                     let raw_json = CoTaskMemPWSTR::from(raw_pwstr).to_string();
-                    if is_close_ack_message(&raw_json) {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw_for_msg as *mut _)),
-                            WM_APP_CLOSE_ACK,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                        return Ok(());
-                    }
-                    if let Some(token) = parse_hide_ack_token(&raw_json) {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw_for_msg as *mut _)),
-                            WM_APP_HIDE_ACK,
-                            WPARAM(token as usize),
-                            LPARAM(0),
-                        );
-                        return Ok(());
-                    }
-                    if is_trim_ack_message(&raw_json) {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw_for_msg as *mut _)),
-                            WM_APP_TRIM_ACK,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                        return Ok(());
-                    }
-                    if raw_json.contains("\"__perf_trace\"") {
-                        for phase in ["js_exec_start", "init_app_start", "app_ready"] {
-                            if raw_json.contains(phase) {
-                                if phase == "app_ready" {
-                                    crate::assets::clear_asset_cache();
-                                    frontend_ready_for_msg.set_ready(true);
-                                    flush_early_startup_and_reveal(HWND(
-                                        hwnd_raw_for_msg as *mut _,
-                                    ));
-                                    reschedule_pump_if_nonempty(
-                                        &event_queue_for_msg,
-                                        &event_pump_for_msg,
-                                        || {
-                                            let _ = PostMessageW(
-                                                Some(HWND(hwnd_raw_for_msg as *mut _)),
-                                                WM_APP_PUSH_EVENT,
-                                                WPARAM(0),
-                                                LPARAM(0),
-                                            );
-                                        },
-                                    );
-                                }
-                                write_perf_trace_event(
-                                    phase,
-                                    startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
-                                );
-                                return Ok(());
-                            }
-                        }
-                    }
-                    if raw_json.contains("\"uiReady\"") {
-                        crate::assets::clear_asset_cache();
-                        frontend_ready_for_msg.set_ready(true);
-                        flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
-                        write_perf_trace_event(
-                            "frontend_ui_ready",
-                            startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
-                        );
-                        reschedule_pump_if_nonempty(
-                            &event_queue_for_msg,
-                            &event_pump_for_msg,
-                            || {
-                                let _ = PostMessageW(
-                                    Some(HWND(hwnd_raw_for_msg as *mut _)),
-                                    WM_APP_PUSH_EVENT,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
-                            },
-                        );
-                    }
-                    if raw_json.contains("\"resolveDroppedFilePaths\"") {
-                        let paths = extract_additional_file_paths(&args);
-                        if let Some(rewritten) = inject_resolved_dropped_paths(&raw_json, &paths) {
-                            rpc_pool.submit_raw(rewritten);
+                    match classify_inbound_web_message(&raw_json) {
+                        InboundWebMessage::CloseAck => {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                WM_APP_CLOSE_ACK,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
                             return Ok(());
                         }
+                        InboundWebMessage::HideAck { token } => {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                WM_APP_HIDE_ACK,
+                                WPARAM(token as usize),
+                                LPARAM(0),
+                            );
+                            return Ok(());
+                        }
+                        InboundWebMessage::TrimAck => {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                WM_APP_TRIM_ACK,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                            return Ok(());
+                        }
+                        InboundWebMessage::PerfTrace { phase } => {
+                            if phase == "app_ready" {
+                                crate::assets::clear_asset_cache();
+                                frontend_ready_for_msg.set_ready(true);
+                                flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
+                                reschedule_pump_if_nonempty(
+                                    &event_queue_for_msg,
+                                    &event_pump_for_msg,
+                                    || {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                            WM_APP_PUSH_EVENT,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    },
+                                );
+                            }
+                            write_perf_trace_event(
+                                phase,
+                                startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
+                            );
+                            return Ok(());
+                        }
+                        InboundWebMessage::Rpc { method } => {
+                            let method_name = method.as_ref();
+                            if method_name == "uiReady" {
+                                crate::assets::clear_asset_cache();
+                                frontend_ready_for_msg.set_ready(true);
+                                flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
+                                write_perf_trace_event(
+                                    "frontend_ui_ready",
+                                    startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
+                                );
+                                reschedule_pump_if_nonempty(
+                                    &event_queue_for_msg,
+                                    &event_pump_for_msg,
+                                    || {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                            WM_APP_PUSH_EVENT,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    },
+                                );
+                                drop(method);
+                                rpc_pool.submit_raw_with_method(raw_json, "uiReady");
+                            } else if method_name == "resolveDroppedFilePaths" {
+                                let paths = extract_additional_file_paths(&args);
+                                if let Some(rewritten) =
+                                    inject_resolved_dropped_paths(&raw_json, &paths)
+                                {
+                                    drop(method);
+                                    rpc_pool.submit_raw_with_method(
+                                        rewritten,
+                                        "resolveDroppedFilePaths",
+                                    );
+                                } else {
+                                    drop(method);
+                                    rpc_pool.submit_raw_with_method(
+                                        raw_json,
+                                        "resolveDroppedFilePaths",
+                                    );
+                                }
+                            } else {
+                                let lane = rpc_pool.classify_lane(method_name);
+                                drop(method);
+                                rpc_pool.send_to_lane(lane, raw_json);
+                            }
+                        }
+                        InboundWebMessage::Other => {
+                            rpc_pool.submit_raw(raw_json);
+                        }
                     }
-                    rpc_pool.submit_raw(raw_json);
                 }
                 Ok(())
             })),
@@ -6617,6 +6812,182 @@ mod tests {
     }
 
     #[test]
+    fn classify_inbound_web_message_handles_large_save_asset_and_control_tokens_in_params() {
+        let large_base64 = "A".repeat(2 * 1024 * 1024);
+        let control_tokens = r#"__host_close_ack __host_hide_ack __host_trim_ack "__perf_trace" "app_ready" "js_exec_start" "init_app_start" "uiReady" "resolveDroppedFilePaths""#;
+
+        // Standard { id, method, params } ordering exits on "method" without scanning large params.
+        let save_asset = format!(
+            r#"{{"id":"1","method":"saveAsset","params":["img.png","{large_base64}",{{"note":"{control_tokens}"}}]}}"#
+        );
+        assert_eq!(
+            classify_inbound_web_message(&save_asset),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveAsset")
+            }
+        );
+
+        // Even when params precede method, control tokens nested inside params must not match.
+        let params_first = format!(
+            r#"{{"id":"2","params":[{{"__host_close_ack":true,"__host_hide_ack":true,"token":9,"__host_trim_ack":true,"type":"__perf_trace","phase":"app_ready","method":"uiReady","note":"{control_tokens}"}},"{large_base64}"],"method":"saveSessionDelta"}}"#
+        );
+        assert_eq!(
+            classify_inbound_web_message(&params_first),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveSessionDelta")
+            }
+        );
+
+        // Top-level "method" always takes precedence over control keys.
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"{"__host_close_ack":true,"method":"saveNote","params":[]}"#
+            ),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveNote")
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"{"type":"__perf_trace","phase":"app_ready","method":"saveNote"}"#
+            ),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveNote")
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true,"method":123}"#),
+            InboundWebMessage::Other
+        );
+    }
+
+    #[test]
+    fn classify_inbound_web_message_handles_control_messages_escaped_reordered_and_malformed() {
+        // PerfTrace with standard order, reordered fields, whitespace, and escaped keys/values.
+        assert_eq!(
+            classify_inbound_web_message(r#"{"type":"__perf_trace","phase":"js_exec_start"}"#),
+            InboundWebMessage::PerfTrace {
+                phase: "js_exec_start"
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"  { "phase" : "app_ready" , "type" : "__perf_trace" }  "#
+            ),
+            InboundWebMessage::PerfTrace { phase: "app_ready" }
+        );
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"{"ph\u0061se":"init_app\u005fstart","ty\u0070e":"__perf\u005ftrace"}"#
+            ),
+            InboundWebMessage::PerfTrace {
+                phase: "init_app_start"
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"type":"__perf_trace","phase":"unknown_phase"}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"type":"__perf_trace"}"#),
+            InboundWebMessage::Other
+        );
+
+        // Escaped keys and reordered fields for acks.
+        assert_eq!(
+            classify_inbound_web_message(r#" { "__host_close\u005fack" : true } "#),
+            InboundWebMessage::CloseAck
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#" { "token" : 42 , "__host_hide\u005fack" : true } "#),
+            InboundWebMessage::HideAck { token: 42 }
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#" { "token" : 3 , "__host_trim\u005fack" : true } "#),
+            InboundWebMessage::TrimAck
+        );
+
+        // Invalid tokens, trailing commas, truncated JSON, and trailing garbage return Other.
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":0}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":-1}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":1.5}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":"42"}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true,}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true} trailing"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(classify_inbound_web_message("{}"), InboundWebMessage::Other);
+        assert_eq!(classify_inbound_web_message("[]"), InboundWebMessage::Other);
+    }
+
+    #[test]
+    fn submit_raw_with_method_routes_without_rescanning_and_other_falls_back_to_error_envelope() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, notify_rx) = new_notify_channel();
+
+        let pool = RpcWorkerPool::new(
+            Arc::new(default_tracer_handler),
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        pool.submit_raw_with_method(r#"{"id":"u1","method":"uiReady","params":{}}"#, "uiReady");
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("uiReady completes via submit_raw_with_method");
+        let ui_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("uiReady reply queued");
+        let ui_v: serde_json::Value = serde_json::from_str(&ui_reply).expect("valid JSON");
+        assert_eq!(ui_v["id"], "u1");
+        assert_eq!(ui_v["ok"], true);
+        assert_eq!(ui_v["result"], true);
+
+        // Object without "method" or valid control keys falls through to invalid rpc request envelope.
+        pool.submit_raw(r#"{"type":"__perf_trace","phase":"unknown"}"#);
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("invalid request emits error envelope");
+        let err_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("error reply queued");
+        let err_v: serde_json::Value = serde_json::from_str(&err_reply).expect("valid JSON");
+        assert_eq!(err_v["ok"], false);
+        assert!(
+            err_v["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("invalid rpc request:"),
+            "expected invalid rpc request envelope, got {err_v}"
+        );
+    }
+
+    #[test]
     fn worker_parsed_malformed_json_after_valid_method_emits_exact_error_envelope() {
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let (notify, notify_rx) = new_notify_channel();
@@ -8204,9 +8575,15 @@ mod tests {
     #[test]
     fn close_ack_message_parser_recognizes_valid_ack_only() {
         assert!(is_close_ack_message(r#"{"__host_close_ack":true}"#));
+        assert!(is_close_ack_message(
+            r#" { "__host_close\u005fack" : true } "#
+        ));
         assert!(!is_close_ack_message(r#"{"__host_close_ack":false}"#));
         assert!(!is_close_ack_message(
             r#"{"id":"1","method":"saveSessionDeltaSync","params":[]}"#
+        ));
+        assert!(!is_close_ack_message(
+            r#"{"id":"1","method":"saveSessionDeltaSync","params":["__host_close_ack"]}"#
         ));
         assert!(!is_close_ack_message("{not-json"));
     }
@@ -8222,6 +8599,10 @@ mod tests {
             Some(42)
         );
         assert_eq!(
+            parse_hide_ack_token(r#"{"token":42,"__host_hide_ack":true}"#),
+            Some(42)
+        );
+        assert_eq!(
             parse_hide_ack_token(r#"{"__host_hide_ack":true,"token":0}"#),
             None
         );
@@ -8231,6 +8612,12 @@ mod tests {
         );
         assert_eq!(parse_hide_ack_token(r#"{"__host_hide_ack":true}"#), None);
         assert_eq!(parse_hide_ack_token(r#"{"__host_close_ack":true}"#), None);
+        assert_eq!(
+            parse_hide_ack_token(
+                r#"{"id":"1","method":"saveNote","params":[{"__host_hide_ack":true,"token":9}]}"#
+            ),
+            None
+        );
         assert_eq!(parse_hide_ack_token("{not-json"), None);
     }
 
@@ -8490,10 +8877,14 @@ mod tests {
     fn trim_ack_message_parser_recognizes_valid_ack_only() {
         assert!(is_trim_ack_message(r#"{"__host_trim_ack":true}"#));
         assert!(is_trim_ack_message(r#"{"__host_trim_ack":true,"token":3}"#));
+        assert!(is_trim_ack_message(r#"{"token":3,"__host_trim_ack":true}"#));
         assert!(!is_trim_ack_message(r#"{"__host_trim_ack":false}"#));
         assert!(!is_trim_ack_message(r#"{"__host_close_ack":true}"#));
         assert!(!is_trim_ack_message(
             r#"{"id":"1","method":"trimMemory","params":{}}"#
+        ));
+        assert!(!is_trim_ack_message(
+            r#"{"id":"1","method":"trimMemory","params":{"__host_trim_ack":true}}"#
         ));
         assert!(!is_trim_ack_message("{not-json"));
     }
