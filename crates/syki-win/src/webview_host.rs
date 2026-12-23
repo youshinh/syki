@@ -1816,6 +1816,7 @@ impl<'a> AttachRollbackGuard<'a> {
         *self.state.webview_3.borrow_mut() = webview_3;
         *self.state.webview_19.borrow_mut() = webview_19;
         self.state.webview_memory_low.set(false);
+        clear_cached_controller_bounds(&self.state.last_controller_bounds);
         *self.state.com_tokens.borrow_mut() = Some(com_tokens);
         self.committed = true;
     }
@@ -1841,6 +1842,7 @@ impl Drop for AttachRollbackGuard<'_> {
         *self.state.webview_3.borrow_mut() = None;
         *self.state.webview_19.borrow_mut() = None;
         self.state.webview_memory_low.set(false);
+        clear_cached_controller_bounds(&self.state.last_controller_bounds);
         *self.state.controller.borrow_mut() = None;
         self.webview = None;
         if let Some(controller) = self.controller.take() {
@@ -2014,6 +2016,8 @@ struct WindowState {
     events_accepted: Arc<AtomicBool>,
     canvas: RefCell<CanvasHostState>,
     webview_memory_low: Cell<bool>,
+    activate_focus_moved: Cell<bool>,
+    last_controller_bounds: Cell<Option<RECT>>,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
     tray_resident: Arc<AtomicBool>,
@@ -3385,6 +3389,31 @@ fn resume_webview(wv3: Option<&ICoreWebView2_3>, wv19: Option<&ICoreWebView2_19>
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SuspendCompletionOutcome {
+    traced_suspended: bool,
+    trimmed_working_set: bool,
+}
+
+fn run_suspend_completion_step(
+    current_gen: u64,
+    expected_gen: u64,
+    on_trace_suspended: impl FnOnce(),
+) -> SuspendCompletionOutcome {
+    if should_run_suspend_completion(current_gen, expected_gen) {
+        on_trace_suspended();
+        SuspendCompletionOutcome {
+            traced_suspended: true,
+            trimmed_working_set: false,
+        }
+    } else {
+        SuspendCompletionOutcome {
+            traced_suspended: false,
+            trimmed_working_set: false,
+        }
+    }
+}
+
 fn suspend_webview_low_memory(
     wv3: Option<&ICoreWebView2_3>,
     wv19: Option<&ICoreWebView2_19>,
@@ -3396,27 +3425,28 @@ fn suspend_webview_low_memory(
     if let Some(wv3) = wv3 {
         let gen_cb = Arc::clone(&suspend_generation);
         let handler = TrySuspendCompletedHandler::create(Box::new(move |_hr, _is_suspended| {
-            if should_run_suspend_completion(gen_cb.load(Ordering::Acquire), expected_gen) {
-                trim_working_set_async();
+            run_suspend_completion_step(gen_cb.load(Ordering::Acquire), expected_gen, || {
                 write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
-            }
+            });
             Ok(())
         }));
-        if unsafe { wv3.TrySuspend(&handler) }.is_err()
-            && should_run_suspend_completion(
+        if unsafe { wv3.TrySuspend(&handler) }.is_err() {
+            run_suspend_completion_step(
                 suspend_generation.load(Ordering::Acquire),
                 expected_gen,
-            )
-        {
-            trim_working_set_async();
-            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+                || {
+                    write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+                },
+            );
         }
-    } else if should_run_suspend_completion(
-        suspend_generation.load(Ordering::Acquire),
-        expected_gen,
-    ) {
-        trim_working_set_async();
-        write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+    } else {
+        run_suspend_completion_step(
+            suspend_generation.load(Ordering::Acquire),
+            expected_gen,
+            || {
+                write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+            },
+        );
     }
 }
 
@@ -3749,14 +3779,48 @@ fn should_focus_webview_on_navigate(visible: bool, frontend_ready: bool) -> bool
     visible && frontend_ready
 }
 
+fn handle_setfocus_move_focus(
+    frontend_ready: bool,
+    has_controller: bool,
+    activate_focus_moved: &Cell<bool>,
+    on_move_focus: impl FnOnce() -> bool,
+) -> bool {
+    if frontend_ready && has_controller && on_move_focus() {
+        activate_focus_moved.set(true);
+        true
+    } else {
+        false
+    }
+}
+
+fn apply_controller_bounds_if_changed(
+    cached_bounds: &Cell<Option<RECT>>,
+    bounds: RECT,
+    on_set_bounds: impl FnOnce(RECT) -> bool,
+) -> bool {
+    if cached_bounds.get() == Some(bounds) {
+        return false;
+    }
+    if on_set_bounds(bounds) {
+        cached_bounds.set(Some(bounds));
+    }
+    true
+}
+
+fn clear_cached_controller_bounds(cached_bounds: &Cell<Option<RECT>>) {
+    cached_bounds.set(None);
+}
+
 fn run_attached_activate_step(
     frontend_ready: bool,
+    activate_focus_moved: &Cell<bool>,
     on_upgrade_visible: impl FnOnce(),
     on_resume_webview: impl FnOnce(),
     on_show_controller: impl FnOnce(),
     on_bring_foreground: impl FnOnce(),
     on_move_focus: impl FnOnce(),
 ) -> bool {
+    activate_focus_moved.set(false);
     if frontend_ready {
         on_upgrade_visible();
     }
@@ -3765,9 +3829,10 @@ fn run_attached_activate_step(
         on_show_controller();
     }
     on_bring_foreground();
-    if frontend_ready {
+    if frontend_ready && !activate_focus_moved.get() {
         on_move_focus();
     }
+    activate_focus_moved.set(false);
     frontend_ready
 }
 
@@ -4459,12 +4524,20 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if state.frontend_ready.is_ready() {
-                    if let Some(ctrl) = state.controller.borrow().as_ref() {
-                        let _ =
-                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
-                    }
-                }
+                let ctrl_opt = state.controller.borrow().clone();
+                handle_setfocus_move_focus(
+                    state.frontend_ready.is_ready(),
+                    ctrl_opt.is_some(),
+                    &state.activate_focus_moved,
+                    || {
+                        if let Some(ctrl) = ctrl_opt.as_ref() {
+                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) }
+                                .is_ok()
+                        } else {
+                            false
+                        }
+                    },
+                );
             }
             LRESULT(0)
         }
@@ -4536,9 +4609,13 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(ctrl) = state.controller.borrow().as_ref() {
+                if let Some(ctrl) = state.controller.borrow().clone() {
                     let bounds = client_rect_of(hwnd);
-                    let _ = unsafe { ctrl.SetBounds(bounds) };
+                    apply_controller_bounds_if_changed(
+                        &state.last_controller_bounds,
+                        bounds,
+                        |rect| unsafe { ctrl.SetBounds(rect) }.is_ok(),
+                    );
                 } else if !state.frontend_ready.is_ready() {
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                 }
@@ -4792,6 +4869,7 @@ extern "system" fn host_wnd_proc(
                     let frontend_ready = state.frontend_ready.is_ready();
                     run_attached_activate_step(
                         frontend_ready,
+                        &state.activate_focus_moved,
                         || {
                             state.preload.upgrade_visible();
                         },
@@ -5038,6 +5116,7 @@ extern "system" fn host_wnd_proc(
                             *state.webview_3.borrow_mut() = None;
                             *state.webview_19.borrow_mut() = None;
                             state.webview_memory_low.set(false);
+                            clear_cached_controller_bounds(&state.last_controller_bounds);
                             let ctrl_opt = state.controller.borrow_mut().take();
                             if let Some(ctrl) = ctrl_opt {
                                 let _ = unsafe { ctrl.Close() };
@@ -5498,6 +5577,8 @@ pub fn run_webview_host_with_handle(
         events_accepted: Arc::clone(&events_accepted),
         canvas: RefCell::new(CanvasHostState::new()),
         webview_memory_low: Cell::new(false),
+        activate_focus_moved: Cell::new(false),
+        last_controller_bounds: Cell::new(None),
         hotkey_main: Arc::clone(&hotkey_main),
         hotkey_qc: Arc::clone(&hotkey_qc),
         tray_resident: Arc::clone(&tray_resident),
@@ -8953,9 +9034,11 @@ mod tests {
     fn attached_activate_gates_reveal_and_focus_on_frontend_ready() {
         // 1. Mid-boot activation after controller creation but before app_ready:
         //    resumes WebView2 and brings hwnd to foreground without revealing or moving focus.
+        let cold_focus_moved = Cell::new(false);
         let cold_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
         let cold_revealed = run_attached_activate_step(
             false,
+            &cold_focus_moved,
             || cold_steps.borrow_mut().push("upgrade_visible"),
             || cold_steps.borrow_mut().push("resume_webview"),
             || cold_steps.borrow_mut().push("show_controller"),
@@ -8969,9 +9052,11 @@ mod tests {
         );
 
         // 2. Warm activation when frontend_ready is already true preserves the full sequence.
+        let warm_focus_moved = Cell::new(false);
         let warm_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
         let warm_revealed = run_attached_activate_step(
             true,
+            &warm_focus_moved,
             || warm_steps.borrow_mut().push("upgrade_visible"),
             || warm_steps.borrow_mut().push("resume_webview"),
             || warm_steps.borrow_mut().push("show_controller"),
@@ -8995,6 +9080,208 @@ mod tests {
         assert!(!should_focus_webview_on_navigate(false, true));
         assert!(!should_focus_webview_on_navigate(false, false));
         assert!(should_focus_webview_on_navigate(true, true));
+    }
+
+    #[test]
+    fn attached_activate_deduplicates_move_focus_with_wm_setfocus_and_retains_fallback() {
+        let focus_moved = Cell::new(false);
+
+        // 1. When bring_window_to_foreground synchronously triggers WM_SETFOCUS,
+        //    MoveFocus executes once (inside WM_SETFOCUS) and the fallback is skipped.
+        let steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let move_focus_calls = Cell::new(0usize);
+        let revealed = run_attached_activate_step(
+            true,
+            &focus_moved,
+            || steps.borrow_mut().push("upgrade_visible"),
+            || steps.borrow_mut().push("resume_webview"),
+            || steps.borrow_mut().push("show_controller"),
+            || {
+                steps.borrow_mut().push("bring_foreground");
+                let moved = handle_setfocus_move_focus(true, true, &focus_moved, || {
+                    steps.borrow_mut().push("wm_setfocus_move_focus");
+                    move_focus_calls.set(move_focus_calls.get() + 1);
+                    true
+                });
+                assert!(moved);
+            },
+            || {
+                steps.borrow_mut().push("fallback_move_focus");
+                move_focus_calls.set(move_focus_calls.get() + 1);
+            },
+        );
+        assert!(revealed);
+        assert_eq!(move_focus_calls.get(), 1);
+        assert!(!focus_moved.get(), "flag must reset after activation");
+        assert_eq!(
+            *steps.borrow(),
+            vec![
+                "upgrade_visible",
+                "resume_webview",
+                "show_controller",
+                "bring_foreground",
+                "wm_setfocus_move_focus",
+            ]
+        );
+
+        // 2. When bring_window_to_foreground does NOT trigger WM_SETFOCUS,
+        //    fallback MoveFocus executes once.
+        let fallback_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let fallback_calls = Cell::new(0usize);
+        let revealed_fallback = run_attached_activate_step(
+            true,
+            &focus_moved,
+            || fallback_steps.borrow_mut().push("upgrade_visible"),
+            || fallback_steps.borrow_mut().push("resume_webview"),
+            || fallback_steps.borrow_mut().push("show_controller"),
+            || fallback_steps.borrow_mut().push("bring_foreground"),
+            || {
+                fallback_steps.borrow_mut().push("fallback_move_focus");
+                fallback_calls.set(fallback_calls.get() + 1);
+            },
+        );
+        assert!(revealed_fallback);
+        assert_eq!(fallback_calls.get(), 1);
+        assert!(!focus_moved.get());
+        assert_eq!(
+            *fallback_steps.borrow(),
+            vec![
+                "upgrade_visible",
+                "resume_webview",
+                "show_controller",
+                "bring_foreground",
+                "fallback_move_focus",
+            ]
+        );
+
+        // 3. A stale flag set by an earlier standalone WM_SETFOCUS must not suppress
+        //    fallback MoveFocus on a subsequent activation that does not fire WM_SETFOCUS.
+        assert!(handle_setfocus_move_focus(true, true, &focus_moved, || {
+            true
+        }));
+        assert!(focus_moved.get());
+        let after_stale_calls = Cell::new(0usize);
+        run_attached_activate_step(
+            true,
+            &focus_moved,
+            || {},
+            || {},
+            || {},
+            || {},
+            || after_stale_calls.set(after_stale_calls.get() + 1),
+        );
+        assert_eq!(after_stale_calls.get(), 1);
+    }
+
+    #[test]
+    fn wm_size_bounds_cache_skips_unchanged_and_resets_on_detach() {
+        let cached_bounds: Cell<Option<RECT>> = Cell::new(None);
+        let rect_a = RECT {
+            left: 0,
+            top: 0,
+            right: 1200,
+            bottom: 800,
+        };
+        let rect_b = RECT {
+            left: 0,
+            top: 0,
+            right: 1440,
+            bottom: 900,
+        };
+
+        let mut applied: Vec<RECT> = Vec::new();
+
+        // First WM_SIZE applies bounds and caches rect_a.
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_a,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a]);
+
+        // Identical rectangle skips SetBounds.
+        assert!(!apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_a,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a]);
+
+        // Changed rectangle invokes SetBounds and updates cache to rect_b.
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_b,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a, rect_b]);
+
+        // Failed SetBounds does not overwrite cache so retry still runs.
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_a,
+            |_| false
+        ));
+        assert_eq!(cached_bounds.get(), Some(rect_b));
+
+        // Controller detach resets the cache so the next WM_SIZE always applies bounds.
+        clear_cached_controller_bounds(&cached_bounds);
+        assert_eq!(cached_bounds.get(), None);
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_b,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a, rect_b, rect_b]);
+    }
+
+    #[test]
+    fn suspend_completion_skips_working_set_trim_while_detach_trim_keeps_it() {
+        // Suspended completion records trace without calling trim_working_set_async.
+        let mut traced = 0usize;
+        let outcome = run_suspend_completion_step(3, 3, || traced += 1);
+        assert_eq!(
+            outcome,
+            SuspendCompletionOutcome {
+                traced_suspended: true,
+                trimmed_working_set: false,
+            }
+        );
+        assert_eq!(traced, 1);
+
+        // Stale suspend generation is ignored without tracing or trimming.
+        let stale = run_suspend_completion_step(4, 3, || traced += 1);
+        assert_eq!(
+            stale,
+            SuspendCompletionOutcome {
+                traced_suspended: false,
+                trimmed_working_set: false,
+            }
+        );
+        assert_eq!(traced, 1);
+
+        // Direct call to suspend_webview_low_memory with no COM interfaces completes cleanly
+        // without spawning a working-set trim thread.
+        let gen = Arc::new(AtomicU64::new(7));
+        suspend_webview_low_memory(None, None, std::time::Instant::now(), gen, 7);
+
+        // TIMER_DETACH_TRIM still invokes trim_working_set_async in Detached mode only.
+        let mut detach_trims = 0usize;
+        assert!(run_detach_trim_step(true, || detach_trims += 1));
+        assert_eq!(detach_trims, 1);
+        assert!(!run_detach_trim_step(false, || detach_trims += 1));
+        assert_eq!(detach_trims, 1);
     }
 
     #[test]
