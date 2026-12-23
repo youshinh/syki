@@ -214,7 +214,25 @@ pub(crate) fn ensure_confined_assets_dir(
     Ok((assets_dir, canon_assets))
 }
 
-fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
+/// Picks a non-colliding file path in `dir` for `base` and optional `ext` (without leading `.`),
+/// checking both `exists()` and `symlink_metadata()` so broken symlinks are not overwritten.
+/// Tries `base`, then `base-2` .. `base-9999`, and finally `base-<fallback_suffix()>`.
+pub(crate) fn unique_path_in_dir(
+    dir: &Path,
+    base: &str,
+    ext: &str,
+    fallback_suffix: impl FnOnce() -> String,
+) -> (PathBuf, String) {
+    unique_path_in_dir_with_limit(dir, base, ext, 10_000, fallback_suffix)
+}
+
+fn unique_path_in_dir_with_limit(
+    dir: &Path,
+    base: &str,
+    ext: &str,
+    max_index_exclusive: usize,
+    fallback_suffix: impl FnOnce() -> String,
+) -> (PathBuf, String) {
     let name_for = |b: &str| -> String {
         if ext.is_empty() {
             b.to_string()
@@ -228,15 +246,20 @@ fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
     if is_free(&first_path) {
         return (first_path, first);
     }
-    for i in 2..10_000 {
+    for i in 2..max_index_exclusive {
         let candidate = name_for(&format!("{base}-{i}"));
         let p = dir.join(&candidate);
         if is_free(&p) {
             return (p, candidate);
         }
     }
-    let fallback = name_for(&format!("{base}-copy"));
+    let suffix = fallback_suffix();
+    let fallback = name_for(&format!("{base}-{suffix}"));
     (dir.join(&fallback), fallback)
+}
+
+fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
+    unique_path_in_dir(dir, base, ext, || "copy".to_string())
 }
 
 fn write_confined_asset(
@@ -1772,5 +1795,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(app_data);
         let _ = std::fs::remove_dir_all(allowed);
         let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn unique_path_in_dir_handles_collisions_and_custom_fallback_suffix() {
+        let dir = temp_dir("unique-path-fallback");
+
+        let (p1, n1) = unique_asset_path(&dir, "clip", "png");
+        assert_eq!(n1, "clip.png");
+        assert_eq!(p1, dir.join("clip.png"));
+        std::fs::write(&p1, b"1").unwrap();
+
+        let (p2, n2) = unique_asset_path(&dir, "clip", "png");
+        assert_eq!(n2, "clip-2.png");
+        assert_eq!(p2, dir.join("clip-2.png"));
+        std::fs::write(&p2, b"2").unwrap();
+
+        let (p_no_ext, n_no_ext) = unique_path_in_dir(&dir, "readme", "", || "copy".to_string());
+        assert_eq!(n_no_ext, "readme");
+        assert_eq!(p_no_ext, dir.join("readme"));
+
+        // Exhausting the small collision window triggers the caller-supplied fallback suffix.
+        let (p_fallback_copy, n_fallback_copy) =
+            unique_path_in_dir_with_limit(&dir, "clip", "png", 3, || "copy".to_string());
+        assert_eq!(n_fallback_copy, "clip-copy.png");
+        assert_eq!(p_fallback_copy, dir.join("clip-copy.png"));
+
+        let (p_fallback_stamp, n_fallback_stamp) =
+            unique_path_in_dir_with_limit(&dir, "clip", "png", 3, || {
+                "20260401-123456-000".to_string()
+            });
+        assert_eq!(n_fallback_stamp, "clip-20260401-123456-000.png");
+        assert_eq!(p_fallback_stamp, dir.join("clip-20260401-123456-000.png"));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

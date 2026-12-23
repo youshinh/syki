@@ -16,6 +16,7 @@ use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use syki_core::strip_ascii_prefix_ignore_case;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::GetLastError;
 use windows::Win32::Networking::WinHttp::{
@@ -340,16 +341,6 @@ fn apply_redirect_transition<'b>(
         }
         307 | 308 => (method, body),
         _ => (method, body),
-    }
-}
-
-fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    if s.len() >= prefix.len()
-        && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-    {
-        Some(&s[prefix.len()..])
-    } else {
-        None
     }
 }
 
