@@ -587,6 +587,7 @@
   const TOAST_GAP = 10;
   const POPOVER_GAP = 6;
   const TOP_SAFE_MARGIN = 8;
+  const MIN_POPOVER_HEIGHT = 120;
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
 
   function isElVisible(el, win) {
@@ -682,9 +683,24 @@
       return doc && typeof doc.getElementById === 'function' ? doc.getElementById('status-bar') : null;
     }
 
+    function isTabsTop() {
+      const body = o.body || (doc && doc.body);
+      return !!(body && body.classList && typeof body.classList.contains === 'function' && body.classList.contains('tabs-top'));
+    }
+
     function headerHeight() {
       const h = o.header || (doc && typeof doc.getElementById === 'function' ? doc.getElementById('header') : null);
-      return measureBarHeight(h, win);
+      let topH = measureBarHeight(h, win);
+      if (isTabsTop()) {
+        const tabs = o.topTabs || (doc && typeof doc.getElementById === 'function' ? doc.getElementById('tab-index-left') : null);
+        const tabsH = measureBarHeight(tabs, win);
+        if (tabsH > 0) {
+          const tr = rectOf(tabs);
+          const tabsBottom = tr && Number.isFinite(tr.bottom) ? Math.max(0, Math.round(tr.bottom)) : 0;
+          topH = Math.max(topH + tabsH, tabsBottom);
+        }
+      }
+      return topH;
     }
 
     function publishLiveBottom(height) {
@@ -806,11 +822,12 @@
     }
 
     function clampPopoverMaxHeight(el, bottomPx, vh, topSafe, reserveAbove) {
-      if (!el || !el.style || !(vh > 0)) return;
-      const avail = Math.max(120, Math.floor(vh - bottomPx - topSafe - reserveAbove));
+      if (!el || !el.style || !(vh > 0)) return null;
+      const avail = Math.max(MIN_POPOVER_HEIGHT, Math.floor(vh - bottomPx - topSafe - reserveAbove));
       const defaultMax = 480;
       const targetMax = Math.min(defaultMax, avail);
       el.style.maxHeight = targetMax + 'px';
+      return targetMax;
     }
 
     function applyVerticalOffset(el, obstacles, baseBottom, gap, vh, topSafe, resetWhenUnobstructed) {
@@ -872,10 +889,11 @@
         const popoverIds = ['running-tasks-panel', 'status-ai-pop', 'status-overflow-menu', 'zoom-popover', 'encoding-popover'];
         for (let i = 0; i < popoverIds.length; i++) {
           const pid = popoverIds[i];
+          const isClampable = pid === 'running-tasks-panel' || pid === 'status-ai-pop';
           const entry = entries.get(pid);
           const el = resolveEl(entry) || getDomEl(pid);
           if (!el || !isElVisible(el, win)) {
-            if (el && el.style && pid === 'running-tasks-panel') el.style.maxHeight = '';
+            if (el && el.style && isClampable) el.style.maxHeight = '';
             continue;
           }
           const baseBottom = liveBottom + POPOVER_GAP;
@@ -884,10 +902,15 @@
 
           // Respect any trigger-derived baseBottom, never drop below liveBottom + POPOVER_GAP,
           // and lift above any horizontally intersecting bottom-docked bar.
+          // Clampable popovers use the minimum usable height budget (120px) so tall unclamped panels
+          // still reserve bottom-docked bar clearance before clamping maxHeight.
           const hasBaseFn = entry && typeof entry.baseBottom === 'function';
           const entryBase = hasBaseFn ? entry.baseBottom(liveBottom) : baseBottom;
           const startBottom = Number.isFinite(entryBase) ? Math.max(baseBottom, Math.round(entryBase)) : baseBottom;
-          const neededBottom = computeStackedBottom(r0, placedRects, startBottom, OVERLAY_GAP, vh, topSafe);
+          const stackRect = isClampable
+            ? Object.assign({}, r0, { height: Math.min(r0.height, MIN_POPOVER_HEIGHT) })
+            : r0;
+          const neededBottom = computeStackedBottom(stackRect, placedRects, startBottom, OVERLAY_GAP, vh, topSafe);
 
           let reserveAbove = 0;
           if (rescueRect0 && rescueRect0.height > 0 && rectsIntersectX(r0, rescueRect0)) {
@@ -896,8 +919,9 @@
           if (toastRect0 && toastRect0.height > 0 && rectsIntersectX(r0, toastRect0)) {
             reserveAbove += Math.round(toastRect0.height) + TOAST_GAP;
           }
-          if (pid === 'running-tasks-panel' || pid === 'status-ai-pop') {
-            clampPopoverMaxHeight(el, neededBottom, vh, topSafe, reserveAbove);
+          let clampedMaxHeight = null;
+          if (isClampable) {
+            clampedMaxHeight = clampPopoverMaxHeight(el, neededBottom, vh, topSafe, reserveAbove);
           }
           if (el.style) {
             if (!hasBaseFn && neededBottom <= baseBottom) {
@@ -906,16 +930,20 @@
               el.style.bottom = neededBottom + 'px';
             }
           }
+          const clampedHeight = clampedMaxHeight !== null ? Math.min(r0.height, clampedMaxHeight) : r0.height;
           const afterPop = rectOf(el);
-          const finalRect = (afterPop && afterPop.height > 0 && vh > 0 && Math.abs(afterPop.bottom - (vh - neededBottom)) <= 2)
+          const afterMatchesLayout = afterPop && afterPop.height > 0 && vh > 0
+            && Math.abs(afterPop.bottom - (vh - neededBottom)) <= 2
+            && (clampedMaxHeight === null || afterPop.height <= clampedMaxHeight + 2);
+          const finalRect = afterMatchesLayout
             ? afterPop
             : {
               left: r0.left,
               right: r0.right,
               width: r0.width,
-              height: r0.height,
+              height: clampedHeight,
               bottom: vh > 0 ? vh - neededBottom : r0.bottom,
-              top: vh > 0 ? vh - neededBottom - r0.height : r0.top
+              top: vh > 0 ? vh - neededBottom - clampedHeight : r0.top
             };
           placedRects.push(finalRect);
         }
