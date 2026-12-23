@@ -589,6 +589,48 @@ async function run() {
     backendNoHook.__dispose();
   }
 
+  // 14. getSession consumes object or string __sykiPreload.session once and falls back to RPC when null
+  {
+    const sessionObj = {
+      version: 2,
+      activeTabId: 't1',
+      tabs: [{ id: 't1', title: 'draft.md', content: 'native json object' }]
+    };
+    const wvObj = makeMockWebView();
+    const winObj = { __sykiPreload: { session: sessionObj } };
+    const backendObj = createPostMessageBackendProxy({ webview: wvObj, targetWindow: winObj });
+    const first = await backendObj.getSession();
+    assert.strictEqual(first, sessionObj);
+    assert.strictEqual(winObj.__sykiPreload.session, null);
+    assert.deepStrictEqual(wvObj.sent, [], 'first getSession must be served from preload without RPC');
+
+    // Second call after preload is cleared falls back to RPC.
+    const secondPromise = backendObj.getSession();
+    assert.deepStrictEqual(wvObj.sent, [{ id: '1', method: 'getSession', params: {} }]);
+    wvObj.emit({ id: '1', ok: true, result: '{"tabs":[]}' });
+    assert.strictEqual(await secondPromise, '{"tabs":[]}');
+    backendObj.__dispose();
+
+    // Legacy string preload.session continues to work and clears after reading.
+    const wvStr = makeMockWebView();
+    const winStr = { __sykiPreload: { session: '{"activeTabId":"t2","tabs":[]}' } };
+    const backendStr = createPostMessageBackendProxy({ webview: wvStr, targetWindow: winStr });
+    assert.strictEqual(await backendStr.getSession(), '{"activeTabId":"t2","tabs":[]}');
+    assert.strictEqual(winStr.__sykiPreload.session, null);
+    assert.deepStrictEqual(wvStr.sent, []);
+    backendStr.__dispose();
+
+    // Deferred reattach (preload.session === null) goes straight to RPC.
+    const wvNull = makeMockWebView();
+    const winNull = { __sykiPreload: { session: null } };
+    const backendNull = createPostMessageBackendProxy({ webview: wvNull, targetWindow: winNull });
+    const deferredPromise = backendNull.getSession();
+    assert.deepStrictEqual(wvNull.sent, [{ id: '1', method: 'getSession', params: {} }]);
+    wvNull.emit({ id: '1', ok: true, result: '{"activeTabId":"t3","tabs":[]}' });
+    assert.strictEqual(await deferredPromise, '{"activeTabId":"t3","tabs":[]}');
+    backendNull.__dispose();
+  }
+
 }
 
 run().catch((err) => {

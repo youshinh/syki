@@ -20173,13 +20173,13 @@ OUTPUT FORMAT:
       let sessionUnreadable = false;
       if (sessionPromise) {
         try {
-          const backendSessionStr = await sessionPromise;
-          if (backendSessionStr) {
+          const backendSessionRaw = await sessionPromise;
+          if (backendSessionRaw) {
             backendSessionFound = true;
-            if (restored && (backendSessionStr === lastRestoredSessionRaw || isEquivalentSession(backendSessionStr, lastRestoredSessionRaw))) {
+            if (restored && (backendSessionRaw === lastRestoredSessionRaw || isEquivalentSession(backendSessionRaw, lastRestoredSessionRaw))) {
               // Local session matches open tabs; skip redundant DOM rebuild, but still sync history & acks.
-              const backendData = JSON.parse(backendSessionStr);
-              if (backendSessionStr !== lastRestoredSessionRaw) {
+              const backendData = typeof backendSessionRaw === 'string' ? JSON.parse(backendSessionRaw) : backendSessionRaw;
+              if (backendSessionRaw !== lastRestoredSessionRaw) {
                 if (backendData && typeof backendData === 'object') {
                   if (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function') {
                     closedTabs = window.TabStrip.normalizeClosedTabs(backendData.closedTabs);
@@ -20188,11 +20188,11 @@ OUTPUT FORMAT:
                     recentFiles = window.TabStrip.normalizeRecentFiles(backendData.recentFiles);
                   }
                 }
-                lastRestoredSessionRaw = backendSessionStr;
+                lastRestoredSessionRaw = backendSessionRaw;
               }
               seedAcknowledgedBuffersFromBackend(backendData);
             } else {
-              const sessionData = JSON.parse(backendSessionStr);
+              const sessionData = typeof backendSessionRaw === 'string' ? JSON.parse(backendSessionRaw) : backendSessionRaw;
               if (sessionData && Array.isArray(sessionData.tabs) && sessionData.tabs.length > 0) {
                 // Preserve already-painted localStorage content for clean file-backed tabs
                 // when backend manifest intentionally omitted their content.
@@ -20209,7 +20209,7 @@ OUTPUT FORMAT:
                 }
                 restoreSessionFromData(sessionData);
                 seedAcknowledgedBuffersFromBackend(sessionData);
-                lastRestoredSessionRaw = backendSessionStr;
+                lastRestoredSessionRaw = backendSessionRaw;
                 if (!(sessionData.isSplitMode && sessionData.activePane === 'secondary')) {
                   focusEditorAtEnd(true);
                 }

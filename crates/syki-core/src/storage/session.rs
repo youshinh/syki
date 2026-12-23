@@ -265,6 +265,36 @@ impl SessionStore {
         Ok(Some(serde_json::to_string(&parsed)?))
     }
 
+    /// Loads and validates `session.json` with a single JSON parse, reassembling
+    /// any `hasBuffer: true` tabs from `<data_dir>/session-buffers/`, and returns
+    /// the parsed [`serde_json::Value`] directly without re-serializing.
+    ///
+    /// Returns `Ok(None)` when `session.json` is missing, empty/whitespace-only,
+    /// or contains malformed JSON.
+    pub fn load_valid_value(&self) -> Result<Option<Value>, StorageError> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(StorageError::Io(err)),
+        };
+
+        if text.trim().is_empty() {
+            return Ok(None);
+        }
+
+        let mut parsed: Value = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => return Ok(None),
+        };
+
+        if Self::needs_buffer_reassembly(&parsed) {
+            self.reassemble_buffers(&mut parsed);
+        }
+
+        Ok(Some(parsed))
+    }
+
     /// Reads only the active tab's title and a bounded UTF-8 prefix (`<= max_bytes`) of its
     /// content without loading or reassembling inactive tabs. Used by the native Boot Membrane
     /// to paint the restored note within ~10 ms while the full Editor Canvas warms up.
@@ -1119,6 +1149,58 @@ mod tests {
         assert_eq!(valid_v2, Some(raw_v2));
         let parsed: Value = serde_json::from_str(&valid_v2.unwrap()).expect("parse v2");
         assert_eq!(parsed["tabs"][0]["content"], "v2 buffer body");
+    }
+
+    #[test]
+    fn load_valid_value_handles_missing_empty_corrupt_legacy_and_v2_buffers() {
+        let dir = tempdir().expect("tempdir");
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // Missing session.json -> Ok(None).
+        assert_eq!(store.load_valid_value().expect("missing"), None);
+
+        // Empty / whitespace-only session.json -> Ok(None).
+        std::fs::write(store.path(), "   \n\t ").expect("write whitespace");
+        assert_eq!(store.load_valid_value().expect("empty"), None);
+
+        // Corrupt session.json -> Ok(None).
+        std::fs::write(store.path(), "{corrupt").expect("write corrupt");
+        assert_eq!(store.load_valid_value().expect("corrupt"), None);
+
+        // Legacy v1 monolithic session -> parsed Value directly.
+        let legacy = json!({
+            "activeTabId": "legacy-1",
+            "tabs": [
+                { "id": "legacy-1", "title": "old.md", "content": "inline v1", "isDirty": true }
+            ]
+        });
+        std::fs::write(store.path(), legacy.to_string()).expect("write legacy");
+        assert_eq!(
+            store.load_valid_value().expect("legacy value"),
+            Some(legacy)
+        );
+
+        // Reassembled v2 session -> Value with buffer content populated.
+        let delta = json!({
+            "manifest": {
+                "version": 2,
+                "activeTabId": "tab-1",
+                "tabs": [
+                    { "id": "tab-1", "title": "draft.md", "path": "", "isDirty": true, "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": { "tab-1": "v2 buffer body" },
+            "removeBuffers": []
+        });
+        store
+            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::FullSync)
+            .expect("save sync");
+        let val = store
+            .load_valid_value()
+            .expect("v2 value")
+            .expect("some value");
+        assert_eq!(val["activeTabId"], "tab-1");
+        assert_eq!(val["tabs"][0]["content"], "v2 buffer body");
     }
 
     #[test]
