@@ -271,6 +271,7 @@ const EXPECTED_OVERLAY_TIERS = [
   { selector: '.find-replace-bar', tier: '--z-floating' },
   { selector: '.inline-prompt-bar', tier: '--z-floating' },
   { selector: '.syki-plugin-panel-host', tier: '--z-floating' },
+  { selector: '.immersive-exit', tier: '--z-floating' },
   { selector: '.skip-link:focus-visible', aboveTier: '--z-floating', belowTier: '--z-popover' },
   { selector: '.modal-backdrop', tier: '--z-modal' },
   { selector: '.quick-pick-modal', tier: '--z-modal' },

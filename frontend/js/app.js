@@ -11407,6 +11407,7 @@
       window: window,
       label: t('immersiveExitTitle'),
       isImmersive: () => document.body.classList.contains('zen-mode') || document.body.classList.contains('is-fullscreen'),
+      isSuppressed: () => window.ImmersiveExit.isOverlaySuppressed(document, window),
       onExit: () => {
         if (document.body.classList.contains('is-fullscreen')) toggleFullscreen();
         if (document.body.classList.contains('zen-mode')) toggleZenMode();
