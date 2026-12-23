@@ -616,6 +616,9 @@
     if (editorSecondary && editorSecondary.__sykiVirtualEditor && typeof editorSecondary.__sykiVirtualEditor.invalidateMetrics === 'function') {
       editorSecondary.__sykiVirtualEditor.invalidateMetrics();
     }
+    if (typeof invalidateSecondaryScrollAnchors === 'function') {
+      invalidateSecondaryScrollAnchors();
+    }
     scheduleUpdateLineNumbers();
     scheduleUpdateSecondaryLineNumbers();
   }
@@ -7077,6 +7080,117 @@
     return { ok: true, filePath: trimmed, query: '', fragment: '', error: '', blockedReason: '' };
   }
 
+  function resolvePreviewAnchorSourceLine(pane, targetId) {
+    let target = null;
+    if (typeof findAnchorElementInPane === 'function') {
+      target = findAnchorElementInPane(pane, targetId);
+    }
+    if (target) {
+      let cur = target;
+      while (cur && cur !== pane) {
+        const attr = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-source-line') : null;
+        if (attr !== null && attr !== '') {
+          const parsed = parseInt(attr, 10);
+          if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+        }
+        cur = cur.parentElement || cur.parentNode || null;
+      }
+    }
+    if (window.DocOutline && typeof window.DocOutline.parseHeadings === 'function' && typeof editorEl !== 'undefined' && editorEl) {
+      const candidates = [targetId];
+      try {
+        const decoded = decodeURIComponent(targetId);
+        if (decoded && decoded !== targetId) candidates.push(decoded);
+      } catch (e) { /* ignore malformed URI sequences */ }
+      const headings = window.DocOutline.parseHeadings(editorEl.value || '');
+      for (let i = 0; i < headings.length; i++) {
+        const h = headings[i];
+        if (h && candidates.indexOf(h.slug) !== -1 && Number.isFinite(h.line) && h.line >= 1) {
+          return h.line - 1;
+        }
+      }
+    }
+    return -1;
+  }
+
+  function syncEditorToPreviewLine(startLine, opts) {
+    if (typeof editorEl === 'undefined' || !editorEl) return false;
+    if (typeof isSplitMode !== 'undefined' && !isSplitMode) return false;
+    if (typeof secondaryViewMode !== 'undefined' && secondaryViewMode !== 'preview') return false;
+    if (typeof activeTabId !== 'undefined' && typeof secondaryTabId !== 'undefined' && activeTabId !== secondaryTabId) return false;
+
+    const lineIdx = Math.max(0, Number(startLine) || 0);
+    if (typeof suppressPreviewScrollSync === 'function') {
+      suppressPreviewScrollSync((opts && opts.suppressMs) || 120);
+    }
+
+    const ve = editorEl.__sykiVirtualEditor;
+    let targetY = NaN;
+    if (lineIdx === 0) {
+      targetY = 0;
+    } else if (ve && typeof ve.getLineTopPx === 'function') {
+      targetY = ve.getLineTopPx(lineIdx);
+    }
+    if (!Number.isFinite(targetY)) {
+      const eScrollH = editorEl.scrollHeight || 0;
+      const eStyle = typeof getComputedStyle === 'function' ? getComputedStyle(editorEl) : null;
+      const ePadY = eStyle ? ((parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0)) : 0;
+      const rawLineHeight = eStyle ? (parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6)) : 22;
+      const totalLines = typeof countTextLines === 'function'
+        ? countTextLines(editorEl.value)
+        : (typeof editorEl.value === 'string' && editorEl.value ? editorEl.value.split('\n').length : 1);
+      const contentHeight = Math.max(1, eScrollH - ePadY);
+      const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+      targetY = lineIdx * (avgLineHeight > 0 ? avgLineHeight : rawLineHeight);
+    }
+
+    const maxEditorScroll = Math.max(0, (editorEl.scrollHeight || 0) - (editorEl.clientHeight || 0));
+    const targetScroll = Math.max(0, Math.min(maxEditorScroll, targetY));
+
+    let charPos = 0;
+    if (lineIdx > 0) {
+      if (ve && ve.buffer && typeof ve.buffer.getLineStart === 'function') {
+        charPos = ve.buffer.getLineStart(lineIdx);
+      } else {
+        const val = typeof editorEl.value === 'string' ? editorEl.value : '';
+        let line = 0;
+        let idx = 0;
+        while (line < lineIdx) {
+          const nl = val.indexOf('\n', idx);
+          if (nl === -1) {
+            idx = val.length;
+            break;
+          }
+          idx = nl + 1;
+          line++;
+        }
+        charPos = idx;
+      }
+    }
+
+    if (typeof editorEl.setSelectionRange === 'function') {
+      editorEl.setSelectionRange(charPos, charPos);
+    }
+    if (opts && opts.updateTabCursor && typeof getActiveTab === 'function') {
+      const activeTab = getActiveTab();
+      if (activeTab) activeTab.cursorPos = charPos;
+    }
+
+    if (typeof scrollEditorAndSyncGutter === 'function') {
+      scrollEditorAndSyncGutter(editorEl, targetScroll);
+    } else {
+      editorEl.scrollTop = targetScroll;
+    }
+    return true;
+  }
+
+  function syncEditorToPreviewAnchor(pane, targetId, opts) {
+    if (pane !== secondaryPreviewPane) return false;
+    const startLine = resolvePreviewAnchorSourceLine(pane, targetId);
+    if (startLine < 0) return false;
+    return syncEditorToPreviewLine(startLine, opts);
+  }
+
   // Intercept all in-preview link clicks to prevent in-webview navigation
   const boundPreviewLinkPanes = new WeakSet();
   let previewLinkNavGen = 0;
@@ -7092,7 +7206,12 @@
         if (trimmedHref.startsWith('#')) {
           const targetId = trimmedHref.slice(1);
           if (targetId) {
-            scrollPreviewToAnchor(pane, targetId, { smooth: true, focusTarget: true });
+            const scrolled = typeof scrollPreviewToAnchor === 'function'
+              ? scrollPreviewToAnchor(pane, targetId, { smooth: true, focusTarget: true })
+              : false;
+            if (scrolled && pane === secondaryPreviewPane) {
+              syncEditorToPreviewAnchor(pane, targetId, { suppressMs: 550 });
+            }
           }
           return;
         }
@@ -7220,6 +7339,9 @@
         const scrolled = typeof scrollPreviewToAnchor === 'function'
           ? scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: true })
           : false;
+        if (scrolled && isSecondaryTarget) {
+          syncEditorToPreviewAnchor(targetPane, fragment, { suppressMs: 120, updateTabCursor: true });
+        }
         if (scrolled && typeof requestAnimationFrame === 'function') {
           requestAnimationFrame(() => {
             if (clickGen !== previewLinkNavGen) return;
@@ -7233,6 +7355,9 @@
             if (typeof scrollPreviewToAnchor === 'function') {
               scrollPreviewToAnchor(targetPane, fragment, { smooth: false, focusTarget: false });
             }
+            if (isSecondaryTarget) {
+              syncEditorToPreviewAnchor(targetPane, fragment, { suppressMs: 120, updateTabCursor: true });
+            }
           });
         }
         if (!scrolled) {
@@ -7242,6 +7367,9 @@
             } else {
               targetPane.scrollTop = 0;
             }
+          }
+          if (isSecondaryTarget) {
+            syncEditorToPreviewLine(0, { suppressMs: 120, updateTabCursor: true });
           }
           if (typeof showMessage === 'function') {
             const notice = typeof t === 'function'
@@ -7473,6 +7601,9 @@
     const pChildren = secondaryPreviewPane.children;
     const pChildCount = pChildren ? pChildren.length : 0;
     const eLen = editorEl.value ? editorEl.value.length : 0;
+    const ve = editorEl.__sykiVirtualEditor;
+    const veHasLineTop = !!(ve && typeof ve.getLineTopPx === 'function');
+    const veLayoutRev = (ve && typeof ve.getLayoutRevision === 'function') ? ve.getLayoutRevision() : null;
 
     const cached = secondaryScrollAnchorCache;
     if (
@@ -7485,7 +7616,8 @@
       cached.pClientH === pClientH &&
       cached.pClientW === pClientW &&
       cached.pChildCount === pChildCount &&
-      cached.eLen === eLen
+      cached.eLen === eLen &&
+      cached.veLayoutRev === veLayoutRev
     ) {
       return cached.anchors;
     }
@@ -7510,25 +7642,37 @@
         measuredPane = true;
       }
       const topInPane = child.getBoundingClientRect().top - paneTop + paneScrollTop - previewPadTop;
-      sectionOffsets.push({ startLine: startLine, previewY: topInPane < 0 ? 0 : topInPane });
+      const entry = { startLine: startLine, previewY: topInPane < 0 ? 0 : topInPane };
+      if (veHasLineTop) {
+        const editorY = ve.getLineTopPx(startLine);
+        if (Number.isFinite(editorY)) {
+          entry.editorY = editorY;
+        }
+      }
+      sectionOffsets.push(entry);
     }
 
     let anchors = null;
     if (sectionOffsets.length > 0) {
-      const eStyle = getComputedStyle(editorEl);
-      const ePadY = (parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0);
-      const rawLineHeight = parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6);
-      const totalLines = countTextLines(editorEl.value);
-      const contentHeight = Math.max(1, eScrollH - ePadY);
-      const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+      let fallbackLineHeight = 0;
+      if (!veHasLineTop) {
+        const eStyle = getComputedStyle(editorEl);
+        const ePadY = (parseFloat(eStyle.paddingTop) || 0) + (parseFloat(eStyle.paddingBottom) || 0);
+        const rawLineHeight = parseFloat(eStyle.lineHeight) || ((parseFloat(eStyle.fontSize) || 14) * 1.6);
+        const totalLines = countTextLines(editorEl.value);
+        const contentHeight = Math.max(1, eScrollH - ePadY);
+        const avgLineHeight = totalLines > 0 ? (contentHeight / totalLines) : rawLineHeight;
+        fallbackLineHeight = avgLineHeight > 0 ? avgLineHeight : rawLineHeight;
+      }
       anchors = window.PreviewIncremental.buildScrollAnchors(
         sectionOffsets,
-        avgLineHeight > 0 ? avgLineHeight : rawLineHeight,
+        fallbackLineHeight,
         maxEditorScroll,
         maxPreviewScroll
       );
     }
 
+    const finalVeLayoutRev = (ve && typeof ve.getLayoutRevision === 'function') ? ve.getLayoutRevision() : null;
     secondaryScrollAnchorCache = {
       gen: secondaryPreviewAnchorGen,
       eScrollH: eScrollH,
@@ -7539,6 +7683,7 @@
       pClientW: pClientW,
       pChildCount: pChildCount,
       eLen: eLen,
+      veLayoutRev: finalVeLayoutRev,
       anchors: anchors
     };
     return anchors;
