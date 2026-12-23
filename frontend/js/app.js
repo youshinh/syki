@@ -3520,7 +3520,7 @@
     clearGhostText();
     if (activeTabId) {
       const prevTab = getTab(activeTabId);
-      if (prevTab && editorEl) {
+      if (prevTab && editorEl && !prevTab.needsDiskHydration && !prevTab.needsBackendHydration) {
         prevTab.content = editorEl.value;
         prevTab._contentDirty = false;
         prevTab._contentDirtyEditor = null;
@@ -5719,7 +5719,7 @@
 
     if (isSplitMode && secondaryTabId) {
       const prevSecTab = getTab(secondaryTabId);
-      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor') {
+      if (prevSecTab && editorSecondary && secondaryViewMode === 'editor' && !prevSecTab.needsDiskHydration && !prevSecTab.needsBackendHydration) {
         prevSecTab.content = editorSecondary.value;
         prevSecTab.cursorPos = editorSecondary.selectionStart;
       }
@@ -19007,6 +19007,8 @@ OUTPUT FORMAT:
   // Session Management (Unsaved documents & Tabs Persistence)
   let sessionSaveTimer = null;
   const SESSION_FORMAT_VERSION = 2;
+  const LOCAL_SESSION_CONTENT_MAX_BYTES = 256 * 1024;
+  let localSessionTextEncoder = null;
   // Per-tab content revision tracker: O(1) reference comparison on persistedContent(t)
   // bumps contentRev only when the tab's persisted content actually changes.
   const tabContentTracker = new WeakMap();
@@ -19015,9 +19017,20 @@ OUTPUT FORMAT:
   // Deduplicates concurrent disk rehydration reads for clean file-backed tabs.
   const diskHydrationInFlight = new Map();
 
+  function estimateUtf8BytesForLocalCap(str) {
+    if (typeof str !== 'string' || str.length === 0) return 0;
+    if (str.length > LOCAL_SESSION_CONTENT_MAX_BYTES) return str.length;
+    if (str.length * 3 <= LOCAL_SESSION_CONTENT_MAX_BYTES) return str.length;
+    if (typeof TextEncoder === 'function') {
+      if (!localSessionTextEncoder) localSessionTextEncoder = new TextEncoder();
+      return localSessionTextEncoder.encode(str).byteLength;
+    }
+    return str.length * 2;
+  }
+
   function syncActiveEditorsIntoTabs() {
     const primaryTab = getTab(activeTabId);
-    if (primaryTab && editorEl && !primaryTab.needsDiskHydration) {
+    if (primaryTab && editorEl && !primaryTab.needsDiskHydration && !primaryTab.needsBackendHydration) {
       primaryTab.content = editorEl.value;
       primaryTab._contentDirty = false;
       primaryTab._contentDirtyEditor = null;
@@ -19025,7 +19038,7 @@ OUTPUT FORMAT:
     }
     if (isSplitMode && secondaryTabId && secondaryViewMode === 'editor' && editorSecondary) {
       const secTab = getTab(secondaryTabId);
-      if (secTab && !secTab.needsDiskHydration) {
+      if (secTab && !secTab.needsDiskHydration && !secTab.needsBackendHydration) {
         secTab.content = editorSecondary.value;
         secTab._contentDirty = false;
         secTab._contentDirtyEditor = null;
@@ -19099,14 +19112,15 @@ OUTPUT FORMAT:
   }
 
   // Compact localStorage snapshot: manifest metadata + content ONLY for the active pane
-  // (and secondary pane when split) so first paint stays synchronous without writing
-  // multi-MB background tabs to localStorage.
+  // (and secondary pane when split) when under LOCAL_SESSION_CONTENT_MAX_BYTES so first paint
+  // stays synchronous for typical notes without writing multi-MB notes to localStorage.
   function buildLocalSessionJson() {
     syncActiveEditorsIntoTabs();
     const manifest = buildCompactSessionManifest((tab) => {
-      if (tab.id === activeTabId) return !tab.needsDiskHydration;
-      if (isSplitMode && secondaryTabId && tab.id === secondaryTabId) return !tab.needsDiskHydration;
-      return false;
+      const isActivePaneTab = tab.id === activeTabId || (isSplitMode && secondaryTabId && tab.id === secondaryTabId);
+      if (!isActivePaneTab || tab.needsDiskHydration || tab.needsBackendHydration) return false;
+      const text = persistedContent(tab);
+      return typeof text === 'string' && estimateUtf8BytesForLocalCap(text) <= LOCAL_SESSION_CONTENT_MAX_BYTES;
     });
     return JSON.stringify(manifest);
   }
@@ -19114,7 +19128,7 @@ OUTPUT FORMAT:
   // Incremental delta payload for saveSessionDelta / saveSessionDeltaSync:
   // sends the compact manifest, persistedContent(t) ONLY for dirty/untitled tabs whose
   // contentRev changed since the last acknowledged save, and removeBuffers for closed
-  // or newly clean tabs.
+  // or newly clean tabs. Returns a structured object so WebView2 IPC serializes once.
   function buildSessionDeltaPayload() {
     syncActiveEditorsIntoTabs();
     const buffers = Object.create(null);
@@ -19126,6 +19140,7 @@ OUTPUT FORMAT:
       const tab = tabs[i];
       if (!shouldPersistTabBuffer(tab)) continue;
       liveBufferIds.add(tab.id);
+      if (tab.needsBackendHydration) continue;
       const { content, contentRev } = syncTabContentRev(tab);
       if (acknowledgedBufferRevs.get(tab.id) !== contentRev) {
         buffers[tab.id] = typeof content === 'string' ? content : '';
@@ -19143,12 +19158,12 @@ OUTPUT FORMAT:
 
     const manifest = buildCompactSessionManifest(() => false);
     return {
-      deltaJson: JSON.stringify({
+      delta: {
         manifest: manifest,
         buffers: buffers,
         bufferRevs: bufferRevs,
         removeBuffers: removeBuffers
-      }),
+      },
       sentBufferRevs: sentBufferRevs,
       removeBuffers: removeBuffers
     };
@@ -19193,6 +19208,7 @@ OUTPUT FORMAT:
   }
 
   function writeLocalSessionCache() {
+    if (isSecondaryWindow || config.general.restoreSession === false) return '';
     const localJson = buildLocalSessionJson();
     try {
       localStorage.setItem('syki_session_v1', localJson);
@@ -19231,6 +19247,7 @@ OUTPUT FORMAT:
   let sessionSaveInFlight = null;
   let sessionSavePending = false;
   let sessionSavePendingSync = false;
+  let sessionSavePendingLocalCache = false;
 
   async function performSessionSavePass(useSync, skipLocalCache) {
     if (isSecondaryWindow || config.general.restoreSession === false) return;
@@ -19241,14 +19258,14 @@ OUTPUT FORMAT:
     const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
     if (!hasSync && !hasAsync) return;
 
-    const { deltaJson, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
+    const { delta, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
     try {
       if (useSync && hasSync) {
-        await window.backend.saveSessionDeltaSync(deltaJson);
+        await window.backend.saveSessionDeltaSync(delta);
       } else if (hasAsync) {
-        await window.backend.saveSessionDelta(deltaJson);
+        await window.backend.saveSessionDelta(delta);
       } else {
-        await window.backend.saveSessionDeltaSync(deltaJson);
+        await window.backend.saveSessionDeltaSync(delta);
       }
       commitAcknowledgedDelta(sentBufferRevs, removeBuffers);
     } catch (e) {
@@ -19256,30 +19273,35 @@ OUTPUT FORMAT:
     }
   }
 
-  function enqueueSessionSave(useSync) {
+  function enqueueSessionSave(useSync, options) {
     if (isSecondaryWindow || config.general.restoreSession === false) {
       return Promise.resolve();
     }
     cancelPendingSessionSaveTimer();
-    writeLocalSessionCache();
+    const shouldWriteLocalCache = !!(useSync || (options && options.writeLocalCache));
+    if (shouldWriteLocalCache) {
+      writeLocalSessionCache();
+    }
 
     if (sessionSaveInFlight) {
       sessionSavePending = true;
       if (useSync) sessionSavePendingSync = true;
+      if (shouldWriteLocalCache) sessionSavePendingLocalCache = true;
       return sessionSaveInFlight;
     }
 
     const runLoop = (async () => {
       let nextSync = !!useSync;
-      let firstPass = true;
+      let nextWriteLocalCache = false;
       try {
         while (true) {
           sessionSavePending = false;
           sessionSavePendingSync = false;
-          await performSessionSavePass(nextSync, firstPass);
-          firstPass = false;
+          sessionSavePendingLocalCache = false;
+          await performSessionSavePass(nextSync, !nextWriteLocalCache);
           if (!sessionSavePending) break;
           nextSync = sessionSavePendingSync;
+          nextWriteLocalCache = sessionSavePendingLocalCache;
         }
       } finally {
         sessionSaveInFlight = null;
@@ -19346,8 +19368,10 @@ OUTPUT FORMAT:
       const content = hasContent ? r.content : '';
       const isDirty = r.isDirty === true;
       const needsDiskHydration = !!(path && !isDirty && !hasContent);
+      const needsBackendHydration = !!(r.hasBuffer === true && !hasContent);
+      const preserveCursorPos = needsDiskHydration || needsBackendHydration;
       const cursorPos = Number.isFinite(r.cursorPos)
-        ? (needsDiskHydration ? Math.max(0, Math.floor(r.cursorPos)) : Math.min(Math.max(0, Math.floor(r.cursorPos)), content.length))
+        ? (preserveCursorPos ? Math.max(0, Math.floor(r.cursorPos)) : Math.min(Math.max(0, Math.floor(r.cursorPos)), content.length))
         : content.length;
       const tab = {
         id: id,
@@ -19362,6 +19386,7 @@ OUTPUT FORMAT:
         attachTabContentAccessor(tab, content);
       }
       if (needsDiskHydration) tab.needsDiskHydration = true;
+      if (needsBackendHydration) tab.needsBackendHydration = true;
       if (Number.isInteger(r.contentRev) && r.contentRev >= 0) tab.contentRev = r.contentRev;
       if (typeof r.diskSig === 'string') tab.diskSig = r.diskSig;
       if (typeof r.eol === 'string') tab.eol = r.eol;
@@ -19383,6 +19408,10 @@ OUTPUT FORMAT:
     const restoredTabs = sessionData ? normalizeSessionTabs(sessionData.tabs) : [];
     if (restoredTabs.length > 0) {
       tabs = restoredTabs;
+      // Clear active/secondary IDs before selecting restored tabs so selectTab()/openSplitEditor()
+      // do not overwrite freshly hydrated backend tab content with stale/empty editor DOM values.
+      activeTabId = null;
+      secondaryTabId = null;
       tabCounter = Number.isInteger(sessionData.tabCounter) && sessionData.tabCounter > 0 ? sessionData.tabCounter : tabs.length + 1;
       const asId = (id) => (id == null ? '' : String(id));
       const targetTabId = tabs.some(t => t.id === asId(sessionData.activeTabId))
@@ -19463,14 +19492,18 @@ OUTPUT FORMAT:
     return false;
   }
 
-  // Save session on window close or tab visibility change
+  // Save session on window close, blur, or tab visibility change
   window.addEventListener('beforeunload', () => {
     flushSessionSaveSync();
   });
 
+  window.addEventListener('blur', () => {
+    writeLocalSessionCache();
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
-      savePersistentSession();
+      enqueueSessionSave(false, { writeLocalCache: true });
     }
   });
 
