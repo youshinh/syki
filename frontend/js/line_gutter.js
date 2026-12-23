@@ -307,21 +307,10 @@
 
   // ---- Canvas 2D measurement -------------------------------------------------------------------
 
-  let _cachedPlatform = null;
-  function resolvePlatform() {
-    if (global && global.SykiPlatform) return global.SykiPlatform;
-    if (!_cachedPlatform && typeof require === 'function') {
-      try { _cachedPlatform = require('./platform.js'); } catch (_) { _cachedPlatform = null; }
-    }
-    return _cachedPlatform;
-  }
-
   function getCanvasCtx() {
-    const platform = resolvePlatform();
-    if (platform && typeof platform.getMeasureCanvasCtx === 'function') {
-      return platform.getMeasureCanvasCtx(global);
-    }
-    return null;
+    let p = global && global.SykiPlatform;
+    if (!p && typeof require === 'function') { try { p = require('./platform.js'); } catch (_) {} }
+    return p && typeof p.getMeasureCanvasCtx === 'function' ? p.getMeasureCanvasCtx(global) : null;
   }
 
   function resetCanvasCache(st) {
