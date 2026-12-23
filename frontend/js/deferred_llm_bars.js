@@ -5,23 +5,8 @@
   function initDeferredLlmBars(H) {
     const S = H.state;
     const {
-      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel
+      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel, isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig
     } = H;
-
-
-  const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
-
-  function isLlmConfigured(showToast) {
-    const cfg = S.config.text || {};
-    const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
-    const model = String(cfg.model || '').trim();
-    let ok = !!baseUrl && !!model;
-    if (ok && !String(cfg.apiKey || '').trim()) {
-      ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
-    }
-    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500);
-    return ok;
-  }
 
 
   function finishLlmTask(reqId, info, status, errorText) {
@@ -53,34 +38,6 @@
     } catch (e) {
       return fallback;
     }
-  }
-
-  function isCloudEndpoint(cfg) {
-    const c = cfg || (S.config && S.config.text) || {};
-    const provider = String(c.provider || '').trim().toLowerCase();
-    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
-      return false;
-    }
-    const base = String(c.baseUrl || '').trim().toLowerCase();
-    if (!base) {
-      return provider !== 'ollama';
-    }
-    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
-      return false;
-    }
-    try {
-      const host = new URL(base).hostname.toLowerCase();
-      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
-    } catch (_) {
-      return true;
-    }
-  }
-
-  function getActivePiiMaskConfig() {
-    if (!window.PiiMasker) return { settings: null, enabledCategories: null };
-    const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
-    const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
-    return { settings, enabledCategories };
   }
 
   async function extractLayer2PiiSpansAsync(raw, enabledCategories) {
@@ -4425,7 +4382,7 @@ ${tipText}
 
 
     return {
-      isLlmConfigured, finishLlmTask, isCloudEndpoint, getActivePiiMaskConfig, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
+      finishLlmTask, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
     };
   }
 

@@ -1533,6 +1533,7 @@
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
     makeCliBarFade();
+    if (typeof refreshStatusAI === 'function') refreshStatusAI();
     if (typeof bindTaskManagerPanelHydrator === 'function') bindTaskManagerPanelHydrator();
     if (typeof bindStatusOverflowPopover === 'function') bindStatusOverflowPopover();
     if (typeof document !== 'undefined') {
@@ -8459,6 +8460,50 @@
     renderGhostText(asked.prefix, restoredSuggestion);
   };
 
+  // Pure AI configuration and cloud/PII classification helpers kept in boot so startup status
+  // and fail-closed PII checks remain accurate before /__boot_deferred.js loads.
+  const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
+
+  function isLlmConfigured(showToast) {
+    const cfg = (config && config.text) || {};
+    const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
+    const model = String(cfg.model || '').trim();
+    let ok = !!baseUrl && !!model;
+    if (ok && !String(cfg.apiKey || '').trim()) {
+      ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
+    }
+    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500);
+    return ok;
+  }
+
+  function isCloudEndpoint(cfg) {
+    const c = cfg || (config && config.text) || {};
+    const provider = String(c.provider || '').trim().toLowerCase();
+    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
+      return false;
+    }
+    const base = String(c.baseUrl || '').trim().toLowerCase();
+    if (!base) {
+      return provider !== 'ollama';
+    }
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+      return false;
+    }
+    try {
+      const host = new URL(base).hostname.toLowerCase();
+      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function getActivePiiMaskConfig() {
+    if (!window.PiiMasker) return { settings: null, enabledCategories: null };
+    const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+    const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
+    return { settings, enabledCategories };
+  }
+
   // Thin lazy entry stubs for deferred LLM tasks engine, Ask Bar, and Command Bar (js/deferred_llm_bars.js).
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
@@ -8469,10 +8514,7 @@
     if (m) return Promise.resolve(m[fn](...args));
     return ensureDeferredBootScripts().then(() => { const mm = _llmMod(); return mm && mm[fn](...args); });
   }
-  function isLlmConfigured(showToast) { const m = _llmMod(); return m ? m.isLlmConfigured(showToast) : false; }
   function finishLlmTask(...a) { const m = _llmMod(); if (m) return m.finishLlmTask(...a); }
-  function isCloudEndpoint(cfg) { const m = _llmMod(); return m ? m.isCloudEndpoint(cfg) : false; }
-  function getActivePiiMaskConfig() { const m = _llmMod(); return m ? m.getActivePiiMaskConfig() : { enabled: false, mode: 'mask', confirmMode: 'ask', categories: {}, customEntries: [] }; }
   async function extractLayer2PiiSpansAsync(...a) { return _callLlmAsync('extractLayer2PiiSpansAsync', a); }
   function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String((err && err.message) || err || ''); }
   function showPiiFailClosedNotice(...a) { const m = _llmMod(); if (m) return m.showPiiFailClosedNotice(...a); }
@@ -8505,7 +8547,7 @@
   function syncCloudQuickPickChips() { const m = _llmMod(); if (m) m.syncCloudQuickPickChips(); }
   function setAiSetupIntentUi(v) { const m = _llmMod(); if (m) m.setAiSetupIntentUi(v); }
   function openAiModelsSettings(o) { return _callLlmAsync('openAiModelsSettings', [o]); }
-  function describeLlmFailure(e, c) { const m = _llmMod(); return m ? m.describeLlmFailure(e, c) : { headline: String(e || ''), detail: '' }; }
+  function describeLlmFailure(e, c) { const m = _llmMod(); if (m) return m.describeLlmFailure(e, c); const msg = String(e || ''); return { headline: msg, detail: '', summary: msg }; }
   function closeInlinePromptBar() { const m = _llmMod(); if (m) m.closeInlinePromptBar(); }
   async function triggerAICorrection(...a) { return _callLlmAsync('triggerAICorrection', a); }
   function setInlineLiteInstallUi(o) { const m = _llmMod(); if (m) m.setInlineLiteInstallUi(o); }
@@ -21107,7 +21149,7 @@ OUTPUT FORMAT:
     convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
     syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;
