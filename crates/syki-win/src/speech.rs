@@ -576,7 +576,58 @@ fn filename_matches_wildcard_ci(name: &str, pattern: &str) -> bool {
     }
 }
 
-fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), String> {
+struct RuntimeDirScan {
+    dir_exists: bool,
+    has_any_file: bool,
+    total_size: u64,
+    non_empty_file_names: Vec<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    static RUNTIME_DIR_READ_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn scan_runtime_dir(dest_dir: &Path) -> RuntimeDirScan {
+    #[cfg(test)]
+    RUNTIME_DIR_READ_PASSES.with(|c| c.set(c.get() + 1));
+
+    let Ok(rd) = std::fs::read_dir(dest_dir) else {
+        return RuntimeDirScan {
+            dir_exists: false,
+            has_any_file: false,
+            total_size: 0,
+            non_empty_file_names: Vec::new(),
+        };
+    };
+    let mut has_any_file = false;
+    let mut total_size = 0u64;
+    let mut non_empty_file_names = Vec::new();
+    for entry in rd.flatten() {
+        let Ok(m) = entry.metadata() else {
+            continue;
+        };
+        if !m.is_file() {
+            continue;
+        }
+        has_any_file = true;
+        let len = m.len();
+        total_size = total_size.saturating_add(len);
+        if len > 0 {
+            if let Some(name) = entry.file_name().to_str() {
+                non_empty_file_names.push(name.to_string());
+            }
+        }
+    }
+    RuntimeDirScan {
+        dir_exists: true,
+        has_any_file,
+        total_size,
+        non_empty_file_names,
+    }
+}
+
+fn verify_runtime_files_from_scan(scan: &RuntimeDirScan, part: &CatalogPart) -> Result<(), String> {
     let entry_base = Path::new(&part.entry)
         .file_name()
         .and_then(|s| s.to_str())
@@ -586,10 +637,10 @@ fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), Strin
                 part.entry
             )
         })?;
-    let entry_path = dest_dir.join(entry_base);
-    let entry_ok = std::fs::metadata(&entry_path)
-        .map(|m| m.is_file() && m.len() > 0)
-        .unwrap_or(false);
+    let entry_ok = scan
+        .non_empty_file_names
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(entry_base));
     if !entry_ok {
         return Err(format!(
             "展開に失敗しました: 必要なランタイムファイルが見つかりません ({entry_base})"
@@ -599,33 +650,20 @@ fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), Strin
     for pat in part.extract_patterns {
         let base = pat.rsplit('/').next().unwrap_or(pat);
         if base.contains('*') {
-            let mut matched = false;
-            if let Ok(rd) = std::fs::read_dir(dest_dir) {
-                for entry in rd.flatten() {
-                    let fname = entry.file_name();
-                    let Some(fname_str) = fname.to_str() else {
-                        continue;
-                    };
-                    if filename_matches_wildcard_ci(fname_str, base) {
-                        if let Ok(m) = entry.metadata() {
-                            if m.is_file() && m.len() > 0 {
-                                matched = true;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
+            let matched = scan
+                .non_empty_file_names
+                .iter()
+                .any(|name| filename_matches_wildcard_ci(name, base));
             if !matched {
                 return Err(format!(
                     "展開に失敗しました: 必要なランタイムライブラリが見つかりません ({base})"
                 ));
             }
         } else {
-            let p = dest_dir.join(base);
-            let ok = std::fs::metadata(&p)
-                .map(|m| m.is_file() && m.len() > 0)
-                .unwrap_or(false);
+            let ok = scan
+                .non_empty_file_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(base));
             if !ok {
                 return Err(format!(
                     "展開に失敗しました: 必要なランタイムファイルが見つかりません ({base})"
@@ -636,33 +674,9 @@ fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), Strin
     Ok(())
 }
 
-fn dir_files_size(dir: &Path) -> u64 {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    let mut total = 0u64;
-    for entry in rd.flatten() {
-        if let Ok(m) = entry.metadata() {
-            if m.is_file() {
-                total = total.saturating_add(m.len());
-            }
-        }
-    }
-    total
-}
-
-fn dir_has_any_runtime_file(dir: &Path) -> bool {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    for entry in rd.flatten() {
-        if let Ok(m) = entry.metadata() {
-            if m.is_file() {
-                return true;
-            }
-        }
-    }
-    false
+fn verify_runtime_files(dest_dir: &Path, part: &CatalogPart) -> Result<(), String> {
+    let scan = scan_runtime_dir(dest_dir);
+    verify_runtime_files_from_scan(&scan, part)
 }
 
 fn legacy_flat_exe_name(part: &CatalogPart) -> Option<&'static str> {
@@ -750,23 +764,24 @@ fn inspect_runtime_state(dir: &Path, part: &CatalogPart) -> RuntimeInstallState 
     let dest_dir = part_extract_dir(dir, part);
     let isolated_entry = part_entry_path(dir, part);
     let record = read_runtime_version_record(&dest_dir);
+    let scan = scan_runtime_dir(&dest_dir);
 
     if let Some(ref rec) = record {
         if rec.id == part.id
             && rec.sha256 == part.sha256
-            && verify_runtime_files(&dest_dir, part).is_ok()
+            && verify_runtime_files_from_scan(&scan, part).is_ok()
         {
             return RuntimeInstallState::UpToDate {
-                size: dir_files_size(&dest_dir),
+                size: scan.total_size,
                 path: isolated_entry,
                 installed_version: rec.id.clone(),
             };
         }
     }
 
-    if dest_dir.is_dir() && dir_has_any_runtime_file(&dest_dir) {
+    if scan.dir_exists && scan.has_any_file {
         return RuntimeInstallState::OutdatedOrIncomplete {
-            size: dir_files_size(&dest_dir),
+            size: scan.total_size,
             path: isolated_entry,
             installed_version: record.map(|r| r.id),
         };
@@ -5555,6 +5570,69 @@ mod tests {
         std::fs::write(&wav, encode_wav_pcm16(&[0; 160], 16_000, 1)).unwrap();
         let tx_err = transcribe_local_with_config(&data_dir, &wav, &cfg).unwrap_err();
         assert!(tx_err.contains("outdated or incomplete"), "tx_err={tx_err}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inspect_runtime_state_uses_single_read_dir_pass_for_verify_and_size() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("syki-speech-single-pass-{nanos}"));
+        let data_dir = root.join("data");
+        let sdir = speech_dir(&data_dir);
+        std::fs::create_dir_all(&sdir).unwrap();
+
+        let speech_rt = catalog_runtime_speech();
+        let rt_dir = part_extract_dir(&sdir, &speech_rt);
+        std::fs::create_dir_all(&rt_dir).unwrap();
+
+        // Populate complete runtime including wildcard DLL and version record
+        let exe_bytes = b"speech-exe-bytes";
+        let dll_bytes = b"speech-dll-bytes";
+        let ggml_bytes = b"ggml-base-dll-bytes";
+        std::fs::write(rt_dir.join("speech.exe"), exe_bytes).unwrap();
+        std::fs::write(rt_dir.join("speech.dll"), dll_bytes).unwrap();
+        std::fs::write(rt_dir.join("ggml-base.dll"), ggml_bytes).unwrap();
+        write_runtime_version_record(&rt_dir, &speech_rt).unwrap();
+        let version_size = std::fs::metadata(runtime_version_path(&rt_dir))
+            .unwrap()
+            .len();
+        let expected_total_size =
+            (exe_bytes.len() + dll_bytes.len() + ggml_bytes.len()) as u64 + version_size;
+
+        // 1. UpToDate path performs exactly 1 read_dir pass and sums all file sizes
+        RUNTIME_DIR_READ_PASSES.with(|c| c.set(0));
+        let state = inspect_runtime_state(&sdir, &speech_rt);
+        let passes_up_to_date = RUNTIME_DIR_READ_PASSES.with(|c| c.get());
+        assert_eq!(
+            passes_up_to_date, 1,
+            "inspect_runtime_state must perform a single read_dir pass when up to date"
+        );
+        match state {
+            RuntimeInstallState::UpToDate { size, .. } => {
+                assert_eq!(size, expected_total_size);
+            }
+            other => panic!("expected UpToDate, got {other:?}"),
+        }
+
+        // 2. OutdatedOrIncomplete path (missing wildcard DLL) also performs exactly 1 read_dir pass
+        std::fs::remove_file(rt_dir.join("ggml-base.dll")).unwrap();
+        RUNTIME_DIR_READ_PASSES.with(|c| c.set(0));
+        let incomplete_state = inspect_runtime_state(&sdir, &speech_rt);
+        let passes_incomplete = RUNTIME_DIR_READ_PASSES.with(|c| c.get());
+        assert_eq!(
+            passes_incomplete, 1,
+            "inspect_runtime_state must perform a single read_dir pass when incomplete"
+        );
+        match incomplete_state {
+            RuntimeInstallState::OutdatedOrIncomplete { size, .. } => {
+                assert_eq!(size, expected_total_size - ggml_bytes.len() as u64);
+            }
+            other => panic!("expected OutdatedOrIncomplete, got {other:?}"),
+        }
 
         let _ = std::fs::remove_dir_all(&root);
     }

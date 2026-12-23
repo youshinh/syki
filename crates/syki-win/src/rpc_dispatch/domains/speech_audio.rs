@@ -348,16 +348,16 @@ fn handle_abort_meeting_recording(state: &CoreState, req: &RpcRequest) -> RpcRes
 }
 
 pub(super) const ROUTES: &[RpcRoute] = &[
-    RpcRoute::new("getSpeechStatus", RpcLane::Fast, handle_get_speech_status),
+    RpcRoute::new("getSpeechStatus", RpcLane::Search, handle_get_speech_status),
     RpcRoute::new("prefetchSpeechModel", RpcLane::Fast, handle_prefetch_speech_model),
     RpcRoute::new("installSpeechPartAsync", RpcLane::Fast, handle_install_speech_part_async),
     RpcRoute::new("cancelSpeechInstall", RpcLane::Fast, handle_cancel_speech_install),
     RpcRoute::new("removeSpeechPart", RpcLane::Blocking, handle_remove_speech_part),
-    RpcRoute::new("validateWhisperModelFile", RpcLane::Fast, handle_validate_whisper_model_file),
+    RpcRoute::new("validateWhisperModelFile", RpcLane::Search, handle_validate_whisper_model_file),
     RpcRoute::new("transcribeAudioAsync", RpcLane::Fast, handle_transcribe_audio_async),
     RpcRoute::new("transcribeVoiceCache", RpcLane::Blocking, handle_transcribe_voice_cache),
     RpcRoute::new("retryVoiceCacheAsync", RpcLane::Fast, handle_retry_voice_cache_async),
-    RpcRoute::new("listVoiceCaches", RpcLane::Fast, handle_list_voice_caches),
+    RpcRoute::new("listVoiceCaches", RpcLane::Search, handle_list_voice_caches),
     RpcRoute::new("keepVoiceCache", RpcLane::Io, handle_keep_voice_cache),
     RpcRoute::new("discardVoiceCache", RpcLane::Io, handle_discard_voice_cache),
     RpcRoute::new("discardAllVoiceCaches", RpcLane::Blocking, handle_discard_all_voice_caches),
