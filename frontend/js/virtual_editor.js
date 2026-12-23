@@ -422,6 +422,9 @@
       this._estMeta = null;
       this._estDirtyLine = -2;
       this._estPatch = null;
+      this._gutterPatch = null;
+      this._gutterActive = false;
+      this._rowOffsetDirtyFrom = 0;
       this._syntaxVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
@@ -687,6 +690,8 @@
       this._lastSpacerHeight = -1;
       this._estDirtyLine = -2;
       this._estPatch = null;
+      this._gutterPatch = null;
+      this._rowOffsetDirtyFrom = 0;
       this._scrollTopSynced = false;
       this._wrapSliceCache.clear();
       this._wrapSliceKey = '';
@@ -1018,29 +1023,50 @@
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
         return;
       }
+      const widthChanged = this._rowsWidth !== this._clientWidth;
+      if (widthChanged) {
+        this._rowOffsetDirtyFrom = 0;
+      }
+      const prevRows = this._rows;
       this._rowsVersion = this.buffer.version;
       this._rowsWidth = this._clientWidth;
       this._dirtyRows = false;
       this._rowsRevision = (this._rowsRevision || 0) + 1;
 
+      const LINE_GUTTER_LIMIT = 150000;
       let rows = null;
-      if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
-        if (!this._reconcileBound && typeof global.LineGutter.onReconcile === 'function') {
-          this._reconcileBound = true;
-          global.LineGutter.onReconcile(this.host, () => {
-            if (this._destroyed) return;
-            this._dirtyRows = true;
-            this._wrapSliceCache.clear();
-            this.scheduleRender();
-          });
-        }
-        try {
-          const computed = global.LineGutter.rowsFor(this.host, 150000);
-          if (computed && computed.length === lineCount) {
-            rows = computed;
+      let fromLineGutter = false;
+      if (this.buffer.totalLength <= LINE_GUTTER_LIMIT) {
+        if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
+          if (!this._reconcileBound && typeof global.LineGutter.onReconcile === 'function') {
+            this._reconcileBound = true;
+            global.LineGutter.onReconcile(this.host, () => {
+              if (this._destroyed) return;
+              this._dirtyRows = true;
+              this._gutterPatch = null;
+              this._rowOffsetDirtyFrom = 0;
+              this._wrapSliceCache.clear();
+              this.scheduleRender();
+            });
           }
-        } catch (_) {
-          rows = null;
+          try {
+            this._gutterActive = true;
+            const computed = global.LineGutter.rowsFor(this.host, LINE_GUTTER_LIMIT);
+            if (computed && computed.length === lineCount) {
+              rows = computed;
+              fromLineGutter = true;
+            }
+          } catch (_) {
+            rows = null;
+          }
+        }
+      } else {
+        this._gutterPatch = null;
+        if (this._gutterActive && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
+          this._gutterActive = false;
+          try {
+            global.LineGutter.rowsFor(this.host, LINE_GUTTER_LIMIT);
+          } catch (_) { /* ignore reset errors */ }
         }
       }
 
@@ -1055,21 +1081,36 @@
         this._rows = null;
         this._rowOffsets = null;
         this._totalRows = lineCount;
+        this._rowOffsetDirtyFrom = 0;
         return;
       }
 
       this._rows = rows;
       let offsets = this._rowOffsets;
-      if (!offsets || offsets.length !== lineCount) {
-        offsets = new Int32Array(lineCount);
-        this._rowOffsets = offsets;
+      if (fromLineGutter && rows === prevRows && offsets && offsets.length === lineCount && !widthChanged) {
+        this._rowOffsetDirtyFrom = lineCount;
+        return;
       }
-      let acc = 0;
-      for (let i = 0; i < lineCount; i++) {
+      let startIdx = 0;
+      const dirtyFrom = this._rowOffsetDirtyFrom;
+      if (!offsets || offsets.length !== lineCount) {
+        const prevOffsets = offsets;
+        offsets = new Int32Array(lineCount);
+        if (prevOffsets && dirtyFrom > 0 && dirtyFrom <= prevOffsets.length && dirtyFrom <= lineCount) {
+          offsets.set(prevOffsets.subarray(0, dirtyFrom), 0);
+          startIdx = dirtyFrom;
+        }
+        this._rowOffsets = offsets;
+      } else if (dirtyFrom > 0) {
+        startIdx = dirtyFrom < lineCount ? dirtyFrom : lineCount;
+      }
+      let acc = startIdx > 0 ? (offsets[startIdx - 1] + (rows[startIdx - 1] || 1)) : 0;
+      for (let i = startIdx; i < lineCount; i++) {
         offsets[i] = acc;
         acc += rows[i] || 1;
       }
       this._totalRows = acc;
+      this._rowOffsetDirtyFrom = lineCount;
     }
 
     _lineTopPx(lineIndex) {
@@ -1967,6 +2008,15 @@
       return null;
     }
 
+    consumeGutterPatch(expectedBaseVersion) {
+      const p = this._gutterPatch;
+      this._gutterPatch = null;
+      if (p && p.baseVersion === expectedBaseVersion) {
+        return p;
+      }
+      return null;
+    }
+
     getCachedRows() {
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
         return { rows: this._rows, lineCount: this.buffer.getLineCount() };
@@ -1983,7 +2033,24 @@
       const prevSelStart = this._selStart;
       const prevSelEnd = this._selEnd;
       const removed = s < e ? this.buffer.slice(s, e) : '';
+      const prevVersion = this.buffer.version;
+      let prevEditedLineText = null;
+      if (this._wrapSliceCache.size > 0 && removed.indexOf('\n') === -1) {
+        prevEditedLineText = this.buffer.getLine(this.buffer.offsetToLineCol(s).line);
+      }
       const res = this.buffer.replaceRange(s, e, replacement);
+      if (this.buffer.version !== prevVersion) {
+        if (this._gutterPatch === null) {
+          this._gutterPatch = {
+            baseVersion: prevVersion,
+            startLine: res.startLine,
+            removedLineCount: res.removedLineCount,
+            insertedLineCount: res.insertedLineCount
+          };
+        } else {
+          this._gutterPatch = null;
+        }
+      }
       if (res.removedLineCount === 1 && res.insertedLineCount === 1 && (this._estDirtyLine === -1 || this._estDirtyLine === res.startLine)) {
         this._estDirtyLine = res.startLine;
         this._estPatch = null;
@@ -2060,7 +2127,13 @@
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
       }
-      this._wrapSliceCache.clear();
+      if (this._wrapSliceCache.size > 0) {
+        if (res.removedLineCount === 1 && res.insertedLineCount === 1) {
+          if (prevEditedLineText !== null) this._wrapSliceCache.delete(prevEditedLineText);
+        } else {
+          this._wrapSliceCache.clear();
+        }
+      }
       const contentWidth = _max(0, this._clientWidth - this._padLeft - this._padRight);
       const editedLine = this.buffer.getLine(res.startLine);
       const prevRows = this._lineRowCount(res.startLine);
@@ -2082,6 +2155,9 @@
         this._rowsVersion = this.buffer.version;
       } else {
         this._dirtyRows = true;
+        if (this.buffer.version !== prevVersion && res.startLine < this._rowOffsetDirtyFrom) {
+          this._rowOffsetDirtyFrom = res.startLine;
+        }
       }
 
       if (o.ensureCaretVisible) {
@@ -2754,6 +2830,9 @@
             self._dirtyRows = true;
             self._estDirtyLine = -2;
             self._estPatch = null;
+            self._gutterPatch = null;
+            self._rowOffsetDirtyFrom = 0;
+            self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;
