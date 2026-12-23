@@ -458,6 +458,69 @@ test('ensureAgentBridge showToast wrapper forwards opts to showMessage', () => {
   assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, 'Zen mode visibility relies on data-important');
 });
 
+test('drawHelpers.showToast forwards ms and opts for important toasts and preserves 2500ms non-important default', () => {
+  const drawHelpersStart = appSrc.indexOf('          const drawHelpers = {');
+  const drawHelpersEnd = appSrc.indexOf('          };', drawHelpersStart);
+  assert.ok(drawHelpersStart > 0 && drawHelpersEnd > drawHelpersStart, 'should locate drawHelpers in app.js');
+  const drawHelpersBlock = appSrc.slice(drawHelpersStart, drawHelpersEnd);
+  const drawToastMatch = drawHelpersBlock.match(/showToast:\s*\(msg,\s*ms,\s*opts\)\s*=>[^\n]+/);
+  assert.ok(drawToastMatch, 'drawHelpers must define showToast wrapper accepting (msg, ms, opts)');
+
+  // 1. Important call on desktop and in Zen mode: floats, applies important styling/attribute, expires at 4000ms
+  for (const zenMode of [false, true]) {
+    const h = createToastHarness({ innerWidth: 1280, zenMode });
+    const calls = [];
+    const wrapper = vm.runInNewContext(`({ ${drawToastMatch[0]} }).showToast`, {
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    });
+
+    wrapper('Save failed: disk full', 4000, { important: true });
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].ms, 4000);
+    assert.deepStrictEqual({ ...calls[0].opts }, { important: true });
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `important draw toast must float (zenMode=${zenMode})`);
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+    assert.strictEqual(h.floatingToast.textContent, 'Save failed: disk full');
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, 'data-important must be set for Zen mode visibility');
+
+    // Still visible at 2500ms, expires at 4000ms
+    h.advanceBy(2500);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'important draw toast must not expire at 2500ms');
+    h.advanceBy(1500);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'important draw toast must expire at 4000ms');
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+  }
+
+  // 2. Single-argument call stays non-important and defaults to 2500ms
+  {
+    const h = createToastHarness({ innerWidth: 1280 });
+    const calls = [];
+    const wrapper = vm.runInNewContext(`({ ${drawToastMatch[0]} }).showToast`, {
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    });
+
+    wrapper('Copied image to clipboard');
+    assert.strictEqual(calls.length, 1);
+    assert.strictEqual(calls[0].ms, 2500);
+    assert.strictEqual(calls[0].opts, undefined);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'single-argument routine draw toast must not float on desktop');
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), false);
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+    assert.strictEqual(h.statMessage.textContent, 'Copied image to clipboard');
+
+    h.advanceBy(2499);
+    assert.strictEqual(h.statMessage.textContent, 'Copied image to clipboard');
+    h.advanceBy(1);
+    assert.strictEqual(h.statMessage.textContent, '', 'single-argument draw toast must expire at 2500ms');
+  }
+});
+
 test('showAgentMermaidOverlay invokes showMessage without important flag when no Mermaid block is found', async () => {
   const h = createToastHarness();
   const overlayStart = appSrc.indexOf('  async function showAgentMermaidOverlay() {');
