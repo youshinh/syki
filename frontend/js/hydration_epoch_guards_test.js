@@ -26,14 +26,10 @@ function flushMicrotasks() {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function makeClassList(initial = []) {
-  return createMockClassList(initial);
-}
-
 function makeElement(id, initialClasses = []) {
   const el = {
     id,
-    classList: makeClassList(initialClasses),
+    classList: createMockClassList(initialClasses),
     style: {},
     innerHTML: '',
     textContent: '',

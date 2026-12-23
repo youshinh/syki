@@ -128,10 +128,6 @@ function makeVirtualEditorHost(initialText = '') {
   return { host, ve, buffer };
 }
 
-function makeClassList() {
-  return createMockClassList();
-}
-
 function createHarness(opts = {}) {
   let clock = 1000;
   let idSeq = 1;
@@ -145,10 +141,10 @@ function createHarness(opts = {}) {
   const editorEl = primary.host;
   const editorSecondary = secondary.host;
 
-  const previewPane = { classList: makeClassList(), childNodes: [], innerHTML: '' };
-  const editorPane = { classList: makeClassList() };
-  const secondaryPane = { classList: makeClassList() };
-  const workspaceEl = { classList: makeClassList() };
+  const previewPane = { classList: createMockClassList(), childNodes: [], innerHTML: '' };
+  const editorPane = { classList: createMockClassList() };
+  const secondaryPane = { classList: createMockClassList() };
+  const workspaceEl = { classList: createMockClassList() };
   const secondaryPreviewPane = {};
 
   const winObj = {
@@ -182,7 +178,7 @@ function createHarness(opts = {}) {
     secondaryPane,
     secondaryPreviewPane,
     workspaceEl,
-    paneResizer: { classList: makeClassList() },
+    paneResizer: { classList: createMockClassList() },
     btnToggleSplit: null,
     btnTogglePreview: null,
     findReplaceBar: null,

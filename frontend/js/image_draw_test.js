@@ -1179,8 +1179,8 @@ async function runDomPointermoveTests() {
     JSON.parse = function () { counters.jsonParse++; return origJsonParse.apply(this, arguments); };
     JSON.stringify = function () { counters.jsonStringify++; return origJsonStringify.apply(this, arguments); };
 
-    const createEl = (tag, ns) => (ns ? mockDoc.createElementNS(ns, tag) : mockDoc.createElement(tag));
-    return { createEl, counters, docListeners: mockDoc.listeners, winListeners, mockWin, flushRaf, resetCounters, setRectBox };
+    const createNode = (tag, ns) => (ns ? mockDoc.createElementNS(ns, tag) : mockDoc.createElement(tag));
+    return { createNode, counters, docListeners: mockDoc.listeners, winListeners, mockWin, flushRaf, resetCounters, setRectBox };
   }
 
   function restoreEnv() {
@@ -1196,8 +1196,8 @@ async function runDomPointermoveTests() {
     // 7a. Main rAF-coalesced drag tests: create (rect, ellipse, line, arrow, pen), move, resize, cancel, resize/scroll invalidation
     {
       const env = makeMockEnv();
-      const root = env.createEl('div');
-      const img = env.createEl('img');
+      const root = env.createNode('div');
+      const img = env.createNode('img');
       img.dataset.localImagePath = 'sample.png';
       root.appendChild(img);
 
@@ -1378,8 +1378,8 @@ async function runDomPointermoveTests() {
     // 7b. Synchronous fallback when requestAnimationFrame is absent & detached element safety
     {
       const env = makeMockEnv({ noRaf: true });
-      const root = env.createEl('div');
-      const img = env.createEl('img');
+      const root = env.createNode('div');
+      const img = env.createNode('img');
       img.dataset.localImagePath = 'sample.png';
       root.appendChild(img);
 
