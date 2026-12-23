@@ -655,10 +655,14 @@
   function reopenCliFilterAfterError(verdict, cmdStr) {
     cliBadgeVerdict = verdict;
     resetCliFilterUI();
-    if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+    const suspended = typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator && floatingBarCoordinator.isSuspended('cmd');
     if (cliFilterInput) {
       cliFilterInput.disabled = false;
       cliFilterInput.value = cmdStr;
+    }
+    if (suspended) return;
+    if (cliFilterBar) cliFilterBar.classList.remove('hidden');
+    if (cliFilterInput) {
       cliFilterInput.focus();
       cliFilterInput.select();
     }
@@ -13303,6 +13307,134 @@ OUTPUT FORMAT:
 
   let findBarEpoch = 0;
   let suspendedAskBarForFind = false;
+
+  function createFloatingBarCoordinator() {
+    const bars = Object.create(null);
+    let activeId = null;
+    let suspendedId = null;
+
+    function syncLegacyAskFlag() {
+      suspendedAskBarForFind = suspendedId === 'ask';
+    }
+
+    function getHook(id) {
+      return id ? (bars[id] || null) : null;
+    }
+
+    function isOpen(id) {
+      const h = getHook(id);
+      return !!(h && typeof h.isOpen === 'function' && h.isOpen());
+    }
+
+    function hasActiveWork(id) {
+      const h = getHook(id);
+      return !!(h && typeof h.hasActiveWork === 'function' && h.hasActiveWork());
+    }
+
+    return {
+      register(id, hooks) {
+        if (!id || !hooks) return;
+        bars[id] = Object.assign({ id }, hooks);
+      },
+      getActiveId() {
+        if (activeId && isOpen(activeId)) return activeId;
+        for (const id of ['ask', 'cmd', 'find']) {
+          if (isOpen(id)) {
+            activeId = id;
+            return id;
+          }
+        }
+        activeId = null;
+        return null;
+      },
+      getSuspendedId() {
+        return suspendedId;
+      },
+      isSuspended(id) {
+        return !!id && suspendedId === id;
+      },
+      isOpen,
+      hasActiveWork,
+      markActive(id) {
+        activeId = id || null;
+        if (id && suspendedId === id) {
+          suspendedId = null;
+          syncLegacyAskFlag();
+        }
+      },
+      markClosed(id) {
+        if (!id) return;
+        if (activeId === id) activeId = null;
+        if (suspendedId === id) {
+          suspendedId = null;
+          syncLegacyAskFlag();
+        }
+      },
+      clearSuspended(id) {
+        if (!id || suspendedId === id) {
+          suspendedId = null;
+          syncLegacyAskFlag();
+        }
+      },
+      focus(id) {
+        const h = getHook(id);
+        if (h && typeof h.focus === 'function') h.focus();
+      },
+      prepareOpenFind() {
+        for (const sibling of ['ask', 'cmd']) {
+          if (!isOpen(sibling)) continue;
+          const h = getHook(sibling);
+          if (hasActiveWork(sibling) && h && typeof h.suspend === 'function' && h.suspend()) {
+            suspendedId = sibling;
+            syncLegacyAskFlag();
+          } else if (h && typeof h.close === 'function') {
+            h.close();
+          }
+        }
+        activeId = 'find';
+        return { suspendedId };
+      },
+      onFindClosed(opts) {
+        if (activeId === 'find') activeId = null;
+        if (!suspendedId) return { restored: false, restoredId: null };
+        const targetId = suspendedId;
+        suspendedId = null;
+        syncLegacyAskFlag();
+        const h = getHook(targetId);
+        const restored = !!(h && typeof h.restore === 'function' && h.restore(opts));
+        if (restored) activeId = targetId;
+        return { restored, restoredId: restored ? targetId : null };
+      },
+      beforeOpenAsk() {
+        if ((isOpen('cmd') || suspendedId === 'cmd') && hasActiveWork('cmd')) {
+          return { action: 'block', by: 'cmd', suspended: suspendedId === 'cmd' };
+        }
+        if (suspendedId === 'ask') {
+          return { action: 'restore-self', id: 'ask' };
+        }
+        return { action: 'proceed' };
+      },
+      beforeOpenCommand() {
+        if (suspendedId === 'cmd') {
+          return { action: 'restore-self', id: 'cmd' };
+        }
+        if ((isOpen('ask') || suspendedId === 'ask') && hasActiveWork('ask')) {
+          return { action: 'block', by: 'ask', suspended: suspendedId === 'ask' };
+        }
+        return { action: 'proceed' };
+      }
+    };
+  }
+
+  const floatingBarCoordinator = createFloatingBarCoordinator();
+  floatingBarCoordinator.register('find', {
+    isOpen: () => !!(typeof findReplaceBar !== 'undefined' && findReplaceBar && !findReplaceBar.classList.contains('hidden')),
+    hasActiveWork: () => false,
+    suspend: () => false,
+    restore: () => false,
+    close: () => closeFindBar(),
+    focus: () => { if (typeof findInput !== 'undefined' && findInput && typeof findInput.focus === 'function') findInput.focus(); }
+  });
   let previewFindMatches = [];
   let hasPreviewFindHighlights = false;
 
@@ -13499,22 +13631,26 @@ OUTPUT FORMAT:
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
-    if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
-      const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
-        (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
-      if (askHasTypedText) {
-        if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
-        inlinePromptBar.classList.add('hidden');
-        if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
-          window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+      floatingBarCoordinator.prepareOpenFind();
+    } else {
+      if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && !inlinePromptBar.classList.contains('hidden')) {
+        const askHasTypedText = (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.isTyped === 'function' && askBarFade.isTyped()) ||
+          (typeof inlinePromptInput !== 'undefined' && inlinePromptInput && String(inlinePromptInput.value || '').trim() !== '');
+        if (askHasTypedText) {
+          if (typeof askBarFade !== 'undefined' && askBarFade && typeof askBarFade.cancel === 'function') askBarFade.cancel();
+          inlinePromptBar.classList.add('hidden');
+          if (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout && typeof window.ChromeOverlay.bottomLayout.notifyClose === 'function') {
+            window.ChromeOverlay.bottomLayout.notifyClose('inline-prompt-bar');
+          }
+          if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
+        } else if (typeof closeInlinePromptBar === 'function') {
+          closeInlinePromptBar();
         }
-        if (typeof suspendedAskBarForFind !== 'undefined') suspendedAskBarForFind = true;
-      } else if (typeof closeInlinePromptBar === 'function') {
-        closeInlinePromptBar();
       }
-    }
-    if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
-      closeCliFilterBar();
+      if (typeof cliFilterBar !== 'undefined' && cliFilterBar && !cliFilterBar.classList.contains('hidden') && typeof closeCliFilterBar === 'function') {
+        closeCliFilterBar();
+      }
     }
     const wasOpen = !findReplaceBar.classList.contains('hidden');
     findReplaceBar.classList.remove('hidden');
@@ -13573,7 +13709,10 @@ OUTPUT FORMAT:
     findMatches = [];
     findSearchedText = null;
     currentMatchIndex = -1;
-    if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
+    if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
+      const res = floatingBarCoordinator.onFindClosed();
+      if (res && res.restored) return;
+    } else if (typeof suspendedAskBarForFind !== 'undefined' && suspendedAskBarForFind) {
       suspendedAskBarForFind = false;
       if (typeof inlinePromptBar !== 'undefined' && inlinePromptBar && inlinePromptBar.classList.contains('hidden') &&
           (typeof currentInlinePromptContext === 'undefined' || currentInlinePromptContext)) {
@@ -21104,7 +21243,7 @@ OUTPUT FORMAT:
     assetExtForMime, genReqId, reopenCliFilterAfterError, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel,
     holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, selectSecondaryTab, getActiveTab,
     getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
-    convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
+    convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar, floatingBarCoordinator,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
     syncPiiMaskSettingsUi, queryDecisionModel,
     isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
