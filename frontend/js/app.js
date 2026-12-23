@@ -5076,26 +5076,64 @@
     const ve = editor.__sykiVirtualEditor;
     if (ve && st && !st.overlay && st.lastEmptySyntaxVersion === ve._syntaxVersion) return;
     if (!ve && st && !st.overlay && st.lastEmptyText === editor.value) return;
-    const text = editor.value;
-    const blocks = RB.findResultBlocks(text);
-    if (blocks.length === 0) {
-      if (st && st.overlay) {
-        if (st.overlay.parentNode === el) el.removeChild(st.overlay);
-        st.overlay = null;
-        st.sig = '';
+    let blocks;
+    if (
+      ve &&
+      st &&
+      st.cachedBlocksVe === ve &&
+      Array.isArray(st.cachedBlocks) &&
+      st.cachedBlocksSyntaxVersion === ve._syntaxVersion &&
+      st.cachedBlocksLineStructureVersion === ve._lineStructureVersion
+    ) {
+      blocks = st.cachedBlocks;
+    } else {
+      const text = editor.value;
+      blocks = RB.findResultBlocks(text);
+      if (blocks.length === 0) {
+        if (st && st.overlay) {
+          if (st.overlay.parentNode === el) el.removeChild(st.overlay);
+          st.overlay = null;
+          st.sig = '';
+        }
+        if (!st) {
+          st = {
+            overlay: null,
+            sig: '',
+            lastEmptyText: ve ? null : text,
+            lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1,
+            cachedBlocks: null,
+            cachedBlocksVe: null,
+            cachedBlocksSyntaxVersion: -1,
+            cachedBlocksLineStructureVersion: -1,
+          };
+          resultAccents.set(el, st);
+        } else {
+          st.lastEmptyText = ve ? null : text;
+          st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
+          st.cachedBlocks = null;
+          st.cachedBlocksVe = null;
+          st.cachedBlocksSyntaxVersion = -1;
+          st.cachedBlocksLineStructureVersion = -1;
+        }
+        return;
       }
       if (!st) {
-        st = { overlay: null, sig: '', lastEmptyText: ve ? null : text, lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1 };
+        st = { overlay: null, sig: '' };
         resultAccents.set(el, st);
-      } else {
-        st.lastEmptyText = ve ? null : text;
-        st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
       }
-      return;
-    }
-    if (st) {
       st.lastEmptyText = null;
       st.lastEmptySyntaxVersion = -1;
+      if (ve) {
+        st.cachedBlocks = blocks;
+        st.cachedBlocksVe = ve;
+        st.cachedBlocksSyntaxVersion = ve._syntaxVersion;
+        st.cachedBlocksLineStructureVersion = ve._lineStructureVersion;
+      } else {
+        st.cachedBlocks = null;
+        st.cachedBlocksVe = null;
+        st.cachedBlocksSyntaxVersion = -1;
+        st.cachedBlocksLineStructureVersion = -1;
+      }
     }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
@@ -5103,7 +5141,9 @@
     let cachedPitch = st ? st.pitch : NaN;
     let cachedFontSize = st ? st.fontSize : 0;
     let cachedPadTop = st ? st.padTop : 0;
-    const fontKey = `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
+    const fontKey = ve
+      ? `${(el.style && el.style.fontSize) || ''}|${ve._lineHeight || 0}`
+      : `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
     if (!st || st.fontKey !== fontKey || !(cachedPitch > 0)) {
       const cs = window.getComputedStyle(el);
       cachedFontSize = parseFloat(cs.fontSize) || 14;
@@ -7942,13 +7982,25 @@
     const pos = ed.selectionStart;
     if (pos <= 0 || ed.selectionEnd !== pos) return;
 
-    const val = ed.value;
+    const ve = ed.__sykiVirtualEditor;
+    const buf = ve && ve.buffer ? ve.buffer : null;
+    const val = buf ? null : ed.value;
+    const source = buf || val;
     const guardian = getImeGuardian();
 
+    let lineStart;
+    let linePrefix;
+    if (buf) {
+      const lc = buf.offsetToLineCol(pos);
+      lineStart = buf.getLineStart(lc.line);
+      linePrefix = buf.getLine(lc.line).slice(0, lc.col);
+    } else {
+      lineStart = val.lastIndexOf('\n', pos - 1) + 1;
+      linePrefix = val.substring(lineStart, pos);
+    }
+
     // 1. Inside Code: surgically normalize only the newly committed snippet or the character at cursor
-    if (guardian && guardian.isInsideCode && guardian.isInsideCode(val, pos)) {
-      const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-      const linePrefix = val.substring(lineStart, pos);
+    if (guardian && guardian.isInsideCode && guardian.isInsideCode(source, pos)) {
       if (/^[ \t]*('{3}|"{3}|@{3}|｀{3})[ \t]*$/.test(linePrefix)) {
         const indent = linePrefix.match(/^[ \t]*/)[0];
         replaceRangeWithUndo(ed, lineStart, pos, indent + '```');
@@ -7957,7 +8009,7 @@
         return true;
       }
       if (typeof normalizeZenkakuCode === 'function') {
-        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(val, pos));
+        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(source, pos));
         const lexicalOpts = { allowBacktickQuote: inCodeBlock };
         const lexicalPrefixFor = (beforeStr) => {
           if (inCodeBlock) return beforeStr;
@@ -7966,8 +8018,12 @@
         };
         const committed = committedData || '';
         const len = committed.length;
-        if (len > 0 && pos >= len && val.substring(pos - len, pos) === committed) {
-          const beforeCommit = lexicalPrefixFor(val.substring(lineStart, pos - len));
+        const committedMatch = len > 0 && pos >= len && (buf ? buf.slice(pos - len, pos) : val.substring(pos - len, pos)) === committed;
+        if (committedMatch) {
+          const beforeStr = pos - len >= lineStart
+            ? linePrefix.slice(0, pos - len - lineStart)
+            : (buf ? '' : val.substring(lineStart, pos - len));
+          const beforeCommit = lexicalPrefixFor(beforeStr);
           if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
               shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
             return false;
@@ -7980,8 +8036,8 @@
             return true;
           }
         } else if (pos >= 1) {
-          const char = val.charAt(pos - 1);
-          const beforeChar = lexicalPrefixFor(val.substring(lineStart, pos - 1));
+          const char = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+          const beforeChar = lexicalPrefixFor(linePrefix.length > 0 ? linePrefix.slice(0, linePrefix.length - 1) : '');
           if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
               shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
             return false;
@@ -8000,7 +8056,8 @@
 
     // 2. Outside Code:
     // 2a. Inline backtick: ｀ right before caret becomes `
-    if (pos >= 1 && val.charAt(pos - 1) === '｀') {
+    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+    if (pos >= 1 && prevChar === '｀') {
       replaceRangeWithUndo(ed, pos - 1, pos, '`');
       ed.setSelectionRange(pos, pos);
       onEditorInput(ed);
@@ -8008,8 +8065,6 @@
     }
 
     // 2b. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
-    const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-    const linePrefix = val.substring(lineStart, pos);
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -10239,8 +10294,9 @@
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
+    const ve = editorEl.__sykiVirtualEditor;
     pendingCompositionSnap.set(editorEl, {
-      text: editorEl.value,
+      text: ve ? null : editorEl.value,
       sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
       scrollTop: cachedPrimaryScrollTop,
     });
@@ -10257,18 +10313,44 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editorEl);
     pendingCompositionSnap.delete(editorEl);
-    const committedText = editorEl.value;
+    const ve = editorEl.__sykiVirtualEditor;
     const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
+    let committedText = null;
     if (tabUndoHistory && activeTabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
-      tabUndoHistory.record(activeTabId, committedText, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
-        selAfter: committedSel,
-        scrollTop: compScrollTop,
-        atomic: true,
-      });
+      let recordedViaDelta = false;
+      let delta = null;
+      if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
+        delta = ve.consumeLastEdit();
+        if (delta) {
+          if (delta.removed.length === 0 && delta.inserted.length === 0) {
+            recordedViaDelta = true;
+          } else {
+            recordedViaDelta = !!tabUndoHistory.recordDelta(activeTabId, delta, {
+              selBefore: (compSnap && compSnap.sel) || delta.selBefore,
+              selAfter: committedSel,
+              scrollTop: compScrollTop,
+              atomic: true,
+            });
+          }
+        }
+      }
+      if (!recordedViaDelta) {
+        committedText = editorEl.value;
+        const lastText = tabUndoHistory.getLastText(activeTabId);
+        const prevText = (compSnap && typeof compSnap.text === 'string')
+          ? compSnap.text
+          : (typeof lastText === 'string'
+            ? lastText
+            : (delta ? committedText.slice(0, delta.pos) + delta.removed + committedText.slice(delta.newEnd) : ''));
+        tabUndoHistory.record(activeTabId, committedText, {
+          prevText: prevText,
+          selBefore: compSnap ? compSnap.sel : undefined,
+          selAfter: committedSel,
+          scrollTop: compScrollTop,
+          atomic: true,
+        });
+      }
     }
     let guardHandled = false;
     suppressAutoHistoryDepth++;
@@ -10281,14 +10363,36 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (guardHandled && tabUndoHistory && activeTabId && editorEl.value !== committedText) {
-      tabUndoHistory.record(activeTabId, editorEl.value, {
-        prevText: committedText,
-        selBefore: committedSel,
-        selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-        scrollTop: cachedPrimaryScrollTop,
-        atomic: true,
-      });
+    if (guardHandled && tabUndoHistory && activeTabId) {
+      let guardRecorded = false;
+      if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
+        const guardDelta = ve.consumeLastEdit();
+        if (guardDelta) {
+          if (guardDelta.removed.length === 0 && guardDelta.inserted.length === 0) {
+            guardRecorded = true;
+          } else {
+            guardRecorded = !!tabUndoHistory.recordDelta(activeTabId, guardDelta, {
+              selBefore: committedSel,
+              selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+              scrollTop: cachedPrimaryScrollTop,
+              atomic: true,
+            });
+          }
+        }
+      }
+      if (!guardRecorded) {
+        const afterGuardText = editorEl.value;
+        const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(activeTabId);
+        if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
+          tabUndoHistory.record(activeTabId, afterGuardText, {
+            prevText: typeof prevGuardText === 'string' ? prevGuardText : '',
+            selBefore: committedSel,
+            selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
+            scrollTop: cachedPrimaryScrollTop,
+            atomic: true,
+          });
+        }
+      }
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
@@ -10464,8 +10568,9 @@
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
       if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+      const ve = editorSecondary.__sykiVirtualEditor;
       pendingCompositionSnap.set(editorSecondary, {
-        text: editorSecondary.value,
+        text: ve ? null : editorSecondary.value,
         sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
         scrollTop: cachedSecondaryScrollTop,
       });
@@ -10475,18 +10580,44 @@
       isComposing = false;
       const compSnap = pendingCompositionSnap.get(editorSecondary);
       pendingCompositionSnap.delete(editorSecondary);
-      const committedText = editorSecondary.value;
+      const ve = editorSecondary.__sykiVirtualEditor;
       const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
       const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
+      let committedText = null;
       if (tabUndoHistory && secondaryTabId) {
-        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
-        tabUndoHistory.record(secondaryTabId, committedText, {
-          prevText: typeof prevText === 'string' ? prevText : '',
-          selBefore: compSnap ? compSnap.sel : undefined,
-          selAfter: committedSel,
-          scrollTop: compScrollTop,
-          atomic: true,
-        });
+        let recordedViaDelta = false;
+        let delta = null;
+        if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
+          delta = ve.consumeLastEdit();
+          if (delta) {
+            if (delta.removed.length === 0 && delta.inserted.length === 0) {
+              recordedViaDelta = true;
+            } else {
+              recordedViaDelta = !!tabUndoHistory.recordDelta(secondaryTabId, delta, {
+                selBefore: (compSnap && compSnap.sel) || delta.selBefore,
+                selAfter: committedSel,
+                scrollTop: compScrollTop,
+                atomic: true,
+              });
+            }
+          }
+        }
+        if (!recordedViaDelta) {
+          committedText = editorSecondary.value;
+          const lastText = tabUndoHistory.getLastText(secondaryTabId);
+          const prevText = (compSnap && typeof compSnap.text === 'string')
+            ? compSnap.text
+            : (typeof lastText === 'string'
+              ? lastText
+              : (delta ? committedText.slice(0, delta.pos) + delta.removed + committedText.slice(delta.newEnd) : ''));
+          tabUndoHistory.record(secondaryTabId, committedText, {
+            prevText: prevText,
+            selBefore: compSnap ? compSnap.sel : undefined,
+            selAfter: committedSel,
+            scrollTop: compScrollTop,
+            atomic: true,
+          });
+        }
       }
       let guardHandled = false;
       suppressAutoHistoryDepth++;
@@ -10498,14 +10629,36 @@
       } finally {
         suppressAutoHistoryDepth--;
       }
-      if (guardHandled && tabUndoHistory && secondaryTabId && editorSecondary.value !== committedText) {
-        tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
-          prevText: committedText,
-          selBefore: committedSel,
-          selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-          scrollTop: cachedSecondaryScrollTop,
-          atomic: true,
-        });
+      if (guardHandled && tabUndoHistory && secondaryTabId) {
+        let guardRecorded = false;
+        if (ve && typeof ve.consumeLastEdit === 'function' && typeof tabUndoHistory.recordDelta === 'function') {
+          const guardDelta = ve.consumeLastEdit();
+          if (guardDelta) {
+            if (guardDelta.removed.length === 0 && guardDelta.inserted.length === 0) {
+              guardRecorded = true;
+            } else {
+              guardRecorded = !!tabUndoHistory.recordDelta(secondaryTabId, guardDelta, {
+                selBefore: committedSel,
+                selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+                scrollTop: cachedSecondaryScrollTop,
+                atomic: true,
+              });
+            }
+          }
+        }
+        if (!guardRecorded) {
+          const afterGuardText = editorSecondary.value;
+          const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(secondaryTabId);
+          if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
+            tabUndoHistory.record(secondaryTabId, afterGuardText, {
+              prevText: typeof prevGuardText === 'string' ? prevGuardText : '',
+              selBefore: committedSel,
+              selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
+              scrollTop: cachedSecondaryScrollTop,
+              atomic: true,
+            });
+          }
+        }
       }
       if (agentBridge) {
         agentBridge.flushPendingLoopNoteSyncs();

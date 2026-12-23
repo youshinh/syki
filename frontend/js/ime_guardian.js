@@ -519,8 +519,17 @@
     }
 
     isInsideCode(text, cursor) {
-      if (cursor <= 0) return false;
+      if (!text || cursor <= 0) return false;
       if (this.isInsideCodeBlock(text, cursor)) return true;
+      if (this._isLineBuffer(text)) {
+        const lc = text.offsetToLineCol(cursor);
+        const line = text.getLine(lc.line);
+        let backtickCount = 0;
+        for (let i = 0; i < lc.col; i++) {
+          if (line.charCodeAt(i) === 96) backtickCount++;
+        }
+        return backtickCount % 2 !== 0;
+      }
       const lineStart = text.lastIndexOf('\n', cursor - 1) + 1;
       let backtickCount = 0;
       for (let i = lineStart; i < cursor; i++) {

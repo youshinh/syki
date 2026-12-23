@@ -897,4 +897,51 @@ const TabUndoHistory = require('./tab_undo_history.js');
   assert.equal(mgr.getStats('active').undoCount, 2, 'active tab must never be evicted by idle trim');
 }
 
+// 21. Atomic IME commit + Zenkaku normalization recorded via recordDelta keeps two-step undo and never coalesces
+{
+  let clock = 5000;
+  const mgr = TabUndoHistory.createManager({ coalesceMs: 600, now: () => clock });
+  mgr.syncBaseline('imeTab', '');
+
+  // Step 1: IME composition commit ('＃　') recorded atomically via recordDelta
+  const ok1 = mgr.recordDelta('imeTab', { pos: 0, removed: '', inserted: '＃　' }, {
+    selBefore: { start: 0, end: 0 },
+    selAfter: { start: 2, end: 2 },
+    scrollTop: 0,
+    atomic: true,
+  });
+  assert.equal(ok1, true, 'recordDelta must succeed for atomic IME commit');
+
+  // Step 2: Zenkaku guard normalization ('＃　' -> '# ') recorded atomically via recordDelta
+  clock += 10;
+  const ok2 = mgr.recordDelta('imeTab', { pos: 0, removed: '＃　', inserted: '# ' }, {
+    selBefore: { start: 2, end: 2 },
+    selAfter: { start: 2, end: 2 },
+    scrollTop: 0,
+    atomic: true,
+  });
+  assert.equal(ok2, true, 'recordDelta must succeed for atomic Zenkaku normalization');
+
+  // Step 3: Next single-char typing must not coalesce into the atomic Zenkaku entry
+  clock += 10;
+  const ok3 = mgr.recordDelta('imeTab', { pos: 2, removed: '', inserted: 'A' }, {
+    selBefore: { start: 2, end: 2 },
+    selAfter: { start: 3, end: 3 },
+    scrollTop: 0,
+    atomic: false,
+  });
+  assert.equal(ok3, true);
+  assert.equal(mgr.getStats('imeTab').undoCount, 3, 'IME commit, Zenkaku guard, and next typing are 3 distinct undo steps');
+
+  const u1 = mgr.undo('imeTab', '# A');
+  assert.equal(u1.text, '# ');
+  const u2 = mgr.undo('imeTab', u1.text);
+  assert.equal(u2.text, '＃　');
+  const u3 = mgr.undo('imeTab', u2.text);
+  assert.equal(u3.text, '');
+
+  // Without baseline, atomic recordDelta returns false so caller falls back to record()
+  assert.equal(mgr.recordDelta('missingTab', { pos: 0, removed: '', inserted: 'あ' }, { atomic: true }), false);
+}
+
 console.log('PASS: tab_undo_history_test (all assertions passed)');

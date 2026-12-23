@@ -291,7 +291,43 @@
     );
   }
 
-  function findWordBoundaryLeft(text, pos) {
+  function findWordBoundaryLeft(source, pos) {
+    if (source && Array.isArray(source.lines)) {
+      const len = source.totalLength;
+      let i = clamp(pos, 0, len);
+      if (i <= 0) return 0;
+      const lines = source.lines;
+      const lc = source.offsetToLineCol(i);
+      let lineIdx = lc.line;
+      let col = lc.col;
+      let line = lines[lineIdx];
+      while (i > 0) {
+        if (col === 0) {
+          lineIdx--;
+          line = lines[lineIdx];
+          col = line.length;
+          i--;
+        } else if (/\s/.test(line.charAt(col - 1))) {
+          col--;
+          i--;
+        } else {
+          break;
+        }
+      }
+      if (i > 0 && isWordChar(line.charAt(col - 1))) {
+        while (col > 0 && isWordChar(line.charAt(col - 1))) {
+          col--;
+          i--;
+        }
+      } else if (i > 0) {
+        while (col > 0 && !isWordChar(line.charAt(col - 1)) && !/\s/.test(line.charAt(col - 1))) {
+          col--;
+          i--;
+        }
+      }
+      return i;
+    }
+    const text = String(source == null ? '' : source);
     let i = clamp(pos, 0, text.length);
     while (i > 0 && /\s/.test(text.charAt(i - 1))) i--;
     if (i > 0 && isWordChar(text.charAt(i - 1))) {
@@ -302,7 +338,43 @@
     return i;
   }
 
-  function findWordBoundaryRight(text, pos) {
+  function findWordBoundaryRight(source, pos) {
+    if (source && Array.isArray(source.lines)) {
+      const len = source.totalLength;
+      let i = clamp(pos, 0, len);
+      if (i >= len) return len;
+      const lines = source.lines;
+      const lc = source.offsetToLineCol(i);
+      let lineIdx = lc.line;
+      let col = lc.col;
+      let line = lines[lineIdx];
+      while (i < len) {
+        if (col === line.length) {
+          lineIdx++;
+          line = lines[lineIdx];
+          col = 0;
+          i++;
+        } else if (/\s/.test(line.charAt(col))) {
+          col++;
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (i < len && isWordChar(line.charAt(col))) {
+        while (col < line.length && isWordChar(line.charAt(col))) {
+          col++;
+          i++;
+        }
+      } else if (i < len) {
+        while (col < line.length && !isWordChar(line.charAt(col)) && !/\s/.test(line.charAt(col))) {
+          col++;
+          i++;
+        }
+      }
+      return i;
+    }
+    const text = String(source == null ? '' : source);
     let i = clamp(pos, 0, text.length);
     const len = text.length;
     while (i < len && /\s/.test(text.charAt(i))) i++;
@@ -423,6 +495,7 @@
       this._estDirtyLine = -2;
       this._estPatch = null;
       this._syntaxVersion = 0;
+      this._lineStructureVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
       this._dragClientX = 0;
@@ -2060,6 +2133,9 @@
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
       }
+      if ((res.removedLineCount !== 0 || res.insertedLineCount !== 0) && (res.removedLineCount !== 1 || res.insertedLineCount !== 1)) {
+        this._lineStructureVersion++;
+      }
       this._wrapSliceCache.clear();
       const contentWidth = _max(0, this._clientWidth - this._padLeft - this._padRight);
       const editedLine = this.buffer.getLine(res.startLine);
@@ -2319,9 +2395,8 @@
           this._setSelectionInternal(lineStart, _min(this.buffer.totalLength, lineEnd + 1), 'forward');
           this._dragging = false;
         } else if (detail === 2) {
-          const full = this.buffer.getValue();
-          const a = findWordBoundaryLeft(full, offset);
-          const b = findWordBoundaryRight(full, offset);
+          const a = findWordBoundaryLeft(this.buffer, offset);
+          const b = findWordBoundaryRight(this.buffer, offset);
           this._setSelectionInternal(a, b, 'forward');
           this._dragging = false;
         } else if (e.shiftKey) {
@@ -2538,7 +2613,7 @@
         if (from === to) {
           if (from === 0) return;
           if (mod) {
-            from = findWordBoundaryLeft(this.buffer.getValue(), from);
+            from = findWordBoundaryLeft(this.buffer, from);
           } else {
             from = from - 1;
             const prev = this.buffer.slice(from, to);
@@ -2564,7 +2639,7 @@
         if (from === to) {
           if (to >= this.buffer.totalLength) return;
           if (mod) {
-            to = findWordBoundaryRight(this.buffer.getValue(), to);
+            to = findWordBoundaryRight(this.buffer, to);
           } else {
             to = to + 1;
             const ch = this.buffer.slice(from, to);
@@ -2598,7 +2673,7 @@
           if (!shift && this._selStart !== this._selEnd) {
             focus = this._selStart;
           } else if (mod) {
-            focus = findWordBoundaryLeft(this.buffer.getValue(), focus);
+            focus = findWordBoundaryLeft(this.buffer, focus);
           } else if (focus > 0) {
             focus = focus - 1;
             const c = this.buffer.charCodeAt(focus);
@@ -2613,7 +2688,7 @@
           if (!shift && this._selStart !== this._selEnd) {
             focus = this._selEnd;
           } else if (mod) {
-            focus = findWordBoundaryRight(this.buffer.getValue(), focus);
+            focus = findWordBoundaryRight(this.buffer, focus);
           } else if (focus < len) {
             const c = this.buffer.charCodeAt(focus);
             focus = focus + 1;
@@ -2762,6 +2837,7 @@
               self._findActiveIndex = -1;
             }
             self._syntaxVersion++;
+            self._lineStructureVersion++;
             self._resetCompositionState();
             self.scheduleRender();
           }

@@ -2314,4 +2314,196 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve.inputSink.inputEl, null, 'destroy() must release InputSink reference');
 }
 
+// 28. _lineStructureVersion increments on setValue and line-structure edits, not single-line edits
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+
+  const v0 = ve._lineStructureVersion;
+  ed.value = 'line1\nline2';
+  const v1 = ve._lineStructureVersion;
+  assert.ok(v1 > v0, 'setValue must increment _lineStructureVersion');
+
+  // Single-line edit does not increment _lineStructureVersion
+  ve.applyTransaction(5, 5, ' abc', { dispatchInput: false });
+  assert.equal(ve._lineStructureVersion, v1, 'single-line insertion must not increment _lineStructureVersion');
+
+  // No-op edit does not increment _lineStructureVersion
+  ve.applyTransaction(5, 5, '', { dispatchInput: false });
+  assert.equal(ve._lineStructureVersion, v1, 'no-op edit must not increment _lineStructureVersion');
+
+  // Newline insertion increments _lineStructureVersion
+  ve.applyTransaction(5, 5, '\n', { dispatchInput: false });
+  const v2 = ve._lineStructureVersion;
+  assert.equal(v2, v1 + 1, 'newline insertion must increment _lineStructureVersion');
+
+  // Removing a newline increments _lineStructureVersion
+  ve.applyTransaction(5, 6, '', { dispatchInput: false });
+  assert.equal(ve._lineStructureVersion, v2 + 1, 'newline deletion must increment _lineStructureVersion');
+}
+
+// 29. Word-boundary shortcuts and double-click scan LineBuffer directly without calling getValue()
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  ed.value = 'alpha beta\n\n  gamma...delta\n日本語 テスト';
+  env.flushRaf();
+  // Invalidate _cachedValue with a single-line edit so getValue() would have to join lines
+  ve.applyTransaction(5, 5, '', { dispatchInput: false });
+  ve.buffer._cachedValue = null;
+
+  let getValueCalls = 0;
+  const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+  ve.buffer.getValue = function () {
+    getValueCalls++;
+    throw new Error('word-boundary operations must not call LineBuffer.getValue()');
+  };
+
+  // Ctrl+ArrowRight across words, newlines, whitespace, punctuation, and Japanese
+  ed.setSelectionRange(0, 0);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 5, 'Ctrl+ArrowRight stops at end of alpha');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 10, 'Ctrl+ArrowRight skips space to end of beta');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 19, 'Ctrl+ArrowRight crosses blank lines and spaces to end of gamma');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 22, 'Ctrl+ArrowRight stops after punctuation run ...');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 27, 'Ctrl+ArrowRight stops at end of delta');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 31, 'Ctrl+ArrowRight crosses newline to end of 日本語');
+
+  // Ctrl+ArrowLeft back across newline and words
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 28, 'Ctrl+ArrowLeft moves to start of 日本語');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 22, 'Ctrl+ArrowLeft crosses newline to start of delta');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 19, 'Ctrl+ArrowLeft crosses punctuation run ...');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 14, 'Ctrl+ArrowLeft moves to start of gamma');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 6, 'Ctrl+ArrowLeft crosses blank lines to start of beta');
+
+  // Double-click word selection on 'gamma' (offset 16)
+  ve._hitTestClient = () => 16;
+  ed.dispatchEvent(new FakeEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 2, clientX: 20, clientY: 20 }));
+  assert.equal(ed.selectionStart, 14, 'double-click selects start of gamma');
+  assert.equal(ed.selectionEnd, 19, 'double-click selects end of gamma');
+
+  // Ctrl+Backspace and Ctrl+Delete
+  ed.setSelectionRange(10, 10);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', ctrlKey: true }));
+  assert.equal(ve.buffer.getLine(0), 'alpha ', 'Ctrl+Backspace deletes beta without getValue()');
+
+  ed.setSelectionRange(0, 0);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Delete', ctrlKey: true }));
+  assert.equal(ve.buffer.getLine(0), ' ', 'Ctrl+Delete deletes alpha without getValue()');
+
+  assert.equal(getValueCalls, 0, 'Zero LineBuffer.getValue() calls during word-boundary navigation, double-click, and deletion');
+  ve.buffer.getValue = origGetValue;
+}
+
+// 30. updateResultAccent caches parsed blocks and gutter metrics for VirtualEditor
+{
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const ResultBlocks = require('./result_blocks.js');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  function extractFn(src, sig) {
+    const start = src.indexOf(sig);
+    assert.ok(start !== -1, `Could not find ${sig} in app.js`);
+    let i = src.indexOf('{', start);
+    let depth = 0;
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unterminated ${sig}`);
+  }
+
+  const updateResultAccentSrc = extractFn(appSrc, 'function updateResultAccent(el, editor, rows)');
+
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  ve._lineHeight = 22.4;
+
+  const gutterEl = env.doc.createElement('div');
+  gutterEl.clientWidth = 40;
+  gutterEl.style.fontSize = '14px';
+
+  let findCalls = 0;
+  let getComputedStyleCalls = 0;
+  let getValueCalls = 0;
+
+  const wrappedRB = {
+    findResultBlocks(text) {
+      findCalls++;
+      return ResultBlocks.findResultBlocks(text);
+    },
+    accentBars: ResultBlocks.accentBars,
+  };
+
+  const sandbox = vm.createContext({
+    window: {
+      ResultBlocks: wrappedRB,
+      getComputedStyle() {
+        getComputedStyleCalls++;
+        return { fontSize: '14px', lineHeight: '22.4px', paddingTop: '8px' };
+      },
+    },
+    document: env.doc,
+    resultAccents: new WeakMap(),
+    lineGutters: new WeakMap(),
+    gutterRowPitch: () => ve._lineHeight,
+  });
+  vm.runInContext(updateResultAccentSrc, sandbox);
+
+  ed.value = 'header\n<!-- syki:res r1 -->\nbody line\n<!-- /syki:res -->\ntail';
+  env.flushRaf();
+  sandbox.updateResultAccent(gutterEl, ed, null);
+  assert.equal(findCalls, 1, 'initial render scans result blocks once');
+  assert.equal(getComputedStyleCalls, 1, 'initial render reads computed style once');
+  assert.ok(gutterEl.children.length === 1, 'overlay created for result block');
+
+  // Spy on LineBuffer.getValue()
+  const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+  ve.buffer.getValue = function () {
+    getValueCalls++;
+    return origGetValue();
+  };
+
+  // Single-line edit inside result body: neither _syntaxVersion nor _lineStructureVersion changes
+  ve.applyTransaction(30, 30, ' more', { dispatchInput: false });
+  sandbox.updateResultAccent(gutterEl, ed, null);
+  assert.equal(getValueCalls, 0, 'single-line edit reuses cached blocks without LineBuffer.getValue()');
+  assert.equal(findCalls, 1, 'single-line edit does not re-run RB.findResultBlocks');
+  assert.equal(getComputedStyleCalls, 1, 'single-line edit does not call window.getComputedStyle');
+
+  // Enter above result block: _lineStructureVersion increments -> recomputes blocks, shifts bars, NO getComputedStyle
+  const beforeTop = gutterEl.children[0].children[0].style.top;
+  ve.applyTransaction(0, 0, '\n', { dispatchInput: false });
+  sandbox.updateResultAccent(gutterEl, ed, new Uint32Array(ve.buffer.getLineCount()).fill(1));
+  const afterTop = gutterEl.children[0].children[0].style.top;
+  assert.equal(findCalls, 2, 'newline edit increments _lineStructureVersion and recomputes blocks');
+  assert.notEqual(afterTop, beforeTop, 'accent bar shifts down when newline is inserted above block');
+  assert.equal(getComputedStyleCalls, 1, 'newline edit must not trigger window.getComputedStyle for VirtualEditor');
+
+  // Changing _lineHeight invalidates fontKey and re-reads computed style
+  ve._lineHeight = 25.6;
+  sandbox.updateResultAccent(gutterEl, ed, null);
+  assert.equal(getComputedStyleCalls, 2, 'changing ve._lineHeight re-reads computed style');
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
