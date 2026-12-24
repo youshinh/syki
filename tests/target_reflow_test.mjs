@@ -134,7 +134,7 @@ assert.match(
 );
 assert.match(
   cleanChrome,
-  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\)/s,
+  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/s,
   'chrome.css must offset .find-replace-bar below .preview-print-btn and .preview-badge'
 );
 
@@ -615,6 +615,38 @@ assert.match(
   appJs,
   /function setPinTabs\(pinned\)\s*\{[\s\S]*?const isTopBar\s*=\s*!!\(config\.general\s*&&\s*config\.general\.tabBarTop\);[\s\S]*?document\.body\.classList\.toggle\('tabs-pinned',\s*isTabsPinned\s*&&\s*!isTopBar\);/,
   'setPinTabs() must suppress body.tabs-pinned when top tab mode is active'
+);
+
+// 23. Pinned-tab horizontal offsets and top-overlay vertical coordination for voice bars (.voice-inline-banner and .voice-recovery-bar)
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.voice-inline-banner\s*\{[^}]*left:\s*var\(--tab-open-w\)/s,
+  'panels.css must offset .voice-inline-banner by var(--tab-open-w) when tabs are pinned (guarded by :not(.tabs-top))'
+);
+assert.match(
+  cleanPanels,
+  /\.voice-recovery-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--ov-voice-banner-h,\s*0px\)\s*\+\s*8px\)[^}]*left:\s*0[^}]*right:\s*0[^}]*margin:\s*0\s+auto/s,
+  'panels.css must stack .voice-recovery-bar using --ov-voice-banner-h and center via left/right/margin'
+);
+assert.match(
+  cleanPanels,
+  /body\.tabs-pinned:not\(\.tabs-top\)\s+#workspace:not\(\[data-tabs="none"\]\)\s+\.voice-recovery-bar\s*\{[^}]*left:\s*var\(--tab-open-w\)[^}]*right:\s*0[^}]*width:\s*min\(720px,\s*calc\(100%\s*-\s*var\(--tab-open-w\)\s*-\s*32px\)\)/s,
+  'panels.css must offset and center .voice-recovery-bar by var(--tab-open-w) when tabs are pinned (guarded by :not(.tabs-top))'
+);
+assert.match(
+  cleanChrome,
+  /\.find-replace-bar\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--target-min\)\s*\+\s*12px\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/s,
+  'chrome.css must offset .find-replace-bar by var(--ov-top-banner-h, 0px)'
+);
+assert.match(
+  cleanChrome,
+  /\.inline-prompt-bar:not\(\.panel-dock-bottom\)\s*\{[^}]*top:\s*calc\(var\(--ov-inset-top,\s*var\(--ov-top\)\)\s*\+\s*var\(--panel-top,\s*16px\)\s*\+\s*var\(--ov-top-banner-h,\s*0px\)\)/s,
+  'chrome.css must offset top-docked .inline-prompt-bar:not(.panel-dock-bottom) by var(--ov-top-banner-h, 0px)'
+);
+assert.match(
+  cleanChrome,
+  /\.inline-prompt-bar\.panel-dock-bottom\s*\{[^}]*top:\s*auto[^}]*bottom:\s*calc\(var\(--ov-live-bottom,\s*var\(--ov-bottom\)\)\s*\+\s*var\(--panel-top,\s*16px\)\)/s,
+  'chrome.css must leave bottom-docked .inline-prompt-bar.panel-dock-bottom unchanged'
 );
 
 console.log('PASS: shared target-size tokens, Safari 15.6 compatibility, and responsive overflow/reflow breakpoints verified.');

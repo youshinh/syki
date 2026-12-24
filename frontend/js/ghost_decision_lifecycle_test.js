@@ -148,7 +148,7 @@ function createHarness(opts = {}) {
   vm.createContext(sandbox);
   vm.runInContext(
     `${GHOST_AND_DECISION_SRC}\n${LITE_INSTALL_SRC}\n` +
-    `this.__exports = { applySykiGhostPreset, applySykiDecisionPreset, refreshGhostLocalUi, refreshDecisionLocalUi, startGhostInstall, startDecisionInstall, executeRemoveGhost, bindGhostLocalButtons, bindDecisionLocalButtons, startLiteInstallFromSettings };`,
+    `this.__exports = { applySykiGhostPreset, applySykiDecisionPreset, refreshGhostLocalUi, refreshDecisionLocalUi, ensureGhostController, ensureDecisionController, ensureLiteController, bindGhostLocalButtons, bindDecisionLocalButtons };`,
     sandbox
   );
 
@@ -242,7 +242,7 @@ function createHarness(opts = {}) {
     console.log('PASS: ghost & decision switch buttons stage form edits for Save/Cancel while install completion persists');
   }
 
-  // 3. startGhostInstall() error handling, inline feedback strip with Details & Retry install
+  // 3. ghostController.startInstall() error handling, inline feedback strip with Details & Retry install
   {
     let installAttempts = 0;
     const h = createHarness({
@@ -253,7 +253,7 @@ function createHarness(opts = {}) {
     });
     h.exports.bindGhostLocalButtons();
 
-    await h.exports.startGhostInstall();
+    await h.exports.ensureGhostController().startInstall();
     assert.strictEqual(installAttempts, 1);
     assert.strictEqual(h.elements.get('ghost-local-progress').hidden, true);
     assert.strictEqual(h.elements.get('btn-ghost-cancel').hidden, true);
@@ -273,9 +273,9 @@ function createHarness(opts = {}) {
     const retryBtn = findByClass(fb, 'model-error-retry-btn');
     assert.strictEqual(retryBtn.textContent, I18N.en.modelRetryInstallBtn);
     await retryBtn.click();
-    assert.strictEqual(installAttempts, 2, 'Retry install button re-invokes startGhostInstall');
+    assert.strictEqual(installAttempts, 2, 'Retry install button re-invokes ghostController.startInstall');
     assert.ok(fb.classList.contains('hidden'), 'feedback cleared when retry starts');
-    console.log('PASS: startGhostInstall catches rejection and renders Details + Retry install');
+    console.log('PASS: ghostController.startInstall catches rejection and renders Details + Retry install');
   }
 
   // 4. window.__onGhostInstall error & canceled preserve status text; done clears feedback and shows toast
@@ -372,22 +372,22 @@ function createHarness(opts = {}) {
     console.log('PASS: ghost cancel button catches and reports errors inline');
   }
 
-  // 7. startLiteInstallFromSettings uses localized aiChoiceLitePreparing in both EN and JA
+  // 7. liteController.startInstall uses localized aiChoiceLitePreparing in both EN and JA
   {
     const enH = createHarness({ lang: 'en', liteModel: 'syki-lite-v5' });
-    await enH.exports.startLiteInstallFromSettings();
+    await enH.exports.ensureLiteController().startInstall();
     assert.strictEqual(
       enH.elements.get('lite-local-status').textContent,
       'Preparing syki-lite download (syki-lite-v5)...'
     );
 
     const jaH = createHarness({ lang: 'ja', liteModel: 'syki-lite-v5' });
-    await jaH.exports.startLiteInstallFromSettings();
+    await jaH.exports.ensureLiteController().startInstall();
     assert.strictEqual(
       jaH.elements.get('lite-local-status').textContent,
       'syki-lite のダウンロードを準備中 (syki-lite-v5)...'
     );
-    console.log('PASS: startLiteInstallFromSettings uses localized aiChoiceLitePreparing in EN and JA');
+    console.log('PASS: liteController.startInstall uses localized aiChoiceLitePreparing in EN and JA');
   }
 
   // 8. Preset saves sync Settings modal baseline on success and skip on failed or non-persisted calls
@@ -456,14 +456,14 @@ function createHarness(opts = {}) {
       installGhostAsync: async () => { throw new Error('Mirror 503'); },
       removeGhost: async () => { throw new Error('Busy handle'); },
     });
-    await hOps.exports.startGhostInstall();
+    await hOps.exports.ensureGhostController().startInstall();
     const ghostStatus = hOps.elements.get('ghost-local-status');
     const ghostFb = hOps.elements.get('ghost-local-feedback');
     assert.ok(findByClass(ghostFb, 'model-error-strip-msg').textContent.includes('Mirror 503'));
     assert.ok(!ghostStatus.textContent.includes('Mirror 503'), 'install rejection not duplicated in ghost-local-status');
     assert.ok(!ghostStatus.textContent.includes(I18N.en.localDownloadPreparing), 'stale preparing text replaced after install rejection');
 
-    await hOps.exports.executeRemoveGhost();
+    await hOps.exports.ensureGhostController().remove();
     assert.ok(findByClass(ghostFb, 'model-error-strip-msg').textContent.includes('Busy handle'));
     assert.ok(!ghostStatus.textContent.includes('Busy handle'), 'remove error not duplicated in ghost-local-status');
     assert.ok(!ghostStatus.textContent.includes(I18N.en.modelRemovingStatus), 'stale removing text replaced after remove failure');
@@ -475,11 +475,11 @@ function createHarness(opts = {}) {
       removeGhost: async () => { throw new Error('Fallback remove error'); },
     });
     hFallback.elements.delete('ghost-local-feedback');
-    await hFallback.exports.startGhostInstall();
+    await hFallback.exports.ensureGhostController().startInstall();
     assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback install error'), 'install rejection falls back to statusEl when feedback is absent');
     await hFallback.window.__onGhostInstall('ghost_fb_err', 'model', 'error', 0, 100, 'Fallback stream error');
     assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback stream error'), '__onGhostInstall error falls back to statusEl and is preserved when feedback is absent');
-    await hFallback.exports.executeRemoveGhost();
+    await hFallback.exports.ensureGhostController().remove();
     assert.ok(hFallback.elements.get('ghost-local-status').textContent.includes('Fallback remove error'), 'remove error falls back to statusEl when feedback is absent');
 
     hFallback.backend.getGhostStatus = async () => { throw new Error('Fallback status error'); };
@@ -499,8 +499,8 @@ function createHarness(opts = {}) {
     assert.ok(h.elements.get('decision-local-status').textContent.includes('163.9 MB'), 'Decision not-installed fallback size uses 171840224 (163.9 MB)');
 
     h.elements.get('btn-decision-use').hidden = false;
-    await h.exports.startDecisionInstall();
-    assert.strictEqual(h.elements.get('btn-decision-use').hidden, true, 'startDecisionInstall hides btn-decision-use');
+    await h.exports.ensureDecisionController().startInstall();
+    assert.strictEqual(h.elements.get('btn-decision-use').hidden, true, 'decisionController.startInstall hides btn-decision-use');
 
     await h.window.__onDecisionInstall('', 'model', 'canceled', 0, 0, '');
     assert.strictEqual(

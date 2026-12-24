@@ -12,7 +12,8 @@ use serde_json::{json, Value};
 use syki_core::ipc::{
     allow_set_foreground_for_pid, build_plugin_rpc_envelope, is_pipe_available, load_ipc_session,
     make_auth_envelope, pipe_name_for, send_ipc_request, session_file_path, IpcEnvelope,
-    METHOD_PLUGIN_LIST, METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
+    IpcPayloadFileGuard, IpcReply, IpcSession, IPC_INLINE_PAYLOAD_LIMIT_BYTES, METHOD_PLUGIN_LIST,
+    METHOD_PLUGIN_RELOAD, METHOD_PLUGIN_RUN, METHOD_PLUGIN_STATUS,
 };
 use syki_core::rpc::RuntimeEnv;
 use syki_core::storage::{ConfigStore, JsonConfigStore, ScrapStore};
@@ -256,23 +257,86 @@ fn try_send_ipc(
     }
 }
 
-fn append_scrap_and_notify(
+fn is_pipe_unreachable_error(err: &str) -> bool {
+    err.starts_with("failed to connect to pipe")
+        || err.starts_with("failed to connect to socket")
+        || err.starts_with("pipe unavailable:")
+        || err.starts_with("failed to stat unix socket")
+}
+
+fn build_scrap_append_envelope(
+    session: &IpcSession,
+    text: &str,
+    payload_path: Option<&str>,
+) -> IpcEnvelope {
+    let mut req = make_auth_envelope(session, "pipe", "scrap.append", json!({}));
+    if let Some(path) = payload_path {
+        req.payload_path = path.to_string();
+    } else {
+        req.content = text.to_string();
+    }
+    req
+}
+
+fn build_buffer_write_envelope(
+    session: &IpcSession,
+    method: &str,
+    mut args: Vec<String>,
+    payload_path: Option<&str>,
+) -> IpcEnvelope {
+    if payload_path.is_some() {
+        if let Some(first) = args.first_mut() {
+            first.clear();
+        }
+    }
+    let mut req = make_auth_envelope(session, "", method, json!({ "args": args }));
+    if let Some(path) = payload_path {
+        req.payload_path = path.to_string();
+    }
+    req
+}
+
+fn append_scrap_and_notify_with(
     env: &RuntimeEnv,
     text: &str,
     cached_store: Option<&JsonConfigStore>,
+    pipe_available: impl Fn(&str) -> bool,
+    send_req: impl Fn(&str, &IpcEnvelope) -> Result<IpcReply, String>,
 ) -> Result<String, String> {
-    if let Ok(res) = try_send_ipc(
-        env,
-        "pipe",
-        "scrap.append",
-        json!({ "content": text }),
-        text.to_string(),
-        String::new(),
-    ) {
-        if let Some(p) = res.get("path").and_then(|v| v.as_str()) {
-            return Ok(p.to_string());
+    let active_session = load_ipc_session(&session_file_path(env))
+        .ok()
+        .filter(|session| pipe_available(&session.pipe_name));
+
+    if let Some(session) = active_session {
+        let payload_guard = if text.len() > IPC_INLINE_PAYLOAD_LIMIT_BYTES {
+            Some(IpcPayloadFileGuard::write(env, text)?)
+        } else {
+            None
+        };
+        let payload_path = payload_guard.as_ref().map(IpcPayloadFileGuard::path_string);
+        let req = build_scrap_append_envelope(&session, text, payload_path.as_deref());
+        let send_res = send_req(&session.pipe_name, &req);
+        drop(payload_guard);
+
+        match send_res {
+            Ok(reply) => {
+                if reply.ok {
+                    let res = reply.result.unwrap_or(Value::Null);
+                    if let Some(p) = res.get("path").and_then(|v| v.as_str()) {
+                        return Ok(p.to_string());
+                    }
+                    return Err("gui scrap.append reply missing path".to_string());
+                }
+                return Err(reply.error.unwrap_or_else(|| "ipc error".to_string()));
+            }
+            Err(err) => {
+                if !(is_pipe_unreachable_error(&err) && !pipe_available(&session.pipe_name)) {
+                    return Err(err);
+                }
+            }
         }
     }
+
     let scrap_dir = if let Some(cfg) = cached_store {
         cfg.scrap_dir()
     } else {
@@ -280,6 +344,14 @@ fn append_scrap_and_notify(
     };
     let path = ScrapStore::append_formatted(&scrap_dir, text, "").map_err(|e| e.to_string())?;
     Ok(path.to_string_lossy().into_owned())
+}
+
+fn append_scrap_and_notify(
+    env: &RuntimeEnv,
+    text: &str,
+    cached_store: Option<&JsonConfigStore>,
+) -> Result<String, String> {
+    append_scrap_and_notify_with(env, text, cached_store, is_pipe_available, send_ipc_request)
 }
 
 fn build_plugin_cli_envelope(auth: &str, args: &[String]) -> Result<IpcEnvelope, String> {
@@ -385,6 +457,40 @@ fn try_send_plugin_ipc(env: &RuntimeEnv, args: &[String]) -> Result<Value, Strin
     }
 }
 
+fn send_buffer_write_with(
+    env: &RuntimeEnv,
+    method: &str,
+    rest: Vec<String>,
+    pipe_available: impl Fn(&str) -> bool,
+    send_req: impl Fn(&str, &IpcEnvelope) -> Result<IpcReply, String>,
+) -> Result<Value, String> {
+    let pipe = pipe_name_for(env);
+    let session = load_ipc_session(&session_file_path(env))
+        .map_err(|_| format!("syki GUI instance is not running on {pipe}"))?;
+    if !pipe_available(&session.pipe_name) {
+        return Err(format!("syki GUI instance is not running on {pipe}"));
+    }
+    let payload_guard = if rest
+        .first()
+        .map(|s| s.len() > IPC_INLINE_PAYLOAD_LIMIT_BYTES)
+        .unwrap_or(false)
+    {
+        Some(IpcPayloadFileGuard::write(env, &rest[0])?)
+    } else {
+        None
+    };
+    let payload_path = payload_guard.as_ref().map(IpcPayloadFileGuard::path_string);
+    let req = build_buffer_write_envelope(&session, method, rest, payload_path.as_deref());
+    let send_res = send_req(&session.pipe_name, &req);
+    drop(payload_guard);
+    let reply = send_res?;
+    if reply.ok {
+        Ok(reply.result.unwrap_or(Value::Null))
+    } else {
+        Err(reply.error.unwrap_or_else(|| "ipc error".to_string()))
+    }
+}
+
 fn run_buffer_write(
     env: &RuntimeEnv,
     args: &[String],
@@ -403,14 +509,7 @@ fn run_buffer_write(
         }
         rest[0] = input.text;
     }
-    let res = try_send_ipc(
-        env,
-        "",
-        method,
-        json!({ "args": rest }),
-        String::new(),
-        String::new(),
-    )?;
+    let res = send_buffer_write_with(env, method, rest, is_pipe_available, send_ipc_request)?;
     println!("{res}");
     Ok(())
 }
@@ -1163,6 +1262,227 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&cfg_path).expect("read original"),
             original
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp_cli_env(label: &str) -> (std::path::PathBuf, RuntimeEnv, JsonConfigStore) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("syki-cli-{label}-{}-{nanos}", std::process::id()));
+        let custom_scraps = root.join("scraps");
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let cfg_path = root.join("config.json");
+        let cfg_json = json!({
+            "scraps": {
+                "scrapDir": custom_scraps.to_string_lossy(),
+                "maxPipeSizeMB": 100
+            }
+        });
+        std::fs::write(&cfg_path, serde_json::to_string(&cfg_json).unwrap()).expect("write cfg");
+        let store = JsonConfigStore::new(&cfg_path);
+        let env = RuntimeEnv {
+            data_dir: root.clone(),
+            instance_id: format!("cli-{label}-{nanos}"),
+        };
+        (root, env, store)
+    }
+
+    fn write_test_session(env: &RuntimeEnv, pipe_name: &str) -> IpcSession {
+        let session = IpcSession {
+            pid: std::process::id(),
+            pipe_name: pipe_name.to_string(),
+            token: "test-token-123".to_string(),
+        };
+        std::fs::write(
+            session_file_path(env),
+            serde_json::to_vec(&session).expect("serialize session"),
+        )
+        .expect("write session");
+        session
+    }
+
+    #[test]
+    fn inline_scrap_append_envelope_serializes_payload_only_once() {
+        let session = IpcSession {
+            pid: 1,
+            pipe_name: "pipe".to_string(),
+            token: "tok".to_string(),
+        };
+        let marker = "UNIQUE_INLINE_SCRAP_MARKER_98765";
+        let env = build_scrap_append_envelope(&session, marker, None);
+        assert_eq!(env.action, "pipe");
+        assert_eq!(env.method, "scrap.append");
+        assert_eq!(env.content, marker);
+        assert_eq!(env.params, json!({}));
+        assert!(env.payload_path.is_empty());
+
+        let wire = serde_json::to_string(&env).expect("serialize");
+        assert_eq!(
+            wire.matches(marker).count(),
+            1,
+            "inline scrap.append must serialize payload text once, got: {wire}"
+        );
+        assert!(
+            !wire.contains("payload_path"),
+            "inline envelope should omit empty payload_path"
+        );
+    }
+
+    #[test]
+    fn large_scrap_and_buffer_envelopes_use_payload_path_and_preserve_tab_id() {
+        let session = IpcSession {
+            pid: 1,
+            pipe_name: "pipe".to_string(),
+            token: "tok".to_string(),
+        };
+        let scrap_env =
+            build_scrap_append_envelope(&session, "huge", Some("/tmp/ipc-payloads/p1.txt"));
+        assert!(scrap_env.content.is_empty());
+        assert_eq!(scrap_env.params, json!({}));
+        assert_eq!(scrap_env.payload_path, "/tmp/ipc-payloads/p1.txt");
+
+        let buf_env = build_buffer_write_envelope(
+            &session,
+            "buffer.set",
+            vec!["huge".to_string(), "tab-42".to_string()],
+            Some("/tmp/ipc-payloads/p2.txt"),
+        );
+        assert_eq!(buf_env.method, "buffer.set");
+        assert_eq!(buf_env.params, json!({ "args": ["", "tab-42"] }));
+        assert_eq!(buf_env.payload_path, "/tmp/ipc-payloads/p2.txt");
+    }
+
+    #[test]
+    fn append_scrap_does_not_fallback_when_gui_running_returns_error_and_cleans_payload() {
+        let (root, env, store) = temp_cli_env("gui-error");
+        let _session = write_test_session(&env, "mock-active-pipe");
+
+        // 1. Inline request rejected by running GUI -> must error and NOT write to disk.
+        let err_inline = append_scrap_and_notify_with(
+            &env,
+            "small text",
+            Some(&store),
+            |_| true,
+            |_, req| {
+                assert_eq!(req.content, "small text");
+                assert_eq!(req.params, json!({}));
+                assert!(req.payload_path.is_empty());
+                Ok(IpcReply::err(&req.id, "gui rejected scrap"))
+            },
+        )
+        .expect_err("running GUI rejection must not fall back to disk");
+        assert!(err_inline.contains("gui rejected scrap"));
+        assert!(
+            !root.join("scraps").exists(),
+            "CLI must not write scrap directly to disk when GUI is running"
+        );
+
+        // 2. Large (>1 MiB) request rejected by running GUI -> must error, clean up payload file,
+        //    and NOT write to disk.
+        let large = "a".repeat(IPC_INLINE_PAYLOAD_LIMIT_BYTES + 128);
+        let captured_path = std::cell::RefCell::new(String::new());
+        let err_large = append_scrap_and_notify_with(
+            &env,
+            &large,
+            Some(&store),
+            |_| true,
+            |_, req| {
+                assert!(req.content.is_empty());
+                assert!(!req.payload_path.is_empty());
+                assert!(std::path::Path::new(&req.payload_path).is_file());
+                *captured_path.borrow_mut() = req.payload_path.clone();
+                Err("ipc write failed: broken pipe".to_string())
+            },
+        )
+        .expect_err("running GUI send failure must not fall back to disk");
+        assert!(err_large.contains("broken pipe"));
+        assert!(
+            !std::path::Path::new(&*captured_path.borrow()).exists(),
+            "temporary payload file must be removed after failed send"
+        );
+        assert!(
+            !root.join("scraps").exists(),
+            "CLI must not write scrap directly to disk when GUI is still running"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn append_scrap_skips_payload_file_and_falls_back_when_gui_is_stopped() {
+        let (root, env, store) = temp_cli_env("gui-stopped");
+        // Write a stale session file pointing to an unavailable pipe.
+        let _session = write_test_session(&env, "mock-stale-pipe");
+
+        let large = "z".repeat(IPC_INLINE_PAYLOAD_LIMIT_BYTES + 64);
+        let saved = append_scrap_and_notify_with(
+            &env,
+            &large,
+            Some(&store),
+            |_| false,
+            |_, _| panic!("must not attempt IPC send when pipe is unavailable"),
+        )
+        .expect("offline fallback must succeed");
+
+        assert!(std::path::Path::new(&saved).is_file());
+        assert!(
+            !syki_core::ipc::payload_dir_path(&env).exists(),
+            "offline fallback must skip creating ipc-payloads directory/files"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn send_buffer_write_spools_large_payload_and_cleans_up_on_failure() {
+        let (root, env, _store) = temp_cli_env("buffer-write");
+        let _session = write_test_session(&env, "mock-buffer-pipe");
+
+        let chunk = "\"\\\n\t";
+        let large_10m = chunk.repeat((10 * 1024 * 1024) / chunk.len());
+        let env_clone = env.clone();
+        let res = send_buffer_write_with(
+            &env,
+            "buffer.set",
+            vec![large_10m.clone(), "tab-7".to_string()],
+            |_| true,
+            |_, req| {
+                assert_eq!(req.method, "buffer.set");
+                assert_eq!(req.params, json!({ "args": ["", "tab-7"] }));
+                assert!(!req.payload_path.is_empty());
+                let text = syki_core::ipc::take_ipc_payload_file(&env_clone, &req.payload_path)
+                    .expect("take payload");
+                assert_eq!(text.len(), large_10m.len());
+                assert!(!std::path::Path::new(&req.payload_path).exists());
+                Ok(IpcReply::ok(&req.id, json!({ "ok": true })))
+            },
+        )
+        .expect("10 MiB buffer.set should succeed");
+        assert_eq!(res["ok"], true);
+
+        // Send failure must still remove the temporary payload file.
+        let failed_path = std::cell::RefCell::new(String::new());
+        let err = send_buffer_write_with(
+            &env,
+            "buffer.append",
+            vec!["b".repeat(IPC_INLINE_PAYLOAD_LIMIT_BYTES + 1)],
+            |_| true,
+            |_, req| {
+                *failed_path.borrow_mut() = req.payload_path.clone();
+                assert!(std::path::Path::new(&req.payload_path).is_file());
+                Err("ipc read failed: timeout".to_string())
+            },
+        )
+        .expect_err("send failure must return Err");
+        assert!(err.contains("timeout"));
+        assert!(
+            !std::path::Path::new(&*failed_path.borrow()).exists(),
+            "buffer write send failure must remove temp payload file"
         );
 
         let _ = std::fs::remove_dir_all(&root);

@@ -2093,6 +2093,11 @@ body.is-panel-dragging * {
   color: var(--text-main);
   font-size: 12px;
   box-shadow: var(--panel-shadow);
+  box-sizing: border-box;
+}
+
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-inline-banner {
+  left: var(--tab-open-w);
 }
 
 .voice-inline-banner.is-error {
@@ -2140,9 +2145,10 @@ body.is-panel-dragging * {
 /* Pending Voice Recovery Bar (AAA) */
 .voice-recovery-bar {
   position: fixed;
-  top: calc(var(--ov-inset-top, var(--ov-top)) + 46px);
-  left: 50%;
-  transform: translateX(-50%);
+  top: calc(var(--ov-inset-top, var(--ov-top)) + var(--ov-voice-banner-h, 0px) + 8px);
+  left: 0;
+  right: 0;
+  margin: 0 auto;
   width: min(720px, calc(100% - 32px));
   z-index: var(--z-floating);
   display: flex;
@@ -2152,8 +2158,15 @@ body.is-panel-dragging * {
   border: 1px solid var(--accent-color);
   border-radius: 8px;
   box-shadow: var(--panel-shadow);
+  box-sizing: border-box;
   user-select: none;
   animation: promptFadeIn 0.15s ease-out;
+}
+
+body.tabs-pinned:not(.tabs-top) #workspace:not([data-tabs="none"]) .voice-recovery-bar {
+  left: var(--tab-open-w);
+  right: 0;
+  width: min(720px, calc(100% - var(--tab-open-w) - 32px));
 }
 
 .voice-recovery-row {
