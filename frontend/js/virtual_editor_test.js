@@ -2845,7 +2845,7 @@ function parseTranslate3d(transformStr) {
     ed.value = baseLines.join('\n');
     env.flushRaf();
     assert.equal(ve.isComposing, false, 'host.value reset must end composition');
-    assert.equal(ve._compRowsActive, false, 'host.value reset must clear composition row override');
+    assert.equal(ve._crl, -1, 'host.value reset must clear composition row override');
   } finally {
     if (prevLineGutter === undefined) delete global.LineGutter;
     else global.LineGutter = prevLineGutter;
