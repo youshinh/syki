@@ -15,7 +15,7 @@ use super::{IpcSession, MAX_IPC_LINE_BYTES};
 
 /// Constant-time byte-slice comparison to avoid timing leaks on IPC auth tokens.
 #[cfg(feature = "full")]
-pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

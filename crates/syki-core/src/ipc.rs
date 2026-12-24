@@ -67,7 +67,7 @@ mod common;
 mod payload;
 
 #[cfg(feature = "full")]
-pub use common::save_ipc_session;
+pub use common::{constant_time_eq, save_ipc_session};
 pub use payload::{
     cleanup_stale_ipc_payloads, payload_dir_path, take_ipc_payload_file, write_ipc_payload_file,
     IpcPayloadFileGuard, IPC_INLINE_PAYLOAD_LIMIT_BYTES,
