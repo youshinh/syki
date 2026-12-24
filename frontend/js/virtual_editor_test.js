@@ -2983,7 +2983,199 @@ function parseTranslate3d(transformStr) {
   assert.equal(inputEl.selectionEnd, 3);
 }
 
-// 29. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
+// 29. _lineStructureVersion increments on setValue and line-structure edits, not single-line edits
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+
+  const v0 = ve._lineStructureVersion;
+  ed.value = 'line1\nline2';
+  const v1 = ve._lineStructureVersion;
+  assert.ok(v1 > v0, 'setValue must increment _lineStructureVersion');
+
+  // Single-line edit does not increment _lineStructureVersion
+  ve.applyTransaction(5, 5, ' abc', { dispatchInput: false });
+  assert.equal(ve._lineStructureVersion, v1, 'single-line insertion must not increment _lineStructureVersion');
+
+  // No-op edit does not increment _lineStructureVersion
+  ve.applyTransaction(5, 5, '', { dispatchInput: false });
+  assert.equal(ve._lineStructureVersion, v1, 'no-op edit must not increment _lineStructureVersion');
+
+  // Newline insertion increments _lineStructureVersion
+  ve.applyTransaction(5, 5, '\n', { dispatchInput: false });
+  const v2 = ve._lineStructureVersion;
+  assert.equal(v2, v1 + 1, 'newline insertion must increment _lineStructureVersion');
+
+  // Removing a newline increments _lineStructureVersion
+  ve.applyTransaction(5, 6, '', { dispatchInput: false });
+  assert.equal(ve._lineStructureVersion, v2 + 1, 'newline deletion must increment _lineStructureVersion');
+}
+
+// 30. Word-boundary shortcuts and double-click scan LineBuffer directly without calling getValue()
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  ed.value = 'alpha beta\n\n  gamma...delta\n日本語 テスト';
+  env.flushRaf();
+  // Invalidate _cachedValue with a single-line edit so getValue() would have to join lines
+  ve.applyTransaction(5, 5, '', { dispatchInput: false });
+  ve.buffer._cachedValue = null;
+
+  let getValueCalls = 0;
+  const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+  ve.buffer.getValue = function () {
+    getValueCalls++;
+    throw new Error('word-boundary operations must not call LineBuffer.getValue()');
+  };
+
+  // Ctrl+ArrowRight across words, newlines, whitespace, punctuation, and Japanese
+  ed.setSelectionRange(0, 0);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 5, 'Ctrl+ArrowRight stops at end of alpha');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 10, 'Ctrl+ArrowRight skips space to end of beta');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 19, 'Ctrl+ArrowRight crosses blank lines and spaces to end of gamma');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 22, 'Ctrl+ArrowRight stops after punctuation run ...');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 27, 'Ctrl+ArrowRight stops at end of delta');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 31, 'Ctrl+ArrowRight crosses newline to end of 日本語');
+
+  // Ctrl+ArrowLeft back across newline and words
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 28, 'Ctrl+ArrowLeft moves to start of 日本語');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 22, 'Ctrl+ArrowLeft crosses newline to start of delta');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 19, 'Ctrl+ArrowLeft crosses punctuation run ...');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 14, 'Ctrl+ArrowLeft moves to start of gamma');
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft', ctrlKey: true }));
+  assert.equal(ed.selectionStart, 6, 'Ctrl+ArrowLeft crosses blank lines to start of beta');
+
+  // Double-click word selection on 'gamma' (offset 16)
+  ve._hitTestClient = () => 16;
+  ed.dispatchEvent(new FakeEvent('mousedown', { bubbles: true, cancelable: true, button: 0, detail: 2, clientX: 20, clientY: 20 }));
+  assert.equal(ed.selectionStart, 14, 'double-click selects start of gamma');
+  assert.equal(ed.selectionEnd, 19, 'double-click selects end of gamma');
+
+  // Ctrl+Backspace and Ctrl+Delete
+  ed.setSelectionRange(10, 10);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Backspace', ctrlKey: true }));
+  assert.equal(ve.buffer.getLine(0), 'alpha ', 'Ctrl+Backspace deletes beta without getValue()');
+
+  ed.setSelectionRange(0, 0);
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'Delete', ctrlKey: true }));
+  assert.equal(ve.buffer.getLine(0), ' ', 'Ctrl+Delete deletes alpha without getValue()');
+
+  assert.equal(getValueCalls, 0, 'Zero LineBuffer.getValue() calls during word-boundary navigation, double-click, and deletion');
+  ve.buffer.getValue = origGetValue;
+}
+
+// 31. updateResultAccent caches parsed blocks and gutter metrics for VirtualEditor
+{
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('vm');
+  const ResultBlocks = require('./result_blocks.js');
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  function extractFn(src, sig) {
+    const start = src.indexOf(sig);
+    assert.ok(start !== -1, `Could not find ${sig} in app.js`);
+    let i = src.indexOf('{', start);
+    let depth = 0;
+    for (; i < src.length; i++) {
+      if (src[i] === '{') depth++;
+      else if (src[i] === '}') {
+        depth--;
+        if (depth === 0) return src.slice(start, i + 1);
+      }
+    }
+    throw new Error(`Unterminated ${sig}`);
+  }
+
+  const updateResultAccentSrc = extractFn(appSrc, 'function updateResultAccent(el, editor, rows)');
+
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  ve._lineHeight = 22.4;
+
+  const gutterEl = env.doc.createElement('div');
+  gutterEl.clientWidth = 40;
+  gutterEl.style.fontSize = '14px';
+
+  let findCalls = 0;
+  let getComputedStyleCalls = 0;
+  let getValueCalls = 0;
+
+  const wrappedRB = {
+    findResultBlocks(text) {
+      findCalls++;
+      return ResultBlocks.findResultBlocks(text);
+    },
+    accentBars: ResultBlocks.accentBars,
+  };
+
+  const sandbox = vm.createContext({
+    window: {
+      ResultBlocks: wrappedRB,
+      getComputedStyle() {
+        getComputedStyleCalls++;
+        return { fontSize: '14px', lineHeight: '22.4px', paddingTop: '8px' };
+      },
+    },
+    document: env.doc,
+    resultAccents: new WeakMap(),
+    lineGutters: new WeakMap(),
+    gutterRowPitch: () => ve._lineHeight,
+  });
+  vm.runInContext(updateResultAccentSrc, sandbox);
+
+  ed.value = 'header\n<!-- syki:res r1 -->\nbody line\n<!-- /syki:res -->\ntail';
+  env.flushRaf();
+  sandbox.updateResultAccent(gutterEl, ed, null);
+  assert.equal(findCalls, 1, 'initial render scans result blocks once');
+  assert.equal(getComputedStyleCalls, 1, 'initial render reads computed style once');
+  assert.ok(gutterEl.children.length === 1, 'overlay created for result block');
+
+  // Spy on LineBuffer.getValue()
+  const origGetValue = ve.buffer.getValue.bind(ve.buffer);
+  ve.buffer.getValue = function () {
+    getValueCalls++;
+    return origGetValue();
+  };
+
+  // Single-line edit inside result body: neither _syntaxVersion nor _lineStructureVersion changes
+  ve.applyTransaction(30, 30, ' more', { dispatchInput: false });
+  sandbox.updateResultAccent(gutterEl, ed, null);
+  assert.equal(getValueCalls, 0, 'single-line edit reuses cached blocks without LineBuffer.getValue()');
+  assert.equal(findCalls, 1, 'single-line edit does not re-run RB.findResultBlocks');
+  assert.equal(getComputedStyleCalls, 1, 'single-line edit does not call window.getComputedStyle');
+
+  // Enter above result block: _lineStructureVersion increments -> recomputes blocks, shifts bars, NO getComputedStyle
+  const beforeTop = gutterEl.children[0].children[0].style.top;
+  ve.applyTransaction(0, 0, '\n', { dispatchInput: false });
+  sandbox.updateResultAccent(gutterEl, ed, new Uint32Array(ve.buffer.getLineCount()).fill(1));
+  const afterTop = gutterEl.children[0].children[0].style.top;
+  assert.equal(findCalls, 2, 'newline edit increments _lineStructureVersion and recomputes blocks');
+  assert.notEqual(afterTop, beforeTop, 'accent bar shifts down when newline is inserted above block');
+  assert.equal(getComputedStyleCalls, 1, 'newline edit must not trigger window.getComputedStyle for VirtualEditor');
+
+  // Changing _lineHeight invalidates fontKey and re-reads computed style
+  ve._lineHeight = 25.6;
+  sandbox.updateResultAccent(gutterEl, ed, null);
+  assert.equal(getComputedStyleCalls, 2, 'changing ve._lineHeight re-reads computed style');
+}
+
+// 32. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
 {
   const LineGutterReal = require('./line_gutter.js');
   const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 240, clientHeight: 224 });
@@ -3161,6 +3353,218 @@ function parseTranslate3d(transformStr) {
   assert.notEqual(revAfterFontChange, revAfterResizeSync, 'font metric change must advance layout revision');
   assert.equal(ve.getLineTopPx(1), 32, 'line 1 must reflect updated 32px lineHeight');
   assert.ok(ve.getLineTopPx(2) > narrowerTop2, 'larger font/lineHeight must increase wrapped line 2 offset');
+}
+
+// 30. Wrapped IME preedit row layout, scroll, gutter metadata, IME anchor, and reversion
+{
+  const env = createFakeEnv({ padTop: 16, padBottom: 16, padLeft: 8, padRight: 8 });
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Narrow viewport (~140px contentWidth => ~10 full-width CJK chars per row, ~6 visible rows)
+  ed.clientWidth = 156;
+  ed.clientHeight = Math.round(ve._lineHeight * 6);
+  ve.invalidateMetrics();
+  env.flushRaf();
+
+  const baseLines = Array.from({ length: 12 }, (_, i) => `L${i}`);
+  ed.value = baseLines.join('\n');
+  ed.focus();
+  // Caret at end of line 10 (near bottom, with line 11 below so gutter shift is observable)
+  const line10End = ve.buffer.lineColToOffset(10, baseLines[10].length);
+  ed.setSelectionRange(line10End, line10End);
+  ve.ensureCaretVisible();
+  env.flushRaf();
+
+  let lastVp = null;
+  ve.onViewportChange((vp) => { lastVp = vp; });
+
+  // Capture baseline before composition (all lines 1 row => vp.rows is null)
+  ve.scheduleRender();
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, 'Baseline totalRows must equal lineCount');
+  assert.equal(lastVp.rows, null, 'Baseline rows must be null when no line wraps');
+  const baseRowsRev = lastVp.rowsRevision;
+  const baseSpacerH = ve.spacerEl.style.height;
+  const baseScrollTop = ed.scrollTop;
+  const baseInputPos = parseTranslate3d(inputEl.style.transform);
+  assert.ok(ve.getCachedRows() !== null, 'getCachedRows must return cached metrics when idle');
+
+  // Start composition and enter a 42-char Japanese preedit that wraps into multiple visual rows
+  const preedit42 = '日本語の変換前テキストが画面幅を超えて複数行に折り返されるときのレイアウト確認文字列';
+  assert.equal(preedit42.length, 42);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+
+  const expectedCompText = baseLines[10] + preedit42;
+  const expectedSlices = ve._getLineWrapSlices(expectedCompText, ve._getContentWidth());
+  const expectedCompRows = expectedSlices.length;
+  assert.ok(expectedCompRows >= 3, '42-char Japanese preedit must wrap into at least 3 rows');
+
+  assert.equal(ve.getCachedRows(), null, 'getCachedRows must return null during active composition');
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows, 'vp.totalRows must include wrapped preedit rows');
+  assert.ok(lastVp.rows && lastVp.rows[10] === expectedCompRows, 'vp.rows[compLine] must reflect wrapped preedit row count');
+  assert.equal(lastVp.rows[11], 1, 'Trailing line row count must remain 1');
+  assert.equal(lastVp.rowOffsets[11], lastVp.rowOffsets[10] + expectedCompRows, 'rowOffsets below composing line must shift by wrapped preedit rows');
+  assert.ok(lastVp.rowsRevision > baseRowsRev, 'vp.rowsRevision must increment when preedit row count grows');
+  assert.equal(
+    ve.spacerEl.style.height,
+    (lastVp.totalRows * ve._lineHeight) + 'px',
+    'spacerEl.style.height must expand for wrapped preedit rows'
+  );
+  assert.ok(ed.scrollTop > baseScrollTop, 'ensureCaretVisible must scroll wrapped preedit rows into view');
+
+  const compInputPos = parseTranslate3d(inputEl.style.transform);
+  const expectedLastSlice = expectedSlices[expectedCompRows - 1];
+  const expectedTailPrefix = expectedCompText.slice(expectedLastSlice.start);
+  const expectedTop = Math.round(ve._padTop + ve._lineTopPx(10) + (expectedCompRows - 1) * ve._lineHeight);
+  const expectedLeft = Math.round(ve._padLeft + Math.min(ve._getContentWidth(), ve._measurePrefixWidth(expectedTailPrefix, expectedTailPrefix.length)));
+  assert.deepEqual(
+    compInputPos,
+    { top: expectedTop, left: expectedLeft },
+    'inputEl.style.transform must track trailing wrapped preedit row and column'
+  );
+  assert.ok(compInputPos.top > baseInputPos.top, 'IME anchor top must advance onto trailing wrapped preedit row');
+
+  // Shrinking preedit back to 1 row during composition reverts row override cleanly
+  const revDuringWrap = lastVp.rowsRevision;
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, 'Shrinking preedit to 1 row must restore totalRows');
+  assert.equal(lastVp.rows, null, 'Shrinking preedit to 1 row when base rows is null must restore null rows');
+  assert.ok(lastVp.rowsRevision > revDuringWrap, 'rowsRevision must increment when preedit shrinks back to 1 row');
+
+  // Re-expand preedit, then cancel with empty compositionend (buffer.version unchanged)
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeEmptyEnd = lastVp.rowsRevision;
+  const versionBeforeEmptyEnd = ve.buffer.version;
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  env.flushRaf();
+  assert.equal(ve.buffer.version, versionBeforeEmptyEnd, 'Empty commit must not bump buffer.version');
+  assert.equal(lastVp.totalRows, 12, 'Empty compositionend must restore totalRows');
+  assert.equal(lastVp.rows, null, 'Empty compositionend must clear composition row override');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'Empty compositionend must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeEmptyEnd, 'Empty compositionend must bump rowsRevision');
+  assert.deepEqual(parseTranslate3d(inputEl.style.transform), baseInputPos, 'Empty compositionend must restore inputEl anchor');
+  assert.ok(ve.getCachedRows() !== null, 'getCachedRows must resume after compositionend');
+
+  // Reversion on compositioncancel
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeCancel = lastVp.rowsRevision;
+  inputEl.dispatchEvent(new FakeEvent('compositioncancel', { bubbles: true }));
+  env.flushRaf();
+  assert.equal(ve.isComposing, false, 'compositioncancel must end composition');
+  assert.equal(lastVp.totalRows, 12, 'compositioncancel must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'compositioncancel must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeCancel, 'compositioncancel must bump rowsRevision');
+
+  // Reversion on direct _resetCompositionState()
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeReset = lastVp.rowsRevision;
+  ve._resetCompositionState();
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, '_resetCompositionState must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, '_resetCompositionState must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeReset, '_resetCompositionState must bump rowsRevision');
+
+  // Reversion on readOnly compositionend exit (buffer.version unchanged)
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeRoEnd = lastVp.rowsRevision;
+  ed.readOnly = true;
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  ed.readOnly = false;
+  assert.equal(lastVp.totalRows, 12, 'readOnly compositionend must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'readOnly compositionend must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeRoEnd, 'readOnly compositionend must bump rowsRevision');
+
+  // Reversion on disabled compositionend exit (buffer.version unchanged)
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeDisEnd = lastVp.rowsRevision;
+  ed.disabled = true;
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  ed.disabled = false;
+  assert.equal(lastVp.totalRows, 12, 'disabled compositionend must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'disabled compositionend must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeDisEnd, 'disabled compositionend must bump rowsRevision');
+
+  // Reversion on blur during active wrapped composition
+  ed.focus();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeBlur = lastVp.rowsRevision;
+  inputEl.blur();
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, 'blur must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'blur must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeBlur, 'blur must bump rowsRevision');
+  ed.focus();
+
+  // Normal non-empty compositionend commits wrapped text and keeps accurate row layout
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(ve.buffer.getLine(10), expectedCompText, 'compositionend must commit preedit text');
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows, 'Committed wrapped line must keep wrapped totalRows');
+  assert.ok(ve.getCachedRows() !== null, 'getCachedRows must be available after commit');
+
+  // Non-mutation of LineGutter.rowsFor array and multi-line selection replacement during composition
+  const prevLineGutter = global.LineGutter;
+  try {
+    const sharedGutterRows = new Uint32Array(12);
+    sharedGutterRows.fill(1);
+    sharedGutterRows[10] = expectedCompRows;
+    global.LineGutter = {
+      rowsFor: () => sharedGutterRows
+    };
+    ve._dirtyRows = true;
+    ve.scheduleRender();
+    env.flushRaf();
+
+    // Multi-line selection spanning lines 10..11: compLC.line !== compEndLC.line => after is ''
+    const selStart = ve.buffer.lineColToOffset(10, 2);
+    const selEnd = ve.buffer.lineColToOffset(11, 1);
+    ed.setSelectionRange(selStart, selEnd);
+    inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+    inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+    env.flushRaf();
+
+    assert.equal(sharedGutterRows[10], expectedCompRows, 'LineGutter.rowsFor array must never be mutated in place');
+    assert.equal(lastVp.rows[10], 1, 'Multi-line selection replacement must measure before + compText with empty after');
+    assert.equal(lastVp.totalRows, 12, 'totalRows must shrink when multi-line selection preedit fits on 1 row');
+
+    // Programmatic host.value reset clears composition override cleanly
+    ed.value = baseLines.join('\n');
+    env.flushRaf();
+    assert.equal(ve.isComposing, false, 'host.value reset must end composition');
+    assert.equal(ve._crl, -1, 'host.value reset must clear composition row override');
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+  }
+
+  ve.destroy();
 }
 
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
