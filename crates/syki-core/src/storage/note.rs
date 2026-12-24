@@ -10,6 +10,7 @@ use crate::storage::{LoadedNote, TextSignature};
 
 const SNIPPET_INITIAL_BYTES: usize = 4096;
 const SNIPPET_MAX_BYTES: usize = 16384;
+const PREVIEW_ENCODING_SLACK_BYTES: usize = 16;
 
 /// Strips Windows verbatim (`\\?\` / `\\?\UNC\`) prefix if present.
 pub fn strip_windows_verbatim_prefix(p: &Path) -> PathBuf {
@@ -209,6 +210,32 @@ impl NoteFileStore {
         let raw = std::fs::read(path)?;
         let (content, _) = Self::decode_bytes(&raw);
         Ok(content)
+    }
+
+    /// Reads a bounded prefix of `path` (at most `max_bytes` plus minimal
+    /// encoding-detection slack) without computing a SHA-256 signature, decodes
+    /// it with encoding auto-detection, and truncates the resulting UTF-8 string
+    /// to at most `max_bytes` bytes on a valid character boundary.
+    pub fn read_note_preview(path: &Path, max_bytes: usize) -> Result<String, StorageError> {
+        let mut file = std::fs::File::open(path)?;
+        if max_bytes == 0 {
+            return Ok(String::new());
+        }
+
+        let read_limit = max_bytes.saturating_add(PREVIEW_ENCODING_SLACK_BYTES);
+        let mut buf = Vec::with_capacity(read_limit.min(8192 + PREVIEW_ENCODING_SLACK_BYTES));
+        let read_now = (&mut file).take(read_limit as u64).read_to_end(&mut buf)?;
+        let truncated = read_now == read_limit;
+
+        let mut text = Self::decode_prefix_bytes(&buf, truncated);
+        if text.len() > max_bytes {
+            let mut end = max_bytes;
+            while end > 0 && !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+        }
+        Ok(text)
     }
 
     /// Reads a bounded prefix of `path` (initially 4096 bytes, expanding up to
@@ -1233,5 +1260,65 @@ mod tests {
                 "truncated invalid bytes {bad:02X?} must fail"
             );
         }
+    }
+
+    #[test]
+    fn read_note_preview_bounds_large_files_and_preserves_encodings() {
+        let dir = tempdir().unwrap();
+
+        // Missing file returns Err
+        assert!(NoteFileStore::read_note_preview(&dir.path().join("missing.md"), 8192).is_err());
+
+        // Empty file and max_bytes == 0
+        let empty_path = dir.path().join("empty.md");
+        std::fs::write(&empty_path, b"").unwrap();
+        assert_eq!(
+            NoteFileStore::read_note_preview(&empty_path, 8192).unwrap(),
+            ""
+        );
+        assert_eq!(
+            NoteFileStore::read_note_preview(&empty_path, 0).unwrap(),
+            ""
+        );
+
+        // Multi-megabyte UTF-8 multibyte file (> 3 MiB) capped at 8,192 bytes on char boundary
+        let big_utf8_path = dir.path().join("big_utf8.md");
+        let big_utf8_content = "あ".repeat(1_200_000); // 3.6 MB
+        std::fs::write(&big_utf8_path, big_utf8_content.as_bytes()).unwrap();
+        let preview_utf8 = NoteFileStore::read_note_preview(&big_utf8_path, 8192).unwrap();
+        assert!(preview_utf8.len() <= 8192);
+        assert_eq!(preview_utf8.len(), (8192 / 3) * 3);
+        assert!(preview_utf8.chars().all(|c| c == 'あ'));
+
+        // Multi-megabyte UTF-8 with BOM
+        let big_bom_path = dir.path().join("big_bom.md");
+        let mut bom_bytes = vec![0xEF, 0xBB, 0xBF];
+        bom_bytes.extend_from_slice(&vec![b'A'; 2 * 1024 * 1024]);
+        std::fs::write(&big_bom_path, &bom_bytes).unwrap();
+        let preview_bom = NoteFileStore::read_note_preview(&big_bom_path, 8192).unwrap();
+        assert_eq!(preview_bom.len(), 8192);
+        assert!(preview_bom.bytes().all(|b| b == b'A'));
+
+        // Large Shift_JIS file
+        let big_sjis_path = dir.path().join("big_sjis.txt");
+        let sjis_chunk = encode_test_bytes("日本語のテスト行\n", "Shift_JIS");
+        let mut sjis_bytes = Vec::with_capacity(sjis_chunk.len() * 1000);
+        for _ in 0..1000 {
+            sjis_bytes.extend_from_slice(&sjis_chunk);
+        }
+        std::fs::write(&big_sjis_path, &sjis_bytes).unwrap();
+        let preview_sjis = NoteFileStore::read_note_preview(&big_sjis_path, 8192).unwrap();
+        assert!(preview_sjis.len() <= 8192);
+        assert!(preview_sjis.starts_with("日本語のテスト行\n"));
+        assert!(!preview_sjis.contains('\u{FFFD}'));
+
+        // Large UTF-16LE with BOM file
+        let big_u16_path = dir.path().join("big_u16.txt");
+        let u16_bytes = encode_test_bytes(&"Hello World\n".repeat(1000), "UTF-16LE");
+        std::fs::write(&big_u16_path, &u16_bytes).unwrap();
+        let preview_u16 = NoteFileStore::read_note_preview(&big_u16_path, 8192).unwrap();
+        assert!(preview_u16.len() <= 8192);
+        assert!(preview_u16.starts_with("Hello World\n"));
+        assert!(!preview_u16.contains('\u{FFFD}'));
     }
 }

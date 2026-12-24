@@ -12,7 +12,7 @@ use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict};
 #[allow(unused_imports)]
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
 #[allow(unused_imports)]
-use syki_core::rpc_router::{param_bool, param_json_str, param_str, param_str_vec, param_u64, param_value, resolve_search_roots, PlatformRpcHost};
+use syki_core::rpc_router::{param_bool, param_json_str, param_str, param_str_ref, param_str_vec, param_u64, param_value, resolve_search_roots, PlatformRpcHost};
 #[allow(unused_imports)]
 use syki_core::search::{filtered_file_paths_for_roots, normalize_path_key_str, search_roots_parallel, ScrapFilter, SearchResult};
 #[allow(unused_imports)]
@@ -333,14 +333,14 @@ fn handle_save_asset(state: &CoreState, req: &RpcRequest) -> RpcResponse {
     {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let ext = param_str(&req.params, 1, "ext").unwrap_or_default();
-                let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
+                let data_b64 = param_str_ref(&req.params, 2, "dataBase64").unwrap_or_default();
                 let allowed_roots = state.allowed_asset_roots();
                 match assets_store::save_asset(
                     &state.workspace.env.data_dir,
                     &allowed_roots,
                     &base_dir,
                     &ext,
-                    &data_b64,
+                    data_b64,
                 ) {
                     Ok(res) => {
                         RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
@@ -354,14 +354,14 @@ fn handle_import_asset_file(state: &CoreState, req: &RpcRequest) -> RpcResponse 
     {
                 let base_dir = param_str(&req.params, 0, "baseDir").unwrap_or_default();
                 let file_name = param_str(&req.params, 1, "fileName").unwrap_or_default();
-                let data_b64 = param_str(&req.params, 2, "dataBase64").unwrap_or_default();
+                let data_b64 = param_str_ref(&req.params, 2, "dataBase64").unwrap_or_default();
                 let allowed_roots = state.allowed_asset_roots();
                 match assets_store::import_asset_file(
                     &state.workspace.env.data_dir,
                     &allowed_roots,
                     &base_dir,
                     &file_name,
-                    &data_b64,
+                    data_b64,
                 ) {
                     Ok(res) => {
                         RpcResponse::ok(&req.id, serde_json::to_value(res).unwrap_or(Value::Null))
@@ -373,8 +373,8 @@ fn handle_import_asset_file(state: &CoreState, req: &RpcRequest) -> RpcResponse 
 
 fn handle_copy_png_to_clipboard(_state: &CoreState, req: &RpcRequest) -> RpcResponse {
     {
-                let data_url = param_str(&req.params, 0, "dataUrl").unwrap_or_default();
-                match clipboard::copy_png_to_clipboard(&data_url) {
+                let data_url = param_str_ref(&req.params, 0, "dataUrl").unwrap_or_default();
+                match clipboard::copy_png_to_clipboard(data_url) {
                     Ok(()) => RpcResponse::ok(&req.id, json!(true)),
                     Err(e) => RpcResponse::err(&req.id, e),
                 }
