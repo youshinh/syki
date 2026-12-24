@@ -749,4 +749,251 @@ function assertParityEverywhere(guardian, text, label) {
   assert.strictEqual(veGetValueCalls, 0, 'zero LineBuffer.getValue() calls across edit + sync');
 })();
 
+(function editorKeydownImeCompositionGuardCases() {
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+
+  function extractListenerBlock(src, marker) {
+    const start = src.indexOf(marker);
+    assert.ok(start !== -1, `Could not find ${marker} in app.js`);
+    const lineStart = src.lastIndexOf('\n', start) + 1;
+    const indent = src.slice(lineStart, start);
+    const closeMarker = `\n${indent}});`;
+    const end = src.indexOf(closeMarker, start);
+    assert.ok(end !== -1, `Could not find end of ${marker}`);
+    return src.slice(start, end + closeMarker.length);
+  }
+
+  const isImeComposingKeySrc = extractFunctionSource(appSrc, 'function isImeComposingKey(e)');
+  const primaryKeydownSrc = extractListenerBlock(
+    appSrc,
+    "editorEl.addEventListener('keydown', (e) => {\n    hideCursorAura(false);"
+  );
+  const secondaryKeydownSrc = extractListenerBlock(
+    appSrc,
+    "editorSecondary.addEventListener('keydown', (e) => {"
+  );
+
+  function makeMockEditor() {
+    const listeners = new Map();
+    return {
+      value: 'hello',
+      selectionStart: 5,
+      selectionEnd: 5,
+      addEventListener(type, fn) {
+        if (!listeners.has(type)) listeners.set(type, []);
+        listeners.get(type).push(fn);
+      },
+      dispatch(type, ev) {
+        for (const fn of (listeners.get(type) || [])) fn(ev);
+      },
+    };
+  }
+
+  function makeKeyEvent(overrides) {
+    const ev = Object.assign({
+      key: '',
+      code: '',
+      keyCode: 0,
+      isComposing: false,
+      shiftKey: false,
+      ctrlKey: false,
+      altKey: false,
+      metaKey: false,
+      defaultPrevented: false,
+      propagationStopped: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() { this.propagationStopped = true; },
+    }, overrides);
+    return ev;
+  }
+
+  const editorEl = makeMockEditor();
+  const editorSecondary = makeMockEditor();
+  const calls = {
+    hideCursorAura: 0,
+    undoRedo: 0,
+    smartKeydown: 0,
+    applyTabIndent: [],
+    acceptGhostSuggestion: 0,
+    acceptGhostWord: 0,
+  };
+  function resetCalls() {
+    calls.hideCursorAura = 0;
+    calls.undoRedo = 0;
+    calls.smartKeydown = 0;
+    calls.applyTabIndent = [];
+    calls.acceptGhostSuggestion = 0;
+    calls.acceptGhostWord = 0;
+  }
+
+  const ctx = vm.createContext({
+    window: {},
+    editorEl,
+    editorSecondary,
+    isComposing: false,
+    ghostSuggestion: null,
+    activeImeSuggestion: null,
+    ghostTargetCursor: 5,
+    hideCursorAura() { calls.hideCursorAura++; },
+    handleUndoRedoKeydown() { calls.undoRedo++; return false; },
+    handleEditorSmartKeydown() { calls.smartKeydown++; return false; },
+    applyTabIndent(ed, e) {
+      e.preventDefault();
+      calls.applyTabIndent.push(ed);
+    },
+    acceptGhostSuggestion() { calls.acceptGhostSuggestion++; return true; },
+    acceptGhostWord() { calls.acceptGhostWord++; return true; },
+  });
+
+  vm.runInContext(`${isImeComposingKeySrc}\n${primaryKeydownSrc}\n${secondaryKeydownSrc}`, ctx);
+
+  // --- 6 IME composition scenarios: must NOT intercept ---
+
+  // 1. Primary #editor: Tab with e.isComposing: true
+  resetCalls();
+  ctx.isComposing = false;
+  ctx.ghostSuggestion = 'world';
+  ctx.activeImeSuggestion = null;
+  let ev = makeKeyEvent({ key: 'Tab', code: 'Tab', keyCode: 9, isComposing: true });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, false, 'primary Tab during e.isComposing must not preventDefault');
+  assert.strictEqual(ev.propagationStopped, false, 'primary Tab during e.isComposing must not stopPropagation');
+  assert.strictEqual(calls.applyTabIndent.length, 0, 'primary Tab during e.isComposing must not indent');
+  assert.strictEqual(calls.acceptGhostSuggestion, 0, 'primary Tab during e.isComposing must not accept ghost');
+
+  // 2. Primary #editor: VK_PROCESSKEY Tab (key: 'Process', code: 'Tab', keyCode: 229, isComposing: false)
+  resetCalls();
+  ctx.isComposing = false;
+  ctx.ghostSuggestion = 'world';
+  ev = makeKeyEvent({ key: 'Process', code: 'Tab', keyCode: 229, isComposing: false });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, false, 'primary VK_PROCESSKEY Tab must not preventDefault');
+  assert.strictEqual(calls.applyTabIndent.length, 0, 'primary VK_PROCESSKEY Tab must not indent');
+  assert.strictEqual(calls.acceptGhostSuggestion, 0, 'primary VK_PROCESSKEY Tab must not accept ghost');
+
+  // 3. Primary #editor: Tab while module-level isComposing is true
+  resetCalls();
+  ctx.isComposing = true;
+  ctx.ghostSuggestion = null;
+  ctx.activeImeSuggestion = { text: 'hello' };
+  ev = makeKeyEvent({ key: 'Tab', code: 'Tab', keyCode: 9, isComposing: false });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, false, 'primary Tab during module isComposing must not preventDefault');
+  assert.strictEqual(calls.applyTabIndent.length, 0, 'primary Tab during module isComposing must not indent');
+  assert.strictEqual(calls.acceptGhostSuggestion, 0, 'primary Tab during module isComposing must not accept IME suggestion');
+
+  // 4. Primary #editor: ArrowRight during composition (e.isComposing / keyCode 229 / module isComposing)
+  for (const variant of [
+    { label: 'e.isComposing', isComposingFlag: false, event: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, isComposing: true } },
+    { label: 'VK_PROCESSKEY', isComposingFlag: false, event: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 229, isComposing: false } },
+    { label: 'module isComposing', isComposingFlag: true, event: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, isComposing: false } },
+  ]) {
+    resetCalls();
+    ctx.isComposing = variant.isComposingFlag;
+    ctx.ghostSuggestion = 'world';
+    ctx.activeImeSuggestion = { text: 'hello' };
+    ev = makeKeyEvent(variant.event);
+    editorEl.dispatch('keydown', ev);
+    assert.strictEqual(ev.defaultPrevented, false, `primary ArrowRight (${variant.label}) must not preventDefault`);
+    assert.strictEqual(calls.acceptGhostSuggestion, 0, `primary ArrowRight (${variant.label}) must not accept suggestion`);
+    assert.strictEqual(calls.acceptGhostWord, 0, `primary ArrowRight (${variant.label}) must not accept word`);
+  }
+
+  // 5. Primary #editor: Ctrl+ArrowRight during composition
+  for (const variant of [
+    { label: 'e.isComposing', isComposingFlag: false, event: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, ctrlKey: true, isComposing: true } },
+    { label: 'VK_PROCESSKEY', isComposingFlag: false, event: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 229, ctrlKey: true, isComposing: false } },
+    { label: 'module isComposing', isComposingFlag: true, event: { key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, ctrlKey: true, isComposing: false } },
+  ]) {
+    resetCalls();
+    ctx.isComposing = variant.isComposingFlag;
+    ctx.ghostSuggestion = 'world';
+    ctx.activeImeSuggestion = { text: 'hello' };
+    ev = makeKeyEvent(variant.event);
+    editorEl.dispatch('keydown', ev);
+    assert.strictEqual(ev.defaultPrevented, false, `primary Ctrl+ArrowRight (${variant.label}) must not preventDefault`);
+    assert.strictEqual(calls.acceptGhostWord, 0, `primary Ctrl+ArrowRight (${variant.label}) must not accept word`);
+    assert.strictEqual(calls.acceptGhostSuggestion, 0, `primary Ctrl+ArrowRight (${variant.label}) must not accept suggestion`);
+  }
+
+  // 6. Secondary #editor-secondary: Tab during e.isComposing, VK_PROCESSKEY, and module isComposing
+  for (const variant of [
+    { label: 'e.isComposing', isComposingFlag: false, event: { key: 'Tab', code: 'Tab', keyCode: 9, isComposing: true } },
+    { label: 'VK_PROCESSKEY', isComposingFlag: false, event: { key: 'Process', code: 'Tab', keyCode: 229, isComposing: false } },
+    { label: 'module isComposing', isComposingFlag: true, event: { key: 'Tab', code: 'Tab', keyCode: 9, isComposing: false } },
+  ]) {
+    resetCalls();
+    ctx.isComposing = variant.isComposingFlag;
+    ev = makeKeyEvent(variant.event);
+    editorSecondary.dispatch('keydown', ev);
+    assert.strictEqual(ev.defaultPrevented, false, `secondary Tab (${variant.label}) must not preventDefault`);
+    assert.strictEqual(calls.applyTabIndent.length, 0, `secondary Tab (${variant.label}) must not indent`);
+  }
+
+  // --- Non-composing controls: existing behavior preserved ---
+
+  // Primary non-composing Tab indents when no suggestion is active
+  resetCalls();
+  ctx.isComposing = false;
+  ctx.ghostSuggestion = null;
+  ctx.activeImeSuggestion = null;
+  ev = makeKeyEvent({ key: 'Tab', code: 'Tab', keyCode: 9 });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'non-composing primary Tab indents');
+  assert.deepStrictEqual(calls.applyTabIndent, [editorEl]);
+
+  // Secondary non-composing Tab indents
+  resetCalls();
+  ev = makeKeyEvent({ key: 'Tab', code: 'Tab', keyCode: 9 });
+  editorSecondary.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'non-composing secondary Tab indents');
+  assert.deepStrictEqual(calls.applyTabIndent, [editorSecondary]);
+
+  // Primary post-commit Tab accepts ghostSuggestion
+  resetCalls();
+  ctx.ghostSuggestion = 'world';
+  ctx.activeImeSuggestion = null;
+  ev = makeKeyEvent({ key: 'Tab', code: 'Tab', keyCode: 9 });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'post-commit Tab prevents default to accept ghostSuggestion');
+  assert.strictEqual(calls.acceptGhostSuggestion, 1);
+  assert.strictEqual(calls.applyTabIndent.length, 0);
+
+  // Primary post-commit Tab accepts activeImeSuggestion
+  resetCalls();
+  ctx.ghostSuggestion = null;
+  ctx.activeImeSuggestion = { text: 'hello' };
+  ev = makeKeyEvent({ key: 'Tab', code: 'Tab', keyCode: 9 });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'post-commit Tab prevents default to accept activeImeSuggestion');
+  assert.strictEqual(calls.acceptGhostSuggestion, 1);
+  assert.strictEqual(calls.applyTabIndent.length, 0);
+
+  // Primary post-commit ArrowRight accepts ghostSuggestion and activeImeSuggestion
+  resetCalls();
+  ctx.ghostSuggestion = 'world';
+  ctx.activeImeSuggestion = null;
+  ev = makeKeyEvent({ key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'post-commit ArrowRight accepts ghostSuggestion');
+  assert.strictEqual(calls.acceptGhostSuggestion, 1);
+
+  resetCalls();
+  ctx.ghostSuggestion = null;
+  ctx.activeImeSuggestion = { text: 'hello' };
+  ev = makeKeyEvent({ key: 'ArrowRight', code: 'ArrowRight', keyCode: 39 });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'post-commit ArrowRight accepts activeImeSuggestion');
+  assert.strictEqual(calls.acceptGhostSuggestion, 1);
+
+  // Primary post-commit Ctrl+ArrowRight accepts word
+  resetCalls();
+  ctx.ghostSuggestion = 'world';
+  ctx.activeImeSuggestion = null;
+  ev = makeKeyEvent({ key: 'ArrowRight', code: 'ArrowRight', keyCode: 39, ctrlKey: true });
+  editorEl.dispatch('keydown', ev);
+  assert.strictEqual(ev.defaultPrevented, true, 'post-commit Ctrl+ArrowRight accepts ghost word');
+  assert.strictEqual(calls.acceptGhostWord, 1);
+})();
+
 console.log('ime_guardian_test: all assertions passed');
