@@ -8612,7 +8612,6 @@
   function makeCliBarFade() { const m = _llmMod(); if (m) m.makeCliBarFade(); }
   function positionCliBar(ed) { const m = _llmMod(); if (m) m.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
-  const openCliFilterBar = openCommandBar;
   function resetCliFilterUI() { const m = _llmMod(); if (m) m.resetCliFilterUI(); }
   function closeCliFilterBar() { const m = _llmMod(); if (m) m.closeCliFilterBar(); }
   function borrowedApiKey(u, g) { const m = _llmMod(); return m ? m.borrowedApiKey(u, g) : ''; }
@@ -17554,11 +17553,6 @@
       getConfig: () => config,
       getSnapshot: () => openedConfigSnapshot,
       setSnapshot: (snap) => { openedConfigSnapshot = snap; },
-      consumeRefreshRequested: () => {
-        const requested = settingsRefreshRequested;
-        settingsRefreshRequested = false;
-        return requested;
-      },
       getElements: () => ({
         settingsModal: getSettingsModal(),
         contextMenu,
@@ -18526,16 +18520,12 @@
   // (Windows). On any other platform/preview, hide it instead of wiring buttons that would fail.
   const hasSendToBackend = !!(window.backend && window.backend.isSendToShortcutInstalled);
 
-  let openedConfigSnapshot = null, settingsRefreshRequested = false;
+  let openedConfigSnapshot = null;
   function _setMod() { return deferredHost && deferredHost.m.settings; }
   function refreshSendToStatus() { const m = _setMod(); return m ? m.refreshSendToStatus() : Promise.resolve(); }
   function updateApiKeyPlaceholders() { const m = _setMod(); if (m) m.updateApiKeyPlaceholders(); }
   function refreshGhostLocalUi(o) { const m = _setMod(); return m ? m.refreshGhostLocalUi(o) : Promise.resolve(); }
-  function bindGhostLocalButtons() { const m = _setMod(); if (m) m.bindGhostLocalButtons(); }
-  function renderLocalModelFeedbackError(...a) { const m = _setMod(); if (m) m.renderLocalModelFeedbackError(...a); }
-  function clearLocalModelFeedback(id) { const m = _setMod(); if (m) m.clearLocalModelFeedback(id); }
   function refreshDecisionLocalUi(o) { const m = _setMod(); return m ? m.refreshDecisionLocalUi(o) : Promise.resolve(); }
-  function bindDecisionLocalButtons() { const m = _setMod(); if (m) m.bindDecisionLocalButtons(); }
   async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod() ? _setMod().checkDiagramModelInstalled() : false; }
   function refreshLiteLocalUi(o) { const m = _setMod(); return m ? m.refreshLiteLocalUi(o) : Promise.resolve(); }
   function syncInlineDiagramToggleUi() { const m = _setMod(); if (m) m.syncInlineDiagramToggleUi(); }
@@ -18543,7 +18533,6 @@
   function bindInlineDiagramListeners() { const m = _setMod(); if (m) m.bindInlineDiagramListeners(); }
   function setInlineDiagramInstallUi(o) { const m = _setMod(); if (m) m.setInlineDiagramInstallUi(o); }
   function refreshDiagramLocalUi() { const m = _setMod(); return m ? m.refreshDiagramLocalUi() : Promise.resolve(); }
-  function bindLiteLocalButtons() { const m = _setMod(); if (m) m.bindLiteLocalButtons(); }
   async function openSettings(initialTab, options) {
     if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
     return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openSettings(initialTab, options);
@@ -20722,14 +20711,10 @@
     if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
     return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openAboutDialog();
   }
-  const openAboutModal = openAboutDialog;
-  function isHelpMenuOpen() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isHelpMenuOpen()); }
-  function closeHelpMenu(refocus) { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.closeHelpMenu(refocus); }
   async function openHelpMenu() {
     if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
     return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openHelpMenu();
   }
-  const toggleHelpMenu = openHelpMenu;
   if (btnHelp) btnHelp.onclick = () => { openHelpMenu(); };
   // Text in the editor has LF line endings (a textarea hands back LF whatever it was given).
   const lfText = function (text) {
@@ -21005,26 +20990,26 @@
   // Narrow internal host-context bridge for deferred non-boot modules in /__boot_deferred.js.
   const _gs = (get, set) => ({ get, set, enumerable: true, configurable: true });
   const deferredHostState = Object.defineProperties({}, {
-    tabs: _gs(() => tabs, (v) => { tabs = v; }),
-    activeTabId: _gs(() => activeTabId, (v) => { activeTabId = v; }),
-    isPreviewMode: _gs(() => isPreviewMode, (v) => { isPreviewMode = v; }),
-    ghostSuggestion: _gs(() => ghostSuggestion, (v) => { ghostSuggestion = v; }),
+    tabs: _gs(() => tabs),
+    activeTabId: _gs(() => activeTabId),
+    isPreviewMode: _gs(() => isPreviewMode),
+    ghostSuggestion: _gs(() => ghostSuggestion),
     cachedLineCount: _gs(() => cachedLineCount, (v) => { cachedLineCount = v; }),
-    config: _gs(() => config, (v) => { config = v; }),
-    isSplitMode: _gs(() => isSplitMode, (v) => { isSplitMode = v; }),
+    config: _gs(() => config),
+    isSplitMode: _gs(() => isSplitMode),
     activePane: _gs(() => activePane, (v) => { activePane = v; }),
-    secondaryTabId: _gs(() => secondaryTabId, (v) => { secondaryTabId = v; }),
-    secondaryViewMode: _gs(() => secondaryViewMode, (v) => { secondaryViewMode = v; }),
-    secondaryLineNumbers: _gs(() => secondaryLineNumbers, (v) => { secondaryLineNumbers = v; }),
-    editorSecondary: _gs(() => editorSecondary, (v) => { editorSecondary = v; }),
-    agentBridge: _gs(() => agentBridge, (v) => { agentBridge = v; }),
+    secondaryTabId: _gs(() => secondaryTabId),
+    secondaryViewMode: _gs(() => secondaryViewMode),
+    secondaryLineNumbers: _gs(() => secondaryLineNumbers),
+    editorSecondary: _gs(() => editorSecondary),
+    agentBridge: _gs(() => agentBridge),
     mermaidAppliedTone: _gs(() => mermaidAppliedTone, (v) => { mermaidAppliedTone = v; }),
     suppressAutoHistoryDepth: _gs(() => suppressAutoHistoryDepth, (v) => { suppressAutoHistoryDepth = v; }),
-    printPanelOpen: _gs(() => printPanelOpen, (v) => { printPanelOpen = v; }),
+    printPanelOpen: _gs(() => printPanelOpen),
     rpcPrintBusy: _gs(() => rpcPrintBusy, (v) => { rpcPrintBusy = v; }),
-    currentFontSize: _gs(() => currentFontSize, (v) => { currentFontSize = v; }),
-    platformCapabilities: _gs(() => platformCapabilities, (v) => { platformCapabilities = v; }),
-    hasPersistedImeGuardianSetting: _gs(() => hasPersistedImeGuardianSetting, (v) => { hasPersistedImeGuardianSetting = v; }),
+    currentFontSize: _gs(() => currentFontSize),
+    platformCapabilities: _gs(() => platformCapabilities),
+    hasPersistedImeGuardianSetting: _gs(() => hasPersistedImeGuardianSetting),
     appearancePreviewing: _gs(() => appearancePreviewing, (v) => { appearancePreviewing = v; }),
     shortcutsTableDirty: _gs(() => shortcutsTableDirty, (v) => { shortcutsTableDirty = v; }),
     helpMenu: _gs(() => helpMenu, (v) => { helpMenu = v; }),
@@ -21035,14 +21020,14 @@
     btnHelpMenuShortcuts: _gs(() => btnHelpMenuShortcuts, (v) => { btnHelpMenuShortcuts = v; }),
     btnHelpMenuAbout: _gs(() => btnHelpMenuAbout, (v) => { btnHelpMenuAbout = v; }),
     diagramModelInstalled: _gs(() => diagramModelInstalled, (v) => { diagramModelInstalled = v; }),
-    barVoice: _gs(() => barVoice, (v) => { barVoice = v; }),
+    barVoice: _gs(() => barVoice),
     aiChoiceDismissedForSession: _gs(() => aiChoiceDismissedForSession, (v) => { aiChoiceDismissedForSession = v; }),
-    settingsModalController: _gs(() => settingsModalController, (v) => { settingsModalController = v; }),
+    settingsModalController: _gs(() => settingsModalController),
     activeRecordingAction: _gs(() => activeRecordingAction, (v) => { activeRecordingAction = v; }),
-    openedConfigSnapshot: _gs(() => openedConfigSnapshot, (v) => { openedConfigSnapshot = v; }),
-    pendingLLMRequests: _gs(() => pendingLLMRequests, (v) => { pendingLLMRequests = v; }),
-    llmRequestTimers: _gs(() => llmRequestTimers, (v) => { llmRequestTimers = v; }),
-    findReplaceBar: _gs(() => findReplaceBar, (v) => { findReplaceBar = v; }),
+    openedConfigSnapshot: _gs(() => openedConfigSnapshot),
+    pendingLLMRequests: _gs(() => pendingLLMRequests),
+    llmRequestTimers: _gs(() => llmRequestTimers),
+    findReplaceBar: _gs(() => findReplaceBar),
     inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
     inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
     btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
@@ -21097,7 +21082,6 @@
     isAiCliMode: _gs(() => isAiCliMode, (v) => { isAiCliMode = v; }),
     cliBadgeVerdict: _gs(() => cliBadgeVerdict, (v) => { cliBadgeVerdict = v; }),
     cliBarFade: _gs(() => cliBarFade, (v) => { cliBarFade = v; }),
-    settingsRefreshRequested: _gs(() => settingsRefreshRequested, (v) => { settingsRefreshRequested = v; }),
     liteModelInstalled: _gs(() => liteModelInstalled, (v) => { liteModelInstalled = v; }),
     diagramDownloadPct: _gs(() => diagramDownloadPct, (v) => { diagramDownloadPct = v; }),
     diagramInstallReqId: _gs(() => diagramInstallReqId, (v) => { diagramInstallReqId = v; }),
@@ -21112,37 +21096,44 @@
       deferredHost.m[name] = mod || {};
       return deferredHost.m[name];
     },
-    previewPane, editorEl, lineNumbersEl, statEncoding, setPrintButtonsDisabled,
-    t, lfText, loadScript, ensureDeferredBootScripts, ensureFeature, ensureModalHydrated,
-    getMermaidStyleOpts, applyMermaidTone, syncTabContent, recordAtomicTabEdit,
-    mutateEditorRange, execInsertTextExact, restoreEditorUserContext, deriveTitleFromContent,
-    createTab, showTab, updatePaneFocusClasses, selectTab, closeTab, removeTab,
-    getTab, getActiveEditor, getTabOverflow, syncSecondaryTitle, renderTabs,
-    updateLineNumbers, updateStatusBar, flushPreviewMountIfPending, togglePreview,
-    openSplitEditor, openPreviewToSide, closeSecondaryPane, toggleSplitMode,
-    updateSecondaryLineNumbers, renderPreview, renderSecondaryPreview, expandPreviewForPrint,
-    syncGhostScroll, clearGhostText, getTabText, armAutoSave, showMessage, onEditorInput,
-    toggleZenMode, isFullscreenNow, overlayInsets, editorForTab, openQuickPick,
-    getCharPixelTop, revealCaretInHugeNote, openFindBar, ensureSearchWorkbench,
-    openSettings, saveSessionDebounced, openAboutDialog, findTabByPath, adoptDiskText,
-    rememberDiskText, releasePathFromOtherTabs, sameTextIgnoringEol, getTabIdForEditor, getNoteDir,
-    DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts,
-    btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend,
-    textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, redrawAllMermaidPreviews,
-    invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showStartupNotice,
-    renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced,
-    copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels,
-    countMatchingShortcuts, renderShortcutsTable, refreshSendToStatus, refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError,
-    clearLocalModelFeedback, refreshDecisionLocalUi, bindDecisionLocalButtons, refreshLiteLocalUi, syncInlineDiagramToggleUi, refreshDiagramLocalUi, bindLiteLocalButtons,
-    quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce,
-    LLM_REQUEST_TIMEOUT_MS, btnAgentSide, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS,
-    assetExtForMime, genReqId, reopenCliFilterAfterError, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel,
-    holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, selectSecondaryTab, getActiveTab,
-    getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
-    convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
-    mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-    syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    DEFAULT_SHORTCUTS, LLM_REQUEST_TIMEOUT_MS, TEXT_PROVIDER_PRESETS,
+    adoptDiskText, aiChoiceNeeded, appearanceSignature, applyAnchorReplacement, applyAppearance,
+    applyLanguage, applyMermaidTone, applyTabBarTop, applyTabDock, applyTheme, armAutoSave,
+    assetExtForMime, bindInlineDiagramListeners, bindPluginsHubToolbarOnce, borrowedApiKey,
+    btnAgentSide, btnHeaderOverflow, btnHelp, checkDiagramModelInstalled, clampNumber,
+    clearGhostText, clearShortcutParseCache, closeFindBar, closeSecondaryPane, closeTab,
+    commitSykiLiteConfig, convertBlobToBase64, copyTextToClipboard, countMatchingShortcuts,
+    createTab, deriveTitleFromContent, dockPanelBar, editorEl, editorForTab, ensureAgentController,
+    ensureDeferredBootScripts, ensureFeature, ensureModalHydrated, ensureSearchWorkbench,
+    ensureSettingsModal, execInsertTextExact, expandPreviewForPrint, findTabByPath, flashGhostDiff,
+    flushPreviewMountIfPending, formatStructuredBackendError, genReqId, generateImageFromMermaid,
+    getActiveEditor, getActivePaneTarget, getActivePiiMaskConfig, getActiveTab, getBtnForgetCloudConsent,
+    getBtnLayoutReset, getBtnResetShortcuts, getCharPixelTop, getFormattedDateTime,
+    getLayoutContextHostEl, getLayoutToolbarHostEl, getMermaidStyleOpts, getNoteDir,
+    getPaneShortcuts, getSettingsModal, getTab, getTabBtnGeneral, getTabBtnMedia, getTabBtnModel,
+    getTabBtnShortcuts, getTabBtnTools, getTabIdForEditor, getTabOverflow, getTabText, goErr,
+    hasSendToBackend, helpUpdateBadge, hideCursorAura, holdsWaitingAnchor, insertTextWithUndo,
+    invalidateLocalAiCapabilitiesCache, isAskBarOpen, isCloudEndpoint, isFullscreenNow, isImeComposingKey,
+    isLlmConfigured, isNewerVersion, lfText, lineNumbersEl, loadScript, mirrorEditorText,
+    mutateEditorRange, onEditorInput, openAboutDialog, openAgentPane, openFindBar,
+    openInlinePromptBar, openPreviewToSide, openQuickPick, openSettings, openSplitEditor,
+    openWelcomeNoteTab, overlayInsets, previewPane, queryDecisionModel, quickCaptureShortcutOf,
+    recordAtomicTabEdit, redrawAllMermaidPreviews, refreshDiagramLocalUi, refreshLiteLocalUi,
+    refreshStatusAI, releasePathFromOtherTabs, rememberDiskText, removeTab, renderAutosaveStatus,
+    renderCloudConsentRow, renderImeStatus, renderLayoutEditors, renderPreview,
+    renderSecondaryPreview, renderShortcutsTable, renderTabs, reopenCliFilterAfterError,
+    restoreEditorUserContext, revealCaretInHugeNote, sameTextIgnoringEol, savePersistentConfig,
+    saveSessionDebounced, selectTab, setAiSetupIntentUi, setInlineLiteInstallUi,
+    setInlinePromptChoiceState, setInlinePromptSetupState, setPredictStatus,
+    setPrintButtonsDisabled, showMessage, showStartupNotice, showTab, statEncoding,
+    statLlmIndicator, statLlmText, switchSettingsTab, syncCloudQuickPickChips, syncGhostScroll,
+    syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi,
+    syncInlinePromptDiagramState, syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t,
+    tabUndoHistory, textToList, togglePreview, toggleSplitMode, toggleZenMode,
+    triggerCursorAuraDebounced, uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus,
+    updateAskDestination, updateCheckAtStartup, updateLineNumbers, updatePaneFocusClasses,
+    updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels, updateStatusBar,
+    withNativeDialog,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;

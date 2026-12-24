@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, updateCheckAtStartup, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
     } = H;
 
   async function refreshSendToStatus() {
@@ -241,14 +241,6 @@
     const c = ensureGhostController();
     return c ? c.refresh(opts) : Promise.resolve();
   }
-  function startGhostInstall() {
-    const c = ensureGhostController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemoveGhost() {
-    const c = ensureGhostController();
-    return c ? c.remove() : Promise.resolve();
-  }
   function bindGhostLocalButtons() {
     const c = ensureGhostController();
     if (c) c.bindButtons();
@@ -312,14 +304,6 @@
   function refreshDecisionLocalUi(opts) {
     const c = ensureDecisionController();
     return c ? c.refresh(opts) : Promise.resolve();
-  }
-  function startDecisionInstall() {
-    const c = ensureDecisionController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemoveDecision() {
-    const c = ensureDecisionController();
-    return c ? c.remove() : Promise.resolve();
   }
   function bindDecisionLocalButtons() {
     const c = ensureDecisionController();
@@ -527,14 +511,6 @@
   function refreshLiteLocalUi(opts) {
     const c = ensureLiteController();
     return c ? c.refresh(opts) : Promise.resolve();
-  }
-  function startLiteInstallFromSettings() {
-    const c = ensureLiteController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemoveLite() {
-    const c = ensureLiteController();
-    return c ? c.remove() : Promise.resolve();
   }
 
   let diagramController = null;
@@ -964,16 +940,6 @@
     }
   }
 
-  function startDiagramInstallFromSettings() {
-    const c = ensureDiagramController();
-    return c ? c.startInstall({ fromAskBar: false }) : Promise.resolve();
-  }
-
-  function executeRemoveDiagram() {
-    const c = ensureDiagramController();
-    return c ? c.remove() : Promise.resolve();
-  }
-
   function bindLiteLocalButtons() {
     const lite = ensureLiteController();
     if (lite) lite.bindButtons();
@@ -1373,14 +1339,6 @@
     return piiFilterController;
   }
 
-  function startPiiFilterInstall() {
-    const c = ensurePiiFilterController();
-    return c ? c.startInstall() : Promise.resolve();
-  }
-  function executeRemovePiiFilter() {
-    const c = ensurePiiFilterController();
-    return c ? c.remove() : Promise.resolve();
-  }
   function refreshPiiFilterLocalUi(opts) {
     const c = ensurePiiFilterController();
     return c ? c.refresh(opts) : Promise.resolve();
@@ -2523,10 +2481,6 @@
   let updateNoticeQueuedFor = ''; // the version whose "newer version" notice is on screen or waiting its turn (see showStartupNotice)
   let appVersionCache = '';
 
-  function updateCheckAtStartup() {
-    return !(S.config.general && S.config.general.checkUpdates === false);
-  }
-
   async function appVersionString() {
     let currentVersion = '2.0.14';
     if (window.backend && typeof window.backend.getAppVersion === 'function') {
@@ -2871,17 +2825,14 @@
       syncTextProviderSelect,
       showAppearanceControls,
       isAppearanceDirty,
-      updateCheckAtStartup,
       checkForAppUpdates,
       openAboutDialog,
       openHelpMenu,
-      closeHelpMenu,
-      isHelpMenuOpen,
       refreshSendToStatus, updateApiKeyPlaceholders,
-      refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError, clearLocalModelFeedback,
-      refreshDecisionLocalUi, bindDecisionLocalButtons, checkDiagramModelInstalled, refreshLiteLocalUi,
+      refreshGhostLocalUi,
+      refreshDecisionLocalUi, checkDiagramModelInstalled, refreshLiteLocalUi,
       syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi, bindLiteLocalButtons,
+      setInlineDiagramInstallUi, reopenAskBarForDownload, refreshDiagramLocalUi,
     };
   }
 

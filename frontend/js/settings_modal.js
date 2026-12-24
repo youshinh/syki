@@ -533,10 +533,9 @@
       } = els;
 
       if (contextMenu) contextMenu.classList.add('hidden');
-      const refreshRequested = deps.consumeRefreshRequested ? deps.consumeRefreshRequested() : false;
       // A second open of a dialog that is already up (Ctrl+, again, the gear button) only brings the focus back: reading every field
       // from the config again would wipe what was typed, and the new snapshot would make Cancel keep a language or theme tried since.
-      if (settingsModal && !settingsModal.classList.contains('hidden') && !refreshRequested) {
+      if (settingsModal && !settingsModal.classList.contains('hidden')) {
         if (!settingsModal.contains(doc.activeElement)) focusActiveTab();
         return;
       }
