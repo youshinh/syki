@@ -99,59 +99,76 @@ pub(super) fn exchange_ipc_line<S: Read + Write>(
     env: &IpcEnvelope,
 ) -> Result<IpcReply, String> {
     let payload = serialize_ipc_envelope(env)?;
-    stream
+    let write_res = stream
         .write_all(payload.as_bytes())
-        .and_then(|_| stream.flush())
-        .map_err(|e| {
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) {
-                format!("ipc write timed out: {e}")
-            } else {
-                format!("ipc write failed: {e}")
-            }
-        })?;
+        .and_then(|_| stream.flush());
 
     let limited = stream.take(MAX_IPC_LINE_BYTES as u64);
     let mut reader = BufReader::new(limited);
     let mut line = String::new();
-    reader.read_line(&mut line).map_err(|e| {
-        if matches!(
-            e.kind(),
-            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-        ) {
-            format!("ipc read timed out: {e}")
-        } else {
-            format!("ipc read failed: {e}")
+    match write_res {
+        Ok(()) => {
+            reader.read_line(&mut line).map_err(|e| {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
+                    format!("ipc read timed out: {e}")
+                } else {
+                    format!("ipc read failed: {e}")
+                }
+            })?;
         }
-    })?;
+        Err(write_err) => {
+            // If the server rejected an oversized frame early and wrote an error reply before
+            // closing the pipe/socket, surface that reply rather than masking it with BrokenPipe.
+            if reader.read_line(&mut line).is_ok() && !line.trim().is_empty() {
+                if let Ok(reply) = parse_ipc_reply(&line) {
+                    return Ok(reply);
+                }
+            }
+            if matches!(
+                write_err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return Err(format!("ipc write timed out: {write_err}"));
+            }
+            return Err(format!("ipc write failed: {write_err}"));
+        }
+    }
     parse_ipc_reply(&line)
 }
 
-/// Handles a single accepted IPC connection: reads up to [`MAX_IPC_LINE_BYTES`], parses
-/// [`IpcEnvelope`], validates `req.auth` against `expected_token`, invokes `handler`,
-/// and writes back the newline-delimited [`IpcReply`].
+/// Handles a single accepted IPC connection: reads up to [`MAX_IPC_LINE_BYTES`] + 1 bytes,
+/// rejects oversized frames with an explicit error, parses [`IpcEnvelope`], validates `req.auth`
+/// against `expected_token`, invokes `handler`, and writes back the newline-delimited [`IpcReply`].
 #[cfg(feature = "full")]
 pub(super) fn handle_ipc_connection<S, F>(stream: &mut S, expected_token: &str, handler: F)
 where
     S: Read + Write,
     F: FnOnce(IpcEnvelope) -> IpcReply,
 {
-    let mut limited = (&mut *stream).take(MAX_IPC_LINE_BYTES as u64);
+    let mut limited = (&mut *stream).take((MAX_IPC_LINE_BYTES + 1) as u64);
     let mut reader = BufReader::new(&mut limited);
-    let mut line = String::new();
-    let reply = match reader.read_line(&mut line) {
+    let mut raw_line = Vec::new();
+    let reply = match reader.read_until(b'\n', &mut raw_line) {
         Ok(0) => None,
-        Ok(_) => match serde_json::from_str::<IpcEnvelope>(line.trim()) {
-            Ok(req) => {
-                if !constant_time_eq(req.auth.as_bytes(), expected_token.as_bytes()) {
-                    Some(IpcReply::err(req.id, "unauthorized: invalid ipc token"))
-                } else {
-                    Some(handler(req))
+        Ok(_) if raw_line.len() > MAX_IPC_LINE_BYTES => Some(IpcReply::err(
+            "",
+            format!("ipc request frame too large: exceeds {MAX_IPC_LINE_BYTES} byte limit"),
+        )),
+        Ok(_) => match std::str::from_utf8(&raw_line) {
+            Ok(line) => match serde_json::from_str::<IpcEnvelope>(line.trim()) {
+                Ok(req) => {
+                    if !constant_time_eq(req.auth.as_bytes(), expected_token.as_bytes()) {
+                        Some(IpcReply::err(req.id, "unauthorized: invalid ipc token"))
+                    } else {
+                        Some(handler(req))
+                    }
                 }
-            }
-            Err(e) => Some(IpcReply::err("", format!("invalid ipc json: {e}"))),
+                Err(e) => Some(IpcReply::err("", format!("invalid ipc json: {e}"))),
+            },
+            Err(e) => Some(IpcReply::err("", format!("ipc read error: {e}"))),
         },
         Err(e) => Some(IpcReply::err("", format!("ipc read error: {e}"))),
     };

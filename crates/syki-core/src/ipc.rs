@@ -28,24 +28,22 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 #[cfg(windows)]
-use windows::core::HSTRING;
-#[cfg(all(windows, feature = "full"))]
-use windows::core::PWSTR;
+use windows::core::{HSTRING, PWSTR};
 #[cfg(windows)]
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING,
-    ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
-    WIN32_ERROR,
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+    ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, HANDLE, HLOCAL,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 #[cfg(all(windows, feature = "full"))]
-use windows::Win32::Foundation::{LocalFree, ERROR_PIPE_CONNECTED, HLOCAL, INVALID_HANDLE_VALUE};
-#[cfg(all(windows, feature = "full"))]
+use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
+#[cfg(windows)]
 use windows::Win32::Security::Authorization::{
     ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 #[cfg(all(windows, feature = "full"))]
 use windows::Win32::Security::Cryptography::{BCryptGenRandom, BCRYPT_USE_SYSTEM_PREFERRED_RNG};
-#[cfg(all(windows, feature = "full"))]
+#[cfg(windows)]
 use windows::Win32::Security::{
     GetTokenInformation, TokenUser, PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_QUERY,
     TOKEN_USER,
@@ -76,9 +74,15 @@ use crate::rpc::RuntimeEnv;
 
 #[path = "ipc_common.rs"]
 mod common;
+#[path = "ipc_payload.rs"]
+mod payload;
 
 #[cfg(feature = "full")]
 pub use common::{constant_time_eq, save_ipc_session};
+pub use payload::{
+    cleanup_stale_ipc_payloads, payload_dir_path, take_ipc_payload_file, write_ipc_payload_file,
+    IpcPayloadFileGuard, IPC_INLINE_PAYLOAD_LIMIT_BYTES,
+};
 
 #[cfg(unix)]
 #[path = "ipc_unix.rs"]
@@ -124,6 +128,8 @@ pub struct IpcEnvelope {
     pub content: String,
     #[serde(default)]
     pub path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub payload_path: String,
     #[serde(default)]
     pub cwd: String,
     #[serde(default)]
@@ -182,14 +188,23 @@ pub fn generate_token() -> String {
     common::encode_token_hex(&buf)
 }
 
-#[cfg(all(windows, feature = "full"))]
+#[cfg(windows)]
 pub struct CurrentUserPipeSecurity {
     sd: PSECURITY_DESCRIPTOR,
 }
 
-#[cfg(all(windows, feature = "full"))]
+#[cfg(windows)]
 impl CurrentUserPipeSecurity {
+    #[cfg(feature = "full")]
     pub fn new() -> Result<Self, String> {
+        Self::from_sid_sddl(|sid| format!("D:(A;;GA;;;{sid})"))
+    }
+
+    pub fn new_private_dir() -> Result<Self, String> {
+        Self::from_sid_sddl(|sid| format!("D:P(A;OICI;GA;;;{sid})"))
+    }
+
+    fn from_sid_sddl(build_sddl: impl FnOnce(&str) -> String) -> Result<Self, String> {
         unsafe {
             let mut token = HANDLE::default();
             OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)
@@ -217,7 +232,7 @@ impl CurrentUserPipeSecurity {
                 return Err("empty current user SID".to_string());
             }
 
-            let sddl = HSTRING::from(format!("D:(A;;GA;;;{sid})"));
+            let sddl = HSTRING::from(build_sddl(&sid));
             let mut sd = PSECURITY_DESCRIPTOR::default();
             ConvertStringSecurityDescriptorToSecurityDescriptorW(
                 &sddl,
@@ -241,7 +256,7 @@ impl CurrentUserPipeSecurity {
     }
 }
 
-#[cfg(all(windows, feature = "full"))]
+#[cfg(windows)]
 impl Drop for CurrentUserPipeSecurity {
     fn drop(&mut self) {
         if !self.sd.0.is_null() {
@@ -253,7 +268,7 @@ impl Drop for CurrentUserPipeSecurity {
     }
 }
 
-#[cfg(all(windows, feature = "full"))]
+#[cfg(windows)]
 unsafe impl Send for CurrentUserPipeSecurity {}
 
 pub fn load_ipc_session(path: &Path) -> std::io::Result<IpcSession> {
@@ -711,6 +726,7 @@ impl IpcPipeServer {
         F: Fn(IpcEnvelope) -> IpcReply + Send + Sync + 'static,
     {
         let pipe_name = pipe_name_for(env);
+        let _ = cleanup_stale_ipc_payloads(env);
         let session_path = session_file_path(env);
         let token = generate_token();
         let session = IpcSession {
@@ -890,6 +906,7 @@ pub fn make_auth_envelope(
         params,
         content: String::new(),
         path: String::new(),
+        payload_path: String::new(),
         cwd: std::env::current_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -912,6 +929,7 @@ pub fn build_plugin_rpc_envelope(
         params,
         content: String::new(),
         path: String::new(),
+        payload_path: String::new(),
         cwd: std::env::current_dir()
             .map(|p| p.to_string_lossy().into_owned())
             .unwrap_or_default(),
@@ -1123,6 +1141,117 @@ mod tests {
         assert!(!visible_env.headless);
     }
 
+    #[cfg(feature = "full")]
+    #[test]
+    fn oversized_inline_ipc_frame_returns_explicit_frame_too_large_error() {
+        let (dir, env) = temp_env("oversized-frame");
+        let mut server = IpcPipeServer::start(&env, |req| IpcReply::ok(req.id, json!({})))
+            .expect("start ipc server");
+
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(40));
+
+        let session = load_ipc_session(&session_file_path(&env)).expect("load session");
+        let mut req = make_auth_envelope(&session, "pipe", "scrap.append", json!({}));
+        req.content = "x".repeat(MAX_IPC_LINE_BYTES + 1024);
+
+        let reply =
+            send_ipc_request(&session.pipe_name, &req).expect("server should reply with error");
+        assert!(!reply.ok);
+        let err = reply.error.unwrap_or_default();
+        assert!(
+            err.contains("frame too large"),
+            "expected explicit frame-size error instead of invalid ipc json, got: {err}"
+        );
+        assert!(
+            !err.contains("invalid ipc json"),
+            "oversized frame must not be reported as invalid ipc json: {err}"
+        );
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn ipc_server_startup_cleans_stale_payloads_and_roundtrips_10mib_and_100mib_escaped_payloads() {
+        let (dir, env) = temp_env("large-payload");
+        let stale = write_ipc_payload_file(&env, "leftover-from-crash").expect("write stale");
+        assert!(stale.is_file());
+
+        let env_for_handler = env.clone();
+        let mut server = IpcPipeServer::start(&env, move |req| {
+            let text = if !req.payload_path.is_empty() {
+                match take_ipc_payload_file(&env_for_handler, &req.payload_path) {
+                    Ok(t) => t,
+                    Err(e) => return IpcReply::err(req.id, e),
+                }
+            } else {
+                req.content
+            };
+            IpcReply::ok(
+                req.id,
+                json!({
+                    "method": req.method,
+                    "len": text.len(),
+                    "starts": &text[..text.len().min(8)],
+                }),
+            )
+        })
+        .expect("start ipc server");
+
+        assert!(
+            !stale.exists(),
+            "IpcPipeServer::start must clean up stale payload files"
+        );
+
+        #[cfg(windows)]
+        std::thread::sleep(Duration::from_millis(40));
+
+        let session = load_ipc_session(&session_file_path(&env)).expect("load session");
+
+        // 10 MiB heavily JSON-escapable payload (quotes, backslashes, newlines, tabs, control chars)
+        // would expand well past MAX_IPC_LINE_BYTES (12 MiB) if sent inline.
+        let chunk = "\"\\\n\t\x01abc"; // 8 bytes
+        let payload_10m = chunk.repeat((10 * 1024 * 1024) / chunk.len());
+        assert_eq!(payload_10m.len(), 10 * 1024 * 1024);
+
+        for method in ["scrap.append", "buffer.set", "buffer.append"] {
+            let guard = IpcPayloadFileGuard::write(&env, &payload_10m).expect("write 10m");
+            let file_path = guard.path().to_path_buf();
+            let mut req = make_auth_envelope(&session, "", method, json!({ "args": [""] }));
+            req.payload_path = guard.path_string();
+            let reply = send_ipc_request(&session.pipe_name, &req).expect("send 10m");
+            assert!(reply.ok, "{method} 10 MiB failed: {:?}", reply.error);
+            let res = reply.result.unwrap();
+            assert_eq!(res["len"], 10 * 1024 * 1024);
+            assert_eq!(res["starts"], chunk);
+            assert!(
+                !file_path.exists(),
+                "GUI handler must delete payload file after reading"
+            );
+            drop(guard);
+        }
+
+        // 100 MiB heavily JSON-escapable payload (configured maxPipeSizeMB = 100 cap).
+        let payload_100m = chunk.repeat((100 * 1024 * 1024) / chunk.len());
+        assert_eq!(payload_100m.len(), 100 * 1024 * 1024);
+        let guard_100m = IpcPayloadFileGuard::write(&env, &payload_100m).expect("write 100m");
+        let file_path_100m = guard_100m.path().to_path_buf();
+        let mut req_100m = make_auth_envelope(&session, "pipe", "scrap.append", json!({}));
+        req_100m.payload_path = guard_100m.path_string();
+        let reply_100m = send_ipc_request(&session.pipe_name, &req_100m).expect("send 100m");
+        assert!(reply_100m.ok, "100 MiB failed: {:?}", reply_100m.error);
+        assert_eq!(reply_100m.result.unwrap()["len"], 100 * 1024 * 1024);
+        assert!(
+            !file_path_100m.exists(),
+            "100 MiB payload file must be deleted after processing"
+        );
+        drop(guard_100m);
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(dir);
+
     #[test]
     fn exchange_ipc_line_surfaces_explicit_timeout_error() {
         struct TimedOutReadStream;
@@ -1313,6 +1442,7 @@ mod windows_tests {
                     params: json!({ "seq": worker }),
                     content: String::new(),
                     path: String::new(),
+                    payload_path: String::new(),
                     cwd: String::new(),
                     headless: true,
                 };
