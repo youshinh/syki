@@ -1027,6 +1027,217 @@ function withMeasureCanvas(env, ctx, fn) {
   assert.equal(sandbox.undoCalls.length, 2);
 }
 
+// 5h-4. Programmatic applyTransaction / host.setRangeText and host mousedown abort active IME composition
+{
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  env.flushRaf();
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  const resetEvents = [];
+  let bubbledCompEnd = 0;
+  ed.addEventListener('compositionreset', () => {
+    resetEvents.push({
+      veComposing: ve.isComposing,
+      hostComposing: ed.isComposing,
+      value: ed.value,
+      inputVal: inputEl.value,
+      selStart: ed.selectionStart,
+      selEnd: ed.selectionEnd
+    });
+  });
+  ed.addEventListener('compositionend', () => { bubbledCompEnd++; });
+
+  // (a) applyTransaction (e.g., split-view mirrorEditorText with selectMode: 'preserve') during active IME composition
+  ed.value = 'alpha beta';
+  ed.setSelectionRange(10, 10);
+  ed.focus();
+  env.flushRaf();
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'alpha betaにほん';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'にほん' }));
+  assert.equal(ve._isComposing, true);
+  assert.equal(ve._compStart, 10);
+  assert.equal(ve._compEnd, 10);
+
+  // Prefix edit shifts document offsets while composing
+  ed.applyTransaction(0, 0, 'PREFIX ', { selectMode: 'preserve', dispatchInput: false });
+  assert.equal(ve._isComposing, false, 'applyTransaction must reset _isComposing');
+  assert.equal(ed.isComposing, false);
+  assert.equal(ve._compStart, 0, 'applyTransaction must clear _compStart');
+  assert.equal(ve._compEnd, 0, 'applyTransaction must clear _compEnd');
+  assert.equal(ve._compText, '', 'applyTransaction must clear _compText');
+  assert.equal(ed.value, 'PREFIX alpha beta');
+  assert.equal(ed.selectionStart, 17, 'selectMode preserve must map selection across prefix edit');
+  assert.equal(ed.selectionEnd, 17);
+  assert.equal(inputEl.value, 'PREFIX alpha beta', 'inputEl.value must resync to updated buffer after applyTransaction');
+  assert.equal(resetEvents.length, 1, 'applyTransaction during active composition must emit compositionreset once');
+  assert.deepEqual(resetEvents[0], {
+    veComposing: false,
+    hostComposing: false,
+    value: 'PREFIX alpha beta',
+    inputVal: 'PREFIX alpha beta',
+    selStart: 17,
+    selEnd: 17
+  });
+
+  // Late compositionend must be ignored instead of splicing at stale offset 10
+  inputEl.value = 'PREFIX alpha beta日本';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本' }));
+  assert.equal(ed.value, 'PREFIX alpha beta', 'Late compositionend after applyTransaction must not corrupt buffer');
+  assert.equal(ed.selectionStart, 17);
+  assert.equal(inputEl.value, 'PREFIX alpha beta');
+  assert.equal(bubbledCompEnd, 0, 'Late compositionend after applyTransaction must not bubble');
+  assert.equal(resetEvents.length, 1);
+
+  // Subsequent typing works cleanly after applyTransaction reset
+  insertIntoInputEl(inputEl, '!');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, isComposing: false, inputType: 'insertText', data: '!' }));
+  assert.equal(ed.value, 'PREFIX alpha beta!');
+
+  // (b) host.setRangeText during active IME composition
+  ed.value = 'hello world';
+  ed.setSelectionRange(11, 11);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'hello worldかな';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'かな' }));
+  assert.equal(ve._isComposing, true);
+
+  ed.setRangeText('NEW ', 0, 0, 'preserve');
+  assert.equal(ve._isComposing, false, 'host.setRangeText must reset _isComposing');
+  assert.equal(ed.value, 'NEW hello world');
+  assert.equal(ed.selectionStart, 15);
+  assert.equal(inputEl.value, 'NEW hello world', 'inputEl.value must resync after host.setRangeText');
+  assert.equal(resetEvents.length, 2, 'host.setRangeText during active composition must emit compositionreset');
+
+  inputEl.value = 'NEW hello world仮名';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '仮名' }));
+  assert.equal(ed.value, 'NEW hello world', 'Late compositionend after host.setRangeText must not corrupt buffer');
+  assert.equal(bubbledCompEnd, 0);
+
+  // (c) host mousedown during active IME composition resets state, moves selection & candidate anchor, ignores trailing compositionend
+  ed.value = 'first line\nsecond line';
+  ed.setSelectionRange(22, 22);
+  ed.focus();
+  env.flushRaf();
+
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'first line\nsecond lineかんじ';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'かんじ' }));
+  env.flushRaf();
+  assert.equal(ve._isComposing, true);
+  assert.equal(ve.caretEl.style.display, 'none', 'Caret should hide during active composition');
+  const transformBeforeClick = inputEl.style.transform;
+
+  // Click near start of line 0 (offset 0)
+  const clickCoords = ve.getCharPixelCoords(0);
+  const mdEv = new FakeEvent('mousedown', { button: 0, detail: 1, clientX: clickCoords.left, clientY: clickCoords.top, cancelable: true });
+  ed.dispatchEvent(mdEv);
+  env.win.dispatchEvent(new FakeEvent('mouseup', {}));
+  env.flushRaf();
+
+  assert.equal(ve._isComposing, false, 'mousedown must reset _isComposing');
+  assert.equal(ve._compStart, 0);
+  assert.equal(ve._compEnd, 0);
+  assert.equal(ve._compText, '');
+  assert.equal(resetEvents.length, 3, 'mousedown during active composition must emit compositionreset');
+  assert.equal(ed.selectionStart, 0, 'mousedown must move selectionStart to clicked offset');
+  assert.equal(ed.selectionEnd, 0, 'mousedown must move selectionEnd to clicked offset');
+  assert.equal(inputEl.value, 'first line\nsecond line', 'mousedown must resync inputEl.value to buffer');
+  assert.equal(inputEl.selectionStart, 0, 'mousedown must sync inputEl.selectionStart to clicked offset');
+  assert.equal(ve.caretEl.style.display, '', 'Caret visibility must recover after mousedown composition reset');
+  const expectedTransform = 'translate3d(' + clickCoords.left + 'px,' + clickCoords.top + 'px,0)';
+  assert.equal(inputEl.style.transform, expectedTransform, 'inputEl.style.transform must move to clicked offset');
+  assert.notEqual(inputEl.style.transform, transformBeforeClick, 'Candidate anchor must move away from old composition offset');
+
+  // Trailing compositionend after click must be ignored
+  inputEl.value = 'first line\nsecond line漢字';
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '漢字' }));
+  assert.equal(ed.value, 'first line\nsecond line', 'Trailing compositionend after mousedown must not mutate buffer');
+  assert.equal(ed.selectionStart, 0);
+  assert.equal(inputEl.value, 'first line\nsecond line');
+  assert.equal(bubbledCompEnd, 0);
+
+  // Clicking when NOT composing must not emit compositionreset
+  ed.dispatchEvent(new FakeEvent('mousedown', { button: 0, detail: 1, clientX: clickCoords.left, clientY: clickCoords.top, cancelable: true }));
+  env.win.dispatchEvent(new FakeEvent('mouseup', {}));
+  assert.equal(resetEvents.length, 3, 'mousedown while not composing must not emit compositionreset');
+
+  // (d) Normal compositionend commit still succeeds without emitting compositionreset
+  ed.setSelectionRange(5, 5);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.value = 'first日本語 line\nsecond line';
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: '日本語' }));
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '日本語' }));
+  assert.equal(ed.value, 'first日本語 line\nsecond line', 'Normal compositionend must commit cleanly');
+  assert.equal(ed.selectionStart, 8);
+  assert.equal(resetEvents.length, 3, 'Normal compositionend commit must NOT emit compositionreset');
+  assert.equal(bubbledCompEnd, 1, 'Normal compositionend must still bubble to host');
+
+  // (e) app.js pendingCompositionSnap and isComposing stay synchronized on applyTransaction and mousedown
+  const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  const clearFnSrc = extractFunctionSource(appSrc, 'function clearCompositionState(');
+  const envApp = createFakeEnv();
+  const appEd = VirtualEditor.mount(envApp.ta);
+  envApp.flushRaf();
+  const appVe = appEd.__sykiVirtualEditor;
+  const appInput = appVe.inputEl;
+  appEd.value = 'hello';
+  appEd.setSelectionRange(5, 5);
+  appEd.focus();
+  envApp.flushRaf();
+
+  const appSandbox = {
+    editorEl: appEd,
+    editorSecondary: null,
+    pendingCompositionSnap: new WeakMap(),
+    isComposing: false
+  };
+  vm.createContext(appSandbox);
+  vm.runInContext(`
+    ${clearFnSrc}
+    editorEl.addEventListener('compositionstart', () => {
+      isComposing = true;
+      pendingCompositionSnap.set(editorEl, { text: editorEl.value, sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd } });
+    });
+    editorEl.addEventListener('compositionreset', () => {
+      clearCompositionState(editorEl);
+    });
+    function getIsComposing() { return isComposing; }
+  `, appSandbox);
+
+  // Abort via applyTransaction
+  appInput.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  appInput.value = 'helloあ';
+  appInput.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  assert.equal(appSandbox.getIsComposing(), true);
+  assert.equal(appSandbox.pendingCompositionSnap.has(appEd), true);
+
+  appEd.applyTransaction(0, 0, '>> ', { selectMode: 'preserve', dispatchInput: false });
+  assert.equal(appSandbox.getIsComposing(), false, 'app.js isComposing must clear on applyTransaction compositionreset');
+  assert.equal(appSandbox.pendingCompositionSnap.has(appEd), false, 'app.js pendingCompositionSnap must clear on applyTransaction compositionreset');
+
+  // Abort via mousedown
+  appInput.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  appInput.value = '>> helloい';
+  appInput.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'い' }));
+  assert.equal(appSandbox.getIsComposing(), true);
+  assert.equal(appSandbox.pendingCompositionSnap.has(appEd), true);
+
+  const appCoords = appVe.getCharPixelCoords(0);
+  appEd.dispatchEvent(new FakeEvent('mousedown', { button: 0, detail: 1, clientX: appCoords.left, clientY: appCoords.top, cancelable: true }));
+  envApp.win.dispatchEvent(new FakeEvent('mouseup', {}));
+  assert.equal(appSandbox.getIsComposing(), false, 'app.js isComposing must clear on mousedown compositionreset');
+  assert.equal(appSandbox.pendingCompositionSnap.has(appEd), false, 'app.js pendingCompositionSnap must clear on mousedown compositionreset');
+}
+
 // 5i. Native keydown IME guard (e.isComposing and e.keyCode === 229) when ve._isComposing is false
 {
   const env = createFakeEnv();
