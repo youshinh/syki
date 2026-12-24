@@ -98,6 +98,8 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/panel_fade.js",
     "js/immersive_exit.js",
     "js/bulk_insert.js",
+    "js/edit_ledger.js",
+    "js/note_hash.js",
     "js/secret_strip.js",
     "js/rpc_bridge.js",
     "js/deferred_llm_bars.js",
