@@ -73,6 +73,7 @@ function isHidden(el, mode) {
     assert.strictEqual(typeof LocalModelController.createLocalModelController, 'function');
     assert.strictEqual(typeof LocalModelController.formatBytes, 'function');
     assert.strictEqual(LocalModelController.formatBytes(171840224), '163.9 MB');
+    assert.strictEqual(LocalModelController.formatBytes(2 * 1024 ** 3), '2048.0 MB');
     assert.strictEqual(LocalModelController.formatBytes(2048), '2 KB');
     assert.strictEqual(LocalModelController.formatBytes(512), '512 B');
     console.log('PASS: LocalModelController public API and formatBytes');
@@ -292,6 +293,66 @@ function isHidden(el, mode) {
     assert.ok(env.els.status.textContent.includes('checksum failed'), 'error falls back to statusEl when feedback element is absent');
 
     console.log('PASS: classList mode remove confirmation, error fallback, and reqId filtering');
+  }
+
+  // 3. startInstall error recovery uses shared handleOperationError (feedback strip + refresh, and statusEl fallback)
+  {
+    const env = createTestEnv('hidden');
+    let failInstall = true;
+    let statusCalls = 0;
+    let installCalls = 0;
+    const backend = {
+      getStatus: async () => {
+        statusCalls++;
+        return { installed: false, installing: false, running: false, totalSize: 1048576 };
+      },
+      installAsync: async () => {
+        installCalls++;
+        if (failInstall) throw new Error('disk full');
+      },
+      cancelInstall: async () => {},
+      removeModel: async () => {},
+    };
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'hidden',
+      reqIdPrefix: 'err_',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+        remove: 'removeModel',
+      },
+    }, env.makeDeps(backend));
+
+    await ctrl.startInstall();
+    assert.strictEqual(installCalls, 1);
+    assert.strictEqual(statusCalls, 1, 'rendered feedback error triggers refresh');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.ok(findByClass(env.els.feedback, 'model-error-strip-msg').textContent.includes('disk full'));
+
+    // Retry from inline error strip succeeds
+    failInstall = false;
+    findByClass(env.els.feedback, 'model-error-retry-btn').click();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(installCalls, 2);
+    assert.strictEqual(ctrl.getState().downloading, true);
+
+    // Without feedback element, startInstall error falls back to statusEl
+    await ctrl.onInstallEvent(ctrl.getState().installReqId, 'model', 'canceled', 0, 0, '');
+    failInstall = true;
+    env.byId.delete('m-feedback');
+    await ctrl.startInstall();
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.ok(env.els.status.textContent.includes('disk full'), 'startInstall error falls back to statusEl when feedback element is absent');
+    console.log('PASS: startInstall shared handleOperationError feedback, retry, and statusEl fallback');
   }
 
   console.log('All local_model_controller tests passed.');
