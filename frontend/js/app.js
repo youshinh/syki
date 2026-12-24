@@ -20564,56 +20564,21 @@ OUTPUT FORMAT:
         let completed = 0;
         let nextJobIdx = 0;
 
-        const normalizeTranscribeOutcome = (raw, fallbackPath) => {
+        const normalizeTranscribeOutcome = (raw) => {
           if (typeof raw === 'string') {
-            const trimmed = raw.trim();
-            return {
-              kind: trimmed ? 'success' : 'noSpeech',
-              text: trimmed,
-              partial: false,
-              noSpeech: !trimmed,
-              error: '',
-              errorCode: '',
-              failedChunks: [],
-              cachePath: fallbackPath || ''
-            };
+            const text = raw.trim();
+            return { kind: text ? 'success' : 'noSpeech', text };
           }
-          if (raw && typeof raw === 'object') {
-            const text = typeof raw.text === 'string' ? raw.text.trim() : '';
-            const error = typeof raw.error === 'string' ? raw.error.trim() : '';
-            const errorCode = typeof raw.errorCode === 'string' ? raw.errorCode.trim() : '';
-            const failedChunks = Array.isArray(raw.failedChunks) ? raw.failedChunks : [];
-            const isNoSpeech = raw.noSpeech === true || errorCode === 'SPEECH_NO_SPEECH';
-            const isPartial = !isNoSpeech && text.length > 0 && (raw.partial === true || error.length > 0 || failedChunks.length > 0);
-            let kind = 'failure';
-            if (isNoSpeech && text.length === 0) {
-              kind = 'noSpeech';
-            } else if (isPartial) {
-              kind = 'partial';
-            } else if (text.length > 0 && error.length === 0) {
-              kind = 'success';
-            }
-            return {
-              kind,
-              text,
-              partial: isPartial,
-              noSpeech: kind === 'noSpeech',
-              error,
-              errorCode,
-              failedChunks,
-              cachePath: (typeof raw.cachePath === 'string' && raw.cachePath.trim()) ? raw.cachePath.trim() : (fallbackPath || '')
-            };
+          if (!raw || typeof raw !== 'object') return { kind: 'noSpeech', text: '' };
+          const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+          const err = typeof raw.error === 'string' ? raw.error.trim() : '';
+          const code = typeof raw.errorCode === 'string' ? raw.errorCode.trim() : '';
+          const noSpeech = raw.noSpeech === true || code === 'SPEECH_NO_SPEECH';
+          if (noSpeech && !text) return { kind: 'noSpeech', text: '' };
+          if (!noSpeech && text && (raw.partial === true || err || (Array.isArray(raw.failedChunks) && raw.failedChunks.length > 0))) {
+            return { kind: 'partial', text };
           }
-          return {
-            kind: 'noSpeech',
-            text: '',
-            partial: false,
-            noSpeech: true,
-            error: '',
-            errorCode: '',
-            failedChunks: [],
-            cachePath: fallbackPath || ''
-          };
+          return text && !err ? { kind: 'success', text } : { kind: 'failure', text };
         };
 
         const updateProgressUi = (currentItem) => {
@@ -20645,17 +20610,13 @@ OUTPUT FORMAT:
               if (window.backend.transcribeVoiceCache) {
                 rawResult = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
               }
-              const outcome = normalizeTranscribeOutcome(rawResult, item.path);
-              if (outcome.kind === 'success') {
-                successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
+              const outcome = normalizeTranscribeOutcome(rawResult);
+              if (outcome.kind === 'success' || outcome.kind === 'noSpeech') {
+                const bodyText = outcome.kind === 'success' ? outcome.text : `> ${t('voiceRecoveryEmpty')}`;
+                successResults.push({ idx, content: `${headingLine}\n\n${bodyText}` });
                 discardableItems.push(item);
-              } else if (outcome.kind === 'noSpeech') {
-                successResults.push({ idx, content: `${headingLine}\n\n> ${t('voiceRecoveryEmpty')}` });
-                discardableItems.push(item);
-              } else if (outcome.kind === 'partial') {
-                successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
-                failedItems.push(item);
               } else {
+                if (outcome.kind === 'partial') successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
                 failedItems.push(item);
               }
             } catch (err) {

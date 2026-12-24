@@ -374,23 +374,12 @@
       if (Number.isFinite(custom) && custom > 0) return custom;
     }
     if (method === 'transcribeVoiceCache') {
-      let configuredSec = 0;
-      const rawCfg = args && args.length > 1 ? args[1] : null;
-      if (typeof rawCfg === 'string' && rawCfg.trim()) {
-        try {
-          const parsed = JSON.parse(rawCfg);
-          if (parsed && typeof parsed === 'object') {
-            const n = Number(parsed.timeout);
-            if (Number.isFinite(n) && n > 0) configuredSec = n;
-          }
-        } catch (_) {
-          // fall back to default voice cache timeout
-        }
-      } else if (rawCfg && typeof rawCfg === 'object') {
-        const n = Number(rawCfg.timeout);
-        if (Number.isFinite(n) && n > 0) configuredSec = n;
+      let cfg = args && args.length > 1 ? args[1] : null;
+      if (typeof cfg === 'string') {
+        try { cfg = JSON.parse(cfg); } catch (_) { cfg = null; }
       }
-      const baseSec = configuredSec > 0 ? configuredSec : VOICE_CACHE_RPC_DEFAULT_SEC;
+      const n = cfg && typeof cfg === 'object' ? Number(cfg.timeout) : 0;
+      const baseSec = Number.isFinite(n) && n > 0 ? n : VOICE_CACHE_RPC_DEFAULT_SEC;
       return Math.max(defaultTimeoutMs, Math.ceil(baseSec * 1000) + VOICE_CACHE_RPC_MARGIN_MS);
     }
     return defaultTimeoutMs;
