@@ -573,6 +573,7 @@ function assertParityEverywhere(guardian, text, label) {
   const syncFnSrc = extractFunctionSource(appSrc, 'function syncCodeBlockIMEModeNow(editor)');
   const guardFnSrc = extractFunctionSource(appSrc, 'function handleZenkakuGuardOnCompositionEnd(editor, committedData)');
   const cacheFnSrc = extractFunctionSource(appSrc, 'function updateImeGuardianFenceCacheOnInput(editor, e)');
+  const commitImeFnSrc = extractFunctionSource(appSrc, 'function commitImeComposition(editor, tabId, scrollTop, e, offerRetype)');
   const primaryCompEndSrc = extractListenerBlock(appSrc, "editorEl.addEventListener('compositionend', (e) => {");
   const secondaryCompEndSrc = extractListenerBlock(appSrc, "editorSecondary.addEventListener('compositionend', (e) => {");
 
@@ -602,6 +603,7 @@ function assertParityEverywhere(guardian, text, label) {
 
   const guardian = new IMEGuardian();
   let onEditorInputCalls = 0;
+  const offerRetypeCalls = [];
   const setImeModeCalls = [];
 
   const ctx = vm.createContext({
@@ -627,7 +629,7 @@ function assertParityEverywhere(guardian, text, label) {
     normalizeZenkakuCode,
     normalizeZenkakuMarkdownPrefix,
     shouldSkipCodeZenkakuNormalization,
-    offerEnglishRetype() {},
+    offerEnglishRetype(data) { offerRetypeCalls.push(data); },
     triggerCursorAuraDebounced() {},
     onEditorInput() { onEditorInputCalls++; },
     replaceRangeWithUndo(ed, from, to, text) {
@@ -637,7 +639,7 @@ function assertParityEverywhere(guardian, text, label) {
   });
 
   vm.runInContext(
-    `${syncFnSrc}\n${guardFnSrc}\n${cacheFnSrc}\n${primaryCompEndSrc}\n${secondaryCompEndSrc}`,
+    `${syncFnSrc}\n${guardFnSrc}\n${cacheFnSrc}\n${commitImeFnSrc}\n${primaryCompEndSrc}\n${secondaryCompEndSrc}`,
     ctx
   );
 
@@ -649,6 +651,7 @@ function assertParityEverywhere(guardian, text, label) {
   editorEl.dispatch('compositionend', { data: '＃　' });
   assert.strictEqual(editorEl.value, '# ', 'primary editor rewrote ＃　 to # ');
   assert.strictEqual(onEditorInputCalls, 1, 'onEditorInput must be called once when guard rewrites');
+  assert.deepStrictEqual(offerRetypeCalls, ['＃　'], 'primary compositionend invokes offerEnglishRetype');
 
   const pUndo1 = tabUndoHistory.undo('tab-1', editorEl.value);
   assert.ok(pUndo1, 'first Ctrl+Z must exist');
@@ -665,6 +668,7 @@ function assertParityEverywhere(guardian, text, label) {
   editorSecondary.dispatch('compositionend', { data: '１．　' });
   assert.strictEqual(editorSecondary.value, '1. ', 'secondary editor rewrote １．　 to 1. ');
   assert.strictEqual(onEditorInputCalls, 1, 'secondary onEditorInput must be called once when guard rewrites');
+  assert.deepStrictEqual(offerRetypeCalls, ['＃　'], 'secondary compositionend must not invoke offerEnglishRetype');
 
   const sUndo1 = tabUndoHistory.undo('tab-2', editorSecondary.value);
   assert.ok(sUndo1, 'secondary first Ctrl+Z must exist');

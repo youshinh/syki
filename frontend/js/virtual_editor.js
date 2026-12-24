@@ -262,110 +262,41 @@
     }
   }
 
-  let _cachedPlatform = null;
-  function resolvePlatform() {
-    if (global && global.SykiPlatform) return global.SykiPlatform;
-    if (!_cachedPlatform && typeof require === 'function') {
-      try { _cachedPlatform = require('./platform.js'); } catch (_) { _cachedPlatform = null; }
-    }
-    return _cachedPlatform;
-  }
-
   function getMeasureCtx() {
-    const platform = resolvePlatform();
-    if (platform && typeof platform.getMeasureCanvasCtx === 'function') {
-      return platform.getMeasureCanvasCtx(global);
-    }
-    return null;
+    let p = global && global.SykiPlatform;
+    if (!p && typeof require === 'function') { try { p = require('./platform.js'); } catch (_) {} }
+    return p && typeof p.getMeasureCanvasCtx === 'function' ? p.getMeasureCanvasCtx(global) : null;
   }
 
-  let _wordSegmenter = null;
-  let _wordSegmenterCtor = null;
-  const WHITESPACE_ONLY_RE = /^\s+$/;
-  const WHITESPACE_CHAR_RE = /\s/;
-
-  function getWordSegmenter() {
-    if (typeof Intl === 'undefined' || typeof Intl.Segmenter !== 'function') return null;
-    if (_wordSegmenter && _wordSegmenterCtor === Intl.Segmenter) return _wordSegmenter;
-    try {
-      _wordSegmenter = new Intl.Segmenter(undefined, { granularity: 'word' });
-      _wordSegmenterCtor = Intl.Segmenter;
-      return _wordSegmenter;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  function classifyFallbackCodePoint(cp) {
-    if (cp === 0x20 || cp === 0x09 || cp === 0x3000 || (cp <= 0xFFFF && WHITESPACE_CHAR_RE.test(String.fromCharCode(cp)))) {
-      return 'space';
-    }
-    if ((cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) || cp === 95) {
-      return 'ascii';
-    }
-    if (cp >= 0x3040 && cp <= 0x309F) return 'hiragana';
-    if ((cp >= 0x30A0 && cp <= 0x30FF) || (cp >= 0x31F0 && cp <= 0x31FF) || (cp >= 0xFF66 && cp <= 0xFF9F)) {
-      return 'katakana';
-    }
-    if (
-      (cp >= 0x4E00 && cp <= 0x9FFF) ||
-      (cp >= 0x3400 && cp <= 0x4DBF) ||
-      (cp >= 0xF900 && cp <= 0xFAFF) ||
-      cp === 0x3005 ||
-      (cp >= 0x20000 && cp <= 0x3FFFF)
-    ) {
-      return 'kanji';
-    }
-    if ((cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F)) {
-      return 'hangul';
-    }
-    if (cp > 0xFFFF) return 'surrogate';
-    return 'punct';
-  }
-
-  function fallbackSegmentLine(line) {
-    const out = [];
-    const len = line.length;
-    let i = 0;
-    while (i < len) {
-      const cp = line.codePointAt(i);
-      const step = cp > 0xFFFF ? 2 : 1;
-      const cls = classifyFallbackCodePoint(cp);
-      const start = i;
-      i += step;
-      if (cls !== 'surrogate') {
-        while (i < len) {
-          const nextCp = line.codePointAt(i);
-          if (classifyFallbackCodePoint(nextCp) !== cls) break;
-          i += nextCp > 0xFFFF ? 2 : 1;
-        }
-      }
-      out.push({ start: start, end: i, isSpace: cls === 'space' });
-    }
-    return out;
-  }
+  let _wordSeg = null, _wordSegCtor = null;
+  const WS_ONLY_RE = /^\s+$/;
+  const FB_WORD_RE = /\s+|[0-9A-Za-z_]+|[\u3040-\u309F]+|[\u30A0-\u30FF\u31F0-\u31FF\uFF66-\uFF9F]+|[\u4E00-\u9FFF\u3400-\u4DBF\uF900-\uFAFF\u3005\u{20000}-\u{3FFFF}]+|[\uAC00-\uD7AF\u1100-\u11FF\u3130-\u318F]+|[\u{10000}-\u{10FFFF}]/gu;
 
   function segmentLineWords(line) {
     if (!line) return [];
-    const segmenter = getWordSegmenter();
-    if (segmenter) {
+    const out = [];
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
       try {
-        const out = [];
-        for (const part of segmenter.segment(line)) {
-          const seg = part.segment;
-          if (!seg) continue;
-          out.push({
-            start: part.index,
-            end: part.index + seg.length,
-            isSpace: WHITESPACE_ONLY_RE.test(seg)
-          });
+        if (!_wordSeg || _wordSegCtor !== Intl.Segmenter) {
+          _wordSeg = new Intl.Segmenter(undefined, { granularity: 'word' });
+          _wordSegCtor = Intl.Segmenter;
         }
-        if (out.length > 0) return out;
-      } catch (_) {
-        // Fall through to script-class segmentation.
-      }
+        for (const p of _wordSeg.segment(line)) {
+          const s = p.segment;
+          if (s) out.push([p.index, p.index + s.length, WS_ONLY_RE.test(s)]);
+        }
+        if (out.length) return out;
+      } catch (_) { out.length = 0; }
     }
-    return fallbackSegmentLine(line);
+    let last = 0, m;
+    FB_WORD_RE.lastIndex = 0;
+    while ((m = FB_WORD_RE.exec(line))) {
+      if (m.index > last) out.push([last, m.index, false]);
+      last = m.index + m[0].length;
+      out.push([m.index, last, WS_ONLY_RE.test(m[0])]);
+    }
+    if (last < line.length) out.push([last, line.length, false]);
+    return out;
   }
 
   function findWordBoundaryLeft(buffer, pos) {
@@ -373,62 +304,42 @@
     if (p <= 0) return 0;
     const lc = buffer.offsetToLineCol(p);
     if (lc.col === 0) return p - 1;
-    const line = buffer.getLine(lc.line);
-    const lineStart = buffer.getLineStart(lc.line);
-    const segments = segmentLineWords(line);
-    if (segments.length === 0) return lineStart;
-    let idx = segments.length - 1;
-    while (idx > 0 && segments[idx].start >= lc.col) idx--;
-    if (segments[idx].isSpace) {
-      while (idx >= 0 && segments[idx].isSpace) idx--;
-      if (idx < 0) return lineStart;
-    }
-    return lineStart + segments[idx].start;
+    const ls = buffer.getLineStart(lc.line), segs = segmentLineWords(buffer.getLine(lc.line));
+    let i = segs.length - 1;
+    while (i > 0 && segs[i][0] >= lc.col) i--;
+    while (i >= 0 && segs[i][2]) i--;
+    return i < 0 ? ls : ls + segs[i][0];
   }
 
   function findWordBoundaryRight(buffer, pos) {
     const p = clamp(_floor(pos), 0, buffer.totalLength);
     if (p >= buffer.totalLength) return buffer.totalLength;
-    const lc = buffer.offsetToLineCol(p);
-    const line = buffer.getLine(lc.line);
+    const lc = buffer.offsetToLineCol(p), line = buffer.getLine(lc.line);
     if (lc.col >= line.length) return p + 1;
-    const lineStart = buffer.getLineStart(lc.line);
-    const segments = segmentLineWords(line);
-    if (segments.length === 0) return lineStart + line.length;
-    let idx = 0;
-    while (idx < segments.length && segments[idx].end <= lc.col) idx++;
-    if (idx >= segments.length) return lineStart + line.length;
-    if (segments[idx].isSpace) {
-      while (idx < segments.length && segments[idx].isSpace) idx++;
-      if (idx >= segments.length) return lineStart + line.length;
-    }
-    return lineStart + segments[idx].end;
+    const ls = buffer.getLineStart(lc.line), segs = segmentLineWords(line);
+    let i = 0;
+    while (i < segs.length && segs[i][1] <= lc.col) i++;
+    while (i < segs.length && segs[i][2]) i++;
+    return i >= segs.length ? ls + line.length : ls + segs[i][1];
   }
 
   function findWordRangeAt(buffer, pos) {
-    const p = clamp(_floor(pos), 0, buffer.totalLength);
-    const lc = buffer.offsetToLineCol(p);
-    const line = buffer.getLine(lc.line);
-    const lineStart = buffer.getLineStart(lc.line);
-    if (!line.length) return { start: lineStart, end: lineStart };
-    const segments = segmentLineWords(line);
-    if (segments.length === 0) return { start: lineStart, end: lineStart + line.length };
-    let idx = segments.length - 1;
+    const lc = buffer.offsetToLineCol(clamp(_floor(pos), 0, buffer.totalLength));
+    const line = buffer.getLine(lc.line), ls = buffer.getLineStart(lc.line);
+    if (!line.length) return { start: ls, end: ls };
+    const segs = segmentLineWords(line);
+    if (!segs.length) return { start: ls, end: ls + line.length };
+    let i = segs.length - 1;
     if (lc.col < line.length) {
-      idx = 0;
-      while (idx < segments.length - 1 && segments[idx].end <= lc.col) idx++;
+      i = 0;
+      while (i < segs.length - 1 && segs[i][1] <= lc.col) i++;
     }
-    let start = segments[idx].start;
-    let end = segments[idx].end;
-    if (segments[idx].isSpace) {
-      let lo = idx;
-      let hi = idx;
-      while (lo > 0 && segments[lo - 1].isSpace) lo--;
-      while (hi + 1 < segments.length && segments[hi + 1].isSpace) hi++;
-      start = segments[lo].start;
-      end = segments[hi].end;
+    let lo = i, hi = i;
+    if (segs[i][2]) {
+      while (lo > 0 && segs[lo - 1][2]) lo--;
+      while (hi + 1 < segs.length && segs[hi + 1][2]) hi++;
     }
-    return { start: lineStart + start, end: lineStart + end };
+    return { start: ls + segs[lo][0], end: ls + segs[hi][1] };
   }
 
   class ViewportRenderer {
@@ -539,6 +450,9 @@
       this._estMeta = null;
       this._estDirtyLine = -2;
       this._estPatch = null;
+      this._gPatch = null;
+      this._gActive = false;
+      this._roDirty = 0;
       this._syntaxVersion = 0;
       this._dragging = false;
       this._dragAnchor = 0;
@@ -804,6 +718,8 @@
       this._lastSpacerHeight = -1;
       this._estDirtyLine = -2;
       this._estPatch = null;
+      this._gPatch = null;
+      this._roDirty = 0;
       this._scrollTopSynced = false;
       this._wrapSliceCache.clear();
       this._wrapSliceKey = '';
@@ -1135,29 +1051,46 @@
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
         return;
       }
+      const widthChanged = this._rowsWidth !== this._clientWidth;
+      if (widthChanged) this._roDirty = 0;
+      const prevRows = this._rows;
       this._rowsVersion = this.buffer.version;
       this._rowsWidth = this._clientWidth;
       this._dirtyRows = false;
       this._rowsRevision = (this._rowsRevision || 0) + 1;
 
+      const lg = global.LineGutter;
       let rows = null;
-      if (this._clientWidth > 0 && global.LineGutter && typeof global.LineGutter.rowsFor === 'function') {
-        if (!this._reconcileBound && typeof global.LineGutter.onReconcile === 'function') {
-          this._reconcileBound = true;
-          global.LineGutter.onReconcile(this.host, () => {
-            if (this._destroyed) return;
-            this._dirtyRows = true;
-            this._wrapSliceCache.clear();
-            this.scheduleRender();
-          });
-        }
-        try {
-          const computed = global.LineGutter.rowsFor(this.host, 150000);
-          if (computed && computed.length === lineCount) {
-            rows = computed;
+      let fromLineGutter = false;
+      if (this.buffer.totalLength <= 150000) {
+        if (this._clientWidth > 0 && lg && typeof lg.rowsFor === 'function') {
+          if (!this._reconcileBound && typeof lg.onReconcile === 'function') {
+            this._reconcileBound = true;
+            lg.onReconcile(this.host, () => {
+              if (this._destroyed) return;
+              this._dirtyRows = true;
+              this._gPatch = null;
+              this._roDirty = 0;
+              this._wrapSliceCache.clear();
+              this.scheduleRender();
+            });
           }
-        } catch (_) {
-          rows = null;
+          try {
+            this._gActive = true;
+            const computed = lg.rowsFor(this.host, 150000);
+            if (computed && computed.length === lineCount) {
+              rows = computed;
+              fromLineGutter = true;
+            }
+          } catch (_) {
+            rows = null;
+          }
+        }
+      } else {
+        this._gPatch = null;
+        if (this._gActive && lg && typeof lg.rowsFor === 'function') {
+          this._gActive = false;
+          try { lg.rowsFor(this.host, 150000); } catch (_) { /* ignore */ }
         }
       }
 
@@ -1172,21 +1105,36 @@
         this._rows = null;
         this._rowOffsets = null;
         this._totalRows = lineCount;
+        this._roDirty = 0;
         return;
       }
 
       this._rows = rows;
       let offsets = this._rowOffsets;
-      if (!offsets || offsets.length !== lineCount) {
-        offsets = new Int32Array(lineCount);
-        this._rowOffsets = offsets;
+      if (fromLineGutter && rows === prevRows && offsets && offsets.length === lineCount && !widthChanged) {
+        this._roDirty = lineCount;
+        return;
       }
-      let acc = 0;
-      for (let i = 0; i < lineCount; i++) {
+      let startIdx = 0;
+      const dirtyFrom = this._roDirty;
+      if (!offsets || offsets.length !== lineCount) {
+        const prevOffsets = offsets;
+        offsets = new Int32Array(lineCount);
+        if (prevOffsets && dirtyFrom > 0 && dirtyFrom <= prevOffsets.length && dirtyFrom <= lineCount) {
+          offsets.set(prevOffsets.subarray(0, dirtyFrom), 0);
+          startIdx = dirtyFrom;
+        }
+        this._rowOffsets = offsets;
+      } else if (dirtyFrom > 0) {
+        startIdx = dirtyFrom < lineCount ? dirtyFrom : lineCount;
+      }
+      let acc = startIdx > 0 ? (offsets[startIdx - 1] + (rows[startIdx - 1] || 1)) : 0;
+      for (let i = startIdx; i < lineCount; i++) {
         offsets[i] = acc;
         acc += rows[i] || 1;
       }
       this._totalRows = acc;
+      this._roDirty = lineCount;
     }
 
     _lineTopPx(lineIndex) {
@@ -1764,38 +1712,7 @@
           const colB = l === endLC.line ? endLC.col : lineText.length;
           if (colA === colB && l === endLC.line) continue;
 
-          const slices = this._getLineWrapSlices(lineText, contentWidth);
-          const lineTopPx = this._padTop + this._lineTopPx(l);
-
-          for (let r = 0; r < slices.length; r++) {
-            const slice = slices[r];
-            const isLastSlice = r === slices.length - 1;
-            if (colB < slice.start) break;
-            if (colA > slice.end) continue;
-            if (colA === slice.end && !isLastSlice) continue;
-            if (colB === slice.start && colA < colB) break;
-
-            const rowStartCol = _max(colA, slice.start);
-            const rowEndCol = _min(colB, slice.end);
-            const rowText = lineText.slice(slice.start, slice.end);
-            const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
-            const startX = _min(contentWidth, rawStartX);
-
-            let widthPx;
-            if (l < endLC.line && isLastSlice) {
-              widthPx = _max(this._charWidth, contentWidth - startX);
-            } else {
-              const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
-              const endX = _min(contentWidth, rawEndX);
-              widthPx = _max(2, endX - startX);
-            }
-            if (startX + widthPx > contentWidth) {
-              widthPx = _max(0, contentWidth - startX);
-            }
-
-            const leftPx = this._padLeft + startX;
-            const topPx = lineTopPx + r * lh;
-
+          this._forEachLineSliceRect(l, lineText, colA, colB, l < endLC.line, contentWidth, Infinity, (leftPx, topPx, widthPx, h) => {
             let rectEl = this._selPool[selPoolIdx];
             if (!rectEl) {
               rectEl = this.doc.createElement('div');
@@ -1806,9 +1723,9 @@
             rectEl.style.display = '';
             rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
             rectEl.style.width = _round(widthPx) + 'px';
-            rectEl.style.height = lh + 'px';
+            rectEl.style.height = h + 'px';
             selPoolIdx++;
-          }
+          });
         }
       }
       for (; selPoolIdx < this._selPool.length; selPoolIdx++) {
@@ -1828,12 +1745,104 @@
       this.renderNow();
     }
 
+    _forEachLineSliceRect(lineIdx, lineText, colA, colB, extendsToNextLine, contentWidth, maxRows, onRect) {
+      const slices = this._getLineWrapSlices(lineText, contentWidth);
+      const lineTopPx = this._padTop + this._lineTopPx(lineIdx);
+      const lh = this._lineHeight;
+      let count = 0;
+      for (let r = 0; r < slices.length && count < maxRows; r++) {
+        const slice = slices[r];
+        const isLastSlice = r === slices.length - 1;
+        if (colB < slice.start) break;
+        if (colA > slice.end) continue;
+        if (colA === slice.end && !isLastSlice) continue;
+        if (colB === slice.start && colA < colB) break;
+
+        const rowStartCol = _max(colA, slice.start);
+        const rowEndCol = _min(colB, slice.end);
+        const rowText = lineText.slice(slice.start, slice.end);
+        const startX = _min(contentWidth, this._measurePrefixWidth(rowText, rowStartCol - slice.start));
+        let widthPx;
+        if (extendsToNextLine && isLastSlice) {
+          widthPx = _max(this._charWidth, contentWidth - startX);
+        } else {
+          const endX = _min(contentWidth, this._measurePrefixWidth(rowText, rowEndCol - slice.start));
+          widthPx = _max(2, endX - startX);
+        }
+        if (startX + widthPx > contentWidth) widthPx = _max(0, contentWidth - startX);
+        onRect(this._padLeft + startX, lineTopPx + r * lh, widthPx, lh);
+        count++;
+      }
+      return count;
+    }
+
+    _resolveLineTextRange(lineEl, colA, colB) {
+      if (!lineEl || colA < 0 || colB <= colA) return null;
+      if (!lineEl._hadLinks) {
+        const first = lineEl.firstChild;
+        if (first && first.nodeType === 3) {
+          const val = first.nodeValue;
+          if (typeof val === 'string' && colB <= val.length) {
+            return { startNode: first, startOffset: colA, endNode: first, endOffset: colB };
+          }
+        }
+        return null;
+      }
+
+      const children = lineEl.childNodes;
+      if (!children || !children.length) return null;
+
+      let pos = 0;
+      let startNode = null;
+      let startOffset = 0;
+      let endNode = null;
+      let endOffset = 0;
+
+      const visitTextNode = (node) => {
+        const val = node.nodeValue;
+        const len = typeof val === 'string' ? val.length : 0;
+        if (len <= 0) return false;
+        const nextPos = pos + len;
+        if (!startNode && colA < nextPos) {
+          startNode = node;
+          startOffset = colA - pos;
+        }
+        if (startNode && colB <= nextPos) {
+          endNode = node;
+          endOffset = colB - pos;
+          return true;
+        }
+        pos = nextPos;
+        return false;
+      };
+
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (!child) continue;
+        if (child.nodeType === 3) {
+          if (visitTextNode(child)) {
+            return { startNode, startOffset, endNode, endOffset };
+          }
+        } else if (child.nodeType === 1 && child.childNodes && child.childNodes.length) {
+          const sub = child.childNodes;
+          for (let j = 0; j < sub.length; j++) {
+            const subNode = sub[j];
+            if (subNode && subNode.nodeType === 3 && visitTextNode(subNode)) {
+              return { startNode, startOffset, endNode, endOffset };
+            }
+          }
+        }
+      }
+
+      return null;
+    }
+
     _renderFindMatches(firstLine, lastLine) {
       let poolIdx = 0;
       const ranges = this._findMatches;
       if (ranges && ranges.length > 0 && lastLine >= firstLine) {
         const lh = this._lineHeight;
-        const contentWidth = _max(20, this._clientWidth - this._padLeft - this._padRight);
+        const contentWidth = this._getContentWidth() || _max(20, this._clientWidth - this._padLeft - this._padRight);
         const firstLineStartOffset = this.buffer.lineColToOffset(firstLine, 0);
         const lastLineEndOffset = this.buffer.lineColToOffset(lastLine, this.buffer.getLine(lastLine).length);
         const maxRowsPerMatch = 60;
@@ -1898,12 +1907,15 @@
             const lineText = this.buffer.getLine(l);
             const colA = l === startLC.line ? startLC.col : 0;
             const colB = l === endLC.line ? endLC.col : lineText.length;
+            if (colA === colB && l === endLC.line && startLC.line < endLC.line) continue;
 
             let usedDomRects = false;
             if (canUseRange && colB > colA) {
               const lineEl = this.findOverlay.resolveLineEl(this.viewport, l);
-              const textNode = lineEl && !lineEl._hidden && !lineEl._hadComp && !lineEl._hadLinks ? lineEl.firstChild : null;
-              if (textNode && textNode.nodeType === 3 && colB <= textNode.nodeValue.length) {
+              const domRange = lineEl && !lineEl._hidden && !lineEl._hadComp
+                ? this._resolveLineTextRange(lineEl, colA, colB)
+                : null;
+              if (domRange) {
                 if (!findRange) {
                   findRange = this._findRange || (this._findRange = this.doc.createRange());
                   hostRect = this.host.getBoundingClientRect();
@@ -1913,53 +1925,40 @@
                   clientTop = this.host.clientTop || 0;
                 }
                 if (hostRect && (hostRect.width > 0 || hostRect.height > 0)) {
-                  findRange.setStart(textNode, colA);
-                  findRange.setEnd(textNode, colB);
-                  const rects = typeof findRange.getClientRects === 'function' ? findRange.getClientRects() : null;
-                  if (rects && rects.length > 0) {
-                    for (let ri = 0; ri < rects.length && emittedRows < maxRowsPerMatch; ri++) {
-                      const r = rects[ri];
-                      if (r.width <= 0 && r.height <= 0) continue;
-                      const leftPx = r.left - hostRect.left - clientLeft + scrollLeft;
-                      const topPx = r.top - hostRect.top - clientTop + scrollTop;
-                      emitRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
-                      emittedRows++;
+                  try {
+                    findRange.setStart(domRange.startNode, domRange.startOffset);
+                    findRange.setEnd(domRange.endNode, domRange.endOffset);
+                    const rects = typeof findRange.getClientRects === 'function' ? findRange.getClientRects() : null;
+                    if (rects && rects.length > 0) {
+                      let emittedDom = 0;
+                      for (let ri = 0; ri < rects.length && emittedRows < maxRowsPerMatch; ri++) {
+                        const r = rects[ri];
+                        if (r.width <= 0 && r.height <= 0) continue;
+                        const leftPx = r.left - hostRect.left - clientLeft + scrollLeft;
+                        const topPx = r.top - hostRect.top - clientTop + scrollTop;
+                        emitRect(leftPx, topPx, _max(2, r.width), r.height || lh, isActive);
+                        emittedRows++;
+                        emittedDom++;
+                      }
+                      if (emittedDom > 0) usedDomRects = true;
                     }
-                    usedDomRects = true;
+                  } catch (_) {
                   }
                 }
               }
             }
             if (usedDomRects) continue;
 
-            const rawXA = this._measurePrefixWidth(lineText, colA);
-            const rawXB = this._measurePrefixWidth(lineText, colB);
-            const lineRows = this._lineRowCount(l);
-            const lineTop = this._padTop + this._lineTopPx(l);
-
-            if (lineRows <= 1 || contentWidth <= 0) {
-              const leftPx = this._padLeft + rawXA;
-              let widthPx;
-              if (l < endLC.line) {
-                widthPx = _max(this._charWidth, contentWidth - rawXA);
-              } else {
-                widthPx = _max(2, rawXB - rawXA);
-              }
-              emitRect(leftPx, lineTop, widthPx, lh, isActive);
-              emittedRows++;
-            } else {
-              const rowA = rawXA > contentWidth ? _min(lineRows - 1, _floor(rawXA / contentWidth)) : 0;
-              const rowB = l < endLC.line
-                ? lineRows - 1
-                : (rawXB > contentWidth ? _min(lineRows - 1, _floor(rawXB / contentWidth)) : 0);
-              for (let r = rowA; r <= rowB && emittedRows < maxRowsPerMatch; r++) {
-                const x0 = r === rowA ? (rawXA - rowA * contentWidth) : 0;
-                const x1 = (r === rowB && l === endLC.line) ? (rawXB - rowB * contentWidth) : contentWidth;
-                const widthPx = _max((r === rowB && rowA === rowB) ? 2 : 1, x1 - x0);
-                emitRect(this._padLeft + x0, lineTop + r * lh, widthPx, lh, isActive);
-                emittedRows++;
-              }
-            }
+            emittedRows += this._forEachLineSliceRect(
+              l,
+              lineText,
+              colA,
+              colB,
+              l < endLC.line,
+              contentWidth,
+              maxRowsPerMatch - emittedRows,
+              (leftPx, topPx, widthPx, h) => emitRect(leftPx, topPx, widthPx, h, isActive)
+            );
           }
         }
       }
@@ -2084,6 +2083,12 @@
       return null;
     }
 
+    consumeGutterPatch(expectedBaseVersion) {
+      const p = this._gPatch;
+      this._gPatch = null;
+      return (p && p.baseVersion === expectedBaseVersion) ? p : null;
+    }
+
     getCachedRows() {
       if (!this._dirtyRows && this._rowsVersion === this.buffer.version && this._rowsWidth === this._clientWidth) {
         return { rows: this._rows, lineCount: this.buffer.getLineCount() };
@@ -2100,7 +2105,20 @@
       const prevSelStart = this._selStart;
       const prevSelEnd = this._selEnd;
       const removed = s < e ? this.buffer.slice(s, e) : '';
+      const prevVersion = this.buffer.version;
+      let prevEditedLineText = null;
+      if (this._wrapSliceCache.size > 0 && removed.indexOf('\n') === -1) {
+        prevEditedLineText = this.buffer.getLine(this.buffer.offsetToLineCol(s).line);
+      }
       const res = this.buffer.replaceRange(s, e, replacement);
+      if (this.buffer.version !== prevVersion) {
+        this._gPatch = this._gPatch === null ? {
+          baseVersion: prevVersion,
+          startLine: res.startLine,
+          removedLineCount: res.removedLineCount,
+          insertedLineCount: res.insertedLineCount
+        } : null;
+      }
       if (res.removedLineCount === 1 && res.insertedLineCount === 1 && (this._estDirtyLine === -1 || this._estDirtyLine === res.startLine)) {
         this._estDirtyLine = res.startLine;
         this._estPatch = null;
@@ -2177,7 +2195,13 @@
       if (SYNTAX_MARKER_RE.test(res.normText) || (removed.length > 0 && SYNTAX_MARKER_RE.test(removed))) {
         this._syntaxVersion++;
       }
-      this._wrapSliceCache.clear();
+      if (this._wrapSliceCache.size > 0) {
+        if (res.removedLineCount === 1 && res.insertedLineCount === 1) {
+          if (prevEditedLineText !== null) this._wrapSliceCache.delete(prevEditedLineText);
+        } else {
+          this._wrapSliceCache.clear();
+        }
+      }
       const contentWidth = _max(0, this._clientWidth - this._padLeft - this._padRight);
       const editedLine = this.buffer.getLine(res.startLine);
       const prevRows = this._lineRowCount(res.startLine);
@@ -2199,6 +2223,9 @@
         this._rowsVersion = this.buffer.version;
       } else {
         this._dirtyRows = true;
+        if (this.buffer.version !== prevVersion && res.startLine < this._roDirty) {
+          this._roDirty = res.startLine;
+        }
       }
 
       if (o.ensureCaretVisible) {
@@ -2869,6 +2896,9 @@
             self._dirtyRows = true;
             self._estDirtyLine = -2;
             self._estPatch = null;
+            self._gPatch = null;
+            self._roDirty = 0;
+            self._wrapSliceCache.clear();
             self._scrollTopSynced = false;
             self._lastEdit = null;
             self._lastEditConsumed = true;

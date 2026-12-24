@@ -101,6 +101,15 @@
   overflow: hidden;
 }
 
+.modal-backdrop[data-toast-clearance="top"] {
+  box-sizing: border-box;
+  padding-bottom: 16px;
+}
+
+.modal-backdrop[data-toast-clearance="top"] > .modal-card {
+  max-height: 100%;
+}
+
 
 .settings-section-header {
   border-bottom: 1px solid var(--border-color);
