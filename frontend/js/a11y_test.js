@@ -3725,6 +3725,16 @@ console.log('a11y_test: all assertions passed');
 
       const progressSpecs = [
         {
+          id: 'lite-local-progress',
+          i18nKey: 'aiChoiceLiteProgressLabel',
+          describedBy: 'lite-local-status',
+        },
+        {
+          id: 'pii-filter-progress',
+          i18nKey: 'piiFilterProgressLabel',
+          describedBy: 'pii-filter-status',
+        },
+        {
           id: 'ghost-local-progress',
           i18nKey: 'ghostLocalProgressLabel',
           describedBy: 'ghost-local-status',
@@ -3733,6 +3743,11 @@ console.log('a11y_test: all assertions passed');
           id: 'decision-local-progress',
           i18nKey: 'decisionLocalProgressLabel',
           describedBy: 'decision-local-status',
+        },
+        {
+          id: 'diagram-local-progress',
+          i18nKey: 'sykiDiagramInstallProgressLabel',
+          describedBy: 'diagram-local-status',
         },
         {
           id: 'speech-model-progress-rt',

@@ -257,7 +257,7 @@ const BACKFILLED_KEYS = [
   'piiCatCustom', 'piiCatEntity',
   'liteStatusChecking', 'liteStatusInstalled', 'liteStatusMissing', 'liteRemoved',
   'liteInstallBtn', 'liteInstallHint',
-  'liteDownloadProgress', 'liteDownloadCompleted',
+  'localStageMetadata', 'piiFilterProgressLabel',
   'sykiDiagramInstallFirstCue', 'sykiDiagramBusyWaitLite',
   'aiTierTabsLabel', 'thinkingMaxOutputPlaceholder',
   'aiSetupBannerLocal', 'aiSetupBannerCloud', 'aiQuickPickAriaLabel',
@@ -276,6 +276,7 @@ for (const removedKey of [
   'piiLayer2Failed', 'piiCheckFailedBlocked',
   'liteRuntimeInstalled', 'liteRuntimeMissing', 'liteVersionInstalled', 'liteVersionMissing',
   'liteDownloadCanceled', 'liteDownloadFailed', 'liteDownloadPreparing',
+  'liteDownloadProgress', 'liteDownloadCompleted', 'aiChoiceLiteProgress', 'sykiDiagramInstallProgress',
 ]) {
   assert.equal(I18N.en[removedKey], undefined, `Unused ${removedKey} should be removed from I18N.en`);
   assert.equal(I18N.ja[removedKey], undefined, `Unused ${removedKey} should be removed from I18N.ja`);
