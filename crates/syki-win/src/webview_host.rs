@@ -1974,6 +1974,7 @@ impl<'a> AttachRollbackGuard<'a> {
         *self.state.webview_3.borrow_mut() = webview_3;
         *self.state.webview_19.borrow_mut() = webview_19;
         self.state.webview_memory_low.set(false);
+        clear_cached_controller_bounds(&self.state.last_controller_bounds);
         *self.state.com_tokens.borrow_mut() = Some(com_tokens);
         self.committed = true;
     }
@@ -1999,6 +2000,7 @@ impl Drop for AttachRollbackGuard<'_> {
         *self.state.webview_3.borrow_mut() = None;
         *self.state.webview_19.borrow_mut() = None;
         self.state.webview_memory_low.set(false);
+        clear_cached_controller_bounds(&self.state.last_controller_bounds);
         *self.state.controller.borrow_mut() = None;
         self.webview = None;
         if let Some(controller) = self.controller.take() {
@@ -2172,6 +2174,8 @@ struct WindowState {
     events_accepted: Arc<AtomicBool>,
     canvas: RefCell<CanvasHostState>,
     webview_memory_low: Cell<bool>,
+    activate_focus_moved: Cell<bool>,
+    last_controller_bounds: Cell<Option<RECT>>,
     hotkey_main: Arc<Mutex<String>>,
     hotkey_qc: Arc<Mutex<String>>,
     tray_resident: Arc<AtomicBool>,
@@ -3614,6 +3618,31 @@ fn resume_webview(wv3: Option<&ICoreWebView2_3>, wv19: Option<&ICoreWebView2_19>
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SuspendCompletionOutcome {
+    traced_suspended: bool,
+    trimmed_working_set: bool,
+}
+
+fn run_suspend_completion_step(
+    current_gen: u64,
+    expected_gen: u64,
+    on_trace_suspended: impl FnOnce(),
+) -> SuspendCompletionOutcome {
+    if should_run_suspend_completion(current_gen, expected_gen) {
+        on_trace_suspended();
+        SuspendCompletionOutcome {
+            traced_suspended: true,
+            trimmed_working_set: false,
+        }
+    } else {
+        SuspendCompletionOutcome {
+            traced_suspended: false,
+            trimmed_working_set: false,
+        }
+    }
+}
+
 fn suspend_webview_low_memory(
     wv3: Option<&ICoreWebView2_3>,
     wv19: Option<&ICoreWebView2_19>,
@@ -3625,27 +3654,28 @@ fn suspend_webview_low_memory(
     if let Some(wv3) = wv3 {
         let gen_cb = Arc::clone(&suspend_generation);
         let handler = TrySuspendCompletedHandler::create(Box::new(move |_hr, _is_suspended| {
-            if should_run_suspend_completion(gen_cb.load(Ordering::Acquire), expected_gen) {
-                trim_working_set_async();
+            run_suspend_completion_step(gen_cb.load(Ordering::Acquire), expected_gen, || {
                 write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
-            }
+            });
             Ok(())
         }));
-        if unsafe { wv3.TrySuspend(&handler) }.is_err()
-            && should_run_suspend_completion(
+        if unsafe { wv3.TrySuspend(&handler) }.is_err() {
+            run_suspend_completion_step(
                 suspend_generation.load(Ordering::Acquire),
                 expected_gen,
-            )
-        {
-            trim_working_set_async();
-            write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+                || {
+                    write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+                },
+            );
         }
-    } else if should_run_suspend_completion(
-        suspend_generation.load(Ordering::Acquire),
-        expected_gen,
-    ) {
-        trim_working_set_async();
-        write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+    } else {
+        run_suspend_completion_step(
+            suspend_generation.load(Ordering::Acquire),
+            expected_gen,
+            || {
+                write_perf_trace_event("suspended", t0.elapsed().as_secs_f64() * 1000.0);
+            },
+        );
     }
 }
 
@@ -3978,14 +4008,48 @@ fn should_focus_webview_on_navigate(visible: bool, frontend_ready: bool) -> bool
     visible && frontend_ready
 }
 
+fn handle_setfocus_move_focus(
+    frontend_ready: bool,
+    has_controller: bool,
+    activate_focus_moved: &Cell<bool>,
+    on_move_focus: impl FnOnce() -> bool,
+) -> bool {
+    if frontend_ready && has_controller && on_move_focus() {
+        activate_focus_moved.set(true);
+        true
+    } else {
+        false
+    }
+}
+
+fn apply_controller_bounds_if_changed(
+    cached_bounds: &Cell<Option<RECT>>,
+    bounds: RECT,
+    on_set_bounds: impl FnOnce(RECT) -> bool,
+) -> bool {
+    if cached_bounds.get() == Some(bounds) {
+        return false;
+    }
+    if on_set_bounds(bounds) {
+        cached_bounds.set(Some(bounds));
+    }
+    true
+}
+
+fn clear_cached_controller_bounds(cached_bounds: &Cell<Option<RECT>>) {
+    cached_bounds.set(None);
+}
+
 fn run_attached_activate_step(
     frontend_ready: bool,
+    activate_focus_moved: &Cell<bool>,
     on_upgrade_visible: impl FnOnce(),
     on_resume_webview: impl FnOnce(),
     on_show_controller: impl FnOnce(),
     on_bring_foreground: impl FnOnce(),
     on_move_focus: impl FnOnce(),
 ) -> bool {
+    activate_focus_moved.set(false);
     if frontend_ready {
         on_upgrade_visible();
     }
@@ -3994,9 +4058,10 @@ fn run_attached_activate_step(
         on_show_controller();
     }
     on_bring_foreground();
-    if frontend_ready {
+    if frontend_ready && !activate_focus_moved.get() {
         on_move_focus();
     }
+    activate_focus_moved.set(false);
     frontend_ready
 }
 
@@ -4723,12 +4788,20 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if state.frontend_ready.is_ready() {
-                    if let Some(ctrl) = state.controller.borrow().as_ref() {
-                        let _ =
-                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
-                    }
-                }
+                let ctrl_opt = state.controller.borrow().clone();
+                handle_setfocus_move_focus(
+                    state.frontend_ready.is_ready(),
+                    ctrl_opt.is_some(),
+                    &state.activate_focus_moved,
+                    || {
+                        if let Some(ctrl) = ctrl_opt.as_ref() {
+                            unsafe { ctrl.MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) }
+                                .is_ok()
+                        } else {
+                            false
+                        }
+                    },
+                );
             }
             LRESULT(0)
         }
@@ -4800,9 +4873,13 @@ extern "system" fn host_wnd_proc(
             let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const WindowState;
             if !ptr.is_null() {
                 let state = unsafe { &*ptr };
-                if let Some(ctrl) = state.controller.borrow().as_ref() {
+                if let Some(ctrl) = state.controller.borrow().clone() {
                     let bounds = client_rect_of(hwnd);
-                    let _ = unsafe { ctrl.SetBounds(bounds) };
+                    apply_controller_bounds_if_changed(
+                        &state.last_controller_bounds,
+                        bounds,
+                        |rect| unsafe { ctrl.SetBounds(rect) }.is_ok(),
+                    );
                 } else if !state.frontend_ready.is_ready() {
                     let _ = unsafe { InvalidateRect(Some(hwnd), None, false) };
                 }
@@ -5067,6 +5144,7 @@ extern "system" fn host_wnd_proc(
                     let frontend_ready = state.frontend_ready.is_ready();
                     run_attached_activate_step(
                         frontend_ready,
+                        &state.activate_focus_moved,
                         || {
                             state.preload.upgrade_visible();
                         },
@@ -5313,6 +5391,7 @@ extern "system" fn host_wnd_proc(
                             *state.webview_3.borrow_mut() = None;
                             *state.webview_19.borrow_mut() = None;
                             state.webview_memory_low.set(false);
+                            clear_cached_controller_bounds(&state.last_controller_bounds);
                             let ctrl_opt = state.controller.borrow_mut().take();
                             if let Some(ctrl) = ctrl_opt {
                                 let _ = unsafe { ctrl.Close() };
@@ -5777,6 +5856,8 @@ pub fn run_webview_host_with_handle(
         events_accepted: Arc::clone(&events_accepted),
         canvas: RefCell::new(CanvasHostState::new()),
         webview_memory_low: Cell::new(false),
+        activate_focus_moved: Cell::new(false),
+        last_controller_bounds: Cell::new(None),
         hotkey_main: Arc::clone(&hotkey_main),
         hotkey_qc: Arc::clone(&hotkey_qc),
         tray_resident: Arc::clone(&tray_resident),
@@ -6268,20 +6349,22 @@ mod tests {
         assert!(WEB_RESOURCE_FILTER_PATTERNS.contains(&"wss://*"));
     }
 
-    #[test]
-    fn preload_script_includes_ext_flags_and_preserves_existing_keys() {
-        let dir = std::env::temp_dir().join(format!("syki_preload_ext_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        std::fs::write(dir.join("user.css"), b"body {}").unwrap();
-
-        let script = build_preload_script_with_seed(&dir, None);
+    fn parse_preload_json(script: &str) -> serde_json::Value {
         let first_line = script.lines().next().unwrap_or("");
         let json_str = first_line
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        serde_json::from_str(json_str).expect("valid json")
+    }
+
+    #[test]
+    fn preload_script_includes_ext_flags_and_preserves_existing_keys() {
+        let dir = crate::test_support::TempTestDir::new("syki_preload_ext");
+        std::fs::write(dir.join("user.css"), b"body {}").unwrap();
+
+        let script = build_preload_script_with_seed(&dir, None);
+        let parsed = parse_preload_json(&script);
         assert!(parsed.get("config").is_some());
         assert!(parsed.get("session").is_some());
         assert_eq!(parsed["caps"]["os"], "win32");
@@ -6301,15 +6384,11 @@ mod tests {
             script.contains("syki_look"),
             "preload script must include boot_look"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn preload_script_reassembles_v2_session_buffers_and_reads_legacy() {
-        let dir = std::env::temp_dir().join(format!("syki_preload_sess_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let dir = crate::test_support::TempTestDir::new("syki_preload_sess");
 
         let store = syki_core::storage::SessionStore::new(dir.join("session.json"));
         let delta = serde_json::json!({
@@ -6330,12 +6409,7 @@ mod tests {
             .expect("save delta");
 
         let script = build_preload_script_with_seed(&dir, None);
-        let first_line = script.lines().next().unwrap_or("");
-        let json_str = first_line
-            .strip_prefix("window.__sykiPreload = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let parsed = parse_preload_json(&script);
         assert!(
             parsed["session"].is_object(),
             "cold-start session preload must be embedded as a JSON object, not a double-encoded string"
@@ -6344,8 +6418,6 @@ mod tests {
             parsed["session"]["tabs"][0]["content"],
             "preloaded buffer text"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn new_notify_channel() -> (Arc<dyn Fn() + Send + Sync>, mpsc::Receiver<()>) {
@@ -6841,17 +6913,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn lazy_blocking_pool_not_spawned_for_fast_rpcs() {
+    fn new_default_rpc_worker_pool() -> (
+        RpcWorkerPool,
+        Arc<Mutex<VecDeque<String>>>,
+        mpsc::Receiver<()>,
+    ) {
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let (notify, notify_rx) = new_notify_channel();
-
         let pool = RpcWorkerPool::new(
             Arc::new(default_tracer_handler),
             Arc::new(classify_rpc_lane),
             Arc::clone(&event_queue),
             notify,
         );
+        (pool, event_queue, notify_rx)
+    }
+
+    #[test]
+    fn lazy_blocking_pool_not_spawned_for_fast_rpcs() {
+        let (pool, _event_queue, notify_rx) = new_default_rpc_worker_pool();
 
         pool.submit_raw(r#"{"id":"1","method":"getAppVersion","params":{}}"#);
         pool.submit_raw(r#"{"id":"2","method":"uiReady","params":{}}"#);
@@ -7092,15 +7172,7 @@ mod tests {
 
     #[test]
     fn worker_parsed_malformed_json_after_valid_method_emits_exact_error_envelope() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify, notify_rx) = new_notify_channel();
-
-        let pool = RpcWorkerPool::new(
-            Arc::new(default_tracer_handler),
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
-        );
+        let (pool, event_queue, notify_rx) = new_default_rpc_worker_pool();
 
         // Valid top-level "method" routes to the fast worker, which fails full RpcRequest parsing.
         let raw_truncated = r#"{"id":"1","method":"getAppVersion","params":[1, 2"#;
@@ -7827,6 +7899,19 @@ mod tests {
         .is_none());
     }
 
+    #[allow(clippy::type_complexity)]
+    fn new_resource_pool_channels() -> (
+        Arc<Mutex<VecDeque<CompletedResource>>>,
+        Arc<AtomicBool>,
+        Arc<dyn Fn() + Send + Sync>,
+        mpsc::Receiver<()>,
+    ) {
+        let completed_queue = Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (post_wake, wake_rx) = new_notify_channel();
+        (completed_queue, pump_scheduled, post_wake, wake_rx)
+    }
+
     #[test]
     fn resource_worker_pool_offloads_slow_dynamic_routes_and_ignores_stale_detach_completions() {
         assert!(is_deferred_resource_route("/api/image?path=pic.png"));
@@ -7838,14 +7923,7 @@ mod tests {
         assert!(!is_deferred_resource_route("/js/app.js"));
         assert!(!is_deferred_resource_route("/index.html"));
 
-        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pump_scheduled = Arc::new(AtomicBool::new(false));
-        let (wake_tx, wake_rx) = mpsc::channel::<()>();
-        let wake_tx = Mutex::new(wake_tx);
-        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
+        let (completed_queue, pump_scheduled, post_wake, wake_rx) = new_resource_pool_channels();
 
         let enter_barrier = Arc::new(std::sync::Barrier::new(2));
         let release_barrier = Arc::new(std::sync::Barrier::new(2));
@@ -8139,14 +8217,7 @@ mod tests {
         let sync_total = sync_start.elapsed();
 
         // After: deferred dispatch on ResourceWorkerPool (UI thread only enqueues jobs).
-        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pump_scheduled = Arc::new(AtomicBool::new(false));
-        let (wake_tx, wake_rx) = mpsc::channel::<()>();
-        let wake_tx = Mutex::new(wake_tx);
-        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
+        let (completed_queue, pump_scheduled, post_wake, wake_rx) = new_resource_pool_channels();
 
         let route_for_pool = Arc::clone(&image_route);
         let note_for_pool = note_dir.clone();
@@ -8905,21 +8976,30 @@ mod tests {
         let gen_handle = hide_coord.suspend_generation_handle();
         let events = RefCell::new(Vec::new());
 
-        let outcome = run_graceful_close_step(
-            &close_hs,
-            &hide_coord,
-            true,
-            &mut canvas,
-            &mem_low,
-            || events.borrow_mut().push("kill_timers"),
-            || events.borrow_mut().push("resume_webview"),
-            || {
-                events.borrow_mut().push("post_flush_close");
-                true
-            },
-            |_| events.borrow_mut().push("arm_close_timer"),
-            || events.borrow_mut().push("destroy_now"),
-        );
+        let run_recorded_close =
+            |hs: &CloseHandshake,
+             hc: &HideSuspendCoordinator,
+             c: &mut CanvasHostState,
+             ml: &Cell<bool>,
+             log: &RefCell<Vec<&'static str>>| {
+                run_graceful_close_step(
+                    hs,
+                    hc,
+                    true,
+                    c,
+                    ml,
+                    || log.borrow_mut().push("kill_timers"),
+                    || log.borrow_mut().push("resume_webview"),
+                    || {
+                        log.borrow_mut().push("post_flush_close");
+                        true
+                    },
+                    |_| log.borrow_mut().push("arm_close_timer"),
+                    || log.borrow_mut().push("destroy_now"),
+                )
+            };
+
+        let outcome = run_recorded_close(&close_hs, &hide_coord, &mut canvas, &mem_low, &events);
 
         assert_eq!(
             outcome,
@@ -8971,21 +9051,8 @@ mod tests {
         };
         events.borrow_mut().clear();
 
-        let outcome2 = run_graceful_close_step(
-            &close_hs2,
-            &hide_coord2,
-            true,
-            &mut canvas2,
-            &mem_low2,
-            || events.borrow_mut().push("kill_timers"),
-            || events.borrow_mut().push("resume_webview"),
-            || {
-                events.borrow_mut().push("post_flush_close");
-                true
-            },
-            |_| events.borrow_mut().push("arm_close_timer"),
-            || events.borrow_mut().push("destroy_now"),
-        );
+        let outcome2 =
+            run_recorded_close(&close_hs2, &hide_coord2, &mut canvas2, &mem_low2, &events);
 
         assert_eq!(
             outcome2,
@@ -9367,12 +9434,7 @@ mod tests {
             ..Default::default()
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
-        let first_line = script.lines().next().unwrap_or("");
-        let json_str = first_line
-            .strip_prefix("window.__sykiPreload = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let parsed = parse_preload_json(&script);
         assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
         assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 75);
 
@@ -9532,9 +9594,11 @@ mod tests {
     fn attached_activate_gates_reveal_and_focus_on_frontend_ready() {
         // 1. Mid-boot activation after controller creation but before app_ready:
         //    resumes WebView2 and brings hwnd to foreground without revealing or moving focus.
+        let cold_focus_moved = Cell::new(false);
         let cold_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
         let cold_revealed = run_attached_activate_step(
             false,
+            &cold_focus_moved,
             || cold_steps.borrow_mut().push("upgrade_visible"),
             || cold_steps.borrow_mut().push("resume_webview"),
             || cold_steps.borrow_mut().push("show_controller"),
@@ -9548,9 +9612,11 @@ mod tests {
         );
 
         // 2. Warm activation when frontend_ready is already true preserves the full sequence.
+        let warm_focus_moved = Cell::new(false);
         let warm_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
         let warm_revealed = run_attached_activate_step(
             true,
+            &warm_focus_moved,
             || warm_steps.borrow_mut().push("upgrade_visible"),
             || warm_steps.borrow_mut().push("resume_webview"),
             || warm_steps.borrow_mut().push("show_controller"),
@@ -9574,6 +9640,208 @@ mod tests {
         assert!(!should_focus_webview_on_navigate(false, true));
         assert!(!should_focus_webview_on_navigate(false, false));
         assert!(should_focus_webview_on_navigate(true, true));
+    }
+
+    #[test]
+    fn attached_activate_deduplicates_move_focus_with_wm_setfocus_and_retains_fallback() {
+        let focus_moved = Cell::new(false);
+
+        // 1. When bring_window_to_foreground synchronously triggers WM_SETFOCUS,
+        //    MoveFocus executes once (inside WM_SETFOCUS) and the fallback is skipped.
+        let steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let move_focus_calls = Cell::new(0usize);
+        let revealed = run_attached_activate_step(
+            true,
+            &focus_moved,
+            || steps.borrow_mut().push("upgrade_visible"),
+            || steps.borrow_mut().push("resume_webview"),
+            || steps.borrow_mut().push("show_controller"),
+            || {
+                steps.borrow_mut().push("bring_foreground");
+                let moved = handle_setfocus_move_focus(true, true, &focus_moved, || {
+                    steps.borrow_mut().push("wm_setfocus_move_focus");
+                    move_focus_calls.set(move_focus_calls.get() + 1);
+                    true
+                });
+                assert!(moved);
+            },
+            || {
+                steps.borrow_mut().push("fallback_move_focus");
+                move_focus_calls.set(move_focus_calls.get() + 1);
+            },
+        );
+        assert!(revealed);
+        assert_eq!(move_focus_calls.get(), 1);
+        assert!(!focus_moved.get(), "flag must reset after activation");
+        assert_eq!(
+            *steps.borrow(),
+            vec![
+                "upgrade_visible",
+                "resume_webview",
+                "show_controller",
+                "bring_foreground",
+                "wm_setfocus_move_focus",
+            ]
+        );
+
+        // 2. When bring_window_to_foreground does NOT trigger WM_SETFOCUS,
+        //    fallback MoveFocus executes once.
+        let fallback_steps: RefCell<Vec<&'static str>> = RefCell::new(Vec::new());
+        let fallback_calls = Cell::new(0usize);
+        let revealed_fallback = run_attached_activate_step(
+            true,
+            &focus_moved,
+            || fallback_steps.borrow_mut().push("upgrade_visible"),
+            || fallback_steps.borrow_mut().push("resume_webview"),
+            || fallback_steps.borrow_mut().push("show_controller"),
+            || fallback_steps.borrow_mut().push("bring_foreground"),
+            || {
+                fallback_steps.borrow_mut().push("fallback_move_focus");
+                fallback_calls.set(fallback_calls.get() + 1);
+            },
+        );
+        assert!(revealed_fallback);
+        assert_eq!(fallback_calls.get(), 1);
+        assert!(!focus_moved.get());
+        assert_eq!(
+            *fallback_steps.borrow(),
+            vec![
+                "upgrade_visible",
+                "resume_webview",
+                "show_controller",
+                "bring_foreground",
+                "fallback_move_focus",
+            ]
+        );
+
+        // 3. A stale flag set by an earlier standalone WM_SETFOCUS must not suppress
+        //    fallback MoveFocus on a subsequent activation that does not fire WM_SETFOCUS.
+        assert!(handle_setfocus_move_focus(true, true, &focus_moved, || {
+            true
+        }));
+        assert!(focus_moved.get());
+        let after_stale_calls = Cell::new(0usize);
+        run_attached_activate_step(
+            true,
+            &focus_moved,
+            || {},
+            || {},
+            || {},
+            || {},
+            || after_stale_calls.set(after_stale_calls.get() + 1),
+        );
+        assert_eq!(after_stale_calls.get(), 1);
+    }
+
+    #[test]
+    fn wm_size_bounds_cache_skips_unchanged_and_resets_on_detach() {
+        let cached_bounds: Cell<Option<RECT>> = Cell::new(None);
+        let rect_a = RECT {
+            left: 0,
+            top: 0,
+            right: 1200,
+            bottom: 800,
+        };
+        let rect_b = RECT {
+            left: 0,
+            top: 0,
+            right: 1440,
+            bottom: 900,
+        };
+
+        let mut applied: Vec<RECT> = Vec::new();
+
+        // First WM_SIZE applies bounds and caches rect_a.
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_a,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a]);
+
+        // Identical rectangle skips SetBounds.
+        assert!(!apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_a,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a]);
+
+        // Changed rectangle invokes SetBounds and updates cache to rect_b.
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_b,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a, rect_b]);
+
+        // Failed SetBounds does not overwrite cache so retry still runs.
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_a,
+            |_| false
+        ));
+        assert_eq!(cached_bounds.get(), Some(rect_b));
+
+        // Controller detach resets the cache so the next WM_SIZE always applies bounds.
+        clear_cached_controller_bounds(&cached_bounds);
+        assert_eq!(cached_bounds.get(), None);
+        assert!(apply_controller_bounds_if_changed(
+            &cached_bounds,
+            rect_b,
+            |r| {
+                applied.push(r);
+                true
+            }
+        ));
+        assert_eq!(applied, vec![rect_a, rect_b, rect_b]);
+    }
+
+    #[test]
+    fn suspend_completion_skips_working_set_trim_while_detach_trim_keeps_it() {
+        // Suspended completion records trace without calling trim_working_set_async.
+        let mut traced = 0usize;
+        let outcome = run_suspend_completion_step(3, 3, || traced += 1);
+        assert_eq!(
+            outcome,
+            SuspendCompletionOutcome {
+                traced_suspended: true,
+                trimmed_working_set: false,
+            }
+        );
+        assert_eq!(traced, 1);
+
+        // Stale suspend generation is ignored without tracing or trimming.
+        let stale = run_suspend_completion_step(4, 3, || traced += 1);
+        assert_eq!(
+            stale,
+            SuspendCompletionOutcome {
+                traced_suspended: false,
+                trimmed_working_set: false,
+            }
+        );
+        assert_eq!(traced, 1);
+
+        // Direct call to suspend_webview_low_memory with no COM interfaces completes cleanly
+        // without spawning a working-set trim thread.
+        let gen = Arc::new(AtomicU64::new(7));
+        suspend_webview_low_memory(None, None, std::time::Instant::now(), gen, 7);
+
+        // TIMER_DETACH_TRIM still invokes trim_working_set_async in Detached mode only.
+        let mut detach_trims = 0usize;
+        assert!(run_detach_trim_step(true, || detach_trims += 1));
+        assert_eq!(detach_trims, 1);
+        assert!(!run_detach_trim_step(false, || detach_trims += 1));
+        assert_eq!(detach_trims, 1);
     }
 
     #[test]
@@ -9857,12 +10125,7 @@ mod tests {
         assert!(seed.defer_session);
 
         let script = build_preload_script_with_seed(&dir, Some(&seed));
-        let first_line = script.lines().next().unwrap_or("");
-        let json_str = first_line
-            .strip_prefix("window.__sykiPreload = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let parsed = parse_preload_json(&script);
         assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
         assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 50);
         assert!(
@@ -10466,25 +10729,77 @@ mod tests {
         );
     }
 
+    /// RAII guard for perf trace environment tests.
+    /// Field drop order ensures `PERF_EVENT_INSTANCE_ID` is cleared and both env vars are
+    /// restored *before* `PERF_TRACE_ENV_LOCK` is released, even on panic.
+    struct PerfTraceEnvGuard {
+        _trace_env: crate::test_support::EnvVarGuard,
+        _inst_env: crate::test_support::EnvVarGuard,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl PerfTraceEnvGuard {
+        fn new() -> Self {
+            let lock = PERF_TRACE_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
+                *cached = None;
+            }
+            let trace_env = crate::test_support::EnvVarGuard::capture("SYKI_PERF_TRACE_FILE");
+            let inst_env = crate::test_support::EnvVarGuard::capture("SYKI_INSTANCE_ID");
+            Self {
+                _trace_env: trace_env,
+                _inst_env: inst_env,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for PerfTraceEnvGuard {
+        fn drop(&mut self) {
+            if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
+                *cached = None;
+            }
+        }
+    }
+
+    /// RAII wrapper around a Win32 manual-reset named event created for tests.
+    struct NamedTestEvent {
+        handle: windows::Win32::Foundation::HANDLE,
+    }
+
+    impl NamedTestEvent {
+        fn create(ev_name: &str) -> Self {
+            use windows::Win32::System::Threading::CreateEventW;
+            let wide: Vec<u16> = ev_name.encode_utf16().chain(std::iter::once(0)).collect();
+            let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
+                .expect("create named test event");
+            Self { handle }
+        }
+
+        fn wait_immediate(&self) -> windows::Win32::Foundation::WAIT_EVENT {
+            use windows::Win32::System::Threading::WaitForSingleObject;
+            unsafe { WaitForSingleObject(self.handle, 0) }
+        }
+    }
+
+    impl Drop for NamedTestEvent {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+
     #[test]
     fn perf_event_signaling_stays_inactive_when_trace_env_unset() {
         use windows::Win32::Foundation::WAIT_TIMEOUT;
-        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-        let _env_guard = PERF_TRACE_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
-        let prev_inst = std::env::var_os("SYKI_INSTANCE_ID");
-        if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
-            *cached = None;
-        }
+        let _env_guard = PerfTraceEnvGuard::new();
 
         let inst = format!("syki-test-unset-{}", std::process::id());
-        let ev_name = perf_event_name(&inst, "app_ready");
-        let wide: Vec<u16> = ev_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
-            .expect("create named test event");
+        let event = NamedTestEvent::create(&perf_event_name(&inst, "app_ready"));
 
         std::env::remove_var("SYKI_PERF_TRACE_FILE");
         std::env::set_var("SYKI_INSTANCE_ID", &inst);
@@ -10500,44 +10815,23 @@ mod tests {
         assert!(!signal_perf_lifecycle_event("app_ready"));
         write_perf_trace_event("app_ready", 12.34);
 
-        let wait_res = unsafe { WaitForSingleObject(handle, 0) };
         assert_eq!(
-            wait_res, WAIT_TIMEOUT,
+            event.wait_immediate(),
+            WAIT_TIMEOUT,
             "named event must remain unsignaled when SYKI_PERF_TRACE_FILE is unset"
         );
 
         // Blank whitespace value must also keep signaling inactive.
         std::env::set_var("SYKI_PERF_TRACE_FILE", "   ");
         assert!(!signal_perf_lifecycle_event("app_ready"));
-        let wait_blank = unsafe { WaitForSingleObject(handle, 0) };
-        assert_eq!(wait_blank, WAIT_TIMEOUT);
-
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
-        match prev_trace {
-            Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
-            None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
-        }
-        match prev_inst {
-            Some(v) => std::env::set_var("SYKI_INSTANCE_ID", v),
-            None => std::env::remove_var("SYKI_INSTANCE_ID"),
-        }
+        assert_eq!(event.wait_immediate(), WAIT_TIMEOUT);
     }
 
     #[test]
     fn perf_event_signaling_fires_and_writes_trace_when_enabled() {
         use windows::Win32::Foundation::WAIT_OBJECT_0;
-        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-        let _env_guard = PERF_TRACE_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
-        let prev_inst = std::env::var_os("SYKI_INSTANCE_ID");
-        if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
-            *cached = None;
-        }
+        let _env_guard = PerfTraceEnvGuard::new();
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -10550,21 +10844,15 @@ mod tests {
         init_perf_event_instance(&inst);
 
         for (phase, ms) in [("app_ready", 42.5), ("suspended", 3.25), ("detached", 8.75)] {
-            let ev_name = perf_event_name(&inst, phase);
-            let wide: Vec<u16> = ev_name.encode_utf16().chain(std::iter::once(0)).collect();
-            let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
-                .expect("create named test event");
+            let event = NamedTestEvent::create(&perf_event_name(&inst, phase));
 
             write_perf_trace_event(phase, ms);
 
-            let wait_res = unsafe { WaitForSingleObject(handle, 0) };
             assert_eq!(
-                wait_res, WAIT_OBJECT_0,
+                event.wait_immediate(),
+                WAIT_OBJECT_0,
                 "phase `{phase}` should signal its Win32 named event"
             );
-            unsafe {
-                let _ = CloseHandle(handle);
-            }
         }
 
         let body = std::fs::read_to_string(&trace_file).expect("trace file should be written");
@@ -10573,17 +10861,6 @@ mod tests {
         assert!(body.contains(r#"{"phase":"detached","ms":8.75}"#));
 
         let _ = std::fs::remove_file(&trace_file);
-        if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
-            *cached = None;
-        }
-        match prev_trace {
-            Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
-            None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
-        }
-        match prev_inst {
-            Some(v) => std::env::set_var("SYKI_INSTANCE_ID", v),
-            None => std::env::remove_var("SYKI_INSTANCE_ID"),
-        }
     }
 
     #[test]
