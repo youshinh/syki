@@ -959,6 +959,11 @@ body.tab-dock-off .tab-index.dock-live {
   pointer-events: none;
 }
 
+.floating-toast[data-modal-anchor="top"] {
+  top: 12px;
+  bottom: auto;
+}
+
 .floating-toast.floating-toast-important {
   border-color: var(--fail-line);
   border-left: 3px solid var(--status-error);
