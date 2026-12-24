@@ -181,7 +181,7 @@
             </div>
             <div class="form-group inline-group">
               <label>
-                <input type="checkbox" id="cfg-tray-resident" checked> <span id="tray-resident-label-text" data-i18n="trayResidentLabel">Keep resident in background/tray on close</span>
+                <input type="checkbox" id="cfg-tray-resident" checked> <span data-i18n="trayResidentLabel">Keep resident in background/tray on close</span>
               </label>
               <small id="tray-resident-os-hint" class="hidden" data-i18n="trayResidentUnsupportedHint">Not available on this platform yet; this setting currently has no effect.</small>
             </div>
@@ -542,7 +542,7 @@
                 <div class="pii-dict-header">
                   <div class="pii-dict-title-row">
                     <strong class="pii-dict-title" data-i18n="piiDictTitle">カスタム辞書</strong>
-                    <span id="cfg-pii-dict-save-note" class="pii-dict-save-note" data-i18n="piiDictSaveNote">「保存」をクリックすると反映されます</span>
+                    <span class="pii-dict-save-note" data-i18n="piiDictSaveNote">「保存」をクリックすると反映されます</span>
                   </div>
                   <small class="pii-dict-hint" data-i18n="piiDictHint">登録した語句はプリセットに関係なくクラウド送信前にマスクされます。</small>
                 </div>
@@ -896,7 +896,7 @@
               <label>
                 <input type="checkbox" id="cfg-voice-system-audio"> <span data-i18n="voiceSystemAudioLabel">Also record the sound this PC plays (Zoom, video)</span>
               </label>
-              <small id="voice-meeting-consent" data-i18n="voiceSystemAudioConsent" style="color: var(--text-muted);">Other participants' voices are recorded and sent to the transcription service. Tell them first.</small>
+              <small data-i18n="voiceSystemAudioConsent" style="color: var(--text-muted);">Other participants' voices are recorded and sent to the transcription service. Tell them first.</small>
               <small data-i18n="voiceSystemAudioHint">Records the microphone and the sound coming out of this PC (Zoom's other participants, a video) as one recording, then transcribes it piece by piece. Nothing changes for the call: the other side hears you as before, and you keep hearing them. The other participants' voices are sent to the transcription service too (Gemini, unless the on-device engine is used), so tell everyone in the meeting first. Zoom's speaker must be the PC's default output (or "Same as System"). A long meeting can take a few minutes to transcribe after you stop.</small>
               <div style="display: flex; align-items: center; gap: 8px; margin-top: 6px;">
                 <button type="button" id="btn-check-meeting-audio" class="btn-secondary" data-i18n="voiceMeetingCheck">Check audio devices</button>

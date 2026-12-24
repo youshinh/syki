@@ -12,6 +12,7 @@ use crate::speech::temp_file::TempFileGuard;
 use crate::storage::atomic::write_atomic_bytes;
 #[cfg(unix)]
 use crate::storage::atomic::write_atomic_bytes_mode;
+use crate::strip_ascii_prefix_ignore_case;
 
 static TEMP_AUDIO_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -76,16 +77,6 @@ pub fn format_byte_size(bytes: u64) -> String {
         format!("{} KB", bytes / 1024)
     } else {
         format!("{bytes} B")
-    }
-}
-
-fn strip_ascii_prefix_ignore_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
-    let bytes = s.as_bytes();
-    if bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes())
-    {
-        Some(&s[prefix.len()..])
-    } else {
-        None
     }
 }
 

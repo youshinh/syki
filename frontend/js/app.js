@@ -8418,7 +8418,7 @@
     if (ok && !String(cfg.apiKey || '').trim()) {
       ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
     }
-    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500);
+    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500, { important: true });
     return ok;
   }
 

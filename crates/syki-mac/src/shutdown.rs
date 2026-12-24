@@ -4,82 +4,17 @@
 //! Kept free of macOS-only FFI (`tao`/`wry`/`libc`) so unit tests run both on
 //! macOS CI and on non-macOS hosts without adding external dependencies.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use serde_json::Value;
+pub use syki_core::shutdown::{
+    is_close_ack_value, CloseDecision, CloseHandshake, CLOSE_HANDSHAKE_TIMEOUT_MS,
+};
 
-pub const CLOSE_HANDSHAKE_TIMEOUT_MS: u64 = 1500;
 pub const SESSION_DRAIN_TIMEOUT_MS: u64 = 500;
 
 pub const FLUSH_SESSION_CLOSE_JS: &str = r#"window.__sykiMacReceive && window.__sykiMacReceive({"topic":"host:flushSession","payload":{"close":true}});"#;
-
-/// Outcome of requesting a graceful two-phase window close.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CloseDecision {
-    /// First close request with an active webview: emit `host:flushSession`
-    /// with `{"close":true}` and arm the 1500 ms fallback timer.
-    StartFlush,
-    /// A close handshake is already in flight; ignore duplicate requests
-    /// without re-emitting flush or restarting the fallback timer.
-    AlreadyClosing,
-    /// No webview is available; complete shutdown immediately.
-    CompleteNow,
-}
-
-/// Bounded, idempotent state machine for the macOS graceful close handshake.
-pub struct CloseHandshake {
-    closing: AtomicBool,
-    completed: AtomicBool,
-    timeout_ms: u64,
-}
-
-impl CloseHandshake {
-    pub fn new(timeout_ms: u64) -> Self {
-        Self {
-            closing: AtomicBool::new(false),
-            completed: AtomicBool::new(false),
-            timeout_ms: timeout_ms.clamp(100, CLOSE_HANDSHAKE_TIMEOUT_MS),
-        }
-    }
-
-    pub fn begin(&self, has_webview: bool) -> CloseDecision {
-        if self.closing.swap(true, Ordering::AcqRel) {
-            return CloseDecision::AlreadyClosing;
-        }
-        if !has_webview {
-            self.completed.store(true, Ordering::Release);
-            return CloseDecision::CompleteNow;
-        }
-        CloseDecision::StartFlush
-    }
-
-    /// Marks the handshake complete and returns `true` only for the first
-    /// completion (either frontend `__host_close_ack`, fallback timer expiry,
-    /// or `evaluate_script` failure).
-    pub fn complete(&self) -> bool {
-        if !self.closing.load(Ordering::Acquire) {
-            return false;
-        }
-        !self.completed.swap(true, Ordering::AcqRel)
-    }
-
-    pub fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
-    }
-
-    pub fn timeout(&self) -> Duration {
-        Duration::from_millis(self.timeout_ms)
-    }
-}
-
-pub fn is_close_ack_value(val: &Value) -> bool {
-    val.get("__host_close_ack")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-}
 
 pub fn is_session_rpc_method(method: &str) -> bool {
     matches!(method, "saveSessionDelta" | "saveSessionDeltaSync")
@@ -210,7 +145,7 @@ impl Drop for SessionLane {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
     #[test]

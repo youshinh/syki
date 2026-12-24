@@ -9,8 +9,10 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const { createToastDomFixture } = require('../../tests/helpers/mock_dom.js');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+const deferredLlmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
 
 const toastBlockStart = appSrc.indexOf('  const NARROW_CHROME_BREAKPOINT = 900;');
 const toastBlockEnd = appSrc.indexOf('\n  window.showMessage = showMessage;', toastBlockStart);
@@ -610,6 +612,300 @@ test('single-file non-text drop rejections in openDroppedMediaBatch and drop han
   assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
 });
 
+test('Zen mode floats important toasts and protects them from quiet autosave overwrites while keeping routine toasts hidden', () => {
+  const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+
+  // Routine non-important message stays hidden in Zen mode
+  h.sandbox.showMessage('Routine update', 3000);
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'non-important toast must stay hidden in Zen mode');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), false);
+
+  // Important toast floats in Zen mode
+  h.sandbox.showMessage('AI rollback alert', 4000, { important: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'important toast must float in Zen mode');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+  assert.strictEqual(h.floatingToast.textContent, 'AI rollback alert');
+  assert.strictEqual(h.statMessage.hasAttribute('data-important'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+
+  // Quiet autosave arrives while important toast is active
+  h.advanceBy(1000);
+  h.sandbox.showMessage('Saved', 1500, { quiet: true });
+  assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, 'quiet autosave must not dismiss important toast in Zen mode');
+  assert.strictEqual(h.floatingToast.textContent, 'AI rollback alert');
+  assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true);
+  assert.strictEqual(h.statMessage.hasAttribute('data-toast-active'), true);
+});
+
+test('deferred_llm_bars.js six failure/warning call sites pass { important: true }, float in Zen mode, and resist quiet autosave', async () => {
+  const fnIsLlmConfigured = extractFunctionSource(appSrc, 'function isLlmConfigured(');
+  const fnPreparePii = extractFunctionSource(deferredLlmSrc, 'async function preparePromptWithPiiMaskAsync(');
+  const fnOnLlmResult = extractFunctionSource(deferredLlmSrc, 'window.__onLLMResult = function (');
+  const fnExecuteInline = extractFunctionSource(deferredLlmSrc, 'async function executeInlinePromptQuery(');
+  const fnGenerateAiCli = extractFunctionSource(deferredLlmSrc, 'async function generateAiCliCommand(');
+
+  const assertImportantAndProtectedInZen = (h, calls, expectedMsg, label) => {
+    assert.strictEqual(calls.length, 1, `${label}: expected exactly one showMessage call`);
+    assert.strictEqual(calls[0].msg, expectedMsg, `${label}: expected message`);
+    assert.strictEqual(Boolean(calls[0].opts && calls[0].opts.important), true, `${label}: must pass { important: true }`);
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `${label}: must float in Zen mode`);
+    assert.strictEqual(h.floatingToast.classList.contains('floating-toast-important'), true, `${label}: must have important styling`);
+    assert.strictEqual(h.floatingToast.textContent, expectedMsg, `${label}: floating toast text must match`);
+    assert.strictEqual(h.statMessage.hasAttribute('data-important'), true, `${label}: must set data-important`);
+
+    // Quiet autosave must not overwrite the important toast
+    h.advanceBy(500);
+    h.sandbox.showMessage('Saved', 1500, { quiet: true });
+    assert.strictEqual(h.floatingToast.classList.contains('hidden'), false, `${label}: quiet autosave must not dismiss toast`);
+    assert.strictEqual(h.floatingToast.textContent, expectedMsg, `${label}: quiet autosave must not overwrite toast text`);
+  };
+
+  // 1. isLlmConfigured(true) -> askLlmNotConfigured
+  {
+    const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+    const calls = [];
+    const ctx = {
+      config: { text: { baseUrl: '', model: '', apiKey: '' } },
+      LLM_KEY_HOSTS: ['googleapis.com', 'openai.com'],
+      t: (k) => k,
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+    };
+    vm.runInNewContext(fnIsLlmConfigured + '\nthis.isLlmConfigured = isLlmConfigured;', ctx);
+    assert.strictEqual(ctx.isLlmConfigured(true), false);
+    assertImportantAndProtectedInZen(h, calls, 'askLlmNotConfigured', 'isLlmConfigured');
+  }
+
+  // 2. preparePromptWithPiiMaskAsync hashMismatch -> piiHashMismatch (+ nonInteractive suppression)
+  {
+    const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+    const calls = [];
+    let hashStep = 0;
+    const ctx = {
+      isCloudEndpoint: () => true,
+      getActivePiiMaskConfig: () => ({ settings: { enabled: true, confirmMode: 'auto' }, enabledCategories: ['EMAIL'] }),
+      extractLayer2PiiSpansAsync: async () => ({ spans: [], ran: false }),
+      computePayloadFnv1a64: () => (++hashStep === 1 ? 'hash-1' : 'hash-2'),
+      t: (k) => k,
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+      window: {
+        PiiMasker: {
+          loadDictionary: () => [],
+          maskText: () => ({ hitCount: 1, maskedText: '[[EMAIL_1]]', mappings: [{ token: '[[EMAIL_1]]', original: 'a@b.com', count: 1 }] }),
+        },
+        localStorage: {},
+      },
+    };
+    vm.runInNewContext(fnPreparePii + '\nthis.preparePromptWithPiiMaskAsync = preparePromptWithPiiMaskAsync;', ctx);
+    const res = await ctx.preparePromptWithPiiMaskAsync('a@b.com', { baseUrl: 'https://api.openai.com/v1' });
+    assert.strictEqual(res.cancelled, true);
+    assert.strictEqual(res.alreadyNotified, true);
+    assertImportantAndProtectedInZen(h, calls, 'piiHashMismatch', 'preparePromptWithPiiMaskAsync hashMismatch');
+
+    calls.length = 0;
+    hashStep = 0;
+    const silentRes = await ctx.preparePromptWithPiiMaskAsync('a@b.com', { baseUrl: 'https://api.openai.com/v1' }, { nonInteractive: true });
+    assert.strictEqual(silentRes.cancelled, true);
+    assert.strictEqual(silentRes.alreadyNotified, false);
+    assert.strictEqual(calls.length, 0, 'nonInteractive hashMismatch must suppress toast');
+  }
+
+  // 3 & 4. window.__onLLMResult: isCorrection rollback, isRewrite empty-answer rollback without errorText,
+  //        isRewrite errorText delegation to onFailure, and non-important success paths
+  {
+    const makeLlmResultRunner = () => {
+      const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+      const calls = [];
+      const pending = new Map();
+      const ctx = {
+        S: {
+          pendingLLMRequests: pending,
+          activeTabId: 'tab-1',
+          isSplitMode: false,
+          secondaryTabId: null,
+          config: { general: {}, text: { model: 'gpt-4o' } },
+        },
+        window: {},
+        redactLlmSecrets: (e) => e,
+        clearPendingLLMTimer: () => {},
+        updateLLMIndicator: () => {},
+        recordAiActivity: () => {},
+        getTab: () => ({ id: 'tab-1', title: 'Note' }),
+        cleanAICorrectionResult: (s) => String(s || '').trim(),
+        stripMarkdownCodeFences: (s) => String(s || '').trim(),
+        llmConfigOf: () => ({ model: 'gpt-4o' }),
+        getTabText: () => 'anchor',
+        applyAnchorReplacement: () => {},
+        finishLlmTask: () => {},
+        plainLlmError: (e) => String(e || ''),
+        t: (k) => k,
+        showMessage: (msg, ms, opts) => {
+          calls.push({ msg, ms, opts });
+          h.sandbox.showMessage(msg, ms, opts);
+        },
+        console: { warn: () => {} },
+      };
+      vm.runInNewContext(fnOnLlmResult, ctx);
+      return { h, calls, pending, onLLMResult: ctx.window.__onLLMResult };
+    };
+
+    // 3a. isCorrection rollback -> important
+    {
+      const { h, calls, pending, onLLMResult } = makeLlmResultRunner();
+      pending.set('corr-1', { tabId: 'tab-1', anchorId: 'anchor', originalText: 'orig', isCorrection: true });
+      onLLMResult('corr-1', '', 'timeout');
+      assertImportantAndProtectedInZen(h, calls, 'aiCorrectionRestored', 'isCorrection rollback');
+    }
+
+    // 3b. isCorrection success -> non-important
+    {
+      const { h, calls, pending, onLLMResult } = makeLlmResultRunner();
+      pending.set('corr-ok', { tabId: 'tab-1', anchorId: 'anchor', originalText: 'orig', isCorrection: true });
+      onLLMResult('corr-ok', 'fixed text', '');
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(calls[0].msg, 'aiCorrectionSuccess');
+      assert.strictEqual(Boolean(calls[0].opts && calls[0].opts.important), false, 'isCorrection success must stay non-important');
+      assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'isCorrection success must stay hidden in Zen mode');
+    }
+
+    // 4a. isRewrite empty-answer rollback without errorText -> skips onFailure, emits important aiCorrectionRestored
+    {
+      const { h, calls, pending, onLLMResult } = makeLlmResultRunner();
+      let onFailureCalls = 0;
+      pending.set('rw-empty', {
+        tabId: 'tab-1',
+        anchorId: 'anchor',
+        originalText: 'orig',
+        isRewrite: true,
+        onFailure: () => { onFailureCalls++; return true; },
+      });
+      onLLMResult('rw-empty', '   ', '');
+      assert.strictEqual(onFailureCalls, 0, 'empty-answer rollback without errorText must skip onFailure');
+      assertImportantAndProtectedInZen(h, calls, 'aiCorrectionRestored', 'isRewrite empty-answer rollback');
+    }
+
+    // 4b. isRewrite with errorText delegates to onFailure when handled
+    {
+      const { calls, pending, onLLMResult } = makeLlmResultRunner();
+      let onFailureErr = null;
+      pending.set('rw-err', {
+        tabId: 'tab-1',
+        anchorId: 'anchor',
+        originalText: 'orig',
+        isRewrite: true,
+        onFailure: (err) => { onFailureErr = err; return true; },
+      });
+      onLLMResult('rw-err', '', 'HTTP 500');
+      assert.strictEqual(onFailureErr, 'HTTP 500');
+      assert.strictEqual(calls.length, 0, 'handled onFailure must suppress fallback toast');
+    }
+
+    // 4c. isRewrite success -> non-important
+    {
+      const { h, calls, pending, onLLMResult } = makeLlmResultRunner();
+      pending.set('rw-ok', { tabId: 'tab-1', anchorId: 'anchor', originalText: '', isRewrite: true });
+      onLLMResult('rw-ok', 'rewritten text', '');
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(calls[0].msg, 'rewriteSuccess');
+      assert.strictEqual(Boolean(calls[0].opts && calls[0].opts.important), false, 'isRewrite success must stay non-important');
+      assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'isRewrite success must stay hidden in Zen mode');
+    }
+  }
+
+  // 5. executeInlinePromptQuery unknown /command -> askUnknownCommand
+  {
+    const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+    const calls = [];
+    let focused = 0;
+    const ctx = {
+      S: {
+        currentInlinePromptContext: { tabId: 'tab-1', target: { text: 'hello' } },
+        inlinePromptInput: { value: '/nonexistent', focus: () => { focused++; } },
+      },
+      ensureFeature: async () => {},
+      getTab: () => ({ id: 'tab-1', path: '' }),
+      isJapanesePromptContext: () => false,
+      INLINE_REWRITE_PRESETS: [],
+      window: { backend: { getSkillInstruction: async () => '' } },
+      t: (k, p) => (p && p.command ? `${k}:${p.command}` : k),
+      showMessage: (msg, ms, opts) => {
+        calls.push({ msg, ms, opts });
+        h.sandbox.showMessage(msg, ms, opts);
+      },
+      console: { warn: () => {} },
+    };
+    vm.runInNewContext(fnExecuteInline + '\nthis.executeInlinePromptQuery = executeInlinePromptQuery;', ctx);
+    await ctx.executeInlinePromptQuery();
+    assert.strictEqual(focused, 1);
+    assertImportantAndProtectedInZen(h, calls, 'askUnknownCommand:/nonexistent', 'executeInlinePromptQuery unknown command');
+  }
+
+  // 6. generateAiCliCommand warning -> important, while normal aiCliGenerated stays non-important
+  {
+    const runCliCase = async (valResult) => {
+      const h = createToastHarness({ innerWidth: 1280, zenMode: true });
+      const calls = [];
+      const ctx = {
+        isAiCliGenerating: false,
+        activeAiCliGenReqId: null,
+        S: {
+          cliFilterInput: { value: 'list files', disabled: false, focus: () => {}, setSelectionRange: () => {}, scrollLeft: 0 },
+          cliFilterPreview: null,
+          cliBadgeVerdict: '',
+          config: { text: { baseUrl: 'http://localhost:11434', model: 'qwen2.5:latest' }, cli: {} },
+        },
+        window: {
+          __aiCliGenCallbacks: new Map(),
+          backend: {
+            generateCliCommandAsync: (reqId) => {
+              const cb = ctx.window.__aiCliGenCallbacks.get(reqId);
+              if (cb) cb('rm -rf ./tmp', '', valResult);
+            },
+          },
+        },
+        t: (k) => k,
+        goErr: (e) => String(e || ''),
+        genReqId: () => 'cli-1',
+        getActiveTab: () => ({ path: '' }),
+        getActiveEditor: () => null,
+        borrowedApiKey: () => '',
+        updateCliFilterBarModeUI: () => {},
+        updateCliFilterPreview: () => {},
+        setCliMode: () => {},
+        resetCliFilterUI: () => {},
+        preparePromptWithPiiMaskAsync: async (prompt) => ({ prompt, cancelled: false, mappings: null }),
+        showMessage: (msg, ms, opts) => {
+          calls.push({ msg, ms, opts });
+          h.sandbox.showMessage(msg, ms, opts);
+        },
+      };
+      vm.runInNewContext(fnGenerateAiCli + '\nthis.generateAiCliCommand = generateAiCliCommand;', ctx);
+      await ctx.generateAiCliCommand();
+      return { h, calls: calls.filter((c) => c.msg !== 'aiCliGenerating') };
+    };
+
+    // 6a. Warning verdict -> important
+    {
+      const { h, calls } = await runCliCase({ isSafe: true, isWarning: true, reason: 'Potentially destructive command' });
+      assertImportantAndProtectedInZen(h, calls, 'Potentially destructive command', 'generateAiCliCommand warning');
+    }
+
+    // 6b. Safe verdict -> non-important aiCliGenerated
+    {
+      const { h, calls } = await runCliCase({ isSafe: true, isWarning: false });
+      assert.strictEqual(calls.length, 1);
+      assert.strictEqual(calls[0].msg, 'aiCliGenerated');
+      assert.strictEqual(Boolean(calls[0].opts && calls[0].opts.important), false, 'aiCliGenerated must stay non-important');
+      assert.strictEqual(h.floatingToast.classList.contains('hidden'), true, 'aiCliGenerated must stay hidden in Zen mode');
+    }
+  }
+});
+
 test('showMessage integrates with ChromeOverlay.bottomLayout to top-anchor above open modals and restore on modal close', () => {
   const ChromeOverlay = require('./chrome_overlay.js');
   const h = createToastHarness({ innerWidth: 800 });
@@ -660,4 +956,3 @@ test('showMessage integrates with ChromeOverlay.bottomLayout to top-anchor above
   h.advanceBy(4000);
   assert.strictEqual(h.floatingToast.classList.contains('hidden'), true);
 });
-
