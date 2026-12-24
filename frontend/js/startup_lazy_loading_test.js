@@ -335,7 +335,7 @@ assert.ok(lgJs.includes('getMeasureCanvasCtx'), 'line_gutter.js must delegate to
   assert.ok(chromeStart > 0 && chromeEnd > chromeStart, 'Must locate ChromeOverlay/bottomLayout/toggleZenMode block in app.js');
   const chromeBlockSrc = appJs.slice(chromeStart, chromeEnd);
 
-  const escStart = appJs.indexOf('      if (!e.isComposing && e.keyCode !== 229 && isInteractiveToastOpen()) {');
+  const escStart = appJs.indexOf('      if (isInteractiveToastOpen()) {');
   const escEnd = appJs.indexOf('      return;\n    }\n\n    // Toggle Zen Mode:', escStart);
   assert.ok(escStart > 0 && escEnd > escStart, 'Must locate Esc handler in app.js');
   const escSrc = appJs.slice(escStart, escEnd);

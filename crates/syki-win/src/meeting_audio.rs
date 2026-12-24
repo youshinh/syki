@@ -385,6 +385,54 @@ fn is_fatal_capture_error(hr: HRESULT) -> bool {
 
 const LOOPBACK_SILENCE_GAP_MS: u128 = 250;
 const LOOPBACK_JITTER_MARGIN_MS: u128 = 50;
+const WAV_HEADER_BYTES: usize = 44;
+
+/// Shared segment boundary clock used to clamp loopback silence padding on segment splits.
+struct LoopbackSegmentClock {
+    epoch: AtomicU64,
+    started_at: Mutex<Instant>,
+}
+
+impl LoopbackSegmentClock {
+    fn new(started_at: Instant) -> Self {
+        Self {
+            epoch: AtomicU64::new(0),
+            started_at: Mutex::new(started_at),
+        }
+    }
+
+    fn advance(&self, started_at: Instant) {
+        *self.started_at.lock().expect("loopback clock mutex") = started_at;
+        self.epoch.fetch_add(1, Ordering::Release);
+    }
+
+    fn epoch(&self) -> u64 {
+        self.epoch.load(Ordering::Acquire)
+    }
+
+    fn started_at(&self) -> Instant {
+        *self.started_at.lock().expect("loopback clock mutex")
+    }
+}
+
+/// Computes the elapsed loopback silence gap, clamping `last_packet_at` to the current
+/// segment start time whenever `clock` has advanced across a segment split.
+fn compute_loopback_silence_gap(
+    last_packet_at: &mut Instant,
+    last_epoch: &mut u64,
+    clock: Option<&LoopbackSegmentClock>,
+    now: Instant,
+) -> Duration {
+    if let Some(clock) = clock {
+        let epoch = clock.epoch();
+        if epoch != *last_epoch {
+            let segment_started_at = clock.started_at();
+            *last_packet_at = (*last_packet_at).max(segment_started_at);
+            *last_epoch = epoch;
+        }
+    }
+    now.saturating_duration_since(*last_packet_at)
+}
 
 /// Appends zero-filled silence when WASAPI loopback pauses packet delivery during playback silence,
 /// keeping the loopback timeline aligned with real elapsed time across silent gaps.
@@ -465,9 +513,11 @@ pub(crate) fn capture_wasapi_stream(
         out_channels,
         ready_tx.map(ReadyReporter::Sync),
         None,
+        None,
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn capture_wasapi_stream_inner(
     is_loopback: bool,
     stop: Arc<AtomicBool>,
@@ -476,6 +526,7 @@ fn capture_wasapi_stream_inner(
     out_channels: Arc<Mutex<u16>>,
     ready_tx: Option<ReadyReporter>,
     fault_tx: Option<mpsc::Sender<StreamFault>>,
+    loopback_clock: Option<Arc<LoopbackSegmentClock>>,
 ) {
     let stream_role = StreamRole::from_loopback(is_loopback);
     let mut fault_guard = StreamFaultGuard::new(stream_role, Arc::clone(&stop), fault_tx);
@@ -596,6 +647,7 @@ fn capture_wasapi_stream_inner(
         fault_guard.arm();
 
         let mut last_packet_at = Instant::now();
+        let mut last_epoch = 0u64;
         let mut fatal_error: Option<windows::core::Error> = None;
         while !stop.load(Ordering::Acquire) {
             std::thread::sleep(Duration::from_millis(20));
@@ -625,13 +677,15 @@ fn capture_wasapi_stream_inner(
                             None
                         };
                         let mut guard = out_samples.lock().expect("samples mutex");
+                        let now = Instant::now();
                         if is_loopback {
-                            pad_loopback_silence_gap(
-                                &mut guard,
-                                rate,
-                                channels,
-                                last_packet_at.elapsed(),
+                            let gap = compute_loopback_silence_gap(
+                                &mut last_packet_at,
+                                &mut last_epoch,
+                                loopback_clock.as_deref(),
+                                now,
                             );
+                            pad_loopback_silence_gap(&mut guard, rate, channels, gap);
                         }
                         decode_wasapi_packet(
                             sample_format,
@@ -640,7 +694,7 @@ fn capture_wasapi_stream_inner(
                             buf_flags,
                             &mut guard,
                         );
-                        last_packet_at = Instant::now();
+                        last_packet_at = now;
                     }
                     let _ = capture.ReleaseBuffer(num_frames);
                     Ok(())
@@ -684,6 +738,16 @@ fn emit_voice_result(
             payload: syki_core::voice_error::build_voice_result_payload(
                 req_id, text, error, None, false, cache_path, "", None, None,
             ),
+        });
+    }
+}
+
+fn emit_no_speech_result(sender: Option<EventSender>, req_id: &str) {
+    if let Some(tx) = sender {
+        tx(RpcEvent {
+            topic: "voice:result".to_string(),
+            payload: speech::TranscriptionOutcome::no_speech(speech::NO_SPEECH_ERROR_MSG)
+                .to_voice_result_payload(req_id, ""),
         });
     }
 }
@@ -752,6 +816,10 @@ fn transcribe_and_emit_snapshot_with_ops<FWrite, EWrite, FTranscribe>(
     EWrite: std::fmt::Display,
     FTranscribe: FnOnce(&Path, &Path, &str) -> speech::TranscriptionOutcome,
 {
+    if snapshot.loopback.is_empty() && snapshot.mic.is_empty() {
+        emit_no_speech_result(sender, req_id);
+        return;
+    }
     let wav = mix_streams_to_wav_16k(
         &snapshot.loopback,
         snapshot.loopback_rate,
@@ -760,6 +828,10 @@ fn transcribe_and_emit_snapshot_with_ops<FWrite, EWrite, FTranscribe>(
         snapshot.mic_rate,
         snapshot.mic_channels,
     );
+    if wav.len() <= WAV_HEADER_BYTES {
+        emit_no_speech_result(sender, req_id);
+        return;
+    }
     let cache_dir = speech::voice_cache_dir(data_dir);
     if let Err(e) = std::fs::create_dir_all(&cache_dir) {
         emit_voice_result(
@@ -897,6 +969,7 @@ struct ActiveRecording {
     lb_live: bool,
     mic_live: bool,
     lb_samples: Arc<Mutex<Vec<f32>>>,
+    lb_clock: Arc<LoopbackSegmentClock>,
     lb_rate: Arc<Mutex<u32>>,
     lb_channels: Arc<Mutex<u16>>,
     mic_samples: Arc<Mutex<Vec<f32>>>,
@@ -1184,11 +1257,19 @@ impl MeetingRecorder {
         sender: Option<EventSender>,
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
     ) -> Result<MeetingStartInfo, String> {
+        let lb_clock = Arc::new(LoopbackSegmentClock::new(Instant::now()));
+        let lb_clock_for_spawner = Arc::clone(&lb_clock);
         self.start_with_spawner_timeout_and_guard(
             STREAM_INIT_TIMEOUT,
             sender,
             task_guard,
-            |is_loopback, stop, samples, rate, channels, ready_tx, fault_tx| {
+            lb_clock,
+            move |is_loopback, stop, samples, rate, channels, ready_tx, fault_tx| {
+                let clock = if is_loopback {
+                    Some(Arc::clone(&lb_clock_for_spawner))
+                } else {
+                    None
+                };
                 std::thread::spawn(move || {
                     capture_wasapi_stream_inner(
                         is_loopback,
@@ -1198,6 +1279,7 @@ impl MeetingRecorder {
                         channels,
                         Some(ReadyReporter::Shared(ready_tx)),
                         Some(fault_tx),
+                        clock,
                     );
                 })
             },
@@ -1217,6 +1299,7 @@ impl MeetingRecorder {
             timeout,
             None,
             None,
+            Arc::new(LoopbackSegmentClock::new(Instant::now())),
             |is_lb, stop, samples, rate, ch, ready_tx, _fault_tx| {
                 spawn_stream(is_lb, stop, samples, rate, ch, ready_tx)
             },
@@ -1236,6 +1319,7 @@ impl MeetingRecorder {
             STREAM_INIT_TIMEOUT,
             None,
             task_guard,
+            Arc::new(LoopbackSegmentClock::new(Instant::now())),
             |is_lb, stop, samples, rate, ch, ready_tx, _fault_tx| {
                 spawn_stream(is_lb, stop, samples, rate, ch, ready_tx)
             },
@@ -1253,7 +1337,13 @@ impl MeetingRecorder {
     where
         F: StreamSpawner,
     {
-        self.start_with_spawner_timeout_and_guard(timeout, sender, task_guard, spawn_stream)
+        self.start_with_spawner_timeout_and_guard(
+            timeout,
+            sender,
+            task_guard,
+            Arc::new(LoopbackSegmentClock::new(Instant::now())),
+            spawn_stream,
+        )
     }
 
     fn start_with_spawner_timeout_and_guard<F>(
@@ -1261,6 +1351,7 @@ impl MeetingRecorder {
         timeout: Duration,
         sender: Option<EventSender>,
         task_guard: Option<crate::host_lifecycle::TaskGuardToken>,
+        lb_clock: Arc<LoopbackSegmentClock>,
         mut spawn_stream: F,
     ) -> Result<MeetingStartInfo, String>
     where
@@ -1404,6 +1495,7 @@ impl MeetingRecorder {
                 lb_live: loopback_ok,
                 mic_live: mic_ok,
                 lb_samples,
+                lb_clock,
                 lb_rate,
                 lb_channels,
                 mic_samples,
@@ -1516,14 +1608,22 @@ impl MeetingRecorder {
         let snapshot = {
             let mut guard = self.active.lock().expect("recorder mutex");
             match &*guard {
-                RecorderState::Active(r) => Some(AudioSnapshot {
-                    loopback: std::mem::take(&mut *r.lb_samples.lock().expect("lb mutex")),
-                    loopback_rate: *r.lb_rate.lock().expect("lb rate"),
-                    loopback_channels: *r.lb_channels.lock().expect("lb ch"),
-                    mic: std::mem::take(&mut *r.mic_samples.lock().expect("mic mutex")),
-                    mic_rate: *r.mic_rate.lock().expect("mic rate"),
-                    mic_channels: *r.mic_channels.lock().expect("mic ch"),
-                }),
+                RecorderState::Active(r) => {
+                    let loopback = {
+                        let mut lb_guard = r.lb_samples.lock().expect("lb mutex");
+                        let drained = std::mem::take(&mut *lb_guard);
+                        r.lb_clock.advance(Instant::now());
+                        drained
+                    };
+                    Some(AudioSnapshot {
+                        loopback,
+                        loopback_rate: *r.lb_rate.lock().expect("lb rate"),
+                        loopback_channels: *r.lb_channels.lock().expect("lb ch"),
+                        mic: std::mem::take(&mut *r.mic_samples.lock().expect("mic mutex")),
+                        mic_rate: *r.mic_rate.lock().expect("mic rate"),
+                        mic_channels: *r.mic_channels.lock().expect("mic ch"),
+                    })
+                }
                 RecorderState::Faulted(_) => {
                     match std::mem::replace(&mut *guard, RecorderState::Idle) {
                         RecorderState::Faulted(s) => Some(s),
@@ -1788,6 +1888,7 @@ mod tests {
             lb_live: true,
             mic_live: true,
             lb_samples,
+            lb_clock: Arc::new(LoopbackSegmentClock::new(Instant::now())),
             lb_rate: Arc::new(Mutex::new(48_000)),
             lb_channels: Arc::new(Mutex::new(2)),
             mic_samples,
@@ -2840,5 +2941,236 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("AIzaSyAbCdEfGhIjKlMnOpQrStUv1234"));
+    }
+
+    #[test]
+    fn loopback_segment_clock_clamps_pre_split_silence_and_preserves_in_segment_padding() {
+        let t0 = Instant::now();
+        let clock = LoopbackSegmentClock::new(t0);
+        let mut last_packet_at = t0;
+        let mut last_epoch = 0u64;
+
+        // Normal in-segment silence (no split): pads the full gap minus jitter margin.
+        let mut samples = vec![0.25f32; 4];
+        let t1 = t0 + Duration::from_millis(1050);
+        let gap1 =
+            compute_loopback_silence_gap(&mut last_packet_at, &mut last_epoch, Some(&clock), t1);
+        pad_loopback_silence_gap(&mut samples, 16_000, 2, gap1);
+        last_packet_at = t1;
+        assert_eq!(samples.len(), 4 + 32_000);
+        assert_eq!(last_epoch, 0);
+
+        // Long pre-split silence (180s) followed by split and 100ms post-split arrival:
+        // pre-split silence must not be prepended.
+        let split1_at = t1 + Duration::from_secs(180);
+        clock.advance(split1_at);
+        let mut seg2 = Vec::new();
+        let t2 = split1_at + Duration::from_millis(100);
+        let gap2 =
+            compute_loopback_silence_gap(&mut last_packet_at, &mut last_epoch, Some(&clock), t2);
+        pad_loopback_silence_gap(&mut seg2, 16_000, 2, gap2);
+        last_packet_at = t2;
+        assert_eq!(gap2, Duration::from_millis(100));
+        assert!(seg2.is_empty(), "short post-split gap must not pad");
+        assert_eq!(last_epoch, 1);
+
+        // Multiple consecutive splits with no loopback packets between them:
+        // only silence after the latest split is padded.
+        let split2_at = t2 + Duration::from_secs(60);
+        clock.advance(split2_at);
+        let split3_at = split2_at + Duration::from_secs(60);
+        clock.advance(split3_at);
+        let mut seg4 = Vec::new();
+        let t3 = split3_at + Duration::from_millis(1050);
+        let gap3 =
+            compute_loopback_silence_gap(&mut last_packet_at, &mut last_epoch, Some(&clock), t3);
+        pad_loopback_silence_gap(&mut seg4, 16_000, 2, gap3);
+        assert_eq!(gap3, Duration::from_millis(1050));
+        assert_eq!(
+            seg4.len(),
+            32_000,
+            "must pad only post-split silence (1000ms)"
+        );
+        assert!(seg4.iter().all(|&s| s == 0.0));
+        assert_eq!(last_epoch, 3);
+    }
+
+    #[test]
+    fn split_async_advances_loopback_segment_clock_epoch() {
+        let lb_clock = Arc::new(LoopbackSegmentClock::new(Instant::now()));
+        let recorder = MeetingRecorder::new();
+        *recorder.active.lock().expect("recorder mutex") = RecorderState::Active(ActiveRecording {
+            session_id: 1,
+            lb_stop: Arc::new(AtomicBool::new(false)),
+            mic_stop: Arc::new(AtomicBool::new(false)),
+            lb_live: true,
+            mic_live: true,
+            lb_samples: Arc::new(Mutex::new(Vec::new())),
+            lb_clock: Arc::clone(&lb_clock),
+            lb_rate: Arc::new(Mutex::new(48_000)),
+            lb_channels: Arc::new(Mutex::new(2)),
+            mic_samples: Arc::new(Mutex::new(Vec::new())),
+            mic_rate: Arc::new(Mutex::new(48_000)),
+            mic_channels: Arc::new(Mutex::new(1)),
+            joins: Vec::new(),
+            monitor_join: None,
+            _task_guard: None,
+        });
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-split-clock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+
+        assert_eq!(lb_clock.epoch(), 0);
+        recorder.split_async_with_guard(
+            temp_dir.clone(),
+            "req-split-empty".to_string(),
+            "{}".to_string(),
+            Some(sender),
+            None,
+        );
+        assert_eq!(lb_clock.epoch(), 1);
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-split-empty");
+        assert_eq!(ev.payload["noSpeech"], json!(true));
+        assert_eq!(ev.payload["errorCode"], "SPEECH_NO_SPEECH");
+        assert_eq!(ev.payload["cachePath"], "");
+        assert!(
+            !speech::voice_cache_dir(&temp_dir).exists(),
+            "empty split must not create voice-cache directory"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn transcribe_and_emit_snapshot_short_circuits_empty_snapshot_without_caching() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-empty-snap-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let write_called = Arc::new(AtomicBool::new(false));
+        let write_called_bg = Arc::clone(&write_called);
+        let transcribe_called = Arc::new(AtomicBool::new(false));
+        let transcribe_called_bg = Arc::clone(&transcribe_called);
+
+        let snapshot = AudioSnapshot {
+            loopback: Vec::new(),
+            loopback_rate: 48_000,
+            loopback_channels: 2,
+            mic: Vec::new(),
+            mic_rate: 48_000,
+            mic_channels: 1,
+        };
+
+        transcribe_and_emit_snapshot_with_ops(
+            snapshot,
+            &temp_dir,
+            "req-empty",
+            "{}",
+            Some(sender),
+            "meeting-seg",
+            "%Y%m%d-%H%M%S-%3f",
+            move |_path, _bytes| -> Result<(), std::io::Error> {
+                write_called_bg.store(true, Ordering::Release);
+                Ok(())
+            },
+            move |_dir, _wav, _cfg| {
+                transcribe_called_bg.store(true, Ordering::Release);
+                speech::TranscriptionOutcome::success("should not run")
+            },
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-empty");
+        assert_eq!(ev.payload["text"], "");
+        assert_eq!(ev.payload["noSpeech"], json!(true));
+        assert_eq!(ev.payload["errorCode"], "SPEECH_NO_SPEECH");
+        assert_eq!(ev.payload["cachePath"], "");
+        assert!(
+            !write_called.load(Ordering::Acquire),
+            "empty snapshot must not invoke write_wav"
+        );
+        assert!(
+            !transcribe_called.load(Ordering::Acquire),
+            "empty snapshot must not invoke transcription"
+        );
+        assert!(
+            !speech::voice_cache_dir(&temp_dir).exists(),
+            "empty snapshot must not create voice-cache directory"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn transcribe_and_emit_snapshot_short_circuits_zero_frame_resampled_wav() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("syki-meeting-zero-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+        std::fs::create_dir_all(&temp_dir).expect("create temp dir");
+
+        let (tx, rx) = mpsc::channel();
+        let sender: EventSender = Arc::new(move |ev| {
+            let _ = tx.send(ev);
+        });
+        let write_called = Arc::new(AtomicBool::new(false));
+        let write_called_bg = Arc::clone(&write_called);
+        let transcribe_called = Arc::new(AtomicBool::new(false));
+        let transcribe_called_bg = Arc::clone(&transcribe_called);
+
+        // Non-empty buffer with 1 sample for 2-channel audio produces 0 frames (44-byte WAV).
+        let snapshot = AudioSnapshot {
+            loopback: vec![0.25f32],
+            loopback_rate: 48_000,
+            loopback_channels: 2,
+            mic: Vec::new(),
+            mic_rate: 48_000,
+            mic_channels: 1,
+        };
+
+        transcribe_and_emit_snapshot_with_ops(
+            snapshot,
+            &temp_dir,
+            "req-zero-frame",
+            "{}",
+            Some(sender),
+            "meeting-seg",
+            "%Y%m%d-%H%M%S-%3f",
+            move |_path, _bytes| -> Result<(), std::io::Error> {
+                write_called_bg.store(true, Ordering::Release);
+                Ok(())
+            },
+            move |_dir, _wav, _cfg| {
+                transcribe_called_bg.store(true, Ordering::Release);
+                speech::TranscriptionOutcome::success("should not run")
+            },
+        );
+
+        let ev = rx.recv_timeout(Duration::from_secs(5)).expect("event");
+        assert_eq!(ev.topic, "voice:result");
+        assert_eq!(ev.payload["reqId"], "req-zero-frame");
+        assert_eq!(ev.payload["noSpeech"], json!(true));
+        assert_eq!(ev.payload["errorCode"], "SPEECH_NO_SPEECH");
+        assert_eq!(ev.payload["cachePath"], "");
+        assert!(!write_called.load(Ordering::Acquire));
+        assert!(!transcribe_called.load(Ordering::Acquire));
+        assert!(!speech::voice_cache_dir(&temp_dir).exists());
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

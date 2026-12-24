@@ -167,6 +167,90 @@ const ciYml = fs.readFileSync(
     /if\s*\(\s*\[double\]\$p\.warmAppReadyMedianMs\s*-gt\s*600\.0\s*\)\s*\{\s*throw\s+"Warm startup regression:/,
     'perf-and-cli-gates must enforce the unchanged 600.0ms warmAppReadyMedianMs gate'
   );
+  assert.match(
+    perfJobBlock,
+    /- name: Deploy Perf & Memory Benchmark & Regression Gate[\s\S]*?timeout-minutes:\s*10\b/,
+    'Deploy Perf & Memory Benchmark & Regression Gate must set step-level timeout-minutes: 10'
+  );
+  assert.match(
+    perfJobBlock,
+    /Invoke-BoundedCommand\s+-Phase\s+'rust_and_perf_eval\.ps1'/,
+    'perf-and-cli-gates must bound rust_and_perf_eval.ps1 with Invoke-BoundedCommand'
+  );
+  assert.match(
+    perfJobBlock,
+    /Invoke-BoundedCommand\s+-Phase\s+'native_load_bench\.ps1'/,
+    'perf-and-cli-gates must bound native_load_bench.ps1 with Invoke-BoundedCommand'
+  );
+  assert.match(
+    perfJobBlock,
+    /Invoke-BoundedCommand\s+-Phase\s+'autotune_bench\.mjs'/,
+    'perf-and-cli-gates must bound autotune_bench.mjs with Invoke-BoundedCommand'
+  );
+  assert.match(
+    perfJobBlock,
+    /- name: Upload Perf Gate Diagnostics\r?\n\s+if:\s*always\(\)[\s\S]*?name:\s*perf-gate-diagnostics-\$\{\{\s*github\.sha\s*\}\}-\$\{\{\s*github\.run_attempt\s*\}\}[\s\S]*?if-no-files-found:\s*ignore/,
+    'perf-and-cli-gates must upload failure diagnostics with if: always(), rerun-safe name, and if-no-files-found: ignore'
+  );
+}
+
+// 5. Invoke-CliUi enforces a bounded per-invocation timeout with process-tree cleanup.
+{
+  const invokeCliStart = benchScript.indexOf('function Invoke-CliUi');
+  const waitDetachedStart = benchScript.indexOf('function Wait-DetachedMem');
+  assert.ok(invokeCliStart >= 0 && waitDetachedStart > invokeCliStart);
+  const invokeCliBlock = benchScript.slice(invokeCliStart, waitDetachedStart);
+  assert.match(
+    invokeCliBlock,
+    /\$timeoutMs\s*=\s*10000/,
+    'Invoke-CliUi must default to a bounded 10000ms timeout'
+  );
+  assert.match(
+    invokeCliBlock,
+    /WaitForExit\(\$timeoutMs\)/,
+    'Invoke-CliUi must wait on syki-cli.exe with a bounded timeout'
+  );
+  assert.match(
+    invokeCliBlock,
+    /taskkill\s+\/PID\s+\$procId\s+\/T\s+\/F/,
+    'Invoke-CliUi must terminate the hung child process tree on timeout'
+  );
+}
+
+// 6. evals/rust_and_perf_eval.ps1 bounds all CLI and --perf-probe subprocesses.
+{
+  const evalScript = fs.readFileSync(
+    path.join(REPO_ROOT, 'evals', 'rust_and_perf_eval.ps1'),
+    'utf8'
+  );
+  assert.match(
+    evalScript,
+    /function Invoke-BoundedProcess/,
+    'rust_and_perf_eval.ps1 must define Invoke-BoundedProcess'
+  );
+  assert.match(
+    evalScript,
+    /function Stop-ProcessTree/,
+    'rust_and_perf_eval.ps1 must define Stop-ProcessTree'
+  );
+  assert.match(
+    evalScript,
+    /if\s*\(-not\s*\$p\.WaitForExit\(\$TimeoutMs\)\)/,
+    'Invoke-BoundedProcess must enforce WaitForExit($TimeoutMs)'
+  );
+  const probesStart = evalScript.indexOf('# ---- 3. Black-box CLI & Runtime Perf Gates');
+  assert.ok(probesStart >= 0, 'rust_and_perf_eval.ps1 must define Black-box CLI & Runtime Perf Gates section');
+  const probesBlock = evalScript.slice(probesStart);
+  assert.doesNotMatch(
+    probesBlock,
+    /\.WaitForExit\(\s*\)/,
+    'rust_and_perf_eval.ps1 probes must not call unbounded WaitForExit()'
+  );
+  assert.doesNotMatch(
+    probesBlock,
+    /&\s*\$guiExe\s+--perf-probe/,
+    'rust_and_perf_eval.ps1 must not invoke $guiExe --perf-probe synchronously without timeout'
+  );
 }
 
 // 5. CreationDate monotonicity guards process-tree traversal against recycled Windows PIDs.
