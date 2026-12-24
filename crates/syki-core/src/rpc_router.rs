@@ -40,13 +40,18 @@ pub fn param_value(params: &Value, idx: usize, key: &str) -> Option<Value> {
     }
 }
 
-/// Extracts a string parameter by positional array index or named object key.
-pub fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
+/// Borrows a string parameter by positional array index or named object key.
+pub fn param_str_ref<'a>(params: &'a Value, idx: usize, key: &str) -> Option<&'a str> {
     match params {
-        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_str()).map(str::to_string),
-        Value::Object(map) => map.get(key).and_then(|v| v.as_str()).map(str::to_string),
+        Value::Array(arr) => arr.get(idx).and_then(|v| v.as_str()),
+        Value::Object(map) => map.get(key).and_then(|v| v.as_str()),
         _ => None,
     }
+}
+
+/// Extracts a string parameter by positional array index or named object key.
+pub fn param_str(params: &Value, idx: usize, key: &str) -> Option<String> {
+    param_str_ref(params, idx, key).map(str::to_string)
 }
 
 /// Extracts a `u64` parameter by positional array index or named object key.
@@ -987,5 +992,22 @@ mod tests {
         let resp_bad = dispatch_core_rpc(&host, &req("saveSessionDelta", json!([12345]))).unwrap();
         assert!(!resp_bad.ok);
         drop(dir);
+    }
+
+    #[test]
+    fn param_str_ref_borrows_from_array_and_object_params() {
+        let arr = json!(["dir", "png", "YWJj", 42]);
+        assert_eq!(param_str_ref(&arr, 2, "dataBase64"), Some("YWJj"));
+        assert_eq!(param_str_ref(&arr, 3, "num"), None);
+        assert_eq!(param_str_ref(&arr, 9, "missing"), None);
+        assert_eq!(param_str(&arr, 2, "dataBase64").as_deref(), Some("YWJj"));
+
+        let obj = json!({ "dataBase64": "YWJj", "count": 1 });
+        assert_eq!(param_str_ref(&obj, 2, "dataBase64"), Some("YWJj"));
+        assert_eq!(param_str_ref(&obj, 0, "count"), None);
+        assert_eq!(param_str_ref(&obj, 0, "missing"), None);
+        assert_eq!(param_str(&obj, 2, "dataBase64").as_deref(), Some("YWJj"));
+
+        assert_eq!(param_str_ref(&Value::Null, 0, "dataBase64"), None);
     }
 }

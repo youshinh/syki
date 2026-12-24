@@ -220,6 +220,30 @@ function loadPlatform(env) {
   assert.ok(Object.keys(fallbackKeys).length > 0, 'CommonJS fallback should load VoiceProfiles.PREFLIGHT_REASON_CODE_KEYS');
 })();
 
+(function testDefaultTranslateAndFormatBytes() {
+  const p = loadPlatform({});
+  assert.strictEqual(p.defaultTranslate('plainKey'), 'plainKey');
+  assert.strictEqual(p.defaultTranslate(null), '');
+  assert.strictEqual(p.defaultTranslate('hello {name} ({count}) {name}', { name: 'syki', count: 2 }), 'hello syki (2) syki');
+
+  // Default formatBytes (no GB, 1-decimal MB)
+  assert.strictEqual(p.formatBytes(0), '0 B');
+  assert.strictEqual(p.formatBytes(null), '0 B');
+  assert.strictEqual(p.formatBytes(512), '512 B');
+  assert.strictEqual(p.formatBytes(2048), '2 KB');
+  assert.strictEqual(p.formatBytes(171840224), '163.9 MB');
+  assert.strictEqual(p.formatBytes(2 * 1024 ** 3), '2048.0 MB');
+
+  // Optional GB + 1-decimal MB (semantic_settings style)
+  assert.strictEqual(p.formatBytes(3355443, { includeGb: true, mbDecimals: 1 }), '3.2 MB');
+  assert.strictEqual(p.formatBytes(5 * 1024 ** 3, { includeGb: true, mbDecimals: 1 }), '5.0 GB');
+
+  // Optional GB + integer MB (speech_settings style)
+  assert.strictEqual(p.formatBytes(8573270, { includeGb: true, mbDecimals: 0 }), '8 MB');
+  assert.strictEqual(p.formatBytes(537819875, { includeGb: true, mbDecimals: 0 }), '513 MB');
+  assert.strictEqual(p.formatBytes(1519521155, { includeGb: true, mbDecimals: 0 }), '1.4 GB');
+})();
+
 (function testNoFirstPartyNavigatorPlatformReads() {
   const files = ['platform.js', 'file_anchor.js', 'search_workbench.js', 'app.js'];
   for (const name of files) {
