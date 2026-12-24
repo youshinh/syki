@@ -17,6 +17,7 @@
 :root {
   --canvas-bg: #1e1e1e;
   --canvas-fg: #dcdde3;
+  color-scheme: dark;
   /* Shared 6-tier z-index scale for global chrome, floating panels, popovers, modals, toasts, and critical overlays */
   --z-chrome: 100;
   --z-floating: 250;
@@ -46,6 +47,7 @@
 }
 
 body.dark-theme {
+  color-scheme: dark;
   --panel-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
   --panel-line: rgba(255, 255, 255, 0.08);
   --bg-main: #1e1e1e;
@@ -274,6 +276,10 @@ body.dark-theme {
   --gutter-shade: linear-gradient(to right, transparent 0%, rgba(0, 0, 0, 0.45) 35%, rgba(0, 0, 0, 0.65) 50%, rgba(0, 0, 0, 0.45) 65%, transparent 100%);
   --gutter-dot: rgb(var(--ink-rgb) / 0.28);
   --pane-focus: var(--focus-ring);
+
+  /* Quiet standard scrollbars (style.css :where(*)): 50% ink keeps thumb >= 3:1 against both Ink and Paper surfaces */
+  --scrollbar-thumb: rgb(var(--ink-rgb) / 0.5);
+  --scrollbar-track: transparent;
 
   /* The sticky notes (P5): a tint of the accent over --sheet, a tape on top, a folded corner, a lifted shadow */
   --note-tint-a: 0.12;

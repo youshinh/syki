@@ -1342,27 +1342,37 @@
   // ---- 5. Section-Anchor Piecewise-Linear Scroll Interpolation -----------------------------
 
   // Builds a monotonic array of { editorY, previewY } anchor points from section source lines
-  // and their measured preview top offsets (relative to the preview pane's content origin).
+  // (or precomputed wrapped editorY offsets) and their measured preview top offsets
+  // (relative to the preview pane's content origin).
   function buildScrollAnchors(sectionOffsets, editorLineHeight, maxEditorScroll, maxPreviewScroll) {
-    if (!sectionOffsets || sectionOffsets.length === 0 || !(editorLineHeight > 0) || !(maxEditorScroll > 0) || !(maxPreviewScroll > 0)) {
+    if (!sectionOffsets || sectionOffsets.length === 0 || !(maxEditorScroll > 0) || !(maxPreviewScroll > 0)) {
       return null;
     }
     const anchors = [{ editorY: 0, previewY: 0 }];
     let lastE = 0;
     let lastP = 0;
+    let validCount = 0;
     for (let i = 0; i < sectionOffsets.length; i++) {
       const item = sectionOffsets[i];
-      if (!item || !Number.isFinite(item.startLine) || !Number.isFinite(item.previewY)) continue;
-      const e = item.startLine * editorLineHeight;
-      const p = item.previewY < 0 ? 0 : item.previewY;
+      if (!item || !Number.isFinite(item.previewY)) continue;
+      let rawE = NaN;
+      if (Number.isFinite(item.editorY)) {
+        rawE = item.editorY;
+      } else if (Number.isFinite(item.startLine) && editorLineHeight > 0) {
+        rawE = item.startLine * editorLineHeight;
+      }
+      if (!Number.isFinite(rawE)) continue;
+      validCount++;
+      const e = rawE < 0 ? 0 : (rawE > maxEditorScroll ? maxEditorScroll : rawE);
+      const p = item.previewY < 0 ? 0 : (item.previewY > maxPreviewScroll ? maxPreviewScroll : item.previewY);
       if (e <= 0 && p <= 0) continue;
-      if (e >= maxEditorScroll || p >= maxPreviewScroll) break;
-      if (e <= lastE) continue;
-      const clampedP = p < lastP ? lastP : p;
-      anchors.push({ editorY: e, previewY: clampedP });
+      if (e <= lastE || p <= lastP) continue;
+      anchors.push({ editorY: e, previewY: p });
       lastE = e;
-      lastP = clampedP;
+      lastP = p;
+      if (lastE >= maxEditorScroll && lastP >= maxPreviewScroll) break;
     }
+    if (validCount === 0) return null;
     if (lastE < maxEditorScroll || lastP < maxPreviewScroll) {
       anchors.push({ editorY: maxEditorScroll, previewY: maxPreviewScroll });
     }
