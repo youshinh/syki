@@ -515,6 +515,15 @@ function createMockDocument() {
   // Verify toggleReplaceRow exits preview mode when opening replace
   const toggleRepMatch = appJs.match(/async function toggleReplaceRow\(\)[\s\S]*?\n  \}/);
   assert.ok(toggleRepMatch && toggleRepMatch[0].includes('await togglePreview()'), 'toggleReplaceRow exits preview mode');
+  assert.ok(toggleRepMatch && toggleRepMatch[0].includes('exitPreviewFindForReplace()'), 'toggleReplaceRow routes through exitPreviewFindForReplace');
+
+  // Verify shared exitPreviewFindForReplace helper is defined and used by all replace entry points
+  const exitPreviewMatch = appJs.match(/async function exitPreviewFindForReplace\(\)[\s\S]*?\n  \}/);
+  assert.ok(exitPreviewMatch && exitPreviewMatch[0].includes('await togglePreview()') && exitPreviewMatch[0].includes("activePane = 'primary'"), 'exitPreviewFindForReplace handles full preview and split side preview');
+  const openFindMatch = appJs.match(/async function openFindBar\([\s\S]*?\n  \}/);
+  assert.ok(openFindMatch && openFindMatch[0].includes('exitPreviewFindForReplace()'), 'openFindBar routes replace through exitPreviewFindForReplace');
+  assert.ok(replaceOneMatch[0].includes('exitPreviewFindForReplace()'), 'replaceOne routes through exitPreviewFindForReplace');
+  assert.ok(replaceAllMatch[0].includes('exitPreviewFindForReplace()'), 'replaceAll routes through exitPreviewFindForReplace');
 
   // Verify renderPreview clears preview highlights
   const renderPreviewMatch = appJs.match(/async function renderPreview\(\)[\s\S]*?\n  \}/);
@@ -553,9 +562,15 @@ function createMockDocument() {
     'function getActiveEditor(',
     'function getActiveTab(',
     'function getActivePaneTarget(',
+    'function getActivePreviewFindPane(',
+    'function isPreviewFindActive(',
+    'async function exitPreviewFindForReplace(',
+    'function syncReplaceRowExpanded(',
+    'async function openFindBar(',
     'function clearFindCountError(',
     'function setFindCountRegexError(',
     'function closeFindBar(',
+    'async function toggleReplaceRow(',
     'function searchMatches(',
     'async function replaceOne(',
     'async function replaceAll(',
@@ -573,6 +588,10 @@ function createMockDocument() {
     };
     const previewFocusCalls = [];
     const editorFocusCalls = [];
+    const inputFocusCalls = [];
+    let clearPreviewHighlightCalls = 0;
+    let paneFocusCalls = 0;
+    let livePreviewCalls = 0;
     const editorEl = {
       value: tabA.content,
       selectionStart: 0,
@@ -589,16 +608,48 @@ function createMockDocument() {
       classList: createMockClassList(),
       focus() { previewFocusCalls.push('preview'); },
     };
+    let secondaryPreviewPane = opts.secondaryPreviewPane || null;
+    if (!secondaryPreviewPane && opts.isSplitMode && opts.secondaryViewMode === 'preview') {
+      const sideDoc = createMockDocument();
+      const sideRoot = sideDoc.createElement('div');
+      const sideP = sideDoc.createElement('p');
+      sideP.appendChild(sideDoc.createTextNode(opts.sidePreviewText != null ? opts.sidePreviewText : tabA.content));
+      sideRoot.appendChild(sideP);
+      sideRoot.focus = () => { previewFocusCalls.push('secondaryPreview'); };
+      secondaryPreviewPane = sideRoot;
+    }
     const findReplaceBar = {
       hidden: false,
       classList: createMockClassList([], {
         onChange(set) { findReplaceBar.hidden = set.has('hidden'); },
       }),
     };
+    const replaceRow = {
+      hidden: true,
+      classList: createMockClassList(['hidden'], {
+        onChange(set) { replaceRow.hidden = set.has('hidden'); },
+      }),
+    };
+    const toggleAttrs = { 'aria-expanded': 'false' };
+    const btnToggleReplace = {
+      textContent: '▶',
+      setAttribute(k, v) { toggleAttrs[k] = String(v); },
+      getAttribute(k) { return k in toggleAttrs ? toggleAttrs[k] : null; },
+    };
+    const findInput = {
+      value: opts.query || '',
+      focus() { inputFocusCalls.push('findInput'); },
+      select() {},
+    };
+    const replaceInput = {
+      value: opts.replace || '',
+      focus() { inputFocusCalls.push('replaceInput'); },
+      select() {},
+    };
     const sandbox = {
       Object, String, Boolean, Math, RegExp, console,
       clearTimeout() {},
-      window: { FindReplaceEngine: Engine },
+      window: { FindReplaceEngine: Engine, ScrapQuote: {} },
       document: { activeElement: null },
       tabs: [tabA, tabB],
       activeTabId: 'tab-a',
@@ -610,10 +661,12 @@ function createMockDocument() {
       editorEl,
       editorSecondary,
       previewPane,
-      secondaryPreviewPane: null,
+      secondaryPreviewPane,
       findReplaceBar,
-      findInput: { value: opts.query || '' },
-      replaceInput: { value: opts.replace || '' },
+      replaceRow,
+      btnToggleReplace,
+      findInput,
+      replaceInput,
       findCount,
       isRegex: !!opts.isRegex,
       isCaseSensitive: !!opts.isCaseSensitive,
@@ -626,11 +679,24 @@ function createMockDocument() {
       hasPreviewFindHighlights: false,
       autocompleteTimer: null,
       t: (k) => (k === 'findInvalidRegex' ? 'Invalid regular expression' : k),
+      async ensureFindReplaceBarHydrated() { return findReplaceBar; },
+      async ensureFeature() {},
+      getSearchSeed() { return ''; },
       cancelPendingSearch() {},
       hideFindMark() {},
-      clearPreviewFindHighlights() { sandbox.previewFindMatches = []; },
+      clearPreviewFindHighlights() {
+        clearPreviewHighlightCalls++;
+        sandbox.previewFindMatches = [];
+        sandbox.hasPreviewFindHighlights = false;
+        if (sandbox.secondaryPreviewPane && typeof Engine.clearPreviewHighlights === 'function') {
+          Engine.clearPreviewHighlights(sandbox.secondaryPreviewPane);
+        }
+      },
+      updatePaneFocusClasses() {
+        paneFocusCalls++;
+        sandbox.syncFindScopeIndicator();
+      },
       syncFindScopeIndicator() {},
-      isPreviewFindActive() { return sandbox.isPreviewMode; },
       ensureFreshMatches() { sandbox.searchMatches(); },
       async togglePreview() { sandbox.isPreviewMode = false; },
       goToMatch(idx) {
@@ -652,14 +718,18 @@ function createMockDocument() {
       updateSecondaryLineNumbers() {},
       scheduleUpdateStatusBar() {},
       saveSessionDebounced() {},
-      debouncedLivePreview() {},
+      debouncedLivePreview() { livePreviewCalls++; },
     };
     vm.createContext(sandbox);
     vm.runInContext(
-      `${fnCode}\nObject.assign(this, { searchMatches, replaceOne, replaceAll, closeFindBar });`,
+      `${fnCode}\nObject.assign(this, { getActivePreviewFindPane, isPreviewFindActive, exitPreviewFindForReplace, openFindBar, toggleReplaceRow, searchMatches, replaceOne, replaceAll, closeFindBar });`,
       sandbox
     );
-    return { sandbox, tabA, tabB, editorEl, editorSecondary, findCount, previewFocusCalls, editorFocusCalls };
+    return {
+      sandbox, tabA, tabB, editorEl, editorSecondary, findCount, replaceRow, btnToggleReplace,
+      previewFocusCalls, editorFocusCalls, inputFocusCalls,
+      getStats: () => ({ clearPreviewHighlightCalls, paneFocusCalls, livePreviewCalls }),
+    };
   }
 
   // 3a. replaceOne expands regex capture groups and advances nextSearchPos past expanded text
@@ -693,7 +763,7 @@ function createMockDocument() {
     assert.strictEqual(h.sandbox.currentMatchIndex, 1, 'advances past zero-length match even with empty replacement');
   }
 
-  // 3c. replaceOne & replaceAll target primary tab (not secondaryTabId) when secondaryViewMode === 'preview'
+  // 3c. replaceOne & replaceAll switch focused side preview to primary editor scope while keeping split preview open
   {
     const h = makeHarness({
       primaryText: 'foo bar foo',
@@ -704,13 +774,32 @@ function createMockDocument() {
       activePane: 'secondary',
       secondaryViewMode: 'preview',
     });
+    assert.strictEqual(h.sandbox.isPreviewFindActive(), true, 'real isPreviewFindActive() detects focused side preview');
+    h.sandbox.searchMatches({ passive: true });
+    assert.strictEqual(h.sandbox.findMatches.length, 0, 'side preview search leaves editor findMatches empty');
+    assert.strictEqual(h.sandbox.previewFindMatches.length, 2, 'side preview search populates previewFindMatches');
+
     await h.sandbox.replaceOne();
+    assert.strictEqual(h.sandbox.activePane, 'primary', 'replaceOne shifts activePane to primary');
+    assert.strictEqual(h.sandbox.isSplitMode, true, 'replaceOne keeps split mode open');
+    assert.strictEqual(h.sandbox.secondaryViewMode, 'preview', 'replaceOne keeps side preview mode');
     assert.strictEqual(h.editorEl.value, 'baz bar foo');
     assert.strictEqual(h.tabA.content, 'baz bar foo', 'primary tab updated');
     assert.strictEqual(h.tabB.content, 'secondary untouched', 'secondary tab not corrupted');
     assert.strictEqual(h.tabB.isDirty, false);
+    assert.ok(h.getStats().paneFocusCalls >= 1, 'replaceOne updates pane focus classes');
+    assert.ok(h.getStats().livePreviewCalls >= 1, 'replaceOne triggers debouncedLivePreview');
+
+    // Simulate clicking secondaryPreviewPane again before Replace All
+    h.sandbox.activePane = 'secondary';
+    h.sandbox.searchMatches({ passive: true });
+    assert.strictEqual(h.sandbox.isPreviewFindActive(), true);
+    assert.strictEqual(h.sandbox.findMatches.length, 0);
 
     await h.sandbox.replaceAll();
+    assert.strictEqual(h.sandbox.activePane, 'primary', 'replaceAll shifts activePane to primary');
+    assert.strictEqual(h.sandbox.isSplitMode, true, 'replaceAll keeps split mode open');
+    assert.strictEqual(h.sandbox.secondaryViewMode, 'preview', 'replaceAll keeps side preview mode');
     assert.strictEqual(h.editorEl.value, 'baz bar baz');
     assert.strictEqual(h.tabA.content, 'baz bar baz');
     assert.strictEqual(h.tabB.content, 'secondary untouched');
@@ -1009,6 +1098,108 @@ function createMockDocument() {
     assert.ok(selectTabSrc.includes('searchMatches({ passive: true })'), 'selectTab runs passive search refresh');
     assert.ok(selectSecTabSrc.includes('searchMatches({ passive: true })'), 'selectSecondaryTab runs passive search refresh');
     assert.ok(onEditorInputSrc.includes('searchMatchesDebounced({ passive: true })'), 'onEditorInput schedules debounced passive search refresh');
+  }
+
+  // 3k. openFindBar(true/false) and toggleReplaceRow() in focused side preview, dual-editor split, and html-mode side preview
+  {
+    // Focused side preview: openFindBar(false) collapses replaceRow and stays in side preview scope
+    const hFind = makeHarness({
+      primaryText: 'alpha beta alpha',
+      query: 'alpha',
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'preview',
+    });
+    hFind.replaceRow.classList.remove('hidden');
+    hFind.btnToggleReplace.textContent = '▼';
+    await hFind.sandbox.openFindBar(false);
+    assert.strictEqual(hFind.sandbox.activePane, 'secondary', 'openFindBar(false) preserves focused side preview');
+    assert.strictEqual(hFind.sandbox.isPreviewFindActive(), true);
+    assert.strictEqual(hFind.replaceRow.classList.contains('hidden'), true, 'openFindBar(false) collapses replaceRow in focused side preview');
+    assert.strictEqual(hFind.btnToggleReplace.textContent, '▶');
+    assert.strictEqual(hFind.btnToggleReplace.getAttribute('aria-expanded'), 'false');
+    assert.strictEqual(hFind.sandbox.previewFindMatches.length, 2, 'openFindBar(false) still highlights side preview matches');
+
+    // Focused side preview: openFindBar(true) switches to primary editor scope without closing split preview
+    const hOpenRep = makeHarness({
+      primaryText: 'alpha beta alpha',
+      query: 'alpha',
+      replace: 'gamma',
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'preview',
+    });
+    hOpenRep.sandbox.searchMatches({ passive: true });
+    assert.strictEqual(hOpenRep.sandbox.previewFindMatches.length, 2);
+    await hOpenRep.sandbox.openFindBar(true);
+    assert.strictEqual(hOpenRep.sandbox.activePane, 'primary', 'openFindBar(true) switches focused side preview to primary');
+    assert.strictEqual(hOpenRep.sandbox.isSplitMode, true, 'openFindBar(true) keeps split mode open');
+    assert.strictEqual(hOpenRep.sandbox.secondaryViewMode, 'preview', 'openFindBar(true) keeps side preview open');
+    assert.strictEqual(hOpenRep.sandbox.isPreviewFindActive(), false);
+    assert.strictEqual(hOpenRep.replaceRow.classList.contains('hidden'), false, 'openFindBar(true) reveals replaceRow');
+    assert.strictEqual(hOpenRep.btnToggleReplace.textContent, '▼');
+    assert.strictEqual(hOpenRep.btnToggleReplace.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(hOpenRep.sandbox.findMatches.length, 2, 'openFindBar(true) populates primary editor findMatches');
+    assert.strictEqual(hOpenRep.sandbox.previewFindMatches.length, 0, 'openFindBar(true) clears preview highlights');
+    assert.ok(hOpenRep.getStats().paneFocusCalls >= 1, 'openFindBar(true) updates pane focus classes');
+
+    // Focused side preview: toggleReplaceRow() exits side-preview scope into primary editor
+    const hToggle = makeHarness({
+      primaryText: 'alpha beta alpha',
+      query: 'alpha',
+      replace: 'delta',
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'preview',
+    });
+    hToggle.sandbox.searchMatches({ passive: true });
+    assert.strictEqual(hToggle.sandbox.findMatches.length, 0);
+    assert.strictEqual(hToggle.sandbox.previewFindMatches.length, 2);
+    await hToggle.sandbox.toggleReplaceRow();
+    assert.strictEqual(hToggle.sandbox.activePane, 'primary', 'toggleReplaceRow() shifts activePane to primary');
+    assert.strictEqual(hToggle.sandbox.isSplitMode, true, 'toggleReplaceRow() keeps split mode open');
+    assert.strictEqual(hToggle.sandbox.secondaryViewMode, 'preview', 'toggleReplaceRow() keeps side preview open');
+    assert.strictEqual(hToggle.replaceRow.classList.contains('hidden'), false, 'toggleReplaceRow() reveals replaceRow');
+    assert.strictEqual(hToggle.btnToggleReplace.textContent, '▼');
+    assert.strictEqual(hToggle.btnToggleReplace.getAttribute('aria-expanded'), 'true');
+    assert.strictEqual(hToggle.sandbox.findMatches.length, 2, 'toggleReplaceRow() refreshes primary editor findMatches');
+    assert.strictEqual(hToggle.inputFocusCalls[hToggle.inputFocusCalls.length - 1], 'replaceInput', 'toggleReplaceRow() focuses replaceInput');
+    assert.ok(hToggle.getStats().paneFocusCalls >= 1, 'toggleReplaceRow() updates pane focus classes');
+
+    // Dual-editor split mode stays scoped to secondary editor
+    const hDual = makeHarness({
+      primaryText: 'primary foo',
+      secondaryText: 'secondary foo and foo',
+      query: 'foo',
+      replace: 'bar',
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'editor',
+    });
+    await hDual.sandbox.openFindBar(true);
+    assert.strictEqual(hDual.sandbox.activePane, 'secondary', 'dual-editor split preserves secondary activePane');
+    assert.strictEqual(hDual.sandbox.findMatches.length, 2);
+    await hDual.sandbox.replaceOne();
+    assert.strictEqual(hDual.editorSecondary.value, 'secondary bar and foo', 'replaceOne edits secondary editor in dual-editor split');
+    assert.strictEqual(hDual.editorEl.value, 'primary foo', 'primary editor untouched in dual-editor split');
+    await hDual.sandbox.replaceAll();
+    assert.strictEqual(hDual.editorSecondary.value, 'secondary bar and bar', 'replaceAll edits secondary editor in dual-editor split');
+
+    // Side preview in html-mode targets primary editor directly
+    const hHtml = makeHarness({
+      primaryText: 'html foo test',
+      secondaryText: 'secondary untouched',
+      query: 'foo',
+      replace: 'bar',
+      isSplitMode: true,
+      activePane: 'secondary',
+      secondaryViewMode: 'preview',
+    });
+    hHtml.sandbox.secondaryPreviewPane.classList.add('html-mode');
+    assert.strictEqual(hHtml.sandbox.isPreviewFindActive(), false, 'html-mode side preview is not preview-find active');
+    await hHtml.sandbox.replaceAll();
+    assert.strictEqual(hHtml.editorEl.value, 'html bar test', 'html-mode side preview replaces in primary editor');
+    assert.strictEqual(hHtml.sandbox.isSplitMode, true, 'html-mode side preview keeps split mode open');
   }
 
   console.log('All Preview Find tests passed.');
