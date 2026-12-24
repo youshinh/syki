@@ -556,23 +556,10 @@
     }
 
     const controller = {
-      configure: configure,
-      setZen: setZen,
-      isZen: () => zen,
-      show: goShown,
-      away: goAway,
-      isAway: () => away,
-      isEnabled: () => enabled,
-      focusBar: focusBar,
-      focusInBar: focusInBar,
-      leaveBar: leaveBar,
-      // An HTML page in the preview scrolls inside its iframe, where no event reaches this page: app.js tells it so.
-      scrolled: goAway,
-      syncLiveTop: () => syncLiveTop(),
-      listenerCount: () => attached,
-      footerPins: footerPins,
-      zenFooterPins: zenFooterPins,
-      headerPins: headerPins
+      configure, setZen, isZen: () => zen, show: goShown, away: goAway,
+      isAway: () => away, isEnabled: () => enabled, focusBar, focusInBar, leaveBar,
+      scrolled: goAway, syncLiveTop: () => syncLiveTop(),
+      listenerCount: () => attached, footerPins, zenFooterPins, headerPins
     };
     api.current = controller;
     return controller;
@@ -587,6 +574,8 @@
   const MIN_POPOVER_HEIGHT = 120;
   const LIVE_TOP_PROP = '--ov-live-top';
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
+  const TOP_BANNER_PROP = '--ov-top-banner-h';
+  const VOICE_BANNER_HEIGHT_PROP = '--ov-voice-banner-h';
   const MODAL_DIALOG_ALL_SELECTOR = '.modal-backdrop, [data-a11y-dialog="true"]';
   const MODAL_DIALOG_OPEN_SELECTOR = '.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)';
   const MODAL_TOAST_TOP = 12;
@@ -665,16 +654,23 @@
     return vh > 0 && (vh - r.top) < 220 && r.bottom > vh * 0.5;
   }
 
+  function resolveObs(opt, win, name) {
+    if (opt !== undefined) return opt;
+    if (win && typeof win[name] === 'function') return win[name];
+    return typeof global[name] === 'function' ? global[name] : null;
+  }
+
+  function setRootPx(doc, prop, px) {
+    const s = doc && doc.documentElement && doc.documentElement.style;
+    if (s && typeof s.setProperty === 'function') s.setProperty(prop, px + 'px');
+  }
+
   function createBottomLayout(opts) {
     const o = opts || {};
     const doc = o.doc || (typeof document !== 'undefined' ? document : null);
     const win = o.win || (typeof window !== 'undefined' ? window : null);
-    const ResizeObs = o.ResizeObserver !== undefined
-      ? o.ResizeObserver
-      : (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : (typeof ResizeObserver === 'function' ? ResizeObserver : null));
-    const MutationObs = o.MutationObserver !== undefined
-      ? o.MutationObserver
-      : (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : (typeof MutationObserver === 'function' ? MutationObserver : null));
+    const ResizeObs = resolveObs(o.ResizeObserver, win, 'ResizeObserver');
+    const MutationObs = resolveObs(o.MutationObserver, win, 'MutationObserver');
 
     const entries = new Map();
     let started = false;
@@ -837,10 +833,7 @@
       const px = Math.max(0, Math.round(height || 0));
       if (px === lastLiveBottom) return px;
       lastLiveBottom = px;
-      const root = doc && doc.documentElement;
-      if (root && root.style && typeof root.style.setProperty === 'function') {
-        root.style.setProperty(LIVE_BOTTOM_PROP, px + 'px');
-      }
+      setRootPx(doc, LIVE_BOTTOM_PROP, px);
       return px;
     }
 
@@ -1215,16 +1208,8 @@
     }
 
     return {
-      start: start,
-      stop: stop,
-      measureStatusBar: measureStatusBar,
-      getBottomInset: getBottomInset,
-      register: register,
-      unregister: unregister,
-      notifyOpen: notifyOpen,
-      notifyClose: notifyClose,
-      recalculate: recalculate,
-      computeFloatingToastBottom: computeFloatingToastBottom,
+      start, stop, measureStatusBar, getBottomInset, register, unregister,
+      notifyOpen, notifyClose, recalculate, computeFloatingToastBottom,
       getLastLiveBottom: () => lastLiveBottom
     };
   }
@@ -1237,32 +1222,92 @@
     return sharedBottomLayout;
   }
 
+  // ---- top-edge overlay layout coordinator ----
+  function createTopLayout(opts) {
+    const o = opts || {};
+    const doc = o.doc || (typeof document !== 'undefined' ? document : null);
+    const win = o.win || (typeof window !== 'undefined' ? window : null);
+    const ResizeObs = resolveObs(o.ResizeObserver, win, 'ResizeObserver');
+    let started = false, resizeObserver = null, observedEls = [], listeningResize = false;
+    let lastTopBannerH = null, lastVoiceBannerH = null, recalculating = false;
+
+    const getEl = (k, id) => o[k] || (doc && typeof doc.getElementById === 'function' ? doc.getElementById(id) : null);
+    const pub = (prop, px, prev) => { if (px !== prev) setRootPx(doc, prop, px); return px; };
+    const onResize = () => recalculate();
+
+    function detachWatchers() {
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} resizeObserver = null; }
+      observedEls = [];
+      if (listeningResize && win && typeof win.removeEventListener === 'function') win.removeEventListener('resize', onResize);
+      listeningResize = false;
+    }
+
+    function syncWatchers(targets) {
+      if (!targets.length) { detachWatchers(); return; }
+      if (!listeningResize && win && typeof win.addEventListener === 'function') {
+        win.addEventListener('resize', onResize, { passive: true });
+        listeningResize = true;
+      }
+      if (!ResizeObs) return;
+      if (resizeObserver && observedEls.length === targets.length && targets.every((el, i) => observedEls[i] === el)) return;
+      if (resizeObserver) { try { resizeObserver.disconnect(); } catch (e) {} }
+      try {
+        resizeObserver = new ResizeObs(onResize);
+        targets.forEach((el) => resizeObserver.observe(el));
+        observedEls = targets.slice();
+      } catch (e) { resizeObserver = null; observedEls = []; }
+    }
+
+    function recalculate() {
+      if (recalculating) return { bannerHeight: lastVoiceBannerH || 0, recoveryHeight: 0, topBannerHeight: lastTopBannerH || 0 };
+      recalculating = true;
+      try {
+        const bannerEl = getEl('voiceBanner', 'voice-inline-banner');
+        const recoveryEl = getEl('voiceRecoveryBar', 'voice-recovery-bar');
+        const bannerVis = isElVisible(bannerEl, win);
+        const recoveryVis = isElVisible(recoveryEl, win);
+        if (!bannerVis && !recoveryVis) {
+          lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, 0, lastVoiceBannerH);
+          lastTopBannerH = pub(TOP_BANNER_PROP, 0, lastTopBannerH);
+          detachWatchers();
+          return { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 };
+        }
+        const bannerH = bannerVis ? measureBarHeight(bannerEl, win) : 0;
+        const recoveryH = recoveryVis ? measureBarHeight(recoveryEl, win) : 0;
+        const topBannerH = bannerH && recoveryH ? bannerH + OVERLAY_GAP + recoveryH : bannerH || (recoveryH ? OVERLAY_GAP + recoveryH : 0);
+        lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, bannerH, lastVoiceBannerH);
+        lastTopBannerH = pub(TOP_BANNER_PROP, topBannerH, lastTopBannerH);
+        syncWatchers([bannerVis && bannerEl, recoveryVis && recoveryEl].filter(Boolean));
+        return { bannerHeight: bannerH, recoveryHeight: recoveryH, topBannerHeight: topBannerH };
+      } finally {
+        recalculating = false;
+      }
+    }
+
+    return {
+      start: () => { started = true; return recalculate(); },
+      stop: () => { started = false; detachWatchers(); },
+      recalculate,
+      notifyChange: recalculate,
+      notifyOpen: recalculate,
+      notifyClose: recalculate,
+      isStarted: () => started,
+      getLastTopBannerHeight: () => lastTopBannerH || 0,
+      getLastVoiceBannerHeight: () => lastVoiceBannerH || 0
+    };
+  }
+
+  let sharedTopLayout = null;
+  const getTopLayout = () => (sharedTopLayout || (sharedTopLayout = createTopLayout()));
+
   const api = {
-    DEAD_ZONE: DEAD_ZONE,
-    HOT_ZONE: HOT_ZONE,
-    HOT_DWELL_MS: HOT_DWELL_MS,
-    HOT_LEAVE_MS: HOT_LEAVE_MS,
-    INTENT_MS: INTENT_MS,
-    AWAY_CLASS: AWAY_CLASS,
-    FOOTER_PINS: FOOTER_PINS,
-    ZEN_FOOTER_PINS: ZEN_FOOTER_PINS,
-    HEADER_PINS: HEADER_PINS,
-    OVERLAY_GAP: OVERLAY_GAP,
-    TOAST_GAP: TOAST_GAP,
-    POPOVER_GAP: POPOVER_GAP,
-    LIVE_TOP_PROP: LIVE_TOP_PROP,
-    LIVE_BOTTOM_PROP: LIVE_BOTTOM_PROP,
-    coverage: coverage,
-    insets: insets,
-    hotZoneOf: hotZoneOf,
-    movedFar: movedFar,
-    isNavigationKey: isNavigationKey,
-    measureBarHeight: measureBarHeight,
-    rectsIntersectX: rectsIntersectX,
-    computeStackedBottom: computeStackedBottom,
-    create: create,
-    createBottomLayout: createBottomLayout,
+    DEAD_ZONE, HOT_ZONE, HOT_DWELL_MS, HOT_LEAVE_MS, INTENT_MS, AWAY_CLASS,
+    FOOTER_PINS, ZEN_FOOTER_PINS, HEADER_PINS, OVERLAY_GAP, TOAST_GAP, POPOVER_GAP,
+    LIVE_TOP_PROP, LIVE_BOTTOM_PROP, TOP_BANNER_PROP, VOICE_BANNER_HEIGHT_PROP,
+    coverage, insets, hotZoneOf, movedFar, isNavigationKey, measureBarHeight,
+    rectsIntersectX, computeStackedBottom, create, createBottomLayout, createTopLayout,
     get bottomLayout() { return getBottomLayout(); },
+    get topLayout() { return getTopLayout(); },
     current: null
   };
   global.ChromeOverlay = api;

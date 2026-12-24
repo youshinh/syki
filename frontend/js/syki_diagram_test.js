@@ -754,7 +754,7 @@ const SD = require('./syki_diagram.js');
   sandbox.S = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(
-    `${slice}\nthis.__api = { refreshLiteLocalUi, startLiteInstallFromSettings, executeRemoveLite, refreshDiagramLocalUi, startDiagramInstallFromAskBar, executeRemoveDiagram, bindLiteLocalButtons };`,
+    `${slice}\nthis.__api = { refreshLiteLocalUi, ensureLiteController, refreshDiagramLocalUi, startDiagramInstallFromAskBar, ensureDiagramController, bindLiteLocalButtons };`,
     sandbox
   );
   const api = sandbox.__api;
@@ -794,17 +794,17 @@ const SD = require('./syki_diagram.js');
   assert.equal(diagCb.getAttribute('aria-describedby'), null);
   assert.equal(diagCue.classList.contains('hidden'), true);
 
-  await api.executeRemoveDiagram();
+  await api.ensureDiagramController().remove();
   assert.equal(removeDiagramCalls, 1);
-  assert.equal(sandbox.config.general.sykiDiagramEnabled, false, 'executeRemoveDiagram must reset sykiDiagramEnabled');
-  assert.ok(saveConfigCalls >= 1, 'executeRemoveDiagram persists reset config');
+  assert.equal(sandbox.config.general.sykiDiagramEnabled, false, 'diagramController.remove must reset sykiDiagramEnabled');
+  assert.ok(saveConfigCalls >= 1, 'diagramController.remove persists reset config');
   assert.equal(diagCb.disabled, true);
   assert.equal(diagCb.checked, false);
   assert.equal(diagCb.getAttribute('aria-describedby'), 'diagram-enable-install-cue');
   assert.equal(diagCue.classList.contains('hidden'), false);
 
   // 12c. #btn-diagram-install disabled with busy note while liteDownloading is true, and re-enables on cancel/finish
-  await api.startLiteInstallFromSettings();
+  await api.ensureLiteController().startInstall();
   assert.equal(sandbox.liteDownloading, true);
   assert.equal(liteProgress.classList.contains('hidden'), false, '#lite-local-progress must be visible while liteDownloading');
   assert.equal(liteProgress.value, 0);
@@ -844,7 +844,7 @@ const SD = require('./syki_diagram.js');
   assert.equal(diagBusyNote.classList.contains('hidden'), true, 'busy note must hide after lite download cancels');
 
   // Lite completion hides #lite-local-progress and displays localized installed message without raw .gguf filename
-  await api.startLiteInstallFromSettings();
+  await api.ensureLiteController().startInstall();
   statusState.v5Installed = true;
   win.__onLiteInstall(sandbox.liteInstallReqId, 'done', 'completed', 100, 100, 'syki-lite-qwen35-2b-edama-Q4_K_M.gguf');
   await new Promise((r) => setTimeout(r, 0));

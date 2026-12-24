@@ -514,6 +514,8 @@
     aiCliGenerating: "AIがCLIコマンドを生成中...",
     aiCliGenerated: "コマンドが生成されました: 内容を確認してEnterで実行",
     cliBlockedError: "セキュリティ制限: {reason}",
+    cliApproveProgramPrompt: "未承認プログラム「{subject}」の実行を許可しますか？\n\n理由: {reason}\nコマンド: {cmd}\n\n（承認すると信頼レジストリに保存され、次回以降は確認なしで実行できます）",
+    cliApproveProgramOk: "許可して実行",
     cliSuccess: "CLIコマンド '{cmd}' が完了しました",
     cliNoChange: "CLIコマンド '{cmd}' の出力が元のテキストと同じだったため、ノートには追加しませんでした",
     cliNoteLeft: "コマンドの実行中に別のノートへ移ったため、どのノートにも挿入しませんでした。出力は新規タブに表示しています。",

@@ -1475,5 +1475,56 @@ function makeAutoDocHarness(config, extra = {}) {
     assert.ok(forgetBlock.includes('ctrl.notifyUserEdit()'), '#btn-forget-cloud-consent calls ctrl.notifyUserEdit()');
   }
 
-  console.log('settings_modal_test: 25 passed');
+  // 26. bindProviderAndModelControls: live language switch updates config, IME guardian checkbox, and calls applyLanguage()
+  {
+    const els = {
+      'cfg-language': Object.assign(makeEl(), { value: 'en', onchange: null }),
+      'cfg-ime-guardian': Object.assign(makeEl(), { checked: false }),
+    };
+    const S = {
+      config: { general: { language: 'en' } },
+      platformCapabilities: { nativeImeSwitch: true },
+      hasPersistedImeGuardianSetting: false,
+    };
+    let applyCount = 0;
+    SykiSettingsModal.bindProviderAndModelControls({
+      document: { getElementById: (id) => els[id] || null },
+      window: {},
+      S,
+      getPlatformCapabilities: () => S.platformCapabilities,
+      hasPersistedImeGuardianSetting: () => S.hasPersistedImeGuardianSetting,
+      t: (k) => k,
+      loadScript: () => Promise.resolve(),
+      borrowedApiKey: () => '',
+      showMessage: () => {},
+      syncCloudQuickPickChips: () => {},
+      applyLanguage: () => { applyCount++; },
+    });
+
+    assert.strictEqual(typeof els['cfg-language'].onchange, 'function', 'cfg-language onchange bound');
+    els['cfg-language'].value = 'ja';
+    els['cfg-language'].onchange();
+    assert.strictEqual(S.config.general.language, 'ja', 'language updated on S.config.general');
+    assert.strictEqual(els['cfg-ime-guardian'].checked, true, 'IME guardian auto-checked for ja when nativeImeSwitch is supported and not persisted');
+    assert.strictEqual(applyCount, 1, 'applyLanguage called on live switch to ja');
+
+    // When persisted, switching language does not overwrite IME guardian checkbox
+    S.hasPersistedImeGuardianSetting = true;
+    els['cfg-language'].value = 'en';
+    els['cfg-language'].onchange();
+    assert.strictEqual(S.config.general.language, 'en');
+    assert.strictEqual(els['cfg-ime-guardian'].checked, true, 'persisted IME guardian setting preserved on language switch');
+    assert.strictEqual(applyCount, 2, 'applyLanguage called on live switch back to en');
+
+    // When nativeImeSwitch is unsupported, IME guardian checkbox is not auto-toggled
+    S.hasPersistedImeGuardianSetting = false;
+    S.platformCapabilities = { nativeImeSwitch: false };
+    els['cfg-ime-guardian'].checked = false;
+    els['cfg-language'].value = 'ja';
+    els['cfg-language'].onchange();
+    assert.strictEqual(els['cfg-ime-guardian'].checked, false, 'IME guardian stays unchecked when nativeImeSwitch === false');
+    assert.strictEqual(applyCount, 3, 'applyLanguage still runs when nativeImeSwitch === false');
+  }
+
+  console.log('settings_modal_test: 26 passed');
 })();
