@@ -160,8 +160,23 @@ steps:
   assert.match(ci, /^permissions:\r?\n  contents: read/m, 'ci.yml must set top-level contents: read');
   assert.match(
     ci,
-    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
-    'ci.yml must define workflow-level concurrency cancelling superseded PR runs only'
+    /^on:\r?\n(?:  [^\r\n]*\r?\n)*?  merge_group:/m,
+    'ci.yml must declare merge_group trigger for GitHub Merge Queue support'
+  );
+  assert.match(
+    ci,
+    /^concurrency:\r?\n  group: ci-\$\{\{ github\.workflow \}\}-\$\{\{ \(github\.event_name == 'pull_request' && github\.event\.pull_request\.number\) \|\| \(github\.event_name == 'push' && github\.sha\) \|\| github\.ref \}\}\r?\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}/m,
+    'ci.yml must define event-aware workflow-level concurrency isolating pushes per commit and cancelling superseded PR runs only'
+  );
+  assert.match(
+    ci,
+    /^      - name: Deploy Perf & Memory Benchmark & Regression Gate\r?\n        if: github\.event_name == 'push' \|\| github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group' \|\| github\.event_name == 'workflow_dispatch'$/m,
+    'Deploy Perf & Memory Benchmark & Regression Gate must run on push, pull_request, merge_group, and workflow_dispatch'
+  );
+  assert.match(
+    ci,
+    /^      - name: Upload Perf Artifacts\r?\n        if: github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'$/m,
+    'Upload Perf Artifacts must remain restricted to push and workflow_dispatch'
   );
 
   const preWriteJobsMatch = /^jobs:\r?\n([\s\S]*?)(?=\r?\n  commit-perf-history:)/m.exec(ci);

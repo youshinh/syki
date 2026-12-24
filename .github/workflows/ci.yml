@@ -6,13 +6,14 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main, master]
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.pull_request.number) || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -401,7 +402,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "plugin_scenarios_gap10_test.mjs exited with $LASTEXITCODE" }
 
       - name: Deploy Perf & Memory Benchmark & Regression Gate
-        if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
