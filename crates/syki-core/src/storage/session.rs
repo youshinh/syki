@@ -113,6 +113,20 @@ pub enum SessionSaveDurability {
 
 type PendingBufferWrite<'a> = (&'a str, PathBuf, &'a str, Option<u64>);
 
+/// Result of reading `session.json` once at startup for both the native Boot Membrane
+/// preview and the WebView2 preload seed.
+#[derive(Debug)]
+pub struct ActiveTabPreviewLoad {
+    /// Active tab `(title, content_prefix)` capped to `max_bytes`, when the manifest
+    /// contains at least one tab.
+    pub preview: Option<(String, String)>,
+    /// File metadata captured from the open `session.json` handle without a second stat.
+    pub metadata: Option<std::fs::Metadata>,
+    /// Validated raw `session.json` content (before any v2 `session-buffers/` reassembly).
+    /// `None` when `session.json` is missing, empty/whitespace-only, or malformed JSON.
+    pub raw_json: Option<String>,
+}
+
 /// Outcome of [`SessionStore::save_delta_raw_with_durability_and_preview`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionDeltaSaveOutcome {
@@ -265,6 +279,25 @@ impl SessionStore {
         Ok(Some(serde_json::to_string(&parsed)?))
     }
 
+    /// Finalizes a previously read and validated `session.json` payload for preload injection,
+    /// reassembling any `hasBuffer: true` tabs from `<data_dir>/session-buffers/` without
+    /// re-reading `session.json` from disk.
+    pub fn reassemble_valid_raw(&self, raw_json: String) -> Result<String, StorageError> {
+        if !raw_json.contains("\"hasBuffer\"") {
+            return Ok(raw_json);
+        }
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut parsed: Value = match serde_json::from_str(&raw_json) {
+            Ok(v) => v,
+            Err(_) => return Ok(raw_json),
+        };
+        if !Self::needs_buffer_reassembly(&parsed) {
+            return Ok(raw_json);
+        }
+        self.reassemble_buffers(&mut parsed);
+        Ok(serde_json::to_string(&parsed)?)
+    }
+
     /// Reads only the active tab's title and a bounded UTF-8 prefix (`<= max_bytes`) of its
     /// content without loading or reassembling inactive tabs. Used by the native Boot Membrane
     /// to paint the restored note within ~10 ms while the full Editor Canvas warms up.
@@ -392,26 +425,57 @@ impl SessionStore {
         &self,
         max_bytes: usize,
     ) -> (Option<(String, String)>, Option<std::fs::Metadata>) {
+        let loaded = self.load_active_tab_preview_with_metadata_and_raw(max_bytes);
+        (loaded.preview, loaded.metadata)
+    }
+
+    /// Reads `session.json` once, capturing file metadata, validating JSON, extracting the
+    /// active tab preview (`<= max_bytes`), and returning the validated raw JSON payload so
+    /// startup preload can reuse it without re-reading `session.json` from disk.
+    pub fn load_active_tab_preview_with_metadata_and_raw(
+        &self,
+        max_bytes: usize,
+    ) -> ActiveTabPreviewLoad {
         use std::io::Read as _;
 
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut file) = std::fs::File::open(&self.path) else {
-            return (None, None);
+            return ActiveTabPreviewLoad {
+                preview: None,
+                metadata: None,
+                raw_json: None,
+            };
         };
-        let meta = file.metadata().ok();
+        let metadata = file.metadata().ok();
         let mut text = String::new();
         if file.read_to_string(&mut text).is_err() {
-            return (None, meta);
+            return ActiveTabPreviewLoad {
+                preview: None,
+                metadata,
+                raw_json: None,
+            };
         }
         let trimmed = text.trim();
         if trimmed.is_empty() {
-            return (None, meta);
+            return ActiveTabPreviewLoad {
+                preview: None,
+                metadata,
+                raw_json: None,
+            };
         }
         let Ok(parsed) = serde_json::from_str::<Value>(trimmed) else {
-            return (None, meta);
+            return ActiveTabPreviewLoad {
+                preview: None,
+                metadata,
+                raw_json: None,
+            };
         };
         let preview = self.extract_active_tab_preview_from_manifest(&parsed, None, max_bytes);
-        (preview, meta)
+        ActiveTabPreviewLoad {
+            preview,
+            metadata,
+            raw_json: Some(text),
+        }
     }
 
     /// Incremental delta save with explicit buffer durability:
@@ -1892,5 +1956,85 @@ mod tests {
             SessionDeltaSaveOutcome::Committed { preview: None }
         );
         assert_eq!(store.load_active_tab_preview(1024), None);
+    }
+
+    #[test]
+    fn load_active_tab_preview_with_metadata_and_raw_reuses_single_read_and_reassembles_v2() {
+        let dir = tempdir().unwrap();
+        let store = SessionStore::new(dir.path().join("session.json"));
+
+        // Missing file
+        let missing = store.load_active_tab_preview_with_metadata_and_raw(1024);
+        assert!(missing.preview.is_none());
+        assert!(missing.metadata.is_none());
+        assert!(missing.raw_json.is_none());
+
+        // Empty / corrupt files
+        std::fs::write(store.path(), "   \n").unwrap();
+        let empty = store.load_active_tab_preview_with_metadata_and_raw(1024);
+        assert!(empty.preview.is_none());
+        assert!(empty.metadata.is_some());
+        assert!(empty.raw_json.is_none());
+
+        std::fs::write(store.path(), "{not-json").unwrap();
+        let corrupt = store.load_active_tab_preview_with_metadata_and_raw(1024);
+        assert!(corrupt.preview.is_none());
+        assert!(corrupt.metadata.is_some());
+        assert!(corrupt.raw_json.is_none());
+
+        // Legacy v1 inline session
+        let legacy = r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Legacy.md","content":"inline body"}]}"#;
+        std::fs::write(store.path(), legacy).unwrap();
+        let loaded_v1 = store.load_active_tab_preview_with_metadata_and_raw(1024);
+        assert_eq!(
+            loaded_v1.preview,
+            Some(("Legacy.md".to_string(), "inline body".to_string()))
+        );
+        assert_eq!(
+            loaded_v1.metadata.as_ref().map(|m| m.len()),
+            Some(legacy.len() as u64)
+        );
+        assert_eq!(loaded_v1.raw_json.as_deref(), Some(legacy));
+        // Deleting session.json proves reassemble_valid_raw does not re-read session.json.
+        std::fs::remove_file(store.path()).unwrap();
+        assert_eq!(
+            store
+                .reassemble_valid_raw(loaded_v1.raw_json.unwrap())
+                .unwrap(),
+            legacy
+        );
+
+        // v2 delta session with hasBuffer: true
+        let delta = json!({
+            "saveSeq": 1,
+            "manifest": {
+                "version": 2,
+                "activeTabId": "t2",
+                "tabs": [
+                    { "id": "t1", "title": "one.md", "path": "", "hasBuffer": true, "contentRev": 1 },
+                    { "id": "t2", "title": "two.md", "path": "", "hasBuffer": true, "contentRev": 1 }
+                ]
+            },
+            "buffers": {
+                "t1": "first buffer",
+                "t2": "second active buffer"
+            }
+        });
+        store
+            .save_delta_raw_with_durability(&delta.to_string(), SessionSaveDurability::Autosave)
+            .unwrap();
+        let loaded_v2 = store.load_active_tab_preview_with_metadata_and_raw(1024);
+        assert_eq!(
+            loaded_v2.preview,
+            Some(("two.md".to_string(), "second active buffer".to_string()))
+        );
+        let raw_v2 = loaded_v2.raw_json.expect("validated v2 manifest");
+        // Delete session.json while leaving session-buffers/ intact to prove reassemble_valid_raw
+        // never re-opens session.json.
+        std::fs::remove_file(store.path()).unwrap();
+        let reassembled = store.reassemble_valid_raw(raw_v2).unwrap();
+        let parsed: Value = serde_json::from_str(&reassembled).unwrap();
+        assert_eq!(parsed["tabs"][0]["content"], "first buffer");
+        assert_eq!(parsed["tabs"][1]["content"], "second active buffer");
     }
 }

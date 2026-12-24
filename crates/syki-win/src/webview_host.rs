@@ -2308,6 +2308,7 @@ impl CachedReattachState {
     fn build_preload_seed(&self, perf_params: Option<serde_json::Value>) -> PreloadSeed {
         PreloadSeed {
             config_json: Some(self.config_json.clone()),
+            session_json: None,
             perf_params: Some(perf_params),
         }
     }
@@ -2441,11 +2442,17 @@ struct BootMembraneView {
     pending_voice: bool,
 }
 
+struct StartupBootMembrane {
+    snapshot: BootMembraneSnapshot,
+    session_meta: FileMetaStamp,
+    session_json: Option<Option<String>>,
+}
+
 fn read_boot_membrane_snapshot(
     data_dir: &std::path::Path,
     cfg_val: Option<&serde_json::Value>,
     startup_file: Option<&std::path::Path>,
-) -> (BootMembraneSnapshot, FileMetaStamp) {
+) -> StartupBootMembrane {
     let palette = BootMembranePalette::from_config_value(cfg_val);
     let font_px = parse_font_px_from_config_value(cfg_val);
     let restore_session = parse_restore_session_from_config_value(cfg_val);
@@ -2457,66 +2464,56 @@ fn read_boot_membrane_snapshot(
             .filter(|s| !s.is_empty())
             .unwrap_or("Untitled")
             .to_string();
-        let content = syki_core::storage::NoteFileStore::read_note(file_path)
-            .ok()
-            .map(|loaded| {
-                let mut end = BOOT_MEMBRANE_MAX_PREVIEW_BYTES.min(loaded.content.len());
-                while end > 0 && !loaded.content.is_char_boundary(end) {
-                    end -= 1;
-                }
-                loaded.content[..end].to_string()
-            })
-            .unwrap_or_default();
-        return (
-            BootMembraneSnapshot {
+        let content = syki_core::storage::NoteFileStore::read_note_preview(
+            file_path,
+            BOOT_MEMBRANE_MAX_PREVIEW_BYTES,
+        )
+        .unwrap_or_default();
+        return StartupBootMembrane {
+            snapshot: BootMembraneSnapshot {
                 title,
                 content,
                 palette,
                 font_px,
             },
-            FileMetaStamp::default(),
-        );
+            session_meta: FileMetaStamp::default(),
+            session_json: None,
+        };
     }
 
     if restore_session {
-        let (preview, meta_opt) =
-            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-                .load_active_tab_preview_with_metadata(BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
-        let session_meta = meta_opt
+        let loaded = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+            .load_active_tab_preview_with_metadata_and_raw(BOOT_MEMBRANE_MAX_PREVIEW_BYTES);
+        let session_meta = loaded
+            .metadata
             .as_ref()
             .map(FileMetaStamp::from_metadata)
             .unwrap_or_default();
-        if let Some((title, content)) = preview {
-            return (
-                BootMembraneSnapshot {
-                    title,
-                    content,
-                    palette,
-                    font_px,
-                },
-                session_meta,
-            );
-        }
-        return (
-            BootMembraneSnapshot {
-                title: "Untitled".to_string(),
-                content: String::new(),
+        let (title, content) = loaded
+            .preview
+            .unwrap_or_else(|| ("Untitled".to_string(), String::new()));
+        return StartupBootMembrane {
+            snapshot: BootMembraneSnapshot {
+                title,
+                content,
                 palette,
                 font_px,
             },
             session_meta,
-        );
+            session_json: Some(loaded.raw_json),
+        };
     }
 
-    (
-        BootMembraneSnapshot {
+    StartupBootMembrane {
+        snapshot: BootMembraneSnapshot {
             title: "Untitled".to_string(),
             content: String::new(),
             palette,
             font_px,
         },
-        FileMetaStamp::default(),
-    )
+        session_meta: FileMetaStamp::default(),
+        session_json: None,
+    }
 }
 
 fn compose_boot_membrane_view(
@@ -3151,14 +3148,19 @@ fn reason_phrase_for(status: u16) -> &'static str {
 #[derive(Clone, Default)]
 struct PreloadSeed {
     config_json: Option<Option<String>>,
+    session_json: Option<Option<String>>,
     perf_params: Option<Option<serde_json::Value>>,
+}
+
+const PREPAINT_PRELOAD_HOOK_PATHS: [&str; 2] = ["/__boot_head.js", "/js/boot_look.js"];
+
+fn load_prepaint_preload_hooks_js() -> String {
+    crate::assets::decode_coordinated_utf8_assets(&PREPAINT_PRELOAD_HOOK_PATHS)
 }
 
 fn prepaint_preload_hooks_js() -> &'static str {
     static HOOKS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HOOKS.get_or_init(|| {
-        crate::assets::decode_coordinated_utf8_assets(&["/__boot_head.js", "/js/boot_look.js"])
-    })
+    HOOKS.get_or_init(load_prepaint_preload_hooks_js)
 }
 
 fn build_preload_script_with_seed(
@@ -3178,10 +3180,18 @@ fn build_preload_script_with_seed(
                 Some(raw)
             }),
     };
-    let session_val = syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-        .load_valid_raw()
-        .ok()
-        .flatten();
+    let session_val = match seed.and_then(|s| s.session_json.as_ref()) {
+        Some(Some(cached_raw)) => {
+            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                .reassemble_valid_raw(cached_raw.clone())
+                .ok()
+        }
+        Some(None) => None,
+        None => syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+            .load_valid_raw()
+            .ok()
+            .flatten(),
+    };
     let ext_flags = crate::ext_store::ExtRoots::new(
         crate::ext_store::portable_dir_from_exe(),
         data_dir.to_path_buf(),
@@ -5442,7 +5452,11 @@ pub fn run_webview_host_with_handle(
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| syki_core::rpc::RuntimeEnv::from_env().data_dir);
     let startup_cfg = read_startup_config_snapshot(&data_dir);
-    let (boot_membrane_init, startup_session_meta) = read_boot_membrane_snapshot(
+    let StartupBootMembrane {
+        snapshot: boot_membrane_init,
+        session_meta: startup_session_meta,
+        session_json: startup_session_raw,
+    } = read_boot_membrane_snapshot(
         &data_dir,
         startup_cfg.parsed_val.as_ref(),
         config.startup_file.as_deref(),
@@ -5595,6 +5609,7 @@ pub fn run_webview_host_with_handle(
         let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
         let preload_seed = PreloadSeed {
             config_json: Some(startup_config_raw),
+            session_json: startup_session_raw,
             perf_params: Some(perf_params),
         };
         let preload_t0 = startup_t0;
@@ -8786,6 +8801,7 @@ mod tests {
         std::fs::remove_file(dir.join("config.json")).unwrap();
         let seed = PreloadSeed {
             config_json: Some(snap.raw_json),
+            session_json: None,
             perf_params: Some(Some(serde_json::json!({
                 "startup": { "backgroundSyncDelayMs": 75 }
             }))),
@@ -9260,8 +9276,11 @@ mod tests {
         .unwrap();
 
         let startup_cfg = read_startup_config_snapshot(&dir);
-        let (boot_membrane, session_meta) =
-            read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let StartupBootMembrane {
+            snapshot: boot_membrane,
+            session_meta,
+            ..
+        } = read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
         let cache = CachedReattachState::from_startup(&startup_cfg, boot_membrane, session_meta);
         assert_eq!(cache.config_json.as_deref(), Some(cfg_raw));
         assert_eq!(cache.boot_membrane.title, "Cached.md");
@@ -9303,8 +9322,11 @@ mod tests {
         std::fs::write(dir.join("session.json"), sess_v1).unwrap();
 
         let startup_cfg = read_startup_config_snapshot(&dir);
-        let (boot_membrane, session_meta) =
-            read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let StartupBootMembrane {
+            snapshot: boot_membrane,
+            session_meta,
+            ..
+        } = read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
         let cache = Arc::new(Mutex::new(CachedReattachState::from_startup(
             &startup_cfg,
             boot_membrane,
@@ -9756,8 +9778,11 @@ mod tests {
         std::fs::write(dir.join("session.json"), sess_raw).unwrap();
 
         let startup_cfg = read_startup_config_snapshot(&dir);
-        let (boot_membrane, session_meta) =
-            read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let StartupBootMembrane {
+            snapshot: boot_membrane,
+            session_meta,
+            ..
+        } = read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
 
         // Delete both files before constructing CachedReattachState::from_startup to prove
         // it reuses metadata captured from the open handles and performs zero path stats.
@@ -10051,5 +10076,149 @@ mod tests {
         assert_eq!(resolve_tray_menu_locale(Some(dir.as_path())), UiLocale::Ja);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_preload_script_with_seed_reuses_seeded_session_json_without_reading_disk() {
+        let dir =
+            std::env::temp_dir().join(format!("syki_preload_session_seed_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_raw = r#"{"general":{"restoreSession":true,"fontSize":14}}"#;
+        let sess_raw = r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Seeded.md","content":"seeded body"}]}"#;
+        std::fs::write(dir.join("config.json"), cfg_raw).unwrap();
+        std::fs::write(dir.join("session.json"), sess_raw).unwrap();
+
+        let startup_cfg = read_startup_config_snapshot(&dir);
+        let membrane = read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        assert_eq!(membrane.snapshot.title, "Seeded.md");
+        assert_eq!(membrane.snapshot.content, "seeded body");
+        assert_eq!(
+            membrane.session_json,
+            Some(Some(sess_raw.to_string())),
+            "read_boot_membrane_snapshot must return validated raw session.json when restore_session is true"
+        );
+
+        // Delete session.json on disk to prove build_preload_script_with_seed reuses the seed
+        // without touching session.json on disk.
+        std::fs::remove_file(dir.join("session.json")).unwrap();
+        let seed = PreloadSeed {
+            config_json: Some(startup_cfg.raw_json.clone()),
+            session_json: membrane.session_json,
+            perf_params: Some(None),
+        };
+        let script = build_preload_script_with_seed(&dir, Some(&seed));
+        let first_line = script.lines().next().unwrap_or("");
+        let json_str = first_line
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        assert_eq!(parsed["session"].as_str(), Some(sess_raw));
+
+        // Seeded as Some(None) must also avoid reading disk even if a new session.json is written.
+        std::fs::write(dir.join("session.json"), sess_raw).unwrap();
+        let none_seed = PreloadSeed {
+            config_json: Some(startup_cfg.raw_json.clone()),
+            session_json: Some(None),
+            perf_params: Some(None),
+        };
+        let none_script = build_preload_script_with_seed(&dir, Some(&none_seed));
+        let none_line = none_script.lines().next().unwrap_or("");
+        let none_json_str = none_line
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let none_parsed: serde_json::Value =
+            serde_json::from_str(none_json_str).expect("valid json");
+        assert!(none_parsed["session"].is_null());
+
+        // Omitting session_json (None, e.g. reattach or restore_session == false) falls back to disk.
+        let fallback_seed = PreloadSeed {
+            config_json: Some(startup_cfg.raw_json),
+            session_json: None,
+            perf_params: Some(None),
+        };
+        let fallback_script = build_preload_script_with_seed(&dir, Some(&fallback_seed));
+        let fallback_line = fallback_script.lines().next().unwrap_or("");
+        let fallback_json_str = fallback_line
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let fallback_parsed: serde_json::Value =
+            serde_json::from_str(fallback_json_str).expect("valid json");
+        assert_eq!(fallback_parsed["session"].as_str(), Some(sess_raw));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_boot_membrane_snapshot_bounds_large_startup_file_preview_to_8192_bytes() {
+        let dir =
+            std::env::temp_dir().join(format!("syki_large_startup_preview_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Write a >3 MiB multibyte UTF-8 file to ensure preview stays bounded to 8,192 bytes
+        // on a valid UTF-8 char boundary without reading the entire file.
+        let big_file = dir.join("huge.md");
+        let big_body = "あ".repeat(1_200_000);
+        std::fs::write(&big_file, big_body.as_bytes()).unwrap();
+
+        let membrane = read_boot_membrane_snapshot(&dir, None, Some(big_file.as_path()));
+        assert_eq!(membrane.snapshot.title, "huge.md");
+        assert!(
+            membrane.snapshot.content.len() <= BOOT_MEMBRANE_MAX_PREVIEW_BYTES,
+            "preview must be capped at BOOT_MEMBRANE_MAX_PREVIEW_BYTES"
+        );
+        assert_eq!(
+            membrane.snapshot.content.len(),
+            (BOOT_MEMBRANE_MAX_PREVIEW_BYTES / 3) * 3
+        );
+        assert!(membrane.snapshot.content.chars().all(|c| c == 'あ'));
+        assert!(
+            membrane.session_json.is_none(),
+            "startup_file path must not claim session.json was read"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn prepaint_preload_hooks_js_completes_immediately_while_lzma_decode_lock_is_held() {
+        let (locked_tx, locked_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+
+        let holder = std::thread::spawn(move || {
+            let _guard = crate::assets::lock_lzma_decode_for_test();
+            locked_tx.send(()).expect("signal lzma lock acquired");
+            let _ = release_rx.recv();
+        });
+
+        locked_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("holder thread should acquire lzma_decode_lock");
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let uncached = load_prepaint_preload_hooks_js();
+            let cached = prepaint_preload_hooks_js();
+            done_tx
+                .send((uncached, cached))
+                .expect("send preload hooks");
+        });
+
+        let (uncached, cached) = done_rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("prepaint_preload_hooks_js must not block on lzma_decode_lock");
+        assert!(uncached.contains("initUserCss"));
+        assert!(uncached.contains("__earlyKeys"));
+        assert!(uncached.contains("syki_look"));
+        assert_eq!(cached, uncached);
+
+        let _ = release_tx.send(());
+        worker.join().expect("worker thread should finish cleanly");
+        holder.join().expect("holder thread should finish cleanly");
     }
 }
