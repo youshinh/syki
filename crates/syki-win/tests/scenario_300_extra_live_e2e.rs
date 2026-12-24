@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
-use common::rpc::{load_gemini_key, make_test_state, repo_root, rpc_req, tiny_png_b64, Recorder};
+use common::rpc::{
+    load_gemini_key, make_test_state, print_summary_and_cleanup, repo_root, rpc_req,
+    start_pty_session, tiny_png_b64, Recorder,
+};
 use serde_json::{json, Value};
 use syki_core::policy::{PolicyDecisionEngine, PolicyVerdict, TrustRegistry};
 use syki_core::rpc::RpcEvent;
@@ -1322,16 +1325,7 @@ fn run_scenario_300_extra_rust_live() {
         "S318",
         "ptyResize 最小値クランプ (0x0 -> 10x4) & ptyRename 正常",
         || {
-            let s = state.dispatch(&rpc_req(
-                "s318-s",
-                "ptyStart",
-                json!(["cmd", root.to_string_lossy(), 80, 24]),
-            ));
-            let id = serde_json::from_str::<Value>(s.result.unwrap().as_str().unwrap()).unwrap()
-                ["id"]
-                .as_str()
-                .unwrap()
-                .to_string();
+            let id = start_pty_session(&state, "s318-s", "cmd", &root, 80, 24);
             let rs = state.dispatch(&rpc_req("s318-r", "ptyResize", json!([id, 0, 0])));
             let rn = state.dispatch(&rpc_req("s318-n", "ptyRename", json!([id, "RenamedTab"])));
             let _ = state.dispatch(&rpc_req("s318-c", "ptyClose", json!([id])));
@@ -1346,16 +1340,7 @@ fn run_scenario_300_extra_rust_live() {
         "S319",
         "ptyWrite プレーン文字列フォールバック",
         || {
-            let s = state.dispatch(&rpc_req(
-                "s319-s",
-                "ptyStart",
-                json!(["cmd", root.to_string_lossy(), 80, 24]),
-            ));
-            let id = serde_json::from_str::<Value>(s.result.unwrap().as_str().unwrap()).unwrap()
-                ["id"]
-                .as_str()
-                .unwrap()
-                .to_string();
+            let id = start_pty_session(&state, "s319-s", "cmd", &root, 80, 24);
             let w = state.dispatch(&rpc_req("s319-w", "ptyWrite", json!([id, "echo hi!\r\n"])));
             let _ = state.dispatch(&rpc_req("s319-c", "ptyClose", json!([id])));
             if !w.ok {
@@ -2795,17 +2780,13 @@ fn run_scenario_300_extra_rust_live() {
         serde_json::to_string_pretty(&report).unwrap(),
     );
 
-    println!(
-        "\n=== RUST EXTRA 215 SCENARIOS SUMMARY: total={} pass={} fail={} ===",
-        rec.results.len(),
+    print_summary_and_cleanup(
+        &rec,
+        "RUST EXTRA 215 SCENARIOS SUMMARY",
         pass_cnt,
-        fail_cnt
+        fail_cnt,
+        &root,
     );
-    for v in rec.results.values().filter(|v| v["ok"] == false) {
-        println!("  [FAIL] {} {}: {}", v["id"], v["name"], v["error"]);
-    }
-
-    let _ = std::fs::remove_dir_all(&root);
     assert_eq!(rec.results.len(), 215, "expected 215 Rust extra scenarios");
     assert_eq!(fail_cnt, 0, "{fail_cnt} Rust extra scenarios failed");
 }

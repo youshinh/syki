@@ -25,14 +25,32 @@ if ([string]::IsNullOrWhiteSpace($env:SYKI_PERF_TRACE_FILE)) {
 $cleanInst = ($env:SYKI_INSTANCE_ID.Trim() -replace '[^A-Za-z0-9_-]', '_')
 if ([string]::IsNullOrEmpty($cleanInst)) { $cleanInst = 'primary' }
 
+function ConvertTo-ProcessCreationDate($value) {
+  if ($null -eq $value) { return $null }
+  if ($value -is [DateTime]) { return [DateTime]$value }
+  if ($value -is [string]) {
+    if ([string]::IsNullOrWhiteSpace($value)) { return $null }
+    try {
+      return [System.Management.ManagementDateTimeConverter]::ToDateTime($value)
+    } catch {
+      return $null
+    }
+  }
+  return $null
+}
+
 function Get-TreeMem([int]$rootPid) {
-  $procs = Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, WorkingSetSize
+  $procs = @(Get-CimInstance Win32_Process | Select-Object ProcessId, ParentProcessId, Name, WorkingSetSize, CreationDate)
   $perf = @{}
   foreach ($pf in (Get-CimInstance Win32_PerfFormattedData_PerfProc_Process | Select-Object IDProcess, WorkingSetPrivate)) {
     $perf[[int]$pf.IDProcess] = [int64]$pf.WorkingSetPrivate
   }
+  $byPid = @{}
   $byParent = @{}
   foreach ($p in $procs) {
+    if ($null -eq $p) { continue }
+    $procId = [int]$p.ProcessId
+    $byPid[$procId] = $p
     $ppid = [int]$p.ParentProcessId
     if (-not $byParent.ContainsKey($ppid)) { $byParent[$ppid] = @() }
     $byParent[$ppid] += $p
@@ -49,7 +67,7 @@ function Get-TreeMem([int]$rootPid) {
     $cur = [int]$queue.Dequeue()
     if ($seen.ContainsKey($cur)) { continue }
     $seen[$cur] = $true
-    $row = $procs | Where-Object { [int]$_.ProcessId -eq $cur } | Select-Object -First 1
+    $row = if ($byPid.ContainsKey($cur)) { $byPid[$cur] } else { $null }
     if ($row) {
       $ws = [int64]$row.WorkingSetSize
       $pws = if ($perf.ContainsKey($cur)) { $perf[$cur] } else { 0L }
@@ -61,9 +79,13 @@ function Get-TreeMem([int]$rootPid) {
       }
       $count++
     }
-    if ($byParent.ContainsKey($cur)) {
+    $parentCreation = if ($null -ne $row) { ConvertTo-ProcessCreationDate $row.CreationDate } else { $null }
+    if ($null -ne $parentCreation -and $byParent.ContainsKey($cur)) {
       foreach ($child in $byParent[$cur]) {
-        $queue.Enqueue([int]$child.ProcessId)
+        $childCreation = ConvertTo-ProcessCreationDate $child.CreationDate
+        if ($null -ne $childCreation -and $childCreation -ge $parentCreation) {
+          $queue.Enqueue([int]$child.ProcessId)
+        }
       }
     }
   }
@@ -130,17 +152,17 @@ function Wait-PerfEvent(
 }
 
 function Get-RemainingGuiProcessIds([int]$rootPid, [hashtable]$trackedPids, [string]$dataDir) {
-  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, CommandLine)
+  $procs = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Select-Object ProcessId, ParentProcessId, CommandLine, CreationDate)
+  $byPid = @{}
   $byParent = @{}
-  $aliveSet = @{}
   foreach ($p in $procs) {
     if ($null -eq $p) { continue }
     $procId = [int]$p.ProcessId
     if ($procId -le 0) { continue }
+    $byPid[$procId] = $p
     $parentPid = [int]$p.ParentProcessId
-    $aliveSet[$procId] = $true
     if (-not $byParent.ContainsKey($parentPid)) { $byParent[$parentPid] = @() }
-    $byParent[$parentPid] += $procId
+    $byParent[$parentPid] += $p
   }
 
   $queue = [System.Collections.Queue]::new()
@@ -173,13 +195,28 @@ function Get-RemainingGuiProcessIds([int]$rootPid, [hashtable]$trackedPids, [str
     $cur = [int]$queue.Dequeue()
     if ($cur -le 0 -or $cur -eq $PID -or $visited.ContainsKey($cur)) { continue }
     $visited[$cur] = $true
-    $trackedPids[$cur] = $true
-    if ($aliveSet.ContainsKey($cur)) {
-      $remaining += $cur
+    if (-not $byPid.ContainsKey($cur)) { continue }
+    $row = $byPid[$cur]
+    $curCreation = ConvertTo-ProcessCreationDate $row.CreationDate
+    if ($trackedPids.ContainsKey($cur)) {
+      $trackedCreation = ConvertTo-ProcessCreationDate $trackedPids[$cur]
+      if ($null -ne $trackedCreation) {
+        if ($null -eq $curCreation -or $curCreation -ne $trackedCreation) {
+          continue
+        }
+      } elseif ($null -ne $curCreation) {
+        $trackedPids[$cur] = $curCreation
+      }
+    } elseif ($null -ne $curCreation) {
+      $trackedPids[$cur] = $curCreation
     }
-    if ($byParent.ContainsKey($cur)) {
-      foreach ($childPid in $byParent[$cur]) {
-        if (-not $visited.ContainsKey($childPid)) {
+    $remaining += $cur
+    if ($null -ne $curCreation -and $byParent.ContainsKey($cur)) {
+      foreach ($child in $byParent[$cur]) {
+        $childPid = [int]$child.ProcessId
+        if ($visited.ContainsKey($childPid)) { continue }
+        $childCreation = ConvertTo-ProcessCreationDate $child.CreationDate
+        if ($null -ne $childCreation -and $childCreation -ge $curCreation) {
           $queue.Enqueue($childPid)
         }
       }
@@ -193,9 +230,6 @@ function Stop-GuiAndWait($proc, [string]$dataDir = $tmpData, [int]$timeoutMs = 5
   $rootPid = [int]$proc.Id
   $sw = [Diagnostics.Stopwatch]::StartNew()
   $trackedPids = @{}
-  if ($rootPid -gt 0) {
-    $trackedPids[$rootPid] = $true
-  }
 
   # Snapshot the full process tree and any $tmpData-referencing processes before killing root.
   $remaining = @(Get-RemainingGuiProcessIds $rootPid $trackedPids $dataDir)
