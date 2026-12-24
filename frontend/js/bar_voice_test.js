@@ -7,18 +7,25 @@ const GoText = require('./go_text.js');
 const LlmError = require('./llm_error.js');
 const { createMockNode } = require('../../tests/helpers/mock_dom.js');
 const { loadI18n, createTranslator, createMockMediaRecorder } = require('../../tests/helpers/vm_harness.js');
+require('./voice_profiles.js');
 require('./voice_input.js');
 
 const I18N = loadI18n();
 const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uff66-\uff9f]/;
 
-function createHarness(lang) {
+function createHarness(lang, opts) {
+  const options = opts || {};
   const doc = {
     activeElement: null,
     createElement: (tag) => createMockNode(tag, doc),
     createTextNode: (txt) => ({ nodeType: 3, textContent: String(txt) })
   };
   let sentReqId = '';
+  const sentCalls = [];
+  const timers = [];
+  let micStarts = 0;
+  let onTextCalls = 0;
+  let settingsOpened = 0;
   const FakeMediaRecorder = createMockMediaRecorder({ mimeType: 'audio/webm', chunkSize: 16 });
   const t = createTranslator(I18N, lang);
   const cfg = {
@@ -30,20 +37,28 @@ function createHarness(lang) {
     document: doc,
     navigator: {
       mediaDevices: {
-        getUserMedia: () => Promise.resolve({ getTracks: () => [{ stop() {} }] })
+        getUserMedia: () => {
+          micStarts++;
+          return Promise.resolve({ getTracks: () => [{ stop() {} }] });
+        }
       }
     },
     MediaRecorder: FakeMediaRecorder,
-    Blob: function (parts, opts) { this.parts = parts; this.type = opts && opts.type; },
-    VoiceInput: global.VoiceInput,
+    Blob: function (parts, blobOpts) { this.parts = parts; this.type = blobOpts && blobOpts.type; },
+    VoiceInput: options.VoiceInput || global.VoiceInput,
     t,
     getConfig: () => cfg,
     getBackend: () => ({
       getSpeechStatus: () => Promise.resolve(JSON.stringify({ available: true, local: { ready: true } })),
-      transcribeAudioAsync: (reqId) => { sentReqId = reqId; return Promise.resolve(); }
+      transcribeAudioAsync: (reqId, b64, mime, reqJson) => {
+        sentReqId = reqId;
+        sentCalls.push({ reqId, b64, mime, reqJson, req: JSON.parse(reqJson) });
+        return Promise.resolve();
+      }
     }),
+    openVoiceSettings: () => { settingsOpened++; },
     blobToBase64: () => Promise.resolve('AAAA'),
-    setTimeout: () => 1,
+    setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
     clearTimeout: () => {},
     setInterval: () => 1,
     clearInterval: () => {},
@@ -58,7 +73,7 @@ function createHarness(lang) {
   const send = doc.createElement('button');
   row.appendChild(input);
   row.appendChild(send);
-  bv.attach('ask', { input, row, send });
+  bv.attach('ask', { input, row, send, onText: () => { onTextCalls++; } });
   const statusEl = barWrap.children[0];
 
   async function recordAndGetReqId() {
@@ -78,7 +93,25 @@ function createHarness(lang) {
     return statusEl.textContent;
   }
 
-  return { bv, recordAndGetReqId, statusText };
+  function actionButtons() {
+    if (!statusEl || statusEl.children.length < 2) return [];
+    return statusEl.children[1].children || [];
+  }
+
+  return {
+    bv,
+    cfg,
+    input,
+    statusEl,
+    sentCalls,
+    timers,
+    getMicStarts: () => micStarts,
+    getOnTextCalls: () => onTextCalls,
+    getSettingsOpened: () => settingsOpened,
+    recordAndGetReqId,
+    statusText,
+    actionButtons
+  };
 }
 
 (async () => {
@@ -136,6 +169,98 @@ function createHarness(lang) {
     assert.ok(!out.includes('bearer_tok_98765'), 'bearer token must be redacted');
     assert.ok(!out.includes('sk-proj1234567890abcdef'), 'sk key must be redacted');
     assert.ok(out.length <= 340, 'fallback status must be bounded by oneLine(300)');
+  }
+
+  // 4. Retry refreshes live Voice Settings (engine, apiKey, watchdog) instead of replaying stale pre-recording cfg.
+  {
+    const h = createHarness('en');
+    h.cfg.voice = {
+      apiKey: 'AIzaSyOldInvalidKey123456789012',
+      realtime: { engine: 'gemini', model: 'gemini-2.5-flash', apiStyle: 'auto' }
+    };
+    const reqId = await h.recordAndGetReqId();
+    assert.strictEqual(h.sentCalls.length, 1);
+    assert.strictEqual(h.sentCalls[0].req.engine, 'gemini');
+    assert.strictEqual(h.sentCalls[0].req.apiKey, 'AIzaSyOldInvalidKey123456789012');
+    const initialMime = h.sentCalls[0].mime;
+
+    h.bv.handleResult(reqId, '', 'Gemini API error (401)', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_AUTH',
+      refineErrorCode: ''
+    });
+    const btns = h.actionButtons();
+    assert.strictEqual(btns.length, 2, 'Retry and Voice Settings buttons must render on failure');
+
+    // User opens Voice Settings and switches engine / API key / apiStyle before clicking Retry.
+    h.cfg.voice = {
+      apiKey: 'AIzaSyNewValidKey98765432109876',
+      realtime: { engine: 'whisper-local', model: 'ggml-base', apiStyle: 'openai' }
+    };
+    const timerCountBeforeRetry = h.timers.length;
+    btns[0].click();
+
+    assert.strictEqual(h.getMicStarts(), 1, 'Retry must reuse retained audio without reopening microphone');
+    assert.strictEqual(h.sentCalls.length, 2, 'Retry must dispatch a second transcription request');
+    assert.strictEqual(h.sentCalls[1].b64, 'AAAA', 'Retry must resend retained audio payload');
+    assert.strictEqual(h.sentCalls[1].mime, initialMime, 'Retry must preserve stored payload.mime');
+    assert.strictEqual(h.sentCalls[1].req.engine, 'whisper-local', 'Retry must send updated live engine');
+    assert.strictEqual(h.sentCalls[1].req.apiKey, 'AIzaSyNewValidKey98765432109876', 'Retry must send updated live apiKey');
+    assert.strictEqual(h.sentCalls[1].req.model, 'ggml-base', 'Retry must send updated live model');
+    const retryWatchdog = h.timers[timerCountBeforeRetry];
+    assert.ok(retryWatchdog, 'Retry must schedule a watchdog timer');
+    assert.strictEqual(
+      retryWatchdog.ms,
+      global.VoiceInput.helpers.watchdogMs(global.VoiceInput.helpers.resolveVoiceConfig(h.cfg), null),
+      'Retry watchdog must use refreshed live voice config'
+    );
+
+    // Error after retry still redacts the new live key and keeps recovery controls.
+    h.bv.handleResult(h.sentCalls[1].reqId, '', 'failed with key=AIzaSyNewValidKey98765432109876', {});
+    assert.ok(!h.statusText().includes('AIzaSyNewValidKey98765432109876'), 'Retry error must redact refreshed live key');
+    assert.strictEqual(h.actionButtons().length, 2, 'Recovery banner must remain available after retry error');
+  }
+
+  // 5. Partial CJK transcript on SPEECH_CLOUD_API_ERROR is inserted into input while keeping recovery banner and Retry payload.
+  {
+    const tr = createTranslator(I18N, 'ja');
+    const h = createHarness('ja');
+    h.input.value = '議事録';
+    const reqId = await h.recordAndGetReqId();
+    const handled = h.bv.handleResult(reqId, '会議のメモ', 'Gemini APIエラー (500)', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(handled, true);
+    assert.strictEqual(h.input.value, '議事録会議のメモ', 'partial CJK text must be inserted without extra ASCII space');
+    assert.strictEqual(h.getOnTextCalls(), 1, 'onText callback must run when partial text is inserted');
+    assert.ok(h.statusText().includes(tr('errCodeSpeechCloudApiError')), 'status must still show localized API error');
+    const btns = h.actionButtons();
+    assert.strictEqual(btns.length, 2, 'Retry and Voice Settings recovery buttons must remain visible');
+
+    // Clicking Retry after partial insertion still resends retained payload without reopening mic.
+    btns[0].click();
+    assert.strictEqual(h.getMicStarts(), 1, 'Retry after partial text must reuse retained payload');
+    assert.strictEqual(h.sentCalls.length, 2, 'Retry after partial text must resend transcription');
+    h.bv.handleResult(h.sentCalls[1].reqId, 'の続き', '');
+    assert.strictEqual(h.input.value, '議事録会議のメモの続き', 'subsequent retry result inserts at caret/end with CJK spacing');
+    assert.strictEqual(h.getOnTextCalls(), 2, 'onText callback must run again on retry success');
+  }
+
+  // 6. Error with empty/whitespace transcript leaves input unchanged and does not invoke onText.
+  {
+    const h = createHarness('en');
+    h.input.value = 'existing draft';
+    const reqId = await h.recordAndGetReqId();
+    h.bv.handleResult(reqId, '   ', 'API failure', {
+      noSpeech: false,
+      errorCode: 'SPEECH_CLOUD_API_ERROR',
+      refineErrorCode: ''
+    });
+    assert.strictEqual(h.input.value, 'existing draft', 'empty/whitespace transcript on error must leave input unchanged');
+    assert.strictEqual(h.getOnTextCalls(), 0, 'onText must not run when partial transcript is empty');
+    assert.strictEqual(h.actionButtons().length, 2, 'recovery buttons must still render when transcript is empty');
   }
 
   console.log('bar_voice_test.js: all assertions passed');

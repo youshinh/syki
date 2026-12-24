@@ -433,7 +433,7 @@
     for (let i = 0; i < children.length; i++) {
       const child = children[i];
       if (!child) continue;
-      if (child.type === 'text' || child.type === 'code_inline') {
+      if (child.type === 'text' || child.type === 'text_special' || child.type === 'code_inline') {
         out += child.content || '';
       } else if (child.type === 'softbreak' || child.type === 'hardbreak') {
         out += ' ';
@@ -500,8 +500,42 @@
       (code >= 0xF900 && code <= 0xFAFF) ||
       (code >= 0xFF01 && code <= 0xFF60) ||
       (code >= 0xFF61 && code <= 0xFF9F) ||
-      (code >= 0xAC00 && code <= 0xD7AF)
+      (code >= 0xAC00 && code <= 0xD7AF) ||
+      (code >= 0x20000 && code <= 0x2EE5F) ||
+      (code >= 0x2F800 && code <= 0x2FA1F) ||
+      (code >= 0x30000 && code <= 0x323AF)
     );
+  }
+
+  function codePointAt(str, pos, posMax) {
+    const limit = typeof posMax === 'number' ? Math.min(posMax, str.length) : str.length;
+    if (pos < 0 || pos >= limit) return { code: 0x20, size: 0 };
+    const first = str.charCodeAt(pos);
+    if (first >= 0xD800 && first <= 0xDBFF && pos + 1 < limit) {
+      const second = str.charCodeAt(pos + 1);
+      if (second >= 0xDC00 && second <= 0xDFFF) {
+        return {
+          code: ((first - 0xD800) << 10) + (second - 0xDC00) + 0x10000,
+          size: 2
+        };
+      }
+    }
+    return { code: first, size: 1 };
+  }
+
+  function codePointBefore(str, pos) {
+    if (pos <= 0 || pos > str.length) return { code: 0x20, size: 0 };
+    const last = str.charCodeAt(pos - 1);
+    if (last >= 0xDC00 && last <= 0xDFFF && pos >= 2) {
+      const prev = str.charCodeAt(pos - 2);
+      if (prev >= 0xD800 && prev <= 0xDBFF) {
+        return {
+          code: ((prev - 0xD800) << 10) + (last - 0xDC00) + 0x10000,
+          size: 2
+        };
+      }
+    }
+    return { code: last, size: 1 };
   }
 
   function isAsciiWordCode(code) {
@@ -516,15 +550,16 @@
   const RE_CLOSING_PUNCT = /[\p{Pe}\p{Pf}]/u;
 
   function isOpeningPunct(code) {
-    return RE_OPENING_PUNCT.test(String.fromCharCode(code));
+    return RE_OPENING_PUNCT.test(String.fromCodePoint(code));
   }
 
   function isClosingPunct(code) {
-    return RE_CLOSING_PUNCT.test(String.fromCharCode(code));
+    return RE_CLOSING_PUNCT.test(String.fromCodePoint(code));
   }
 
-  function countUnmatchedOpeners(delimiters, marker) {
-    if (!delimiters || delimiters.length === 0) return 0;
+  function getUnmatchedOpenerRuns(delimiters, marker) {
+    if (!delimiters || delimiters.length === 0) return [];
+    const stack = [];
     let open = 0;
     let i = 0;
     while (i < delimiters.length) {
@@ -543,19 +578,41 @@
       ) {
         runLen++;
       }
+      const firstToken = d.token;
+      const lastToken = delimiters[i + runLen - 1].token;
       if (d.close && open > 0) {
-        const used = Math.min(runLen, open);
+        let used = Math.min(runLen, open);
         open -= used;
         const remaining = runLen - used;
+        while (used > 0 && stack.length > 0) {
+          const top = stack[stack.length - 1];
+          if (top.count <= used) {
+            used -= top.count;
+            stack.pop();
+          } else {
+            top.count -= used;
+            used = 0;
+          }
+        }
         if (d.open && remaining > 0) {
           open += remaining;
+          stack.push({ count: remaining, firstToken: firstToken, lastToken: lastToken });
         }
       } else if (d.open) {
         open += runLen;
+        stack.push({ count: runLen, firstToken: firstToken, lastToken: lastToken });
       }
       i += runLen;
     }
-    return open;
+    return stack;
+  }
+
+  function countOpenerRuns(runs) {
+    let total = 0;
+    for (let i = 0; i < runs.length; i++) {
+      total += runs[i].count;
+    }
+    return total;
   }
 
   function installCjkEmphasisRules(md) {
@@ -568,6 +625,9 @@
     const isSpace = md.utils && typeof md.utils.isWhiteSpace === 'function'
       ? md.utils.isWhiteSpace
       : function (c) { return c === 0x20 || c === 0x09 || c === 0x3000; };
+    const isSpaceOrNewline = function (c) {
+      return isSpace(c) || c === 0x0A || c === 0x0D;
+    };
     const isAsciiPunct = md.utils && typeof md.utils.isMdAsciiPunct === 'function'
       ? md.utils.isMdAsciiPunct
       : function () { return false; };
@@ -575,41 +635,133 @@
       ? md.utils.isPunctChar
       : function () { return false; };
     const isPunct = function (code) {
-      return isAsciiPunct(code) || isUnicodePunct(String.fromCharCode(code));
+      return isAsciiPunct(code) || isUnicodePunct(String.fromCodePoint(code));
     };
+
+    function hasCjkAcrossPunctBefore(src, pos) {
+      let p = pos;
+      while (p > 0) {
+        const cp = codePointBefore(src, p);
+        if (cp.size === 0) break;
+        if (isCjkNonSpaceCode(cp.code)) return true;
+        if (isSpaceOrNewline(cp.code) || !isPunct(cp.code)) return false;
+        p -= cp.size;
+      }
+      return false;
+    }
+
+    function hasCjkAcrossPunctAfter(src, pos, posMax) {
+      let p = pos;
+      while (p < posMax) {
+        const cp = codePointAt(src, p, posMax);
+        if (cp.size === 0) break;
+        if (isCjkNonSpaceCode(cp.code)) return true;
+        if (isSpaceOrNewline(cp.code) || !isPunct(cp.code)) return false;
+        p += cp.size;
+      }
+      return false;
+    }
+
+    function openerRunTouchesCjk(tokens, pending, firstToken, lastToken) {
+      if (tokens) {
+        let idx = firstToken - 1;
+        while (idx >= 0) {
+          const tok = tokens[idx];
+          if (!tok || (tok.type !== 'text' && tok.type !== 'text_special')) break;
+          const content = tok.content || '';
+          let p = content.length;
+          let stopped = false;
+          while (p > 0) {
+            const cp = codePointBefore(content, p);
+            if (cp.size === 0) break;
+            if (isCjkNonSpaceCode(cp.code)) return true;
+            if (isSpaceOrNewline(cp.code) || !isPunct(cp.code)) {
+              stopped = true;
+              break;
+            }
+            p -= cp.size;
+          }
+          if (stopped) break;
+          idx--;
+        }
+
+        let nextIdx = lastToken + 1;
+        let stoppedAfter = false;
+        while (nextIdx < tokens.length) {
+          const tok = tokens[nextIdx];
+          if (!tok || (tok.type !== 'text' && tok.type !== 'text_special')) {
+            stoppedAfter = true;
+            break;
+          }
+          const content = tok.content || '';
+          let p = 0;
+          while (p < content.length) {
+            const cp = codePointAt(content, p, content.length);
+            if (cp.size === 0) break;
+            if (isCjkNonSpaceCode(cp.code)) return true;
+            if (isSpaceOrNewline(cp.code) || !isPunct(cp.code)) {
+              stoppedAfter = true;
+              break;
+            }
+            p += cp.size;
+          }
+          if (stoppedAfter) break;
+          nextIdx++;
+        }
+        if (!stoppedAfter && pending) {
+          if (hasCjkAcrossPunctAfter(pending, 0, pending.length)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    function hasCjkOpenerRun(runs, tokens, pending) {
+      for (let i = runs.length - 1; i >= 0; i--) {
+        if (openerRunTouchesCjk(tokens, pending, runs[i].firstToken, runs[i].lastToken)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function skipCodeSpan(src, pos, posMax) {
+      let tickEnd = pos;
+      while (tickEnd < posMax && src.charCodeAt(tickEnd) === 0x60) {
+        tickEnd++;
+      }
+      const tickLen = tickEnd - pos;
+      let scan = tickEnd;
+      let closedAt = -1;
+      while (scan < posMax) {
+        if (src.charCodeAt(scan) === 0x60) {
+          let closeEnd = scan;
+          while (closeEnd < posMax && src.charCodeAt(closeEnd) === 0x60) {
+            closeEnd++;
+          }
+          if (closeEnd - scan === tickLen) {
+            closedAt = closeEnd;
+            break;
+          }
+          scan = closeEnd;
+        } else {
+          scan++;
+        }
+      }
+      return closedAt !== -1 ? closedAt : tickEnd;
+    }
 
     function hasLaterClosingCandidate(src, fromPos, posMax, marker, minLen) {
       let pos = fromPos;
       while (pos < posMax) {
         const ch = src.charCodeAt(pos);
         if (ch === 0x5C && pos + 1 < posMax) {
-          pos += 2;
+          pos += 1 + codePointAt(src, pos + 1, posMax).size;
           continue;
         }
         if (ch === 0x60) {
-          let tickEnd = pos;
-          while (tickEnd < posMax && src.charCodeAt(tickEnd) === 0x60) {
-            tickEnd++;
-          }
-          const tickLen = tickEnd - pos;
-          let scan = tickEnd;
-          let closedAt = -1;
-          while (scan < posMax) {
-            if (src.charCodeAt(scan) === 0x60) {
-              let closeEnd = scan;
-              while (closeEnd < posMax && src.charCodeAt(closeEnd) === 0x60) {
-                closeEnd++;
-              }
-              if (closeEnd - scan === tickLen) {
-                closedAt = closeEnd;
-                break;
-              }
-              scan = closeEnd;
-            } else {
-              scan++;
-            }
-          }
-          pos = closedAt !== -1 ? closedAt : tickEnd;
+          pos = skipCodeSpan(src, pos, posMax);
           continue;
         }
         if (ch === marker) {
@@ -619,12 +771,52 @@
           }
           const runLen = runEnd - pos;
           if (runLen >= minLen && pos > fromPos) {
-            const prevCode = src.charCodeAt(pos - 1);
-            const prevIsSpace = isSpace(prevCode) || prevCode === 0x0A || prevCode === 0x0D;
-            const nextCode = runEnd < posMax ? src.charCodeAt(runEnd) : 0x20;
+            const prevCode = codePointBefore(src, pos).code;
+            const prevIsSpace = isSpaceOrNewline(prevCode);
+            const nextCode = runEnd < posMax ? codePointAt(src, runEnd, posMax).code : 0x20;
             const underscoreMidWord = marker === 0x5F && isAsciiWordCode(nextCode);
             if (!prevIsSpace && !isOpeningPunct(prevCode) && !underscoreMidWord) {
               return true;
+            }
+          }
+          pos = runEnd;
+          continue;
+        }
+        pos++;
+      }
+      return false;
+    }
+
+    function hasPairedCjkClosingCandidate(src, fromPos, posMax, marker, minLen) {
+      let pos = fromPos;
+      while (pos < posMax) {
+        const ch = src.charCodeAt(pos);
+        if (ch === 0x5C && pos + 1 < posMax) {
+          pos += 1 + codePointAt(src, pos + 1, posMax).size;
+          continue;
+        }
+        if (ch === 0x60) {
+          pos = skipCodeSpan(src, pos, posMax);
+          continue;
+        }
+        if (ch === marker) {
+          let runEnd = pos;
+          while (runEnd < posMax && src.charCodeAt(runEnd) === marker) {
+            runEnd++;
+          }
+          const runLen = runEnd - pos;
+          const lengthMatches = marker === 0x7E ? runLen === minLen : runLen >= minLen;
+          if (lengthMatches && pos > fromPos) {
+            const prevCode = codePointBefore(src, pos).code;
+            const prevIsSpace = isSpaceOrNewline(prevCode);
+            const nextCode = runEnd < posMax ? codePointAt(src, runEnd, posMax).code : 0x20;
+            const underscoreMidWord =
+              marker === 0x5F && (isAsciiWordCode(prevCode) || isAsciiWordCode(nextCode));
+            if (!prevIsSpace && !isOpeningPunct(prevCode) && !underscoreMidWord) {
+              return (
+                hasCjkAcrossPunctBefore(src, pos) ||
+                hasCjkAcrossPunctAfter(src, runEnd, posMax)
+              );
             }
           }
           pos = runEnd;
@@ -647,9 +839,9 @@
         return res;
       }
 
-      const lastChar = start > 0 ? this.src.charCodeAt(start - 1) : 0x20;
+      const lastChar = start > 0 ? codePointBefore(this.src, start).code : 0x20;
       const nextPos = start + res.length;
-      const nextChar = nextPos < this.posMax ? this.src.charCodeAt(nextPos) : 0x20;
+      const nextChar = nextPos < this.posMax ? codePointAt(this.src, nextPos, this.posMax).code : 0x20;
 
       // For `_`, never relax when either adjacent character is an ASCII word character
       // so snake_case identifiers like `foo_bar_baz` and `日本語_foo_bar_日本語` stay untouched.
@@ -657,28 +849,35 @@
         return res;
       }
 
-      const lastIsSpace = isSpace(lastChar) || lastChar === 0x0A || lastChar === 0x0D;
-      const nextIsSpace = isSpace(nextChar) || nextChar === 0x0A || nextChar === 0x0D;
-
-      const directCjk = isCjkNonSpaceCode(lastChar) || isCjkNonSpaceCode(nextChar);
-      const openTouchesCjk = directCjk || (
-        !nextIsSpace &&
-        isPunct(nextChar) &&
-        nextPos + 1 < this.posMax &&
-        isCjkNonSpaceCode(this.src.charCodeAt(nextPos + 1))
-      );
-      const closeTouchesCjk = directCjk || (
-        !lastIsSpace &&
-        isPunct(lastChar) &&
-        start >= 2 &&
-        isCjkNonSpaceCode(this.src.charCodeAt(start - 2))
-      );
-
-      if (!openTouchesCjk && !closeTouchesCjk) return res;
+      const lastIsSpace = isSpaceOrNewline(lastChar);
+      const nextIsSpace = isSpaceOrNewline(nextChar);
 
       const origCanOpen = res.can_open;
       const origCanClose = res.can_close;
-      const unmatchedOpen = countUnmatchedOpeners(this.delimiters, marker);
+
+      const directOrPunctCjk =
+        hasCjkAcrossPunctBefore(this.src, start) ||
+        hasCjkAcrossPunctAfter(this.src, nextPos, this.posMax);
+
+      let openTouchesCjk = directOrPunctCjk;
+      let closeTouchesCjk = directOrPunctCjk;
+
+      if (!openTouchesCjk && !origCanOpen && !nextIsSpace && isPunct(nextChar) && !isClosingPunct(nextChar)) {
+        openTouchesCjk = hasPairedCjkClosingCandidate(this.src, nextPos, this.posMax, marker, res.length);
+      }
+
+      let unmatchedRuns = null;
+      if (!closeTouchesCjk && !origCanClose && !lastIsSpace && isPunct(lastChar) && !isOpeningPunct(lastChar)) {
+        unmatchedRuns = getUnmatchedOpenerRuns(this.delimiters, marker);
+        closeTouchesCjk = hasCjkOpenerRun(unmatchedRuns, this.tokens, this.pending);
+      }
+
+      if (!openTouchesCjk && !closeTouchesCjk) return res;
+
+      if (!unmatchedRuns) {
+        unmatchedRuns = getUnmatchedOpenerRuns(this.delimiters, marker);
+      }
+      const unmatchedOpen = countOpenerRuns(unmatchedRuns);
 
       if (!origCanOpen && !nextIsSpace && !isClosingPunct(nextChar) && openTouchesCjk) {
         res.can_open = true;

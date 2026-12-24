@@ -1061,7 +1061,7 @@ for (const borderTok of ['--border-input', '--border-btn-action', '--switch-trac
     'style.css must preserve scrollbar-width: none on #tabs-scroll and #tabs-scroll-right',
   );
   assert.ok(
-    /\.settings-tabs\s*\{[^}]*scrollbar-width:\s*none/s.test(stripComments(modalsCss)),
+    /\.settings-tabs\s*\{[^}]*scrollbar-width:\s*none/s.test(cleanModalsCss),
     'modals.css must preserve scrollbar-width: none on .settings-tabs',
   );
 }
