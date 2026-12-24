@@ -1035,30 +1035,33 @@
   let secondaryViewMode = 'editor'; // 'editor' | 'preview'
   let syncScrollEnabled = true;
 
-  const tabsListEl = document.getElementById('tabs-list');
-  const btnNewTab = document.getElementById('btn-new-tab');
-  const btnOpenTab = document.getElementById('btn-open-tab');
-  const btnPinTabs = document.getElementById('btn-pin-tabs');
-  const tabIndexLeft = document.getElementById('tab-index-left');
-  const btnNewFile = document.getElementById('btn-new-file');
-  const btnOpenFile = document.getElementById('btn-open-file');
-  const btnOpenFolder = document.getElementById('btn-open-folder');
-  const btnSaveFile = document.getElementById('btn-save-file');
-  const btnTogglePreview = document.getElementById('btn-toggle-preview');
-  const btnToggleSplit = document.getElementById('btn-toggle-split');
-  const btnPreviewSide = document.getElementById('btn-preview-side');
-  const btnAgentSide = document.getElementById('btn-agent-side');
-  const btnFind = document.getElementById('btn-find');
-  const btnHeaderLLM = document.getElementById('btn-header-llm');
-  const btnSettings = document.getElementById('btn-settings');
-  const btnZen = document.getElementById('btn-zen');
-  const btnFullscreen = document.getElementById('btn-fullscreen');
-  const workspaceEl = document.getElementById('workspace');
-  const editorPane = document.getElementById('editor-pane');
-  const previewPane = document.getElementById('preview-pane');
+  const byId = (id) => document.getElementById(id);
+  const lazyById = (id) => () => byId(id);
+
+  const tabsListEl = byId('tabs-list');
+  const btnNewTab = byId('btn-new-tab');
+  const btnOpenTab = byId('btn-open-tab');
+  const btnPinTabs = byId('btn-pin-tabs');
+  const tabIndexLeft = byId('tab-index-left');
+  const btnNewFile = byId('btn-new-file');
+  const btnOpenFile = byId('btn-open-file');
+  const btnOpenFolder = byId('btn-open-folder');
+  const btnSaveFile = byId('btn-save-file');
+  const btnTogglePreview = byId('btn-toggle-preview');
+  const btnToggleSplit = byId('btn-toggle-split');
+  const btnPreviewSide = byId('btn-preview-side');
+  const btnAgentSide = byId('btn-agent-side');
+  const btnFind = byId('btn-find');
+  const btnHeaderLLM = byId('btn-header-llm');
+  const btnSettings = byId('btn-settings');
+  const btnZen = byId('btn-zen');
+  const btnFullscreen = byId('btn-fullscreen');
+  const workspaceEl = byId('workspace');
+  const editorPane = byId('editor-pane');
+  const previewPane = byId('preview-pane');
   const editorEl = (window.VirtualEditor && typeof window.VirtualEditor.mount === 'function')
-    ? window.VirtualEditor.mount(document.getElementById('editor'))
-    : document.getElementById('editor');
+    ? window.VirtualEditor.mount(byId('editor'))
+    : byId('editor');
   function resolveEditorHost(node) {
     if (!node) return null;
     if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
@@ -1074,9 +1077,9 @@
     const active = document.activeElement;
     return active === ed || resolveEditorHost(active) === ed;
   }
-  const cursorAuraEl = document.getElementById('cursor-aura');
-  const ghostOverlayEl = document.getElementById('ghost-overlay');
-  const lineNumbersEl = document.getElementById('line-numbers');
+  const cursorAuraEl = byId('cursor-aura');
+  const ghostOverlayEl = byId('ghost-overlay');
+  const lineNumbersEl = byId('line-numbers');
 
   // Secondary Pane Elements (lazy — hydrated on first split/preview/agent open)
   let secondaryPane = null;
@@ -1087,7 +1090,7 @@
   let btnSecondaryAgent = null;
   let btnSecondaryPrint = null; // printer button of the side preview (see startPrint)
   let btnSecondaryOverflow = null;
-  const secondaryPaneOverflowMenu = document.getElementById('secondary-pane-overflow-menu');
+  const secondaryPaneOverflowMenu = byId('secondary-pane-overflow-menu');
   let btnSecondaryClose = null;
   let secondaryEditorPane = null;
   let secondaryLineNumbers = null;
@@ -1096,41 +1099,41 @@
   let secondaryAgentPane = null;
   let agentController = null;
   let agentBridge = null;
-  const paneResizer = document.getElementById('pane-resizer');
-  let ctxOpenToSide = document.getElementById('ctx-open-to-side');
-  let ctxPreviewSide = document.getElementById('ctx-preview-side');
-  let ctxSaveAs = document.getElementById('ctx-save-as');
+  const paneResizer = byId('pane-resizer');
+  let ctxOpenToSide = byId('ctx-open-to-side');
+  let ctxPreviewSide = byId('ctx-preview-side');
+  let ctxSaveAs = byId('ctx-save-as');
 
-  const statCursor = document.getElementById('stat-cursor');
-  const statChars = document.getElementById('stat-chars');
-  const statSelection = document.getElementById('stat-selection');
-  const statLlmIndicator = document.getElementById('stat-llm-indicator');
-  const statLlmText = document.getElementById('stat-llm-text');
-  const statMessage = document.getElementById('stat-message');
-  const floatingToast = document.getElementById('floating-toast');
-  const btnHeaderOverflow = document.getElementById('btn-header-overflow');
-  const headerOverflowUpdateBadge = document.getElementById('header-overflow-update-badge');
-  const headerOverflowMenu = document.getElementById('header-overflow-menu');
-  const statOverflowBtn = document.getElementById('stat-overflow-btn');
-  const statusOverflowMenu = document.getElementById('status-overflow-menu');
-  const statHighContrast = document.getElementById('stat-high-contrast');
-  const statZoom = document.getElementById('stat-zoom');
-  const statIme = document.getElementById('stat-ime');
-  const statAutosave = document.getElementById('stat-autosave');
-  const statEncoding = document.getElementById('stat-encoding');
+  const statCursor = byId('stat-cursor');
+  const statChars = byId('stat-chars');
+  const statSelection = byId('stat-selection');
+  const statLlmIndicator = byId('stat-llm-indicator');
+  const statLlmText = byId('stat-llm-text');
+  const statMessage = byId('stat-message');
+  const floatingToast = byId('floating-toast');
+  const btnHeaderOverflow = byId('btn-header-overflow');
+  const headerOverflowUpdateBadge = byId('header-overflow-update-badge');
+  const headerOverflowMenu = byId('header-overflow-menu');
+  const statOverflowBtn = byId('stat-overflow-btn');
+  const statusOverflowMenu = byId('status-overflow-menu');
+  const statHighContrast = byId('stat-high-contrast');
+  const statZoom = byId('stat-zoom');
+  const statIme = byId('stat-ime');
+  const statAutosave = byId('stat-autosave');
+  const statEncoding = byId('stat-encoding');
 
-  let contextMenu = document.getElementById('context-menu');
+  let contextMenu = byId('context-menu');
   // Lazy modal DOM accessors: hidden modals are hydrated on first open via ensureModalHydrated().
-  const getSettingsModal = () => document.getElementById('settings-modal');
+  const getSettingsModal = lazyById('settings-modal');
 
   // Settings tab elements (5-tab architecture: general, model, media, tools, shortcuts)
-  const getTabBtnGeneral = () => document.getElementById('tab-btn-general');
-  const getTabBtnModel = () => document.getElementById('tab-btn-model');
-  const getTabBtnMedia = () => document.getElementById('tab-btn-media');
-  const getTabBtnTools = () => document.getElementById('tab-btn-tools');
-  const getTabBtnShortcuts = () => document.getElementById('tab-btn-shortcuts');
-  const btnHelp = document.getElementById('btn-help');
-  const helpUpdateBadge = document.getElementById('help-update-badge');
+  const getTabBtnGeneral = lazyById('tab-btn-general');
+  const getTabBtnModel = lazyById('tab-btn-model');
+  const getTabBtnMedia = lazyById('tab-btn-media');
+  const getTabBtnTools = lazyById('tab-btn-tools');
+  const getTabBtnShortcuts = lazyById('tab-btn-shortcuts');
+  const btnHelp = byId('btn-help');
+  const helpUpdateBadge = byId('help-update-badge');
   let helpMenu = null;
   let helpMenuUpdate = null;
   let helpMenuUpdateText = null;
@@ -1139,18 +1142,18 @@
   let btnHelpMenuShortcuts = null;
   let btnHelpMenuAbout = null;
 
-  const getPaneGeneral = () => document.getElementById('pane-general');
-  const getPaneModel = () => document.getElementById('pane-model');
-  const getPaneMedia = () => document.getElementById('pane-media');
-  const getPaneTools = () => document.getElementById('pane-tools');
-  const getPaneShortcuts = () => document.getElementById('pane-shortcuts');
-  const getShortcutsListBody = () => document.getElementById('shortcuts-list-body');
-  const getBtnResetShortcuts = () => document.getElementById('btn-reset-shortcuts');
+  const getPaneGeneral = lazyById('pane-general');
+  const getPaneModel = lazyById('pane-model');
+  const getPaneMedia = lazyById('pane-media');
+  const getPaneTools = lazyById('pane-tools');
+  const getPaneShortcuts = lazyById('pane-shortcuts');
+  const getShortcutsListBody = lazyById('shortcuts-list-body');
+  const getBtnResetShortcuts = lazyById('btn-reset-shortcuts');
 
-  const btnSearchScraps = document.getElementById('btn-search-scraps');
-  const getScrapsSearchModal = () => document.getElementById('scraps-search-modal');
-  const getScrapsSearchInput = () => document.getElementById('scraps-search-input');
-  const getScrapsSearchResults = () => document.getElementById('scraps-search-results');
+  const btnSearchScraps = byId('btn-search-scraps');
+  const getScrapsSearchModal = lazyById('scraps-search-modal');
+  const getScrapsSearchInput = lazyById('scraps-search-input');
+  const getScrapsSearchResults = lazyById('scraps-search-results');
   let lastPipedCwd = '';
 
   // Find & Replace Elements (lazy — hydrated on first open)
@@ -1203,7 +1206,7 @@
   let inlinePromptConsentText = null;
   let btnInlinePromptConsentAllow = null;
   let btnInlinePromptConsentCancel = null;
-  const getBtnForgetCloudConsent = () => document.getElementById('btn-forget-cloud-consent');
+  const getBtnForgetCloudConsent = lazyById('btn-forget-cloud-consent');
 
   // Command Bar Elements (Ctrl+E; lazy — hydrated on first open)
   let cliFilterBar = null;
@@ -1215,23 +1218,23 @@
   let cliFilterPreview = null;
 
   // Go to Line Elements (lazy — hydrated on first open)
-  const getGotoLineModal = () => document.getElementById('goto-line-modal');
-  const getGotoLineInput = () => document.getElementById('goto-line-input');
-  const getBtnGotoConfirm = () => document.getElementById('btn-goto-confirm');
-  const getBtnGotoCancel = () => document.getElementById('btn-goto-cancel');
+  const getGotoLineModal = lazyById('goto-line-modal');
+  const getGotoLineInput = lazyById('goto-line-input');
+  const getBtnGotoConfirm = lazyById('btn-goto-confirm');
+  const getBtnGotoCancel = lazyById('btn-goto-cancel');
 
   // Quick Pick Elements (lazy — hydrated on first open)
-  const getQuickPickModal = () => document.getElementById('quick-pick-modal');
-  const getQuickPickInput = () => document.getElementById('quick-pick-input');
-  const getQuickPickList = () => document.getElementById('quick-pick-list');
-  const statAmbientContainer = document.getElementById('stat-ambient-container');
+  const getQuickPickModal = lazyById('quick-pick-modal');
+  const getQuickPickInput = lazyById('quick-pick-input');
+  const getQuickPickList = lazyById('quick-pick-list');
+  const statAmbientContainer = byId('stat-ambient-container');
 
-  const btnVoiceInput = document.getElementById('btn-voice-input');
-  const btnQuickCapture = document.getElementById('btn-quick-capture');
-  const getLayoutDetailsEl = () => document.getElementById('cfg-layout-details');
-  const getLayoutToolbarHostEl = () => document.getElementById('cfg-layout-toolbar');
-  const getLayoutContextHostEl = () => document.getElementById('cfg-layout-context');
-  const getBtnLayoutReset = () => document.getElementById('btn-layout-reset');
+  const btnVoiceInput = byId('btn-voice-input');
+  const btnQuickCapture = byId('btn-quick-capture');
+  const getLayoutDetailsEl = lazyById('cfg-layout-details');
+  const getLayoutToolbarHostEl = lazyById('cfg-layout-toolbar');
+  const getLayoutContextHostEl = lazyById('cfg-layout-context');
+  const getBtnLayoutReset = lazyById('btn-layout-reset');
 
   // Custom In-App Confirm Dialog (lazy — hydrated on first open)
   function handleConfirmModalEnterKey(e, els, cleanup, actions) {
@@ -4176,7 +4179,7 @@
   // the list opened from the palette or a key (the pointer far away) must not be placed at the width of the collapsed strip, nor sit in
   // the middle of the text once the pointer leaves the strip it was opened from.
   function stripListAnchor() {
-    const root = document.getElementById('tab-index-left');
+    const root = byId('tab-index-left');
     return {
       getBoundingClientRect() {
         const box = root.getBoundingClientRect();
@@ -4189,11 +4192,11 @@
   function getTabOverflow() {
     if (!tabOverflow) {
       if (!window.TabOverflow) return null;
-      const rightScroll = document.getElementById('tabs-scroll-right');
-      const rightList = document.getElementById('tabs-list-right');
+      const rightScroll = byId('tabs-scroll-right');
+      const rightList = byId('tabs-list-right');
       const isTopBar = () => document.body.classList.contains('tabs-top');
       const strips = [{
-        scrollEl: document.getElementById('tabs-scroll'),
+        scrollEl: byId('tabs-scroll'),
         listEl: tabsListEl,
         getActiveId: () => (isTopBar() ? focusedTabId() : activeTabId),
         axis: () => (isTopBar() ? 'horizontal' : 'vertical')
@@ -4204,9 +4207,9 @@
         listEl: tabsListEl,
         strips,
         panelPlacement: () => (isTopBar() ? 'below' : 'side'),
-        panelAnchor: (placement) => (placement === 'side' ? stripListAnchor() : document.getElementById('tab-index-left')),
-        newBtn: document.getElementById('btn-new-tab'),
-        allBtn: document.getElementById('btn-all-tabs'),
+        panelAnchor: (placement) => (placement === 'side' ? stripListAnchor() : byId('tab-index-left')),
+        newBtn: byId('btn-new-tab'),
+        allBtn: byId('btn-all-tabs'),
         getTabs: () => tabs,
         getActiveId: focusedTabId,
         onSelect: (tabId) => handleTabClick(tabId),
@@ -4229,7 +4232,7 @@
   let headerTitleEl = null;
   let headerTitleText = null;
   function updateHeaderTitle() {
-    if (!headerTitleEl) headerTitleEl = document.getElementById('header-title');
+    if (!headerTitleEl) headerTitleEl = byId('header-title');
     if (!headerTitleEl) return;
     const tab = typeof getTab === 'function' ? getTab(activeTabId) : null;
     const text = tab && tab.title ? String(tab.title) : '';
@@ -4245,7 +4248,7 @@
   function noteHeaderGutterDigits(digits) {
     if (digits === headerGutterDigits) return;
     headerGutterDigits = digits;
-    const header = document.getElementById('header');
+    const header = byId('header');
     if (header && header.style && typeof header.style.setProperty === 'function') header.style.setProperty('--linenum-digits', String(digits > 4 ? digits : 0));
   }
 
@@ -6772,7 +6775,7 @@
               ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
               : Promise.resolve(false),
             copyCanvasToClipboard: writeCanvasPngToClipboard,
-            showToast: (msg) => showMessage(msg, 2500)
+            showToast: (msg, ms, opts) => showMessage(msg, ms || 2500, opts)
           };
           for (let i = 0; i < imageDrawRoots.length; i++) {
             if (imageDrawRoots[i].isConnected) {
@@ -13558,24 +13561,24 @@ OUTPUT FORMAT:
   let findReplaceBarBound = false;
   function bindFindReplaceBarOnce() {
     if (findReplaceBarBound) return;
-    const bar = document.getElementById('find-replace-bar');
+    const bar = byId('find-replace-bar');
     if (!bar) return;
     findReplaceBarBound = true;
     findReplaceBar = bar;
-    findInput = document.getElementById('find-input');
-    findCount = document.getElementById('find-count');
-    findScopeBadge = document.getElementById('find-scope-badge');
-    btnToggleReplace = document.getElementById('btn-toggle-replace');
-    btnFindCase = document.getElementById('btn-find-case');
-    btnFindWord = document.getElementById('btn-find-word');
-    btnFindRegex = document.getElementById('btn-find-regex');
-    btnFindPrev = document.getElementById('btn-find-prev');
-    btnFindNext = document.getElementById('btn-find-next');
-    btnFindClose = document.getElementById('btn-find-close');
-    replaceRow = document.getElementById('replace-row');
-    replaceInput = document.getElementById('replace-input');
-    btnReplaceOne = document.getElementById('btn-replace-one');
-    btnReplaceAll = document.getElementById('btn-replace-all');
+    findInput = byId('find-input');
+    findCount = byId('find-count');
+    findScopeBadge = byId('find-scope-badge');
+    btnToggleReplace = byId('btn-toggle-replace');
+    btnFindCase = byId('btn-find-case');
+    btnFindWord = byId('btn-find-word');
+    btnFindRegex = byId('btn-find-regex');
+    btnFindPrev = byId('btn-find-prev');
+    btnFindNext = byId('btn-find-next');
+    btnFindClose = byId('btn-find-close');
+    replaceRow = byId('replace-row');
+    replaceInput = byId('replace-input');
+    btnReplaceOne = byId('btn-replace-one');
+    btnReplaceAll = byId('btn-replace-all');
     if (typeof bindFindReplaceListeners === 'function') bindFindReplaceListeners();
   }
 
@@ -15440,8 +15443,8 @@ OUTPUT FORMAT:
   function showTabsSubmenu(opts) {
     clearTimeout(submenuCloseTimer);
     hideFormatSubmenu(true);
-    const item = document.getElementById('ctx-switch-tab');
-    const submenu = document.getElementById('ctx-tabs-submenu');
+    const item = byId('ctx-switch-tab');
+    const submenu = byId('ctx-tabs-submenu');
     if (!item || !submenu) return;
     if (submenu.children.length === 0) return;
 
@@ -15449,8 +15452,8 @@ OUTPUT FORMAT:
   }
 
   function hideTabsSubmenu(immediate) {
-    const submenu = document.getElementById('ctx-tabs-submenu');
-    const item = document.getElementById('ctx-switch-tab');
+    const submenu = byId('ctx-tabs-submenu');
+    const item = byId('ctx-switch-tab');
     if (!submenu) return;
     clearTimeout(submenuCloseTimer);
     if (immediate) {
@@ -15465,8 +15468,8 @@ OUTPUT FORMAT:
   }
 
   function bindDeferredMenuSubmenus() {
-    const switchTabItem = document.getElementById('ctx-switch-tab');
-    const tabsSubmenuEl = document.getElementById('ctx-tabs-submenu');
+    const switchTabItem = byId('ctx-switch-tab');
+    const tabsSubmenuEl = byId('ctx-tabs-submenu');
     if (switchTabItem && tabsSubmenuEl && !switchTabItem.__sykiSubmenuBound) {
       switchTabItem.__sykiSubmenuBound = true;
       switchTabItem.addEventListener('mouseenter', () => showTabsSubmenu({ focus: false }));
@@ -15488,9 +15491,9 @@ OUTPUT FORMAT:
     clearTimeout(formatSubmenuCloseTimer);
     hideTabsSubmenu(true);
     const seq = ++formatSubmenuOpenSeq;
-    const item = document.getElementById('ctx-format');
+    const item = byId('ctx-format');
     if (!item) return;
-    if (!document.getElementById('ctx-format-submenu')) {
+    if (!byId('ctx-format-submenu')) {
       try {
         await ensureModalHydrated('ctx-format-submenu', 'partials/ctx-format-submenu.html', bindDeferredFormatSubmenu);
       } catch (_) {
@@ -15499,7 +15502,7 @@ OUTPUT FORMAT:
       if (seq !== formatSubmenuOpenSeq) return;
       if (!contextMenu || contextMenu.classList.contains('hidden')) return;
     }
-    const submenu = document.getElementById('ctx-format-submenu');
+    const submenu = byId('ctx-format-submenu');
     if (!submenu) return;
 
     positionAndOpenSubmenu(item, submenu, 210, 280, { focus: true }, opts);
@@ -15507,8 +15510,8 @@ OUTPUT FORMAT:
 
   function hideFormatSubmenu(immediate) {
     formatSubmenuOpenSeq++;
-    const submenu = document.getElementById('ctx-format-submenu');
-    const item = document.getElementById('ctx-format');
+    const submenu = byId('ctx-format-submenu');
+    const item = byId('ctx-format');
     if (!submenu) return;
     clearTimeout(formatSubmenuCloseTimer);
     if (immediate) {
@@ -15523,8 +15526,8 @@ OUTPUT FORMAT:
   }
 
   function bindDeferredFormatSubmenu() {
-    const formatMenuItem = document.getElementById('ctx-format');
-    const formatSubmenuEl = document.getElementById('ctx-format-submenu');
+    const formatMenuItem = byId('ctx-format');
+    const formatSubmenuEl = byId('ctx-format-submenu');
     if (formatMenuItem && !formatMenuItem.__sykiFormatTriggerBound) {
       formatMenuItem.__sykiFormatTriggerBound = true;
       formatMenuItem.addEventListener('mouseenter', () => { showFormatSubmenu({ focus: false }); });
@@ -15554,8 +15557,8 @@ OUTPUT FORMAT:
   bindDeferredFormatSubmenu();
 
   function syncTabsSubmenu() {
-    const submenu = document.getElementById('ctx-tabs-submenu');
-    const item = document.getElementById('ctx-switch-tab');
+    const submenu = byId('ctx-tabs-submenu');
+    const item = byId('ctx-switch-tab');
     if (!submenu || !item) return;
 
     if (!Array.isArray(tabs) || tabs.length === 0) {
@@ -15939,8 +15942,8 @@ OUTPUT FORMAT:
   });
 
   window.addEventListener('click', (e) => {
-    const subEl = document.getElementById('ctx-tabs-submenu');
-    const fmtSubEl = document.getElementById('ctx-format-submenu');
+    const subEl = byId('ctx-tabs-submenu');
+    const fmtSubEl = byId('ctx-format-submenu');
     const inCtx = contextMenu && contextMenu.contains(e.target);
     const inTabCtx = tabContextMenu && tabContextMenu.contains(e.target);
     const inAgentTabCtx = agentTabContextMenu && agentTabContextMenu.contains(e.target);
