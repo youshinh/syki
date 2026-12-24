@@ -740,20 +740,13 @@
   function getBottomLayout() {
     return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout) || null;
   }
-  function getTopLayout() {
-    return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.topLayout) || null;
-  }
   function syncTopOverlayLayout() {
-    const tl = getTopLayout();
-    if (tl && typeof tl.recalculate === 'function') {
-      tl.recalculate();
-      return;
-    }
+    const tl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.topLayout;
+    if (tl && typeof tl.recalculate === 'function') { tl.recalculate(); return; }
     if (typeof ensureDeferredBootScripts === 'function' && typeof document !== 'undefined') {
-      const banner = document.getElementById('voice-inline-banner');
-      const recovery = document.getElementById('voice-recovery-bar');
-      const anyOpen = (banner && !banner.classList.contains('hidden')) || (recovery && !recovery.classList.contains('hidden'));
-      if (anyOpen) ensureDeferredBootScripts();
+      const b = document.getElementById('voice-inline-banner');
+      const r = document.getElementById('voice-recovery-bar');
+      if ((b && !b.classList.contains('hidden')) || (r && !r.classList.contains('hidden'))) ensureDeferredBootScripts();
     }
   }
 

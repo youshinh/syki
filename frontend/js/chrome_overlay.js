@@ -557,22 +557,9 @@
     }
 
     const controller = {
-      configure: configure,
-      setZen: setZen,
-      isZen: () => zen,
-      show: goShown,
-      away: goAway,
-      isAway: () => away,
-      isEnabled: () => enabled,
-      focusBar: focusBar,
-      focusInBar: focusInBar,
-      leaveBar: leaveBar,
-      // An HTML page in the preview scrolls inside its iframe, where no event reaches this page: app.js tells it so.
-      scrolled: goAway,
-      listenerCount: () => attached,
-      footerPins: footerPins,
-      zenFooterPins: zenFooterPins,
-      headerPins: headerPins
+      configure, setZen, isZen: () => zen, show: goShown, away: goAway,
+      isAway: () => away, isEnabled: () => enabled, focusBar, focusInBar, leaveBar,
+      scrolled: goAway, listenerCount: () => attached, footerPins, zenFooterPins, headerPins
     };
     api.current = controller;
     return controller;
@@ -1192,16 +1179,8 @@
     }
 
     return {
-      start: start,
-      stop: stop,
-      measureStatusBar: measureStatusBar,
-      getBottomInset: getBottomInset,
-      register: register,
-      unregister: unregister,
-      notifyOpen: notifyOpen,
-      notifyClose: notifyClose,
-      recalculate: recalculate,
-      computeFloatingToastBottom: computeFloatingToastBottom,
+      start, stop, measureStatusBar, getBottomInset, register, unregister,
+      notifyOpen, notifyClose, recalculate, computeFloatingToastBottom,
       getLastLiveBottom: () => lastLiveBottom
     };
   }
@@ -1269,10 +1248,7 @@
         const topBannerH = bannerH && recoveryH ? bannerH + OVERLAY_GAP + recoveryH : bannerH || (recoveryH ? OVERLAY_GAP + recoveryH : 0);
         lastVoiceBannerH = pub(VOICE_BANNER_HEIGHT_PROP, bannerH, lastVoiceBannerH);
         lastTopBannerH = pub(TOP_BANNER_PROP, topBannerH, lastTopBannerH);
-        const targets = [];
-        if (bannerVis && bannerEl) targets.push(bannerEl);
-        if (recoveryVis && recoveryEl) targets.push(recoveryEl);
-        syncWatchers(targets);
+        syncWatchers([bannerVis && bannerEl, recoveryVis && recoveryEl].filter(Boolean));
         return { bannerHeight: bannerH, recoveryHeight: recoveryH, topBannerHeight: topBannerH };
       } finally {
         recalculating = false;
