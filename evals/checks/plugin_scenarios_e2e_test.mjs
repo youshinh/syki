@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveSykiCliBin } from './_plugin_cli.mjs';
 
 const require = createRequire(import.meta.url);
 const PluginRuntime = require('../../frontend/js/plugin_runtime.js');
@@ -502,25 +503,6 @@ await scenario('14 (Combo#41/JSON-RPC)', '日本語IME変換中ショートカ�
   const rpcRes = await core.sys.runCommand('public-rpc', { q: 'hello' }, { viaRpc: true });
   assert.deepEqual(rpcRes, { echoed: { q: 'hello' } });
 });
-
-function resolveSykiCliBin() {
-  const envPath = (process.env.SYKI_CLI_PATH || '').trim();
-  if (envPath) {
-    const resolvedEnv = path.resolve(envPath);
-    if (fs.existsSync(resolvedEnv)) return resolvedEnv;
-    throw new Error(`SYKI_CLI_PATH points to a missing binary: ${resolvedEnv}`);
-  }
-  const candidates = [
-    path.resolve('target/release/syki-cli.exe'),
-    path.resolve('target/debug/syki-cli.exe'),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  throw new Error(
-    `syki-cli binary not found. Set SYKI_CLI_PATH or build one of: ${candidates.join(', ')}`,
-  );
-}
 
 await scenario('15 (Combo#1/2)', 'ui.decide 多肢選択ゲート + 実機 syki-cli plugin check (正常サンプルPASS / 危険コードFAIL)', async () => {
   const { core } = createIntegratedHost();
