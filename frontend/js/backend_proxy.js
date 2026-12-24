@@ -192,6 +192,37 @@
     transcribeVoiceCache: EXTENDED_BLOCKING_TIMEOUT_MS
   });
 
+  const hasOwn = Object.prototype.hasOwnProperty;
+
+  const INSTALL_FIELDS = ' reqId stage state done total message';
+  const TOPIC_ARGS = {
+    'file:written': '__onDiskTextWritten path text',
+    'llm:result': '__onLLMResult reqId result error',
+    'llm:decisionResult': '__onLLMDecisionResult reqId choiceId reason by ok',
+    'autocomplete:result': '__onAutocompleteResult reqId suggestion error',
+    'ghost:install': '__onGhostInstall' + INSTALL_FIELDS,
+    'decision:install': '__onDecisionInstall' + INSTALL_FIELDS,
+    'lite:install': '__onLiteInstall' + INSTALL_FIELDS,
+    'pii:install': '__onPiiInstall' + INSTALL_FIELDS,
+    'cli:result': '__onCliFilterResult reqId result error',
+    'cli:command': '__onCliCommandGenerated reqId command error validation',
+    'semantic:progress': '__semanticProgress filesDone filesTotal chunksDone chunksTotal',
+    'ime:retype': '__onImeRetypeResult reqId error',
+    'meeting:check': '__onMeetingAudioCheck reqId json',
+    'media:dropped': '__onDroppedMedia reqId text error',
+    'speech:install': '__onSpeechInstall reqId state done total message code',
+    'window:restored': '__onWindowRestored',
+    'window:newTab': '__onNewTabRequested',
+    'window:requestClose': '__sykiRequestCloseWindow',
+    'pty:data': '__onPtyData id b64',
+    'pty:exit': '__onPtyExit id code error'
+  };
+  const TOPIC_PAYLOAD = {
+    'meeting:fault': '__onMeetingFault',
+    'scrap:appended': 'onScrapAppended',
+    'config:changed': '__onConfigChanged'
+  };
+
   function parseIncomingMessage(raw) {
     if (typeof raw === 'string') {
       try {
@@ -206,12 +237,20 @@
   function dispatchBuiltinTopic(win, topic, payload, webview) {
     if (!win) return;
     const p = payload && typeof payload === 'object' ? payload : {};
+    if (hasOwn.call(TOPIC_ARGS, topic)) {
+      const [fnName, ...fields] = TOPIC_ARGS[topic].split(' ');
+      const fn = win[fnName];
+      if (typeof fn === 'function') fn.apply(win, fields.map((k) => p[k]));
+      return;
+    }
+    if (hasOwn.call(TOPIC_PAYLOAD, topic)) {
+      const fn = win[TOPIC_PAYLOAD[topic]];
+      if (typeof fn === 'function') fn.call(win, p);
+      return;
+    }
     switch (topic) {
       case 'file:changed':
         if (typeof win.__onDiskTextSeen === 'function') win.__onDiskTextSeen(p.path, p);
-        break;
-      case 'file:written':
-        if (typeof win.__onDiskTextWritten === 'function') win.__onDiskTextWritten(p.path, p.text);
         break;
       case 'host:openFile':
         if (typeof win.__onHostOpenFile === 'function') win.__onHostOpenFile(p);
@@ -225,22 +264,14 @@
         break;
       case 'host:flushSession':
       case 'host:flush': {
-        const isClose = !!(p && p.close === true);
-        const hideToken =
-          !isClose && p && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0
-            ? p.token
-            : 0;
-        const isHide = hideToken > 0;
+        const isClose = p.close === true;
+        const hideToken = !isClose && p.hide === true && Number.isSafeInteger(p.token) && p.token > 0 ? p.token : 0;
         const sendAck = () => {
-          if (!isClose && !isHide) return;
-          const wv = webview || (win && win.chrome && win.chrome.webview);
+          if (!isClose && !hideToken) return;
+          const wv = webview || win.chrome?.webview;
           if (wv && typeof wv.postMessage === 'function') {
             try {
-              if (isClose) {
-                wv.postMessage({ __host_close_ack: true });
-              } else if (isHide) {
-                wv.postMessage({ __host_hide_ack: true, token: hideToken });
-              }
+              wv.postMessage(isClose ? { __host_close_ack: true } : { __host_hide_ack: true, token: hideToken });
             } catch (_) {}
           }
         };
@@ -252,9 +283,7 @@
             sendAck();
             break;
           }
-          if (isClose || isHide) {
-            Promise.resolve(res).then(sendAck, sendAck);
-          }
+          if (isClose || hideToken) Promise.resolve(res).then(sendAck, sendAck);
         } else {
           sendAck();
         }
@@ -278,76 +307,19 @@
         } else trimBackend();
         break;
       }
-      case 'llm:result':
-        if (typeof win.__onLLMResult === 'function') win.__onLLMResult(p.reqId, p.result, p.error);
-        break;
-      case 'llm:decisionResult':
-        if (typeof win.__onLLMDecisionResult === 'function') {
-          win.__onLLMDecisionResult(p.reqId, p.choiceId, p.reason, p.by, p.ok);
-        }
-        break;
-      case 'autocomplete:result':
-        if (typeof win.__onAutocompleteResult === 'function') win.__onAutocompleteResult(p.reqId, p.suggestion, p.error);
-        break;
-      case 'ghost:install':
-        if (typeof win.__onGhostInstall === 'function') {
-          win.__onGhostInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        }
-        break;
-      case 'decision:install':
-        if (typeof win.__onDecisionInstall === 'function') {
-          win.__onDecisionInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        }
-        break;
-      case 'lite:install':
-        if (typeof win.__onLiteInstall === 'function') {
-          win.__onLiteInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        }
-        break;
-      case 'cli:result':
-        if (typeof win.__onCliFilterResult === 'function') win.__onCliFilterResult(p.reqId, p.result, p.error);
-        break;
-      case 'cli:command':
-        if (typeof win.__onCliCommandGenerated === 'function') win.__onCliCommandGenerated(p.reqId, p.command, p.error, p.validation);
-        break;
-      case 'semantic:progress':
-        if (typeof win.__semanticProgress === 'function') win.__semanticProgress(p.filesDone, p.filesTotal, p.chunksDone, p.chunksTotal);
-        break;
       case 'semantic:idleProgress':
-        if (typeof win.__onSemanticIdleProgress === 'function') {
-          win.__onSemanticIdleProgress({
-            running: !!p.running,
-            filesDone: p.filesDone || 0,
-            filesTotal: p.filesTotal || 0,
-            updated: p.updated === true,
-            cancelled: !!p.cancelled,
-            completed: p.completed === true || p.running === false
-          });
-        }
-        break;
       case 'semantic:idleComplete':
         if (typeof win.__onSemanticIdleProgress === 'function') {
+          const done = topic === 'semantic:idleComplete';
           win.__onSemanticIdleProgress({
-            running: false,
-            filesDone: p.filesDone || p.files || 0,
-            filesTotal: p.filesTotal || p.files || 0,
-            updated: p.updated !== false,
+            running: done ? false : !!p.running,
+            filesDone: p.filesDone || (done ? p.files : 0) || 0,
+            filesTotal: p.filesTotal || (done ? p.files : 0) || 0,
+            updated: done ? p.updated !== false : p.updated === true,
             cancelled: !!p.cancelled,
-            completed: true
+            completed: done || p.completed === true || p.running === false
           });
         }
-        break;
-      case 'ime:retype':
-        if (typeof win.__onImeRetypeResult === 'function') win.__onImeRetypeResult(p.reqId, p.error);
-        break;
-      case 'meeting:check':
-        if (typeof win.__onMeetingAudioCheck === 'function') win.__onMeetingAudioCheck(p.reqId, p.json);
-        break;
-      case 'meeting:fault':
-        if (typeof win.__onMeetingFault === 'function') win.__onMeetingFault(p);
-        break;
-      case 'media:dropped':
-        if (typeof win.__onDroppedMedia === 'function') win.__onDroppedMedia(p.reqId, p.text, p.error);
         break;
       case 'voice:result':
         if (typeof win.__onVoiceResult === 'function') {
@@ -357,35 +329,6 @@
             refineErrorCode: p.refineErrorCode || ''
           });
         }
-        break;
-      case 'speech:install':
-        if (typeof win.__onSpeechInstall === 'function') win.__onSpeechInstall(p.reqId, p.state, p.done, p.total, p.message, p.code);
-        break;
-      case 'pii:install':
-        if (typeof win.__onPiiInstall === 'function') win.__onPiiInstall(p.reqId, p.stage, p.state, p.done, p.total, p.message);
-        break;
-      case 'scrap:appended':
-        if (typeof win.onScrapAppended === 'function') win.onScrapAppended(p);
-        break;
-      case 'config:changed':
-        if (typeof win.__onConfigChanged === 'function') win.__onConfigChanged(p);
-        break;
-      case 'window:restored':
-        if (typeof win.__onWindowRestored === 'function') win.__onWindowRestored();
-        break;
-      case 'window:newTab':
-        if (typeof win.__onNewTabRequested === 'function') win.__onNewTabRequested();
-        break;
-      case 'window:requestClose':
-        if (typeof win.__sykiRequestCloseWindow === 'function') win.__sykiRequestCloseWindow();
-        break;
-      case 'pty:data':
-        if (typeof win.__onPtyData === 'function') win.__onPtyData(p.id, p.b64);
-        break;
-      case 'pty:exit':
-        if (typeof win.__onPtyExit === 'function') win.__onPtyExit(p.id, p.code, p.error);
-        break;
-      default:
         break;
     }
   }
@@ -407,19 +350,12 @@
       : null;
 
     function resolveMethodTimeoutMs(method) {
-      const hasCustom =
-        customMethodTimeouts &&
-        Object.prototype.hasOwnProperty.call(customMethodTimeouts, method) &&
-        customMethodTimeouts[method] !== undefined;
-      const raw = hasCustom
+      const raw = customMethodTimeouts && hasOwn.call(customMethodTimeouts, method) && customMethodTimeouts[method] !== undefined
         ? customMethodTimeouts[method]
-        : (Object.prototype.hasOwnProperty.call(DEFAULT_METHOD_TIMEOUTS, method)
-          ? DEFAULT_METHOD_TIMEOUTS[method]
-          : defaultTimeoutMs);
+        : (hasOwn.call(DEFAULT_METHOD_TIMEOUTS, method) ? DEFAULT_METHOD_TIMEOUTS[method] : defaultTimeoutMs);
       if (raw === null) return 0;
       const num = Number(raw);
-      if (!Number.isFinite(num)) return defaultTimeoutMs;
-      return num > 0 ? num : 0;
+      return Number.isFinite(num) ? (num > 0 ? num : 0) : defaultTimeoutMs;
     }
 
     let nextSeq = 1;
