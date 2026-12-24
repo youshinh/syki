@@ -2521,7 +2521,127 @@ function parseTranslate3d(transformStr) {
   assert.equal(ve.inputSink.inputEl, null, 'destroy() must release InputSink reference');
 }
 
-// 28. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
+// 28. Input proxy wrap="off", zero redundant mirror writes on native typing, and coalesced selection-only mirror sync
+{
+  const env = createFakeEnv();
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // wrap="off" attribute is set on mounted inputEl
+  assert.equal(inputEl.getAttribute('wrap'), 'off', 'Mounted inputEl must set wrap="off"');
+
+  // Instrument inputEl.value setter and setSelectionRange to count redundant writes
+  let valueWrites = 0;
+  let selWrites = 0;
+  let internalVal = inputEl.value;
+  Object.defineProperty(inputEl, 'value', {
+    configurable: true,
+    enumerable: true,
+    get() { return internalVal; },
+    set(v) {
+      valueWrites++;
+      internalVal = String(v == null ? '' : v);
+    }
+  });
+  const origSetSel = inputEl.setSelectionRange.bind(inputEl);
+  inputEl.setSelectionRange = function (s, e, dir) {
+    selWrites++;
+    return origSetSel(s, e, dir);
+  };
+
+  // Medium document (<= 32KB): native typing inside active mirror window must not rewrite inputEl.value or selection
+  ed.value = 'Hello world\nSecond line';
+  ed.setSelectionRange(5, 5, 'none');
+  env.flushRaf();
+
+  valueWrites = 0;
+  selWrites = 0;
+  // Simulate native browser insertion into inputEl before firing input event
+  internalVal = internalVal.slice(0, 5) + '!' + internalVal.slice(5);
+  origSetSel(6, 6, 'forward');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: '!' }));
+  assert.equal(ed.value, 'Hello! world\nSecond line');
+  assert.equal(ed.selectionStart, 6);
+  assert.equal(valueWrites, 0, 'Native insertText inside mirror window must not redundantly rewrite inputEl.value');
+  assert.equal(selWrites, 0, 'Native insertText with matching collapsed caret must not redundantly call setSelectionRange');
+
+  // Native backspace inside mirror window must not rewrite inputEl.value or selection
+  internalVal = internalVal.slice(0, 5) + internalVal.slice(6);
+  origSetSel(5, 5, 'forward');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+  assert.equal(ed.value, 'Hello world\nSecond line');
+  assert.equal(ed.selectionStart, 5);
+  assert.equal(valueWrites, 0, 'Native deleteContentBackward inside mirror window must not redundantly rewrite inputEl.value');
+  assert.equal(selWrites, 0, 'Native deleteContentBackward must not redundantly call setSelectionRange');
+
+  // Large document (> 32KB): native typing inside active mirror window skips redundant rewrites
+  const bigLines = Array.from({ length: 2000 }, (_, i) => `Line ${String(i).padStart(4, '0')}: payload text here`);
+  ed.value = bigLines.join('\n');
+  const midPos = ve.buffer.lineColToOffset(1000, 11);
+  ed.setSelectionRange(midPos, midPos, 'none');
+  env.flushRaf();
+
+  valueWrites = 0;
+  selWrites = 0;
+  const localPos = inputEl.selectionStart;
+  internalVal = internalVal.slice(0, localPos) + 'Z' + internalVal.slice(localPos);
+  origSetSel(localPos + 1, localPos + 1, 'forward');
+  inputEl.dispatchEvent(new FakeEvent('input', { bubbles: true, inputType: 'insertText', data: 'Z' }));
+  assert.equal(ve.buffer.getLine(1000), 'Line 1000: Zpayload text here');
+  assert.equal(valueWrites, 0, 'Windowed native typing on >32KB note must not redundantly rewrite inputEl.value');
+  assert.equal(selWrites, 0, 'Windowed native typing on >32KB note must not redundantly call setSelectionRange');
+
+  // Selection-only updates via arrow keys coalesce onto the scheduled render frame
+  ed.value = 'abcdef';
+  ed.setSelectionRange(0, 0, 'none');
+  env.flushRaf();
+  selWrites = 0;
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ed.selectionStart, 3, 'Host selectionStart updates synchronously on ArrowRight');
+  assert.equal(selWrites, 0, 'Repeated ArrowRight selection-only updates coalesce onto rAF instead of syncing synchronously');
+  env.flushRaf();
+  assert.equal(selWrites, 1, 'Scheduled render frame performs exactly one coalesced mirror sync');
+  assert.equal(inputEl.selectionStart, 3);
+
+  // Typing immediately after ArrowLeft (before rAF) flushes pending mirror sync via beforeinput
+  selWrites = 0;
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowLeft' }));
+  assert.equal(ed.selectionStart, 2);
+  assert.equal(selWrites, 0);
+  inputEl.dispatchEvent(new FakeEvent('beforeinput', { bubbles: true, cancelable: true, inputType: 'insertText', data: 'X' }));
+  assert.equal(selWrites, 1, 'beforeinput flushes pending mirror sync before browser mutates inputEl');
+  assert.equal(inputEl.selectionStart, 2);
+
+  // Immediate synchronous mirror sync on focus, compositionstart, copy, and setSelectionRange
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ve._mirrorDirty, true);
+  inputEl.dispatchEvent(new FakeEvent('focus', { bubbles: false }));
+  assert.equal(ve._mirrorDirty, false, 'focus must flush mirror sync synchronously');
+  assert.equal(inputEl.selectionStart, 3);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ve._mirrorDirty, true);
+  inputEl.dispatchEvent(new FakeEvent('copy', { bubbles: true, cancelable: true }));
+  assert.equal(ve._mirrorDirty, false, 'copy must flush mirror sync synchronously');
+  assert.equal(inputEl.selectionStart, 4);
+
+  inputEl.dispatchEvent(new FakeEvent('keydown', { bubbles: true, cancelable: true, key: 'ArrowRight' }));
+  assert.equal(ve._mirrorDirty, true);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  assert.equal(ve._mirrorDirty, false, 'compositionstart must flush mirror sync synchronously');
+  assert.equal(inputEl.selectionStart, 5);
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+
+  ed.setSelectionRange(1, 3, 'forward');
+  assert.equal(ve._mirrorDirty, false, 'setSelectionRange must sync synchronously');
+  assert.equal(inputEl.selectionStart, 1);
+  assert.equal(inputEl.selectionEnd, 3);
+}
+
+// 29. Buffer-aware incremental row layout contract: 0 LineBuffer.getValue() joins across wrapped/newline/tab/CJK/over-150k edits
 {
   const LineGutterReal = require('./line_gutter.js');
   const env = createFakeEnv({ padTop: 0, padLeft: 0, padRight: 0, clientWidth: 240, clientHeight: 224 });
