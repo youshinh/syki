@@ -73,6 +73,7 @@ function isHidden(el, mode) {
     assert.strictEqual(typeof LocalModelController.createLocalModelController, 'function');
     assert.strictEqual(typeof LocalModelController.formatBytes, 'function');
     assert.strictEqual(LocalModelController.formatBytes(171840224), '163.9 MB');
+    assert.strictEqual(LocalModelController.formatBytes(2 * 1024 ** 3), '2048.0 MB');
     assert.strictEqual(LocalModelController.formatBytes(2048), '2 KB');
     assert.strictEqual(LocalModelController.formatBytes(512), '512 B');
     console.log('PASS: LocalModelController public API and formatBytes');
@@ -292,6 +293,148 @@ function isHidden(el, mode) {
     assert.ok(env.els.status.textContent.includes('checksum failed'), 'error falls back to statusEl when feedback element is absent');
 
     console.log('PASS: classList mode remove confirmation, error fallback, and reqId filtering');
+  }
+
+  // 3. Unified renderDefaultProgress: runtime, metadata, and model stages in EN & JA + onProgressRendered + classList progress bar hide/reset
+  for (const lang of ['en', 'ja']) {
+    const t = makeT(lang);
+    const env = createTestEnv('classList');
+    const renderedEvents = [];
+    const backend = {
+      getStatus: async () => ({ installed: false, available: false, downloading: false }),
+      installAsync: async () => {},
+      cancelInstall: async () => {},
+    };
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'classList',
+      reqIdPrefix: 'pii_',
+      doneState: 'done',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+      },
+      onProgressRendered: (_els, info) => {
+        renderedEvents.push({ stage: info.stage, pct: info.pct, label: info.label, text: info.text });
+      },
+    }, env.makeDeps(backend, lang));
+
+    env.setNow(8888);
+    await ctrl.startInstall();
+    assert.strictEqual(isHidden(env.els.progress, 'classList'), false, `progress shown on start (${lang})`);
+    assert.strictEqual(env.els.progress.value, 0);
+
+    // runtime stage
+    await ctrl.onInstallEvent('pii_8888', 'runtime', 'progress', 25 * 1024 * 1024, 100 * 1024 * 1024, 'llama-server.exe');
+    assert.strictEqual(env.els.progress.value, 25);
+    assert.strictEqual(isHidden(env.els.progress, 'classList'), false);
+    assert.strictEqual(env.els.status.textContent, `${t('localStageRuntime')} (25% — 25.0 MB / 100.0 MB)`);
+    assert.ok(!env.els.status.textContent.includes('llama-server.exe'));
+
+    // metadata stage
+    await ctrl.onInstallEvent('pii_8888', 'metadata', 'progress', 512 * 1024, 1024 * 1024, 'tokenizer.json');
+    assert.strictEqual(env.els.progress.value, 50);
+    assert.strictEqual(env.els.status.textContent, `${t('localStageMetadata')} (50% — 512 KB / 1.0 MB)`);
+    assert.ok(!env.els.status.textContent.includes('tokenizer.json'));
+    if (lang === 'ja') {
+      assert.ok(!/\b(runtime|metadata|model)\b/i.test(env.els.status.textContent));
+    }
+
+    // model stage (even when Settings statusEl is unmounted, onProgressRendered still receives formatted text)
+    env.byId.delete('m-status');
+    await ctrl.onInstallEvent('pii_8888', 'model', 'progress', 75 * 1024 * 1024, 100 * 1024 * 1024, 'syki-lite-qwen35-2b-edama-Q4_K_M.gguf');
+    assert.strictEqual(env.els.progress.value, 75);
+    assert.strictEqual(renderedEvents.length, 3);
+    assert.deepStrictEqual(renderedEvents[2], {
+      stage: 'model',
+      pct: 75,
+      label: t('localStageModel'),
+      text: `${t('localStageModel')} (75% — 75.0 MB / 100.0 MB)`,
+    });
+    assert.ok(!renderedEvents[2].text.includes('.gguf'));
+
+    // Terminal state hides progress bar and resets value to 0
+    await ctrl.onInstallEvent('pii_8888', 'model', 'canceled', 0, 0, '');
+    assert.strictEqual(isHidden(env.els.progress, 'classList'), true, `progress hidden on cancel (${lang})`);
+    assert.strictEqual(env.els.progress.value, 0, `progress value reset on cancel (${lang})`);
+
+    // Error state also hides progress bar and resets value to 0
+    env.setNow(9999);
+    await ctrl.startInstall();
+    await ctrl.onInstallEvent('pii_9999', 'model', 'progress', 40, 100, '');
+    assert.strictEqual(env.els.progress.value, 40);
+    await ctrl.onInstallEvent('pii_9999', 'model', 'error', 0, 100, 'network error');
+    assert.strictEqual(isHidden(env.els.progress, 'classList'), true, `progress hidden on error (${lang})`);
+    assert.strictEqual(env.els.progress.value, 0, `progress value reset on error (${lang})`);
+  }
+  console.log('PASS: renderDefaultProgress runtime/metadata/model stages (EN/JA), onProgressRendered, and classList hide/reset');
+
+  // 4. startInstall error recovery uses shared handleOperationError (feedback strip + refresh, and statusEl fallback)
+  {
+    const env = createTestEnv('hidden');
+    let failInstall = true;
+    let statusCalls = 0;
+    let installCalls = 0;
+    const backend = {
+      getStatus: async () => {
+        statusCalls++;
+        return { installed: false, installing: false, running: false, totalSize: 1048576 };
+      },
+      installAsync: async () => {
+        installCalls++;
+        if (failInstall) throw new Error('disk full');
+      },
+      cancelInstall: async () => {},
+      removeModel: async () => {},
+    };
+    const ctrl = LocalModelController.createLocalModelController({
+      visibilityMode: 'hidden',
+      reqIdPrefix: 'err_',
+      elements: {
+        status: 'm-status',
+        installBtn: 'm-install',
+        cancelBtn: 'm-cancel',
+        removeBtn: 'm-remove',
+        progress: 'm-progress',
+        feedback: 'm-feedback',
+      },
+      rpc: {
+        getStatus: 'getStatus',
+        install: 'installAsync',
+        cancel: 'cancelInstall',
+        remove: 'removeModel',
+      },
+    }, env.makeDeps(backend));
+
+    await ctrl.startInstall();
+    assert.strictEqual(installCalls, 1);
+    assert.strictEqual(statusCalls, 1, 'rendered feedback error triggers refresh');
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.ok(findByClass(env.els.feedback, 'model-error-strip-msg').textContent.includes('disk full'));
+
+    // Retry from inline error strip succeeds
+    failInstall = false;
+    findByClass(env.els.feedback, 'model-error-retry-btn').click();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(installCalls, 2);
+    assert.strictEqual(ctrl.getState().downloading, true);
+
+    // Without feedback element, startInstall error falls back to statusEl
+    await ctrl.onInstallEvent(ctrl.getState().installReqId, 'model', 'canceled', 0, 0, '');
+    failInstall = true;
+    env.byId.delete('m-feedback');
+    await ctrl.startInstall();
+    assert.strictEqual(ctrl.getState().downloading, false);
+    assert.ok(env.els.status.textContent.includes('disk full'), 'startInstall error falls back to statusEl when feedback element is absent');
+    console.log('PASS: startInstall shared handleOperationError feedback, retry, and statusEl fallback');
   }
 
   console.log('All local_model_controller tests passed.');

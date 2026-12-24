@@ -128,9 +128,14 @@ const DISALLOWED_TEST_HELPER_PATTERNS = [
     hint: 'use tests/helpers/mock_dom.js (createMockNode)',
   },
   {
-    id: 'inline makeEl / makeDomEl / makeStubNode',
-    re: /\b(?:function\s+(?:makeEl|makeDomEl|makeStubNode)\b|(?:const|let|var)\s+(?:makeEl|makeDomEl|makeStubNode)\s*=)/,
+    id: 'inline makeEl / makeDomEl / makeStubNode / createEl',
+    re: /\b(?:function\s+(?:makeEl|makeDomEl|makeStubNode|createEl)\b|(?:const|let|var)\s+(?:makeEl|makeDomEl|makeStubNode|createEl)\s*=)/,
     hint: 'use tests/helpers/mock_dom.js (createMockNode)',
+  },
+  {
+    id: 'inline makeClassList',
+    re: /\b(?:function\s+makeClassList\b|(?:const|let|var)\s+makeClassList\s*=)/,
+    hint: 'use tests/helpers/mock_dom.js (createMockClassList)',
   },
   {
     id: 'inline classList object literal',

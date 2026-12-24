@@ -145,14 +145,15 @@ fn attempt_copy_and_rename(
     std::fs::rename(tmp_path, target).map_err(|err| (err, true))
 }
 
-fn write_atomic_bytes_with_options(
-    path: &std::path::Path,
-    data: &[u8],
-    sync: bool,
+fn run_atomic_with_retry<F>(
+    target: &std::path::Path,
     ensure_parent: bool,
-    unix_mode: Option<u32>,
-) -> Result<(), StorageError> {
-    let parent = match path.parent() {
+    mut attempt_fn: F,
+) -> Result<(), StorageError>
+where
+    F: FnMut(&std::path::Path) -> Result<(), (std::io::Error, bool)>,
+{
+    let parent = match target.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => std::path::PathBuf::from("."),
     };
@@ -163,7 +164,7 @@ fn write_atomic_bytes_with_options(
     let mut attempt = 0_usize;
     loop {
         let tmp_path = temp_path_in(&parent, attempt);
-        match attempt_write_and_rename(&tmp_path, path, data, sync, unix_mode) {
+        match attempt_fn(&tmp_path) {
             Ok(()) => return Ok(()),
             Err((err, from_rename)) => {
                 let _ = std::fs::remove_file(&tmp_path);
@@ -179,6 +180,18 @@ fn write_atomic_bytes_with_options(
     }
 }
 
+fn write_atomic_bytes_with_options(
+    path: &std::path::Path,
+    data: &[u8],
+    sync: bool,
+    ensure_parent: bool,
+    unix_mode: Option<u32>,
+) -> Result<(), StorageError> {
+    run_atomic_with_retry(path, ensure_parent, |tmp_path| {
+        attempt_write_and_rename(tmp_path, path, data, sync, unix_mode)
+    })
+}
+
 /// Streams `src` to `dst` atomically: temp file in `dst`'s parent directory,
 /// `std::io::copy`, `sync_all()`, close, rename.
 ///
@@ -187,29 +200,9 @@ fn write_atomic_bytes_with_options(
 /// `[5, 10, 20, 40, 80]` ms backoff, and temp files are removed best-effort on
 /// error. Keeps heap usage bounded regardless of file size.
 pub fn copy_file_atomic(src: &std::path::Path, dst: &std::path::Path) -> Result<(), StorageError> {
-    let parent = match dst.parent() {
-        Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
-        _ => std::path::PathBuf::from("."),
-    };
-    std::fs::create_dir_all(&parent)?;
-
-    let mut attempt = 0_usize;
-    loop {
-        let tmp_path = temp_path_in(&parent, attempt);
-        match attempt_copy_and_rename(src, &tmp_path, dst, true) {
-            Ok(()) => return Ok(()),
-            Err((err, from_rename)) => {
-                let _ = std::fs::remove_file(&tmp_path);
-                let retryable = from_rename && is_transient_rename_failure(&err);
-                if retryable && attempt < RENAMED_RETRY_BACKOFF_MS.len() {
-                    std::thread::sleep(Duration::from_millis(RENAMED_RETRY_BACKOFF_MS[attempt]));
-                    attempt += 1;
-                    continue;
-                }
-                return Err(StorageError::Io(err));
-            }
-        }
-    }
+    run_atomic_with_retry(dst, true, |tmp_path| {
+        attempt_copy_and_rename(src, tmp_path, dst, true)
+    })
 }
 
 /// Writes `data` to `path` atomically: temp file, flush, close, rename.

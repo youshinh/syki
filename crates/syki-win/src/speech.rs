@@ -162,15 +162,22 @@ pub struct KeepVoiceCacheResult {
     pub file_url: String,
 }
 
-/// Encodes mono 16kHz `i16` PCM samples into a 44-byte-header RIFF/WAVE file in pure Rust.
-pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
-    let data_bytes = (samples.len() * 2) as u32;
-    let byte_rate = sample_rate * (channels as u32) * 2;
-    let block_align = channels * 2;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
+/// Writes a 44-byte RIFF/WAVE PCM header into `out` using saturating arithmetic.
+fn write_wav_header(
+    out: &mut Vec<u8>,
+    sample_rate: u32,
+    channels: u16,
+    bits_per_sample: u16,
+    block_align: u16,
+    data_bytes: u32,
+) {
+    let byte_rate = sample_rate
+        .saturating_mul(channels as u32)
+        .saturating_mul((bits_per_sample / 8) as u32);
+    let riff_len = 36u32.saturating_add(data_bytes);
 
     out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    out.extend_from_slice(&riff_len.to_le_bytes());
     out.extend_from_slice(b"WAVE");
     out.extend_from_slice(b"fmt ");
     out.extend_from_slice(&16u32.to_le_bytes()); // PCM chunk size
@@ -179,9 +186,18 @@ pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec
     out.extend_from_slice(&sample_rate.to_le_bytes());
     out.extend_from_slice(&byte_rate.to_le_bytes());
     out.extend_from_slice(&block_align.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes()); // bits per sample
+    out.extend_from_slice(&bits_per_sample.to_le_bytes());
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_bytes.to_le_bytes());
+}
+
+/// Encodes mono 16kHz `i16` PCM samples into a 44-byte-header RIFF/WAVE file in pure Rust.
+pub fn encode_wav_pcm16(samples: &[i16], sample_rate: u32, channels: u16) -> Vec<u8> {
+    let data_len = samples.len().saturating_mul(2);
+    let data_bytes = u32::try_from(data_len).unwrap_or(u32::MAX);
+    let block_align = channels.saturating_mul(2);
+    let mut out = Vec::with_capacity(44usize.saturating_add(data_len));
+    write_wav_header(&mut out, sample_rate, channels, 16, block_align, data_bytes);
     for &s in samples {
         out.extend_from_slice(&s.to_le_bytes());
     }
@@ -1715,29 +1731,12 @@ pub fn keep_voice_cache(data_dir: &Path, cache_path: &Path) -> Result<(), String
 fn unique_saved_audio_path(dir: &Path, file_name: &str) -> (PathBuf, String) {
     let safe_name = crate::assets_store::sanitize_asset_filename(file_name);
     let (stem, ext) = match safe_name.rfind('.') {
-        Some(idx) if idx > 0 => (&safe_name[..idx], Some(&safe_name[idx + 1..])),
-        _ => (safe_name.as_str(), None),
+        Some(idx) if idx > 0 => (&safe_name[..idx], &safe_name[idx + 1..]),
+        _ => (safe_name.as_str(), ""),
     };
-    let name_for = |s: &str| match ext {
-        Some(e) if !e.is_empty() => format!("{s}.{e}"),
-        _ => s.to_string(),
-    };
-    let is_free = |p: &Path| !p.exists() && std::fs::symlink_metadata(p).is_err();
-    let first = name_for(stem);
-    let first_path = dir.join(&first);
-    if is_free(&first_path) {
-        return (first_path, first);
-    }
-    for i in 2..10_000 {
-        let candidate = name_for(&format!("{stem}-{i}"));
-        let p = dir.join(&candidate);
-        if is_free(&p) {
-            return (p, candidate);
-        }
-    }
-    let stamp = Local::now().format("%Y%m%d-%H%M%S-%3f").to_string();
-    let fallback = name_for(&format!("{stem}-{stamp}"));
-    (dir.join(&fallback), fallback)
+    crate::assets_store::unique_path_in_dir(dir, stem, ext, || {
+        Local::now().format("%Y%m%d-%H%M%S-%3f").to_string()
+    })
 }
 
 pub fn keep_voice_cache_to_note_dir(
@@ -2312,27 +2311,18 @@ fn split_wav_pcm_chunks(bytes: &[u8], max_data_bytes: usize) -> Option<Vec<Vec<u
 
     let align = block_align as usize;
     let step = (max_data_bytes / align).max(1) * align;
-    let byte_rate = sample_rate
-        .saturating_mul(channels as u32)
-        .saturating_mul((bits_per_sample / 8) as u32);
     let mut chunks = Vec::with_capacity(data.len().div_ceil(step));
     for slice in data.chunks(step) {
-        let data_len = slice.len() as u32;
-        let riff_len = 36u32.saturating_add(data_len);
-        let mut out = Vec::with_capacity(44 + slice.len());
-        out.extend_from_slice(b"RIFF");
-        out.extend_from_slice(&riff_len.to_le_bytes());
-        out.extend_from_slice(b"WAVE");
-        out.extend_from_slice(b"fmt ");
-        out.extend_from_slice(&16u32.to_le_bytes());
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.extend_from_slice(&channels.to_le_bytes());
-        out.extend_from_slice(&sample_rate.to_le_bytes());
-        out.extend_from_slice(&byte_rate.to_le_bytes());
-        out.extend_from_slice(&block_align.to_le_bytes());
-        out.extend_from_slice(&bits_per_sample.to_le_bytes());
-        out.extend_from_slice(b"data");
-        out.extend_from_slice(&data_len.to_le_bytes());
+        let data_len = u32::try_from(slice.len()).unwrap_or(u32::MAX);
+        let mut out = Vec::with_capacity(44usize.saturating_add(slice.len()));
+        write_wav_header(
+            &mut out,
+            sample_rate,
+            channels,
+            bits_per_sample,
+            block_align,
+            data_len,
+        );
         out.extend_from_slice(slice);
         chunks.push(out);
     }
@@ -3076,9 +3066,38 @@ mod tests {
     }
 
     #[test]
+    fn write_wav_header_matches_encode_and_split_chunks_and_supports_24bit() {
+        let samples: Vec<i16> = (0..300).map(|i| i as i16).collect();
+        let wav = encode_wav_pcm16(&samples, 16_000, 1);
+        let chunks = split_wav_pcm_chunks(&wav, 200).expect("should split");
+        assert_eq!(chunks.len(), 3);
+        let expected_first = encode_wav_pcm16(&samples[..100], 16_000, 1);
+        assert_eq!(chunks[0], expected_first);
+
+        let mut hdr24 = Vec::with_capacity(44);
+        write_wav_header(&mut hdr24, 48_000, 2, 24, 6, 600);
+        assert_eq!(hdr24.len(), 44);
+        assert_eq!(&hdr24[0..4], b"RIFF");
+        assert_eq!(u32::from_le_bytes(hdr24[4..8].try_into().unwrap()), 636);
+        assert_eq!(u16::from_le_bytes(hdr24[22..24].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(hdr24[24..28].try_into().unwrap()),
+            48_000
+        );
+        assert_eq!(
+            u32::from_le_bytes(hdr24[28..32].try_into().unwrap()),
+            48_000 * 2 * 3
+        );
+        assert_eq!(u16::from_le_bytes(hdr24[32..34].try_into().unwrap()), 6);
+        assert_eq!(u16::from_le_bytes(hdr24[34..36].try_into().unwrap()), 24);
+        assert_eq!(u32::from_le_bytes(hdr24[40..44].try_into().unwrap()), 600);
+    }
+
+    #[test]
     fn is_no_speech_error_distinguishes_silence_from_network_errors() {
         assert!(is_no_speech_error("話し声が検出されませんでした"));
         assert!(is_no_speech_error("文字起こし結果が空でした"));
+        assert!(is_no_speech_error("No Speech detected"));
         assert!(!is_no_speech_error("Gemini接続エラー: os error 10060"));
         assert!(!is_no_speech_error("Gemini APIエラー (503): unavailable"));
     }

@@ -147,21 +147,107 @@ function extractCssPropertyNames(body) {
   return props;
 }
 
+export function splitCssSelectorList(selectorList) {
+  const parts = [];
+  let start = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote = null;
+
+  for (let i = 0; i < selectorList.length; i++) {
+    const ch = selectorList[i];
+    if (quote) {
+      if (ch === '\\' && i + 1 < selectorList.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < selectorList.length) {
+      i++;
+      continue;
+    }
+    if (ch === '\'' || ch === '"') {
+      quote = ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth++;
+      continue;
+    }
+    if (ch === ')' && parenDepth > 0) {
+      parenDepth--;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth++;
+      continue;
+    }
+    if (ch === ']' && bracketDepth > 0) {
+      bracketDepth--;
+      continue;
+    }
+    if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const part = selectorList.slice(start, i).trim();
+      if (part) parts.push(part);
+      start = i + 1;
+    }
+  }
+
+  const tail = selectorList.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
 export function findDuplicateCssSelectors(cssText) {
   const stripped = stripCssCommentsPreserveLines(cssText);
   const rules = extractCssRules(stripped);
   const occurrences = new Map();
+  const individualHistory = new Map();
 
   for (const rule of rules) {
-    const key = rule.media ? `${rule.media} > ${rule.selector}` : rule.selector;
-    if (!occurrences.has(key)) occurrences.set(key, []);
-    occurrences.get(key).push(rule.line);
+    const rawKey = rule.media ? `${rule.media} > ${rule.selector}` : rule.selector;
+    if (!occurrences.has(rawKey)) occurrences.set(rawKey, []);
+    occurrences.get(rawKey).push(rule.line);
+
+    const props = extractCssPropertyNames(rule.body);
+    const propSet = new Set(props);
+    for (const sel of splitCssSelectorList(rule.selector)) {
+      const key = rule.media ? `${rule.media} > ${sel}` : sel;
+      if (!individualHistory.has(key)) individualHistory.set(key, []);
+      const history = individualHistory.get(key);
+      for (const prev of history) {
+        if (prev.rawSelector === rule.selector) continue;
+        if (prev.remainingProps.size === 0) continue;
+        let touched = false;
+        for (const p of propSet) {
+          if (prev.remainingProps.delete(p)) touched = true;
+        }
+        if (touched) prev.shadowedBy.add(rule.line);
+      }
+      history.push({
+        rawSelector: rule.selector,
+        line: rule.line,
+        hasProps: propSet.size > 0,
+        remainingProps: new Set(propSet),
+        shadowedBy: new Set(),
+      });
+    }
   }
 
   const duplicates = [];
   for (const [selector, lines] of occurrences.entries()) {
     if (lines.length > 1) {
       duplicates.push({ selector, lines });
+    }
+  }
+  for (const [selector, history] of individualHistory.entries()) {
+    for (const entry of history) {
+      if (entry.hasProps && entry.remainingProps.size === 0 && entry.shadowedBy.size > 0) {
+        const lines = [entry.line, ...[...entry.shadowedBy].sort((a, b) => a - b)];
+        duplicates.push({ selector, lines });
+      }
     }
   }
   return duplicates;
@@ -175,23 +261,27 @@ export function findCrossFileShadowedCssProperties(screenStyleEntries) {
     const stripped = stripCssCommentsPreserveLines(cssText);
     const rules = extractCssRules(stripped);
     for (const rule of rules) {
-      const key = `${rule.media}\0${rule.selector}`;
-      if (!seen.has(key)) seen.set(key, new Map());
-      const propMap = seen.get(key);
-      for (const property of extractCssPropertyNames(rule.body)) {
-        const prev = propMap.get(property);
-        if (prev && prev.file !== file) {
-          shadows.push({
-            media: rule.media,
-            selector: rule.selector,
-            property,
-            earlierFile: prev.file,
-            earlierLine: prev.line,
-            laterFile: file,
-            laterLine: rule.line,
-          });
+      const props = extractCssPropertyNames(rule.body);
+      if (props.length === 0) continue;
+      for (const selector of splitCssSelectorList(rule.selector)) {
+        const key = `${rule.media}\0${selector}`;
+        if (!seen.has(key)) seen.set(key, new Map());
+        const propMap = seen.get(key);
+        for (const property of props) {
+          const prev = propMap.get(property);
+          if (prev && prev.file !== file) {
+            shadows.push({
+              media: rule.media,
+              selector,
+              property,
+              earlierFile: prev.file,
+              earlierLine: prev.line,
+              laterFile: file,
+              laterLine: rule.line,
+            });
+          }
+          propMap.set(property, { file, line: rule.line });
         }
-        propMap.set(property, { file, line: rule.line });
       }
     }
   }

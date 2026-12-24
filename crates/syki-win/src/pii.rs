@@ -400,7 +400,7 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         )?
     };
 
-    let mut tokenizer = match tokenizer_bytes {
+    let tokenizer = match tokenizer_bytes {
         Some(bytes) => {
             let raw = String::from_utf8(bytes)
                 .map_err(|e| format!("Failed to load tokenizer: invalid UTF-8: {e}"))?;
@@ -410,8 +410,6 @@ fn load_engine(data_dir: &Path) -> Result<LoadedPiiEngine, String> {
         None => Tokenizer::from_file(&resolved.tokenizer_path)
             .map_err(|e| format!("Failed to load tokenizer: {e}"))?,
     };
-    // B25: Disable tokenizer-level truncation (e.g. max_length=512) so full text enters sliding window.
-    let _ = tokenizer.with_truncation(None);
 
     let env = ensure_ort_env(data_dir)?;
 

@@ -959,6 +959,11 @@ body.tab-dock-off .tab-index.dock-live {
   pointer-events: none;
 }
 
+.floating-toast[data-modal-anchor="top"] {
+  top: 12px;
+  bottom: auto;
+}
+
 .floating-toast.floating-toast-important {
   border-color: var(--fail-line);
   border-left: 3px solid var(--status-error);
@@ -1720,17 +1725,6 @@ body[data-view="side"] .pane-header {
   overflow: clip;
 }
 
-.secondary-editor-pane .editor-wrapper {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  min-width: 0;
-  height: 100%;
-  overflow: hidden;
-  overflow: clip;
-  background: var(--bg-editor);
-}
-
 /* The right page's strip of tabs (two note pages on screen) stands on the page's right edge, left of the page's scrollbar when it has one. A page
    without a scrollbar has no such wall, so the text keeps off the strip's reach by itself: the strip's own gap, its hit width and some air.
    (The left page does the same with the padding of #editor-pane.) */
@@ -1765,14 +1759,6 @@ body[data-view="side"] .secondary-preview-pane {
 body[data-view="side"] .secondary-preview-pane.html-mode {
   margin: 0;
   box-shadow: none;
-}
-
-.secondary-preview-pane.html-mode iframe {
-  width: 100%;
-  height: 100%;
-  border: none;
-  display: block;
-  background: var(--bg-html-page);
 }
 
 /* Editor Pane. The editors, their ghost text and the number gutters take the typeface from --editor-font-user when Settings > Appearance
@@ -1845,7 +1831,8 @@ body[data-view="pair"] .secondary-editor-pane {
 .result-accent-body { background: var(--result-body); }
 .result-accent-close { background: var(--result-close); }
 
-#editor-wrapper {
+#editor-wrapper,
+.secondary-editor-pane .editor-wrapper {
   position: relative;
   flex: 1;
   min-height: 0;
@@ -2071,6 +2058,9 @@ body[data-view="pair"] .secondary-editor-pane {
   color: transparent;
   pointer-events: none;
   overflow: hidden;
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
   font: inherit;
   contain: layout style size;
 }
@@ -3212,16 +3202,6 @@ body[data-view="pair"] .secondary-editor-pane {
 #settings-modal input[type="checkbox"]:checked::after,
 .print-switch-row > input[type="checkbox"]:checked::after {
   background: var(--switch-thumb-on);
-}
-@media (prefers-reduced-motion: reduce) {
-  .status-ai-track,
-  .status-ai-track::after,
-  #settings-modal input[type="checkbox"]::before,
-  #settings-modal input[type="checkbox"]::after,
-  .print-switch-row > input[type="checkbox"],
-  .print-switch-row > input[type="checkbox"]::after {
-    transition: none;
-  }
 }
 
 /* Settings > AI Models > Semantic search (js/semantic_settings.js): where the notes go, and the state of the index. A model on this PC

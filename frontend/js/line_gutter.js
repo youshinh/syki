@@ -294,6 +294,39 @@
     return { lines: lines, long: long };
   }
 
+  // Scans logical lines `lines[startLine .. startLine + count - 1]` directly from a LineBuffer
+  // array without joining the document into a single string. Returns `{ lines, long }` where
+  // each entry in `long` has a 0-based index relative to `startLine`.
+  function findLongLinesInBuffer(lines, startLine, count, units, tabSize, asciiUnits) {
+    const long = [];
+    const tabExtra = (tabSize > 1 ? tabSize : 4) - 1;
+    const effAscii = (typeof asciiUnits === 'number' && asciiUnits > units) ? asciiUnits : units;
+    const start = startLine > 0 ? startLine : 0;
+    const endLine = Math.min(lines.length, start + count);
+    for (let idx = start; idx < endLine; idx++) {
+      const line = lines[idx];
+      let len = line.length;
+      if (!len) continue;
+      let p = line.indexOf('\t');
+      const hasTab = p !== -1;
+      for (; p !== -1; p = line.indexOf('\t', p + 1)) len += tabExtra;
+      WIDE_CHARS.lastIndex = 0;
+      if (WIDE_CHARS.test(line)) {
+        const wide = line.match(WIDE_CHARS);
+        if (wide) len += wide.length * WIDE_EXTRA;
+      }
+      if (len > units && !(effAscii > units && !hasTab && len <= effAscii && isPureAsciiRange(line, 0, line.length))) {
+        long.push({ i: idx - start, s: line });
+      }
+    }
+    return { lines: Math.max(0, endLine - start), long: long };
+  }
+
+  function getVirtualEditor(editor) {
+    const ve = editor && editor.__sykiVirtualEditor;
+    return (ve && ve.buffer && Array.isArray(ve.buffer.lines) && typeof ve.buffer.totalLength === 'number' && typeof ve.buffer.version === 'number') ? ve : null;
+  }
+
   // The gutter text of logical lines from..to-1 (0-based): each number, then one blank row for every
   // extra screen row the line takes. Ends with a newline, which does not add a row.
   function gutterBlockText(from, to, rows) {
@@ -307,26 +340,16 @@
 
   // ---- Canvas 2D measurement -------------------------------------------------------------------
 
-  let _cachedPlatform = null;
-  function resolvePlatform() {
-    if (global && global.SykiPlatform) return global.SykiPlatform;
-    if (!_cachedPlatform && typeof require === 'function') {
-      try { _cachedPlatform = require('./platform.js'); } catch (_) { _cachedPlatform = null; }
-    }
-    return _cachedPlatform;
-  }
-
   function getCanvasCtx() {
-    const platform = resolvePlatform();
-    if (platform && typeof platform.getMeasureCanvasCtx === 'function') {
-      return platform.getMeasureCanvasCtx(global);
-    }
-    return null;
+    let p = global && global.SykiPlatform;
+    if (!p && typeof require === 'function') { try { p = require('./platform.js'); } catch (_) {} }
+    return p && typeof p.getMeasureCanvasCtx === 'function' ? p.getMeasureCanvasCtx(global) : null;
   }
 
   function resetCanvasCache(st) {
     st.canvasSig = '';
     st.canvasFont = '';
+    st.canvasFontNorm = '';
     st.asciiWidths = null;
     if (st.glyphWidths) st.glyphWidths.clear();
     st.spaceWidth = 0;
@@ -336,8 +359,9 @@
 
   function ensureCanvasFont(ctx, st, style, sig) {
     if (st.canvasSig === sig && st.asciiWidths) {
-      if (st.canvasFont && ctx.font !== st.canvasFont) {
+      if (st.canvasFont && ctx.font !== (st.canvasFontNorm || st.canvasFont)) {
         ctx.font = st.canvasFont;
+        st.canvasFontNorm = ctx.font;
       }
       return;
     }
@@ -348,6 +372,7 @@
     const fontSpec = fontStyle + ' ' + fontWeight + ' ' + fontSize + ' ' + fontFamily;
     ctx.font = fontSpec;
     st.canvasFont = fontSpec;
+    st.canvasFontNorm = ctx.font;
     st.canvasSig = sig;
     st.asciiWidths = new Float64Array(128).fill(-1);
     if (!st.glyphWidths) st.glyphWidths = new Map();
@@ -677,6 +702,7 @@
         sig: '',
         mirrorSig: '',
         lastText: null,
+        lastVer: -1,
         lastWidth: -1,
         lastFontSize: '',
         lastRows: null,
@@ -743,17 +769,22 @@
     st.reconcileListeners.add(fn);
   }
 
+  function clearPending(st) {
+    cancelPendingReconcile(st);
+    st.pendingDeferred = null;
+    st.pendingChunk = null;
+    st.pendingChunkCtx = null;
+  }
+
   function invalidate(editor) {
     if (!editor) return;
     const st = states.get(editor);
     if (!st) return;
     const hadPendingChunk = !!(st.pendingChunk && st.pendingChunk.length > 0);
-    cancelPendingReconcile(st);
-    st.pendingDeferred = null;
-    st.pendingChunk = null;
-    st.pendingChunkCtx = null;
+    clearPending(st);
     if (hadPendingChunk) {
       st.lastText = null;
+      st.lastVer = -1;
       st.lastRows = null;
       st.unwrappedLines = 0;
       st.wrappedCount = 0;
@@ -850,7 +881,7 @@
     m.textContent = '';
   }
 
-  function applyRowUpdates(editor, st, updates, text) {
+  function applyRowUpdates(editor, st, updates, textLen) {
     if (!updates || updates.length === 0 || !st.lastRows) return false;
     let changed = false;
     for (let k = 0; k < updates.length; k++) {
@@ -877,7 +908,7 @@
     }
     st.lastRows = nextRows;
     st.wrappedCount = wrappedCount;
-    if (st.reconcileListeners && typeof text === 'string' && text.length <= st.lastMaxChars) {
+    if (st.reconcileListeners && typeof textLen === 'number' && textLen <= st.lastMaxChars) {
       st.reconcileListeners.forEach(function (fn) {
         try { fn(editor, nextRows); } catch (e) { /* listener error must not break gutter */ }
       });
@@ -885,11 +916,24 @@
     return true;
   }
 
-  function scheduleBackgroundWork(editor, st, style, width, contentWidth, lineHeight, text, sig, deferred, chunk) {
+  function isBackgroundStateCurrent(editor, st, sig, text, version) {
+    if (st.metricsDirty || st.sig !== sig) return false;
+    if (typeof version === 'number' && version >= 0) {
+      const ve = getVirtualEditor(editor);
+      return !!(ve && st.lastVer === version && ve.buffer.version === version);
+    }
+    return st.lastText === text && editor.value === text;
+  }
+
+  function scheduleBackgroundWork(editor, st, style, width, contentWidth, lineHeight, text, sig, deferred, chunk, version, textLen) {
     cancelPendingReconcile(st);
+    const resolvedLen = typeof textLen === 'number' ? textLen : (typeof text === 'string' ? text.length : 0);
+    const resolvedVer = typeof version === 'number' ? version : -1;
     st.pendingDeferred = (deferred && deferred.length > 0) ? deferred : null;
     st.pendingChunk = (chunk && chunk.length > 0) ? chunk : null;
-    st.pendingChunkCtx = st.pendingChunk ? { style: style, width: width, contentWidth: contentWidth, lineHeight: lineHeight, text: text, sig: sig } : null;
+    st.pendingChunkCtx = st.pendingChunk
+      ? { style: style, width: width, contentWidth: contentWidth, lineHeight: lineHeight, text: text, sig: sig, version: resolvedVer, textLen: resolvedLen }
+      : null;
     if (!st.pendingDeferred && !st.pendingChunk) return;
 
     function queueNext(gen) {
@@ -907,7 +951,7 @@
     function runStep(gen) {
       st.reconcileRaf = 0;
       st.reconcileTimer = 0;
-      if (st.reconcileGen !== gen || st.metricsDirty || st.sig !== sig || st.lastText !== text || editor.value !== text) {
+      if (st.reconcileGen !== gen || !isBackgroundStateCurrent(editor, st, sig, text, resolvedVer)) {
         detachScrollListener(st);
         return;
       }
@@ -973,7 +1017,7 @@
           st.pendingChunk = items.slice(processed);
         }
 
-        applyRowUpdates(editor, st, updates, text);
+        applyRowUpdates(editor, st, updates, resolvedLen);
 
         if (st.reconcileGen !== gen) return;
         if ((st.pendingChunk && st.pendingChunk.length > 0) || (st.pendingDeferred && st.pendingDeferred.length > 0)) {
@@ -1000,14 +1044,14 @@
         const r = st.cache.get(items[k].s);
         if (r !== undefined) updates.push({ i: items[k].i, r: r });
       }
-      applyRowUpdates(editor, st, updates, text);
+      applyRowUpdates(editor, st, updates, resolvedLen);
     }
 
     // Attach a temporary passive scroll listener while off-screen chunks are pending so
     // scrolling immediately cancels stale work and re-prioritizes the new viewport window.
     if (st.pendingChunk && typeof editor.addEventListener === 'function') {
       const onScroll = function () {
-        if (!st.pendingChunk || st.pendingChunk.length === 0 || st.metricsDirty || st.sig !== sig || st.lastText !== text || editor.value !== text) {
+        if (!st.pendingChunk || st.pendingChunk.length === 0 || !isBackgroundStateCurrent(editor, st, sig, text, resolvedVer)) {
           detachScrollListener(st);
           return;
         }
@@ -1069,17 +1113,15 @@
   // or the editor is not on screen.
   function rowsFor(editor, maxChars) {
     if (!editor || !global.document || typeof global.getComputedStyle !== 'function') return null;
-    const text = editor.value;
+    const ve = getVirtualEditor(editor);
     const fontSizeInline = (editor.style && editor.style.fontSize) || '';
     const st = stateOf(editor);
     const limit = (typeof maxChars === 'number' && maxChars > 0) ? maxChars : MAX_CHARS;
     if (limit > st.lastMaxChars) st.lastMaxChars = limit;
     function resetGutterWrapState() {
-      cancelPendingReconcile(st);
-      st.pendingDeferred = null;
-      st.pendingChunk = null;
-      st.pendingChunkCtx = null;
-      st.lastText = text;
+      clearPending(st);
+      st.lastText = null;
+      st.lastVer = -1;
       st.lastWidth = -1;
       st.lastFontSize = fontSizeInline;
       st.lastRows = null;
@@ -1088,18 +1130,27 @@
       st.wrappedCount = 0;
       return null;
     }
-    if (typeof text !== 'string' || text.length === 0) {
-      return resetGutterWrapState();
+
+    let text = null;
+    let bufLines = null;
+    let bufVersion = -1;
+    let textLen = 0;
+    if (ve) {
+      bufLines = ve.buffer.lines;
+      bufVersion = ve.buffer.version;
+      textLen = ve.buffer.totalLength;
+    } else {
+      text = editor.value;
+      textLen = typeof text === 'string' ? text.length : 0;
     }
-    if (text.length > limit) {
-      // If a caller previously requested a higher limit (e.g. exactRowsFor up to
-      // CHAR_MIRROR_FULL_LIMIT), let default MAX_CHARS gutter queries return null without
-      // discarding the incremental cache for 120k-150k notes.
-      if (maxChars === undefined && text.length <= st.lastMaxChars) {
+    if (textLen === 0 || textLen > limit) {
+      if (textLen > limit && maxChars === undefined && textLen <= st.lastMaxChars) {
         return null;
       }
+      if (ve && typeof ve.consumeGutterPatch === 'function') ve.consumeGutterPatch(-1);
       return resetGutterWrapState();
     }
+
     const hasResizeObserver = typeof global.ResizeObserver === 'function';
     let width;
     if (!hasResizeObserver || st.metricsDirty || !(st.cachedWidth > 0)) {
@@ -1109,7 +1160,8 @@
       width = st.cachedWidth;
     }
     if (!(width > 0)) return null;
-    if (!st.metricsDirty && st.lastText === text && st.lastWidth === width && st.lastFontSize === fontSizeInline) {
+    const contentMatches = ve ? (st.lastVer === bufVersion) : (st.lastText === text);
+    if (!st.metricsDirty && contentMatches && st.lastWidth === width && st.lastFontSize === fontSizeInline) {
       // If background chunking is still in flight and the viewport scrolled, cancel stale
       // work, measure the newly visible viewport window synchronously, and re-prioritize.
       if (st.pendingChunk && st.pendingChunk.length > 0 && st.pendingChunkCtx && st.lastRows) {
@@ -1145,10 +1197,10 @@
             for (let k = 0; k < inWin.length; k++) {
               updates.push({ i: inWin[k].i, r: tmpRows[inWin[k].i] });
             }
-            applyRowUpdates(editor, st, updates, pctx.text);
+            applyRowUpdates(editor, st, updates, pctx.textLen);
           }
           const prioritized = prioritizeChunkForViewport(rest, win.start, win.end);
-          scheduleBackgroundWork(editor, st, pctx.style, pctx.width, pctx.contentWidth, pctx.lineHeight, pctx.text, pctx.sig, st.pendingDeferred, prioritized);
+          scheduleBackgroundWork(editor, st, pctx.style, pctx.width, pctx.contentWidth, pctx.lineHeight, pctx.text, pctx.sig, st.pendingDeferred, prioritized, pctx.version, pctx.textLen);
         }
       }
       return st.lastRows;
@@ -1200,26 +1252,83 @@
       }
     }
 
+    function commitMeta(diff, newChanged, prevLen) {
+      if (ve) {
+        st.lastText = null;
+        st.lastVer = bufVersion;
+        st.lineCheckpoints = null;
+      } else {
+        if (diff) updateLineCheckpoints(st, text, diff, newChanged, text.length - prevLen);
+        else st.lineCheckpoints = buildLineCheckpoints(text, 0, 0, null);
+        st.lastText = text;
+        st.lastVer = -1;
+      }
+      st.lastWidth = width;
+      st.lastFontSize = fontSizeInline;
+    }
+
+    function remapPending(list, startLine, suffixStartPrev, lineDelta) {
+      const out = [];
+      if (list && list.length > 0) {
+        for (let k = 0; k < list.length; k++) {
+          const item = list[k];
+          if (item.i < startLine) out.push(item);
+          else if (item.i >= suffixStartPrev) out.push({ i: item.i + lineDelta, s: item.s });
+        }
+      }
+      return out;
+    }
+
     // Incremental path: reuse unchanged prefix/suffix rows when signature and previous state match.
-    if (!sigChanged && st.lastText !== null && (st.lastRows !== null || st.unwrappedLines > 0)) {
-      const prevTextLen = st.lastText.length;
+    const canTryIncremental = !sigChanged && (st.lastRows !== null || st.unwrappedLines > 0) &&
+      (ve ? st.lastVer >= 0 : st.lastText !== null);
+    let vePatch = null;
+    if (ve) {
+      const rawPatch = typeof ve.consumeGutterPatch === 'function'
+        ? ve.consumeGutterPatch(canTryIncremental ? st.lastVer : -1)
+        : null;
+      if (canTryIncremental && rawPatch) {
+        const prevTotalLines = st.lastRows !== null ? st.lastRows.length : st.unwrappedLines;
+        if (
+          rawPatch.startLine >= 0 &&
+          rawPatch.removedLineCount >= 0 &&
+          rawPatch.insertedLineCount >= 0 &&
+          rawPatch.startLine + rawPatch.removedLineCount <= prevTotalLines &&
+          prevTotalLines - rawPatch.removedLineCount + rawPatch.insertedLineCount === bufLines.length
+        ) {
+          vePatch = rawPatch;
+        }
+      }
+    }
+
+    if (canTryIncremental && (!ve || vePatch !== null)) {
       const prevTotalLines = st.lastRows !== null ? st.lastRows.length : st.unwrappedLines;
-      const diff = diffChangedRangeInternal(st.lastText, text, prevTotalLines, st.lineCheckpoints);
-      const changedSlice = text.slice(diff.editStart, diff.nextEditEnd);
-      const scan = findLongLines(changedSlice, scanUnits, style.tabSizeNum, asciiUnits);
-      const newChangedLines = scan.lines;
-      const totalLines = diff.startLine + newChangedLines + diff.suffixLineCount;
-      const lineDelta = newChangedLines - diff.prevChangedLines;
+      let diff = null;
+      let prevTextLen = 0;
+      let startLine, prevChangedLines, newChangedLines, suffixStartPrev, suffixLineCount, scan;
+      if (ve) {
+        startLine = vePatch.startLine;
+        prevChangedLines = vePatch.removedLineCount;
+        newChangedLines = vePatch.insertedLineCount;
+        suffixStartPrev = startLine + prevChangedLines;
+        suffixLineCount = Math.max(0, prevTotalLines - suffixStartPrev);
+        scan = findLongLinesInBuffer(bufLines, startLine, newChangedLines, scanUnits, style.tabSizeNum, asciiUnits);
+      } else {
+        prevTextLen = st.lastText.length;
+        diff = diffChangedRangeInternal(st.lastText, text, prevTotalLines, st.lineCheckpoints);
+        startLine = diff.startLine;
+        prevChangedLines = diff.prevChangedLines;
+        suffixStartPrev = diff.suffixStartPrev;
+        suffixLineCount = diff.suffixLineCount;
+        scan = findLongLines(text.slice(diff.editStart, diff.nextEditEnd), scanUnits, style.tabSizeNum, asciiUnits);
+        newChangedLines = scan.lines;
+      }
+      const totalLines = startLine + newChangedLines + suffixLineCount;
+      const lineDelta = newChangedLines - prevChangedLines;
 
       function commitUnwrappedGutterState(clearLastRows) {
-        cancelPendingReconcile(st);
-        st.pendingDeferred = null;
-        st.pendingChunk = null;
-        st.pendingChunkCtx = null;
-        updateLineCheckpoints(st, text, diff, newChangedLines, text.length - prevTextLen);
-        st.lastText = text;
-        st.lastWidth = width;
-        st.lastFontSize = fontSizeInline;
+        clearPending(st);
+        commitMeta(diff, newChangedLines, prevTextLen);
         if (clearLastRows) st.lastRows = null;
         st.unwrappedLines = totalLines;
         st.wrappedCount = 0;
@@ -1236,50 +1345,24 @@
       for (let k = 0; k < scan.long.length; k++) {
         const entry = scan.long[k];
         const hit = st.cache.get(entry.s);
-        if (hit !== undefined) {
-          changedRows[entry.i] = hit;
-        } else {
-          missing.push({ i: entry.i, s: entry.s });
-        }
+        if (hit !== undefined) changedRows[entry.i] = hit;
+        else missing.push({ i: entry.i, s: entry.s });
       }
       const newDeferredLocal = missing.length
         ? measureLines(editor, st, style, width, contentWidth, lineHeight, sig, missing, changedRows)
         : [];
 
-      // Remap any previously pending deferred and off-screen chunk items outside the edited range
-      // so edits cancel stale in-flight chunks without dropping unmeasured off-screen lines.
-      const mergedDeferred = [];
-      if (st.pendingDeferred && st.pendingDeferred.length > 0) {
-        for (let k = 0; k < st.pendingDeferred.length; k++) {
-          const item = st.pendingDeferred[k];
-          if (item.i < diff.startLine) {
-            mergedDeferred.push(item);
-          } else if (item.i >= diff.suffixStartPrev) {
-            mergedDeferred.push({ i: item.i + lineDelta, s: item.s });
-          }
-        }
-      }
+      const mergedDeferred = remapPending(st.pendingDeferred, startLine, suffixStartPrev, lineDelta);
       for (let k = 0; k < newDeferredLocal.length; k++) {
-        mergedDeferred.push({ i: newDeferredLocal[k].i + diff.startLine, s: newDeferredLocal[k].s });
+        mergedDeferred.push({ i: newDeferredLocal[k].i + startLine, s: newDeferredLocal[k].s });
       }
-
-      const mergedChunk = [];
-      if (st.pendingChunk && st.pendingChunk.length > 0) {
-        for (let k = 0; k < st.pendingChunk.length; k++) {
-          const item = st.pendingChunk[k];
-          if (item.i < diff.startLine) {
-            mergedChunk.push(item);
-          } else if (item.i >= diff.suffixStartPrev) {
-            mergedChunk.push({ i: item.i + lineDelta, s: item.s });
-          }
-        }
-      }
+      const mergedChunk = remapPending(st.pendingChunk, startLine, suffixStartPrev, lineDelta);
 
       // Compute updated wrappedCount in O(changed lines).
       let prevChangedWrapped = 0;
       if (st.lastRows !== null) {
-        const prevEndLine = Math.min(st.lastRows.length, diff.suffixStartPrev);
-        for (let i = diff.startLine; i < prevEndLine; i++) {
+        const prevEndLine = Math.min(st.lastRows.length, suffixStartPrev);
+        for (let i = startLine; i < prevEndLine; i++) {
           if (st.lastRows[i] > 1) prevChangedWrapped++;
         }
       }
@@ -1297,58 +1380,46 @@
       if (st.lastRows !== null && totalLines === st.lastRows.length) {
         let same = true;
         for (let i = 0; i < newChangedLines; i++) {
-          if (st.lastRows[diff.startLine + i] !== changedRows[i]) { same = false; break; }
+          if (st.lastRows[startLine + i] !== changedRows[i]) { same = false; break; }
         }
-        if (same) {
-          result = st.lastRows;
-        }
+        if (same) result = st.lastRows;
       }
       if (!result) {
         result = new Uint32Array(totalLines);
         if (st.lastRows !== null) {
-          if (diff.startLine > 0) result.set(st.lastRows.subarray(0, diff.startLine), 0);
-          result.set(changedRows, diff.startLine);
-          if (diff.suffixLineCount > 0) {
-            result.set(st.lastRows.subarray(diff.suffixStartPrev, diff.suffixStartPrev + diff.suffixLineCount), diff.startLine + newChangedLines);
+          if (startLine > 0) result.set(st.lastRows.subarray(0, startLine), 0);
+          result.set(changedRows, startLine);
+          if (suffixLineCount > 0) {
+            result.set(st.lastRows.subarray(suffixStartPrev, suffixStartPrev + suffixLineCount), startLine + newChangedLines);
           }
         } else {
           result.fill(1);
-          result.set(changedRows, diff.startLine);
+          result.set(changedRows, startLine);
         }
       }
 
-      updateLineCheckpoints(st, text, diff, newChangedLines, text.length - prevTextLen);
-      st.lastText = text;
-      st.lastWidth = width;
-      st.lastFontSize = fontSizeInline;
+      commitMeta(diff, newChangedLines, prevTextLen);
       st.lastRows = result;
       st.unwrappedLines = 0;
       st.wrappedCount = wrappedCount;
 
       if (mergedDeferred.length > 0 || mergedChunk.length > 0) {
-        scheduleBackgroundWork(editor, st, style, width, contentWidth, lineHeight, text, sig, mergedDeferred, mergedChunk);
+        scheduleBackgroundWork(editor, st, style, width, contentWidth, lineHeight, text, sig, mergedDeferred, mergedChunk, bufVersion, textLen);
       } else {
-        cancelPendingReconcile(st);
-        st.pendingDeferred = null;
-        st.pendingChunk = null;
-        st.pendingChunkCtx = null;
+        clearPending(st);
       }
       return result;
     }
 
-    // Full-scan fallback (first call, signature/width/style change, or previous state was unwrapped).
-    cancelPendingReconcile(st);
-    st.pendingDeferred = null;
-    st.pendingChunk = null;
-    st.pendingChunkCtx = null;
-    const scan = findLongLines(text, scanUnits, style.tabSizeNum, asciiUnits);
+    // Full-scan fallback (first call, signature/width/style change, coalesced edits, or wholesale replacement).
+    clearPending(st);
+    const scan = ve
+      ? findLongLinesInBuffer(bufLines, 0, bufLines.length, scanUnits, style.tabSizeNum, asciiUnits)
+      : findLongLines(text, scanUnits, style.tabSizeNum, asciiUnits);
     if (scan.long.length === 0) {
-      st.lastText = text;
-      st.lastWidth = width;
-      st.lastFontSize = fontSizeInline;
+      commitMeta(null, 0, 0);
       st.lastRows = null;
       st.unwrappedLines = scan.lines;
-      st.lineCheckpoints = buildLineCheckpoints(text, 0, 0, null);
       st.wrappedCount = 0;
       return null;
     }
@@ -1406,15 +1477,12 @@
       }
       if (same) result = st.lastRows;
     }
-    st.lastText = text;
-    st.lastWidth = width;
-    st.lastFontSize = fontSizeInline;
+    commitMeta(null, 0, 0);
     st.lastRows = result;
-    st.lineCheckpoints = buildLineCheckpoints(text, 0, 0, null);
     st.wrappedCount = wrappedCount;
 
     if (deferred.length > 0 || pendingChunk.length > 0) {
-      scheduleBackgroundWork(editor, st, style, width, contentWidth, lineHeight, text, sig, deferred, pendingChunk);
+      scheduleBackgroundWork(editor, st, style, width, contentWidth, lineHeight, text, sig, deferred, pendingChunk, bufVersion, textLen);
     }
     return result;
   }
@@ -1507,7 +1575,9 @@
     }
 
     if (updates.length > 0) {
-      applyRowUpdates(editor, st, updates, st.lastText);
+      const ve = getVirtualEditor(editor);
+      const curLen = ve ? ve.buffer.totalLength : (typeof st.lastText === 'string' ? st.lastText.length : 0);
+      applyRowUpdates(editor, st, updates, curLen);
     }
 
     if ((!st.pendingChunk || st.pendingChunk.length === 0) && (!st.pendingDeferred || st.pendingDeferred.length === 0)) {
@@ -1524,6 +1594,10 @@
     if (!editor) return 0;
     const st = states.get(editor);
     if (!st || st.lastRows !== null || !(st.unwrappedLines > 0)) return 0;
+    const ve = getVirtualEditor(editor);
+    if (ve) {
+      return st.lastVer === ve.buffer.version ? st.unwrappedLines : 0;
+    }
     return st.lastText === editor.value ? st.unwrappedLines : 0;
   }
 
