@@ -14,9 +14,13 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { createMemoryStorage } = require('../../tests/helpers/vm_harness.js');
+const { extractFunctionSource } = require('../../tests/helpers/source_extract.js');
+const PiiMasker = require('./pii_masker.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const appSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'app.js'), 'utf8');
+const deferredLlmSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_llm_bars.js'), 'utf8');
 const rpcBridgeSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'rpc_bridge.js'), 'utf8');
 const deferredRpcSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_rpc.js'), 'utf8');
 const buildRs = fs.readFileSync(path.join(ROOT, 'crates', 'syki-win', 'build.rs'), 'utf8');
@@ -691,6 +695,426 @@ async function testDeferredStatusOverflowA11yUpgrade() {
   console.log('PASS: #status-overflow-menu upgrades cleanly from onclick fallback to window.A11y.bindPopover after deferred boot.');
 }
 
+async function testCoreBootEndpointAndPiiConfigHelpers() {
+  // Single source of truth: deferred_llm_bars.js must not duplicate isCloudEndpoint or getActivePiiMaskConfig
+  assert.strictEqual(
+    deferredLlmSrc.includes('function isCloudEndpoint('),
+    false,
+    'deferred_llm_bars.js must not duplicate function isCloudEndpoint'
+  );
+  assert.strictEqual(
+    deferredLlmSrc.includes('function getActivePiiMaskConfig('),
+    false,
+    'deferred_llm_bars.js must not duplicate function getActivePiiMaskConfig'
+  );
+  const destructureMatch = deferredLlmSrc.match(/const\s*\{([\s\S]*?)\}\s*=\s*H;/);
+  assert.ok(destructureMatch, 'deferred_llm_bars.js must destructure host bridge H');
+  assert.ok(
+    /\bisCloudEndpoint\b/.test(destructureMatch[1]) &&
+    /\bgetActivePiiMaskConfig\b/.test(destructureMatch[1]),
+    'deferred_llm_bars.js must destructure isCloudEndpoint and getActivePiiMaskConfig from deferredHost'
+  );
+
+  const storage = createMemoryStorage();
+  const sandbox = {
+    URL,
+    String,
+    Boolean,
+    Object,
+    Array,
+    config: { text: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' } },
+    deferredHost: { m: {} },
+    localStorage: storage,
+    PiiMasker: undefined,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  const helperCode = [
+    extractFunc(appSrc, 'function isCloudEndpoint(cfg)'),
+    extractFunc(appSrc, 'function isAutocompleteCloudEndpoint(cfg)'),
+    extractFunc(appSrc, 'function getActivePiiMaskConfig()'),
+    'this.isCloudEndpoint = isCloudEndpoint;',
+    'this.isAutocompleteCloudEndpoint = isAutocompleteCloudEndpoint;',
+    'this.getActivePiiMaskConfig = getActivePiiMaskConfig;',
+  ].join('\n');
+
+  vm.runInNewContext(helperCode, sandbox);
+
+  // Cloud URLs, malformed URLs, and empty URLs on non-Ollama providers -> true (fail closed)
+  for (const cfg of [
+    { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' },
+    { provider: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-flash' },
+    { provider: 'ollama', baseUrl: 'https://remote-ollama.example.com/v1', model: 'qwen2.5:7b' },
+    { provider: 'openai', baseUrl: 'not-a-valid-url', model: 'gpt-4o' },
+    { provider: 'openai', baseUrl: '://malformed', model: 'gpt-4o' },
+    { provider: 'openai', baseUrl: '', model: 'gpt-4o' },
+    { provider: 'anthropic', baseUrl: '', model: 'claude-3-5-sonnet-latest' },
+    { provider: 'gemini', baseUrl: '', model: 'gemini-2.5-flash' },
+    { provider: '', baseUrl: '', model: 'gpt-4o' },
+  ]) {
+    assert.strictEqual(
+      sandbox.isCloudEndpoint(cfg),
+      true,
+      `isCloudEndpoint must return true before deferred boot for ${JSON.stringify(cfg)}`
+    );
+  }
+  assert.strictEqual(sandbox.isCloudEndpoint(), true, 'isCloudEndpoint() with no args must inspect config.text');
+
+  // Known local providers, local URL schemes, and localhost/loopback/.local hosts -> false
+  for (const cfg of [
+    { provider: 'syki-ghost', baseUrl: '', model: 'syki-ghost' },
+    { provider: 'syki-lite', baseUrl: '', model: 'gemma-3-1b' },
+    { provider: 'syki-diagram', baseUrl: '', model: 'syki-diagram' },
+    { provider: 'syki-decision', baseUrl: '', model: 'syki-decision' },
+    { provider: 'ollama', baseUrl: '', model: 'qwen2.5:7b' },
+    { provider: 'custom', baseUrl: 'syki-ghost://local', model: 'syki-ghost' },
+    { provider: 'custom', baseUrl: 'syki-lite://local', model: 'gemma-3-1b' },
+    { provider: 'custom', baseUrl: 'syki-diagram://local', model: 'syki-diagram' },
+    { provider: 'custom', baseUrl: 'syki-decision://local', model: 'syki-decision' },
+    { provider: 'openai', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:7b' },
+    { provider: 'openai', baseUrl: 'http://127.0.0.1:8080/v1', model: 'local' },
+    { provider: 'openai', baseUrl: 'http://[::1]:8080/v1', model: 'local' },
+    { provider: 'openai', baseUrl: 'http://llm.localhost/v1', model: 'local' },
+    { provider: 'openai', baseUrl: 'http://llm.local/v1', model: 'local' },
+  ]) {
+    assert.strictEqual(
+      sandbox.isCloudEndpoint(cfg),
+      false,
+      `isCloudEndpoint must return false before deferred boot for ${JSON.stringify(cfg)}`
+    );
+  }
+
+  // getActivePiiMaskConfig shape parity before deferred boot
+  const whenAbsent = sandbox.getActivePiiMaskConfig();
+  assert.deepStrictEqual(
+    Object.assign({}, whenAbsent),
+    { settings: null, enabledCategories: null },
+    'getActivePiiMaskConfig must return { settings: null, enabledCategories: null } when PiiMasker is absent'
+  );
+
+  PiiMasker.saveMaskSettings(storage, {
+    enabled: true,
+    confirmMode: 'auto',
+    groups: { key: true, contact: true, entities: false, id: false, fin: false, tech: false },
+  });
+  sandbox.PiiMasker = PiiMasker;
+  const whenPresent = sandbox.getActivePiiMaskConfig();
+  const expectedSettings = PiiMasker.loadMaskSettings(storage);
+  const expectedCategories = PiiMasker.resolveEnabledCategories(expectedSettings);
+  assert.deepStrictEqual(
+    Object.assign({}, whenPresent),
+    { settings: expectedSettings, enabledCategories: expectedCategories },
+    'getActivePiiMaskConfig must return { settings, enabledCategories } matching PiiMasker when present'
+  );
+
+  console.log('PASS: Core boot isCloudEndpoint and getActivePiiMaskConfig match fail-closed and shape contracts before deferred boot.');
+}
+
+async function testAutocompleteMaskingBeforeDeferredBoot() {
+  async function runCase({ autocompleteCfg, confirmMode, deferredBehavior }) {
+    const storage = createMemoryStorage();
+    PiiMasker.saveMaskSettings(storage, {
+      enabled: true,
+      confirmMode: confirmMode || 'auto',
+      groups: { key: true, contact: true, entities: false, id: false, fin: false, tech: false },
+    });
+
+    const dispatched = [];
+    const predictStatuses = [];
+    const loadedScripts = [];
+    let deferredBootCalls = 0;
+    let scheduledTimerCb = null;
+    const editorText = 'Contact alice@example.com for details';
+
+    const host = { m: {} };
+    const sandbox = {
+      console,
+      Promise,
+      Error,
+      URL,
+      String,
+      Boolean,
+      Array,
+      Object,
+      Math,
+      JSON,
+      setTimeout: (fn) => { scheduledTimerCb = fn; return 1; },
+      clearTimeout: () => {},
+      deferredHost: host,
+      localStorage: storage,
+      PiiMasker: undefined,
+      config: { autocomplete: Object.assign({ enabled: true, delayMs: 300 }, autocompleteCfg) },
+      autocompleteTimer: null,
+      isPreviewMode: false,
+      isComposing: false,
+      activeTabId: 'tab-1',
+      currentAutocompleteReqId: '',
+      pendingAutocomplete: null,
+      editorEl: {
+        value: editorText,
+        selectionStart: editorText.length,
+        selectionEnd: editorText.length,
+      },
+      checkImeSuggestion: () => false,
+      clearGhostText: () => {},
+      genReqId: (prefix) => prefix + '1',
+      setPredictStatus: (state, msg) => { predictStatuses.push({ state, msg }); },
+      t: (k) => k,
+      loadScript: async (url) => {
+        loadedScripts.push(url);
+        if (url.startsWith('js/pii_masker.js')) {
+          sandbox.PiiMasker = PiiMasker;
+        }
+      },
+      ensureDeferredBootScripts: async () => {
+        deferredBootCalls++;
+        if (deferredBehavior === 'reject') {
+          throw new Error('deferred boot network error');
+        }
+        if (deferredBehavior === 'missing_llm') {
+          return;
+        }
+        host.m.llm = {
+          extractLayer2PiiSpansAsync: async () => ({ spans: [], error: null, ran: false }),
+        };
+      },
+      backend: {
+        autocompleteAsync: (reqId, prefix, suffix, cfgJson) => {
+          dispatched.push({ reqId, prefix, suffix, cfgJson });
+        },
+      },
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const code = [
+      extractFunc(appSrc, 'function _llmMod()'),
+      extractFunc(appSrc, 'function _callLlmAsync(fn, args)'),
+      extractFunc(appSrc, 'function isCloudEndpoint(cfg)'),
+      extractFunc(appSrc, 'function getActivePiiMaskConfig()'),
+      extractFunc(appSrc, 'async function extractLayer2PiiSpansAsync(...a)'),
+      extractFunc(appSrc, 'function isAutocompleteCloudEndpoint(cfg)'),
+      extractFunc(appSrc, 'function triggerAutocompleteDebounced(cachedStart, cachedEnd, cachedValue)'),
+      'this.triggerAutocompleteDebounced = triggerAutocompleteDebounced;',
+    ].join('\n');
+
+    vm.runInNewContext(code, sandbox);
+    sandbox.triggerAutocompleteDebounced();
+    assert.strictEqual(typeof scheduledTimerCb, 'function', 'triggerAutocompleteDebounced must schedule debounce callback');
+    await scheduledTimerCb();
+
+    return { dispatched, predictStatuses, loadedScripts, deferredBootCalls };
+  }
+
+  // 1. Cloud autocomplete in auto mode masks PII during startup window before deferred timer
+  {
+    const res = await runCase({
+      autocompleteCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      confirmMode: 'auto',
+      deferredBehavior: 'ok',
+    });
+    assert.strictEqual(res.loadedScripts.length, 1, 'cloud autocomplete must lazy-load pii_masker.js');
+    assert.strictEqual(res.deferredBootCalls, 1, 'cloud autocomplete must load deferred boot on demand');
+    assert.strictEqual(res.dispatched.length, 1, 'cloud autocomplete in auto mode must dispatch masked request');
+    assert.ok(!res.dispatched[0].prefix.includes('alice@example.com'), 'dispatched cloud autocomplete prefix must not contain raw email');
+  }
+
+  // 2. Cloud autocomplete in ask mode pauses instead of dispatching raw PII
+  {
+    const res = await runCase({
+      autocompleteCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      confirmMode: 'ask',
+      deferredBehavior: 'ok',
+    });
+    assert.strictEqual(res.dispatched.length, 0, 'cloud autocomplete in ask mode must not dispatch PII');
+    assert.ok(res.predictStatuses.some((s) => s.state === 'paused'), 'cloud autocomplete in ask mode must set paused status');
+  }
+
+  // 3. Cloud autocomplete fails closed when ensureDeferredBootScripts rejects or leaves m.llm unavailable
+  for (const deferredBehavior of ['reject', 'missing_llm']) {
+    const res = await runCase({
+      autocompleteCfg: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      confirmMode: 'auto',
+      deferredBehavior,
+    });
+    assert.strictEqual(
+      res.dispatched.length,
+      0,
+      `cloud autocomplete must fail closed without dispatching when deferredBehavior=${deferredBehavior}`
+    );
+  }
+
+  // 4. Local autocomplete skips pii_masker and deferred boot loading completely
+  for (const autocompleteCfg of [
+    { provider: 'syki-ghost', baseUrl: '', model: 'syki-ghost' },
+    { provider: 'ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+  ]) {
+    const res = await runCase({ autocompleteCfg, confirmMode: 'auto', deferredBehavior: 'ok' });
+    assert.strictEqual(res.loadedScripts.length, 0, 'local autocomplete must not load pii_masker.js');
+    assert.strictEqual(res.deferredBootCalls, 0, 'local autocomplete must not trigger ensureDeferredBootScripts()');
+    assert.strictEqual(res.dispatched.length, 1, 'local autocomplete must dispatch directly');
+    assert.ok(res.dispatched[0].prefix.includes('alice@example.com'), 'local autocomplete must send raw text locally');
+  }
+
+  console.log('PASS: triggerAutocompleteDebounced masks/pauses/fails-closed for cloud endpoints and skips deferred boot for local endpoints.');
+}
+
+async function testQueryDecisionModelBeforeDeferredBoot() {
+  async function runDecisionCase({ actionConfig, deferredBehavior }) {
+    const dispatched = [];
+    let deferredBootCalls = 0;
+    const host = { m: {} };
+
+    const sandbox = {
+      console,
+      Promise,
+      Map,
+      Error,
+      URL,
+      String,
+      Number,
+      Boolean,
+      Array,
+      Object,
+      JSON,
+      setTimeout,
+      clearTimeout,
+      deferredHost: host,
+      pendingDecisionRequests: new Map(),
+      config: { action: {}, text: {} },
+      genReqId: (p) => p + '1',
+      ensureDeferredBootScripts: async () => {
+        deferredBootCalls++;
+        if (deferredBehavior === 'reject') {
+          throw new Error('deferred boot failed');
+        }
+        if (deferredBehavior === 'missing_llm') {
+          return;
+        }
+        host.m.llm = {
+          preparePromptWithPiiMaskAsync: async (payload) => ({
+            prompt: String(payload).replace('alice@example.com', '[[EMAIL_A]]'),
+            mappings: [],
+            cancelled: false,
+            piiSummary: null,
+          }),
+        };
+      },
+      backend: {
+        queryDecisionAsync: (reqId, actionCfg, defaultCfg, input, choices, fallback, prompt) => {
+          dispatched.push({ reqId, input, prompt });
+          const settle = sandbox.pendingDecisionRequests.get(reqId);
+          if (settle) {
+            sandbox.pendingDecisionRequests.delete(reqId);
+            settle({ choiceId: 'allow', reason: 'ok', by: 'llm', ok: true });
+          }
+        },
+      },
+    };
+    sandbox.window = sandbox;
+    sandbox.globalThis = sandbox;
+
+    const code = [
+      extractFunc(appSrc, 'function _llmMod()'),
+      extractFunc(appSrc, 'function _callLlmAsync(fn, args)'),
+      extractFunc(appSrc, 'function isCloudEndpoint(cfg)'),
+      extractFunc(appSrc, 'async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts)'),
+      extractFunc(appSrc, 'function resolveEffectiveDecisionConfig(actionCfg, textCfg)'),
+      extractFunctionSource(appSrc, 'async function queryDecisionModel('),
+      'this.queryDecisionModel = queryDecisionModel;',
+    ].join('\n');
+
+    vm.runInNewContext(code, sandbox);
+    const result = await sandbox.queryDecisionModel({
+      input: 'Email alice@example.com',
+      choices: [{ id: 'allow', label: 'Allow' }],
+      fallback: 'default_choice',
+      prompt: 'Route alice@example.com',
+      timeoutMs: 1000,
+      actionConfig,
+    });
+    return { result, dispatched, deferredBootCalls };
+  }
+
+  // 1. Cloud decision endpoint loads deferred PII helper on demand and masks input & prompt
+  {
+    const { result, dispatched, deferredBootCalls } = await runDecisionCase({
+      actionConfig: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      deferredBehavior: 'ok',
+    });
+    assert.strictEqual(deferredBootCalls, 1, 'cloud queryDecisionModel must trigger ensureDeferredBootScripts() once');
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(dispatched.length, 1);
+    assert.strictEqual(dispatched[0].input, 'Email [[EMAIL_A]]');
+    assert.strictEqual(dispatched[0].prompt, 'Route [[EMAIL_A]]');
+  }
+
+  // 2. Cloud decision endpoint fails closed when ensureDeferredBootScripts rejects or leaves m.llm unavailable
+  for (const deferredBehavior of ['reject', 'missing_llm']) {
+    const { result, dispatched } = await runDecisionCase({
+      actionConfig: { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      deferredBehavior,
+    });
+    assert.strictEqual(dispatched.length, 0, `queryDecisionModel must not dispatch when deferredBehavior=${deferredBehavior}`);
+    assert.deepStrictEqual(Object.assign({}, result), {
+      choiceId: 'default_choice',
+      reason: 'pii_blocked',
+      by: 'fallback',
+      ok: false,
+    });
+  }
+
+  // 3. Local decision endpoint skips deferred boot completely
+  for (const actionConfig of [
+    { provider: 'syki-decision', baseUrl: '', model: 'syki-decision' },
+    { provider: 'ollama', baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:7b' },
+  ]) {
+    const { result, dispatched, deferredBootCalls } = await runDecisionCase({
+      actionConfig,
+      deferredBehavior: 'ok',
+    });
+    assert.strictEqual(deferredBootCalls, 0, 'local queryDecisionModel must not trigger ensureDeferredBootScripts()');
+    assert.strictEqual(result.ok, true);
+    assert.strictEqual(dispatched.length, 1);
+    assert.strictEqual(dispatched[0].input, 'Email alice@example.com');
+  }
+
+  console.log('PASS: queryDecisionModel runs PII masking for cloud endpoints, fails closed on deferred load failure, and skips deferred boot for local endpoints.');
+}
+
+async function testOnDeferredBootRefreshesStatusAI() {
+  const deferredBootStart = appSrc.indexOf('  let deferredBootJsPromise = null;');
+  const deferredBootEnd = appSrc.indexOf('\n  // 35 on-demand idle feature scripts', deferredBootStart);
+  const deferredBootBlock = appSrc.slice(deferredBootStart, deferredBootEnd);
+
+  let refreshCalls = 0;
+  const sandbox = {
+    Promise,
+    initChromeOverlay: () => {},
+    initBottomLayout: () => {},
+    initImmersiveExit: () => {},
+    notifyTabOverflow: () => {},
+    makeAskBarFade: () => {},
+    makeCliBarFade: () => {},
+    refreshStatusAI: () => { refreshCalls++; },
+    bindTaskManagerPanelHydrator: () => {},
+    bindStatusOverflowPopover: () => {},
+    deferredMenusHydrated: false,
+    document: undefined,
+    __bootDeferredURL: '/__boot_deferred.js',
+    __bootDeferredJSLoaded: false,
+    loadScript: async () => {},
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+
+  vm.runInNewContext(deferredBootBlock + '\nthis.ensureDeferredBootScripts = ensureDeferredBootScripts;', sandbox);
+  await sandbox.ensureDeferredBootScripts();
+  assert.strictEqual(refreshCalls, 1, 'onDeferredBootScriptsLoaded must call refreshStatusAI() once deferred scripts load');
+  console.log('PASS: onDeferredBootScriptsLoaded invokes refreshStatusAI() after deferred boot scripts load.');
+}
+
 async function testPreLoadAiStatusBootstrapAndFallback() {
   const deferredLlmSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_llm_bars.js'), 'utf8');
 
@@ -845,6 +1269,10 @@ async function testPreLoadAiStatusBootstrapAndFallback() {
   await testLazyUiEntryStubsOnDemandLoad();
   await testDeferredTaskManagerHydratorAndBottomLayout();
   await testDeferredStatusOverflowA11yUpgrade();
+  await testCoreBootEndpointAndPiiConfigHelpers();
+  await testAutocompleteMaskingBeforeDeferredBoot();
+  await testQueryDecisionModelBeforeDeferredBoot();
+  await testOnDeferredBootRefreshesStatusAI();
   await testPreLoadAiStatusBootstrapAndFallback();
   testBuildRsAndIndexHtmlAlignment();
   console.log('deferred_boot_stubs_test: all assertions passed');

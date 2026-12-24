@@ -1439,6 +1439,8 @@
     if (window.SykiSettingsModal && typeof window.SykiSettingsModal.bindProviderAndModelControls === 'function') {
       window.SykiSettingsModal.bindProviderAndModelControls({
         S,
+        getPlatformCapabilities: () => S.platformCapabilities,
+        hasPersistedImeGuardianSetting: () => S.hasPersistedImeGuardianSetting,
         t,
         loadScript,
         borrowedApiKey,

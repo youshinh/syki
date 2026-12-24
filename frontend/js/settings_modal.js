@@ -1207,6 +1207,8 @@
     const win = deps.window || global;
     const {
       S,
+      getPlatformCapabilities,
+      hasPersistedImeGuardianSetting,
       t,
       loadScript,
       borrowedApiKey,
@@ -1416,7 +1418,11 @@
       cfgLanguageSelect.onchange = () => {
         S.config.general.language = cfgLanguageSelect.value;
         const imeCheckbox = doc.getElementById('cfg-ime-guardian');
-        if (imeCheckbox && S.platformCapabilities.nativeImeSwitch !== false && !S.hasPersistedImeGuardianSetting) {
+        const caps = typeof getPlatformCapabilities === 'function' ? getPlatformCapabilities() : S.platformCapabilities;
+        const hasPersistedIme = typeof hasPersistedImeGuardianSetting === 'function'
+          ? hasPersistedImeGuardianSetting()
+          : S.hasPersistedImeGuardianSetting;
+        if (imeCheckbox && (!caps || caps.nativeImeSwitch !== false) && !hasPersistedIme) {
           imeCheckbox.checked = (cfgLanguageSelect.value === 'ja');
         }
         applyLanguage();

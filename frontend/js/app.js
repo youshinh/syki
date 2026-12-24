@@ -573,8 +573,8 @@
   function refreshEditorFontMetrics() {
     hideCursorAura(true);
     triggerCursorAuraDebounced();
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
-    if (window.LineGutter && window.LineGutter.invalidate) {
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.LineGutter?.invalidate) {
       window.LineGutter.invalidate(editorEl);
       if (editorSecondary) window.LineGutter.invalidate(editorSecondary);
     }
@@ -617,7 +617,7 @@
     if (window.HtmlComments && text.indexOf('<!--') !== -1) {
       text = window.HtmlComments.removeComments(text);
     }
-    if (window.FileAnchor && typeof window.FileAnchor.stripHistoryLinks === 'function') {
+    if (typeof window.FileAnchor?.stripHistoryLinks === 'function') {
       text = window.FileAnchor.stripHistoryLinks(text);
     }
     return text;
@@ -694,7 +694,7 @@
       item.appendChild(iconClone);
     }
     const rawTitle = srcBtn.getAttribute('title') || srcBtn.getAttribute('aria-label') || srcBtn.id;
-    const cleanLabel = (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+    const cleanLabel = (typeof window.ChromeLayout?.stripShortcut === 'function')
       ? window.ChromeLayout.stripShortcut(rawTitle)
       : rawTitle;
     const labelSpan = document.createElement('span');
@@ -783,7 +783,7 @@
       if (typeof tabOverflow.refresh === 'function') tabOverflow.refresh();
     }
     if (!bootInitializing) {
-      if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+      if (typeof window.ChromeLayout?.syncDividers === 'function') {
         window.ChromeLayout.syncDividers('toolbar', document);
       }
       if (typeof scheduleHeaderOverflowRecompute === 'function') {
@@ -917,8 +917,7 @@
     const lang = (config.general && config.general.language) || 'en';
     if (
       typeof window !== 'undefined' &&
-      window.SykiI18n &&
-      typeof window.SykiI18n.hasLocale === 'function' &&
+      typeof window.SykiI18n?.hasLocale === 'function' &&
       typeof window.SykiI18n.ensureLocale === 'function' &&
       !window.SykiI18n.hasLocale(lang)
     ) {
@@ -986,7 +985,7 @@
       if (typeof refreshGhostLocalUi === 'function') refreshGhostLocalUi();
       if (typeof refreshDecisionLocalUi === 'function') refreshDecisionLocalUi();
       if (typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
-      if (window.SemanticSettings && typeof window.SemanticSettings.refresh === 'function') {
+      if (typeof window.SemanticSettings?.refresh === 'function') {
         window.SemanticSettings.refresh();
       }
     }
@@ -1046,7 +1045,7 @@
     : byId('editor');
   function resolveEditorHost(node) {
     if (!node) return null;
-    if (window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function') {
+    if (typeof window.VirtualEditor?.resolveEditorElement === 'function') {
       const resolved = window.VirtualEditor.resolveEditorElement(node);
       if (resolved) return resolved;
     }
@@ -1699,9 +1698,9 @@
         translateDomSubtree(modalEl, !!opts.skipTitles);
         if (typeof updateShortcutLabels === 'function') updateShortcutLabels();
         if (typeof onHydrated === 'function') onHydrated(modalEl);
-        if (window.A11y && typeof window.A11y.refresh === 'function') {
+        if (typeof window.A11y?.refresh === 'function') {
           window.A11y.refresh(document);
-        } else if (window.MenuA11y && typeof window.MenuA11y.refresh === 'function') {
+        } else if (typeof window.MenuA11y?.refresh === 'function') {
           window.MenuA11y.refresh(document);
         }
       }
@@ -1906,7 +1905,7 @@
     mermaidAppliedTone = null;
     // The note text did not change, so the incremental preview would treat every section as clean and skip
     // the diagrams: drop its cache so the next render redraws them with the new style.
-    if (window.PreviewIncremental && typeof window.PreviewIncremental.resetPaneState === 'function') {
+    if (typeof window.PreviewIncremental?.resetPaneState === 'function') {
       window.PreviewIncremental.resetPaneState(previewPane);
       if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane) {
         window.PreviewIncremental.resetPaneState(secondaryPreviewPane);
@@ -1937,7 +1936,7 @@
     if (!config.general) config.general = {};
     const nextBg = window.MermaidTone ? window.MermaidTone.normalizeBgStyle(surface) : 'auto';
     config.general.mermaidBgStyle = nextBg;
-    if (window.MermaidTone && typeof window.MermaidTone.surfaceToTone === 'function') {
+    if (typeof window.MermaidTone?.surfaceToTone === 'function') {
       config.general.mermaidTone = window.MermaidTone.surfaceToTone(nextBg, config.general.mermaidTone);
     } else if (nextBg === 'auto' && (config.general.mermaidTone === 'light' || config.general.mermaidTone === 'dark')) {
       config.general.mermaidTone = 'auto';
@@ -2150,7 +2149,7 @@
   }
 
   async function writeCanvasPngToClipboard(canvas) {
-    if (window.backend && typeof window.backend.copyPNGToClipboard === 'function') {
+    if (typeof window.backend?.copyPNGToClipboard === 'function') {
       const dataUrl = canvas.toDataURL('image/png');
       await window.backend.copyPNGToClipboard(dataUrl);
       return true;
@@ -2233,7 +2232,7 @@
   let memoryTrimTimer = null;
   let lastMemoryTrimScheduledAt = 0;
   function isVoiceRecordingNow() {
-    return !!(window.VoiceInput && typeof window.VoiceInput.isRecording === 'function' && window.VoiceInput.isRecording());
+    return !!(typeof window.VoiceInput?.isRecording === 'function' && window.VoiceInput.isRecording());
   }
   function scheduleMemoryTrim(delayMs = 60000) {
     const now = Date.now();
@@ -2308,7 +2307,7 @@
   // Per-tab undo/redo history manager (js/tab_undo_history.js).
   // Preserves independent undo/redo stacks across tab switches and split-pane views
   // without relying on Chromium's shared-textarea undo buffer.
-  const tabUndoHistory = (typeof window !== 'undefined' && window.TabUndoHistory && typeof window.TabUndoHistory.createManager === 'function')
+  const tabUndoHistory = (typeof window !== 'undefined' && typeof window.TabUndoHistory?.createManager === 'function')
     ? window.TabUndoHistory.createManager()
     : null;
   let suppressAutoHistoryDepth = 0;
@@ -2477,7 +2476,7 @@
         }
       }
     }
-    const span = (window.TabUndoHistory && typeof window.TabUndoHistory.changedSpan === 'function')
+    const span = (typeof window.TabUndoHistory?.changedSpan === 'function')
       ? window.TabUndoHistory.changedSpan(beforeText, afterText, selBefore)
       : { from: 0, oldEnd: beforeText.length, newEnd: afterText.length };
     tabUndoHistory.applyTransientEdit(tabId, span.from, span.oldEnd - span.from, afterText.slice(span.from, span.newEnd));
@@ -2709,7 +2708,7 @@
       editor.selectionStart = editor.selectionEnd = s;
     }
     editor.scrollTop = snap.scrollTop;
-    const snapHost = (snap.activeEl && typeof window !== 'undefined' && window.VirtualEditor && typeof window.VirtualEditor.resolveEditorElement === 'function')
+    const snapHost = (snap.activeEl && typeof window !== 'undefined' && typeof window.VirtualEditor?.resolveEditorElement === 'function')
       ? window.VirtualEditor.resolveEditorElement(snap.activeEl)
       : null;
     const snapInEditor = !!(snap.activeEl && (snap.activeEl === editor || snapHost === editor || (typeof editor.contains === 'function' && editor.contains(snap.activeEl))));
@@ -3516,7 +3515,7 @@
       }
     }
 
-    if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
+    if (typeof window.EditLedger?.flushForEditor === 'function') window.EditLedger.flushForEditor(editorEl);
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
     if (window.Activity) window.Activity.flushEdit(); // the stretch of writing in the note that is leaving
     flushActiveImageDrawings(previewPane);
@@ -3588,7 +3587,7 @@
       hideCursorAura(true);
       triggerCursorAuraDebounced();
 
-      if (window.backend && window.backend.watchActiveFile) {
+      if (window.backend?.watchActiveFile) {
         if (tab.path) {
           window.backend.watchActiveFile(tab.path);
         } else {
@@ -3619,7 +3618,7 @@
       }
     }
 
-    if (window.EditLedger && typeof window.EditLedger.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
+    if (typeof window.EditLedger?.flushForEditor === 'function') window.EditLedger.flushForEditor(editorSecondary);
     if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
     flushActiveImageDrawings(secondaryPreviewPane);
     secondaryTabId = tabId;
@@ -3812,7 +3811,7 @@
           saveSessionDebounced();
           return true;
         }
-        if (window.backend && typeof window.backend.readFileByPath === 'function') {
+        if (typeof window.backend?.readFileByPath === 'function') {
           if (await restoreFileTabFromDisk(entry)) return true;
           showedMissing = true;
           continue;
@@ -3866,7 +3865,7 @@
   function recordClosedTabHistoryAndRecent(tab, discarded) {
     if (!tab) return;
     const skipClosedHistory = isEmptyDefaultScratchTab(tab) || (!tab.path && (tab.isDirty || discarded));
-    if (!skipClosedHistory && window.TabStrip && typeof window.TabStrip.pushClosedTab === 'function') {
+    if (!skipClosedHistory && typeof window.TabStrip?.pushClosedTab === 'function') {
       if (tab.path) {
         closedTabs = window.TabStrip.pushClosedTab(closedTabs, {
           path: tab.path,
@@ -4742,7 +4741,7 @@
       gutter.rowsRevision !== rowsRevision
     ) {
       let s = '';
-      if (rows && window.LineGutter && typeof window.LineGutter.gutterBlockText === 'function') {
+      if (rows && typeof window.LineGutter?.gutterBlockText === 'function') {
         s = window.LineGutter.gutterBlockText(firstLine, lastLine + 1, rows);
       } else {
         for (let n = firstLine + 1; n <= lastLine + 1; n++) s += n + '\n';
@@ -4972,8 +4971,8 @@
     // Every place that sets the note's text itself (tab switch, replace, LLM merge...) passes through
     // here, so this is where the link underlines are told the text may have changed (a no-op unless
     // the note has links; the work happens once typing pauses).
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
-    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+    if (window.LineGutter?.onReconcile) window.LineGutter.onReconcile(editorEl, onPrimaryGutterReconcile);
     if (editorEl && editorEl.__sykiVirtualEditor) {
       const ve = editorEl.__sykiVirtualEditor;
       cachedLineCount = ve.buffer.getLineCount();
@@ -5425,7 +5424,7 @@
   }
 
   function flushPreviewMountIfPending(pane) {
-    if (pane && typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
+    if (pane && typeof window !== 'undefined' && typeof window.PreviewIncremental?.flushPendingMount === 'function') {
       return window.PreviewIncremental.flushPendingMount(pane);
     }
     return null;
@@ -5452,8 +5451,7 @@
         !previewPane.classList.contains('html-mode') &&
         !previewPane.classList.contains('table-mode') &&
         previewPane.childNodes.length > 0 &&
-        window.PreviewIncremental &&
-        typeof window.PreviewIncremental.isPaneReusable === 'function' &&
+        typeof window.PreviewIncremental?.isPaneReusable === 'function' &&
         window.PreviewIncremental.isPaneReusable(previewPane)
       );
 
@@ -5491,7 +5489,7 @@
       }
     } else {
       flushActiveImageDrawings(previewPane);
-      const hasPending = !!(window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewPane));
+      const hasPending = !!(typeof window.PreviewIncremental?.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewPane));
       const isSpecialMode = previewPane.classList.contains('html-mode') || previewPane.classList.contains('table-mode');
       if (hasPending || isSpecialMode) {
         clearHiddenPreviewPane(previewPane);
@@ -5668,7 +5666,7 @@
     if (gutterResizeObserver && editorSecondary) {
       gutterResizeObserver.observe(editorSecondary);
     }
-    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+    if (typeof window.A11y?.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document);
     }
     if (window.SykiFeatureRegistry) window.SykiFeatureRegistry.emitPaneMount({ paneId: 'secondary', paneEl: secondaryPane, editorEl: editorSecondary, previewEl: secondaryPreviewPane, agentEl: secondaryAgentPane });
@@ -5931,7 +5929,7 @@
     if (overlay.parentElement) {
       overlay.parentElement.removeChild(overlay);
     }
-    if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+    if (typeof window.A11y?.unregisterDialog === 'function') {
       window.A11y.unregisterDialog(overlay, { doc: document, restoreFocus: shouldRestoreFocus });
     } else if (shouldRestoreFocus) {
       const canFocus = (el) => {
@@ -5987,7 +5985,7 @@
     const prev = secondaryAgentPane.querySelector('.agent-mermaid-overlay');
     if (prev) {
       if (prev.parentElement) prev.parentElement.removeChild(prev);
-      if (window.A11y && typeof window.A11y.unregisterDialog === 'function') {
+      if (typeof window.A11y?.unregisterDialog === 'function') {
         window.A11y.unregisterDialog(prev, { doc: document, restoreFocus: false });
       }
     }
@@ -6042,13 +6040,13 @@
 
     const body = document.createElement('div');
     body.className = 'agent-mermaid-body markdown-body' + (blocks.length > 1 ? ' multi' : '');
-    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+    if (typeof window !== 'undefined' && typeof window.A11y?.makeScrollableRegion === 'function') {
       window.A11y.makeScrollableRegion(body, t('agentMermaidBodyLabel', 'Mermaid diagram preview'));
     }
     overlay.appendChild(body);
     secondaryAgentPane.appendChild(overlay);
 
-    if (window.A11y && typeof window.A11y.registerDialog === 'function') {
+    if (typeof window.A11y?.registerDialog === 'function') {
       window.A11y.registerDialog(overlay, {
         doc: document,
         opener: agentMermaidOverlayOpener,
@@ -6066,10 +6064,10 @@
       targetEl.appendChild(pre);
       const id = 'agent-mmd-' + Date.now() + '-' + suffix;
       try {
-        if (window.mermaid && typeof window.mermaid.render === 'function') {
+        if (typeof window.mermaid?.render === 'function') {
           const tone = applyMermaidTone();
           let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(code) ? sanitizeMermaidSubgraphs(code) : code;
-          if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+          if (typeof window.MermaidTone?.applyFlowDirection === 'function') {
             drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
           }
           let svg;
@@ -6089,7 +6087,7 @@
           }
           pre.dataset.mermaidSrc = drawn;
           pre.innerHTML = svg;
-          if (window.MermaidTone && typeof window.MermaidTone.decorate === 'function') {
+          if (typeof window.MermaidTone?.decorate === 'function') {
             window.MermaidTone.decorate(pre, tone, t('mermaidStyleBtnTitle'), null, currentLook(), buildMermaidCardActions(pre, code));
           }
           restoreMermaidFocusIfPending(secondaryAgentPane, Number(suffix), pre, agentFocusRestoreSeq);
@@ -6134,7 +6132,7 @@
         head.appendChild(oneInsert);
         const svgWrap = document.createElement('div');
         svgWrap.className = 'agent-mermaid-card-svg';
-        if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
+        if (typeof window !== 'undefined' && typeof window.A11y?.makeScrollableRegion === 'function') {
           window.A11y.makeScrollableRegion(svgWrap, t('agentMermaidCardRegionLabel', { index: i + 1 }));
         }
         card.appendChild(head);
@@ -6241,8 +6239,8 @@
 
   function updateSecondaryLineNumbers() {
     if (!isSplitMode || secondaryViewMode !== 'editor' || !editorSecondary || !secondaryLineNumbers) return;
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
-    if (window.LineGutter && window.LineGutter.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorSecondary);
+    if (window.LineGutter?.onReconcile) window.LineGutter.onReconcile(editorSecondary, onSecondaryGutterReconcile);
     if (editorSecondary.__sykiVirtualEditor) {
       const ve = editorSecondary.__sykiVirtualEditor;
       cachedSecondaryLineCount = ve.buffer.getLineCount();
@@ -6332,7 +6330,7 @@
       if (verdict.reason === 'ambiguous') showMessage(t('htmlLinkRetry'), 4000);
       return;
     }
-    if (window.backend && window.backend.openExternal) {
+    if (window.backend?.openExternal) {
       window.backend.openExternal(verdict.url);
     } else {
       window.open(verdict.url, '_blank', 'noopener,noreferrer');
@@ -6504,7 +6502,7 @@
       ? 'html-preview-frame-secondary'
       : 'html-preview-frame-primary';
     const noteTitle = (tabObj && typeof tabObj.title === 'string') ? tabObj.title.trim() : '';
-    const frameTitle = (window.A11y && typeof window.A11y.buildHtmlPreviewTitle === 'function')
+    const frameTitle = (typeof window.A11y?.buildHtmlPreviewTitle === 'function')
       ? window.A11y.buildHtmlPreviewTitle(noteTitle, document)
       : (noteTitle ? t('htmlPreviewFrameTitleWithNote', { title: noteTitle }) : t('htmlPreviewFrameTitle'));
 
@@ -6593,7 +6591,7 @@
   }
 
   function flushActiveImageDrawings(root) {
-    if (window.ImageDraw && typeof window.ImageDraw.flushActiveDrawings === 'function') {
+    if (typeof window.ImageDraw?.flushActiveDrawings === 'function') {
       return window.ImageDraw.flushActiveDrawings(root);
     }
     return null;
@@ -6622,7 +6620,7 @@
       if (window.PreviewIncremental) window.PreviewIncremental.resetPaneState(targetPane);
       if (targetPane === previewPane) previewPaneTabId = null;
       targetPane.innerHTML = '<pre>' + escapeHtml(text) + '</pre>';
-      if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+      if (typeof window.A11y?.enhancePreviewRoot === 'function') {
         window.A11y.enhancePreviewRoot(targetPane, document);
       }
       return;
@@ -6651,7 +6649,7 @@
       if ((targetPane._mermaidRenderGen || 0) !== batchState.paneMermaidGen) {
         return;
       }
-      if (shouldDeduplicateHeadings && window.PreviewMarkdown && typeof window.PreviewMarkdown.deduplicateHeadingIds === 'function') {
+      if (shouldDeduplicateHeadings && typeof window.PreviewMarkdown?.deduplicateHeadingIds === 'function') {
         window.PreviewMarkdown.deduplicateHeadingIds(targetPane);
       }
       if (!dirtyRoots || dirtyRoots.length === 0) {
@@ -6669,7 +6667,7 @@
         const root = dirtyRoots[r];
         if (!root) continue;
 
-        if (window.A11y && typeof window.A11y.enhancePreviewRoot === 'function') {
+        if (typeof window.A11y?.enhancePreviewRoot === 'function') {
           window.A11y.enhancePreviewRoot(root, document);
         }
 
@@ -6708,10 +6706,10 @@
           const drawHelpers = {
             t: t,
             noteDir: noteDir,
-            loadImageDrawing: (p, dir) => (window.backend && typeof window.backend.loadImageDrawing === 'function')
+            loadImageDrawing: (p, dir) => (typeof window.backend?.loadImageDrawing === 'function')
               ? window.backend.loadImageDrawing(p, dir || noteDir || '')
               : Promise.resolve(null),
-            saveImageDrawing: (p, j, dir) => (window.backend && typeof window.backend.saveImageDrawing === 'function')
+            saveImageDrawing: (p, j, dir) => (typeof window.backend?.saveImageDrawing === 'function')
               ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
               : Promise.resolve(false),
             copyCanvasToClipboard: writeCanvasPngToClipboard,
@@ -6761,7 +6759,7 @@
             const id = 'mermaid-svg-' + cardIndex + '-' + Date.now();
             try {
               let drawn = /^\s*(?:%%[^\n]*\n\s*)*mindmap\b/i.test(diagramCode) ? sanitizeMermaidSubgraphs(diagramCode) : diagramCode;
-              if (window.MermaidTone && typeof window.MermaidTone.applyFlowDirection === 'function') {
+              if (typeof window.MermaidTone?.applyFlowDirection === 'function') {
                 drawn = window.MermaidTone.applyFlowDirection(drawn, config.general && config.general.mermaidFlowDirection);
               }
               let svg;
@@ -6821,7 +6819,7 @@
     let isRebuild = false;
     let shouldDeduplicateHeadings = false;
     let hasPendingChunks = false;
-    if (window.PreviewIncremental && typeof window.PreviewIncremental.renderPane === 'function') {
+    if (typeof window.PreviewIncremental?.renderPane === 'function') {
       const result = window.PreviewIncremental.renderPane(targetPane, rawText, {
         mdInstance: mdInstance,
         baseDir: baseDir,
@@ -6917,7 +6915,7 @@
   }
 
   function sanitizeMermaidSubgraphs(src) {
-    if (window.MermaidTone && typeof window.MermaidTone.sanitizeSource === 'function') {
+    if (typeof window.MermaidTone?.sanitizeSource === 'function') {
       return window.MermaidTone.sanitizeSource(src);
     }
     return String(src || '');
@@ -6972,7 +6970,7 @@
   }
 
   function isUnsafePreviewLocalPath(p) {
-    if (window.FileAnchor && typeof window.FileAnchor.isUnsafeLocalPath === 'function') {
+    if (typeof window.FileAnchor?.isUnsafeLocalPath === 'function') {
       return window.FileAnchor.isUnsafeLocalPath(p);
     }
     if (typeof p !== 'string') return true;
@@ -6987,7 +6985,7 @@
   }
 
   function isBlockedPreviewExecutablePath(p) {
-    if (window.FileAnchor && typeof window.FileAnchor.isBlockedExecutablePath === 'function') {
+    if (typeof window.FileAnchor?.isBlockedExecutablePath === 'function') {
       return window.FileAnchor.isBlockedExecutablePath(p);
     }
     return true;
@@ -7006,14 +7004,14 @@
   }
 
   async function parsePreviewLocalLink(rawHref) {
-    if (!(window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') && typeof ensureFeature === 'function') {
+    if (!(typeof window.FileAnchor?.parseLocalLinkTarget === 'function') && typeof ensureFeature === 'function') {
       try {
         await ensureFeature('editorTools');
       } catch (err) {
         /* fall through to fail-closed check */
       }
     }
-    if (window.FileAnchor && typeof window.FileAnchor.parseLocalLinkTarget === 'function') {
+    if (typeof window.FileAnchor?.parseLocalLinkTarget === 'function') {
       return window.FileAnchor.parseLocalLinkTarget(rawHref);
     }
     const trimmed = String(rawHref || '').trim();
@@ -7118,7 +7116,7 @@
           return;
         }
         if (/^(?:(?:https?|vscode):\/\/|mailto:)/i.test(trimmedHref)) {
-          if (window.backend && window.backend.openExternal) {
+          if (window.backend?.openExternal) {
             window.backend.openExternal(trimmedHref);
           } else {
             window.open(trimmedHref, '_blank', 'noopener,noreferrer');
@@ -7165,7 +7163,7 @@
             showPreviewLinkError('executable or script file cannot be opened directly');
             return;
           }
-          if (window.backend && typeof window.backend.openPath === 'function') {
+          if (typeof window.backend?.openPath === 'function') {
             try {
               await window.backend.openPath(cleanPath, noteDir);
             } catch (err) {
@@ -7290,7 +7288,7 @@
   function expandPreviewForPrint(pane, tab) {
     if (!pane || pane.classList.contains('html-mode')) return () => {};
     if (pane.classList.contains('table-mode')) {
-      if (window.TablePreview && typeof window.TablePreview.expandAllRowsForPrint === 'function') {
+      if (typeof window.TablePreview?.expandAllRowsForPrint === 'function') {
         return window.TablePreview.expandAllRowsForPrint(pane);
       }
       return () => {};
@@ -7605,7 +7603,7 @@
           const maxPreviewScroll = targetPane.scrollHeight - targetPane.clientHeight;
           if (maxPreviewScroll > 0) {
             const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
-            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+            if (anchors && typeof window.PreviewIncremental?.interpolateScroll === 'function') {
               targetPane.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, editorEl.scrollTop, 'editorY', 'previewY');
             } else {
               targetPane.scrollTop = ratio * maxPreviewScroll;
@@ -7644,7 +7642,7 @@
           const maxEditorScroll = editorEl.scrollHeight - editorEl.clientHeight;
           if (maxEditorScroll > 0) {
             const anchors = getSecondaryScrollAnchors(maxEditorScroll, maxPreviewScroll);
-            if (anchors && window.PreviewIncremental && typeof window.PreviewIncremental.interpolateScroll === 'function') {
+            if (anchors && typeof window.PreviewIncremental?.interpolateScroll === 'function') {
               editorEl.scrollTop = window.PreviewIncremental.interpolateScroll(anchors, secondaryPreviewPane.scrollTop, 'previewY', 'editorY');
             } else {
               const ratio = secondaryPreviewPane.scrollTop / maxPreviewScroll;
@@ -7683,7 +7681,7 @@
   });
 
   function escapeHtml(str) {
-    if (window.SykiPlatform && typeof window.SykiPlatform.escapeHtml === 'function') {
+    if (typeof window.SykiPlatform?.escapeHtml === 'function') {
       return window.SykiPlatform.escapeHtml(str);
     }
     return str == null ? '' : String(str).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -7854,7 +7852,7 @@
       const why = imeRetypeReasonText(reason);
       showMessage(t('imeRetypeFellBack') + (why ? ' (' + why + ')' : ''), 5000);
     }
-    if (window.backend && window.backend.setIMEMode) {
+    if (window.backend?.setIMEMode) {
       try { window.backend.setIMEMode(true); } catch (_) {}
     }
     onEditorInput();
@@ -8083,7 +8081,7 @@
       clearGhostText();
       editorEl.setSelectionRange(startPos, endPos);
       insertTextWithUndo(english);
-      if (window.backend && window.backend.setIMEMode) {
+      if (window.backend?.setIMEMode) {
         try { window.backend.setIMEMode(false); } catch (_) {}
       }
       onEditorInput();
@@ -8103,7 +8101,7 @@
     insertTextWithUndo(hiragana);
 
     // Synchronize OS IME to Japanese (Windows IMM32 / VK_IME_ON)
-    if (window.backend && window.backend.setIMEMode) {
+    if (window.backend?.setIMEMode) {
       try {
         window.backend.setIMEMode(true);
       } catch (_) {}
@@ -8350,7 +8348,7 @@
 
         if (config.autocomplete.enabled) setPredictStatus('busy');
 
-        if (window.backend && window.backend.autocompleteAsync) {
+        if (window.backend?.autocompleteAsync) {
           window.backend.autocompleteAsync(reqId, prefix, suffix, JSON.stringify(config.autocomplete));
         }
         return;
@@ -8438,7 +8436,7 @@
 
       if (config.autocomplete.enabled) setPredictStatus('busy');
 
-      if (window.backend && window.backend.autocompleteAsync) {
+      if (window.backend?.autocompleteAsync) {
         window.backend.autocompleteAsync(reqId, sendPrefix, sendSuffix, JSON.stringify(config.autocomplete));
       }
     }, delay);
@@ -8480,7 +8478,7 @@
 
     let restoredSuggestion = suggestion;
     if (Array.isArray(asked.piiMappings) && asked.piiMappings.length > 0 &&
-        window.PiiMasker && typeof window.PiiMasker.unmaskText === 'function') {
+        typeof window.PiiMasker?.unmaskText === 'function') {
       restoredSuggestion = window.PiiMasker.unmaskText(suggestion, asked.piiMappings);
     }
 
@@ -8535,59 +8533,78 @@
   let currentInlinePromptContext = null, barVoice = null, lastInlineBarVoiceAt = 0, askBarFade = null,
     btnAiChoiceLite = null, btnAiChoiceLiteCancel = null, inlinePromptLiteStatus = null,
     aiChoiceDismissedForSession = false, isAiCliMode = false, cliBadgeVerdict = null, cliBarFade = null;
-  function _llmMod() { return deferredHost && deferredHost.m.llm; }
+  function _llmMod() { return deferredHost?.m.llm; }
   function _callLlmAsync(fn, args) {
     const m = _llmMod();
-    if (m) return Promise.resolve(m[fn](...args));
-    return ensureDeferredBootScripts().then(() => { const mm = _llmMod(); return mm && mm[fn](...args); });
+    if (m && typeof m[fn] === 'function') return Promise.resolve().then(() => m[fn](...args));
+    return ensureDeferredBootScripts().then(() => {
+      const mm = _llmMod();
+      if (!mm || typeof mm[fn] !== 'function') throw new Error(`Deferred LLM module unavailable: ${fn}`);
+      return mm[fn](...args);
+    });
   }
-  function finishLlmTask(...a) { const m = _llmMod(); if (m) return m.finishLlmTask(...a); }
-  async function extractLayer2PiiSpansAsync(...a) { return _callLlmAsync('extractLayer2PiiSpansAsync', a); }
-  function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String((err && err.message) || err || ''); }
-  function showPiiFailClosedNotice(...a) { const m = _llmMod(); if (m) return m.showPiiFailClosedNotice(...a); }
-  async function preparePromptWithPiiMaskAsync(...a) { return _callLlmAsync('preparePromptWithPiiMaskAsync', a); }
-  function invalidateLocalAiCapabilitiesCache() { const m = _llmMod(); if (m) m.invalidateLocalAiCapabilitiesCache(); }
+  function finishLlmTask(...a) { return _llmMod()?.finishLlmTask(...a); }
+  async function extractLayer2PiiSpansAsync(...a) {
+    try {
+      const r = await _callLlmAsync('extractLayer2PiiSpansAsync', a);
+      return r && typeof r === 'object' ? r : { spans: [], error: 'Layer 2 PII extractor unavailable', ran: true };
+    } catch (e) {
+      return { spans: [], error: e?.message || String(e || 'Layer 2 PII extraction failed'), errorObj: e, ran: true };
+    }
+  }
+  function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String(err?.message || err || ''); }
+  function showPiiFailClosedNotice(...a) { return _llmMod()?.showPiiFailClosedNotice(...a); }
+  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
+    const p = String(promptPayload ?? '');
+    try {
+      const r = await _callLlmAsync('preparePromptWithPiiMaskAsync', [promptPayload, llmCfg, opts]);
+      return r && typeof r === 'object' ? r : { prompt: p, mappings: null, cancelled: true, failClosed: true, error: 'PII protection unavailable' };
+    } catch (e) {
+      return { prompt: p, mappings: null, cancelled: true, failClosed: true, error: e?.message || String(e || 'PII protection unavailable') };
+    }
+  }
+  function invalidateLocalAiCapabilitiesCache() { _llmMod()?.invalidateLocalAiCapabilitiesCache(); }
   async function resolveRoutedTextModelAsync(...a) { return _callLlmAsync('resolveRoutedTextModelAsync', a); }
   function dispatchProtectedQueryLLM(...a) { return _callLlmAsync('dispatchProtectedQueryLLM', a); }
   async function startLlmTask(opts) { return _callLlmAsync('startLlmTask', [opts]); }
-  function cancelLlmTask(reqId, opts) { const m = _llmMod(); return m ? m.cancelLlmTask(reqId, opts) : false; }
+  function cancelLlmTask(reqId, opts) { return _llmMod()?.cancelLlmTask(reqId, opts) ?? false; }
   async function triggerClipboardImageOCR(...a) { return _callLlmAsync('triggerClipboardImageOCR', a); }
-  function insertCancellableLLMAnchor(opts) { const m = _llmMod(); if (m) return m.insertCancellableLLMAnchor(opts); return _callLlmAsync('insertCancellableLLMAnchor', [opts]); }
-  function clearPendingLLMTimer(reqId) { const m = _llmMod(); if (m) m.clearPendingLLMTimer(reqId); }
+  function insertCancellableLLMAnchor(opts) { const m = _llmMod(); return m ? m.insertCancellableLLMAnchor(opts) : _callLlmAsync('insertCancellableLLMAnchor', [opts]); }
+  function clearPendingLLMTimer(reqId) { _llmMod()?.clearPendingLLMTimer(reqId); }
   function openAiActivityLogModal() { return _callLlmAsync('openAiActivityLogModal', []); }
-  function updateLLMIndicator() { const m = _llmMod(); if (m) m.updateLLMIndicator(); }
+  function updateLLMIndicator() { _llmMod()?.updateLLMIndicator(); }
   function redactLlmSecrets(text) { const m = _llmMod(); return m ? m.redactLlmSecrets(text) : String(text || ''); }
   function plainLlmError(e, c) { const m = _llmMod(); return m ? m.plainLlmError(e, c) : String(e || ''); }
-  function isAskBarOpen() { const m = _llmMod(); return !!(m && m.isAskBarOpen()); }
-  function makeAskBarFade() { const m = _llmMod(); if (m) m.makeAskBarFade(); }
-  function refreshInlinePromptSuggestions() { const m = _llmMod(); if (m) m.refreshInlinePromptSuggestions(); }
+  function isAskBarOpen() { return !!_llmMod()?.isAskBarOpen(); }
+  function makeAskBarFade() { _llmMod()?.makeAskBarFade(); }
+  function refreshInlinePromptSuggestions() { _llmMod()?.refreshInlinePromptSuggestions(); }
   function openInlinePromptBar(opts) { const m = _llmMod(); return m ? m.openInlinePromptBar(opts) : _callLlmAsync('openInlinePromptBar', [opts]); }
-  function syncInlinePromptBadgeA11y() { const m = _llmMod(); if (m) m.syncInlinePromptBadgeA11y(); }
-  function followAskBarToActiveTab() { const m = _llmMod(); if (m) m.followAskBarToActiveTab(); }
+  function syncInlinePromptBadgeA11y() { _llmMod()?.syncInlinePromptBadgeA11y(); }
+  function followAskBarToActiveTab() { _llmMod()?.followAskBarToActiveTab(); }
   function openAskBarWithPreset(p) { return _callLlmAsync('openAskBarWithPreset', [p]); }
-  function rememberCloudConsent(k) { const m = _llmMod(); if (m) m.rememberCloudConsent(k); }
-  function updateAskDestination() { const m = _llmMod(); if (m) m.updateAskDestination(); }
-  function renderCloudConsentRow() { const m = _llmMod(); if (m) m.renderCloudConsentRow(); }
-  function setInlinePromptSetupState(v) { const m = _llmMod(); if (m) m.setInlinePromptSetupState(v); }
-  function aiChoiceNeeded() { const m = _llmMod(); return !!(m && m.aiChoiceNeeded()); }
-  function setInlinePromptChoiceState(v) { const m = _llmMod(); if (m) m.setInlinePromptChoiceState(v); }
-  function syncCloudQuickPickChips() { const m = _llmMod(); if (m) m.syncCloudQuickPickChips(); }
-  function setAiSetupIntentUi(v) { const m = _llmMod(); if (m) m.setAiSetupIntentUi(v); }
+  function rememberCloudConsent(k) { _llmMod()?.rememberCloudConsent(k); }
+  function updateAskDestination() { _llmMod()?.updateAskDestination(); }
+  function renderCloudConsentRow() { _llmMod()?.renderCloudConsentRow(); }
+  function setInlinePromptSetupState(v) { _llmMod()?.setInlinePromptSetupState(v); }
+  function aiChoiceNeeded() { return !!_llmMod()?.aiChoiceNeeded(); }
+  function setInlinePromptChoiceState(v) { _llmMod()?.setInlinePromptChoiceState(v); }
+  function syncCloudQuickPickChips() { _llmMod()?.syncCloudQuickPickChips(); }
+  function setAiSetupIntentUi(v) { _llmMod()?.setAiSetupIntentUi(v); }
   function openAiModelsSettings(o) { return _callLlmAsync('openAiModelsSettings', [o]); }
   function describeLlmFailure(e, c) { const m = _llmMod(); if (m) return m.describeLlmFailure(e, c); const msg = String(e || ''); return { headline: msg, detail: '', summary: msg }; }
-  function closeInlinePromptBar() { const m = _llmMod(); if (m) m.closeInlinePromptBar(); }
+  function closeInlinePromptBar() { _llmMod()?.closeInlinePromptBar(); }
   async function triggerAICorrection(...a) { return _callLlmAsync('triggerAICorrection', a); }
-  function setInlineLiteInstallUi(o) { const m = _llmMod(); if (m) m.setInlineLiteInstallUi(o); }
-  function commitSykiLiteConfig() { const m = _llmMod(); if (m) m.commitSykiLiteConfig(); }
-  function updateCliFilterBarModeUI() { const m = _llmMod(); if (m) m.updateCliFilterBarModeUI(); }
-  function refreshCliSnippetsDatalist() { const m = _llmMod(); if (m) m.refreshCliSnippetsDatalist(); }
-  function makeCliBarFade() { const m = _llmMod(); if (m) m.makeCliBarFade(); }
-  function positionCliBar(ed) { const m = _llmMod(); if (m) m.positionCliBar(ed); }
+  function setInlineLiteInstallUi(o) { _llmMod()?.setInlineLiteInstallUi(o); }
+  function commitSykiLiteConfig() { _llmMod()?.commitSykiLiteConfig(); }
+  function updateCliFilterBarModeUI() { _llmMod()?.updateCliFilterBarModeUI(); }
+  function refreshCliSnippetsDatalist() { _llmMod()?.refreshCliSnippetsDatalist(); }
+  function makeCliBarFade() { _llmMod()?.makeCliBarFade(); }
+  function positionCliBar(ed) { _llmMod()?.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
-  function resetCliFilterUI() { const m = _llmMod(); if (m) m.resetCliFilterUI(); }
-  function closeCliFilterBar() { const m = _llmMod(); if (m) m.closeCliFilterBar(); }
-  function borrowedApiKey(u, g) { const m = _llmMod(); return m ? m.borrowedApiKey(u, g) : ''; }
-  function cliResultPlacement() { const m = _llmMod(); return m ? m.cliResultPlacement() : 'below'; }
+  function resetCliFilterUI() { _llmMod()?.resetCliFilterUI(); }
+  function closeCliFilterBar() { _llmMod()?.closeCliFilterBar(); }
+  function borrowedApiKey(u, g) { return _llmMod()?.borrowedApiKey(u, g) ?? ''; }
+  function cliResultPlacement() { return _llmMod()?.cliResultPlacement() ?? 'below'; }
   function getTabText(tabId) {
     const tab = getTab(tabId);
     if (!tab) return null;
@@ -8827,7 +8844,7 @@
   function saveFailureMessage(tab) {
     const title = (tab && tab.title) || t('untitled');
     const encoding = (tab && tab.encoding) || 'UTF-8';
-    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+    const info = typeof window.DiskSync?.classifySaveError === 'function'
       ? window.DiskSync.classifySaveError(tab && tab.saveError)
       : { kind: 'io' };
     if (info.kind === 'encoding_lossy') {
@@ -8845,7 +8862,7 @@
 
   // Recovery dialog for a failed save: 'save_utf8' (for encoding_lossy), 'saveas', 'retry', 'cancel', or 'busy' (when #confirm-modal is already open).
   async function confirmSaveFailure(tab) {
-    const info = window.DiskSync && typeof window.DiskSync.classifySaveError === 'function'
+    const info = typeof window.DiskSync?.classifySaveError === 'function'
       ? window.DiskSync.classifySaveError(tab && tab.saveError)
       : { kind: 'io' };
     const isEncodingLossy = info.kind === 'encoding_lossy';
@@ -8966,12 +8983,12 @@
   function canAutoCreate(tab) {
     if (!tab || tab.path || tab.noAutoCreate) return false;
     if (!(window.backend && window.backend.createNoteInFolder)) return false;
-    if (window.VoiceInput && typeof window.VoiceInput.isRecording === 'function' && window.VoiceInput.isRecording()) return false;
+    if (typeof window.VoiceInput?.isRecording === 'function' && window.VoiceInput.isRecording()) return false;
     const text = getTabText(tab.id);
     const raw = String(text == null ? tab.content : text).trim();
     if (raw === '' || /⦅[^⦆]*⦆/.test(raw)) return false;
     if (typeof holdsWaitingAnchor === 'function' && holdsWaitingAnchor(tab.id, raw)) return false;
-    if (window.NoteTitle && typeof window.NoteTitle.analyze === 'function' && !window.NoteTitle.analyze(raw).title) return false;
+    if (typeof window.NoteTitle?.analyze === 'function' && !window.NoteTitle.analyze(raw).title) return false;
     return true;
   }
 
@@ -9034,8 +9051,7 @@
         const startAt = tab.path || joinDefaultNoteDir(suggestedName);
         const upgradeSaveAsEncoding = Boolean(
           tab.saveFailed &&
-          window.DiskSync &&
-          typeof window.DiskSync.classifySaveError === 'function' &&
+          typeof window.DiskSync?.classifySaveError === 'function' &&
           window.DiskSync.classifySaveError(tab.saveError).kind === 'encoding_lossy'
         );
         const saveAsEncoding = upgradeSaveAsEncoding ? 'UTF-8' : tab.encoding;
@@ -9066,7 +9082,7 @@
             return false;
           }
           let diffSummary = null;
-          if (window.DiskSync && typeof window.DiskSync.summarizeDiff === 'function' && window.backend && typeof window.backend.readFileByPath === 'function') {
+          if (typeof window.DiskSync?.summarizeDiff === 'function' && typeof window.backend?.readFileByPath === 'function') {
             try {
               const diskRes = await window.backend.readFileByPath(tab.path);
               if (diskRes && typeof diskRes.content === 'string') {
@@ -9164,7 +9180,7 @@
   function buildPlainTextExportName(title, fallbackTitle) {
     const stripExt = (s) => String(s == null ? '' : s).trim().replace(/\.(?:md|txt)$/i, '').trim();
     const sanitize = (s) => {
-      if (window.NoteTitle && typeof window.NoteTitle.sanitizeFileName === 'function') {
+      if (typeof window.NoteTitle?.sanitizeFileName === 'function') {
         return window.NoteTitle.sanitizeFileName(s);
       }
       return String(s == null ? '' : s)
@@ -9268,7 +9284,7 @@
       localStorage.setItem('syki_workspace_folder', folderPath);
     } catch (e) {}
 
-    if (window.backend && window.backend.scanFolderFiles) {
+    if (window.backend?.scanFolderFiles) {
       try {
         const entries = await window.backend.scanFolderFiles(folderPath);
         if (entries && Array.isArray(entries)) {
@@ -10091,7 +10107,7 @@
           });
           floatingToast.appendChild(closeBtn);
           floatingToast.setAttribute('aria-hidden', 'false');
-          if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
+          if (typeof window !== 'undefined' && typeof window.A11y?.announce === 'function') {
             window.A11y.announce(trimmed, isImportant ? 'assertive' : 'polite');
           }
         } else {
@@ -10135,7 +10151,7 @@
   // A message or structured RPC Error from the backend in the active UI language (see go_text.js).
   function goErr(err) {
     const lang = (config.general && config.general.language) || 'en';
-    if (window.GoText && typeof window.GoText.localizeError === 'function') {
+    if (typeof window.GoText?.localizeError === 'function') {
       return window.GoText.localizeError(err, lang, t);
     }
     return err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
@@ -10694,7 +10710,7 @@
 
     if (action === 'insertFiles') {
       // handleDrop reads `.types` and `.files` of what it is given: a clipboard has both, like a drop's dataTransfer
-      if (window.FileAnchor && typeof window.FileAnchor.handleDrop === 'function') {
+      if (typeof window.FileAnchor?.handleDrop === 'function') {
         e.preventDefault();
         await window.FileAnchor.handleDrop({ dataTransfer: cd, preventDefault() {} }, editor);
       }
@@ -10830,7 +10846,7 @@
     const noteDir = getNoteDir(getTab(tabId));
     try {
       const imgData = await convertBlobToBase64(blob);
-      if (!(window.backend && typeof window.backend.saveAsset === 'function')) {
+      if (!(typeof window.backend?.saveAsset === 'function')) {
         showMessage(t('fanchorImportUnavailable'), 3000, { important: true });
         return;
       }
@@ -11069,7 +11085,7 @@
           return;
         }
         measureGhostGutter();
-        if (window.LineGutter && window.LineGutter.invalidate) {
+        if (window.LineGutter?.invalidate) {
           for (let i = 0; i < entries.length; i++) {
             window.LineGutter.invalidate(entries[i].target);
           }
@@ -11125,7 +11141,7 @@
   // it runs at start-up (applyTheme in loadLocalConfigSync), so it is on by default and not a single listener exists when it is off.
   function initChromeOverlay() {
     if (chromeOverlay) return chromeOverlay;
-    if (!(typeof window !== 'undefined' && window.ChromeOverlay && typeof window.ChromeOverlay.create === 'function')) {
+    if (!(typeof window !== 'undefined' && typeof window.ChromeOverlay?.create === 'function')) {
       return null;
     }
     chromeOverlay = window.ChromeOverlay.create({
@@ -11218,7 +11234,7 @@
     }
     // The text's margin changed (css/chrome.css, body.zen-mode): the hidden copies that measure where a character is must measure again
     invalidateCharPixelMirrors();
-    if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks();
+    if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks();
     if (isZen) {
       // Show whatever shortcut is actually configured/effective (formatted for
       // the current platform), not a hardcoded string. The defaults are Shift+F11
@@ -11398,7 +11414,7 @@
 
   // --- Full screen: the window covers the whole monitor (the native window does it; the browser API is the fallback) ---
   function toggleFullscreen() {
-    if (window.backend && window.backend.toggleFullscreen) {
+    if (window.backend?.toggleFullscreen) {
       window.backend.toggleFullscreen();
     } else if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
@@ -11523,7 +11539,7 @@
   }
 
   function isImeComposingKey(e) {
-    if (window.A11y && typeof window.A11y.isImeComposingKey === 'function') return window.A11y.isImeComposingKey(e);
+    if (typeof window.A11y?.isImeComposingKey === 'function') return window.A11y.isImeComposingKey(e);
     return !!(e && (e.isComposing || e.keyCode === 229));
   }
 
@@ -11578,7 +11594,7 @@
       window.__barVoiceHandle = (reqId, text, err, meta) => barVoice.handleResult(reqId, text, err, meta);
       window.__barVoiceBusy = () => barVoice.busy();
     }
-    if (window.VoiceInput && window.VoiceInput.onStateChange) {
+    if (window.VoiceInput?.onStateChange) {
       window.VoiceInput.onStateChange((recording) => {
         if (btnVoiceInput) btnVoiceInput.classList.toggle('active', !!recording);
       });
@@ -11693,7 +11709,7 @@
       systemPrompt: mermaidSystemPrompt
     });
 
-    if (window.backend && window.backend.queryLLMAsync) {
+    if (window.backend?.queryLLMAsync) {
       if (useSykiDiagram && diagramPlan) {
         dispatchProtectedQueryLLM(reqId, diagramPlan.prompt, diagramPlan.cfg);
       } else {
@@ -11867,7 +11883,7 @@
       resolution: imageRes
     };
 
-    if (window.backend && window.backend.generateImageAsync) {
+    if (window.backend?.generateImageAsync) {
       preparePromptWithPiiMaskAsync(imageGenPrompt, imageConfig).then((piiImg) => {
         if (piiImg && piiImg.cancelled) {
           window.__onLLMResult(
@@ -11931,7 +11947,7 @@
       ? `以下のMermaid図の構造と意味を理解し、選択されたスタイル（${defaultStyle}）および推奨ベースプロンプトの設計方針・制約に忠実な美麗なインフォグラフィック図解を生成するための「英語プロンプト」を出力してください。\n\n【推奨ベースプロンプト】:\n${basePrompt}\n\n【Mermaid図】:\n${mermaidCode}\n\n回答はプロンプト（英語）のみを引用形式で出力してください。`
       : `Understand the structure and meaning of the Mermaid diagram below, and output an English image-generation prompt for a clean infographic diagram that strictly follows the selected "${defaultStyle}" style and the layout and negative constraints in the recommended base prompt.\n\n[Recommended Base Prompt]:\n${basePrompt}\n\n[Mermaid Diagram]:\n${mermaidCode}\n\nRespond with only the English prompt formatted as a blockquote.`;
 
-    if (window.backend && window.backend.queryLLMAsync) {
+    if (window.backend?.queryLLMAsync) {
       resolveRoutedTextModelAsync({ inputText: mermaidCode, instruction: 'infographic prompt', opKind: 'ask', promptPayload })
         .then((routed) => dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg))
         .catch(() => dispatchProtectedQueryLLM(reqId, promptPayload, config.text));
@@ -11998,7 +12014,7 @@
       const base64Data = dataUrl.replace(/^data:image\/png;base64,/, "");
 
       let insertedInNote = false;
-      if (window.backend && window.backend.saveAsset) {
+      if (window.backend?.saveAsset) {
         try {
           const noteDir = await getNoteDir(curTab);
           const assetRes = await window.backend.saveAsset(noteDir, "png", base64Data);
@@ -12168,7 +12184,7 @@
       pill.title = `${item.note.title} (${item.note.relPath})\n${item.note.snippet}`;
       pill.innerHTML = `<span class="ambient-pill-icon" aria-hidden="true">✦</span> ${escapeHtml(item.note.title)}`;
       pill.onclick = async () => {
-        if (window.backend && window.backend.readFileByPath) {
+        if (window.backend?.readFileByPath) {
           try {
             const res = await window.backend.readFileByPath(item.note.path);
             if (res && res.content !== undefined) {
@@ -12334,7 +12350,7 @@
     if (!quickPickModal || !quickPickInput) return;
     quickPickBound = true;
     const quickPickStatus = document.getElementById('quick-pick-status');
-    quickPickCombobox = (window.ComboboxA11y && typeof window.ComboboxA11y.createController === 'function' && quickPickList)
+    quickPickCombobox = (typeof window.ComboboxA11y?.createController === 'function' && quickPickList)
       ? window.ComboboxA11y.createController({
           input: quickPickInput,
           listbox: quickPickList,
@@ -12357,7 +12373,7 @@
         const itemCount = quickPickRenderedItems.length;
         if (itemCount > 0) {
           e.preventDefault();
-          const nextIdx = (window.ComboboxA11y && typeof window.ComboboxA11y.nextActiveIndex === 'function')
+          const nextIdx = (typeof window.ComboboxA11y?.nextActiveIndex === 'function')
             ? window.ComboboxA11y.nextActiveIndex(itemCount, quickPickSelectedIndex, e.key)
             : (e.key === 'ArrowDown'
               ? (quickPickSelectedIndex + 1) % itemCount
@@ -12590,7 +12606,7 @@
       desc: `${note.relPath} — ${note.snippet}`,
       iconSvg: '<svg class="menu-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>',
       action: async () => {
-        if (window.backend && window.backend.readFileByPath) {
+        if (window.backend?.readFileByPath) {
           try {
             const res = await window.backend.readFileByPath(note.path);
             if (res && res.content !== undefined) {
@@ -13012,7 +13028,7 @@
           return { top: Math.round(entry.span.offsetTop + skipped), left: entry.span.offsetLeft, estimated: true };
         }
       } else if (entry.range && typeof entry.range.getClientRects === 'function' && typeof entry.mirror.getBoundingClientRect === 'function') {
-        if (width > 0 && window.LineGutter && typeof window.LineGutter.exactRowsFor === 'function') {
+        if (width > 0 && typeof window.LineGutter?.exactRowsFor === 'function') {
           const lineStart = caret > 0 ? text.lastIndexOf('\n', caret - 1) + 1 : 0;
           const nlAfter = text.indexOf('\n', caret);
           const lineEnd = nlAfter === -1 ? text.length : nlAfter;
@@ -13319,7 +13335,7 @@
     previewFindMatches = [];
     if (!hasPreviewFindHighlights) return;
     hasPreviewFindHighlights = false;
-    if (window.FindReplaceEngine && typeof window.FindReplaceEngine.clearPreviewHighlights === 'function') {
+    if (typeof window.FindReplaceEngine?.clearPreviewHighlights === 'function') {
       if (previewPane) window.FindReplaceEngine.clearPreviewHighlights(previewPane);
       if (typeof secondaryPreviewPane !== 'undefined' && secondaryPreviewPane) {
         window.FindReplaceEngine.clearPreviewHighlights(secondaryPreviewPane);
@@ -13659,7 +13675,7 @@
     flushPendingSearch();
     if (isPreviewFindActive()) {
       const previewTarget = (typeof getActivePreviewFindPane === 'function' ? getActivePreviewFindPane() : null) || previewPane;
-      const hasPending = !!(typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewTarget));
+      const hasPending = !!(typeof window !== 'undefined' && typeof window.PreviewIncremental?.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(previewTarget));
       const detached = previewFindMatches.length > 0 && previewTarget && !previewTarget.contains(previewFindMatches[0]);
       if (previewFindMatches.length === 0 || detached || hasPending) {
         searchMatches();
@@ -13714,7 +13730,7 @@
       findMatches = [];
       findSearchedText = null;
       if (typeof clearEditorFindHighlights === 'function') clearEditorFindHighlights();
-      if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.flushPendingMount === 'function') {
+      if (typeof window !== 'undefined' && typeof window.PreviewIncremental?.flushPendingMount === 'function') {
         window.PreviewIncremental.flushPendingMount(previewTarget);
       }
       try {
@@ -14457,7 +14473,7 @@
     };
     const found = lookup();
     if (found) return found;
-    if (typeof window !== 'undefined' && window.PreviewIncremental && typeof window.PreviewIncremental.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(pane)) {
+    if (typeof window !== 'undefined' && typeof window.PreviewIncremental?.hasPendingMount === 'function' && window.PreviewIncremental.hasPendingMount(pane)) {
       window.PreviewIncremental.flushPendingMount(pane);
       return lookup();
     }
@@ -14715,7 +14731,7 @@
     let content = typeof data.content === 'string' ? data.content : undefined;
     let encoding = data.encoding;
     let title = data.title || data.fileName;
-    if (content === undefined && window.backend && typeof window.backend.readFileByPath === 'function') {
+    if (content === undefined && typeof window.backend?.readFileByPath === 'function') {
       try {
         const res = await window.backend.readFileByPath(filePath);
         if (res && res.content !== undefined) {
@@ -14762,7 +14778,7 @@
           if (targetTab.id === activeTabId) {
             editorEl.value = targetTab.content;
             updateLineNumbers();
-            if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+            if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
           }
           saveSessionDebounced();
           return;
@@ -14785,7 +14801,7 @@
           selectTab(targetTab.id);
           editorEl.value = targetTab.content;
           updateLineNumbers();
-          if (window.FileAnchor && window.FileAnchor.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
+          if (window.FileAnchor?.scheduleMarks) window.FileAnchor.scheduleMarks(editorEl);
           saveSessionDebounced();
           setTimeout(() => {
             editorEl.scrollTop = editorEl.scrollHeight;
@@ -14802,7 +14818,7 @@
       }, 50);
     } else {
       let content = '';
-      if (window.backend && window.backend.readFileByPath) {
+      if (window.backend?.readFileByPath) {
         try {
           const res = await window.backend.readFileByPath(data.filePath);
           if (res && res.content !== undefined) {
@@ -15085,7 +15101,7 @@
       }
       const _settingsModal = getSettingsModal();
       if (_settingsModal && !_settingsModal.classList.contains('hidden')) {
-        if (window.SettingsCompact && typeof window.SettingsCompact.clearSearchIfActive === 'function' && window.SettingsCompact.clearSearchIfActive(document)) {
+        if (typeof window.SettingsCompact?.clearSearchIfActive === 'function' && window.SettingsCompact.clearSearchIfActive(document)) {
           e.preventDefault();
           return;
         }
@@ -15159,14 +15175,14 @@
     // Maximize / restore the window (no key by default)
     if (matchShortcut(e, config.shortcuts && config.shortcuts.toggleMaximize)) {
       e.preventDefault();
-      if (window.backend && window.backend.toggleMaximize) window.backend.toggleMaximize();
+      if (window.backend?.toggleMaximize) window.backend.toggleMaximize();
       return;
     }
 
     // Minimize Window
     if (matchShortcut(e, config.shortcuts && config.shortcuts.minimize)) {
       e.preventDefault();
-      if (window.backend && window.backend.minimizeWindow) {
+      if (window.backend?.minimizeWindow) {
         window.backend.minimizeWindow();
       }
       return;
@@ -15298,13 +15314,13 @@
               removeTab(tab.id, { discarded: true });
               await savePersistentSession();
             }
-            if (window.backend && window.backend.closeWindow) {
+            if (window.backend?.closeWindow) {
               window.backend.closeWindow();
             }
           });
           return;
         }
-        if (window.backend && window.backend.closeWindow) {
+        if (window.backend?.closeWindow) {
           window.backend.closeWindow();
         }
       } else if (activeTabId) {
@@ -15401,7 +15417,7 @@
       tabsSubmenuEl.addEventListener('mouseenter', () => clearTimeout(submenuCloseTimer));
       tabsSubmenuEl.addEventListener('mouseleave', () => hideTabsSubmenu(false));
     }
-    if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    if (typeof window.MenuA11y?.registerSubmenuHandlers === 'function') {
       window.MenuA11y.registerSubmenuHandlers({
         open: showTabsSubmenu,
         close: hideTabsSubmenu
@@ -15471,7 +15487,7 @@
         });
       });
     }
-    if (window.MenuA11y && typeof window.MenuA11y.registerSubmenuHandlers === 'function') {
+    if (typeof window.MenuA11y?.registerSubmenuHandlers === 'function') {
       window.MenuA11y.registerSubmenuHandlers('ctx-format', {
         open: showFormatSubmenu,
         close: hideFormatSubmenu
@@ -15530,7 +15546,7 @@
 
       submenu.appendChild(subItem);
     });
-    if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+    if (typeof window.MenuA11y?.syncMenu === 'function') {
       window.MenuA11y.syncMenu(submenu);
     }
   }
@@ -15547,7 +15563,7 @@
       ctxPreviewSide = document.getElementById('ctx-preview-side');
       ctxSaveAs = document.getElementById('ctx-save-as');
       deferredMenusHydrated = true;
-      if (window.ChromeLayout && typeof window.ChromeLayout.applyAll === 'function') {
+      if (typeof window.ChromeLayout?.applyAll === 'function') {
         window.ChromeLayout.applyAll(config, document);
       }
       bindDeferredMenuSubmenus();
@@ -15581,7 +15597,7 @@
   }
 
   function isAnyContextMenuOpen() {
-    if (window.MenuA11y && typeof window.MenuA11y.hasOpenMenu === 'function') {
+    if (typeof window.MenuA11y?.hasOpenMenu === 'function') {
       return window.MenuA11y.hasOpenMenu(document);
     }
     const sub = document.getElementById('ctx-tabs-submenu');
@@ -15617,7 +15633,7 @@
     menuEl.style.left = `${left}px`;
     menuEl.style.top = `${top}px`;
 
-    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+    if (typeof window.MenuA11y?.openMenu === 'function') {
       window.MenuA11y.openMenu(menuEl, {
         opener: openerEl !== undefined ? openerEl : document.activeElement
       });
@@ -15625,7 +15641,7 @@
   }
 
   function hideAllContextMenus(opts) {
-    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+    if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus(opts || {});
     } else {
       if (contextMenu) contextMenu.classList.add('hidden');
@@ -15667,7 +15683,7 @@
       ? `以下のターミナル出力を読み、要点を簡潔なMarkdown箇条書きで要約してください。\n- 結論と件数（成功/失敗/スキップ等）\n- エラーや警告がある場合は最優先でファイル名と原因を明記\n- 次のアクション（必要なら1〜2行）\n冗長なパス列挙や前置きは省き、ノートにそのまま貼れるMarkdownのみを出力してください。\n\n\`\`\`\n${clipped}\n\`\`\``
       : `Summarize the following terminal output as concise Markdown bullet points:\n- Outcome and counts (pass/fail/skip)\n- Prioritize any errors or warnings with exact file names and reasons\n- Next actions (1-2 lines if needed)\nOmit verbose path listings and preamble; output only clean Markdown.\n\n\`\`\`\n${clipped}\n\`\`\``;
 
-    if (window.backend && window.backend.queryLLMAsync) {
+    if (window.backend?.queryLLMAsync) {
       resolveRoutedTextModelAsync({
         inputText: clipped,
         instruction: 'summarize terminal output',
@@ -15828,7 +15844,7 @@
     forgetContextTabUnlessOnTab(resolvedTarget);
     syncTabsSubmenu();
     if (agentBridge) agentBridge.syncHarnessContextMenuItems();
-    if (window.ChromeLayout && typeof window.ChromeLayout.syncDividers === 'function') {
+    if (typeof window.ChromeLayout?.syncDividers === 'function') {
       window.ChromeLayout.syncDividers('context');
     }
     if (window.ChromeLayout && !window.ChromeLayout.hasVisibleItems('context')) {
@@ -15843,7 +15859,7 @@
     let x = e.clientX;
     let y = e.clientY;
     const opener = document.activeElement;
-    if (x === 0 && y === 0 && window.MenuA11y && typeof window.MenuA11y.computeAnchorPoint === 'function') {
+    if (x === 0 && y === 0 && typeof window.MenuA11y?.computeAnchorPoint === 'function') {
       const pt = window.MenuA11y.computeAnchorPoint(e.target || opener, { width: window.innerWidth, height: window.innerHeight });
       x = pt.x;
       y = pt.y;
@@ -15859,7 +15875,7 @@
     e.stopPropagation();
     lastKeyboardContextMenuAt = Date.now();
     const active = (document.activeElement && document.activeElement !== document.body) ? document.activeElement : (getActiveEditor() || editorEl);
-    const pt = (window.MenuA11y && typeof window.MenuA11y.computeAnchorPoint === 'function')
+    const pt = (typeof window.MenuA11y?.computeAnchorPoint === 'function')
       ? window.MenuA11y.computeAnchorPoint(active, { width: window.innerWidth, height: window.innerHeight })
       : { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
     openContextMenuForTarget(active, pt.x, pt.y, active);
@@ -16358,13 +16374,13 @@
   // Quick Capture exists only where the native popup does (Windows). Elsewhere the button is removed
   // rather than hidden, so the toolbar-layout logic (which toggles the hidden class itself) cannot bring it back.
   if (btnQuickCapture) {
-    if (window.backend && window.backend.openQuickCapture) {
+    if (window.backend?.openQuickCapture) {
       btnQuickCapture.onclick = () => { Promise.resolve(window.backend.openQuickCapture()).catch(() => {}); };
     } else {
       if (btnQuickCapture.parentNode) btnQuickCapture.parentNode.removeChild(btnQuickCapture);
     }
   }
-  if (window.VoiceInput && window.VoiceInput.onStateChange) {
+  if (window.VoiceInput?.onStateChange) {
     window.VoiceInput.onStateChange((recording) => {
       if (btnVoiceInput) btnVoiceInput.classList.toggle('active', !!recording);
     });
@@ -16497,7 +16513,7 @@
       else syncFloatingToastOffset();
     };
 
-    if (encodingPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (encodingPopover && typeof window.A11y?.bindPopover === 'function') {
       encodingPopController = window.A11y.bindPopover({
         trigger: statEncoding,
         popover: encodingPopover,
@@ -16622,7 +16638,7 @@
       else syncFloatingToastOffset();
     };
 
-    if (zoomPopover && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (zoomPopover && typeof window.A11y?.bindPopover === 'function') {
       zoomPopController = window.A11y.bindPopover({
         trigger: statZoom,
         popover: zoomPopover,
@@ -16731,7 +16747,7 @@
 
   function closeHeaderOverflowMenu(refocus) {
     if (!isHeaderOverflowOpen()) return;
-    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+    if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
     } else {
       headerOverflowMenu.classList.add('hidden');
@@ -16775,7 +16791,7 @@
 
     const rawTitle = appendOverflowToolIconAndLabel(item, srcBtn);
     if (o.includeShortcut) {
-      const shortcut = (window.ChromeLayout && typeof window.ChromeLayout.extractShortcut === 'function')
+      const shortcut = (typeof window.ChromeLayout?.extractShortcut === 'function')
         ? window.ChromeLayout.extractShortcut(rawTitle)
         : '';
       appendOverflowShortcutSpan(item, shortcut);
@@ -16797,7 +16813,7 @@
   }
 
   function openOverflowPopoverMenu(menuEl, openerEl, items) {
-    if (window.MenuA11y && typeof window.MenuA11y.openMenu === 'function') {
+    if (typeof window.MenuA11y?.openMenu === 'function') {
       window.MenuA11y.openMenu(menuEl, {
         doc: document,
         opener: openerEl,
@@ -16875,10 +16891,10 @@
 
   function populateHeaderOverflowMenu() {
     if (!headerOverflowMenu) return [];
-    const overflowedRaw = (window.ChromeLayout && typeof window.ChromeLayout.getOverflowedToolbarButtons === 'function')
+    const overflowedRaw = (typeof window.ChromeLayout?.getOverflowedToolbarButtons === 'function')
       ? window.ChromeLayout.getOverflowedToolbarButtons(document)
       : [];
-    const layoutHiddenRaw = (window.ChromeLayout && typeof window.ChromeLayout.getLayoutHiddenToolbarButtons === 'function')
+    const layoutHiddenRaw = (typeof window.ChromeLayout?.getLayoutHiddenToolbarButtons === 'function')
       ? window.ChromeLayout.getLayoutHiddenToolbarButtons(document)
       : [];
     const seenIds = new Set();
@@ -16969,7 +16985,7 @@
       } else {
         populateHeaderOverflowMenu();
         positionHeaderOverflowMenu();
-        if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+        if (typeof window.MenuA11y?.syncMenu === 'function') {
           window.MenuA11y.syncMenu(headerOverflowMenu, document);
         }
       }
@@ -17027,7 +17043,7 @@
     headerResizeObserver.observe(headerElForOverflow);
   }
   window.addEventListener('resize', scheduleHeaderOverflowRecompute, { passive: true });
-  if (window.ChromeLayout && typeof window.ChromeLayout.onToolbarLayoutChange === 'function') {
+  if (typeof window.ChromeLayout?.onToolbarLayoutChange === 'function') {
     window.ChromeLayout.onToolbarLayoutChange(scheduleHeaderOverflowRecompute);
   }
 
@@ -17049,7 +17065,7 @@
 
   function closeSecondaryOverflowMenu(refocus) {
     if (!isSecondaryOverflowOpen()) return;
-    if (window.MenuA11y && typeof window.MenuA11y.closeAllMenus === 'function') {
+    if (typeof window.MenuA11y?.closeAllMenus === 'function') {
       window.MenuA11y.closeAllMenus({ restoreFocus: !!refocus });
     } else {
       secondaryPaneOverflowMenu.classList.add('hidden');
@@ -17116,7 +17132,7 @@
         closeSecondaryOverflowMenu(false);
       } else {
         positionSecondaryOverflowMenu();
-        if (window.MenuA11y && typeof window.MenuA11y.syncMenu === 'function') {
+        if (typeof window.MenuA11y?.syncMenu === 'function') {
           window.MenuA11y.syncMenu(secondaryPaneOverflowMenu, document);
         }
       }
@@ -17487,7 +17503,7 @@
         }).catch(() => {});
       }
     };
-    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.bindPopover === 'function') {
+    if (typeof window !== 'undefined' && typeof window.A11y?.bindPopover === 'function') {
       const wasOpen = !statusOverflowMenu.classList.contains('hidden');
       statOverflowBtn.onclick = null;
       detachFallbackStatusOverflowResize();
@@ -17909,13 +17925,13 @@
     const statTasksBtnEl = g('stat-tasks');
     if (statTasksBtnEl) statTasksBtnEl.title = titleWithFixedShortcut(t('taskListTitle'), 'Alt+T');
 
-    if (window.A11y && typeof window.A11y.syncEditorExitHint === 'function') {
+    if (typeof window.A11y?.syncEditorExitHint === 'function') {
       window.A11y.syncEditorExitHint(document, formatShortcutForDisplay((config.shortcuts && config.shortcuts.focusChrome) || 'F6'));
     }
   }
 
   function stripShortcutFromLabel(text) {
-    return (window.ChromeLayout && typeof window.ChromeLayout.stripShortcut === 'function')
+    return (typeof window.ChromeLayout?.stripShortcut === 'function')
       ? window.ChromeLayout.stripShortcut(text)
       : String(text || '').replace(/\s*[(（][^()（）]*[)）]\s*$/, '').trim();
   }
@@ -18487,36 +18503,34 @@
   const hasSendToBackend = !!(window.backend && window.backend.isSendToShortcutInstalled);
 
   let openedConfigSnapshot = null;
-  function _setMod() { return deferredHost && deferredHost.m.settings; }
-  function refreshSendToStatus() { const m = _setMod(); return m ? m.refreshSendToStatus() : Promise.resolve(); }
-  function updateApiKeyPlaceholders() { const m = _setMod(); if (m) m.updateApiKeyPlaceholders(); }
-  function refreshGhostLocalUi(o) { const m = _setMod(); return m ? m.refreshGhostLocalUi(o) : Promise.resolve(); }
-  function refreshDecisionLocalUi(o) { const m = _setMod(); return m ? m.refreshDecisionLocalUi(o) : Promise.resolve(); }
-  async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod() ? _setMod().checkDiagramModelInstalled() : false; }
-  function refreshLiteLocalUi(o) { const m = _setMod(); return m ? m.refreshLiteLocalUi(o) : Promise.resolve(); }
-  function syncInlineDiagramToggleUi() { const m = _setMod(); if (m) m.syncInlineDiagramToggleUi(); }
-  function syncInlinePromptDiagramState() { const m = _setMod(); if (m) m.syncInlinePromptDiagramState(); }
-  function bindInlineDiagramListeners() { const m = _setMod(); if (m) m.bindInlineDiagramListeners(); }
-  function setInlineDiagramInstallUi(o) { const m = _setMod(); if (m) m.setInlineDiagramInstallUi(o); }
-  function refreshDiagramLocalUi() { const m = _setMod(); return m ? m.refreshDiagramLocalUi() : Promise.resolve(); }
+  function _setMod() { return deferredHost?.m.settings; }
+  function refreshSendToStatus() { return _setMod()?.refreshSendToStatus() ?? Promise.resolve(); }
+  function updateApiKeyPlaceholders() { _setMod()?.updateApiKeyPlaceholders(); }
+  function refreshGhostLocalUi(o) { return _setMod()?.refreshGhostLocalUi(o) ?? Promise.resolve(); }
+  function refreshDecisionLocalUi(o) { return _setMod()?.refreshDecisionLocalUi(o) ?? Promise.resolve(); }
+  async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod()?.checkDiagramModelInstalled() ?? false; }
+  function refreshLiteLocalUi(o) { return _setMod()?.refreshLiteLocalUi(o) ?? Promise.resolve(); }
+  function syncInlineDiagramToggleUi() { _setMod()?.syncInlineDiagramToggleUi(); }
+  function syncInlinePromptDiagramState() { _setMod()?.syncInlinePromptDiagramState(); }
+  function bindInlineDiagramListeners() { _setMod()?.bindInlineDiagramListeners(); }
+  function setInlineDiagramInstallUi(o) { _setMod()?.setInlineDiagramInstallUi(o); }
+  function refreshDiagramLocalUi() { return _setMod()?.refreshDiagramLocalUi() ?? Promise.resolve(); }
   async function openSettings(initialTab, options) {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openSettings(initialTab, options);
+    if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
+    return deferredHost?.m.settings?.openSettings(initialTab, options);
   }
-  function isPiiDictionaryDirty() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isPiiDictionaryDirty()); }
-  function syncPiiMaskSettingsUi() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.syncPiiMaskSettingsUi(); }
+  function isPiiDictionaryDirty() { return !!_setMod()?.isPiiDictionaryDirty(); }
+  function syncPiiMaskSettingsUi() { _setMod()?.syncPiiMaskSettingsUi(); }
   async function refreshPiiFilterLocalUi() {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.refreshPiiFilterLocalUi();
+    if (!_setMod()) await ensureDeferredBootScripts();
+    return _setMod()?.refreshPiiFilterLocalUi();
   }
-  function cancelSettings() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.cancelSettings(); }
-  function renderProviderDetectLine() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.renderProviderDetectLine(); }
-  const TEXT_PROVIDER_PRESETS = new Proxy({}, {
-    get(_t, k) { return deferredHost && deferredHost.m.settings && deferredHost.m.settings.TEXT_PROVIDER_PRESETS ? deferredHost.m.settings.TEXT_PROVIDER_PRESETS[k] : undefined; }
-  });
-  function syncTextProviderSelect() { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.syncTextProviderSelect(); }
-  function showAppearanceControls(ap) { if (deferredHost && deferredHost.m.settings) deferredHost.m.settings.showAppearanceControls(ap); }
-  function isAppearanceDirty() { return !!(deferredHost && deferredHost.m.settings && deferredHost.m.settings.isAppearanceDirty()); }
+  function cancelSettings() { _setMod()?.cancelSettings(); }
+  function renderProviderDetectLine() { _setMod()?.renderProviderDetectLine(); }
+  const TEXT_PROVIDER_PRESETS = new Proxy({}, { get: (_t, k) => _setMod()?.TEXT_PROVIDER_PRESETS?.[k] });
+  function syncTextProviderSelect() { _setMod()?.syncTextProviderSelect(); }
+  function showAppearanceControls(ap) { _setMod()?.showAppearanceControls(ap); }
+  function isAppearanceDirty() { return !!_setMod()?.isAppearanceDirty(); }
   function quickCaptureShortcutOf(shortcuts) {
     const v = shortcuts && shortcuts.quickCapture;
     return typeof v === 'string' ? v : (DEFAULT_SHORTCUTS.quickCapture || '');
@@ -18687,7 +18701,7 @@
       if (window.SecretStrip) window.SecretStrip.saveLocalCopy(localStorage, config);
     } catch (e) {}
 
-    if (window.backend && window.backend.saveConfig) {
+    if (window.backend?.saveConfig) {
       // The keys are not in the local copy any more: when config.json could not be read at start-up, this page
       // does not have them, and writing the config now would blank them in the file. Nothing is saved until the
       // page is reloaded with a readable config.json.
@@ -18803,7 +18817,7 @@
   // Resolves to true / false: config.json exists / does not (first_run.js needs a definite false), or null when that could not be told.
   async function syncBackendConfig() {
     let configFileFound = null;
-    if (window.backend && window.backend.getConfig) {
+    if (window.backend?.getConfig) {
       try {
         const pendingCfg = window.backend.__preloadedConfig;
         window.backend.__preloadedConfig = null;
@@ -19242,8 +19256,8 @@
     cancelPendingSessionSaveTimer();
     if (!skipLocalCache) writeLocalSessionCache();
 
-    const hasSync = !!(window.backend && typeof window.backend.saveSessionDeltaSync === 'function');
-    const hasAsync = !!(window.backend && typeof window.backend.saveSessionDelta === 'function');
+    const hasSync = !!(typeof window.backend?.saveSessionDeltaSync === 'function');
+    const hasAsync = !!(typeof window.backend?.saveSessionDelta === 'function');
     if (!hasSync && !hasAsync) return;
 
     const { delta, sentBufferRevs, removeBuffers } = buildSessionDeltaPayload();
@@ -19386,10 +19400,10 @@
 
   function restoreSessionFromData(sessionData) {
     if (sessionData && typeof sessionData === 'object') {
-      closedTabs = (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function')
+      closedTabs = (typeof window.TabStrip?.normalizeClosedTabs === 'function')
         ? window.TabStrip.normalizeClosedTabs(sessionData.closedTabs)
         : [];
-      recentFiles = (window.TabStrip && typeof window.TabStrip.normalizeRecentFiles === 'function')
+      recentFiles = (typeof window.TabStrip?.normalizeRecentFiles === 'function')
         ? window.TabStrip.normalizeRecentFiles(sessionData.recentFiles)
         : [];
     }
@@ -19704,7 +19718,7 @@
     // out (the request itself cannot be aborted on the Go side), and no note is made.
     const batch = { canceled: false, ids: new Set() };
     const taskId = genReqId('dropbatch_');
-    if (window.TaskManager && window.TaskManager.addTask) {
+    if (window.TaskManager?.addTask) {
       window.TaskManager.addTask({
         id: taskId,
         type: 'llm',
@@ -19721,7 +19735,7 @@
         }
       });
     }
-    const endTask = (status) => { if (window.TaskManager && window.TaskManager.updateTask) window.TaskManager.updateTask(taskId, { status: status }); };
+    const endTask = (status) => { if (window.TaskManager?.updateTask) window.TaskManager.updateTask(taskId, { status: status }); };
 
     // A few at a time, each worker taking the next file; the results keep the order of the drop.
     const results = new Array(readable.length);
@@ -19786,7 +19800,7 @@
     e.stopPropagation();
 
     // Ask the WebView2 host for the real disk paths synchronously before any await yields the drop event.
-    const hostPathsPromise = (!editor && dropped.length > 0 && window.backend && typeof window.backend.resolveDroppedFilePaths === 'function')
+    const hostPathsPromise = (!editor && dropped.length > 0 && typeof window.backend?.resolveDroppedFilePaths === 'function')
       ? window.backend.resolveDroppedFilePaths(dropped).catch(() => [])
       : null;
 
@@ -20095,7 +20109,7 @@
       window.__earlyPendingVoice = false;
       triggerVoiceToggle();
     }
-    if (window.backend && typeof window.backend.onEvent === 'function') {
+    if (typeof window.backend?.onEvent === 'function') {
       window.backend.onEvent('startup:early_input', (payload) => {
         if (!payload) return;
         if (payload.newTab) createTab();
@@ -20171,7 +20185,7 @@
       // file is still a normal start, it only adds a tab.
       const startupFilePromise = (window.backend && window.backend.getStartupFile) ? Promise.resolve().then(() => window.backend.getStartupFile()) : null;
       const sessionPromise = (config.general.restoreSession !== false && window.backend && window.backend.getSession) ? Promise.resolve().then(() => window.backend.getSession()) : null;
-      if (window.backend && window.backend.getConfig) {
+      if (window.backend?.getConfig) {
         window.backend.__preloadedConfig = Promise.resolve().then(() => window.backend.getConfig());
         window.backend.__preloadedConfig.catch(() => {});
       }
@@ -20201,10 +20215,10 @@
               const backendData = typeof backendSessionRaw === 'string' ? JSON.parse(backendSessionRaw) : backendSessionRaw;
               if (backendSessionRaw !== lastRestoredSessionRaw) {
                 if (backendData && typeof backendData === 'object') {
-                  if (window.TabStrip && typeof window.TabStrip.normalizeClosedTabs === 'function') {
+                  if (typeof window.TabStrip?.normalizeClosedTabs === 'function') {
                     closedTabs = window.TabStrip.normalizeClosedTabs(backendData.closedTabs);
                   }
-                  if (window.TabStrip && typeof window.TabStrip.normalizeRecentFiles === 'function') {
+                  if (typeof window.TabStrip?.normalizeRecentFiles === 'function') {
                     recentFiles = window.TabStrip.normalizeRecentFiles(backendData.recentFiles);
                   }
                 }
@@ -20313,7 +20327,7 @@
     const banner = g('voice-inline-banner');
     if (!banner) return;
     voiceBannerWired = true;
-    voiceBannerA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+    voiceBannerA11y = (typeof window.A11y?.bindRecoverySurface === 'function')
       ? window.A11y.bindRecoverySurface(banner, {
           isOpen: () => !banner.classList.contains('hidden'),
           onClose: () => hideVoiceBanner()
@@ -20389,7 +20403,7 @@
       voiceBannerA11y.handoffFocus([btnInstallLocal, btnCheckAudio, btnSettings, btnClose]);
     }
     const announceText = [o.text, o.meta].filter(Boolean).join(' ').trim();
-    if (announceText && window.A11y && typeof window.A11y.announce === 'function') {
+    if (announceText && typeof window.A11y?.announce === 'function') {
       window.A11y.announce(announceText, isErr ? 'assertive' : 'polite');
     }
   }
@@ -20467,7 +20481,7 @@
       if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') {
         voiceRecoveryBarA11y.destroy();
       }
-      voiceRecoveryBarA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+      voiceRecoveryBarA11y = (typeof window.A11y?.bindRecoverySurface === 'function')
         ? window.A11y.bindRecoverySurface(bar, {
             isOpen: () => !bar.classList.contains('hidden'),
             onClose: hideBar
@@ -20675,32 +20689,32 @@
     return !(config && config.general && config.general.checkUpdates === false);
   }
   function checkForAppUpdates() {
-    if (deferredHost && deferredHost.m.settings) return deferredHost.m.settings.checkForAppUpdates();
-    return ensureDeferredBootScripts().then(() => deferredHost && deferredHost.m.settings && deferredHost.m.settings.checkForAppUpdates());
+    const m = _setMod();
+    return m ? m.checkForAppUpdates() : ensureDeferredBootScripts().then(() => _setMod()?.checkForAppUpdates());
   }
   async function openAboutDialog() {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openAboutDialog();
+    if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
+    return deferredHost?.m.settings?.openAboutDialog();
   }
   async function openHelpMenu() {
-    if (!deferredHost || !deferredHost.m.settings) await ensureDeferredBootScripts();
-    return deferredHost && deferredHost.m.settings && deferredHost.m.settings.openHelpMenu();
+    if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
+    return deferredHost?.m.settings?.openHelpMenu();
   }
   if (btnHelp) btnHelp.onclick = () => { openHelpMenu(); };
   // Text in the editor has LF line endings (a textarea hands back LF whatever it was given).
   const lfText = function (text) {
     if (typeof window !== 'undefined' && window.SykiRpcBridge) return window.SykiRpcBridge.lfText(text);
-    return String(text == null ? '' : text).replace(/\r\n?/g, '\n');
+    return String(text ?? '').replace(/\r\n?/g, '\n');
   };
 
   function writeTabText(tab, text, mode, range) {
-    if (deferredHost && deferredHost.m.rpc) return deferredHost.m.rpc.writeTabText(tab, text, mode, range);
-    return ensureDeferredBootScripts().then(() => deferredHost && deferredHost.m.rpc && deferredHost.m.rpc.writeTabText(tab, text, mode, range));
+    const m = deferredHost?.m.rpc;
+    return m ? m.writeTabText(tab, text, mode, range) : ensureDeferredBootScripts().then(() => deferredHost?.m.rpc?.writeTabText(tab, text, mode, range));
   }
   // Path comparison for "is this file already open": separators are not told apart, and a Windows path (drive letter or UNC)
   // is compared without regard to case.
   function pathKey(p) {
-    if (window.SykiPlatform && typeof window.SykiPlatform.normalizePathKey === 'function') {
+    if (typeof window.SykiPlatform?.normalizePathKey === 'function') {
       return window.SykiPlatform.normalizePathKey(p);
     }
     return String(p || '').replace(/\\/g, '/').replace(/\/+$/, '');
@@ -21118,38 +21132,23 @@
 
   function installSykiRpcStub() {
     if (typeof window === 'undefined') return;
-    if (!window.__sykiRPC) {
-      window.__sykiRPC = new Proxy({}, {
-        get(_target, prop) {
-          if (prop === '__isSykiRpcStub') return true;
+    const install = (key, flag) => {
+      if (window[key]) return;
+      window[key] = new Proxy({}, {
+        get(_t, prop) {
+          if (prop === flag) return true;
           if (prop === 'then' || typeof prop === 'symbol') return undefined;
-          return async function (...args) {
+          return async (...args) => {
             await ensureDeferredBootScripts();
-            const rpc = window.__sykiRPC;
-            if (!rpc || rpc.__isSykiRpcStub || typeof rpc[prop] !== 'function') {
-              throw new Error('__sykiRPC.' + String(prop) + ' is not available');
-            }
+            const rpc = window[key];
+            if (!rpc || rpc[flag] || typeof rpc[prop] !== 'function') throw new Error(`${key}.${String(prop)} is not available`);
             return await rpc[prop](...args);
           };
         }
       });
-    }
-    if (!window.__sykiPtyLoopRPC) {
-      window.__sykiPtyLoopRPC = new Proxy({}, {
-        get(_target, prop) {
-          if (prop === '__isSykiPtyLoopStub') return true;
-          if (prop === 'then' || typeof prop === 'symbol') return undefined;
-          return async function (...args) {
-            await ensureDeferredBootScripts();
-            const rpc = window.__sykiPtyLoopRPC;
-            if (!rpc || rpc.__isSykiPtyLoopStub || typeof rpc[prop] !== 'function') {
-              throw new Error('__sykiPtyLoopRPC.' + String(prop) + ' is not available');
-            }
-            return await rpc[prop](...args);
-          };
-        }
-      });
-    }
+    };
+    install('__sykiRPC', '__isSykiRpcStub');
+    install('__sykiPtyLoopRPC', '__isSykiPtyLoopStub');
   }
   installSykiRpcStub();
 
@@ -21258,7 +21257,7 @@
   let pluginPlatformState = null;
 
   function loadPluginPlatformScripts() {
-    if (window.SykiBootstrap && typeof window.SykiBootstrap.createSykiPlatform === 'function') {
+    if (typeof window.SykiBootstrap?.createSykiPlatform === 'function') {
       return Promise.resolve();
     }
     const scripts = [
@@ -21622,7 +21621,7 @@
       };
 
       const filterAllowedPluginPermissions = (perms) => {
-        if (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.filterAllowedPermissions === 'function') {
+        if (typeof window.SykiPluginRuntime?.filterAllowedPermissions === 'function') {
           return window.SykiPluginRuntime.filterAllowedPermissions(perms);
         }
         const allowedExact = new Set(['llm', 'decision', 'voice', 'meeting', 'vision', 'image', 'semantic', 'pty']);
@@ -21637,7 +21636,7 @@
       };
 
       deps.pluginManager = {
-        breaker: (window.SykiPluginRuntime && typeof window.SykiPluginRuntime.createCircuitBreaker === 'function')
+        breaker: (typeof window.SykiPluginRuntime?.createCircuitBreaker === 'function')
           ? window.SykiPluginRuntime.createCircuitBreaker(typeof localStorage !== 'undefined' ? localStorage : null)
           : undefined,
         async policyCheck(entry) {
@@ -21821,7 +21820,7 @@
   }
 
   function hasA11yAnnounce() {
-    return !!(typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function');
+    return !!(typeof window !== 'undefined' && typeof window.A11y?.announce === 'function');
   }
 
   function announcePluginsHub(message, politeness) {
@@ -21970,7 +21969,7 @@
   async function approveAndReloadPlugin(pluginId, sha256, requestedPermissions) {
     const id = String(pluginId);
     const perms = Array.isArray(requestedPermissions) ? requestedPermissions : [];
-    if (window.backend && typeof window.backend.approvePlugin === 'function') {
+    if (typeof window.backend?.approvePlugin === 'function') {
       await window.backend.approvePlugin(id, String(sha256 || ''), perms);
     }
     const { platform } = await ensurePluginPlatform();
@@ -21988,7 +21987,7 @@
 
   async function revokeAndUnloadPlugin(pluginId) {
     const id = String(pluginId);
-    if (window.backend && typeof window.backend.revokePlugin === 'function') {
+    if (typeof window.backend?.revokePlugin === 'function') {
       await window.backend.revokePlugin(id);
     }
     const { platform } = await ensurePluginPlatform();
@@ -22003,7 +22002,7 @@
     const id = String(pluginId);
     const next = Boolean(enabled);
     let ok = true;
-    if (window.backend && typeof window.backend.setPluginDevMode === 'function') {
+    if (typeof window.backend?.setPluginDevMode === 'function') {
       ok = Boolean(await window.backend.setPluginDevMode(id, next));
     }
     if (ok && pluginPlatformState && pluginPlatformState.platform && pluginPlatformState.platform.pluginManager) {
@@ -22112,7 +22111,7 @@
     const openBtn = document.getElementById('btn-plugins-open-folder');
     const rescanBtn = document.getElementById('btn-plugins-rescan');
     if (openBtn) {
-      const canOpenFolder = !!(window.backend && typeof window.backend.openPluginsFolder === 'function');
+      const canOpenFolder = !!(typeof window.backend?.openPluginsFolder === 'function');
       openBtn.classList.toggle('hidden', !canOpenFolder);
       openBtn.disabled = !canOpenFolder;
       openBtn.setAttribute('aria-label', t('pluginBtnOpenFolder'));
@@ -22159,7 +22158,7 @@
     }
     setPluginsHubError('', { announce: false });
     try {
-      const discovered = (window.backend && typeof window.backend.listPlugins === 'function')
+      const discovered = (typeof window.backend?.listPlugins === 'function')
         ? await window.backend.listPlugins()
         : [];
       const entries = Array.isArray(discovered) ? discovered : [];
@@ -22982,7 +22981,7 @@
     const saveFn = (snapshot) => {
       try { Promise.resolve(window.backend.saveQcThemeCache(JSON.stringify(snapshot))).catch(() => {}); } catch (_) {}
     };
-    if (window.ExtThemeSync && typeof window.ExtThemeSync.syncQcThemeIfNeeded === 'function') {
+    if (typeof window.ExtThemeSync?.syncQcThemeIfNeeded === 'function') {
       window.ExtThemeSync.syncQcThemeIfNeeded(window, saveFn);
       return;
     }
@@ -23009,7 +23008,7 @@
   if (window.__sykiPreload && window.__sykiPreload.ext && window.__sykiPreload.ext.hasUserCss && !window.__sykiPreload.ext.safeMode) {
     setTimeout(syncQcThemeCacheIfNeeded, BOOT_POLICY.deferredScriptDelayMs + 50);
   }
-  if (window.FileAnchor && typeof window.FileAnchor.init === 'function') {
+  if (typeof window.FileAnchor?.init === 'function') {
     window.FileAnchor.init();
   }
   scheduleDeferredBootScripts();
