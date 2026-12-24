@@ -823,6 +823,10 @@ const SD = require('./syki_diagram.js');
   const llmSrc = fs.readFileSync(path.join(__dirname, 'deferred_llm_bars.js'), 'utf8');
   assert.match(llmSrc, /wantsSykiDiagram\s*&&\s*(?:S\.)?diagramModelInstalled\s*===\s*true/);
   assert.match(appSrc, /(?:S\.)?diagramModelInstalled\s*===\s*true\s*&&\s*saveSykiDiagramCb\.checked\s*&&\s*!saveSykiDiagramCb\.disabled/);
+  assert.equal(typeof SD.DEGRAM_MERMAID_SYSTEM_PROMPT, 'string');
+  assert.ok(SD.DEGRAM_MERMAID_SYSTEM_PROMPT.includes('Mermaid 11 diagram'), 'DEGRAM_MERMAID_SYSTEM_PROMPT must be exported from lazy syki_diagram.js');
+  const mainAppSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
+  assert.match(mainAppSrc, /window\.SykiDiagram\s*&&\s*window\.SykiDiagram\.DEGRAM_MERMAID_SYSTEM_PROMPT/);
 
   console.log('syki_diagram tests passed');
 })().catch((err) => {
