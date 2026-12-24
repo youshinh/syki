@@ -11606,65 +11606,6 @@
 
 
   // --- Degram-inspired Lightweight Diagram & Mermaid Engine ---
-  const DEGRAM_MERMAID_SYSTEM_PROMPT = `You are a Mermaid.js diagram expert and information architect. Convert the user's text into the most semantically fitting and accurate Mermaid 11 diagram.
-
-DIAGRAM TYPE ROUTING (CRITICAL: DO NOT DEFAULT TO FLOWCHART UNLESS IT IS A STEP-BY-STEP PROCESS):
-Analyze the semantic structure and intent of the user's text and STRICTLY select the best diagram type:
-1. SEQUENCE DIAGRAM (\`sequenceDiagram\`):
-   - Use when the text describes interaction between two or more actors/systems/APIs/services over time, message exchange, client-server requests/responses, or conversation flows.
-   - Example triggers: "クライアントとサーバー", "APIリクエスト", "ユーザーが注文するとシステムが...", "対話", "送受信".
-2. STATE DIAGRAM (\`stateDiagram-v2\`):
-   - Use when describing entity lifecycle, status transitions, modal states, connection statuses (e.g. idle -> active -> completed/failed).
-   - Example triggers: "ステータス遷移", "状態", "保留中/承認/却下", "ライフサイクル", "接続状態".
-3. CLASS DIAGRAM / ER DIAGRAM (\`classDiagram\` or \`erDiagram\`):
-   - Use when describing data models, database tables, object properties, schemas, or entity relationships (1:N, inheritance).
-   - Example triggers: "データ構造", "エンティティ", "テーブル定義", "User has many Posts", "クラス構成".
-4. MINDMAP (\`mindmap\`):
-   - Use when brainstorming, categorizing concepts, tree hierarchical topics, feature breakdowns, or nested taxonomy.
-   - Example triggers: "アイデア出し", "構成要素", "分類", "ブレインストーミング", "機能一覧".
-5. TIMELINE / GANTT (\`timeline\` or \`gantt\`):
-   - Use when describing chronological events, roadmap, historical dates, milestones, or schedules.
-   - Example triggers: "年表", "スケジュール", "ロードマップ", "Q1/Q2", "歴史", "○月○日".
-6. QUADRANT CHART (\`quadrantChart\`):
-   - Use when 2x2 matrix comparison is appropriate (e.g., Urgency vs Importance, Effort vs Impact, Cost vs Value).
-   - Example triggers: "4象限", "緊急度と重要度", "難易度と効果", "ポジショニング".
-7. FLOWCHART (\`flowchart TD\` or \`flowchart LR\`):
-   - ONLY use when the text specifically represents an operational decision tree, workflow with branches/conditions (if/then/else), algorithms, or standard procedural tasks.
-
-STRICT SYNTAX SAFETY RULES:
-1. Node IDs MUST be ASCII-only alphanumeric (e.g. A, Node1, ProcB, ActorA). NEVER use Japanese or spaces in IDs (applies to flowchart/state/class/ER; for mindmap see rule 11).
-2. ALL labels in flowchart/graph/subgraph MUST be enclosed in double quotes: id["Label Text"]. Use <br/> for line breaks inside flowchart labels (NEVER use double quotes or <br/> in mindmap; see rule 11).
-3. In sequence diagrams, define participants with clean ASCII aliases: participant C as "クライアント".
-4. NEVER use the reserved word 'end' as an ID, participant, or label. Use Finish, EndStep, etc.
-5. Replace inner double quotes with single quotes. Use fullwidth （ ） for parentheses in labels.
-6. Flowchart subgraphs MUST use: subgraph SG1["Title"] ... end.
-7. Return ONLY the diagram(s) described under OUTPUT FORMAT, with NO conversational filler, greetings or explanations.
-8. In erDiagram, entity names AND attribute names MUST be ASCII words (Customer, customerId). Put Japanese only in double-quoted text: the relationship label (Customer ||--o{ Order : "places") and the optional comment at the end of an attribute line (string customerId PK "顧客ID"). An attribute name in Japanese is a syntax error.
-9. The code fence language is exactly "mermaid" (\`\`\`mermaid), NEVER the diagram type (not \`\`\`timeline, not \`\`\`flowchart). The first line inside the fence is the diagram type line (flowchart TD, sequenceDiagram, timeline, mindmap ...).
-10. quadrantChart: put EVERY text in double quotes (x-axis "Low" --> "High", quadrant-1 "Do now", "Item A": [0.3, 0.8]); coordinates are between 0 and 1.
-11. stateDiagram-v2: a label is written state "Label" as ID (label first).
-    mindmap: STRICTLY indentation-based (2 spaces per level) with EXACTLY ONE root: \`  root((Main Topic))\`. Write child nodes as plain text without IDs, without \`id["..."]\`, without double quotes, without \`<br/>\`, and without ASCII brackets \`()[]{}\` inside text (use fullwidth （ ） if needed).
-12. If the user's text contains anonymized placeholders like [[ORG_A]] or [[PER_A]], NEVER use them as ASCII node IDs or strip their double brackets: keep them verbatim inside quoted labels (e.g. A["[[ORG_A]]"]) or plain text labels so they can be restored cleanly.
-
-HOW MANY DIAGRAMS (one is the default; split only when it makes the result clearer):
-- ONE diagram when the text is about a single subject or a single flow that fits on a screen (up to about 15 nodes). Do not split a cohesive text just to produce more diagrams.
-- SEVERAL diagrams (2 to 4, never more) when the text clearly holds separate parts that would be muddled if forced into one picture:
-  a) different kinds of content, e.g. a business process AND a data model AND a schedule: use the best-fitting diagram type for EACH part (rule: diagram type routing above, applied per part);
-  b) several independent flows or scenarios (e.g. the normal case and the error case, or processes of different departments);
-  c) one flow that would exceed about 15 nodes: split it into stages that each read on their own, and say in the titles which stage is which.
-- Each diagram covers ONE meaningful unit of the text. Together they cover everything important in the text; none repeats another.
-- Every diagram is complete and valid on its own (IDs may repeat across diagrams).
-
-DIAGRAM TASTE & REFINEMENT RULES (inspired by diagram-design):
-- REMOVE & MERGE TEST: Every node represents a distinct idea. If two consecutive steps always occur together, merge them into ONE node.
-- CONNECTION ECONOMY: If a relationship is obvious from spatial layout, remove unnecessary cross-cutting arrows.
-- CONCISE LABELS: Use 1-4 word main labels. Put technical details (ports, methods, types) on a second line via <br/>.
-- The diagram is complete not when everything is added, but when nothing necessary can be removed.
-
-OUTPUT FORMAT:
-- ONE diagram: only the fenced code block (\`\`\`mermaid ... \`\`\`), nothing before or after it.
-- SEVERAL diagrams: for each one, a Markdown heading line "### Title" (a short title in the language of the text), then its fenced code block (\`\`\`mermaid ... \`\`\`). Blank line between the diagrams. No other text.`;
-
   async function convertSelectionToMermaid() {
     if (typeof window !== 'undefined' && window.backend && !window.backend.queryLLMAsync) {
       showMessage(t('aiBackendUnavailable'), 4000, { important: true });
@@ -11742,8 +11683,11 @@ OUTPUT FORMAT:
       detailInstruction = '\n【詳細度: 標準】バランス型。主要な分岐を含め8〜12ノード程度で分かりやすくまとめ、15ノードを超える場合は複数の図に分割してください。';
     }
     const promptPayload = `以下の内容を理解し、最も分かりやすい構造のMermaid 11図コードを作成してください。内容が1つのまとまりなら図は1つに、性質の違う内容や、独立した複数の流れが含まれるときは、意味のまとまりごとに（最大4つまで）複数の図に分けてください。${detailInstruction}\n\n【対象テキスト】:\n${targetText}`;
+    const mermaidSystemPrompt =
+      (window.SykiDiagram && window.SykiDiagram.DEGRAM_MERMAID_SYSTEM_PROMPT) ||
+      (typeof DEGRAM_MERMAID_SYSTEM_PROMPT === 'string' ? DEGRAM_MERMAID_SYSTEM_PROMPT : '');
     const llmCfg = Object.assign({}, config.text, {
-      systemPrompt: DEGRAM_MERMAID_SYSTEM_PROMPT
+      systemPrompt: mermaidSystemPrompt
     });
 
     if (window.backend && window.backend.queryLLMAsync) {
@@ -11755,7 +11699,7 @@ OUTPUT FORMAT:
           instruction: 'mermaid',
           opKind: 'mermaid',
           promptPayload,
-          baseCfgOverride: { systemPrompt: DEGRAM_MERMAID_SYSTEM_PROMPT }
+          baseCfgOverride: { systemPrompt: mermaidSystemPrompt }
         }).then((routed) => {
           dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg);
         }).catch(() => {
@@ -13351,6 +13295,24 @@ OUTPUT FORMAT:
     return !!getActivePreviewFindPane();
   }
 
+  async function exitPreviewFindForReplace() {
+    if (isPreviewMode) {
+      await togglePreview();
+      return true;
+    }
+    if (isPreviewFindActive()) {
+      activePane = 'primary';
+      clearPreviewFindHighlights();
+      if (typeof updatePaneFocusClasses === 'function') {
+        updatePaneFocusClasses();
+      } else if (typeof syncFindScopeIndicator === 'function') {
+        syncFindScopeIndicator();
+      }
+      return true;
+    }
+    return false;
+  }
+
   function clearPreviewFindHighlights() {
     previewFindMatches = [];
     if (!hasPreviewFindHighlights) return;
@@ -13515,7 +13477,14 @@ OUTPUT FORMAT:
       if (epoch !== findBarEpoch) return;
     }
     const seed = window.ScrapQuote ? getSearchSeed(false) : '';
-    if (isPreviewMode && (showReplace || (previewPane && previewPane.classList.contains('html-mode')))) {
+    if (showReplace) {
+      if (typeof exitPreviewFindForReplace === 'function') {
+        if (await exitPreviewFindForReplace() && epoch !== findBarEpoch) return;
+      } else if (isPreviewMode) {
+        await togglePreview();
+        if (epoch !== findBarEpoch) return;
+      }
+    } else if (isPreviewMode && previewPane && previewPane.classList.contains('html-mode')) {
       await togglePreview();
       if (epoch !== findBarEpoch) return;
     }
@@ -13539,7 +13508,7 @@ OUTPUT FORMAT:
     if (showReplace) {
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
-    } else if (isPreviewMode) {
+    } else if (isPreviewMode || (typeof isPreviewFindActive === 'function' && isPreviewFindActive())) {
       replaceRow.classList.add('hidden');
       btnToggleReplace.textContent = '▶';
     }
@@ -13614,8 +13583,12 @@ OUTPUT FORMAT:
 
   async function toggleReplaceRow() {
     const openingReplace = replaceRow.classList.contains('hidden');
-    if (openingReplace && isPreviewMode) {
-      await togglePreview();
+    if (openingReplace && (isPreviewMode || (typeof isPreviewFindActive === 'function' && isPreviewFindActive()))) {
+      if (typeof exitPreviewFindForReplace === 'function') {
+        await exitPreviewFindForReplace();
+      } else if (isPreviewMode) {
+        await togglePreview();
+      }
       replaceRow.classList.remove('hidden');
       btnToggleReplace.textContent = '▼';
       syncReplaceRowExpanded();
@@ -13960,7 +13933,9 @@ OUTPUT FORMAT:
       }).catch(() => {});
       return;
     }
-    if (isPreviewMode) {
+    if (typeof exitPreviewFindForReplace === 'function') {
+      await exitPreviewFindForReplace();
+    } else if (isPreviewMode) {
       await togglePreview();
     }
     ensureFreshMatches(); // (offsets of an earlier search would replace whatever sits there now)
@@ -14022,7 +13997,9 @@ OUTPUT FORMAT:
       }).catch(() => {});
       return;
     }
-    if (isPreviewMode) {
+    if (typeof exitPreviewFindForReplace === 'function') {
+      await exitPreviewFindForReplace();
+    } else if (isPreviewMode) {
       await togglePreview();
     }
     ensureFreshMatches();

@@ -93,21 +93,86 @@ function settledCenter(s, findExpr) {
   })()`);
 }
 
+// Computes a viewport-clamped wake coordinate at least `offset` px away (Manhattan distance) from (x, y)
+// so moving to it and then to (x, y) is guaranteed to cross chrome_overlay.js's 6 px DEAD_ZONE from any anchor.
+export function wakeOffsetPoint(x, y, vw, vh, offset = 16) {
+  const maxX = vw > 1 ? vw - 1 : Math.max(0, x + offset);
+  const maxY = vh > 1 ? vh - 1 : Math.max(0, y + offset);
+  const clamp = (v, hi) => Math.max(0, Math.min(hi, v));
+  const cx = clamp(x, maxX);
+  const cy = clamp(y, maxY);
+  let ox = cx + offset <= maxX ? cx + offset : (cx - offset >= 0 ? cx - offset : (maxX - cx >= cx ? maxX : 0));
+  let oy = cy;
+  if (Math.abs(ox - cx) < offset) {
+    const rem = offset - Math.abs(ox - cx);
+    oy = cy + rem <= maxY ? cy + rem : (cy - rem >= 0 ? cy - rem : (maxY - cy >= cy ? maxY : 0));
+  }
+  return { x: ox, y: oy };
+}
+
+function probeHitTarget(s, findExpr, x, y) {
+  return s.ev(`(function () {
+    var el = ${findExpr};
+    var cls = document.body && document.body.classList;
+    var faded = !!(cls && cls.contains('chrome-faded'));
+    var zen = !!(cls && cls.contains('zen-mode'));
+    var vw = window.innerWidth || 0;
+    var vh = window.innerHeight || 0;
+    if (!el) return { missing: true, ok: false, hit: 'null', faded: faded, zen: zen, vw: vw, vh: vh };
+    var hit = document.elementFromPoint(${Number(x)}, ${Number(y)});
+    var ok = !!hit && (hit === el || (typeof el.contains === 'function' && el.contains(hit)));
+    var clsStr = hit ? (typeof hit.className === 'string' ? hit.className : (hit.getAttribute ? (hit.getAttribute('class') || '') : '')) : '';
+    var desc = hit ? (hit.tagName + (hit.id ? '#' + hit.id : '') + (clsStr.trim() ? '.' + clsStr.trim().split(/\\s+/).join('.') : '')) : 'null';
+    return { missing: false, ok: ok, hit: desc, faded: faded, zen: zen, vw: vw, vh: vh };
+  })()`);
+}
+
+async function ensureHitTestable(s, findExpr, r, label) {
+  let probe = await probeHitTarget(s, findExpr, r.x, r.y);
+  if (probe.ok) return;
+
+  if (probe.faded && !probe.zen) {
+    const offset = wakeOffsetPoint(r.x, r.y, probe.vw, probe.vh);
+    await s.page.mouseMove(offset.x, offset.y);
+    await s.page.mouseMove(r.x, r.y);
+    const hitExpr = `(function () {
+      var el = ${findExpr};
+      if (!el) return false;
+      var hit = document.elementFromPoint(${Number(r.x)}, ${Number(r.y)});
+      return !!hit && (hit === el || (typeof el.contains === 'function' && el.contains(hit)));
+    })()`;
+    try {
+      await s.waitFor(hitExpr, { timeout: 2000, interval: 50 });
+    } catch (err) {
+      if (!/timed out waiting for:/i.test(String((err && err.message) || err))) throw err;
+    }
+    probe = await probeHitTarget(s, findExpr, r.x, r.y);
+    if (probe.ok) return;
+  }
+
+  const stateNote = probe.zen ? ' (zen-mode is active)' : (probe.faded ? ' (chrome-faded is still active)' : '');
+  assert.fail(`${label} is not hit-testable at (${Math.round(r.x)}, ${Math.round(r.y)}); elementFromPoint returned ${probe.hit}${stateNote}`);
+}
+
 // A real mouse click in the middle of an element (scrolled into view, and waited for until it stands still). The element must
-// have a box: a collapsed or hidden control is a failure of the flow, said clearly.
+// have a box and be hit-testable (waking auto-hidden chrome when faded, never bypassing zen-mode).
 export async function click(s, id) {
-  const r = await settledCenter(s, `document.getElementById(${q(id)})`);
+  const findExpr = `document.getElementById(${q(id)})`;
+  const r = await settledCenter(s, findExpr);
   assert.ok(r, `#${id} does not exist`);
   assert.ok(r.w > 0 && r.h > 0, `#${id} has no box on screen (hidden or collapsed)`);
+  await ensureHitTestable(s, findExpr, r, `#${id}`);
   await s.page.click(r.x, r.y);
   return r;
 }
 
 // A real mouse click on an element found by a CSS selector (the first match).
 export async function clickSelector(s, selector) {
-  const r = await settledCenter(s, `document.querySelector(${q(selector)})`);
+  const findExpr = `document.querySelector(${q(selector)})`;
+  const r = await settledCenter(s, findExpr);
   assert.ok(r, `nothing matches ${selector}`);
   assert.ok(r.w > 0 && r.h > 0, `${selector} has no box on screen`);
+  await ensureHitTestable(s, findExpr, r, selector);
   await s.page.click(r.x, r.y);
   return r;
 }
