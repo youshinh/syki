@@ -906,7 +906,7 @@
         state.saveError = reason || '';
         syncErrorUi();
         if (!state.editing && helpers && typeof helpers.showToast === 'function') {
-          helpers.showToast(reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed'));
+          helpers.showToast(reason ? (t('imgDrawSaveFailed') + ': ' + reason) : t('imgDrawSaveFailed'), 4000, { important: true });
         }
       }
 
@@ -919,7 +919,7 @@
         state.loadError = reason || '';
         syncErrorUi();
         if (!state.editing && helpers && typeof helpers.showToast === 'function') {
-          helpers.showToast(reason ? (t('imgDrawLoadFailed') + ': ' + reason) : t('imgDrawLoadFailed'));
+          helpers.showToast(reason ? (t('imgDrawLoadFailed') + ': ' + reason) : t('imgDrawLoadFailed'), 4000, { important: true });
         }
       }
 
@@ -1467,7 +1467,7 @@
       async function copyCompositePng() {
         const d = naturalDims();
         if (!d.w || !d.h) {
-          if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawCopyFailed'));
+          if (helpers && typeof helpers.showToast === 'function') helpers.showToast(t('imgDrawCopyFailed'), 4000, { important: true });
           return;
         }
         const canvas = document.createElement('canvas');
@@ -1482,11 +1482,15 @@
             ok = !!(await helpers.copyCanvasToClipboard(canvas));
           }
           if (helpers && typeof helpers.showToast === 'function') {
-            helpers.showToast(ok ? t('imgDrawCopied') : t('imgDrawCopyFailed'));
+            if (ok) {
+              helpers.showToast(t('imgDrawCopied'));
+            } else {
+              helpers.showToast(t('imgDrawCopyFailed'), 4000, { important: true });
+            }
           }
         } catch (err) {
           if (helpers && typeof helpers.showToast === 'function') {
-            helpers.showToast(isCanvasSecurityError(err) ? t('imgDrawCopyCrossOrigin') : t('imgDrawCopyFailed'));
+            helpers.showToast(isCanvasSecurityError(err) ? t('imgDrawCopyCrossOrigin') : t('imgDrawCopyFailed'), 4000, { important: true });
           }
         } finally {
           canvas.width = 0;

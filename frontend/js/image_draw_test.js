@@ -694,7 +694,7 @@ async function runDomTests() {
       await flushPromise;
     }
 
-    // 11. copyCompositePng detects SecurityError and displays cross-origin toast
+    // 11. copyCompositePng detects SecurityError and displays cross-origin toast with important options
     {
       const root = new FakeEl('div');
       const webImg = new FakeEl('img');
@@ -706,18 +706,22 @@ async function runDomTests() {
       ImageDraw.enhancePreviewImages(root, {
         t,
         copyCanvasToClipboard: () => Promise.reject(copyError),
-        showToast: (msg) => toasts.push(msg)
+        showToast: (msg, ms, opts) => toasts.push({ msg, ms, opts })
       });
 
       const btnCopy = root.querySelector('.img-draw-hover').querySelectorAll('button')[1];
       btnCopy.click();
       await new Promise(r => setTimeout(r, 0));
-      assert.strictEqual(toasts[0], 'Cannot copy cross-origin web image', 'SecurityError must show specific cross-origin toast');
+      assert.strictEqual(toasts[0].msg, 'Cannot copy cross-origin web image', 'SecurityError must show specific cross-origin toast');
+      assert.strictEqual(toasts[0].ms, 4000, 'SecurityError toast must use 4000ms duration');
+      assert.deepStrictEqual(toasts[0].opts, { important: true }, 'SecurityError toast must pass { important: true }');
 
       copyError = new Error('Clipboard unavailable');
       btnCopy.click();
       await new Promise(r => setTimeout(r, 0));
-      assert.strictEqual(toasts[1], 'Failed to copy image', 'generic errors keep generic copy-failed toast');
+      assert.strictEqual(toasts[1].msg, 'Failed to copy image', 'generic errors keep generic copy-failed toast');
+      assert.strictEqual(toasts[1].ms, 4000, 'copy-failed error toast must use 4000ms duration');
+      assert.deepStrictEqual(toasts[1].opts, { important: true }, 'copy-failed error toast must pass { important: true }');
     }
 
     // 12. Rejected loadImageDrawing surfaces toast & inline error and blocks saves on draw/flush/exit
@@ -738,12 +742,14 @@ async function runDomTests() {
           saveCalls.push({ p, json, noteDir });
           return Promise.resolve(true);
         },
-        showToast: (msg) => toasts.push(msg)
+        showToast: (msg, ms, opts) => toasts.push({ msg, ms, opts })
       });
 
       await new Promise(r => setTimeout(r, 0));
       assert.strictEqual(toasts.length, 1, 'rejected load must notify via toast');
-      assert.strictEqual(toasts[0], 'Load failed: permission denied');
+      assert.strictEqual(toasts[0].msg, 'Load failed: permission denied');
+      assert.strictEqual(toasts[0].ms, 4000, 'load failure toast must use 4000ms duration');
+      assert.deepStrictEqual(toasts[0].opts, { important: true }, 'load failure toast must pass { important: true }');
 
       const wrap = root.querySelector('.img-draw-wrap');
       const btnDraw = wrap.querySelector('.img-draw-hover').querySelectorAll('button')[0];
@@ -784,7 +790,7 @@ async function runDomTests() {
         noteDir: 'C:\\notes\\a',
         loadImageDrawing: () => new Promise((_res, rej) => { rejectLoad = rej; }),
         saveImageDrawing: () => Promise.resolve(true),
-        showToast: (msg) => toasts.push(msg)
+        showToast: (msg, ms, opts) => toasts.push({ msg, ms, opts })
       });
 
       const wrap = root.querySelector('.img-draw-wrap');
@@ -819,7 +825,9 @@ async function runDomTests() {
       rejectLoad(new Error('closed toolbar failure'));
       await new Promise(r => setTimeout(r, 0));
       assert.strictEqual(toasts.length, 1, 'load failure outside editing must fall back to toast');
-      assert.strictEqual(toasts[0], 'Load failed: closed toolbar failure');
+      assert.strictEqual(toasts[0].msg, 'Load failed: closed toolbar failure');
+      assert.strictEqual(toasts[0].ms, 4000);
+      assert.deepStrictEqual(toasts[0].opts, { important: true });
     }
 
     // 13. Delayed load with concurrent strokes defers save, merges loaded shapes ahead of local strokes, preserves undo, and saves merged result
@@ -2453,6 +2461,79 @@ async function runDomPointermoveTests() {
       assert.strictEqual(drawWrap1.classList.contains('is-tooltip-dismissed'), true, 'Escape must dismiss focused local tooltip');
       drawWrap1.dispatchEvent('focusout', { relatedTarget: null });
       assert.strictEqual(drawWrap1.classList.contains('is-tooltip-dismissed'), false, 'focusout must clear .is-tooltip-dismissed');
+    }
+
+    // 16. Save and copy error toasts pass 4000ms + { important: true }, while routine copy confirmations omit important
+    {
+      const root = new FakeEl('div');
+      const localImg = new FakeEl('img');
+      localImg.dataset.localImagePath = 'C:\\notes\\a\\assets\\toast_opts.png';
+      localImg.dataset.noteDir = 'C:\\notes\\a';
+      root.appendChild(localImg);
+
+      const toasts = [];
+      let copyResult = false;
+      let rejectSave;
+      ImageDraw.enhancePreviewImages(root, {
+        t,
+        noteDir: 'C:\\notes\\a',
+        loadImageDrawing: () => Promise.resolve(null),
+        saveImageDrawing: () => new Promise((_res, rej) => { rejectSave = rej; }),
+        copyCanvasToClipboard: () => Promise.resolve(copyResult),
+        showToast: (msg, ms, opts) => toasts.push({ msg, ms, opts })
+      });
+
+      const wrap = root.querySelector('.img-draw-wrap');
+      const [btnDraw, btnCopy] = wrap.querySelector('.img-draw-hover').querySelectorAll('button');
+
+      // 16a. copyCanvasToClipboard returning false -> important error toast
+      copyResult = false;
+      btnCopy.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 1);
+      assert.strictEqual(toasts[0].msg, 'Failed to copy image');
+      assert.strictEqual(toasts[0].ms, 4000);
+      assert.deepStrictEqual(toasts[0].opts, { important: true });
+
+      // 16b. copyCanvasToClipboard returning true -> routine non-important confirmation
+      copyResult = true;
+      btnCopy.click();
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 2);
+      assert.strictEqual(toasts[1].msg, 'Copied image to clipboard');
+      assert.strictEqual(toasts[1].ms, undefined);
+      assert.strictEqual(toasts[1].opts, undefined);
+
+      // 16c. copySelectedShape emits routine imgDrawShapeCopied without important
+      btnDraw.click();
+      const svg = wrap.querySelector('.img-draw-svg');
+      svg.dispatchEvent('pointerdown', { clientX: 20, clientY: 20, button: 0 });
+      svg.dispatchEvent('pointermove', { clientX: 120, clientY: 90 });
+      svg.dispatchEvent('pointerup', { clientX: 120, clientY: 90 });
+
+      const copiedShape = wrap._imgDrawCopy();
+      assert.strictEqual(copiedShape, true, 'copySelectedShape must return true for selected shape');
+      assert.strictEqual(toasts.length, 3);
+      assert.strictEqual(toasts[2].msg, 'imgDrawShapeCopied');
+      assert.strictEqual(toasts[2].ms, undefined);
+      assert.strictEqual(toasts[2].opts, undefined);
+
+      // 16d. Save failure while editing shows inline error without emitting a toast; save failure after exiting emits important toast
+      const flushPromise = ImageDraw.flushActiveDrawings(root);
+      rejectSave(new Error('while editing'));
+      await flushPromise;
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 3, 'save failure during active editing must not emit a duplicate toast');
+
+      const actBtns = wrap.querySelector('.img-draw-bar').querySelectorAll('.img-draw-group')[5].querySelectorAll('button');
+      actBtns[actBtns.length - 1].click();
+      assert.strictEqual(wrap.classList.contains('is-editing'), false);
+      rejectSave(new Error('disk full'));
+      await new Promise(r => setTimeout(r, 0));
+      assert.strictEqual(toasts.length, 4);
+      assert.strictEqual(toasts[3].msg, 'Save failed: disk full');
+      assert.strictEqual(toasts[3].ms, 4000);
+      assert.deepStrictEqual(toasts[3].opts, { important: true });
     }
   } finally {
     global.document = prevDoc;
