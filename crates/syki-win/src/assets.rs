@@ -341,8 +341,14 @@ pub fn decode_coordinated_utf8_assets(paths: &[&str]) -> String {
     let mut out = String::with_capacity(4096);
     for path in paths {
         if let Some(asset) = resolve_static_asset(path) {
-            let bytes = decode_asset_arc(asset);
-            if let Ok(src) = std::str::from_utf8(&bytes) {
+            let decoded_owned;
+            let bytes: &[u8] = if !asset.is_compressed {
+                asset.bytes
+            } else {
+                decoded_owned = decode_asset_arc(asset);
+                &decoded_owned
+            };
+            if let Ok(src) = std::str::from_utf8(bytes) {
                 let trimmed = src.trim();
                 if !trimmed.is_empty() {
                     out.push_str(trimmed);
@@ -375,6 +381,11 @@ pub(crate) fn asset_cache_test_lock() -> std::sync::MutexGuard<'static, ()> {
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+}
+
+#[cfg(test)]
+pub(crate) fn lock_lzma_decode_for_test() -> std::sync::MutexGuard<'static, ()> {
+    lzma_decode_lock().lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]
@@ -1324,5 +1335,39 @@ mod tests {
 
         clear_asset_cache();
         assert_eq!(asset_cache_len(), 0);
+    }
+
+    #[test]
+    fn preload_hook_assets_are_stored_uncompressed_while_large_boot_assets_stay_compressed() {
+        let head =
+            resolve_static_asset("/__boot_head.js").expect("/__boot_head.js must be bundled");
+        assert!(
+            !head.is_compressed,
+            "/__boot_head.js must be stored uncompressed to avoid lzma_decode_lock contention"
+        );
+        let head_src = std::str::from_utf8(head.bytes).expect("uncompressed utf8 /__boot_head.js");
+        assert!(head_src.contains("initUserCss"));
+        assert!(head_src.contains("__earlyKeys"));
+
+        let look =
+            resolve_static_asset("/js/boot_look.js").expect("/js/boot_look.js must be bundled");
+        assert!(
+            !look.is_compressed,
+            "/js/boot_look.js must be stored uncompressed to avoid lzma_decode_lock contention"
+        );
+        let look_src = std::str::from_utf8(look.bytes).expect("uncompressed utf8 /js/boot_look.js");
+        assert!(look_src.contains("syki_look"));
+
+        let index = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        assert!(
+            index.is_compressed,
+            "/index.html must remain LZMA-compressed"
+        );
+        let bundle =
+            resolve_static_asset("/__boot_bundle.js").expect("/__boot_bundle.js must be bundled");
+        assert!(
+            bundle.is_compressed,
+            "/__boot_bundle.js must remain LZMA-compressed"
+        );
     }
 }

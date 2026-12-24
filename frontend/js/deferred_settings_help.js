@@ -60,16 +60,6 @@
     });
   }
 
-  function formatGhostBytes(bytes) {
-    if (window.LocalModelController && typeof window.LocalModelController.formatBytes === 'function') {
-      return window.LocalModelController.formatBytes(bytes);
-    }
-    const n = Number(bytes || 0);
-    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-    if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
-    return n + ' B';
-  }
-
   function localModelDeps() {
     return {
       getDocument: () => document,
@@ -2819,7 +2809,7 @@
       openHelpMenu,
       closeHelpMenu,
       isHelpMenuOpen,
-      refreshSendToStatus, updateApiKeyPlaceholders, formatGhostBytes,
+      refreshSendToStatus, updateApiKeyPlaceholders,
       refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError, clearLocalModelFeedback,
       refreshDecisionLocalUi, bindDecisionLocalButtons, checkDiagramModelInstalled, refreshLiteLocalUi,
       syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners,

@@ -6769,7 +6769,7 @@
               ? window.backend.saveImageDrawing(p, j, dir || noteDir || '')
               : Promise.resolve(false),
             copyCanvasToClipboard: writeCanvasPngToClipboard,
-            showToast: (msg) => showMessage(msg, 2500)
+            showToast: (msg, ms, opts) => showMessage(msg, ms || 2500, opts)
           };
           for (let i = 0; i < imageDrawRoots.length; i++) {
             if (imageDrawRoots[i].isConnected) {
@@ -10253,16 +10253,16 @@
     clearTimeout(autocompleteTimer);
   });
 
-  editorEl.addEventListener('compositionend', (e) => {
+  function commitImeComposition(editor, tabId, scrollTop, e, offerRetype) {
     isComposing = false;
-    const compSnap = pendingCompositionSnap.get(editorEl);
-    pendingCompositionSnap.delete(editorEl);
-    const committedText = editorEl.value;
-    const committedSel = { start: editorEl.selectionStart, end: editorEl.selectionEnd };
-    const compScrollTop = compSnap ? compSnap.scrollTop : cachedPrimaryScrollTop;
-    if (tabUndoHistory && activeTabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(activeTabId);
-      tabUndoHistory.record(activeTabId, committedText, {
+    const compSnap = pendingCompositionSnap.get(editor);
+    pendingCompositionSnap.delete(editor);
+    const committedText = editor.value;
+    const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
+    const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
+    if (tabUndoHistory && tabId) {
+      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(tabId);
+      tabUndoHistory.record(tabId, committedText, {
         prevText: typeof prevText === 'string' ? prevText : '',
         selBefore: compSnap ? compSnap.sel : undefined,
         selAfter: committedSel,
@@ -10273,28 +10273,32 @@
     let guardHandled = false;
     suppressAutoHistoryDepth++;
     try {
-      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorEl, e && e.data);
-      offerEnglishRetype(e && e.data);
+      guardHandled = !!handleZenkakuGuardOnCompositionEnd(editor, e && e.data);
+      if (typeof offerRetype === 'function') offerRetype(e && e.data);
       if (!guardHandled) {
-        onEditorInput(editorEl, getTab(activeTabId), false);
+        onEditorInput(editor, getTab(tabId), false);
       }
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (guardHandled && tabUndoHistory && activeTabId && editorEl.value !== committedText) {
-      tabUndoHistory.record(activeTabId, editorEl.value, {
+    if (guardHandled && tabUndoHistory && tabId && editor.value !== committedText) {
+      tabUndoHistory.record(tabId, editor.value, {
         prevText: committedText,
         selBefore: committedSel,
-        selAfter: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
-        scrollTop: cachedPrimaryScrollTop,
+        selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
+        scrollTop: scrollTop,
         atomic: true,
       });
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
-      agentBridge.scheduleLiveLoopInstructionSync(getTab(activeTabId));
+      agentBridge.scheduleLiveLoopInstructionSync(getTab(tabId));
     }
     triggerCursorAuraDebounced();
+  }
+
+  editorEl.addEventListener('compositionend', (e) => {
+    commitImeComposition(editorEl, activeTabId, cachedPrimaryScrollTop, e, offerEnglishRetype);
   });
 
   editorEl.addEventListener('compositionreset', () => {
@@ -10472,46 +10476,7 @@
       hideCursorAura(true);
     });
     editorSecondary.addEventListener('compositionend', (e) => {
-      isComposing = false;
-      const compSnap = pendingCompositionSnap.get(editorSecondary);
-      pendingCompositionSnap.delete(editorSecondary);
-      const committedText = editorSecondary.value;
-      const committedSel = { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd };
-      const compScrollTop = compSnap ? compSnap.scrollTop : cachedSecondaryScrollTop;
-      if (tabUndoHistory && secondaryTabId) {
-        const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(secondaryTabId);
-        tabUndoHistory.record(secondaryTabId, committedText, {
-          prevText: typeof prevText === 'string' ? prevText : '',
-          selBefore: compSnap ? compSnap.sel : undefined,
-          selAfter: committedSel,
-          scrollTop: compScrollTop,
-          atomic: true,
-        });
-      }
-      let guardHandled = false;
-      suppressAutoHistoryDepth++;
-      try {
-        guardHandled = !!handleZenkakuGuardOnCompositionEnd(editorSecondary, e && e.data);
-        if (!guardHandled) {
-          onEditorInput(editorSecondary, getTab(secondaryTabId), false);
-        }
-      } finally {
-        suppressAutoHistoryDepth--;
-      }
-      if (guardHandled && tabUndoHistory && secondaryTabId && editorSecondary.value !== committedText) {
-        tabUndoHistory.record(secondaryTabId, editorSecondary.value, {
-          prevText: committedText,
-          selBefore: committedSel,
-          selAfter: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
-          scrollTop: cachedSecondaryScrollTop,
-          atomic: true,
-        });
-      }
-      if (agentBridge) {
-        agentBridge.flushPendingLoopNoteSyncs();
-        agentBridge.scheduleLiveLoopInstructionSync(getTab(secondaryTabId));
-      }
-      triggerCursorAuraDebounced();
+      commitImeComposition(editorSecondary, secondaryTabId, cachedSecondaryScrollTop, e, null);
     });
     editorSecondary.addEventListener('compositionreset', () => {
       clearCompositionState(editorSecondary);
@@ -18496,7 +18461,6 @@ OUTPUT FORMAT:
   function _setMod() { return deferredHost && deferredHost.m.settings; }
   function refreshSendToStatus() { const m = _setMod(); return m ? m.refreshSendToStatus() : Promise.resolve(); }
   function updateApiKeyPlaceholders() { const m = _setMod(); if (m) m.updateApiKeyPlaceholders(); }
-  function formatGhostBytes(b) { const m = _setMod(); return m ? m.formatGhostBytes(b) : String(b || 0); }
   function refreshGhostLocalUi(o) { const m = _setMod(); return m ? m.refreshGhostLocalUi(o) : Promise.resolve(); }
   function bindGhostLocalButtons() { const m = _setMod(); if (m) m.bindGhostLocalButtons(); }
   function renderLocalModelFeedbackError(...a) { const m = _setMod(); if (m) m.renderLocalModelFeedbackError(...a); }
@@ -21097,7 +21061,7 @@ OUTPUT FORMAT:
     invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showStartupNotice,
     renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced,
     copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels,
-    countMatchingShortcuts, renderShortcutsTable, refreshSendToStatus, formatGhostBytes, refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError,
+    countMatchingShortcuts, renderShortcutsTable, refreshSendToStatus, refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError,
     clearLocalModelFeedback, refreshDecisionLocalUi, bindDecisionLocalButtons, refreshLiteLocalUi, syncInlineDiagramToggleUi, refreshDiagramLocalUi, bindLiteLocalButtons,
     quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce,
     LLM_REQUEST_TIMEOUT_MS, btnAgentSide, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS,
