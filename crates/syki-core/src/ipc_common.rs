@@ -1,5 +1,6 @@
 //! Shared platform-agnostic IPC helpers used by both Windows (`ipc.rs`) and Unix (`ipc_unix.rs`).
 
+#[cfg(any(unix, test, feature = "full"))]
 use std::io::{BufRead, BufReader, Read, Write};
 #[cfg(feature = "full")]
 use std::path::Path;
@@ -9,9 +10,11 @@ use crate::storage::atomic::write_atomic_bytes_nosync;
 #[cfg(all(unix, feature = "full"))]
 use crate::storage::atomic::write_atomic_bytes_nosync_mode;
 
-use super::{IpcEnvelope, IpcReply};
 #[cfg(feature = "full")]
-use super::{IpcSession, MAX_IPC_LINE_BYTES};
+use super::IpcSession;
+#[cfg(any(unix, test, feature = "full"))]
+use super::MAX_IPC_LINE_BYTES;
+use super::{IpcEnvelope, IpcReply};
 
 /// Constant-time byte-slice comparison to avoid timing leaks on IPC auth tokens.
 #[cfg(feature = "full")]
@@ -73,40 +76,67 @@ pub fn save_ipc_session(path: &Path, session: &IpcSession) -> std::io::Result<()
     }
 }
 
+/// Serializes an [`IpcEnvelope`] into a newline-delimited JSON payload.
+pub(super) fn serialize_ipc_envelope(env: &IpcEnvelope) -> Result<String, String> {
+    let mut payload = serde_json::to_string(env).map_err(|e| e.to_string())?;
+    payload.push('\n');
+    Ok(payload)
+}
+
+/// Parses a newline-delimited JSON [`IpcReply`] line.
+pub(super) fn parse_ipc_reply(line: &str) -> Result<IpcReply, String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Err("ipc server closed connection without reply".to_string());
+    }
+    serde_json::from_str::<IpcReply>(trimmed).map_err(|e| format!("invalid ipc reply: {e}"))
+}
+
 /// Writes a newline-delimited JSON [`IpcEnvelope`] to `stream` and reads back a single [`IpcReply`].
+#[cfg(any(unix, test))]
 pub(super) fn exchange_ipc_line<S: Read + Write>(
     mut stream: S,
     env: &IpcEnvelope,
 ) -> Result<IpcReply, String> {
-    let mut payload = serde_json::to_string(env).map_err(|e| e.to_string())?;
-    payload.push('\n');
+    let payload = serialize_ipc_envelope(env)?;
     let write_res = stream
         .write_all(payload.as_bytes())
         .and_then(|_| stream.flush());
 
-    let mut reader = BufReader::new(stream);
+    let limited = stream.take(MAX_IPC_LINE_BYTES as u64);
+    let mut reader = BufReader::new(limited);
     let mut line = String::new();
     match write_res {
         Ok(()) => {
-            reader
-                .read_line(&mut line)
-                .map_err(|e| format!("ipc read failed: {e}"))?;
+            reader.read_line(&mut line).map_err(|e| {
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ) {
+                    format!("ipc read timed out: {e}")
+                } else {
+                    format!("ipc read failed: {e}")
+                }
+            })?;
         }
         Err(write_err) => {
             // If the server rejected an oversized frame early and wrote an error reply before
             // closing the pipe/socket, surface that reply rather than masking it with BrokenPipe.
             if reader.read_line(&mut line).is_ok() && !line.trim().is_empty() {
-                if let Ok(reply) = serde_json::from_str::<IpcReply>(line.trim()) {
+                if let Ok(reply) = parse_ipc_reply(&line) {
                     return Ok(reply);
                 }
+            }
+            if matches!(
+                write_err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) {
+                return Err(format!("ipc write timed out: {write_err}"));
             }
             return Err(format!("ipc write failed: {write_err}"));
         }
     }
-    if line.trim().is_empty() {
-        return Err("ipc server closed connection without reply".to_string());
-    }
-    serde_json::from_str::<IpcReply>(line.trim()).map_err(|e| format!("invalid ipc reply: {e}"))
+    parse_ipc_reply(&line)
 }
 
 /// Handles a single accepted IPC connection: reads up to [`MAX_IPC_LINE_BYTES`] + 1 bytes,

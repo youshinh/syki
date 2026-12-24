@@ -7,6 +7,10 @@
 use std::collections::VecDeque;
 #[cfg(windows)]
 use std::fs::OpenOptions;
+#[cfg(windows)]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(windows)]
+use std::os::windows::io::AsRawHandle;
 #[cfg(all(windows, feature = "full"))]
 use std::os::windows::io::FromRawHandle;
 use std::path::{Path, PathBuf};
@@ -27,8 +31,9 @@ use serde_json::Value;
 use windows::core::{HSTRING, PWSTR};
 #[cfg(windows)]
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, LocalFree, ERROR_FILE_NOT_FOUND, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT,
-    HANDLE, HLOCAL,
+    CloseHandle, GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND,
+    ERROR_IO_PENDING, ERROR_MORE_DATA, ERROR_PIPE_BUSY, ERROR_SEM_TIMEOUT, HANDLE, HLOCAL,
+    WAIT_OBJECT_0, WAIT_TIMEOUT, WIN32_ERROR,
 };
 #[cfg(all(windows, feature = "full"))]
 use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, INVALID_HANDLE_VALUE};
@@ -48,6 +53,8 @@ use windows::Win32::Storage::FileSystem::{
     FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
 };
 #[cfg(windows)]
+use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile, FILE_FLAG_OVERLAPPED};
+#[cfg(windows)]
 use windows::Win32::System::Pipes::WaitNamedPipeW;
 #[cfg(all(windows, feature = "full"))]
 use windows::Win32::System::Pipes::{
@@ -55,7 +62,11 @@ use windows::Win32::System::Pipes::{
     PIPE_WAIT,
 };
 #[cfg(windows)]
+use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+#[cfg(all(windows, feature = "full"))]
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+#[cfg(windows)]
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY};
 
@@ -333,9 +344,264 @@ fn next_retry_jitter_seed(attempt: usize) -> u64 {
     x
 }
 
+#[cfg(windows)]
+const DEFAULT_IPC_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[cfg(windows)]
+const DEFAULT_IPC_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(windows)]
+struct OwnedWin32Event(HANDLE);
+
+#[cfg(windows)]
+impl OwnedWin32Event {
+    fn new_manual_reset() -> Result<Self, String> {
+        let h = unsafe { CreateEventW(None, true, false, None) }
+            .map_err(|e| format!("ipc CreateEventW failed: {e}"))?;
+        Ok(Self(h))
+    }
+
+    fn reset(&self) -> Result<(), String> {
+        unsafe { ResetEvent(self.0) }.map_err(|e| format!("ipc ResetEvent failed: {e}"))
+    }
+
+    fn handle(&self) -> HANDLE {
+        self.0
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OwnedWin32Event {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn remaining_wait_ms(deadline: Instant) -> Option<u32> {
+    let remaining = deadline.checked_duration_since(Instant::now())?;
+    if remaining.is_zero() {
+        return None;
+    }
+    Some(remaining.as_millis().min(u32::MAX as u128 - 1).max(1) as u32)
+}
+
+#[cfg(windows)]
+fn wait_overlapped_op(
+    pipe: HANDLE,
+    overlapped: &mut OVERLAPPED,
+    event: &OwnedWin32Event,
+    deadline: Instant,
+    timeout: Duration,
+    op_label: &str,
+) -> Result<u32, windows::core::Error> {
+    let Some(wait_ms) = remaining_wait_ms(deadline) else {
+        let mut cancelled_bytes = 0u32;
+        unsafe {
+            let _ = CancelIoEx(pipe, Some(overlapped as *const OVERLAPPED));
+            let _ = GetOverlappedResult(pipe, overlapped, &mut cancelled_bytes, true);
+        }
+        return Err(windows::core::Error::new(
+            ERROR_SEM_TIMEOUT.to_hresult(),
+            format!("ipc {op_label} timed out after {}ms", timeout.as_millis()),
+        ));
+    };
+
+    let wait_res = unsafe { WaitForSingleObject(event.handle(), wait_ms) };
+    if wait_res == WAIT_OBJECT_0 {
+        let mut transferred = 0u32;
+        unsafe { GetOverlappedResult(pipe, overlapped, &mut transferred, false) }?;
+        Ok(transferred)
+    } else if wait_res == WAIT_TIMEOUT {
+        let mut cancelled_bytes = 0u32;
+        unsafe {
+            let _ = CancelIoEx(pipe, Some(overlapped as *const OVERLAPPED));
+            let _ = GetOverlappedResult(pipe, overlapped, &mut cancelled_bytes, true);
+        }
+        Err(windows::core::Error::new(
+            ERROR_SEM_TIMEOUT.to_hresult(),
+            format!("ipc {op_label} timed out after {}ms", timeout.as_millis()),
+        ))
+    } else {
+        let mut cancelled_bytes = 0u32;
+        unsafe {
+            let _ = CancelIoEx(pipe, Some(overlapped as *const OVERLAPPED));
+            let _ = GetOverlappedResult(pipe, overlapped, &mut cancelled_bytes, true);
+        }
+        Err(windows::core::Error::from_thread())
+    }
+}
+
+#[cfg(windows)]
+fn write_all_overlapped(
+    pipe: HANDLE,
+    event: &OwnedWin32Event,
+    data: &[u8],
+    timeout: Duration,
+) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    let mut written = 0usize;
+    while written < data.len() {
+        event.reset()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.handle(),
+            ..Default::default()
+        };
+        let chunk = &data[written..];
+        let write_res = unsafe { WriteFile(pipe, Some(chunk), None, Some(&mut overlapped)) };
+        let transferred = match write_res {
+            Ok(()) => {
+                let mut n = 0u32;
+                unsafe { GetOverlappedResult(pipe, &overlapped, &mut n, true) }
+                    .map_err(|e| format!("ipc write failed: {e}"))?;
+                n
+            }
+            Err(e) if WIN32_ERROR::from_error(&e) == Some(ERROR_IO_PENDING) => {
+                wait_overlapped_op(pipe, &mut overlapped, event, deadline, timeout, "write")
+                    .map_err(|we| {
+                        if WIN32_ERROR::from_error(&we) == Some(ERROR_SEM_TIMEOUT) {
+                            format!("ipc write timed out after {}ms", timeout.as_millis())
+                        } else {
+                            format!("ipc write failed: {we}")
+                        }
+                    })?
+            }
+            Err(e) => return Err(format!("ipc write failed: {e}")),
+        };
+        if transferred == 0 {
+            return Err("ipc write failed: zero bytes written".to_string());
+        }
+        written += transferred as usize;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_line_overlapped(
+    pipe: HANDLE,
+    event: &OwnedWin32Event,
+    timeout: Duration,
+) -> Result<String, String> {
+    let deadline = Instant::now() + timeout;
+    let mut line_bytes = Vec::with_capacity(256);
+    let mut buf = [0u8; 4096];
+
+    loop {
+        if remaining_wait_ms(deadline).is_none() {
+            return Err(format!(
+                "ipc read timed out after {}ms",
+                timeout.as_millis()
+            ));
+        }
+        event.reset()?;
+        let mut overlapped = OVERLAPPED {
+            hEvent: event.handle(),
+            ..Default::default()
+        };
+        let read_res = unsafe { ReadFile(pipe, Some(&mut buf), None, Some(&mut overlapped)) };
+        let transferred = match read_res {
+            Ok(()) => {
+                let mut n = 0u32;
+                unsafe { GetOverlappedResult(pipe, &overlapped, &mut n, true) }
+                    .map_err(|e| format!("ipc read failed: {e}"))?;
+                n
+            }
+            Err(e) => match WIN32_ERROR::from_error(&e) {
+                Some(ERROR_IO_PENDING) => {
+                    match wait_overlapped_op(
+                        pipe,
+                        &mut overlapped,
+                        event,
+                        deadline,
+                        timeout,
+                        "read",
+                    ) {
+                        Ok(n) => n,
+                        Err(we) => match WIN32_ERROR::from_error(&we) {
+                            Some(ERROR_BROKEN_PIPE) => break,
+                            Some(ERROR_MORE_DATA) => {
+                                let mut n = 0u32;
+                                let _ = unsafe {
+                                    GetOverlappedResult(pipe, &overlapped, &mut n, false)
+                                };
+                                n
+                            }
+                            Some(ERROR_SEM_TIMEOUT) => {
+                                return Err(format!(
+                                    "ipc read timed out after {}ms",
+                                    timeout.as_millis()
+                                ));
+                            }
+                            _ => return Err(format!("ipc read failed: {we}")),
+                        },
+                    }
+                }
+                Some(ERROR_BROKEN_PIPE) => break,
+                Some(ERROR_MORE_DATA) => {
+                    let mut n = 0u32;
+                    let _ = unsafe { GetOverlappedResult(pipe, &overlapped, &mut n, false) };
+                    n
+                }
+                _ => return Err(format!("ipc read failed: {e}")),
+            },
+        };
+        if transferred == 0 {
+            break;
+        }
+        let slice = &buf[..transferred as usize];
+        if let Some(nl_pos) = slice.iter().position(|&b| b == b'\n') {
+            line_bytes.extend_from_slice(&slice[..=nl_pos]);
+            break;
+        }
+        line_bytes.extend_from_slice(slice);
+        if line_bytes.len() > MAX_IPC_LINE_BYTES {
+            return Err(format!(
+                "ipc read failed: reply exceeded {MAX_IPC_LINE_BYTES} bytes"
+            ));
+        }
+    }
+
+    String::from_utf8(line_bytes).map_err(|e| format!("invalid ipc utf-8 reply: {e}"))
+}
+
+#[cfg(windows)]
+fn exchange_ipc_line_overlapped(
+    file: std::fs::File,
+    env: &IpcEnvelope,
+    write_timeout: Duration,
+    read_timeout: Duration,
+) -> Result<IpcReply, String> {
+    let payload = common::serialize_ipc_envelope(env)?;
+    let event = OwnedWin32Event::new_manual_reset()?;
+    let pipe = HANDLE(file.as_raw_handle());
+    write_all_overlapped(pipe, &event, payload.as_bytes(), write_timeout)?;
+    let line = read_line_overlapped(pipe, &event, read_timeout)?;
+    drop(file);
+    common::parse_ipc_reply(&line)
+}
+
 /// Sends a single [`IpcEnvelope`] over the Windows Named Pipe and waits for [`IpcReply`].
 #[cfg(windows)]
 pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, String> {
+    send_ipc_request_with_timeout(
+        pipe_name,
+        env,
+        DEFAULT_IPC_WRITE_TIMEOUT,
+        DEFAULT_IPC_READ_TIMEOUT,
+    )
+}
+
+#[cfg(windows)]
+fn send_ipc_request_with_timeout(
+    pipe_name: &str,
+    env: &IpcEnvelope,
+    write_timeout: Duration,
+    read_timeout: Duration,
+) -> Result<IpcReply, String> {
     const MAX_CONNECT_ATTEMPTS: usize = 32;
     const MAX_CONNECT_WAIT: Duration = Duration::from_secs(2);
     const MAX_WAIT_SLICE_MS: u128 = 150;
@@ -344,7 +610,12 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
     let connect_start = Instant::now();
     let mut file = None;
     for attempt in 0..MAX_CONNECT_ATTEMPTS {
-        match OpenOptions::new().read(true).write(true).open(pipe_name) {
+        match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(FILE_FLAG_OVERLAPPED.0)
+            .open(pipe_name)
+        {
             Ok(f) => {
                 file = Some(f);
                 break;
@@ -390,7 +661,7 @@ pub fn send_ipc_request(pipe_name: &str, env: &IpcEnvelope) -> Result<IpcReply, 
         }
     }
     let stream = file.ok_or_else(|| format!("pipe unavailable: {pipe_name}"))?;
-    common::exchange_ipc_line(stream, env)
+    exchange_ipc_line_overlapped(stream, env, write_timeout, read_timeout)
 }
 
 #[cfg(all(windows, feature = "full"))]
@@ -980,6 +1251,36 @@ mod tests {
 
         server.stop();
         let _ = std::fs::remove_dir_all(dir);
+
+    #[test]
+    fn exchange_ipc_line_surfaces_explicit_timeout_error() {
+        struct TimedOutReadStream;
+
+        impl std::io::Write for TimedOutReadStream {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl std::io::Read for TimedOutReadStream {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "simulated read timeout",
+                ))
+            }
+        }
+
+        let req = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_LIST, json!({}), true);
+        let err = common::exchange_ipc_line(TimedOutReadStream, &req)
+            .expect_err("expected read timeout error");
+        assert!(
+            err.contains("ipc read timed out"),
+            "unexpected timeout error: {err}"
+        );
     }
 }
 
@@ -1336,5 +1637,75 @@ mod windows_tests {
             true
         });
         assert_eq!(calls_zero, vec![ASFW_ANY]);
+    }
+
+    #[cfg(feature = "full")]
+    #[test]
+    fn send_ipc_request_times_out_on_silent_pipe() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let pipe_name = format!(r"\\.\pipe\syki-silent-timeout-{nanos}");
+        let pipe_h = HSTRING::from(pipe_name.as_str());
+        let pipe_sec = CurrentUserPipeSecurity::new().expect("pipe security");
+        let sa = pipe_sec.as_security_attributes();
+
+        let server_h = unsafe {
+            CreateNamedPipeW(
+                &pipe_h,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
+                1,
+                4096,
+                4096,
+                0,
+                Some(&sa),
+            )
+        };
+        assert!(server_h != INVALID_HANDLE_VALUE && !server_h.is_invalid());
+        let server_raw = server_h.0 as usize;
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+
+        let server_thread = std::thread::spawn(move || {
+            let h = HANDLE(server_raw as *mut _);
+            unsafe {
+                let res = ConnectNamedPipe(h, None);
+                assert!(res.is_ok() || GetLastError() == ERROR_PIPE_CONNECTED);
+            }
+            let mut file = unsafe { std::fs::File::from_raw_handle(h.0 as *mut _) };
+            let mut reader = BufReader::new(&mut file);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line);
+            // Intentionally never write a reply until the client times out.
+            let _ = done_rx.recv_timeout(Duration::from_secs(5));
+            unsafe {
+                let _ = DisconnectNamedPipe(h);
+            }
+        });
+
+        let req = build_plugin_rpc_envelope("tok", METHOD_PLUGIN_LIST, json!({}), true);
+        let start = Instant::now();
+        let err = send_ipc_request_with_timeout(
+            &pipe_name,
+            &req,
+            Duration::from_secs(2),
+            Duration::from_millis(150),
+        )
+        .expect_err("expected silent pipe read timeout");
+        let elapsed = start.elapsed();
+
+        let _ = done_tx.send(());
+        server_thread.join().expect("server thread panicked");
+
+        assert!(
+            err.contains("ipc read timed out"),
+            "unexpected timeout error: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "expected bounded timeout around 150ms, took {:?}",
+            elapsed
+        );
     }
 }
