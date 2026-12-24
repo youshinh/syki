@@ -6349,20 +6349,22 @@ mod tests {
         assert!(WEB_RESOURCE_FILTER_PATTERNS.contains(&"wss://*"));
     }
 
-    #[test]
-    fn preload_script_includes_ext_flags_and_preserves_existing_keys() {
-        let dir = std::env::temp_dir().join(format!("syki_preload_ext_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        std::fs::write(dir.join("user.css"), b"body {}").unwrap();
-
-        let script = build_preload_script_with_seed(&dir, None);
+    fn parse_preload_json(script: &str) -> serde_json::Value {
         let first_line = script.lines().next().unwrap_or("");
         let json_str = first_line
             .strip_prefix("window.__sykiPreload = ")
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        serde_json::from_str(json_str).expect("valid json")
+    }
+
+    #[test]
+    fn preload_script_includes_ext_flags_and_preserves_existing_keys() {
+        let dir = crate::test_support::TempTestDir::new("syki_preload_ext");
+        std::fs::write(dir.join("user.css"), b"body {}").unwrap();
+
+        let script = build_preload_script_with_seed(&dir, None);
+        let parsed = parse_preload_json(&script);
         assert!(parsed.get("config").is_some());
         assert!(parsed.get("session").is_some());
         assert_eq!(parsed["caps"]["os"], "win32");
@@ -6382,15 +6384,11 @@ mod tests {
             script.contains("syki_look"),
             "preload script must include boot_look"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn preload_script_reassembles_v2_session_buffers_and_reads_legacy() {
-        let dir = std::env::temp_dir().join(format!("syki_preload_sess_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let dir = crate::test_support::TempTestDir::new("syki_preload_sess");
 
         let store = syki_core::storage::SessionStore::new(dir.join("session.json"));
         let delta = serde_json::json!({
@@ -6411,12 +6409,7 @@ mod tests {
             .expect("save delta");
 
         let script = build_preload_script_with_seed(&dir, None);
-        let first_line = script.lines().next().unwrap_or("");
-        let json_str = first_line
-            .strip_prefix("window.__sykiPreload = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let parsed = parse_preload_json(&script);
         assert!(
             parsed["session"].is_object(),
             "cold-start session preload must be embedded as a JSON object, not a double-encoded string"
@@ -6425,8 +6418,6 @@ mod tests {
             parsed["session"]["tabs"][0]["content"],
             "preloaded buffer text"
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn new_notify_channel() -> (Arc<dyn Fn() + Send + Sync>, mpsc::Receiver<()>) {
@@ -6922,17 +6913,25 @@ mod tests {
         );
     }
 
-    #[test]
-    fn lazy_blocking_pool_not_spawned_for_fast_rpcs() {
+    fn new_default_rpc_worker_pool() -> (
+        RpcWorkerPool,
+        Arc<Mutex<VecDeque<String>>>,
+        mpsc::Receiver<()>,
+    ) {
         let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
         let (notify, notify_rx) = new_notify_channel();
-
         let pool = RpcWorkerPool::new(
             Arc::new(default_tracer_handler),
             Arc::new(classify_rpc_lane),
             Arc::clone(&event_queue),
             notify,
         );
+        (pool, event_queue, notify_rx)
+    }
+
+    #[test]
+    fn lazy_blocking_pool_not_spawned_for_fast_rpcs() {
+        let (pool, _event_queue, notify_rx) = new_default_rpc_worker_pool();
 
         pool.submit_raw(r#"{"id":"1","method":"getAppVersion","params":{}}"#);
         pool.submit_raw(r#"{"id":"2","method":"uiReady","params":{}}"#);
@@ -7173,15 +7172,7 @@ mod tests {
 
     #[test]
     fn worker_parsed_malformed_json_after_valid_method_emits_exact_error_envelope() {
-        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
-        let (notify, notify_rx) = new_notify_channel();
-
-        let pool = RpcWorkerPool::new(
-            Arc::new(default_tracer_handler),
-            Arc::new(classify_rpc_lane),
-            Arc::clone(&event_queue),
-            notify,
-        );
+        let (pool, event_queue, notify_rx) = new_default_rpc_worker_pool();
 
         // Valid top-level "method" routes to the fast worker, which fails full RpcRequest parsing.
         let raw_truncated = r#"{"id":"1","method":"getAppVersion","params":[1, 2"#;
@@ -7908,6 +7899,19 @@ mod tests {
         .is_none());
     }
 
+    #[allow(clippy::type_complexity)]
+    fn new_resource_pool_channels() -> (
+        Arc<Mutex<VecDeque<CompletedResource>>>,
+        Arc<AtomicBool>,
+        Arc<dyn Fn() + Send + Sync>,
+        mpsc::Receiver<()>,
+    ) {
+        let completed_queue = Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (post_wake, wake_rx) = new_notify_channel();
+        (completed_queue, pump_scheduled, post_wake, wake_rx)
+    }
+
     #[test]
     fn resource_worker_pool_offloads_slow_dynamic_routes_and_ignores_stale_detach_completions() {
         assert!(is_deferred_resource_route("/api/image?path=pic.png"));
@@ -7919,14 +7923,7 @@ mod tests {
         assert!(!is_deferred_resource_route("/js/app.js"));
         assert!(!is_deferred_resource_route("/index.html"));
 
-        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pump_scheduled = Arc::new(AtomicBool::new(false));
-        let (wake_tx, wake_rx) = mpsc::channel::<()>();
-        let wake_tx = Mutex::new(wake_tx);
-        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
+        let (completed_queue, pump_scheduled, post_wake, wake_rx) = new_resource_pool_channels();
 
         let enter_barrier = Arc::new(std::sync::Barrier::new(2));
         let release_barrier = Arc::new(std::sync::Barrier::new(2));
@@ -8220,14 +8217,7 @@ mod tests {
         let sync_total = sync_start.elapsed();
 
         // After: deferred dispatch on ResourceWorkerPool (UI thread only enqueues jobs).
-        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
-            Arc::new(Mutex::new(VecDeque::new()));
-        let pump_scheduled = Arc::new(AtomicBool::new(false));
-        let (wake_tx, wake_rx) = mpsc::channel::<()>();
-        let wake_tx = Mutex::new(wake_tx);
-        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
-        });
+        let (completed_queue, pump_scheduled, post_wake, wake_rx) = new_resource_pool_channels();
 
         let route_for_pool = Arc::clone(&image_route);
         let note_for_pool = note_dir.clone();
@@ -8986,21 +8976,30 @@ mod tests {
         let gen_handle = hide_coord.suspend_generation_handle();
         let events = RefCell::new(Vec::new());
 
-        let outcome = run_graceful_close_step(
-            &close_hs,
-            &hide_coord,
-            true,
-            &mut canvas,
-            &mem_low,
-            || events.borrow_mut().push("kill_timers"),
-            || events.borrow_mut().push("resume_webview"),
-            || {
-                events.borrow_mut().push("post_flush_close");
-                true
-            },
-            |_| events.borrow_mut().push("arm_close_timer"),
-            || events.borrow_mut().push("destroy_now"),
-        );
+        let run_recorded_close =
+            |hs: &CloseHandshake,
+             hc: &HideSuspendCoordinator,
+             c: &mut CanvasHostState,
+             ml: &Cell<bool>,
+             log: &RefCell<Vec<&'static str>>| {
+                run_graceful_close_step(
+                    hs,
+                    hc,
+                    true,
+                    c,
+                    ml,
+                    || log.borrow_mut().push("kill_timers"),
+                    || log.borrow_mut().push("resume_webview"),
+                    || {
+                        log.borrow_mut().push("post_flush_close");
+                        true
+                    },
+                    |_| log.borrow_mut().push("arm_close_timer"),
+                    || log.borrow_mut().push("destroy_now"),
+                )
+            };
+
+        let outcome = run_recorded_close(&close_hs, &hide_coord, &mut canvas, &mem_low, &events);
 
         assert_eq!(
             outcome,
@@ -9052,21 +9051,8 @@ mod tests {
         };
         events.borrow_mut().clear();
 
-        let outcome2 = run_graceful_close_step(
-            &close_hs2,
-            &hide_coord2,
-            true,
-            &mut canvas2,
-            &mem_low2,
-            || events.borrow_mut().push("kill_timers"),
-            || events.borrow_mut().push("resume_webview"),
-            || {
-                events.borrow_mut().push("post_flush_close");
-                true
-            },
-            |_| events.borrow_mut().push("arm_close_timer"),
-            || events.borrow_mut().push("destroy_now"),
-        );
+        let outcome2 =
+            run_recorded_close(&close_hs2, &hide_coord2, &mut canvas2, &mem_low2, &events);
 
         assert_eq!(
             outcome2,
@@ -9448,12 +9434,7 @@ mod tests {
             ..Default::default()
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
-        let first_line = script.lines().next().unwrap_or("");
-        let json_str = first_line
-            .strip_prefix("window.__sykiPreload = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let parsed = parse_preload_json(&script);
         assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
         assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 75);
 
@@ -10144,12 +10125,7 @@ mod tests {
         assert!(seed.defer_session);
 
         let script = build_preload_script_with_seed(&dir, Some(&seed));
-        let first_line = script.lines().next().unwrap_or("");
-        let json_str = first_line
-            .strip_prefix("window.__sykiPreload = ")
-            .and_then(|s| s.strip_suffix(';'))
-            .expect("valid preload assignment");
-        let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
+        let parsed = parse_preload_json(&script);
         assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
         assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 50);
         assert!(
@@ -10753,25 +10729,77 @@ mod tests {
         );
     }
 
+    /// RAII guard for perf trace environment tests.
+    /// Field drop order ensures `PERF_EVENT_INSTANCE_ID` is cleared and both env vars are
+    /// restored *before* `PERF_TRACE_ENV_LOCK` is released, even on panic.
+    struct PerfTraceEnvGuard {
+        _trace_env: crate::test_support::EnvVarGuard,
+        _inst_env: crate::test_support::EnvVarGuard,
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+
+    impl PerfTraceEnvGuard {
+        fn new() -> Self {
+            let lock = PERF_TRACE_ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
+                *cached = None;
+            }
+            let trace_env = crate::test_support::EnvVarGuard::capture("SYKI_PERF_TRACE_FILE");
+            let inst_env = crate::test_support::EnvVarGuard::capture("SYKI_INSTANCE_ID");
+            Self {
+                _trace_env: trace_env,
+                _inst_env: inst_env,
+                _lock: lock,
+            }
+        }
+    }
+
+    impl Drop for PerfTraceEnvGuard {
+        fn drop(&mut self) {
+            if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
+                *cached = None;
+            }
+        }
+    }
+
+    /// RAII wrapper around a Win32 manual-reset named event created for tests.
+    struct NamedTestEvent {
+        handle: windows::Win32::Foundation::HANDLE,
+    }
+
+    impl NamedTestEvent {
+        fn create(ev_name: &str) -> Self {
+            use windows::Win32::System::Threading::CreateEventW;
+            let wide: Vec<u16> = ev_name.encode_utf16().chain(std::iter::once(0)).collect();
+            let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
+                .expect("create named test event");
+            Self { handle }
+        }
+
+        fn wait_immediate(&self) -> windows::Win32::Foundation::WAIT_EVENT {
+            use windows::Win32::System::Threading::WaitForSingleObject;
+            unsafe { WaitForSingleObject(self.handle, 0) }
+        }
+    }
+
+    impl Drop for NamedTestEvent {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+
     #[test]
     fn perf_event_signaling_stays_inactive_when_trace_env_unset() {
         use windows::Win32::Foundation::WAIT_TIMEOUT;
-        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-        let _env_guard = PERF_TRACE_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
-        let prev_inst = std::env::var_os("SYKI_INSTANCE_ID");
-        if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
-            *cached = None;
-        }
+        let _env_guard = PerfTraceEnvGuard::new();
 
         let inst = format!("syki-test-unset-{}", std::process::id());
-        let ev_name = perf_event_name(&inst, "app_ready");
-        let wide: Vec<u16> = ev_name.encode_utf16().chain(std::iter::once(0)).collect();
-        let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
-            .expect("create named test event");
+        let event = NamedTestEvent::create(&perf_event_name(&inst, "app_ready"));
 
         std::env::remove_var("SYKI_PERF_TRACE_FILE");
         std::env::set_var("SYKI_INSTANCE_ID", &inst);
@@ -10787,44 +10815,23 @@ mod tests {
         assert!(!signal_perf_lifecycle_event("app_ready"));
         write_perf_trace_event("app_ready", 12.34);
 
-        let wait_res = unsafe { WaitForSingleObject(handle, 0) };
         assert_eq!(
-            wait_res, WAIT_TIMEOUT,
+            event.wait_immediate(),
+            WAIT_TIMEOUT,
             "named event must remain unsignaled when SYKI_PERF_TRACE_FILE is unset"
         );
 
         // Blank whitespace value must also keep signaling inactive.
         std::env::set_var("SYKI_PERF_TRACE_FILE", "   ");
         assert!(!signal_perf_lifecycle_event("app_ready"));
-        let wait_blank = unsafe { WaitForSingleObject(handle, 0) };
-        assert_eq!(wait_blank, WAIT_TIMEOUT);
-
-        unsafe {
-            let _ = CloseHandle(handle);
-        }
-        match prev_trace {
-            Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
-            None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
-        }
-        match prev_inst {
-            Some(v) => std::env::set_var("SYKI_INSTANCE_ID", v),
-            None => std::env::remove_var("SYKI_INSTANCE_ID"),
-        }
+        assert_eq!(event.wait_immediate(), WAIT_TIMEOUT);
     }
 
     #[test]
     fn perf_event_signaling_fires_and_writes_trace_when_enabled() {
         use windows::Win32::Foundation::WAIT_OBJECT_0;
-        use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
 
-        let _env_guard = PERF_TRACE_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_trace = std::env::var_os("SYKI_PERF_TRACE_FILE");
-        let prev_inst = std::env::var_os("SYKI_INSTANCE_ID");
-        if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
-            *cached = None;
-        }
+        let _env_guard = PerfTraceEnvGuard::new();
 
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -10837,21 +10844,15 @@ mod tests {
         init_perf_event_instance(&inst);
 
         for (phase, ms) in [("app_ready", 42.5), ("suspended", 3.25), ("detached", 8.75)] {
-            let ev_name = perf_event_name(&inst, phase);
-            let wide: Vec<u16> = ev_name.encode_utf16().chain(std::iter::once(0)).collect();
-            let handle = unsafe { CreateEventW(None, true, false, PCWSTR(wide.as_ptr())) }
-                .expect("create named test event");
+            let event = NamedTestEvent::create(&perf_event_name(&inst, phase));
 
             write_perf_trace_event(phase, ms);
 
-            let wait_res = unsafe { WaitForSingleObject(handle, 0) };
             assert_eq!(
-                wait_res, WAIT_OBJECT_0,
+                event.wait_immediate(),
+                WAIT_OBJECT_0,
                 "phase `{phase}` should signal its Win32 named event"
             );
-            unsafe {
-                let _ = CloseHandle(handle);
-            }
         }
 
         let body = std::fs::read_to_string(&trace_file).expect("trace file should be written");
@@ -10860,17 +10861,6 @@ mod tests {
         assert!(body.contains(r#"{"phase":"detached","ms":8.75}"#));
 
         let _ = std::fs::remove_file(&trace_file);
-        if let Ok(mut cached) = PERF_EVENT_INSTANCE_ID.lock() {
-            *cached = None;
-        }
-        match prev_trace {
-            Some(v) => std::env::set_var("SYKI_PERF_TRACE_FILE", v),
-            None => std::env::remove_var("SYKI_PERF_TRACE_FILE"),
-        }
-        match prev_inst {
-            Some(v) => std::env::set_var("SYKI_INSTANCE_ID", v),
-            None => std::env::remove_var("SYKI_INSTANCE_ID"),
-        }
     }
 
     #[test]
