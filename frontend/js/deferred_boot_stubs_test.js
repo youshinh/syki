@@ -910,8 +910,8 @@ async function testPreDeferredPiiAndSecretStubsFailClosed() {
     const fallback = withoutMasker.sandbox.getActivePiiMaskConfig();
     assert.deepStrictEqual(
       JSON.parse(JSON.stringify(fallback)),
-      { settings: { enabled: true, confirmMode: 'ask' }, enabledCategories: null },
-      'getActivePiiMaskConfig must return fail-closed default shape when PiiMasker is unavailable'
+      { settings: null, enabledCategories: null },
+      'getActivePiiMaskConfig must return fail-closed { settings: null, enabledCategories: null } shape when PiiMasker is unavailable'
     );
   }
 
@@ -1064,12 +1064,162 @@ async function testPreDeferredPiiAndSecretStubsFailClosed() {
   console.log('PASS: Pre-deferred boot PII and secret stubs fail closed before deferredHost.m.llm registers.');
 }
 
+async function testPreLoadAiStatusBootstrapAndFallback() {
+  const deferredLlmSrc = fs.readFileSync(path.join(ROOT, 'frontend', 'js', 'deferred_llm_bars.js'), 'utf8');
+
+  // Verify single source of truth: deferredHost exposes the helpers and deferred_llm_bars.js does not duplicate them.
+  assert.ok(!/function\s+isLlmConfigured\s*\(/.test(deferredLlmSrc), 'deferred_llm_bars.js must not duplicate isLlmConfigured');
+  assert.ok(!/function\s+isCloudEndpoint\s*\(/.test(deferredLlmSrc), 'deferred_llm_bars.js must not duplicate isCloudEndpoint');
+  assert.ok(!/function\s+getActivePiiMaskConfig\s*\(/.test(deferredLlmSrc), 'deferred_llm_bars.js must not duplicate getActivePiiMaskConfig');
+  assert.ok(!/const\s+LLM_KEY_HOSTS\s*=/.test(deferredLlmSrc), 'deferred_llm_bars.js must not duplicate LLM_KEY_HOSTS');
+  const deferredHostStart = appSrc.indexOf('  var deferredHost = {');
+  const deferredHostEnd = appSrc.indexOf('  if (typeof window !== \'undefined\') {', deferredHostStart);
+  assert.ok(deferredHostStart > 0 && deferredHostEnd > deferredHostStart, 'must locate deferredHost object in app.js');
+  const deferredHostBlock = appSrc.slice(deferredHostStart, deferredHostEnd);
+  for (const name of ['isLlmConfigured', 'isCloudEndpoint', 'getActivePiiMaskConfig']) {
+    assert.ok(deferredHostBlock.includes(name), `deferredHost in app.js must expose ${name}`);
+  }
+
+  const llmKeyHostsMatch = appSrc.match(/const LLM_KEY_HOSTS = \[[^\]]+\];/);
+  assert.ok(llmKeyHostsMatch, 'app.js must define LLM_KEY_HOSTS');
+  const deferredBootStart = appSrc.indexOf('  let deferredBootJsPromise = null;');
+  const deferredBootEnd = appSrc.indexOf('\n  // 35 on-demand idle feature scripts', deferredBootStart);
+  const deferredBootBlock = appSrc.slice(deferredBootStart, deferredBootEnd);
+
+  const preLoadCode = [
+    llmKeyHostsMatch[0],
+    extractFunc(appSrc, 'function isLlmConfigured(showToast)'),
+    extractFunc(appSrc, 'function isCloudEndpoint(cfg)'),
+    extractFunc(appSrc, 'function getActivePiiMaskConfig()'),
+    extractFunc(appSrc, 'function _llmMod()'),
+    extractFunc(appSrc, 'function describeLlmFailure(e, c)'),
+    extractFunc(appSrc, 'function refreshStatusAI()'),
+    'let statusAiInitialized = false;',
+    'let statusAiBootstrapHandler = null;',
+    extractFunc(appSrc, 'function attachStatusAiBootstrap()'),
+    deferredBootBlock,
+    'this.isLlmConfigured = isLlmConfigured;',
+    'this.isCloudEndpoint = isCloudEndpoint;',
+    'this.getActivePiiMaskConfig = getActivePiiMaskConfig;',
+    'this.describeLlmFailure = describeLlmFailure;',
+    'this.refreshStatusAI = refreshStatusAI;',
+    'this.attachStatusAiBootstrap = attachStatusAiBootstrap;',
+    'this.ensureDeferredBootScripts = ensureDeferredBootScripts;',
+    'this.onDeferredBootScriptsLoaded = onDeferredBootScriptsLoaded;',
+  ].join('\n\n');
+
+  const doc = createBundledDeferredDom();
+  const statAi = doc.register(createMinimalDomNode('stat-ai', doc, { tagName: 'BUTTON', classes: ['status-ai-unset'] }));
+  statAi.style = { setProperty() {}, removeProperty() {} };
+
+  const openSettingsCalls = [];
+  const ensureFeatureCalls = [];
+  let statusAiOpenCalls = 0;
+  let statusAiRefreshCalls = 0;
+
+  const sandbox = {
+    console,
+    Promise,
+    URL,
+    String,
+    Boolean,
+    Array,
+    Object,
+    Math,
+    Error,
+    document: doc,
+    deferredHost: { m: Object.create(null) },
+    deferredMenusHydrated: false,
+    config: {
+      shortcuts: { focusChrome: 'F6' },
+      text: { provider: 'syki-lite', baseUrl: 'syki-lite://local', model: 'syki-lite-v7', apiKey: '' },
+    },
+    formatShortcutForDisplay: (s) => s,
+    t: (k) => k,
+    showMessage: () => {},
+    getActiveModelDownload: () => null,
+    isPiiMaskActive: () => true,
+    reopenAskBarForDownload: () => {},
+    openSettings: (tab) => { openSettingsCalls.push(tab); },
+    ensureFeature: async (feat) => {
+      ensureFeatureCalls.push(feat);
+      sandbox.window.StatusAI = {
+        open: () => { statusAiOpenCalls++; },
+        refresh: () => { statusAiRefreshCalls++; },
+      };
+    },
+    initChromeOverlay: () => {},
+    initBottomLayout: () => {},
+    initImmersiveExit: () => {},
+    notifyTabOverflow: () => {},
+    makeAskBarFade: () => {},
+    makeCliBarFade: () => {},
+    loadScript: async () => {},
+    __bootDeferredURL: '/__boot_deferred.js',
+    __bootDeferredJSLoaded: false,
+  };
+  sandbox.window = sandbox;
+  sandbox.globalThis = sandbox;
+  const ctx = vm.createContext(sandbox);
+  vm.runInContext(preLoadCode, ctx);
+
+  // 1. Pre-load local AI config paints local badge immediately (never stuck on status-ai-unset)
+  sandbox.refreshStatusAI();
+  assert.strictEqual(statAi.textContent, 'statAiLocal', 'pre-load refreshStatusAI must paint local badge for configured local model');
+  assert.strictEqual(statAi.classList.contains('status-ai-unset'), false, 'status-ai-unset must be cleared for configured local model');
+  assert.strictEqual(statAi.getAttribute('aria-haspopup'), 'dialog');
+  assert.strictEqual(statAi.getAttribute('data-pii'), null);
+
+  // 2. Pre-load cloud AI config paints cloud badge and data-pii="on"
+  sandbox.config.text = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: 'sk-test' };
+  sandbox.refreshStatusAI();
+  assert.strictEqual(statAi.textContent, 'statAiCloud', 'pre-load refreshStatusAI must paint cloud badge for configured cloud model');
+  assert.strictEqual(statAi.classList.contains('status-ai-unset'), false);
+  assert.strictEqual(statAi.getAttribute('data-pii'), 'on');
+
+  // 3. Pre-load click on #stat-ai with configured AI loads feature 'ai' and opens StatusAI instead of Settings
+  sandbox.attachStatusAiBootstrap();
+  statAi.dispatchEvent('click');
+  for (let i = 0; i < 6; i++) await Promise.resolve();
+  assert.deepStrictEqual(ensureFeatureCalls, ['ai'], 'clicking #stat-ai with configured AI pre-load must call ensureFeature("ai")');
+  assert.strictEqual(statusAiOpenCalls, 1, 'clicking #stat-ai with configured AI pre-load must open window.StatusAI');
+  assert.strictEqual(openSettingsCalls.length, 0, 'clicking #stat-ai with configured AI pre-load must NOT open Settings');
+
+  // 4. Pre-load click on #stat-ai with unconfigured AI still opens Settings('model')
+  sandbox.window.StatusAI = undefined;
+  sandbox.config.text = { provider: 'openai', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini', apiKey: '' };
+  sandbox.refreshStatusAI();
+  assert.strictEqual(statAi.textContent, 'statAiNotSet');
+  assert.strictEqual(statAi.classList.contains('status-ai-unset'), true);
+  statAi.dispatchEvent('click');
+  for (let i = 0; i < 4; i++) await Promise.resolve();
+  assert.deepStrictEqual(openSettingsCalls, ['model'], 'clicking #stat-ai when unconfigured must open Settings("model")');
+
+  // 5. describeLlmFailure pre-load fallback returns { headline, detail, summary } with string summary
+  const failure = sandbox.describeLlmFailure('connection refused', { baseUrl: 'https://api.openai.com/v1' });
+  assert.strictEqual(failure.headline, 'connection refused');
+  assert.strictEqual(failure.detail, '');
+  assert.strictEqual(failure.summary, 'connection refused', 'describeLlmFailure pre-load fallback must include summary');
+
+  // 6. onDeferredBootScriptsLoaded() calls refreshStatusAI() after /__boot_deferred.js loads
+  const origRefresh = sandbox.refreshStatusAI;
+  vm.runInContext('refreshStatusAI = () => { __refreshCalls++; };', ctx);
+  sandbox.__refreshCalls = 0;
+  sandbox.onDeferredBootScriptsLoaded();
+  assert.strictEqual(sandbox.__refreshCalls, 1, 'onDeferredBootScriptsLoaded() must invoke refreshStatusAI()');
+  assert.strictEqual(typeof origRefresh, 'function');
+  assert.strictEqual(statusAiRefreshCalls, 0);
+
+  console.log('PASS: Pre-load AI status, #stat-ai bootstrap click, describeLlmFailure fallback, and post-load refreshStatusAI work from app.js alone.');
+}
+
 (async () => {
   await testRpcProxyStubOnDemandLoad();
   await testLazyUiEntryStubsOnDemandLoad();
   await testDeferredTaskManagerHydratorAndBottomLayout();
   await testDeferredStatusOverflowA11yUpgrade();
   await testPreDeferredPiiAndSecretStubsFailClosed();
+  await testPreLoadAiStatusBootstrapAndFallback();
   testBuildRsAndIndexHtmlAlignment();
   console.log('deferred_boot_stubs_test: all assertions passed');
 })().catch((err) => {

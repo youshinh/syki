@@ -2860,116 +2860,23 @@
 
 
   const SHORTCUT_GROUPS = [
-    {
-      titleKey: 'shortcutGroupFile',
-      actions: [
-        { key: 'newTab', labelKey: 'shortcutActionNewTab' },
-        { key: 'openFile', labelKey: 'shortcutActionOpenFile' },
-        { key: 'openFolder', labelKey: 'shortcutActionOpenFolder' },
-        { key: 'saveFile', labelKey: 'shortcutActionSaveFile' },
-        { key: 'saveFileAs', labelKey: 'shortcutActionSaveFileAs' },
-        { key: 'closeTab', labelKey: 'shortcutActionCloseTab' },
-        { key: 'reopenClosedTab', labelKey: 'shortcutActionReopenClosedTab' },
-        { key: 'exportPlainText', labelKey: 'shortcutActionExportPlainText' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupEdit',
-      actions: [
-        { key: 'find', labelKey: 'shortcutActionFind' },
-        { key: 'searchScraps', labelKey: 'searchScrapsTitle' },
-        { key: 'replace', labelKey: 'shortcutActionReplace' },
-        { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
-        { key: 'gotoHeading', labelKey: 'shortcutActionGotoHeading' },
-        { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
-        { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupFormat',
-      actions: [
-        { key: 'formatBold', labelKey: 'shortcutActionFormatBold' },
-        { key: 'formatItalic', labelKey: 'shortcutActionFormatItalic' },
-        { key: 'formatStrikethrough', labelKey: 'shortcutActionFormatStrikethrough' },
-        { key: 'formatInlineCode', labelKey: 'shortcutActionFormatInlineCode' },
-        { key: 'formatLink', labelKey: 'shortcutActionFormatLink' },
-        { key: 'formatHeading1', labelKey: 'shortcutActionFormatHeading1' },
-        { key: 'formatHeading2', labelKey: 'shortcutActionFormatHeading2' },
-        { key: 'formatHeading3', labelKey: 'shortcutActionFormatHeading3' },
-        { key: 'formatHeading4', labelKey: 'shortcutActionFormatHeading4' },
-        { key: 'formatHeading5', labelKey: 'shortcutActionFormatHeading5' },
-        { key: 'formatHeading6', labelKey: 'shortcutActionFormatHeading6' },
-        { key: 'formatBulletList', labelKey: 'shortcutActionFormatBulletList' },
-        { key: 'formatOrderedList', labelKey: 'shortcutActionFormatOrderedList' },
-        { key: 'formatTaskList', labelKey: 'shortcutActionFormatTaskList' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupLine',
-      actions: [
-        { key: 'moveLineUp', labelKey: 'shortcutActionMoveLineUp' },
-        { key: 'moveLineDown', labelKey: 'shortcutActionMoveLineDown' },
-        { key: 'duplicateLineUp', labelKey: 'shortcutActionDuplicateLineUp' },
-        { key: 'duplicateLineDown', labelKey: 'shortcutActionDuplicateLineDown' },
-        { key: 'deleteLine', labelKey: 'shortcutActionDeleteLine' },
-        { key: 'insertLineBelow', labelKey: 'shortcutActionInsertLineBelow' },
-        { key: 'insertLineAbove', labelKey: 'shortcutActionInsertLineAbove' },
-        { key: 'commentToggle', labelKey: 'shortcutActionCommentToggle' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupResult',
-      actions: [
-        { key: 'resultNext', labelKey: 'shortcutActionResultNext' },
-        { key: 'resultPrev', labelKey: 'shortcutActionResultPrev' },
-        { key: 'resultCopy', labelKey: 'shortcutActionResultCopy' },
-        { key: 'resultDelete', labelKey: 'shortcutActionResultDelete' },
-        { key: 'resultConfirm', labelKey: 'shortcutActionResultConfirm' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupCLI',
-      actions: [
-        { key: 'commandBar', labelKey: 'shortcutActionCommandBar' },
-        { key: 'runCliFilter', labelKey: 'shortcutActionRunCliFilter' },
-        { key: 'runAiCli', labelKey: 'shortcutActionRunAiCli' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupView',
-      actions: [
-        { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
-        { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
-        { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
-        { key: 'zenMode', labelKey: 'shortcutActionZenMode' },
-        { key: 'focusChrome', labelKey: 'shortcutActionFocusChrome' },
-        { key: 'toggleFullscreen', labelKey: 'shortcutActionToggleFullscreen' },
-        { key: 'toggleMaximize', labelKey: 'shortcutActionToggleMaximize' },
-        { key: 'minimize', labelKey: 'shortcutActionMinimize' },
-        { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
-        { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture', needsCapability: 'globalHotkey' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupAI',
-      actions: [
-        { key: 'inlinePrompt', labelKey: 'shortcutActionInlinePrompt', needsBackend: 'queryLLMAsync' },
-        { key: 'rewriteSelection', labelKey: 'shortcutActionRewriteSelection', needsBackend: 'queryLLMAsync' },
-        { key: 'aiCorrection', labelKey: 'shortcutActionAICorrection', needsBackend: 'queryLLMAsync' },
-        { key: 'convertMermaid', labelKey: 'shortcutActionConvertMermaid', needsBackend: 'queryLLMAsync' },
-        { key: 'mermaidToImage', labelKey: 'shortcutActionMermaidToImage', needsBackend: 'generateImageAsync' },
-        { key: 'voiceInput', labelKey: 'shortcutActionVoiceInput' },
-        { key: 'voiceInputRaw', labelKey: 'shortcutActionVoiceInputRaw' },
-        { key: 'voiceRefineToggle', labelKey: 'shortcutActionVoiceRefineToggle' }
-      ]
-    },
-    {
-      titleKey: 'shortcutGroupGeneral',
-      actions: [
-        { key: 'openSettings', labelKey: 'shortcutActionOpenSettings' }
-      ]
-    }
-  ];
+    ['shortcutGroupFile', [['newTab','shortcutActionNewTab'],['openFile','shortcutActionOpenFile'],['openFolder','shortcutActionOpenFolder'],['saveFile','shortcutActionSaveFile'],['saveFileAs','shortcutActionSaveFileAs'],['closeTab','shortcutActionCloseTab'],['reopenClosedTab','shortcutActionReopenClosedTab'],['exportPlainText','shortcutActionExportPlainText']]],
+    ['shortcutGroupEdit', [['find','shortcutActionFind'],['searchScraps','searchScrapsTitle'],['replace','shortcutActionReplace'],['gotoLine','shortcutActionGotoLine'],['gotoHeading','shortcutActionGotoHeading'],['quickPick','shortcutActionQuickPick'],['insertDate','shortcutActionInsertDate']]],
+    ['shortcutGroupFormat', [['formatBold','shortcutActionFormatBold'],['formatItalic','shortcutActionFormatItalic'],['formatStrikethrough','shortcutActionFormatStrikethrough'],['formatInlineCode','shortcutActionFormatInlineCode'],['formatLink','shortcutActionFormatLink'],['formatHeading1','shortcutActionFormatHeading1'],['formatHeading2','shortcutActionFormatHeading2'],['formatHeading3','shortcutActionFormatHeading3'],['formatHeading4','shortcutActionFormatHeading4'],['formatHeading5','shortcutActionFormatHeading5'],['formatHeading6','shortcutActionFormatHeading6'],['formatBulletList','shortcutActionFormatBulletList'],['formatOrderedList','shortcutActionFormatOrderedList'],['formatTaskList','shortcutActionFormatTaskList']]],
+    ['shortcutGroupLine', [['moveLineUp','shortcutActionMoveLineUp'],['moveLineDown','shortcutActionMoveLineDown'],['duplicateLineUp','shortcutActionDuplicateLineUp'],['duplicateLineDown','shortcutActionDuplicateLineDown'],['deleteLine','shortcutActionDeleteLine'],['insertLineBelow','shortcutActionInsertLineBelow'],['insertLineAbove','shortcutActionInsertLineAbove'],['commentToggle','shortcutActionCommentToggle']]],
+    ['shortcutGroupResult', [['resultNext','shortcutActionResultNext'],['resultPrev','shortcutActionResultPrev'],['resultCopy','shortcutActionResultCopy'],['resultDelete','shortcutActionResultDelete'],['resultConfirm','shortcutActionResultConfirm']]],
+    ['shortcutGroupCLI', [['commandBar','shortcutActionCommandBar'],['runCliFilter','shortcutActionRunCliFilter'],['runAiCli','shortcutActionRunAiCli']]],
+    ['shortcutGroupView', [['togglePreview','shortcutActionTogglePreview'],['previewToSide','shortcutActionPreviewToSide'],['toggleSplit','shortcutActionToggleSplit'],['zenMode','shortcutActionZenMode'],['focusChrome','shortcutActionFocusChrome'],['toggleFullscreen','shortcutActionToggleFullscreen'],['toggleMaximize','shortcutActionToggleMaximize'],['minimize','shortcutActionMinimize'],['globalSummon','shortcutActionGlobalSummon','updateGlobalShortcut','globalHotkey'],['quickCapture','shortcutActionQuickCapture','openQuickCapture','globalHotkey']]],
+    ['shortcutGroupAI', [['inlinePrompt','shortcutActionInlinePrompt','queryLLMAsync'],['rewriteSelection','shortcutActionRewriteSelection','queryLLMAsync'],['aiCorrection','shortcutActionAICorrection','queryLLMAsync'],['convertMermaid','shortcutActionConvertMermaid','queryLLMAsync'],['mermaidToImage','shortcutActionMermaidToImage','generateImageAsync'],['voiceInput','shortcutActionVoiceInput'],['voiceInputRaw','shortcutActionVoiceInputRaw'],['voiceRefineToggle','shortcutActionVoiceRefineToggle']]],
+    ['shortcutGroupGeneral', [['openSettings','shortcutActionOpenSettings']]]
+  ].map(([titleKey, list]) => ({
+    titleKey,
+    actions: list.map(([key, labelKey, needsBackend, needsCapability]) => Object.assign(
+      { key, labelKey },
+      needsBackend ? { needsBackend } : null,
+      needsCapability ? { needsCapability } : null
+    ))
+  }));
 
   function getActionLabelKey(actionKey) {
     for (const group of SHORTCUT_GROUPS) {
