@@ -4,6 +4,7 @@
 //! `https://app.syki.local/` and routes dynamic endpoints such as
 //! `/api/print/preview.pdf` through an optional `DynamicRouteHandler`.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -12,6 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use syki_core::rpc::{RpcEvent, RpcRequest, RpcResponse};
+use syki_core::shutdown::{CloseDecision, CloseHandshake, CLOSE_HANDSHAKE_TIMEOUT_MS};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2, ICoreWebView2Controller,
     ICoreWebView2Controller2, ICoreWebView2Deferral, ICoreWebView2Environment,
@@ -194,104 +196,35 @@ const TIMER_PRE_SUSPEND_TRIM: usize = 7;
 /// Callback invoked when `TIMER_DETACH_COMMIT` tears down WebView2 to evict in-process caches.
 pub type DetachCallback = Arc<dyn Fn() + Send + Sync>;
 
-const DEFAULT_CLOSE_COMMIT_MS: u32 = 1500;
-const MAX_CLOSE_COMMIT_MS: u32 = 1500;
+const DEFAULT_CLOSE_COMMIT_MS: u32 = CLOSE_HANDSHAKE_TIMEOUT_MS as u32;
+const MAX_CLOSE_COMMIT_MS: u32 = CLOSE_HANDSHAKE_TIMEOUT_MS as u32;
 const DEFAULT_HIDE_COMMIT_MS: u32 = 1500;
 const MAX_HIDE_COMMIT_MS: u32 = 1500;
 const DEFAULT_PRE_SUSPEND_TRIM_MS: u32 = 200;
 const MAX_PRE_SUSPEND_TRIM_MS: u32 = 250;
 
-/// Outcome of requesting a graceful two-phase window close.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CloseDecision {
-    /// First close request with an attached WebView2: post `host:flushSession`
-    /// with `{"close":true}` and arm `TIMER_CLOSE_COMMIT`.
-    StartFlush,
-    /// A close handshake is already in flight; ignore duplicate requests
-    /// without restarting the fallback timer.
-    AlreadyClosing,
-    /// No WebView2 is attached; destroy the window immediately.
-    DestroyNow,
-}
-
-/// Bounded, idempotent state machine for the two-phase close handshake.
-struct CloseHandshake {
-    closing: AtomicBool,
-    completed: AtomicBool,
-    timeout_ms: u32,
-}
-
-impl CloseHandshake {
-    fn new(timeout_ms: u32) -> Self {
-        Self {
-            closing: AtomicBool::new(false),
-            completed: AtomicBool::new(false),
-            timeout_ms: timeout_ms.clamp(100, MAX_CLOSE_COMMIT_MS),
-        }
-    }
-
-    fn begin(&self, has_webview: bool) -> CloseDecision {
-        if self.closing.swap(true, Ordering::AcqRel) {
-            return CloseDecision::AlreadyClosing;
-        }
-        if !has_webview {
-            self.completed.store(true, Ordering::Release);
-            return CloseDecision::DestroyNow;
-        }
-        CloseDecision::StartFlush
-    }
-
-    /// Marks the handshake complete and returns `true` only for the first
-    /// completion (either frontend ack or fallback timer expiration).
-    fn complete(&self) -> bool {
-        if !self.closing.load(Ordering::Acquire) {
-            return false;
-        }
-        !self.completed.swap(true, Ordering::AcqRel)
-    }
-
-    fn is_closing(&self) -> bool {
-        self.closing.load(Ordering::Acquire)
-    }
-
-    fn timeout_ms(&self) -> u32 {
-        self.timeout_ms
-    }
-}
-
+#[cfg(test)]
 fn is_close_ack_message(raw_json: &str) -> bool {
-    if !raw_json.contains("__host_close_ack") {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(raw_json)
-        .ok()
-        .and_then(|v| v.get("__host_close_ack").and_then(|flag| flag.as_bool()))
-        .unwrap_or(false)
+    matches!(
+        classify_inbound_web_message(raw_json),
+        InboundWebMessage::CloseAck
+    )
 }
 
+#[cfg(test)]
 fn parse_hide_ack_token(raw_json: &str) -> Option<u64> {
-    if !raw_json.contains("__host_hide_ack") {
-        return None;
+    match classify_inbound_web_message(raw_json) {
+        InboundWebMessage::HideAck { token } => Some(token),
+        _ => None,
     }
-    let v = serde_json::from_str::<serde_json::Value>(raw_json).ok()?;
-    if v.get("__host_hide_ack").and_then(|flag| flag.as_bool()) != Some(true) {
-        return None;
-    }
-    let token = v.get("token").and_then(|t| t.as_u64())?;
-    if token == 0 {
-        return None;
-    }
-    Some(token)
 }
 
+#[cfg(test)]
 fn is_trim_ack_message(raw_json: &str) -> bool {
-    if !raw_json.contains("__host_trim_ack") {
-        return false;
-    }
-    serde_json::from_str::<serde_json::Value>(raw_json)
-        .ok()
-        .and_then(|v| v.get("__host_trim_ack").and_then(|flag| flag.as_bool()))
-        .unwrap_or(false)
+    matches!(
+        classify_inbound_web_message(raw_json),
+        InboundWebMessage::TrimAck
+    )
 }
 
 /// Outcome of requesting the pre-suspend memory trim handshake.
@@ -1032,14 +965,21 @@ const SEARCH_RPC_WORKERS: usize = 2;
 const BLOCKING_RPC_WORKERS: usize = 4;
 const RESOURCE_WORKERS: usize = 4;
 
-struct ResourceJob {
-    id: u64,
-    request: DynamicRouteRequest,
+enum ResourceJob {
+    Dynamic {
+        id: u64,
+        request: DynamicRouteRequest,
+    },
+    StaticAsset {
+        id: u64,
+        asset: crate::assets::EmbeddedAsset,
+    },
 }
 
 struct CompletedResource {
     id: u64,
     response: Option<ResourceResponse>,
+    arc_body: Option<Arc<Vec<u8>>>,
 }
 
 struct PendingResource {
@@ -1099,7 +1039,7 @@ fn complete_and_clear_pending_resources(
 
 fn spawn_resource_workers(
     count: usize,
-    handler: Arc<DynamicRouteHandler>,
+    handler: Option<Arc<DynamicRouteHandler>>,
     completed_queue: Arc<Mutex<VecDeque<CompletedResource>>>,
     pump_scheduled: Arc<AtomicBool>,
     post_wake: Arc<dyn Fn() + Send + Sync>,
@@ -1108,7 +1048,7 @@ fn spawn_resource_workers(
     let shared_rx = Arc::new(Mutex::new(rx));
     for _ in 0..count {
         let rx = Arc::clone(&shared_rx);
-        let handler = Arc::clone(&handler);
+        let handler = handler.clone();
         let q = Arc::clone(&completed_queue);
         let sched = Arc::clone(&pump_scheduled);
         let wake = Arc::clone(&post_wake);
@@ -1120,35 +1060,62 @@ fn spawn_resource_workers(
                     Err(_) => break,
                 }
             };
-            let response = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                handler(&job.request)
-            })) {
-                Ok(resp) => resp,
-                Err(_) => Some(ResourceResponse::simple(
-                    500,
-                    "text/plain; charset=utf-8",
-                    b"Internal Server Error".to_vec(),
-                )),
+            let completed = match job {
+                ResourceJob::Dynamic { id, request } => {
+                    let response = match handler.as_deref() {
+                        Some(h) => {
+                            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                h(&request)
+                            })) {
+                                Ok(resp) => resp,
+                                Err(_) => Some(ResourceResponse::simple(
+                                    500,
+                                    "text/plain; charset=utf-8",
+                                    b"Internal Server Error".to_vec(),
+                                )),
+                            }
+                        }
+                        None => None,
+                    };
+                    CompletedResource {
+                        id,
+                        response,
+                        arc_body: None,
+                    }
+                }
+                ResourceJob::StaticAsset { id, asset } => {
+                    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::assets::decode_asset_arc(asset)
+                    })) {
+                        Ok(decoded) => CompletedResource {
+                            id,
+                            response: Some(ResourceResponse::simple(200, asset.mime, Vec::new())),
+                            arc_body: Some(decoded),
+                        },
+                        Err(_) => CompletedResource {
+                            id,
+                            response: Some(ResourceResponse::simple(
+                                500,
+                                "text/plain; charset=utf-8",
+                                b"Internal Server Error".to_vec(),
+                            )),
+                            arc_body: None,
+                        },
+                    }
+                }
             };
-            enqueue_completed_resource_and_schedule(
-                &q,
-                &sched,
-                CompletedResource {
-                    id: job.id,
-                    response,
-                },
-                || wake(),
-            );
+            enqueue_completed_resource_and_schedule(&q, &sched, completed, || wake());
         });
     }
     tx
 }
 
-/// Bounded worker pool for deferred WebView2 disk-backed resource I/O (`/api/image`, `/__ext/`).
+/// Bounded worker pool for deferred WebView2 disk-backed resource I/O (`/api/image`, `/__ext/`)
+/// and uncached compressed embedded static asset LZMA decoding.
 /// Lazily spawns up to `RESOURCE_WORKERS` persistent threads on first deferred request.
 struct ResourceWorkerPool {
     tx: Mutex<Option<mpsc::Sender<ResourceJob>>>,
-    handler: Arc<DynamicRouteHandler>,
+    handler: Option<Arc<DynamicRouteHandler>>,
     completed_queue: Arc<Mutex<VecDeque<CompletedResource>>>,
     pump_scheduled: Arc<AtomicBool>,
     post_wake: Arc<dyn Fn() + Send + Sync>,
@@ -1156,7 +1123,7 @@ struct ResourceWorkerPool {
 
 impl ResourceWorkerPool {
     fn new(
-        handler: Arc<DynamicRouteHandler>,
+        handler: Option<Arc<DynamicRouteHandler>>,
         completed_queue: Arc<Mutex<VecDeque<CompletedResource>>>,
         pump_scheduled: Arc<AtomicBool>,
         post_wake: Arc<dyn Fn() + Send + Sync>,
@@ -1175,7 +1142,7 @@ impl ResourceWorkerPool {
         let tx = slot.get_or_insert_with(|| {
             spawn_resource_workers(
                 RESOURCE_WORKERS,
-                Arc::clone(&self.handler),
+                self.handler.clone(),
                 Arc::clone(&self.completed_queue),
                 Arc::clone(&self.pump_scheduled),
                 Arc::clone(&self.post_wake),
@@ -1340,55 +1307,232 @@ fn skip_json_value(bytes: &[u8], i: &mut usize) -> bool {
     }
 }
 
-/// Extracts only the top-level `"method"` string from a raw JSON RPC message
-/// without building a `serde_json::Value` tree for `"params"`.
-fn extract_rpc_method(raw_json: &str) -> Option<String> {
+/// Single-pass classification of an inbound WebView2 JSON message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum InboundWebMessage<'a> {
+    CloseAck,
+    HideAck { token: u64 },
+    TrimAck,
+    PerfTrace { phase: &'static str },
+    Rpc { method: Cow<'a, str> },
+    Other,
+}
+
+fn scan_json_string_cow<'a>(raw_json: &'a str, i: &mut usize) -> Option<Cow<'a, str>> {
+    let (start, end, escaped) = scan_json_string(raw_json.as_bytes(), i)?;
+    if escaped {
+        serde_json::from_str::<String>(&raw_json[start - 1..end + 1])
+            .ok()
+            .map(Cow::Owned)
+    } else {
+        Some(Cow::Borrowed(&raw_json[start..end]))
+    }
+}
+
+fn is_json_value_delimiter(byte: Option<&u8>) -> bool {
+    matches!(
+        byte,
+        None | Some(b' ' | b'\t' | b'\r' | b'\n' | b',' | b'}' | b']')
+    )
+}
+
+/// Parses a JSON boolean at `i`, or skips any other JSON value.
+/// Returns `None` on malformed syntax, `Some(Some(b))` for `true`/`false`,
+/// and `Some(None)` for any other JSON value.
+fn scan_json_bool_or_skip(bytes: &[u8], i: &mut usize) -> Option<Option<bool>> {
+    if bytes[*i..].starts_with(b"true") && is_json_value_delimiter(bytes.get(*i + 4)) {
+        *i += 4;
+        return Some(Some(true));
+    }
+    if bytes[*i..].starts_with(b"false") && is_json_value_delimiter(bytes.get(*i + 5)) {
+        *i += 5;
+        return Some(Some(false));
+    }
+    if skip_json_value(bytes, i) {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// Parses an unsigned JSON integer (`u64`) at `i`, or skips any other JSON value.
+/// Returns `None` on malformed syntax, `Some(Some(n))` for a valid `u64`,
+/// and `Some(None)` for any other JSON value (negative, float, non-number, or overflow).
+fn scan_json_u64_or_skip(bytes: &[u8], i: &mut usize) -> Option<Option<u64>> {
+    let start = *i;
+    if let Some(&first) = bytes.get(start) {
+        if first.is_ascii_digit() {
+            let mut end = start + 1;
+            while let Some(&b) = bytes.get(end) {
+                if b.is_ascii_digit() {
+                    end += 1;
+                } else {
+                    break;
+                }
+            }
+            if is_json_value_delimiter(bytes.get(end)) && (first != b'0' || end == start + 1) {
+                *i = end;
+                let parsed = std::str::from_utf8(&bytes[start..end])
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok());
+                return Some(parsed);
+            }
+        }
+    }
+    if skip_json_value(bytes, i) {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// Classifies an inbound WebView2 JSON message in a single top-level scan without
+/// allocating a `serde_json::Value` tree.
+///
+/// Exits immediately when top-level `"method"` is encountered so `"params"` is never
+/// traversed for standard `{ id, method, params }` RPC messages. Control messages
+/// (`__host_close_ack`, `__host_hide_ack`, `__host_trim_ack`, and `type: "__perf_trace"`)
+/// are recognized only when top-level `"method"` is absent and the object terminates cleanly.
+fn classify_inbound_web_message(raw_json: &str) -> InboundWebMessage<'_> {
     let bytes = raw_json.as_bytes();
     let mut i = 0;
     skip_json_ws(bytes, &mut i);
     if bytes.get(i) != Some(&b'{') {
-        return None;
+        return InboundWebMessage::Other;
     }
     i += 1;
+    skip_json_ws(bytes, &mut i);
+    if bytes.get(i) == Some(&b'}') {
+        return InboundWebMessage::Other;
+    }
+
+    let mut close_ack = false;
+    let mut hide_ack = false;
+    let mut trim_ack = false;
+    let mut hide_token: Option<u64> = None;
+    let mut is_perf_trace = false;
+    let mut perf_phase: Option<&'static str> = None;
+
     loop {
         skip_json_ws(bytes, &mut i);
-        if bytes.get(i) == Some(&b'}') {
-            return None;
-        }
-        let (key_start, key_end, key_escaped) = scan_json_string(bytes, &mut i)?;
-        let is_method = if key_escaped {
-            serde_json::from_str::<String>(&raw_json[key_start - 1..key_end + 1])
-                .ok()
-                .as_deref()
-                == Some("method")
-        } else {
-            &raw_json[key_start..key_end] == "method"
+        let Some(key) = scan_json_string_cow(raw_json, &mut i) else {
+            return InboundWebMessage::Other;
         };
         skip_json_ws(bytes, &mut i);
         if bytes.get(i) != Some(&b':') {
-            return None;
+            return InboundWebMessage::Other;
         }
         i += 1;
         skip_json_ws(bytes, &mut i);
-        if is_method {
-            let (val_start, val_end, val_escaped) = scan_json_string(bytes, &mut i)?;
-            return if val_escaped {
-                serde_json::from_str::<String>(&raw_json[val_start - 1..val_end + 1]).ok()
-            } else {
-                Some(raw_json[val_start..val_end].to_string())
-            };
+
+        match key.as_ref() {
+            "method" => {
+                return match scan_json_string_cow(raw_json, &mut i) {
+                    Some(method) => InboundWebMessage::Rpc { method },
+                    None => InboundWebMessage::Other,
+                };
+            }
+            "__host_close_ack" => {
+                let Some(val) = scan_json_bool_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                close_ack = val == Some(true);
+            }
+            "__host_hide_ack" => {
+                let Some(val) = scan_json_bool_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                hide_ack = val == Some(true);
+            }
+            "__host_trim_ack" => {
+                let Some(val) = scan_json_bool_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                trim_ack = val == Some(true);
+            }
+            "token" => {
+                let Some(val) = scan_json_u64_or_skip(bytes, &mut i) else {
+                    return InboundWebMessage::Other;
+                };
+                hide_token = val;
+            }
+            "type" => {
+                if bytes.get(i) == Some(&b'"') {
+                    let Some(val) = scan_json_string_cow(raw_json, &mut i) else {
+                        return InboundWebMessage::Other;
+                    };
+                    is_perf_trace = val.as_ref() == "__perf_trace";
+                } else if skip_json_value(bytes, &mut i) {
+                    is_perf_trace = false;
+                } else {
+                    return InboundWebMessage::Other;
+                }
+            }
+            "phase" => {
+                if bytes.get(i) == Some(&b'"') {
+                    let Some(val) = scan_json_string_cow(raw_json, &mut i) else {
+                        return InboundWebMessage::Other;
+                    };
+                    perf_phase = match val.as_ref() {
+                        "js_exec_start" => Some("js_exec_start"),
+                        "init_app_start" => Some("init_app_start"),
+                        "app_ready" => Some("app_ready"),
+                        _ => None,
+                    };
+                } else if skip_json_value(bytes, &mut i) {
+                    perf_phase = None;
+                } else {
+                    return InboundWebMessage::Other;
+                }
+            }
+            _ => {
+                if !skip_json_value(bytes, &mut i) {
+                    return InboundWebMessage::Other;
+                }
+            }
         }
-        if !skip_json_value(bytes, &mut i) {
-            return None;
-        }
+
         skip_json_ws(bytes, &mut i);
         match bytes.get(i) {
             Some(b',') => {
                 i += 1;
             }
-            Some(b'}') => return None,
-            _ => return None,
+            Some(b'}') => {
+                i += 1;
+                skip_json_ws(bytes, &mut i);
+                if i != bytes.len() {
+                    return InboundWebMessage::Other;
+                }
+                if close_ack {
+                    return InboundWebMessage::CloseAck;
+                }
+                if hide_ack {
+                    if let Some(token) = hide_token.filter(|&t| t > 0) {
+                        return InboundWebMessage::HideAck { token };
+                    }
+                }
+                if trim_ack {
+                    return InboundWebMessage::TrimAck;
+                }
+                if is_perf_trace {
+                    if let Some(phase) = perf_phase {
+                        return InboundWebMessage::PerfTrace { phase };
+                    }
+                }
+                return InboundWebMessage::Other;
+            }
+            _ => return InboundWebMessage::Other,
         }
+    }
+}
+
+/// Extracts only the top-level `"method"` string from a raw JSON RPC message
+/// without building a `serde_json::Value` tree for `"params"`.
+#[cfg(test)]
+fn extract_rpc_method(raw_json: &str) -> Option<String> {
+    match classify_inbound_web_message(raw_json) {
+        InboundWebMessage::Rpc { method } => Some(method.into_owned()),
+        _ => None,
     }
 }
 
@@ -1551,20 +1695,31 @@ impl RpcWorkerPool {
         }
     }
 
+    fn classify_lane(&self, method: &str) -> RpcLane {
+        (self.lane_classifier)(method)
+    }
+
+    /// Routes an already-classified raw JSON RPC payload to its lane without rescanning `"method"`.
+    fn submit_raw_with_method(&self, raw_json: impl Into<String>, method: &str) {
+        let lane = self.classify_lane(method);
+        self.send_to_lane(lane, raw_json.into());
+    }
+
     /// Peeks the top-level `"method"` field without allocating a `serde_json::Value` tree
     /// and routes the raw JSON string to the fast, session, io, search, or blocking lane
     /// for full parsing and execution on a worker thread.
     /// Malformed JSON or requests missing `"method"` enqueue the exact `invalid rpc request:` error envelope.
     fn submit_raw(&self, raw_json: impl Into<String>) {
         let raw_json = raw_json.into();
-        if let Some(method) = extract_rpc_method(&raw_json) {
-            let lane = (self.lane_classifier)(method.as_str());
+        if let InboundWebMessage::Rpc { method } = classify_inbound_web_message(&raw_json) {
+            let lane = self.classify_lane(method.as_ref());
+            drop(method);
             self.send_to_lane(lane, raw_json);
             return;
         }
         match serde_json::from_str::<RpcRequest>(&raw_json) {
             Ok(req) => {
-                let lane = (self.lane_classifier)(req.method.as_str());
+                let lane = self.classify_lane(req.method.as_str());
                 self.send_to_lane(lane, raw_json);
             }
             Err(err) => {
@@ -2226,6 +2381,8 @@ struct CachedReattachState {
     session_meta: FileMetaStamp,
     restore_session: bool,
     boot_membrane: BootMembraneSnapshot,
+    ext_roots: Option<crate::ext_store::ExtRoots>,
+    ext_flags: Option<serde_json::Value>,
 }
 
 impl Default for CachedReattachState {
@@ -2236,6 +2393,8 @@ impl Default for CachedReattachState {
             session_meta: FileMetaStamp::default(),
             restore_session: true,
             boot_membrane: BootMembraneSnapshot::default(),
+            ext_roots: None,
+            ext_flags: None,
         }
     }
 }
@@ -2269,7 +2428,18 @@ impl CachedReattachState {
                 startup_cfg.parsed_val.as_ref(),
             ),
             boot_membrane,
+            ext_roots: None,
+            ext_flags: None,
         }
+    }
+
+    fn set_ext_cache(
+        &mut self,
+        ext_roots: crate::ext_store::ExtRoots,
+        ext_flags: serde_json::Value,
+    ) {
+        self.ext_roots = Some(ext_roots);
+        self.ext_flags = Some(ext_flags);
     }
 
     fn apply_config_raw(&mut self, raw_json: &str, config_meta: FileMetaStamp) {
@@ -2310,6 +2480,8 @@ impl CachedReattachState {
             config_json: Some(self.config_json.clone()),
             session_json: None,
             perf_params: Some(perf_params),
+            ext_flags: self.ext_flags.clone(),
+            defer_session: true,
         }
     }
 }
@@ -2320,19 +2492,27 @@ struct ReattachRefreshOutcome {
     boot_membrane_updated: bool,
 }
 
-/// Checks `config.json` and `session.json` file metadata off the UI thread and refreshes
+/// Checks `config.json`, `session.json`, and extension flags off the UI thread and refreshes
 /// cached reattach state only when an external disk modification occurred while detached.
 fn refresh_reattach_cache_if_stale(
     data_dir: &std::path::Path,
     reattach_cache: &Mutex<CachedReattachState>,
     tray_resident: &AtomicBool,
 ) -> ReattachRefreshOutcome {
-    let (expected_cfg_meta, expected_sess_meta, cached_restore_session) = {
+    let (
+        expected_cfg_meta,
+        expected_sess_meta,
+        cached_restore_session,
+        cached_ext_roots,
+        expected_ext_flags,
+    ) = {
         let cache = reattach_cache.lock().unwrap_or_else(|e| e.into_inner());
         (
             cache.config_meta.clone(),
             cache.session_meta.clone(),
             cache.restore_session,
+            cache.ext_roots.clone(),
+            cache.ext_flags.clone(),
         )
     };
 
@@ -2340,7 +2520,19 @@ fn refresh_reattach_cache_if_stale(
     let cur_sess_meta = FileMetaStamp::from_path(&data_dir.join("session.json"));
     let cfg_changed = cur_cfg_meta != expected_cfg_meta;
     let sess_changed = cur_sess_meta != expected_sess_meta;
-    if !cfg_changed && !sess_changed {
+
+    let ext_roots_missing = cached_ext_roots.is_none();
+    let ext_roots = cached_ext_roots.unwrap_or_else(|| {
+        crate::ext_store::ExtRoots::new(
+            crate::ext_store::portable_dir_from_exe(),
+            data_dir.to_path_buf(),
+            crate::ext_store::safe_mode_from_args(),
+        )
+    });
+    let refreshed_ext_flags = ext_roots.preload_ext_flags();
+    let ext_changed = expected_ext_flags.as_ref() != Some(&refreshed_ext_flags);
+
+    if !cfg_changed && !sess_changed && !ext_changed && !ext_roots_missing {
         return ReattachRefreshOutcome::default();
     }
 
@@ -2364,6 +2556,12 @@ fn refresh_reattach_cache_if_stale(
 
     let mut outcome = ReattachRefreshOutcome::default();
     let mut cache = reattach_cache.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.ext_roots.is_none() {
+        cache.ext_roots = Some(ext_roots);
+    }
+    if ext_changed && cache.ext_flags == expected_ext_flags {
+        cache.ext_flags = Some(refreshed_ext_flags);
+    }
     if let Some(cfg) = refreshed_cfg {
         if cache.config_meta == expected_cfg_meta {
             cache.config_json = cfg.raw_json;
@@ -3125,6 +3323,14 @@ pub fn write_perf_trace_event(phase: &str, elapsed_ms: f64) {
     }
 }
 
+fn write_boot_asset_perf_trace(rel_path: &str, startup_t0: std::time::Instant) {
+    if rel_path.is_empty() || rel_path == "index.html" {
+        write_perf_trace_event("html_req", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    } else if rel_path == "__boot_bundle.js" {
+        write_perf_trace_event("js_req", startup_t0.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
 fn client_rect_of(hwnd: HWND) -> RECT {
     let mut rect = RECT::default();
     unsafe {
@@ -3150,6 +3356,8 @@ struct PreloadSeed {
     config_json: Option<Option<String>>,
     session_json: Option<Option<String>>,
     perf_params: Option<Option<serde_json::Value>>,
+    ext_flags: Option<serde_json::Value>,
+    defer_session: bool,
 }
 
 const PREPAINT_PRELOAD_HOOK_PATHS: [&str; 2] = ["/__boot_head.js", "/js/boot_look.js"];
@@ -3180,24 +3388,32 @@ fn build_preload_script_with_seed(
                 Some(raw)
             }),
     };
-    let session_val = match seed.and_then(|s| s.session_json.as_ref()) {
-        Some(Some(cached_raw)) => {
-            syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-                .reassemble_valid_raw(cached_raw.clone())
+    let session_val = if seed.is_some_and(|s| s.defer_session) {
+        None
+    } else {
+        match seed.and_then(|s| s.session_json.as_ref()) {
+            Some(Some(cached_raw)) => {
+                syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                    .reassemble_valid_value(cached_raw)
+                    .ok()
+                    .flatten()
+            }
+            Some(None) => None,
+            None => syki_core::storage::SessionStore::new(data_dir.join("session.json"))
+                .load_valid_value()
                 .ok()
+                .flatten(),
         }
-        Some(None) => None,
-        None => syki_core::storage::SessionStore::new(data_dir.join("session.json"))
-            .load_valid_raw()
-            .ok()
-            .flatten(),
     };
-    let ext_flags = crate::ext_store::ExtRoots::new(
-        crate::ext_store::portable_dir_from_exe(),
-        data_dir.to_path_buf(),
-        crate::ext_store::safe_mode_from_args(),
-    )
-    .preload_ext_flags();
+    let ext_flags = match seed.and_then(|s| s.ext_flags.as_ref()) {
+        Some(cached) => cached.clone(),
+        None => crate::ext_store::ExtRoots::new(
+            crate::ext_store::portable_dir_from_exe(),
+            data_dir.to_path_buf(),
+            crate::ext_store::safe_mode_from_args(),
+        )
+        .preload_ext_flags(),
+    };
     let perf_params = match seed.and_then(|s| s.perf_params.as_ref()) {
         Some(cached) => cached.clone(),
         None => load_perf_params_value(),
@@ -3665,7 +3881,7 @@ fn run_graceful_close_step(
 ) -> GracefulCloseOutcome {
     match close_handshake.begin(has_webview) {
         CloseDecision::AlreadyClosing => GracefulCloseOutcome::AlreadyClosing,
-        CloseDecision::DestroyNow => {
+        CloseDecision::CompleteNow => {
             hide_suspend.cancel();
             on_kill_timers();
             on_destroy_now();
@@ -4048,34 +4264,33 @@ fn finish_attach_webview_controller(
         }
     }
 
-    let resource_pool: Option<Arc<ResourceWorkerPool>> =
-        state.dynamic_handler.as_ref().map(|dyn_handler| {
-            let mut slot = state
-                .resource_pool
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if let Some(existing) = slot.as_ref() {
-                Arc::clone(existing)
-            } else {
-                let hwnd_for_res = hwnd.0 as isize;
-                let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(hwnd_for_res as *mut _)),
-                        WM_APP_RESOURCE_DONE,
-                        WPARAM(0),
-                        LPARAM(0),
-                    );
-                });
-                let pool = Arc::new(ResourceWorkerPool::new(
-                    Arc::clone(dyn_handler),
-                    Arc::clone(&state.completed_resources),
-                    Arc::clone(&state.resource_pump_scheduled),
-                    post_wake,
-                ));
-                *slot = Some(Arc::clone(&pool));
-                pool
-            }
-        });
+    let resource_pool: Arc<ResourceWorkerPool> = {
+        let mut slot = state
+            .resource_pool
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = slot.as_ref() {
+            Arc::clone(existing)
+        } else {
+            let hwnd_for_res = hwnd.0 as isize;
+            let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(hwnd_for_res as *mut _)),
+                    WM_APP_RESOURCE_DONE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            });
+            let pool = Arc::new(ResourceWorkerPool::new(
+                state.dynamic_handler.clone(),
+                Arc::clone(&state.completed_resources),
+                Arc::clone(&state.resource_pump_scheduled),
+                post_wake,
+            ));
+            *slot = Some(Arc::clone(&pool));
+            pool
+        }
+    };
 
     let env_for_res = environment.clone();
     let dyn_for_res = state.dynamic_handler.clone();
@@ -4104,27 +4319,81 @@ fn finish_attach_webview_controller(
 
                 if is_allowed_virtual_uri(&uri) {
                     let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
-                    if is_deferred_resource_route(rel) {
-                        if let Some(ref pool) = res_pool_for_res {
-                            let mut method_raw = PWSTR::null();
-                            let method = if req.Method(&mut method_raw).is_ok() {
-                                CoTaskMemPWSTR::from(method_raw).to_string()
+                    if is_deferred_resource_route(rel) && dyn_for_res.is_some() {
+                        let mut method_raw = PWSTR::null();
+                        let method = if req.Method(&mut method_raw).is_ok() {
+                            CoTaskMemPWSTR::from(method_raw).to_string()
+                        } else {
+                            "GET".to_string()
+                        };
+                        let if_none_match = req.Headers().ok().and_then(|hdrs| {
+                            let name = CoTaskMemPWSTR::from("If-None-Match");
+                            let mut val_raw = PWSTR::null();
+                            hdrs.GetHeader(*name.as_ref().as_pcwstr(), &mut val_raw)
+                                .ok()?;
+                            let s = CoTaskMemPWSTR::from(val_raw).to_string();
+                            let trimmed = s.trim();
+                            if trimmed.is_empty() {
+                                None
                             } else {
-                                "GET".to_string()
-                            };
-                            let if_none_match = req.Headers().ok().and_then(|hdrs| {
-                                let name = CoTaskMemPWSTR::from("If-None-Match");
-                                let mut val_raw = PWSTR::null();
-                                hdrs.GetHeader(*name.as_ref().as_pcwstr(), &mut val_raw)
-                                    .ok()?;
-                                let s = CoTaskMemPWSTR::from(val_raw).to_string();
-                                let trimmed = s.trim();
-                                if trimmed.is_empty() {
-                                    None
-                                } else {
-                                    Some(trimmed.to_string())
-                                }
-                            });
+                                Some(trimmed.to_string())
+                            }
+                        });
+                        let deferral = args.GetDeferral()?;
+                        let id = next_res_id_for_res.get();
+                        next_res_id_for_res.set(id.wrapping_add(1));
+                        pending_for_res.borrow_mut().insert(
+                            id,
+                            PendingResource {
+                                args,
+                                deferral,
+                                rel_path: rel_path.to_string(),
+                            },
+                        );
+                        res_pool_for_res.submit(ResourceJob::Dynamic {
+                            id,
+                            request: DynamicRouteRequest {
+                                rel_path: rel.to_string(),
+                                method,
+                                if_none_match,
+                            },
+                        });
+                        return Ok(());
+                    }
+                }
+
+                enum SyncResourceBody {
+                    Inline,
+                    Shared(Arc<Vec<u8>>),
+                    Static(&'static [u8]),
+                }
+
+                let (resp, body) = if !is_allowed_virtual_uri(&uri) {
+                    (
+                        ResourceResponse::simple(
+                            403,
+                            "text/plain; charset=utf-8",
+                            b"Forbidden".to_vec(),
+                        ),
+                        SyncResourceBody::Inline,
+                    )
+                } else {
+                    let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
+                    let dyn_req = DynamicRouteRequest::get(rel);
+                    if let Some(hit) = dyn_for_res.as_deref().and_then(|h| h(&dyn_req)) {
+                        (hit, SyncResourceBody::Inline)
+                    } else if let Some(a) = crate::assets::resolve_static_asset(rel) {
+                        if !a.is_compressed {
+                            (
+                                ResourceResponse::simple(200, a.mime, Vec::new()),
+                                SyncResourceBody::Static(a.bytes),
+                            )
+                        } else if let Some(cached) = crate::assets::try_take_cached_asset(a) {
+                            (
+                                ResourceResponse::simple(200, a.mime, Vec::new()),
+                                SyncResourceBody::Shared(cached),
+                            )
+                        } else {
                             let deferral = args.GetDeferral()?;
                             let id = next_res_id_for_res.get();
                             next_res_id_for_res.set(id.wrapping_add(1));
@@ -4136,72 +4405,37 @@ fn finish_attach_webview_controller(
                                     rel_path: rel_path.to_string(),
                                 },
                             );
-                            pool.submit(ResourceJob {
-                                id,
-                                request: DynamicRouteRequest {
-                                    rel_path: rel.to_string(),
-                                    method,
-                                    if_none_match,
-                                },
-                            });
+                            res_pool_for_res.submit(ResourceJob::StaticAsset { id, asset: a });
                             return Ok(());
                         }
-                    }
-                }
-
-                let (resp, arc_body): (ResourceResponse, Option<Arc<Vec<u8>>>) =
-                    if !is_allowed_virtual_uri(&uri) {
+                    } else {
                         (
                             ResourceResponse::simple(
-                                403,
+                                404,
                                 "text/plain; charset=utf-8",
-                                b"Forbidden".to_vec(),
+                                b"Not Found".to_vec(),
                             ),
-                            None,
+                            SyncResourceBody::Inline,
                         )
-                    } else {
-                        let rel = &uri[VIRTUAL_ORIGIN.len() - 1..];
-                        let dyn_req = DynamicRouteRequest::get(rel);
-                        if let Some(hit) = dyn_for_res.as_deref().and_then(|h| h(&dyn_req)) {
-                            (hit, None)
-                        } else if let Some(a) = crate::assets::resolve_static_asset(rel) {
-                            (
-                                ResourceResponse::simple(200, a.mime, Vec::new()),
-                                Some(crate::assets::decode_asset_arc(a)),
-                            )
-                        } else {
-                            (
-                                ResourceResponse::simple(
-                                    404,
-                                    "text/plain; charset=utf-8",
-                                    b"Not Found".to_vec(),
-                                ),
-                                None,
-                            )
-                        }
-                    };
+                    }
+                };
 
-                let stream: Option<IStream> = if let Some(ref arc) = arc_body {
-                    SHCreateMemStream(Some(arc.as_slice()))
-                } else if resp.body.is_empty() {
+                let stream_bytes: &[u8] = match &body {
+                    SyncResourceBody::Inline => &resp.body,
+                    SyncResourceBody::Shared(arc) => arc.as_slice(),
+                    SyncResourceBody::Static(bytes) => bytes,
+                };
+                let stream: Option<IStream> = if stream_bytes.is_empty() {
                     None
                 } else {
-                    SHCreateMemStream(Some(&resp.body))
+                    SHCreateMemStream(Some(stream_bytes))
                 };
-                if rel_path.is_empty() || rel_path == "index.html" {
-                    write_perf_trace_event(
-                        "html_req",
-                        startup_t0_for_res.elapsed().as_secs_f64() * 1000.0,
-                    );
-                } else if rel_path == "__boot_bundle.js" {
-                    write_perf_trace_event(
-                        "js_req",
-                        startup_t0_for_res.elapsed().as_secs_f64() * 1000.0,
-                    );
-                }
-                let effective_len = resp
-                    .content_length
-                    .or_else(|| arc_body.as_ref().map(|b| b.len() as u64));
+                write_boot_asset_perf_trace(rel_path, startup_t0_for_res);
+                let effective_len = resp.content_length.or(match &body {
+                    SyncResourceBody::Inline => None,
+                    SyncResourceBody::Shared(arc) => Some(arc.len() as u64),
+                    SyncResourceBody::Static(bytes) => Some(bytes.len() as u64),
+                });
                 let headers = build_response_headers_with_meta(
                     resp.status,
                     resp.mime,
@@ -4289,92 +4523,109 @@ fn finish_attach_webview_controller(
                 let mut raw_pwstr = PWSTR::null();
                 if args.WebMessageAsJson(&mut raw_pwstr).is_ok() {
                     let raw_json = CoTaskMemPWSTR::from(raw_pwstr).to_string();
-                    if is_close_ack_message(&raw_json) {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw_for_msg as *mut _)),
-                            WM_APP_CLOSE_ACK,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                        return Ok(());
-                    }
-                    if let Some(token) = parse_hide_ack_token(&raw_json) {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw_for_msg as *mut _)),
-                            WM_APP_HIDE_ACK,
-                            WPARAM(token as usize),
-                            LPARAM(0),
-                        );
-                        return Ok(());
-                    }
-                    if is_trim_ack_message(&raw_json) {
-                        let _ = PostMessageW(
-                            Some(HWND(hwnd_raw_for_msg as *mut _)),
-                            WM_APP_TRIM_ACK,
-                            WPARAM(0),
-                            LPARAM(0),
-                        );
-                        return Ok(());
-                    }
-                    if raw_json.contains("\"__perf_trace\"") {
-                        for phase in ["js_exec_start", "init_app_start", "app_ready"] {
-                            if raw_json.contains(phase) {
-                                if phase == "app_ready" {
-                                    crate::assets::clear_asset_cache();
-                                    frontend_ready_for_msg.set_ready(true);
-                                    flush_early_startup_and_reveal(HWND(
-                                        hwnd_raw_for_msg as *mut _,
-                                    ));
-                                    reschedule_pump_if_nonempty(
-                                        &event_queue_for_msg,
-                                        &event_pump_for_msg,
-                                        || {
-                                            let _ = PostMessageW(
-                                                Some(HWND(hwnd_raw_for_msg as *mut _)),
-                                                WM_APP_PUSH_EVENT,
-                                                WPARAM(0),
-                                                LPARAM(0),
-                                            );
-                                        },
-                                    );
-                                }
-                                write_perf_trace_event(
-                                    phase,
-                                    startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
-                                );
-                                return Ok(());
-                            }
-                        }
-                    }
-                    if raw_json.contains("\"uiReady\"") {
-                        crate::assets::clear_asset_cache();
-                        frontend_ready_for_msg.set_ready(true);
-                        flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
-                        write_perf_trace_event(
-                            "frontend_ui_ready",
-                            startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
-                        );
-                        reschedule_pump_if_nonempty(
-                            &event_queue_for_msg,
-                            &event_pump_for_msg,
-                            || {
-                                let _ = PostMessageW(
-                                    Some(HWND(hwnd_raw_for_msg as *mut _)),
-                                    WM_APP_PUSH_EVENT,
-                                    WPARAM(0),
-                                    LPARAM(0),
-                                );
-                            },
-                        );
-                    }
-                    if raw_json.contains("\"resolveDroppedFilePaths\"") {
-                        let paths = extract_additional_file_paths(&args);
-                        if let Some(rewritten) = inject_resolved_dropped_paths(&raw_json, &paths) {
-                            rpc_pool.submit_raw(rewritten);
+                    match classify_inbound_web_message(&raw_json) {
+                        InboundWebMessage::CloseAck => {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                WM_APP_CLOSE_ACK,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
                             return Ok(());
                         }
+                        InboundWebMessage::HideAck { token } => {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                WM_APP_HIDE_ACK,
+                                WPARAM(token as usize),
+                                LPARAM(0),
+                            );
+                            return Ok(());
+                        }
+                        InboundWebMessage::TrimAck => {
+                            let _ = PostMessageW(
+                                Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                WM_APP_TRIM_ACK,
+                                WPARAM(0),
+                                LPARAM(0),
+                            );
+                            return Ok(());
+                        }
+                        InboundWebMessage::PerfTrace { phase } => {
+                            if phase == "app_ready" {
+                                crate::assets::clear_asset_cache();
+                                frontend_ready_for_msg.set_ready(true);
+                                flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
+                                reschedule_pump_if_nonempty(
+                                    &event_queue_for_msg,
+                                    &event_pump_for_msg,
+                                    || {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                            WM_APP_PUSH_EVENT,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    },
+                                );
+                            }
+                            write_perf_trace_event(
+                                phase,
+                                startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
+                            );
+                            return Ok(());
+                        }
+                        InboundWebMessage::Rpc { method } => {
+                            let method_name = method.as_ref();
+                            if method_name == "uiReady" {
+                                crate::assets::clear_asset_cache();
+                                frontend_ready_for_msg.set_ready(true);
+                                flush_early_startup_and_reveal(HWND(hwnd_raw_for_msg as *mut _));
+                                write_perf_trace_event(
+                                    "frontend_ui_ready",
+                                    startup_t0_for_msg.elapsed().as_secs_f64() * 1000.0,
+                                );
+                                reschedule_pump_if_nonempty(
+                                    &event_queue_for_msg,
+                                    &event_pump_for_msg,
+                                    || {
+                                        let _ = PostMessageW(
+                                            Some(HWND(hwnd_raw_for_msg as *mut _)),
+                                            WM_APP_PUSH_EVENT,
+                                            WPARAM(0),
+                                            LPARAM(0),
+                                        );
+                                    },
+                                );
+                                drop(method);
+                                rpc_pool.submit_raw_with_method(raw_json, "uiReady");
+                            } else if method_name == "resolveDroppedFilePaths" {
+                                let paths = extract_additional_file_paths(&args);
+                                if let Some(rewritten) =
+                                    inject_resolved_dropped_paths(&raw_json, &paths)
+                                {
+                                    drop(method);
+                                    rpc_pool.submit_raw_with_method(
+                                        rewritten,
+                                        "resolveDroppedFilePaths",
+                                    );
+                                } else {
+                                    drop(method);
+                                    rpc_pool.submit_raw_with_method(
+                                        raw_json,
+                                        "resolveDroppedFilePaths",
+                                    );
+                                }
+                            } else {
+                                let lane = rpc_pool.classify_lane(method_name);
+                                drop(method);
+                                rpc_pool.send_to_lane(lane, raw_json);
+                            }
+                        }
+                        InboundWebMessage::Other => {
+                            rpc_pool.submit_raw(raw_json);
+                        }
                     }
-                    rpc_pool.submit_raw(raw_json);
                 }
                 Ok(())
             })),
@@ -4617,18 +4868,29 @@ extern "system" fn host_wnd_proc(
                                         b"Not Found".to_vec(),
                                     )
                                 });
-                                let stream: Option<IStream> = if resp.body.is_empty() {
+                                let arc_body = completed.arc_body;
+                                let stream: Option<IStream> = if let Some(ref arc) = arc_body {
+                                    if arc.is_empty() {
+                                        None
+                                    } else {
+                                        unsafe { SHCreateMemStream(Some(arc.as_slice())) }
+                                    }
+                                } else if resp.body.is_empty() {
                                     None
                                 } else {
                                     unsafe { SHCreateMemStream(Some(&resp.body)) }
                                 };
+                                write_boot_asset_perf_trace(&pending.rel_path, state.startup_t0);
+                                let effective_len = resp
+                                    .content_length
+                                    .or_else(|| arc_body.as_ref().map(|b| b.len() as u64));
                                 let headers = build_response_headers_with_meta(
                                     resp.status,
                                     resp.mime,
                                     &pending.rel_path,
                                     resp.etag.as_deref(),
                                     resp.last_modified.as_deref(),
-                                    resp.content_length,
+                                    effective_len,
                                 );
                                 let reason_w = CoTaskMemPWSTR::from(reason_phrase_for(resp.status));
                                 let headers_w = CoTaskMemPWSTR::from(headers.as_str());
@@ -5522,7 +5784,7 @@ pub fn run_webview_host_with_handle(
         perf_params: perf_params.clone(),
         idle_detach_ms,
         detach_commit_ms,
-        close_handshake: CloseHandshake::new(close_commit_ms),
+        close_handshake: CloseHandshake::new(u64::from(close_commit_ms)),
         hide_suspend: HideSuspendCoordinator::new(hide_commit_ms),
         pre_suspend_trim: PreSuspendTrimHandshake::new(DEFAULT_PRE_SUSPEND_TRIM_MS),
         detach_guard: Some(detach_guard_fn),
@@ -5607,14 +5869,29 @@ pub fn run_webview_host_with_handle(
     let browser_args_for_env = browser_args;
     let preload_rx = {
         let preload_dir = unsafe { &*state_ptr }.data_dir.clone();
-        let preload_seed = PreloadSeed {
-            config_json: Some(startup_config_raw),
-            session_json: startup_session_raw,
-            perf_params: Some(perf_params),
-        };
+        let reattach_cache_for_preload = Arc::clone(&reattach_cache);
         let preload_t0 = startup_t0;
         let (ptx, prx) = mpsc::channel();
         std::thread::spawn(move || {
+            let ext_roots = crate::ext_store::ExtRoots::new(
+                crate::ext_store::portable_dir_from_exe(),
+                preload_dir.clone(),
+                crate::ext_store::safe_mode_from_args(),
+            );
+            let ext_flags = ext_roots.preload_ext_flags();
+            {
+                let mut cache = reattach_cache_for_preload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                cache.set_ext_cache(ext_roots, ext_flags.clone());
+            }
+            let preload_seed = PreloadSeed {
+                config_json: Some(startup_config_raw),
+                session_json: startup_session_raw,
+                perf_params: Some(perf_params),
+                ext_flags: Some(ext_flags),
+                defer_session: false,
+            };
             let script = build_preload_script_with_seed(&preload_dir, Some(&preload_seed));
             write_perf_trace_event(
                 "preload_build_done",
@@ -6059,11 +6336,14 @@ mod tests {
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
         let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
-        let sess_str = parsed["session"]
-            .as_str()
-            .expect("preloaded session string");
-        let sess: serde_json::Value = serde_json::from_str(sess_str).expect("valid session json");
-        assert_eq!(sess["tabs"][0]["content"], "preloaded buffer text");
+        assert!(
+            parsed["session"].is_object(),
+            "cold-start session preload must be embedded as a JSON object, not a double-encoded string"
+        );
+        assert_eq!(
+            parsed["session"]["tabs"][0]["content"],
+            "preloaded buffer text"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -6632,6 +6912,182 @@ mod tests {
         assert_eq!(extract_rpc_method(r#"{"id":"6","method":123}"#), None);
         assert_eq!(extract_rpc_method(r#"["not","an","object"]"#), None);
         assert_eq!(extract_rpc_method("{not json"), None);
+    }
+
+    #[test]
+    fn classify_inbound_web_message_handles_large_save_asset_and_control_tokens_in_params() {
+        let large_base64 = "A".repeat(2 * 1024 * 1024);
+        let control_tokens = r#"__host_close_ack __host_hide_ack __host_trim_ack "__perf_trace" "app_ready" "js_exec_start" "init_app_start" "uiReady" "resolveDroppedFilePaths""#;
+
+        // Standard { id, method, params } ordering exits on "method" without scanning large params.
+        let save_asset = format!(
+            r#"{{"id":"1","method":"saveAsset","params":["img.png","{large_base64}",{{"note":"{control_tokens}"}}]}}"#
+        );
+        assert_eq!(
+            classify_inbound_web_message(&save_asset),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveAsset")
+            }
+        );
+
+        // Even when params precede method, control tokens nested inside params must not match.
+        let params_first = format!(
+            r#"{{"id":"2","params":[{{"__host_close_ack":true,"__host_hide_ack":true,"token":9,"__host_trim_ack":true,"type":"__perf_trace","phase":"app_ready","method":"uiReady","note":"{control_tokens}"}},"{large_base64}"],"method":"saveSessionDelta"}}"#
+        );
+        assert_eq!(
+            classify_inbound_web_message(&params_first),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveSessionDelta")
+            }
+        );
+
+        // Top-level "method" always takes precedence over control keys.
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"{"__host_close_ack":true,"method":"saveNote","params":[]}"#
+            ),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveNote")
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"{"type":"__perf_trace","phase":"app_ready","method":"saveNote"}"#
+            ),
+            InboundWebMessage::Rpc {
+                method: Cow::Borrowed("saveNote")
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true,"method":123}"#),
+            InboundWebMessage::Other
+        );
+    }
+
+    #[test]
+    fn classify_inbound_web_message_handles_control_messages_escaped_reordered_and_malformed() {
+        // PerfTrace with standard order, reordered fields, whitespace, and escaped keys/values.
+        assert_eq!(
+            classify_inbound_web_message(r#"{"type":"__perf_trace","phase":"js_exec_start"}"#),
+            InboundWebMessage::PerfTrace {
+                phase: "js_exec_start"
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"  { "phase" : "app_ready" , "type" : "__perf_trace" }  "#
+            ),
+            InboundWebMessage::PerfTrace { phase: "app_ready" }
+        );
+        assert_eq!(
+            classify_inbound_web_message(
+                r#"{"ph\u0061se":"init_app\u005fstart","ty\u0070e":"__perf\u005ftrace"}"#
+            ),
+            InboundWebMessage::PerfTrace {
+                phase: "init_app_start"
+            }
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"type":"__perf_trace","phase":"unknown_phase"}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"type":"__perf_trace"}"#),
+            InboundWebMessage::Other
+        );
+
+        // Escaped keys and reordered fields for acks.
+        assert_eq!(
+            classify_inbound_web_message(r#" { "__host_close\u005fack" : true } "#),
+            InboundWebMessage::CloseAck
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#" { "token" : 42 , "__host_hide\u005fack" : true } "#),
+            InboundWebMessage::HideAck { token: 42 }
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#" { "token" : 3 , "__host_trim\u005fack" : true } "#),
+            InboundWebMessage::TrimAck
+        );
+
+        // Invalid tokens, trailing commas, truncated JSON, and trailing garbage return Other.
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":0}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":-1}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":1.5}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_hide_ack":true,"token":"42"}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true,}"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(
+            classify_inbound_web_message(r#"{"__host_close_ack":true} trailing"#),
+            InboundWebMessage::Other
+        );
+        assert_eq!(classify_inbound_web_message("{}"), InboundWebMessage::Other);
+        assert_eq!(classify_inbound_web_message("[]"), InboundWebMessage::Other);
+    }
+
+    #[test]
+    fn submit_raw_with_method_routes_without_rescanning_and_other_falls_back_to_error_envelope() {
+        let event_queue: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let (notify, notify_rx) = new_notify_channel();
+
+        let pool = RpcWorkerPool::new(
+            Arc::new(default_tracer_handler),
+            Arc::new(classify_rpc_lane),
+            Arc::clone(&event_queue),
+            notify,
+        );
+
+        pool.submit_raw_with_method(r#"{"id":"u1","method":"uiReady","params":{}}"#, "uiReady");
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("uiReady completes via submit_raw_with_method");
+        let ui_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("uiReady reply queued");
+        let ui_v: serde_json::Value = serde_json::from_str(&ui_reply).expect("valid JSON");
+        assert_eq!(ui_v["id"], "u1");
+        assert_eq!(ui_v["ok"], true);
+        assert_eq!(ui_v["result"], true);
+
+        // Object without "method" or valid control keys falls through to invalid rpc request envelope.
+        pool.submit_raw(r#"{"type":"__perf_trace","phase":"unknown"}"#);
+        notify_rx
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("invalid request emits error envelope");
+        let err_reply = event_queue
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("error reply queued");
+        let err_v: serde_json::Value = serde_json::from_str(&err_reply).expect("valid JSON");
+        assert_eq!(err_v["ok"], false);
+        assert!(
+            err_v["error"]
+                .as_str()
+                .unwrap_or_default()
+                .starts_with("invalid rpc request:"),
+            "expected invalid rpc request envelope, got {err_v}"
+        );
     }
 
     #[test]
@@ -7410,7 +7866,7 @@ mod tests {
         }));
 
         let pool = ResourceWorkerPool::new(
-            handler,
+            Some(handler),
             Arc::clone(&completed_queue),
             Arc::clone(&pump_scheduled),
             post_wake,
@@ -7418,7 +7874,7 @@ mod tests {
 
         let mut active_pending_ids = HashMap::<u64, &str>::new();
         active_pending_ids.insert(1, "api/image");
-        pool.submit(ResourceJob {
+        pool.submit(ResourceJob::Dynamic {
             id: 1,
             request: DynamicRouteRequest::get("/api/image?path=slow.png"),
         });
@@ -7498,14 +7954,14 @@ mod tests {
         }));
 
         let pool = ResourceWorkerPool::new(
-            handler,
+            Some(handler),
             Arc::clone(&completed_queue),
             Arc::clone(&pump_scheduled),
             post_wake,
         );
         assert!(!pool.has_workers());
 
-        pool.submit(ResourceJob {
+        pool.submit(ResourceJob::Dynamic {
             id: 10,
             request: DynamicRouteRequest::get("/api/image?path=hold.png"),
         });
@@ -7535,7 +7991,7 @@ mod tests {
         assert_eq!(batch[0].id, 10);
 
         // Next submission lazily respawns workers.
-        pool.submit(ResourceJob {
+        pool.submit(ResourceJob::Dynamic {
             id: 11,
             request: DynamicRouteRequest::get("/api/image?path=after-reattach.png"),
         });
@@ -7556,6 +8012,89 @@ mod tests {
         let res_slot: Mutex<Option<Arc<ResourceWorkerPool>>> = Mutex::new(Some(Arc::new(pool)));
         shutdown_host_worker_pools(&rpc_slot, &res_slot);
         assert!(!res_slot.lock().unwrap().as_ref().unwrap().has_workers());
+    }
+
+    #[test]
+    fn resource_worker_pool_decodes_static_assets_without_dynamic_handler_and_drops_stale_on_detach(
+    ) {
+        let _lock = crate::assets::asset_cache_test_lock();
+        crate::assets::clear_asset_cache();
+
+        let asset = crate::assets::resolve_static_asset("/__boot_deferred.js")
+            .expect("/__boot_deferred.js must be bundled");
+        assert!(
+            asset.is_compressed,
+            "/__boot_deferred.js must be compressed"
+        );
+        let expected = crate::assets::decode_asset_bytes(asset);
+
+        let completed_queue: Arc<Mutex<VecDeque<CompletedResource>>> =
+            Arc::new(Mutex::new(VecDeque::new()));
+        let pump_scheduled = Arc::new(AtomicBool::new(false));
+        let (wake_tx, wake_rx) = mpsc::channel::<()>();
+        let wake_tx = Mutex::new(wake_tx);
+        let post_wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let _ = wake_tx.lock().unwrap_or_else(|e| e.into_inner()).send(());
+        });
+
+        // ResourceWorkerPool initializes and serves static asset jobs even without a dynamic handler.
+        let pool = ResourceWorkerPool::new(
+            None,
+            Arc::clone(&completed_queue),
+            Arc::clone(&pump_scheduled),
+            post_wake,
+        );
+
+        let mut active_pending_ids = HashMap::<u64, &str>::new();
+        active_pending_ids.insert(101, "__boot_deferred.js");
+        pool.submit(ResourceJob::StaticAsset { id: 101, asset });
+
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("static asset worker job should notify pump");
+        let (batch, has_more) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert!(!has_more);
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0].id, 101);
+        assert!(active_pending_ids.remove(&batch[0].id).is_some());
+        let resp = batch[0]
+            .response
+            .as_ref()
+            .expect("static asset completion must include response metadata");
+        assert_eq!(resp.status, 200);
+        assert_eq!(resp.mime, asset.mime);
+        assert!(resp.body.is_empty());
+        let decoded = batch[0]
+            .arc_body
+            .as_ref()
+            .expect("static asset completion must include decoded arc_body");
+        assert_eq!(decoded.as_slice(), expected.as_slice());
+
+        // Simulate detach clearing pending map before a static asset job completes.
+        active_pending_ids.insert(102, "__boot_deferred.js");
+        active_pending_ids.clear();
+        pool.submit(ResourceJob::StaticAsset { id: 102, asset });
+
+        wake_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("stale static asset worker job should still finish cleanly");
+        let (stale_batch, _) = drain_completed_resources_batch(
+            &completed_queue,
+            &pump_scheduled,
+            MAX_RESOURCES_PER_PUMP_TICK,
+        );
+        assert_eq!(stale_batch.len(), 1);
+        assert_eq!(stale_batch[0].id, 102);
+        assert!(
+            active_pending_ids.remove(&stale_batch[0].id).is_none(),
+            "stale static asset completion after detach must be ignored safely"
+        );
+
+        pool.shutdown();
     }
 
     #[test]
@@ -7620,14 +8159,14 @@ mod tests {
             )
         }));
         let pool = ResourceWorkerPool::new(
-            handler,
+            Some(handler),
             Arc::clone(&completed_queue),
             Arc::clone(&pump_scheduled),
             post_wake,
         );
 
         // Warm up the lazy worker pool with one HEAD request before timing dispatch.
-        pool.submit(ResourceJob {
+        pool.submit(ResourceJob::Dynamic {
             id: 0,
             request: DynamicRouteRequest {
                 rel_path: queries[0].clone(),
@@ -7648,7 +8187,7 @@ mod tests {
 
         let dispatch_start = std::time::Instant::now();
         for (idx, q) in queries.iter().enumerate() {
-            pool.submit(ResourceJob {
+            pool.submit(ResourceJob::Dynamic {
                 id: (idx + 1) as u64,
                 request: DynamicRouteRequest::get(q.clone()),
             });
@@ -8192,7 +8731,7 @@ mod tests {
     #[test]
     fn close_handshake_is_idempotent_bounded_and_handles_detached_webview() {
         // Attached WebView2 starts flush once; repeated close requests are idempotent.
-        let hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let hs = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         assert!(!hs.is_closing());
         assert_eq!(hs.timeout_ms(), 1500);
         assert_eq!(hs.begin(true), CloseDecision::StartFlush);
@@ -8211,7 +8750,7 @@ mod tests {
             MAX_CLOSE_COMMIT_MS,
             "close timeout must be clamped to <= 1500 ms"
         );
-        assert_eq!(detached.begin(false), CloseDecision::DestroyNow);
+        assert_eq!(detached.begin(false), CloseDecision::CompleteNow);
         assert!(!detached.complete());
 
         // Ack before close began must be ignored.
@@ -8222,9 +8761,15 @@ mod tests {
     #[test]
     fn close_ack_message_parser_recognizes_valid_ack_only() {
         assert!(is_close_ack_message(r#"{"__host_close_ack":true}"#));
+        assert!(is_close_ack_message(
+            r#" { "__host_close\u005fack" : true } "#
+        ));
         assert!(!is_close_ack_message(r#"{"__host_close_ack":false}"#));
         assert!(!is_close_ack_message(
             r#"{"id":"1","method":"saveSessionDeltaSync","params":[]}"#
+        ));
+        assert!(!is_close_ack_message(
+            r#"{"id":"1","method":"saveSessionDeltaSync","params":["__host_close_ack"]}"#
         ));
         assert!(!is_close_ack_message("{not-json"));
     }
@@ -8240,6 +8785,10 @@ mod tests {
             Some(42)
         );
         assert_eq!(
+            parse_hide_ack_token(r#"{"token":42,"__host_hide_ack":true}"#),
+            Some(42)
+        );
+        assert_eq!(
             parse_hide_ack_token(r#"{"__host_hide_ack":true,"token":0}"#),
             None
         );
@@ -8249,6 +8798,12 @@ mod tests {
         );
         assert_eq!(parse_hide_ack_token(r#"{"__host_hide_ack":true}"#), None);
         assert_eq!(parse_hide_ack_token(r#"{"__host_close_ack":true}"#), None);
+        assert_eq!(
+            parse_hide_ack_token(
+                r#"{"id":"1","method":"saveNote","params":[{"__host_hide_ack":true,"token":9}]}"#
+            ),
+            None
+        );
         assert_eq!(parse_hide_ack_token("{not-json"), None);
     }
 
@@ -8341,7 +8896,7 @@ mod tests {
     fn graceful_close_wakes_suspended_webview_and_supersedes_pending_hide() {
         // 1) Exit while suspended: wakes canvas, clears low-memory flag, resumes strictly before
         //    posting host:flushSession, and invalidates stale TrySuspend callbacks.
-        let close_hs = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas = CanvasHostState::new();
         assert!(canvas.suspend());
@@ -8405,7 +8960,7 @@ mod tests {
 
         // 2) Exit during in-flight hide-save: cancels pending hide token so late hide ack
         //    and timeout cannot suspend, and starts close flush without unnecessary Resume.
-        let close_hs2 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs2 = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord2 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas2 = CanvasHostState::new();
         let mem_low2 = Cell::new(false);
@@ -8451,7 +9006,7 @@ mod tests {
         );
 
         // 3) Exit when PostWebMessageAsJson fails destroys immediately without stalling.
-        let close_hs3 = CloseHandshake::new(DEFAULT_CLOSE_COMMIT_MS);
+        let close_hs3 = CloseHandshake::new(u64::from(DEFAULT_CLOSE_COMMIT_MS));
         let hide_coord3 = HideSuspendCoordinator::new(DEFAULT_HIDE_COMMIT_MS);
         let mut canvas3 = CanvasHostState::new();
         assert!(canvas3.suspend());
@@ -8508,10 +9063,14 @@ mod tests {
     fn trim_ack_message_parser_recognizes_valid_ack_only() {
         assert!(is_trim_ack_message(r#"{"__host_trim_ack":true}"#));
         assert!(is_trim_ack_message(r#"{"__host_trim_ack":true,"token":3}"#));
+        assert!(is_trim_ack_message(r#"{"token":3,"__host_trim_ack":true}"#));
         assert!(!is_trim_ack_message(r#"{"__host_trim_ack":false}"#));
         assert!(!is_trim_ack_message(r#"{"__host_close_ack":true}"#));
         assert!(!is_trim_ack_message(
             r#"{"id":"1","method":"trimMemory","params":{}}"#
+        ));
+        assert!(!is_trim_ack_message(
+            r#"{"id":"1","method":"trimMemory","params":{"__host_trim_ack":true}}"#
         ));
         assert!(!is_trim_ack_message("{not-json"));
     }
@@ -8805,6 +9364,7 @@ mod tests {
             perf_params: Some(Some(serde_json::json!({
                 "startup": { "backgroundSyncDelayMs": 75 }
             }))),
+            ..Default::default()
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
         let first_line = script.lines().next().unwrap_or("");
@@ -9294,6 +9854,7 @@ mod tests {
         let perf = Some(serde_json::json!({ "startup": { "backgroundSyncDelayMs": 50 } }));
         let seed = cache.build_preload_seed(perf);
         assert_eq!(seed.config_json, Some(Some(cfg_raw.to_string())));
+        assert!(seed.defer_session);
 
         let script = build_preload_script_with_seed(&dir, Some(&seed));
         let first_line = script.lines().next().unwrap_or("");
@@ -9304,6 +9865,83 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
         assert_eq!(parsed["config"].as_str(), Some(cfg_raw));
         assert_eq!(parsed["perf"]["startup"]["backgroundSyncDelayMs"], 50);
+        assert!(
+            parsed["session"].is_null(),
+            "detached reattach preload must defer session loading to async getSession RPC"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detached_reattach_reuses_cached_ext_flags_and_refreshes_async_when_disk_changes() {
+        let dir = std::env::temp_dir().join(format!("syki_reattach_ext_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+
+        let cfg_raw = r#"{"appearance":{"look":"ink","accent":"olive"},"general":{"fontSize":14}}"#;
+        std::fs::write(dir.join("config.json"), cfg_raw).unwrap();
+        std::fs::write(
+            dir.join("session.json"),
+            r#"{"activeTabId":"t1","tabs":[{"id":"t1","title":"Note.md","content":"body"}]}"#,
+        )
+        .unwrap();
+
+        let startup_cfg = read_startup_config_snapshot(&dir);
+        let StartupBootMembrane {
+            snapshot: boot_membrane,
+            session_meta,
+            ..
+        } = read_boot_membrane_snapshot(&dir, startup_cfg.parsed_val.as_ref(), None);
+        let mut init_cache =
+            CachedReattachState::from_startup(&startup_cfg, boot_membrane, session_meta);
+        let ext_roots = crate::ext_store::ExtRoots::new(None, dir.clone(), false);
+        let init_flags = ext_roots.preload_ext_flags();
+        assert_eq!(init_flags["hasUserCss"], false);
+        assert_eq!(init_flags["hasPlugins"], false);
+        init_cache.set_ext_cache(ext_roots, init_flags);
+
+        // Add user.css and plugins/ on disk while detached.
+        std::fs::write(dir.join("user.css"), b"body { color: teal; }").unwrap();
+        std::fs::create_dir_all(dir.join("plugins")).unwrap();
+
+        // Immediate detached wake reuses cached ext_flags without blocking on disk probes.
+        let seed_before = init_cache.build_preload_seed(None);
+        assert!(seed_before.defer_session);
+        let script_before = build_preload_script_with_seed(&dir, Some(&seed_before));
+        let json_before = script_before
+            .lines()
+            .next()
+            .unwrap_or("")
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed_before: serde_json::Value =
+            serde_json::from_str(json_before).expect("valid json");
+        assert_eq!(parsed_before["ext"]["hasUserCss"], false);
+        assert_eq!(parsed_before["ext"]["hasPlugins"], false);
+        assert!(parsed_before["session"].is_null());
+
+        // Async refresh updates cached ext_flags off the wake path for subsequent wakes.
+        let cache = Arc::new(Mutex::new(init_cache));
+        let tray_resident = Arc::new(AtomicBool::new(true));
+        let outcome = refresh_reattach_cache_if_stale(&dir, &cache, &tray_resident);
+        assert!(outcome.config_changed.is_none());
+        assert!(!outcome.boot_membrane_updated);
+
+        let seed_after = cache.lock().unwrap().build_preload_seed(None);
+        let script_after = build_preload_script_with_seed(&dir, Some(&seed_after));
+        let json_after = script_after
+            .lines()
+            .next()
+            .unwrap_or("")
+            .strip_prefix("window.__sykiPreload = ")
+            .and_then(|s| s.strip_suffix(';'))
+            .expect("valid preload assignment");
+        let parsed_after: serde_json::Value = serde_json::from_str(json_after).expect("valid json");
+        assert_eq!(parsed_after["ext"]["hasUserCss"], true);
+        assert_eq!(parsed_after["ext"]["hasPlugins"], true);
+        assert!(parsed_after["session"].is_null());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -10103,10 +10741,13 @@ mod tests {
         // Delete session.json on disk to prove build_preload_script_with_seed reuses the seed
         // without touching session.json on disk.
         std::fs::remove_file(dir.join("session.json")).unwrap();
+        let expected_session: serde_json::Value =
+            serde_json::from_str(sess_raw).expect("valid session json");
         let seed = PreloadSeed {
             config_json: Some(startup_cfg.raw_json.clone()),
             session_json: membrane.session_json,
             perf_params: Some(None),
+            ..PreloadSeed::default()
         };
         let script = build_preload_script_with_seed(&dir, Some(&seed));
         let first_line = script.lines().next().unwrap_or("");
@@ -10115,7 +10756,7 @@ mod tests {
             .and_then(|s| s.strip_suffix(';'))
             .expect("valid preload assignment");
         let parsed: serde_json::Value = serde_json::from_str(json_str).expect("valid json");
-        assert_eq!(parsed["session"].as_str(), Some(sess_raw));
+        assert_eq!(parsed["session"], expected_session);
 
         // Seeded as Some(None) must also avoid reading disk even if a new session.json is written.
         std::fs::write(dir.join("session.json"), sess_raw).unwrap();
@@ -10123,6 +10764,7 @@ mod tests {
             config_json: Some(startup_cfg.raw_json.clone()),
             session_json: Some(None),
             perf_params: Some(None),
+            ..PreloadSeed::default()
         };
         let none_script = build_preload_script_with_seed(&dir, Some(&none_seed));
         let none_line = none_script.lines().next().unwrap_or("");
@@ -10134,11 +10776,12 @@ mod tests {
             serde_json::from_str(none_json_str).expect("valid json");
         assert!(none_parsed["session"].is_null());
 
-        // Omitting session_json (None, e.g. reattach or restore_session == false) falls back to disk.
+        // Omitting session_json (None, e.g. restore_session == false) falls back to disk.
         let fallback_seed = PreloadSeed {
             config_json: Some(startup_cfg.raw_json),
             session_json: None,
             perf_params: Some(None),
+            ..PreloadSeed::default()
         };
         let fallback_script = build_preload_script_with_seed(&dir, Some(&fallback_seed));
         let fallback_line = fallback_script.lines().next().unwrap_or("");
@@ -10148,7 +10791,7 @@ mod tests {
             .expect("valid preload assignment");
         let fallback_parsed: serde_json::Value =
             serde_json::from_str(fallback_json_str).expect("valid json");
-        assert_eq!(fallback_parsed["session"].as_str(), Some(sess_raw));
+        assert_eq!(fallback_parsed["session"], expected_session);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

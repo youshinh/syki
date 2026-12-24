@@ -5,39 +5,19 @@
   function initDeferredLlmBars(H) {
     const S = H.state;
     const {
-      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel
+      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel, isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig
     } = H;
-
-
-  const LLM_KEY_HOSTS = ['googleapis.com', 'openai.com', 'groq.com', 'together.xyz', 'openrouter.ai'];
-
-  function isLlmConfigured(showToast) {
-    const cfg = S.config.text || {};
-    const baseUrl = String(cfg.baseUrl || '').trim().toLowerCase();
-    const model = String(cfg.model || '').trim();
-    let ok = !!baseUrl && !!model;
-    if (ok && !String(cfg.apiKey || '').trim()) {
-      ok = !(model.toLowerCase().indexOf('gemini') !== -1 || LLM_KEY_HOSTS.some((host) => baseUrl.indexOf(host) !== -1));
-    }
-    if (!ok && showToast) showMessage(t('askLlmNotConfigured'), 4500);
-    return ok;
-  }
-
 
   function finishLlmTask(reqId, info, status, errorText) {
     if (!info || !(info.isTask || info.listed)) return;
-    if (status === 'completed' && Array.isArray(info.injectedNerves) && info.injectedNerves.length > 0) {
-      recordNerveFired(info.injectedNerves);
-    }
+    if (status === 'completed' && Array.isArray(info.injectedNerves) && info.injectedNerves.length > 0) recordNerveFired(info.injectedNerves);
     if (window.TaskManager && window.TaskManager.updateTask) {
       window.TaskManager.updateTask(reqId, { status: status, error: errorText || undefined });
     }
     if (typeof info.onFinish === 'function') {
       try {
         info.onFinish(status);
-      } catch (e) {
-        console.warn('LLM task onFinish failed:', e);
-      }
+      } catch (e) { console.warn('LLM task onFinish failed:', e); }
     }
   }
 
@@ -50,37 +30,7 @@
     try {
       const wrapped = wrap(errorText ? message : cleanedResult);
       return typeof wrapped === 'string' ? wrapped : fallback;
-    } catch (e) {
-      return fallback;
-    }
-  }
-
-  function isCloudEndpoint(cfg) {
-    const c = cfg || (S.config && S.config.text) || {};
-    const provider = String(c.provider || '').trim().toLowerCase();
-    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
-      return false;
-    }
-    const base = String(c.baseUrl || '').trim().toLowerCase();
-    if (!base) {
-      return provider !== 'ollama';
-    }
-    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
-      return false;
-    }
-    try {
-      const host = new URL(base).hostname.toLowerCase();
-      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
-    } catch (_) {
-      return true;
-    }
-  }
-
-  function getActivePiiMaskConfig() {
-    if (!window.PiiMasker) return { settings: null, enabledCategories: null };
-    const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
-    const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
-    return { settings, enabledCategories };
+    } catch (e) { return fallback; }
   }
 
   async function extractLayer2PiiSpansAsync(raw, enabledCategories) {
@@ -110,9 +60,7 @@
 
   function computePayloadFnv1a64(text) {
     const str = String(text == null ? '' : text);
-    if (window.EditLedger && typeof window.EditLedger.fnv1a64 === 'function') {
-      return window.EditLedger.fnv1a64(str);
-    }
+    if (window.EditLedger && typeof window.EditLedger.fnv1a64 === 'function') return window.EditLedger.fnv1a64(str);
     let h = 0xcbf29ce484222325n;
     const prime = 0x100000001b3n;
     const mask = 0xffffffffffffffffn;
@@ -140,9 +88,7 @@
       }
     }
     let host = base;
-    try {
-      if (base) host = new URL(base).host;
-    } catch (_) {}
+    try { if (base) host = new URL(base).host; } catch {}
     const prefix = typeof t === 'function' ? t('piiConfirmDestLabel') : '送信先モデル:';
     return host ? `${prefix} ${model} (${host})` : `${prefix} ${model}`;
   }
@@ -165,29 +111,18 @@
     const rememberEl = document.getElementById('pii-confirm-remember');
     const rememberLabelEl = document.getElementById('pii-confirm-remember-label');
     const rememberNoteEl = document.getElementById('pii-confirm-remember-note');
-    if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) {
-      return Promise.resolve(null);
-    }
+    if (!modal || !summaryEl || !listEl || !previewEl || !btnSend || !btnCancel) return Promise.resolve(null);
     if (rememberEl) {
       rememberEl.checked = false;
       rememberEl.disabled = false;
-      if (typeof rememberEl.removeAttribute === 'function') {
-        rememberEl.removeAttribute('aria-describedby');
-      }
+      if (typeof rememberEl.removeAttribute === 'function') rememberEl.removeAttribute('aria-describedby');
     }
-    if (rememberLabelEl && rememberLabelEl.classList) {
-      rememberLabelEl.classList.remove('is-disabled');
-    }
-    if (rememberNoteEl && rememberNoteEl.classList) {
-      rememberNoteEl.classList.add('hidden');
-    }
-    if (destEl) {
-      destEl.textContent = formatPiiDestinationLabel(llmCfg);
-    }
+    if (rememberLabelEl && rememberLabelEl.classList) rememberLabelEl.classList.remove('is-disabled');
+    if (rememberNoteEl && rememberNoteEl.classList) rememberNoteEl.classList.add('hidden');
+    if (destEl) destEl.textContent = formatPiiDestinationLabel(llmCfg);
     const mappings = Array.isArray(res && res.mappings) ? res.mappings : [];
     const checkboxes = [];
     listEl.innerHTML = '';
-
     const computeSelection = () => {
       const activeMappings = [];
       const uncheckedMappings = [];
@@ -198,16 +133,13 @@
         if (!cb || cb.checked) {
           activeMappings.push(m);
           maskedHits += (m.count || 1);
-        } else {
-          uncheckedMappings.push(m);
-        }
+        } else uncheckedMappings.push(m);
       }
       const nextText = (uncheckedMappings.length > 0 && window.PiiMasker)
         ? window.PiiMasker.unmaskText(res.maskedText, uncheckedMappings)
         : String(res.maskedText || '');
       return { activeMappings, maskedHits, nextText, uncheckedCount: uncheckedMappings.length };
     };
-
     const PREVIEW_TRUNCATE_LIMIT = 1000;
     let previewExpanded = false;
     let lastPreviewHash = '';
@@ -217,18 +149,12 @@
       summaryEl.textContent = t('piiConfirmSummary', { masked: sel.maskedHits, total: res.hitCount });
       const totalLen = sel.nextText.length;
       const isTruncatable = totalLen > PREVIEW_TRUNCATE_LIMIT;
-      if (!isTruncatable) {
-        previewExpanded = false;
-      }
+      if (!isTruncatable) previewExpanded = false;
       previewEl.textContent = (isTruncatable && !previewExpanded)
         ? sel.nextText.slice(0, PREVIEW_TRUNCATE_LIMIT) + '\n...'
         : sel.nextText;
-      if (previewEl.style) {
-        previewEl.style.maxHeight = (isTruncatable && previewExpanded) ? '320px' : '160px';
-      }
-      if (previewControlsEl) {
-        previewControlsEl.classList.toggle('hidden', !isTruncatable);
-      }
+      if (previewEl.style) previewEl.style.maxHeight = (isTruncatable && previewExpanded) ? '320px' : '160px';
+      if (previewControlsEl) previewControlsEl.classList.toggle('hidden', !isTruncatable);
       if (previewMetaEl && isTruncatable) {
         previewMetaEl.textContent = previewExpanded
           ? t('piiConfirmPreviewFullMeta', { total: totalLen })
@@ -240,33 +166,24 @@
       }
       const hasUnchecked = sel.uncheckedCount > 0;
       if (rememberEl) {
-        if (hasUnchecked) {
-          rememberEl.checked = false;
-        }
+        if (hasUnchecked) rememberEl.checked = false;
         rememberEl.disabled = hasUnchecked;
         if (rememberNoteEl) {
           if (hasUnchecked) {
-            if (typeof rememberEl.setAttribute === 'function') {
-              rememberEl.setAttribute('aria-describedby', 'pii-confirm-remember-note');
-            }
+            if (typeof rememberEl.setAttribute === 'function') rememberEl.setAttribute('aria-describedby', 'pii-confirm-remember-note');
           } else if (typeof rememberEl.removeAttribute === 'function') {
             rememberEl.removeAttribute('aria-describedby');
           }
         }
       }
-      if (rememberLabelEl && rememberLabelEl.classList) {
-        rememberLabelEl.classList.toggle('is-disabled', hasUnchecked);
-      }
-      if (rememberNoteEl && rememberNoteEl.classList) {
-        rememberNoteEl.classList.toggle('hidden', !hasUnchecked);
-      }
+      if (rememberLabelEl && rememberLabelEl.classList) rememberLabelEl.classList.toggle('is-disabled', hasUnchecked);
+      if (rememberNoteEl && rememberNoteEl.classList) rememberNoteEl.classList.toggle('hidden', !hasUnchecked);
     };
     const onTogglePreview = () => {
       previewExpanded = !previewExpanded;
       refreshPreview();
     };
     if (previewToggleBtn) previewToggleBtn.addEventListener('click', onTogglePreview);
-
     mappings.forEach((m, idx) => {
       const row = document.createElement('label');
       row.style.cssText = 'display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 3px 4px; border-bottom: 1px solid var(--border-color); cursor: pointer; margin: 0;';
@@ -284,7 +201,6 @@
       tokSpan.textContent = `${m.token} (${countLabel})`;
       leftWrap.appendChild(cb);
       leftWrap.appendChild(tokSpan);
-
       const right = document.createElement('span');
       right.style.cssText = 'opacity: 0.85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;';
       right.textContent = `← ${m.original}`;
@@ -292,7 +208,6 @@
       row.appendChild(right);
       listEl.appendChild(row);
     });
-
     const irreversibleCount = res.hitCount - mappings.reduce((acc, m) => acc + (m.count || 0), 0);
     if (irreversibleCount > 0) {
       const row = document.createElement('div');
@@ -300,11 +215,9 @@
       row.textContent = t('piiConfirmIrreversible', { count: irreversibleCount });
       listEl.appendChild(row);
     }
-
     refreshPreview();
     modal.classList.remove('hidden');
     btnSend.focus();
-
     return new Promise((resolve) => {
       const cleanup = (accepted) => {
         modal.classList.add('hidden');
@@ -353,9 +266,7 @@
 
   function formatStructuredBackendError(err) {
     const lang = (S.config && S.config.general && S.config.general.language) || 'en';
-    if (window.GoText && typeof window.GoText.formatError === 'function') {
-      return window.GoText.formatError(err, lang, t);
-    }
+    if (window.GoText && typeof window.GoText.formatError === 'function') return window.GoText.formatError(err, lang, t);
     const msg = err && typeof err === 'object' ? String(err.message || err) : String(err == null ? '' : err);
     return { message: msg || t('errCodeUnknown'), code: (err && err.code) || '', detail: '' };
   }
@@ -374,9 +285,7 @@
     }
     const rawTotal = typeof hitCount === 'number' && hitCount > 0 ? hitCount : mappedTotal;
     const irreversibleCount = Math.max(0, rawTotal - mappedTotal);
-    if (irreversibleCount > 0) {
-      categories.key = (categories.key || 0) + irreversibleCount;
-    }
+    if (irreversibleCount > 0) categories.key = (categories.key || 0) + irreversibleCount;
     const total = mappedTotal + irreversibleCount;
     return {
       total,
@@ -413,9 +322,7 @@
     for (let i = 0; i < keys.length; i++) {
       const cat = keys[i];
       const count = Number(categories[cat]) || 0;
-      if (count > 0) {
-        parts.push(formatPiiCategoryCountLabel(cat, count));
-      }
+      if (count > 0) parts.push(formatPiiCategoryCountLabel(cat, count));
     }
     return parts.join(sep);
   }
@@ -429,16 +336,13 @@
       groups: current.groups
     });
     if (typeof syncPiiMaskSettingsUi === 'function') syncPiiMaskSettingsUi();
-    if (typeof showMessage === 'function') {
-      showMessage(t('piiSwitchedToAskNotice'), 3500);
-    }
+    if (typeof showMessage === 'function') showMessage(t('piiSwitchedToAskNotice'), 3500);
   }
 
   function formatPiiUnmaskWarning(report, mappings) {
     const missing = Array.isArray(report && report.missingTokens) ? report.missingTokens : [];
     const corrupted = Array.isArray(report && report.corruptedTokens) ? report.corruptedTokens : [];
     if (missing.length === 0 && corrupted.length === 0) return '';
-
     const tokenToCat = Object.create(null);
     if (Array.isArray(mappings)) {
       for (let i = 0; i < mappings.length; i++) {
@@ -446,15 +350,11 @@
         if (m && m.token && m.category) tokenToCat[m.token] = m.category;
       }
     }
-
     const inferCat = (tok) => {
       if (Object.prototype.hasOwnProperty.call(tokenToCat, tok)) return tokenToCat[tok];
-      if (window.PiiMasker && typeof window.PiiMasker.inferCategoryFromToken === 'function') {
-        return window.PiiMasker.inferCategoryFromToken(tok);
-      }
+      if (window.PiiMasker && typeof window.PiiMasker.inferCategoryFromToken === 'function') return window.PiiMasker.inferCategoryFromToken(tok);
       return 'entity';
     };
-
     const seenCats = new Set();
     const labels = [];
     const addToken = (tok) => {
@@ -468,7 +368,6 @@
     };
     missing.forEach(addToken);
     corrupted.forEach(addToken);
-
     const lang = (S.config && S.config.general && S.config.general.language) || 'en';
     const categories = labels.join(lang === 'ja' ? '、' : ', ');
     if (missing.length > 0 && corrupted.length > 0) {
@@ -522,9 +421,7 @@
       if (typeof loadScript === 'function') {
         try {
           await loadScript('js/pii_masker.js?v=1.0.0');
-        } catch (err) {
-          loadErr = err;
-        }
+        } catch (err) { loadErr = err; }
       }
       if (loadErr || !window.PiiMasker) {
         const failErr = {
@@ -539,9 +436,7 @@
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const l2 = await extractLayer2PiiSpansAsync(raw, enabledCategories);
-    if (l2 && l2.error) {
-      return buildPiiFailClosedResult(l2.errorObj || l2.error);
-    }
+    if (l2 && l2.error) return buildPiiFailClosedResult(l2.errorObj || l2.error);
     const externalSpans = l2 && Array.isArray(l2.spans) ? l2.spans : [];
     const customEntries = typeof window.localStorage !== 'undefined'
       ? window.PiiMasker.loadDictionary(window.localStorage)
@@ -554,22 +449,18 @@
       secretPlaceholder
     });
     if (!res || !res.hitCount) {
-      if (l2 && l2.ran && !(opts && opts.nonInteractive) && typeof showMessage === 'function') {
-        showMessage(t('piiCheckZeroHits'), 2200);
-      }
+      if (l2 && l2.ran && !(opts && opts.nonInteractive) && typeof showMessage === 'function') showMessage(t('piiCheckZeroHits'), 2200);
       return { prompt: raw, mappings: null, cancelled: false, piiSummary: null };
     }
     const hashMismatch = (notify) => {
       const alreadyNotified = Boolean(notify && typeof showMessage === 'function');
-      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000);
+      if (alreadyNotified) showMessage(t('piiHashMismatch'), 5000, { important: true });
       return { prompt: raw, mappings: null, cancelled: true, alreadyNotified, error: 'PII payload hash mismatch' };
     };
     const previewHash = computePayloadFnv1a64(res.maskedText);
     if (settings && settings.confirmMode === 'auto') {
       const verifiedAutoHash = computePayloadFnv1a64(res.maskedText);
-      if (!previewHash || verifiedAutoHash !== previewHash) {
-        return hashMismatch(!(opts && opts.nonInteractive));
-      }
+      if (!previewHash || verifiedAutoHash !== previewHash) return hashMismatch(!(opts && opts.nonInteractive));
       const mappings = Array.isArray(res.mappings) ? res.mappings : [];
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'auto');
       if (!(opts && opts.nonInteractive) && typeof showMessage === 'function') {
@@ -619,9 +510,7 @@
       if (typeof window.confirm === 'function' && !window.confirm(msg)) {
         return { prompt: raw, mappings: null, cancelled: true };
       }
-      if (computePayloadFnv1a64(res.maskedText) !== previewHash) {
-        return hashMismatch(true);
-      }
+      if (computePayloadFnv1a64(res.maskedText) !== previewHash) return hashMismatch(true);
       const piiSummary = buildPiiCategorySummary(mappings, res.hitCount, 'ask');
       return { prompt: res.maskedText, mappings, cancelled: false, piiSummary };
     }
@@ -649,17 +538,13 @@
 
   async function getLocalAiCapabilitiesAsync(forceRefresh) {
     const now = Date.now();
-    if (!forceRefresh && localAiCapsCache && (now - localAiCapsFetchedAt) < LOCAL_AI_CAPS_TTL_MS) {
-      return localAiCapsCache;
-    }
+    if (!forceRefresh && localAiCapsCache && (now - localAiCapsFetchedAt) < LOCAL_AI_CAPS_TTL_MS) return localAiCapsCache;
     const probe = async (fn, check) => {
       if (typeof fn !== 'function') return false;
       try {
         const st = await fn();
         return Boolean(st && check(st));
-      } catch (_) {
-        return false;
-      }
+      } catch (_) { return false; }
     };
     const b = window.backend || {};
     const [decisionInstalled, liteInstalled, filterInstalled] = await Promise.all([
@@ -725,7 +610,6 @@
             opKind: String(opKind || 'ask'),
             config: S.config
           }));
-
     let resolvedCfg = plan.useLocalLite && typeof window.ModelRouter.resolveLocalLiteConfig === 'function'
       ? window.ModelRouter.resolveLocalLiteConfig(S.config)
       : window.ModelRouter.resolveTextModelConfig(S.config, plan.tier);
@@ -765,12 +649,8 @@
       }
       const reqInfo = S.pendingLLMRequests.get(reqId);
       if (!reqInfo) return;
-      if (piiRes && piiRes.mappings) {
-        reqInfo.piiMappings = piiRes.mappings;
-      }
-      if (piiRes && piiRes.piiSummary) {
-        reqInfo.piiSummary = piiRes.piiSummary;
-      }
+      if (piiRes && piiRes.mappings) reqInfo.piiMappings = piiRes.mappings;
+      if (piiRes && piiRes.piiSummary) reqInfo.piiSummary = piiRes.piiSummary;
       const finalPrompt = piiRes ? piiRes.prompt : promptPayload;
       if (!(window.backend && typeof window.backend.queryLLMAsync === 'function')) {
         window.__onLLMResult(reqId, '', t('aiBackendUnavailable'));
@@ -788,7 +668,6 @@
   async function startLlmTask(opts) {
     const o = opts || {};
     if (!o.tabId || !getTab(o.tabId) || !o.anchorText || typeof o.prompt !== 'string') return null;
-
     let effectivePrompt = o.prompt;
     let piiMappings = Array.isArray(o.piiMappings) ? o.piiMappings : null;
     let piiSummary = o.piiSummary || null;
@@ -802,7 +681,6 @@
       piiMappings = masked.mappings;
       piiSummary = masked.piiSummary || null;
     }
-
     const reqId = genReqId('llm_');
     registerPendingLLMRequest(reqId, {
       tabId: o.tabId,
@@ -829,7 +707,6 @@
       onFinish: o.onFinish
     });
     updateLLMIndicator();
-
     if (window.TaskManager && window.TaskManager.addTask) {
       window.TaskManager.addTask({
         id: reqId,
@@ -839,34 +716,23 @@
         onCancel: () => cancelLlmTask(reqId)
       });
     }
-
     if (!o.isSykiDiagram && window.BuiltinAI && window.BuiltinAI.isPromptAPIAvailable()) {
       window.BuiltinAI.generateText(effectivePrompt).then((text) => {
-        if (text !== null) {
-          window.__onLLMResult(reqId, text, '');
-        } else {
-          dispatchLlmToBackend(reqId, effectivePrompt, o.llmCfg);
-        }
+        if (text !== null) window.__onLLMResult(reqId, text, ''); else dispatchLlmToBackend(reqId, effectivePrompt, o.llmCfg);
       });
-    } else {
-      dispatchLlmToBackend(reqId, effectivePrompt, o.llmCfg);
-    }
+    } else dispatchLlmToBackend(reqId, effectivePrompt, o.llmCfg);
     return reqId;
   }
 
   function buildLlmRequestConfig(prompt, baseCfg) {
     const cfg = Object.assign({}, baseCfg || {});
     const p = String(prompt || '');
-    if (p.includes('公開API') && p.includes('{"steps":')) {
-      cfg.twoStageJson = true;
-    }
+    if (p.includes('公開API') && p.includes('{"steps":')) cfg.twoStageJson = true;
     return cfg;
   }
 
   function dispatchLlmToBackend(reqId, prompt, llmCfg) {
-    if (window.backend && window.backend.queryLLMAsync) {
-      window.backend.queryLLMAsync(reqId, prompt, JSON.stringify(buildLlmRequestConfig(prompt, llmCfg || S.config.text)));
-    } else {
+    if (window.backend && window.backend.queryLLMAsync) window.backend.queryLLMAsync(reqId, prompt, JSON.stringify(buildLlmRequestConfig(prompt, llmCfg || S.config.text))); else {
       setTimeout(() => {
         window.__onLLMResult(reqId, `(LLM生成完了)\n> "${prompt}"\nについての回答です。`, '');
       }, 2500);
@@ -879,13 +745,11 @@
     S.pendingLLMRequests.delete(reqId);
     clearPendingLLMTimer(reqId);
     updateLLMIndicator();
-
     if (typeof window !== 'undefined' && window && window.backend && typeof window.backend.cancelLLMRequest === 'function') {
       try {
         Promise.resolve(window.backend.cancelLLMRequest(reqId)).catch(() => {});
-      } catch (_) {}
+      } catch {}
     }
-
     const text = getTabText(info.tabId);
     if (text !== null && text.indexOf(info.anchorId) !== -1) {
       applyAnchorReplacement(info.tabId, info.anchorId, getReplacement(info), info.baseline, { transient: true });
@@ -970,28 +834,18 @@
       : getActivePaneTarget();
     const editor = target.editor;
     let imgData = null;
-
-    if (imageFileOrBlob) {
-      imgData = await convertBlobToBase64(imageFileOrBlob);
-    } else {
-      imgData = await getClipboardImage();
-    }
-
+    if (imageFileOrBlob) imgData = await convertBlobToBase64(imageFileOrBlob); else imgData = await getClipboardImage();
     if (!imgData) {
       showMessage(t('noImageClipboard'), 3000);
       return;
     }
-
     const curTab = target.tab;
     if (!editor || !curTab) return;
-
     const reqId = genReqId('vision_');
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('ocrTranscribingAnchor', { target: visionTargetLabel() }))}]`;
-
     const insertPos = editor.selectionEnd;
     const insertion = `\n\n${anchorId}\n\n`;
     insertTransientLlmAnchor(editor, curTab, insertPos, insertPos, insertion);
-
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
       anchorId: anchorId,
@@ -1000,9 +854,7 @@
       noTextImage: { base64: imgData.base64, mimeType: imgData.mimeType },
       listed: true // in the task panel (finishLlmTask settles it), where it can be cancelled
     });
-
     updateLLMIndicator();
-
     if (window.TaskManager && window.TaskManager.addTask) {
       window.TaskManager.addTask({
         id: reqId,
@@ -1012,7 +864,6 @@
         onCancel: () => cancelImageRead(reqId)
       });
     }
-
     if (window.backend && window.backend.queryVisionAsync) {
       window.backend.queryVisionAsync(reqId, visionPromptWithNoText(S.config.vision.prompt), imgData.base64, imgData.mimeType, JSON.stringify(S.config.vision));
     } else {
@@ -1064,18 +915,14 @@
     const insertion = `${prefix}${anchorId}\n\n`;
     editor.setSelectionRange(selectionStart, selectionEnd);
     insertTextWithUndo(insertion, editor, { transient: true });
-
     tab.content = editor.value;
     tab.isDirty = true;
     renderTabs();
-    if (isSecondary) {
-      updateSecondaryLineNumbers();
-    } else {
+    if (isSecondary) updateSecondaryLineNumbers(); else {
       if (typeof S.cachedLineCount !== 'undefined') S.cachedLineCount = 0;
       updateLineNumbers();
     }
     updateStatusBar();
-
     if (isSecondary) {
       if (typeof S.activeTabId !== 'undefined' && tab.id === S.activeTabId && editorEl && editorEl.value !== editor.value) {
         mirrorEditorText(editorEl, editor);
@@ -1086,15 +933,12 @@
     } else {
       if (typeof S.isPreviewMode !== 'undefined' && S.isPreviewMode) renderPreview();
       if (typeof S.isSplitMode !== 'undefined' && S.isSplitMode && typeof S.secondaryTabId !== 'undefined' && S.secondaryTabId === tab.id) {
-        if (typeof S.secondaryViewMode !== 'undefined' && S.secondaryViewMode === 'preview') {
-          renderSecondaryPreview();
-        } else if (typeof S.editorSecondary !== 'undefined' && S.editorSecondary && S.editorSecondary.value !== editor.value) {
+        if (typeof S.secondaryViewMode !== 'undefined' && S.secondaryViewMode === 'preview') renderSecondaryPreview(); else if (typeof S.editorSecondary !== 'undefined' && S.editorSecondary && S.editorSecondary.value !== editor.value) {
           mirrorEditorText(S.editorSecondary, editor);
           updateSecondaryLineNumbers();
         }
       }
     }
-
     registerPendingLLMRequest(reqId, Object.assign({
       tabId: tab.id,
       anchorId: anchorId,
@@ -1104,7 +948,6 @@
       listed: true // in the task panel, where it can be cancelled (listCancellableRequest)
     }));
     listCancellableRequest(reqId, anchorId);
-
     updateLLMIndicator();
   }
 
@@ -1121,9 +964,7 @@
         cachedNerveState = { nerves, meta, version: meta.version || 1 };
         return cachedNerveState;
       }
-    } catch (e) {
-      console.warn('getNerveState failed:', e);
-    }
+    } catch (e) { console.warn('getNerveState failed:', e); }
     return { nerves: [], meta: { version: 1, nerves: {} }, version: 1 };
   }
 
@@ -1149,9 +990,7 @@
         Promise.resolve(window.backend.saveNerveState(tsv, JSON.stringify(meta))).catch((e) => {
           console.warn('saveNerveState failed:', e);
         });
-      } catch (e) {
-        console.warn('saveNerveState failed:', e);
-      }
+      } catch (e) { console.warn('saveNerveState failed:', e); }
     }
   }
 
@@ -1230,9 +1069,7 @@
     const baseUrl = String((info && info.baseUrl) || (activeCfg && activeCfg.baseUrl) || '').toLowerCase();
     const isLocal = baseUrl.startsWith('syki-lite://') || baseUrl.startsWith('syki-diagram://') || baseUrl.includes('localhost') || baseUrl.includes('127.0.0.1');
     let secLabel = '';
-    if (isLocal) {
-      secLabel = t('llmSecLocal') || 'Local';
-    } else {
+    if (isLocal) secLabel = t('llmSecLocal') || 'Local'; else {
       const pii = (S.config && S.config.piiMask) || {};
       const loadedPii = window.PiiMasker && typeof window.localStorage !== 'undefined'
         ? window.PiiMasker.loadMaskSettings(window.localStorage)
@@ -1250,9 +1087,7 @@
       const raw = localStorage.getItem(AI_ACTIVITY_LOG_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed : [];
-    } catch (_) {
-      return [];
-    }
+    } catch (_) { return []; }
   }
 
   function sanitizePiiSummaryForLog(summary) {
@@ -1292,9 +1127,7 @@
         detail
       };
       const safePii = sanitizePiiSummaryForLog(reqInfo && reqInfo.piiSummary);
-      if (safePii) {
-        entry.pii = safePii;
-      }
+      if (safePii) entry.pii = safePii;
       list.unshift(entry);
       localStorage.setItem(AI_ACTIVITY_LOG_KEY, JSON.stringify(list.slice(0, AI_ACTIVITY_LOG_MAX)));
     } catch (_) { /* ignore storage quota */ }
@@ -1325,7 +1158,6 @@
     closeBtn.textContent = '✕';
     header.appendChild(heading);
     header.appendChild(closeBtn);
-
     const footer = document.createElement('div');
     footer.className = 'modal-footer';
     const clearBtn = document.createElement('button');
@@ -1333,13 +1165,9 @@
     clearBtn.className = 'btn-secondary';
     clearBtn.textContent = t('aiHistoryClear') || 'Clear';
     footer.appendChild(clearBtn);
-
     const body = document.createElement('div');
     body.className = 'modal-body ai-activity-modal-body';
-    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') {
-      window.A11y.makeScrollableRegion(body, t('aiHistoryLogRegionLabel', 'AI activity log entries'));
-    }
-
+    if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.makeScrollableRegion === 'function') window.A11y.makeScrollableRegion(body, t('aiHistoryLogRegionLabel', 'AI activity log entries'));
     const renderList = (items) => {
       body.innerHTML = '';
       if (!items.length) {
@@ -1397,7 +1225,6 @@
       });
     };
     renderList(logs);
-
     const onKey = (e) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -1411,11 +1238,9 @@
     };
     overlay._closeModal = closeModal;
     clearBtn.addEventListener('click', () => {
-      try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch (_) {}
+      try { localStorage.removeItem(AI_ACTIVITY_LOG_KEY); } catch {}
       renderList([]);
-      if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') {
-        window.A11y.announce(t('aiHistoryEmpty') || 'No AI activity recorded yet.', 'polite', document);
-      }
+      if (typeof window !== 'undefined' && window.A11y && typeof window.A11y.announce === 'function') window.A11y.announce(t('aiHistoryEmpty') || 'No AI activity recorded yet.', 'polite', document);
     });
     closeBtn.addEventListener('click', closeModal);
     overlay.addEventListener('click', (e) => { if (e.target === overlay) closeModal(); });
@@ -1428,9 +1253,7 @@
   }
 
   function updateLLMIndicator() {
-    if (S.pendingLLMRequests.size === 0) {
-      statLlmIndicator.classList.add('hidden');
-    } else {
+    if (S.pendingLLMRequests.size === 0) statLlmIndicator.classList.add('hidden'); else {
       statLlmIndicator.classList.remove('hidden');
       const entries = Array.from(S.pendingLLMRequests.entries());
       const [lastReqId, lastInfo] = entries[entries.length - 1] || [];
@@ -1454,24 +1277,18 @@
           }
         }
       }
-    } catch (err) {
-      console.warn('Clipboard image access error:', err);
-    }
+    } catch (err) { console.warn('Clipboard image access error:', err); }
     return null;
   }
-
 
   function stripMarkdownCodeFences(text, markdownOnly) {
     if (!text || typeof text !== 'string') return text;
     let s = text.trim();
     if (!s.startsWith('```')) return s;
-
     const lines = s.split('\n');
     if (lines.length < 2) return s;
-
     const firstLine = lines[0].trim();
     const lastLine = lines[lines.length - 1].trim();
-
     if (firstLine.startsWith('```') && lastLine === '```') {
       const lang = firstLine.replace(/^```/, '').trim().toLowerCase();
       const isMarkdownTag = lang === 'markdown' || lang === 'md';
@@ -1498,11 +1315,8 @@
   function cleanAICorrectionResult(rawText) {
     if (!rawText) return '';
     let s = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '');
-    if (s.includes('<think>')) {
-      s = s.substring(0, s.indexOf('<think>'));
-    }
+    if (s.includes('<think>')) s = s.substring(0, s.indexOf('<think>'));
     s = s.trim();
-
     const introPatterns = [
       /^Here is the corrected text:\s*/i,
       /^Corrected text:\s*/i,
@@ -1512,12 +1326,8 @@
       /^修正結果[：:]\s*/,
       /^修正後[：:]\s*/
     ];
-    for (const pat of introPatterns) {
-      s = s.replace(pat, '').trim();
-    }
-
+    for (const pat of introPatterns) s = s.replace(pat, '').trim();
     s = stripMarkdownCodeFences(s);
-
     s = s.trim();
     if ((s.startsWith('"') && s.endsWith('"') && s.length >= 2) ||
         (s.startsWith('「') && s.endsWith('」') && s.length >= 2)) {
@@ -1556,9 +1366,7 @@
   function llmConfigOf(reqId, reqInfo) {
     if (reqInfo && reqInfo.llmCfg) return reqInfo.llmCfg;
     if (reqInfo && reqInfo.isSykiDiagram) {
-      if (window.SykiDiagram && typeof window.SykiDiagram.buildForcedConfig === 'function') {
-        return window.SykiDiagram.buildForcedConfig();
-      }
+      if (window.SykiDiagram && typeof window.SykiDiagram.buildForcedConfig === 'function') return window.SykiDiagram.buildForcedConfig();
       return { provider: 'syki-diagram', baseUrl: 'syki-diagram://local', model: 'syki-diagram' };
     }
     if (String(reqId).startsWith('vision_')) return S.config.vision;
@@ -1570,23 +1378,18 @@
     const reqInfo = S.pendingLLMRequests.get(reqId);
     if (!reqInfo) return;
     errorText = redactLlmSecrets(errorText);
-
     S.pendingLLMRequests.delete(reqId);
     clearPendingLLMTimer(reqId);
     updateLLMIndicator();
     recordAiActivity(reqId, reqInfo, resultText, errorText);
-
     const targetTab = getTab(reqInfo.tabId);
     if (!targetTab) {
       finishLlmTask(reqId, reqInfo, 'canceled');
       return;
     }
-
     let cleanedResult = resultText || '';
     cleanedResult = cleanedResult.replace(/<think>[\s\S]*?<\/think>/gi, '');
-    if (cleanedResult.includes('<think>')) {
-      cleanedResult = cleanedResult.substring(0, cleanedResult.indexOf('<think>'));
-    }
+    if (cleanedResult.includes('<think>')) cleanedResult = cleanedResult.substring(0, cleanedResult.indexOf('<think>'));
     cleanedResult = cleanedResult.trim();
     if (!errorText && reqInfo.piiMappings && reqInfo.piiMappings.length > 0 && window.PiiMasker) {
       if (typeof window.PiiMasker.unmaskTextWithReport === 'function') {
@@ -1598,16 +1401,12 @@
           const warnMsg = formatPiiUnmaskWarning(report, reqInfo.piiMappings);
           if (warnMsg) showMessage(warnMsg, 5500, { important: true });
         }
-      } else {
-        cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
-      }
+      } else cleanedResult = window.PiiMasker.unmaskText(cleanedResult, reqInfo.piiMappings);
     }
-
     if (reqInfo.noTextImage && !errorText && isNoTextAnswer(cleanedResult)) {
       putImageInsteadOfText(reqId, reqInfo);
       return;
     }
-
     let isRollback = false;
     if (reqInfo.isCorrection) {
       cleanedResult = cleanAICorrectionResult(cleanedResult);
@@ -1652,9 +1451,7 @@
               }
             }
           }
-        } catch (histErr) {
-          console.warn('Failed to archive rewrite original text:', histErr);
-        }
+        } catch (histErr) { console.warn('Failed to archive rewrite original text:', histErr); }
       }
     } else if (reqId.startsWith('vision_') || reqId.startsWith('ocr_')) {
       cleanedResult = stripMarkdownCodeFences(cleanedResult);
@@ -1676,12 +1473,8 @@
             ? `${SYKI_DIAGRAM_COMPILE_ERROR_PREFIX}syki-diagram (${warnings}): ${snippet}`
             : `${SYKI_DIAGRAM_COMPILE_ERROR_PREFIX}syki-diagram (${warnings})`;
           cleanedResult = '';
-        } else {
-          cleanedResult = compiled.markdown;
-        }
-      } else {
-        cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
-      }
+        } else cleanedResult = compiled.markdown;
+      } else cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
       if (diagramCompileOk && reqInfo.openPreviewOnComplete && targetTab.id === S.activeTabId) {
         setTimeout(() => {
           if (!S.isPreviewMode && !(S.isSplitMode && S.secondaryViewMode === 'preview' && S.secondaryTabId === targetTab.id)) {
@@ -1695,19 +1488,14 @@
       }
     } else if (reqId.startsWith('mermaid_') && !errorText) {
       cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
-    } else {
-      cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
-    }
-
+    } else cleanedResult = stripMarkdownCodeFences(cleanedResult, true);
     if (reqInfo.isTask && !errorText && !reqInfo.isCorrection && !reqInfo.isRewrite) {
       const page = unwrapFencedHtmlDocument(cleanedResult);
       const live = page !== null ? getTabText(reqInfo.tabId) : null;
       if (live !== null && live.split(reqInfo.anchorId).join('').trim() === '') cleanedResult = page.trim();
     }
-
     const emptyAnswer = !errorText && !cleanedResult && !reqInfo.isCorrection && !reqInfo.isRewrite;
     if (emptyAnswer && reqInfo.isTask) errorText = t('llmEmptyAnswer');
-
     const reqCfg = llmConfigOf(reqId, reqInfo);
     const shouldRestoreNonTask = !reqInfo.isTask && !reqInfo.isCorrection && !reqInfo.isRewrite &&
       (emptyAnswer || (!!errorText && (!!reqInfo.restoreOnError || !!reqInfo.isSykiDiagram)));
@@ -1716,7 +1504,6 @@
       : (shouldRestoreNonTask
         ? ''
         : ((errorText && !reqInfo.isCorrection && !reqInfo.isRewrite) ? `[${t('llmError')}${plainLlmError(errorText, reqCfg)}]` : cleanedResult));
-
     let landOn = reqInfo.anchorId;
     const liveText = getTabText(reqInfo.tabId);
     if (shouldRestoreNonTask) {
@@ -1738,7 +1525,7 @@
       : { originalText: typeof reqInfo.persistRestore === 'string' ? reqInfo.persistRestore : (reqInfo.originalText || '') };
     if (!nothingToRestore) applyAnchorReplacement(reqInfo.tabId, landOn, replacement, reqInfo.baseline, replaceOpts);
     if (!nothingToRestore && !errorText && !isRollback && !emptyAnswer && typeof reqInfo.onResultApplied === 'function') {
-      try { reqInfo.onResultApplied(replacement); } catch (_) {}
+      try { reqInfo.onResultApplied(replacement); } catch {}
     }
     if (!nothingToRestore && window.EditLedger && S.config.general && S.config.general.editLedger === true) {
       const cfg = reqCfg;
@@ -1758,7 +1545,7 @@
               ? window.PiiMasker.loadDictionary(window.localStorage)
               : [];
             out = window.PiiMasker.maskText(out, { customEntries: customDict }).maskedText;
-          } catch (_) {}
+          } catch {}
         }
         return out;
       };
@@ -1779,45 +1566,30 @@
     const notViewedTitle = (reqInfo.tabId !== S.activeTabId && !(S.isSplitMode && reqInfo.tabId === S.secondaryTabId)) ? (targetTab.title || '') : '';
     if (notViewedTitle && !nothingToRestore && !errorText && typeof armAutoSave === 'function') armAutoSave(targetTab);
     finishLlmTask(reqId, reqInfo, errorText ? 'failed' : 'completed', errorText ? plainLlmError(errorText, reqCfg) : undefined);
-
     if (errorText && typeof reqInfo.onFailure === 'function') {
       let handled = false;
       try {
         handled = reqInfo.onFailure(errorText) === true;
-      } catch (e) {
-        console.warn('LLM onFailure failed:', e);
-      }
+      } catch (e) { console.warn('LLM onFailure failed:', e); }
       if (handled) return;
     }
-
-    if (meta && meta.suppressToast) {
-      return;
-    }
-
+    if (meta && meta.suppressToast) return;
     const elsewhere = () => t('llmInsertedInOther', { title: notViewedTitle });
     const completionToastOpts = reqInfo.keepInteractiveToast ? { quiet: true } : undefined;
     if (reqInfo.isCorrection) {
       if (isRollback) {
-        showMessage(t('aiCorrectionRestored'), 4000);
-      } else {
-        showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000, completionToastOpts);
-      }
+        showMessage(t('aiCorrectionRestored'), 4000, { important: true });
+      } else showMessage(notViewedTitle ? elsewhere() : t('aiCorrectionSuccess'), 3000, completionToastOpts);
     } else if (reqInfo.isRewrite) {
       if (isRollback) {
-        showMessage(t('aiCorrectionRestored'), 4000);
-      } else {
-        showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000, completionToastOpts);
-      }
+        showMessage(t('aiCorrectionRestored'), 4000, { important: true });
+      } else showMessage(notViewedTitle ? elsewhere() : t('rewriteSuccess'), 3000, completionToastOpts);
     } else if (errorText) {
       showMessage(`${t('llmError')}${plainLlmError(errorText, reqCfg)}`, 5000, { important: true });
     } else if (emptyAnswer) {
       showMessage(`${t('llmError')}${t('llmEmptyAnswer')}`, 5000, { important: true });
-    } else {
-      showMessage(notViewedTitle ? elsewhere() : t('llmResponseInserted'), 3000, completionToastOpts);
-    }
+    } else showMessage(notViewedTitle ? elsewhere() : t('llmResponseInserted'), 3000, completionToastOpts);
   };
-
-
 
   function resolveAskTarget(text, start, end) {
     if (end > start) {
@@ -1836,9 +1608,7 @@
 
   function askInsertPos(text, target, caret) {
     let from = caret;
-    if (target.kind !== 'note' && target.kind !== 'none') {
-      from = (target.end > target.start && text.charAt(target.end - 1) === '\n') ? target.end - 1 : target.end;
-    }
+    if (target.kind !== 'note' && target.kind !== 'none') from = (target.end > target.start && text.charAt(target.end - 1) === '\n') ? target.end - 1 : target.end;
     const nl = text.indexOf('\n', from);
     return nl === -1 ? text.length : nl;
   }
@@ -1853,8 +1623,6 @@
   function isAskBarOpen() {
     return !!S.inlinePromptBar && !S.inlinePromptBar.classList.contains('hidden');
   }
-
-
 
   function makeAskBarFade() {
     if (S.askBarFade || !window.PanelFade || !S.inlinePromptBar) return S.askBarFade;
@@ -1902,15 +1670,13 @@
     inlinePromptChoiceActions = $id('inline-prompt-choice-actions');
     inlinePromptLiteProgress = $id('inline-prompt-lite-progress');
     inlinePromptLiteBar = $id('inline-prompt-lite-bar');
-
     makeAskBarFade();
-
     if (typeof bindInlinePromptListeners === 'function') bindInlinePromptListeners();
     if (typeof bindInlineDiagramListeners === 'function') bindInlineDiagramListeners();
     if (S.barVoice && S.inlinePromptInput && S.inlinePromptBar) {
       S.barVoice.attach('ask', {
         input: S.inlinePromptInput, row: S.inlinePromptBar.querySelector('.inline-prompt-row'), send: S.btnInlinePromptSend,
-        onText: () => { S.lastInlineBarVoiceAt = Date.now(); if (S.askBarFade && S.askBarFade.markTyped) S.askBarFade.markTyped(); }
+        onText: () => { S.lastInlineBarVoiceAt = Date.now(); S.askBarFade?.markTyped?.(); }
       });
     }
   }
@@ -1922,8 +1688,6 @@
     });
     return S.inlinePromptBar;
   }
-
-
 
   function offsetAfterEdit(oldText, newText, off) {
     if (oldText === newText) return off;
@@ -2079,7 +1843,6 @@
     const datalist = document.getElementById('inline-prompt-suggestions');
     if (!datalist) return;
     datalist.innerHTML = '';
-
     INLINE_REWRITE_PRESETS.forEach(p => {
       const opt = document.createElement('option');
       opt.value = p.value;
@@ -2087,7 +1850,6 @@
       opt.textContent = t(p.labelKey);
       datalist.appendChild(opt);
     });
-
     if (window.backend && typeof window.backend.getAvailableSkillsJSON === 'function') {
       try {
         const raw = await window.backend.getAvailableSkillsJSON(filePath || '');
@@ -2103,9 +1865,7 @@
             }
           });
         }
-      } catch (err) {
-        console.warn('Failed to load available skills for datalist:', err);
-      }
+      } catch (err) { console.warn('Failed to load available skills for datalist:', err); }
     }
   }
 
@@ -2116,18 +1876,14 @@
     }
     ensureFeature('ai').catch(() => {});
     clearGhostText();
-    if (!inlinePromptBarBound || !S.inlinePromptBar) {
-      return ensureInlinePromptBarHydrated().then(() => openInlinePromptBarSync(opts));
-    }
+    if (!inlinePromptBarBound || !S.inlinePromptBar) return ensureInlinePromptBarHydrated().then(() => openInlinePromptBarSync(opts));
     return openInlinePromptBarSync(opts);
   }
 
   function openInlinePromptBarSync(opts) {
     syncInlineDiagramToggleUi();
     if (!S.inlinePromptBar) return;
-    const o = opts || {};
-    const isRewrite = o.mode === 'rewrite';
-
+    const o = opts || {}, isRewrite = o.mode === 'rewrite';
     const coord = typeof floatingBarCoordinator !== 'undefined' ? floatingBarCoordinator : null;
     if (coord) {
       const pre = coord.beforeOpenAsk();
@@ -2141,17 +1897,12 @@
         else if (coord.isSuspended('ask')) coord.onFindClosed();
       }
     }
-
     let keptText = null;
     if (isAskBarOpen() && !o.tabId && !o.target && !o.onSubmit) {
       const held = S.currentInlinePromptContext;
-      if (!held || held.onSubmit || !askBarOutdated(held, isRewrite ? 'rewrite' : 'ask')) {
-        S.inlinePromptInput.focus();
-        return;
-      }
+      if (!held || held.onSubmit || !askBarOutdated(held, isRewrite ? 'rewrite' : 'ask')) { S.inlinePromptInput.focus(); return; }
       keptText = S.inlinePromptInput.value;
     }
-
     const curTab = o.tabId ? getTab(o.tabId) : getActiveTab();
     if (!curTab) return;
     if (!coord && cliBarHoldsText()) {
@@ -2159,70 +1910,37 @@
       if (S.cliFilterInput && !S.cliFilterInput.disabled) S.cliFilterInput.focus();
       return;
     }
-    const llmReady = isLlmConfigured(false);
-    if (!llmReady && o.onSubmit) { isLlmConfigured(true); return; }
-
-    const editor = editorForTab(curTab.id);
-    const text = editor ? editor.value : (curTab.content || '');
-    const start = editor ? editor.selectionStart : 0;
-    const end = editor ? editor.selectionEnd : 0;
-
-    let target;
-    if (o.target && typeof o.target.text === 'string') {
-      target = {
-        kind: o.target.kind || 'selection',
-        text: o.target.text,
-        start: Number.isFinite(o.target.start) ? o.target.start : start,
-        end: Number.isFinite(o.target.end) ? o.target.end : end
-      };
-    } else {
-      target = resolveAskTarget(text, start, end);
-    }
-
-    if (isRewrite && (target.kind === 'note' || target.kind === 'none')) {
-      showMessage(t('aiCorrectionNoText'), 3000);
-      return;
-    }
-
+    if (!isLlmConfigured(false) && o.onSubmit) { isLlmConfigured(true); return; }
+    const editor = editorForTab(curTab.id), text = editor ? editor.value : (curTab.content || '');
+    const start = editor ? editor.selectionStart : 0, end = editor ? editor.selectionEnd : 0;
+    const target = (o.target && typeof o.target.text === 'string')
+      ? { kind: o.target.kind || 'selection', text: o.target.text, start: Number.isFinite(o.target.start) ? o.target.start : start, end: Number.isFinite(o.target.end) ? o.target.end : end }
+      : resolveAskTarget(text, start, end);
+    if (isRewrite && (target.kind === 'note' || target.kind === 'none')) { showMessage(t('aiCorrectionNoText'), 3000); return; }
     S.currentInlinePromptContext = {
-      tabId: curTab.id,
-      target: target,
-      insertPos: askInsertPos(text, target, end),
-      textAtOpen: text,
-      targetRaw: text.substring(target.start, target.end),
-      caret: end,
-      seenStart: start,
-      seenEnd: end,
-      recordInstruction: !!o.recordInstruction,
-      onSubmit: typeof o.onSubmit === 'function' ? o.onSubmit : null,
-      mode: isRewrite ? 'rewrite' : 'ask',
-      diagramMode: !isRewrite && !o.onSubmit && !!o.diagramMode
+      tabId: curTab.id, target, insertPos: askInsertPos(text, target, end), textAtOpen: text,
+      targetRaw: text.substring(target.start, target.end), caret: end, seenStart: start, seenEnd: end,
+      recordInstruction: !!o.recordInstruction, onSubmit: typeof o.onSubmit === 'function' ? o.onSubmit : null,
+      mode: isRewrite ? 'rewrite' : 'ask', diagramMode: !isRewrite && !o.onSubmit && !!o.diagramMode
     };
-
-    if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating) {
-      closeCliFilterBar();
-    }
+    if (S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden') && !isCliFilterRunning && !isAiCliGenerating) closeCliFilterBar();
     if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
       if (coord) coord.clearSuspended('ask');
       S.suspendedAskBarForFind = false;
       closeFindBar();
     }
-
-    if (S.askBarFade) S.askBarFade.reset();
-    const wasAskOpen = isAskBarOpen();
-    if (!wasAskOpen && inlinePromptBarA11y) inlinePromptBarA11y.rememberOpener();
+    S.askBarFade?.reset?.();
+    if (!isAskBarOpen() && inlinePromptBarA11y) inlinePromptBarA11y.rememberOpener();
     S.inlinePromptBar.classList.remove('hidden');
-    if (coord) coord.markActive('ask');
-    if (S.barVoice) S.barVoice.refresh(); // the voice button shows when the setting and the page allow it
+    coord?.markActive('ask');
+    S.barVoice?.refresh?.();
     S.inlinePromptBar.classList.toggle('inline-prompt-rewrite', isRewrite);
     syncInlinePromptBadgeA11y();
     if (!S.liteDownloading) setInlineLiteInstallUi({ active: false, statusText: '' });
     setInlinePromptError(null);
     setInlinePromptConsent(false);
-    const draft = askDraft;
-    askDraft = null;
-    const draftFits = !!draft && !o.onSubmit && !o.target && draft.tabId === curTab.id && draft.mode === (isRewrite ? 'rewrite' : 'ask') &&
-      Date.now() - draft.at < ASK_DRAFT_MS;
+    const draft = askDraft; askDraft = null;
+    const draftFits = !!draft && !o.onSubmit && !o.target && draft.tabId === curTab.id && draft.mode === (isRewrite ? 'rewrite' : 'ask') && Date.now() - draft.at < ASK_DRAFT_MS;
     S.inlinePromptInput.value = keptText !== null ? keptText : (draftFits ? draft.text : '');
     if (S.inlinePromptInput.value) S.askBarFade?.markTyped?.();
     if (S.inlinePromptTarget) { S.inlinePromptTarget.textContent = askTargetLabel(target); S.inlinePromptTarget.title = target.text.length > 300 ? target.text.substring(0, 300) + '...' : target.text; }
@@ -2230,14 +1948,11 @@
     syncInlinePromptDiagramState();
     if (S.currentInlinePromptContext.diagramMode && S.diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
       const openedCtx = S.currentInlinePromptContext;
-      checkDiagramModelInstalled().then(() => {
-        if (S.currentInlinePromptContext === openedCtx && openedCtx.diagramMode) syncInlinePromptDiagramState();
-      }).catch(() => {});
+      checkDiagramModelInstalled().then(() => { if (S.currentInlinePromptContext === openedCtx && openedCtx.diagramMode) syncInlinePromptDiagramState(); }).catch(() => {});
     }
-
     dockPanelBar(S.inlinePromptBar, editor, (target.kind === 'selection' || o.target) ? target.end : start);
     refreshInlinePromptSuggestions(curTab ? curTab.path : '');
-    if (!o.quiet) S.inlinePromptInput.focus(); // quiet: the bar follows the person to another note without taking the focus from it
+    if (!o.quiet) S.inlinePromptInput.focus();
   }
 
   function syncInlinePromptBadgeA11y() {
@@ -2268,7 +1983,6 @@
     const editor = editorForTab(curTab.id);
     const text = editor ? editor.value : (curTab.content || '');
     let target = held.target;
-
     if (newMode === 'rewrite') {
       if (target.kind === 'note' || target.kind === 'none') {
         const start = editor ? editor.selectionStart : 0;
@@ -2281,7 +1995,6 @@
         target = resolved;
       }
     }
-
     held.mode = newMode;
     held.target = target;
     const isRewrite = newMode === 'rewrite';
@@ -2326,7 +2039,7 @@
     const apply = () => {
       if (!S.inlinePromptInput || !isAskBarOpen()) return;
       S.inlinePromptInput.value = text;
-      if (S.askBarFade && S.askBarFade.markTyped) S.askBarFade.markTyped();
+      S.askBarFade?.markTyped?.();
     };
     const res = openInlinePromptBar();
     if (res && typeof res.then === 'function') res.then(apply);
@@ -2375,7 +2088,6 @@
     focusEnabled(S.cliFilterInput);
     return true;
   }
-
 
   function askDestination() {
     const cfg = S.config.text || {};
@@ -2429,9 +2141,7 @@
       if (S.inlinePromptDest) {
         S.inlinePromptDest.classList.remove('hidden');
         S.inlinePromptDest.setAttribute('data-kind', 'local');
-        if (S.inlinePromptDestText) {
-          S.inlinePromptDestText.textContent = t('sykiDiagramDestLocal');
-        }
+        if (S.inlinePromptDestText) S.inlinePromptDestText.textContent = t('sykiDiagramDestLocal');
         S.inlinePromptDest.title = t('sykiDiagramDestTitle');
       }
       return;
@@ -2469,7 +2179,7 @@
 
   function declineCloudConsent() {
     setInlinePromptConsent(false);
-    if (S.inlinePromptInput) S.inlinePromptInput.focus();
+    S.inlinePromptInput?.focus();
   }
 
   function renderCloudConsentRow() {
@@ -2485,7 +2195,6 @@
     if (S.inlinePromptSetup) S.inlinePromptSetup.classList.toggle('hidden', !needed);
     if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = !!needed;
   }
-
 
   function aiChoiceNeeded() {
     if (S.aiChoiceDismissedForSession) return false;
@@ -2511,9 +2220,7 @@
 
   function isTextModelUnset() {
     const textCfg = S.config && S.config.text;
-    if (window.FirstRun && typeof window.FirstRun.isDefaultTextModel === 'function') {
-      return window.FirstRun.isDefaultTextModel(textCfg);
-    }
+    if (window.FirstRun && typeof window.FirstRun.isDefaultTextModel === 'function') return window.FirstRun.isDefaultTextModel(textCfg);
     if (!textCfg || typeof textCfg !== 'object') return true;
     return !String(textCfg.baseUrl || '').trim()
       && !String(textCfg.model || '').trim()
@@ -2552,9 +2259,7 @@
       if (showCloud) {
         const provSel = document.getElementById('cfg-text-provider');
         syncCloudQuickPickChips(provSel ? provSel.value : '');
-      } else {
-        syncCloudQuickPickChips('');
-      }
+      } else syncCloudQuickPickChips('');
     }
   }
 
@@ -2563,9 +2268,7 @@
     await openSettings('model');
     const provSel = document.getElementById('cfg-text-provider');
     const unset = isTextModelUnset();
-    if (part === 'local' && typeof refreshLiteLocalUi === 'function') {
-      refreshLiteLocalUi();
-    }
+    if (part === 'local' && typeof refreshLiteLocalUi === 'function') refreshLiteLocalUi();
     if (unset && part === 'local') {
       if (provSel) {
         provSel.value = 'ollama';
@@ -2574,16 +2277,12 @@
       setAiSetupIntentUi('local');
     } else if (unset && part === 'cloud') {
       setAiSetupIntentUi('cloud');
-    } else {
-      setAiSetupIntentUi(null);
-    }
+    } else setAiSetupIntentUi(null);
     const anchor = (part === 'local' || part === 'cloud')
       ? ((provSel && provSel.closest && provSel.closest('.ai-frame-card')) || provSel || document.getElementById('cfg-base-url'))
       : document.getElementById('cfg-base-url');
     if (anchor) {
-      for (let n = anchor; n; n = n.parentElement) {
-        if (n.tagName === 'DETAILS') n.open = true;
-      }
+      for (let n = anchor; n; n = n.parentElement) if (n.tagName === 'DETAILS') n.open = true;
       const block = (anchor.classList && anchor.classList.contains('ai-frame-card'))
         ? anchor
         : (anchor.parentElement ? anchor.parentElement : anchor);
@@ -2605,9 +2304,7 @@
         }
       }
       let targetId = 'cfg-base-url';
-      if (part === 'local') {
-        targetId = 'cfg-text-provider';
-      } else if (part === 'cloud') {
+      if (part === 'local') targetId = 'cfg-text-provider'; else if (part === 'cloud') {
         const curProv = provSel ? String(provSel.value || '').trim() : '';
         targetId = LOCAL_OR_UNSET_TEXT_PROVIDERS.has(curProv) ? 'cfg-text-provider' : 'cfg-api-key';
       }
@@ -2733,8 +2430,8 @@
   function closeInlinePromptBar() {
     S.suspendedAskBarForFind = false;
     typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.markClosed('ask');
-    if (S.barVoice) S.barVoice.cancel('ask'); // Esc / closing: the recording and an answer on its way are thrown away
-    if (S.askBarFade) S.askBarFade.cancel();
+    S.barVoice?.cancel('ask'); // Esc / closing: the recording and an answer on its way are thrown away
+    S.askBarFade?.cancel();
     setInlinePromptConsent(false);
     if (S.inlinePromptDiagramSetup) S.inlinePromptDiagramSetup.classList.add('hidden');
     if (S.inlinePromptDiagramScope) S.inlinePromptDiagramScope.classList.add('hidden');
@@ -2742,9 +2439,7 @@
     typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('inline-prompt-bar');
     S.currentInlinePromptContext = null;
     syncInlineDiagramToggleUi();
-    if (inlinePromptBarA11y) {
-      inlinePromptBarA11y.restoreFocus(() => getActiveEditor());
-    } else {
+    if (inlinePromptBarA11y) inlinePromptBarA11y.restoreFocus(() => getActiveEditor()); else {
       const editor = getActiveEditor();
       if (editor) editor.focus();
     }
@@ -2753,7 +2448,6 @@
   async function executeInlinePromptQuery(overrideOpts) {
     if (!S.currentInlinePromptContext) return;
     await ensureFeature('ai');
-
     const ctx = S.currentInlinePromptContext;
     const bypassIntentRouter = !!(overrideOpts && typeof overrideOpts === 'object' && overrideOpts.bypassIntentRouter === true) || !!ctx.bypassIntentRouter;
     const rawInstruction = S.inlinePromptInput.value.trim();
@@ -2792,15 +2486,12 @@
       executeInlinePromptQuery({ bypassIntentRouter: true });
     };
     const forceSykiDiagram = !ctx.onSubmit && ctx.mode !== 'rewrite' && Boolean(ctx.diagramMode);
-    if (forceSykiDiagram) {
-      isDiagramRoute = true;
-    }
+    if (forceSykiDiagram) isDiagramRoute = true;
     const curTab = getTab(ctx.tabId);
     if (!curTab) {
       closeInlinePromptBar();
       return;
     }
-
     const skillMatch = instruction.match(/^[/@]([a-zA-Z0-9_\-]+)(?:\s+([\s\S]*))?$/);
     if (skillMatch) {
       const commandPrefix = skillMatch[0].charAt(0);
@@ -2821,9 +2512,7 @@
         if (window.backend && typeof window.backend.getSkillInstruction === 'function') {
           try {
             skillInstruction = await window.backend.getSkillInstruction(curTab.path || '', skillName);
-          } catch (e) {
-            console.warn('Skill instruction load failed:', e);
-          }
+          } catch (e) { console.warn('Skill instruction load failed:', e); }
         }
         if (skillInstruction) {
           if (userPrompt) {
@@ -2836,13 +2525,12 @@
               : `[Skill: ${skillName}]\n${skillInstruction}`;
           }
         } else {
-          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000);
+          showMessage(t('askUnknownCommand', { command: `${commandPrefix}${skillName}` }), 4000, { important: true });
           if (S.inlinePromptInput && typeof S.inlinePromptInput.focus === 'function') S.inlinePromptInput.focus();
           return;
         }
       }
     }
-
     if (!bypassIntentRouter && !forceSykiDiagram && !ctx.onSubmit && ctx.mode !== 'rewrite' && !skillMatch && rawInstruction && window.IntentRouter) {
       const routerEnabled = !!(S.config && S.config.action && S.config.action.enabled !== false && S.config.action.intentRouter !== false);
       if (routerEnabled) {
@@ -2888,12 +2576,8 @@
           const activeSession = ctrl && typeof ctrl.getActiveSession === 'function' ? ctrl.getActiveSession() : null;
           const hasActiveSession = !!(activeSession && activeSession.running);
           const undoAgent = () => {
-            if (ctrl && typeof ctrl.clearPendingPrompt === 'function') {
-              ctrl.clearPendingPrompt();
-            }
-            if (!wasAgentOpen && S.isSplitMode && S.secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') {
-              closeSecondaryPane();
-            }
+            if (ctrl && typeof ctrl.clearPendingPrompt === 'function') ctrl.clearPendingPrompt();
+            if (!wasAgentOpen && S.isSplitMode && S.secondaryViewMode === 'agent' && typeof closeSecondaryPane === 'function') closeSecondaryPane();
           };
           if (hasActiveSession) {
             showMessage(t('intentRoutedSendAgent'), 0, {
@@ -2901,9 +2585,7 @@
                 {
                   label: t('intentSendToAgentConfirm'),
                   onClick: () => {
-                    if (ctrl && typeof ctrl.sendTextToActive === 'function') {
-                      ctrl.sendTextToActive(rawInstruction);
-                    }
+                    if (ctrl && typeof ctrl.sendTextToActive === 'function') ctrl.sendTextToActive(rawInstruction);
                   }
                 },
                 {
@@ -2919,9 +2601,7 @@
                 {
                   label: t('intentCopyPrompt'),
                   onClick: () => {
-                    if (typeof copyTextToClipboard === 'function') {
-                      copyTextToClipboard(rawInstruction);
-                    } else if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+                    if (typeof copyTextToClipboard === 'function') copyTextToClipboard(rawInstruction); else if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
                       navigator.clipboard.writeText(rawInstruction).catch(() => {});
                     }
                   }
@@ -2941,7 +2621,7 @@
           await openCommandBar('ai');
           if (S.cliFilterInput) {
             S.cliFilterInput.value = rawInstruction;
-            if (S.cliBarFade && S.cliBarFade.markTyped) S.cliBarFade.markTyped();
+            S.cliBarFade?.markTyped?.();
             if (typeof S.cliFilterInput.focus === 'function') S.cliFilterInput.focus();
           }
           showMessage(t('intentRoutedRunCli'), 0, {
@@ -2984,23 +2664,18 @@
         }
       }
     }
-
     if (forceSykiDiagram) {
       if (S.diagramDownloading) return;
       const diagramReady = await checkDiagramModelInstalled();
       if (!diagramReady) {
         syncInlinePromptDiagramState();
-        if (S.btnInlineDiagramInstall && !S.btnInlineDiagramInstall.classList.contains('hidden')) {
-          S.btnInlineDiagramInstall.focus();
-        }
+        if (S.btnInlineDiagramInstall && !S.btnInlineDiagramInstall.classList.contains('hidden')) S.btnInlineDiagramInstall.focus();
         return;
       }
     }
     if (!ctx.onSubmit && !forceSykiDiagram && !isLlmConfigured(false)) {
       if (S.liteDownloading) return;
-      if (bypassIntentRouter && typeof S.inlinePromptBar !== 'undefined' && S.inlinePromptBar) {
-        S.inlinePromptBar.classList.remove('hidden');
-      }
+      if (bypassIntentRouter && typeof S.inlinePromptBar !== 'undefined' && S.inlinePromptBar) S.inlinePromptBar.classList.remove('hidden');
       setInlinePromptChoiceState(false);
       setInlinePromptSetupState(true);
       if (S.btnInlinePromptSetup) S.btnInlinePromptSetup.focus();
@@ -3012,7 +2687,6 @@
       return;
     }
     if ((instruction || ctx.target.text) && S.config.general && S.config.general.aiChoiceMade !== true) markAiChoiceMade();
-
     if (ctx.onSubmit) {
       if (!instruction) {
         S.inlinePromptInput.focus();
@@ -3026,40 +2700,31 @@
           insertPos: ctx.insertPos,
           recordInstruction: ctx.recordInstruction
         });
-      } catch (e) {
-        console.warn('Ask bar onSubmit failed:', e);
-      }
+      } catch (e) { console.warn('Ask bar onSubmit failed:', e); }
       return;
     }
-
     const targetText = ctx.target.text;
     if (!instruction && !targetText) {
       closeInlinePromptBar();
       return;
     }
-
     if (!forceSykiDiagram && needsCloudConsent()) {
-      if (bypassIntentRouter && typeof S.inlinePromptBar !== 'undefined' && S.inlinePromptBar) {
-        S.inlinePromptBar.classList.remove('hidden');
-      }
+      if (bypassIntentRouter && typeof S.inlinePromptBar !== 'undefined' && S.inlinePromptBar) S.inlinePromptBar.classList.remove('hidden');
       setInlinePromptConsent(true);
-      if (S.btnInlinePromptConsentAllow) S.btnInlinePromptConsentAllow.focus();
+      S.btnInlinePromptConsentAllow?.focus();
       return;
     }
-
     if (ctx.mode === 'rewrite') {
       let rewriteScrapDir = '';
       if (!curTab.path && window.backend && typeof window.backend.getScrapDir === 'function') {
         try { rewriteScrapDir = (await window.backend.getScrapDir()) || ''; } catch (e) { /* no folder: reported when the answer arrives */ }
       }
-
       const editor = editorForTab(curTab.id);
       if (!editor) { // the tab isn't on screen: nothing to replace in place - and the person is told, not left with a bar that just closed
         closeInlinePromptBar();
         showMessage(t('askTargetMoved'), 5000);
         return;
       }
-
       const isJa = isJapanesePromptContext(targetText);
       const effectiveInstruction = instruction || t('rewriteDefaultInstruction');
       const rawPromptPayload = isJa
@@ -3096,7 +2761,6 @@
       }
       closeInlinePromptBar();
       const promptPayload = piiRewrite.prompt;
-
       const reqId = genReqId('rewrite_');
       const anchorId = `[${uniqueAnchorLabel(curTab.id, t('aiCorrectingAnchor'))}]`;
       const span = trimmedSpan(editor.value, ctx.target.start, ctx.target.end);
@@ -3104,9 +2768,7 @@
       if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
       const baseline = { content: editor.value, dirty: !!curTab.isDirty };
       const preRewriteTitle = (curTab.isAutoTitle && !curTab.path && window.NoteTitle ? window.NoteTitle.deriveTitle(baseline.content) : '') || curTab.title || 'untitled';
-
       insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
-
       let landedRewriteText = null;
       const isRoutedEditNote = !!(routedIntentMeta && routedIntentMeta.route === 'edit_note');
       registerPendingLLMRequest(reqId, {
@@ -3134,7 +2796,6 @@
           tabId: curTab.id, mode: 'rewrite', target: { kind: ctx.target.kind, text: originalText, start: span.start, end: span.end }, instruction: instruction, errorText: errorText
         })
       });
-
       updateLLMIndicator();
       if (isRoutedEditNote) {
         const editHistoryId = routedIntentMeta.historyId;
@@ -3143,34 +2804,24 @@
             label: t('intentOverrideAskAi'),
             onClick: () => runIntentOverride(editHistoryId, 'edit_note', () => {
               const cancelled = typeof cancelRewriteRequest === 'function' ? cancelRewriteRequest(reqId, { silent: true }) : false;
-              if (!cancelled && typeof landedRewriteText === 'string' && landedRewriteText && typeof applyAnchorReplacement === 'function') {
-                applyAnchorReplacement(curTab.id, landedRewriteText, originalText, baseline);
-              }
+              if (!cancelled && typeof landedRewriteText === 'string' && landedRewriteText && typeof applyAnchorReplacement === 'function') applyAnchorReplacement(curTab.id, landedRewriteText, originalText, baseline);
               const ed = editorForTab(curTab.id);
               if (ed && typeof ed.setSelectionRange === 'function') {
                 const restoreStart = span.start;
                 const restoreEnd = span.start + originalText.length;
-                if (ed.value.substring(restoreStart, restoreEnd) === originalText) {
-                  ed.setSelectionRange(restoreStart, restoreEnd);
-                }
+                if (ed.value.substring(restoreStart, restoreEnd) === originalText) ed.setSelectionRange(restoreStart, restoreEnd);
               }
             })
           }
         });
-      } else {
-        showMessage(t('rewriteInProgress'), 3000);
-      }
-
-      if (window.backend && window.backend.queryLLMAsync) {
-        window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(routedRewrite.cfg));
-      } else {
+      } else showMessage(t('rewriteInProgress'), 3000);
+      if (window.backend && window.backend.queryLLMAsync) window.backend.queryLLMAsync(reqId, promptPayload, JSON.stringify(routedRewrite.cfg)); else {
         setTimeout(() => {
           window.__onLLMResult(reqId, targetText, '');
         }, 1500);
       }
       return;
     }
-
     let finalPrompt = targetText;
     if (instruction && targetText) {
       const isJaAsk = isJapanesePromptContext(`${targetText}\n${instruction}`);
@@ -3180,20 +2831,15 @@
     } else if (instruction) {
       finalPrompt = instruction;
     }
-
     const displayInstruction = rawInstruction || instruction;
     const shortInstruction = displayInstruction ? displayInstruction.substring(0, 20) : (S.config.general && S.config.general.language === 'ja' ? '処理中' : 'Processing');
     const anchorLabel = `[${uniqueAnchorLabel(curTab.id, t('aiGeneratingAnchor', { instruction: shortInstruction }))}]`;
-
     const onOwnLine = ctx.target.kind === 'note' || ctx.target.kind === 'none';
     const anchorText = onOwnLine ? `${anchorLabel}\n` : `\n\n${anchorLabel}\n`;
     const wrapResult = onOwnLine ? (answer) => `${answer}\n` : (answer) => `\n\n${answer}\n`;
     const wrapError = (message) => wrapResult(`[${t('llmError')}${message}]`);
-
     const wantsSykiDiagram = forceSykiDiagram || (isDiagramRoute && Boolean(S.config && S.config.general && S.config.general.sykiDiagramEnabled === true));
-    if (wantsSykiDiagram && S.diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') {
-      await checkDiagramModelInstalled();
-    }
+    if (wantsSykiDiagram && S.diagramModelInstalled === null && typeof checkDiagramModelInstalled === 'function') await checkDiagramModelInstalled();
     const useSykiDiagram = wantsSykiDiagram && S.diagramModelInstalled === true;
     let askPromptToSend = finalPrompt;
     let askCfgToSend = null;
@@ -3202,7 +2848,6 @@
     let askInjectedNerves = [];
     let askNerveVersion = null;
     let askSlotName = '';
-
     if (useSykiDiagram && window.SykiDiagram) {
       const plan = window.SykiDiagram.buildExecutionPlan({
         enabled: true,
@@ -3251,7 +2896,6 @@
       askNerveVersion = nerveAppliedAsk.nerveVersion;
       askSlotName = nerveAppliedAsk.slot;
     }
-
     const editor = editorForTab(curTab.id);
     const baseline = { content: editor ? editor.value : (curTab.content || ''), dirty: !!curTab.isDirty };
     if (editor) {
@@ -3270,14 +2914,11 @@
     }
     curTab.isDirty = true;
     renderTabs();
-    if (editor === S.editorSecondary) {
-      updateSecondaryLineNumbers();
-    } else if (editor) {
+    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else if (editor) {
       updateLineNumbers();
     }
     updateStatusBar();
     closeInlinePromptBar();
-
     let landedDiagramText = null;
     const isRoutedDiagram = !!(routedIntentMeta && routedIntentMeta.route === 'diagram');
     const askReqId = await startLlmTask({
@@ -3327,9 +2968,7 @@
           label: t('intentOverrideAskAi'),
           onClick: () => runIntentOverride(diagramHistoryId, 'diagram', () => {
             const cancelled = askReqId && typeof cancelLlmTask === 'function' ? cancelLlmTask(askReqId, { silent: true }) : false;
-            if (!cancelled && typeof landedDiagramText === 'string' && landedDiagramText && typeof applyAnchorReplacement === 'function') {
-              applyAnchorReplacement(curTab.id, landedDiagramText, '', baseline);
-            }
+            if (!cancelled && typeof landedDiagramText === 'string' && landedDiagramText && typeof applyAnchorReplacement === 'function') applyAnchorReplacement(curTab.id, landedDiagramText, '', baseline);
           })
         }
       });
@@ -3345,14 +2984,10 @@
     clearGhostText();
     const { editor, tab: curTab } = getActivePaneTarget();
     if (!curTab || !editor) return;
-
     let targetText = '';
     let start = editor.selectionStart;
     let end = editor.selectionEnd;
-
-    if (end > start) {
-      targetText = editor.value.substring(start, end).trim();
-    } else {
+    if (end > start) targetText = editor.value.substring(start, end).trim(); else {
       const text = editor.value;
       const prevNewline = text.lastIndexOf('\n', start - 1);
       const nextNewline = text.indexOf('\n', end);
@@ -3360,21 +2995,17 @@
       end = nextNewline === -1 ? text.length : nextNewline;
       targetText = text.substring(start, end).trim();
     }
-
     if (!targetText) {
       showMessage(t('aiCorrectionNoText'), 3000);
       return;
     }
-
     const reqId = genReqId('correct_');
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('aiCorrectingAnchor'))}]`;
     const span = trimmedSpan(editor.value, start, end);
     const originalText = editor.value.substring(span.start, span.end);
     if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
-
     insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
-
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
       anchorId: anchorId,
@@ -3383,20 +3014,16 @@
       persistRestore: originalText,
       isCorrection: true
     });
-
     updateLLMIndicator();
     showMessage(t('aiCorrecting'), 3000);
-
     const hasJapanese = /[一-龠ぁ-んァ-ヶ]/.test(targetText);
     const isJa = hasJapanese || (S.config.general && S.config.general.language === 'ja');
-
     let promptPayload = '';
     if (isJa) {
       promptPayload = `以下のテキストの誤字・脱字・打ち間違い・変換ミス・文脈エラーを自然に修正し、修正後のテキストのみを出力してください。挨拶・解説・前置き・引用符などは一切含めず、修正後の本文のみを直接出力してください。\n\n【対象テキスト】:\n${targetText}`;
     } else {
       promptPayload = `Fix all typos, spelling errors, grammar mistakes, and accidental keystrokes in the following text. Output ONLY the corrected text without any greetings, explanations, markdown quotes, or conversational filler.\n\n[Text]:\n${targetText}`;
     }
-
     if (window.backend && window.backend.queryLLMAsync) {
       resolveRoutedTextModelAsync({ inputText: targetText, instruction: '', opKind: 'correction', promptPayload })
         .then((routed) => dispatchProtectedQueryLLM(reqId, routed.prompt, routed.cfg))
@@ -3405,7 +3032,6 @@
       setTimeout(() => { window.__onLLMResult(reqId, targetText, ''); }, 1500);
     }
   }
-
 
   function bindInlinePromptListeners() {
   inlinePromptBarA11y = (window.A11y && typeof window.A11y.bindFloatingBar === 'function' && S.inlinePromptBar)
@@ -3478,9 +3104,7 @@
     const active = !!o.active;
     if (inlinePromptChoiceActions) inlinePromptChoiceActions.classList.toggle('hidden', active);
     if (inlinePromptLiteProgress) inlinePromptLiteProgress.classList.toggle('hidden', !active && !o.statusText);
-    if (S.inlinePromptLiteStatus && typeof o.statusText === 'string') {
-      S.inlinePromptLiteStatus.textContent = o.statusText;
-    }
+    if (S.inlinePromptLiteStatus && typeof o.statusText === 'string') S.inlinePromptLiteStatus.textContent = o.statusText;
     if (inlinePromptLiteBar) {
       inlinePromptLiteBar.classList.toggle('hidden', !active);
       if (typeof o.pct === 'number') inlinePromptLiteBar.value = o.pct;
@@ -3507,9 +3131,7 @@
       const preset = TEXT_PROVIDER_PRESETS['syki-lite'];
       const model = (preset && preset.defaultModel) || 'syki-lite-v7';
       if (window.backend && window.backend.installLiteAsync) {
-        if (!window.LocalModelController && typeof ensureFeature === 'function') {
-          await ensureFeature('settings');
-        }
+        if (!window.LocalModelController && typeof ensureFeature === 'function') await ensureFeature('settings');
         S.liteInstallReqId = 'lite_' + Date.now();
         S.liteDownloading = true;
         S.liteDownloadPct = 0;
@@ -3547,15 +3169,13 @@
         refreshStatusAI();
         updateAskDestination(true);
         if (S.btnInlinePromptSend) S.btnInlinePromptSend.disabled = false;
-        if (S.inlinePromptInput) S.inlinePromptInput.focus();
+        S.inlinePromptInput?.focus();
       }
     };
   }
   if (S.btnAiChoiceLiteCancel) {
     S.btnAiChoiceLiteCancel.onclick = async () => {
-      if (window.backend && window.backend.cancelLiteInstall) {
-        await window.backend.cancelLiteInstall();
-      }
+      if (window.backend && window.backend.cancelLiteInstall) await window.backend.cancelLiteInstall();
     };
   }
   if (btnAiChoiceLocal) btnAiChoiceLocal.onclick = () => { openAiModelsSettings('local'); };
@@ -3565,7 +3185,7 @@
       S.aiChoiceDismissedForSession = true;
       setInlinePromptChoiceState(false);
       setInlinePromptSetupState(true);
-      if (S.btnInlinePromptSetup) S.btnInlinePromptSetup.focus();
+      S.btnInlinePromptSetup?.focus();
     };
   }
   }
@@ -3607,15 +3227,12 @@
     const datalist = document.getElementById('cli-snippets');
     if (!datalist) return;
     datalist.innerHTML = '';
-
     let history = [];
     try {
       const saved = localStorage.getItem('syki_cli_history');
       if (saved) history = JSON.parse(saved);
-    } catch (e) {}
-
+    } catch {}
     const seen = new Set();
-
     if (Array.isArray(history)) {
       history.forEach(cmd => {
         if (!cmd || seen.has(cmd)) return;
@@ -3626,7 +3243,6 @@
         datalist.appendChild(opt);
       });
     }
-
     commandPresetItems().forEach(snip => {
       if (seen.has(snip.value)) return;
       seen.add(snip.value);
@@ -3715,9 +3331,7 @@
   function readCommandBarMode() {
     try {
       return localStorage.getItem(COMMAND_BAR_MODE_KEY) === 'ai' ? 'ai' : 'cli';
-    } catch (e) {
-      return 'cli';
-    }
+    } catch (e) { return 'cli'; }
   }
 
   function setCliMode(aiMode, remember) {
@@ -3725,9 +3339,7 @@
     if (S.barVoice) { if (!S.isAiCliMode) S.barVoice.cancel('cmd'); S.barVoice.refresh(); }
     updateCliFilterBarModeUI();
     if (remember) {
-      try {
-        localStorage.setItem(COMMAND_BAR_MODE_KEY, S.isAiCliMode ? 'ai' : 'cli');
-      } catch (e) {}
+      try { localStorage.setItem(COMMAND_BAR_MODE_KEY, S.isAiCliMode ? 'ai' : 'cli'); } catch {}
     }
   }
 
@@ -3763,17 +3375,14 @@
     cliFilterBarBound = true;
     S.cliFilterBar = bar;
     bindBarIds(['cliFilterBadge', 'cliFilterInput', 'btnCliFilterSend', 'btnCliFilterClose', 'btnCliFilterExpand', 'cliFilterPreview']);
-
-    if (S.cliFilterBadge) {
-      S.cliFilterBadge.addEventListener('click', toggleCommandBarMode);
-    }
+    S.cliFilterBadge?.addEventListener('click', toggleCommandBarMode);
     makeCliBarFade();
     if (typeof bindCliFilterInputListeners === 'function') bindCliFilterInputListeners();
     if (S.barVoice && S.cliFilterInput && S.cliFilterBar) {
       S.barVoice.attach('cmd', {
         input: S.cliFilterInput, row: S.cliFilterBar.querySelector('.inline-prompt-row'), send: S.btnCliFilterSend,
         available: () => S.isAiCliMode, // the manual mode takes a command: exact input, typed
-        onText: () => { if (S.cliBarFade && S.cliBarFade.markTyped) S.cliBarFade.markTyped(); }
+        onText: () => { S.cliBarFade?.markTyped?.(); }
       });
     }
   }
@@ -3794,7 +3403,7 @@
       if (S.cliFilterInput) S.cliFilterInput.title = text;
     } else {
       S.cliFilterPreview.textContent = '';
-      if (S.cliFilterInput) S.cliFilterInput.removeAttribute('title');
+      S.cliFilterInput?.removeAttribute('title');
     }
   }
 
@@ -3809,9 +3418,7 @@
     if (isHidden) {
       updateCliFilterPreview();
       S.cliFilterPreview.classList.remove('hidden');
-    } else {
-      S.cliFilterPreview.classList.add('hidden');
-    }
+    } else S.cliFilterPreview.classList.add('hidden');
     syncCliFilterPreviewExpanded();
     const ed = getActiveEditor();
     if (ed) positionCliBar(ed);
@@ -3823,29 +3430,21 @@
 
   function openCommandBar(mode) {
     clearGhostText();
-    if (!cliFilterBarBound || !S.cliFilterBar) {
-      return ensureCliFilterBarHydrated().then(() => openCommandBarSync(mode));
-    }
+    if (!cliFilterBarBound || !S.cliFilterBar) return ensureCliFilterBarHydrated().then(() => openCommandBarSync(mode));
     return openCommandBarSync(mode);
   }
 
   function openCommandBarSync(mode) {
     if (!S.cliFilterBar) return;
-
     const editor = getActiveEditor();
     if (!editor) return;
-
     const wantAi = (mode === 'ai' || mode === 'cli') ? mode === 'ai' : readCommandBarMode() === 'ai';
-
     if (!S.cliFilterBar.classList.contains('hidden')) {
-      if ((mode === 'ai' || mode === 'cli') && wantAi !== S.isAiCliMode && !isCliFilterRunning && !isAiCliGenerating) {
-        setCliMode(wantAi, true);
-      }
+      if ((mode === 'ai' || mode === 'cli') && wantAi !== S.isAiCliMode && !isCliFilterRunning && !isAiCliGenerating) setCliMode(wantAi, true);
       if (!S.isAiCliMode) refreshCommandPresets();
-      if (S.cliFilterInput) S.cliFilterInput.focus();
+      S.cliFilterInput?.focus();
       return;
     }
-
     const coord = typeof floatingBarCoordinator !== 'undefined' ? floatingBarCoordinator : null;
     if (coord) {
       const pre = coord.beforeOpenCommand();
@@ -3865,52 +3464,32 @@
         return;
       }
     }
-
     if (isAskBarOpen()) {
-      if (!coord && askBarHoldsText()) {
-        showMessage(t('askBarHasText'), 4000);
-        S.inlinePromptInput.focus();
-        return;
-      }
+      if (!coord && askBarHoldsText()) { showMessage(t('askBarHasText'), 4000); S.inlinePromptInput.focus(); return; }
       closeInlinePromptBar();
     }
     if (S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')) {
       if (!coord) S.suspendedAskBarForFind = false;
       closeFindBar();
     }
-
-    S.cliBadgeVerdict = ''; // a bar that opens empty has nothing to say yet
+    S.cliBadgeVerdict = '';
     setCliMode(wantAi, true);
-    if (S.cliFilterPreview) {
-      S.cliFilterPreview.classList.add('hidden');
-      S.cliFilterPreview.textContent = '';
-    }
+    if (S.cliFilterPreview) { S.cliFilterPreview.classList.add('hidden'); S.cliFilterPreview.textContent = ''; }
     syncCliFilterPreviewExpanded();
-    if (S.cliBarFade) S.cliBarFade.reset();
-    if (cliFilterBarA11y) cliFilterBarA11y.rememberOpener();
+    S.cliBarFade?.reset?.();
+    cliFilterBarA11y?.rememberOpener();
     S.cliFilterBar.classList.remove('hidden');
-    if (coord) coord.markActive('cmd');
-    if (S.barVoice) S.barVoice.refresh();
-    if (S.cliFilterInput) {
-      S.cliFilterInput.removeAttribute('title');
-      S.cliFilterInput.value = '';
-    }
-
+    coord?.markActive('cmd');
+    S.barVoice?.refresh?.();
+    if (S.cliFilterInput) { S.cliFilterInput.removeAttribute('title'); S.cliFilterInput.value = ''; }
     let selected = '';
     if (wantAi) {
-      const start = editor.selectionStart;
-      const end = editor.selectionEnd;
+      const start = editor.selectionStart, end = editor.selectionEnd;
       selected = (start !== end) ? editor.value.substring(start, end).trim() : '';
       if (S.cliFilterInput) S.cliFilterInput.value = selected;
-    } else {
-      refreshCommandPresets();
-    }
-
+    } else refreshCommandPresets();
     positionCliBar(editor);
-    if (S.cliFilterInput) {
-      S.cliFilterInput.focus();
-      if (selected) S.cliFilterInput.select();
-    }
+    if (S.cliFilterInput) { S.cliFilterInput.focus(); if (selected) S.cliFilterInput.select(); }
   }
 
   let activeCliReqId = null;
@@ -3918,32 +3497,22 @@
   window.__cliCallbacks = new Map();
 
   window.__onCliFilterResult = function(reqID, result, errStr) {
-    if (window.__cliCallbacks && window.__cliCallbacks.has(reqID)) {
-      const cb = window.__cliCallbacks.get(reqID);
-      window.__cliCallbacks.delete(reqID);
-      cb(result, errStr);
-    }
+    const cb = window.__cliCallbacks?.get(reqID);
+    if (!cb) return;
+    window.__cliCallbacks.delete(reqID);
+    cb(result, errStr);
   };
 
   function resetCliFilterUI() {
-    isCliFilterRunning = false;
-    isAiCliGenerating = false;
-    activeCliReqId = null;
-    activeAiCliGenReqId = null;
+    isCliFilterRunning = false; isAiCliGenerating = false; activeCliReqId = null; activeAiCliGenReqId = null;
     updateCliFilterBarModeUI();
-    if (S.cliFilterInput) {
-      S.cliFilterInput.disabled = false;
-    }
+    if (S.cliFilterInput) S.cliFilterInput.disabled = false;
   }
 
   function cancelActiveCliFilter() {
     if (isCliFilterRunning && activeCliReqId) {
-      if (window.__cliCallbacks) window.__cliCallbacks.delete(activeCliReqId);
-      if (window.backend && window.backend.cancelCommandFilter) {
-        try {
-          window.backend.cancelCommandFilter(activeCliReqId);
-        } catch (e) {}
-      }
+      window.__cliCallbacks?.delete(activeCliReqId);
+      try { window.backend?.cancelCommandFilter?.(activeCliReqId); } catch {}
       showMessage(t('cliCancelled'), 2000);
     }
     resetCliFilterUI();
@@ -3951,18 +3520,15 @@
 
   makeCliBarFade();
 
-
   function closeCliFilterBar() {
     typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator?.markClosed('cmd');
-    if (S.cliBarFade) S.cliBarFade.cancel();
-    if (isCliFilterRunning) {
-      cancelActiveCliFilter();
-    }
+    S.cliBarFade?.cancel();
+    if (isCliFilterRunning) cancelActiveCliFilter();
     if (isAiCliGenerating) {
       if (activeAiCliGenReqId && window.__aiCliGenCallbacks) window.__aiCliGenCallbacks.delete(activeAiCliGenReqId);
       resetCliFilterUI();
     }
-    if (S.barVoice) S.barVoice.cancel('cmd');
+    S.barVoice?.cancel('cmd');
     if (S.cliFilterBar) S.cliFilterBar.classList.add('hidden');
     typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('cli-filter-bar');
     if (S.cliFilterPreview) {
@@ -3970,9 +3536,7 @@
       S.cliFilterPreview.textContent = '';
     }
     syncCliFilterPreviewExpanded();
-    if (cliFilterBarA11y) {
-      cliFilterBarA11y.restoreFocus(() => getActiveEditor());
-    } else {
+    if (cliFilterBarA11y) cliFilterBarA11y.restoreFocus(() => getActiveEditor()); else {
       const editor = getActiveEditor();
       if (editor) editor.focus();
     }
@@ -3982,9 +3546,7 @@
   function borrowedApiKey(baseUrl, groups) {
     const hostOf = (u) => (window.LlmError ? window.LlmError.hostOf(u) : String(u || '').trim().toLowerCase());
     const host = hostOf(baseUrl);
-    for (const g of groups) {
-      if (g && g.apiKey && hostOf(g.baseUrl) === host) return g.apiKey;
-    }
+    for (const g of groups) if (g && g.apiKey && hostOf(g.baseUrl) === host) return g.apiKey;
     return '';
   }
 
@@ -3996,21 +3558,14 @@
       closeCliFilterBar();
       return;
     }
-
     isAiCliGenerating = true;
     updateCliFilterBarModeUI();
     if (S.cliFilterInput) S.cliFilterInput.disabled = true;
-
     const reqID = genReqId('aicli_');
     activeAiCliGenReqId = reqID;
-
     showMessage(t('aiCliGenerating'), 4000);
-
     try {
-      if (!window.backend || !window.backend.generateCliCommandAsync) {
-        throw new Error("AI CLI generation is only available in native desktop mode.");
-      }
-
+      if (!window.backend || !window.backend.generateCliCommandAsync) throw new Error("AI CLI generation is only available in native desktop mode.");
       const activeTab = getActiveTab();
       const activeFilePath = (activeTab && activeTab.path) || '';
       let activeFileDir = '';
@@ -4020,26 +3575,19 @@
         if (lastSlash !== -1) {
           activeFileDir = activeFilePath.substring(0, lastSlash);
           activeFileName = activeFilePath.substring(lastSlash + 1);
-        } else {
-          activeFileName = activeFilePath;
-        }
+        } else activeFileName = activeFilePath;
       }
-
       const contextMeta = {
         filePath: activeFilePath,
         fileDir: activeFileDir,
         fileName: activeFileName
       };
-
       const genRes = await new Promise((resolve, reject) => {
         window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
-          if (errStr && !cmd) {
-            reject(new Error(errStr));
-          } else {
+          if (errStr && !cmd) reject(new Error(errStr)); else {
             resolve({ cmd, valResult });
           }
         });
-
         const cliBaseUrl = (S.config.cli && S.config.cli.baseUrl) || S.config.text.baseUrl || 'http://localhost:11434';
         const effectiveCliConfig = {
           baseUrl: cliBaseUrl,
@@ -4047,7 +3595,12 @@
           apiKey: (S.config.cli && S.config.cli.apiKey) || borrowedApiKey(cliBaseUrl, [{ baseUrl: S.config.text.baseUrl || 'http://localhost:11434', apiKey: S.config.text.apiKey }]),
           systemPrompt: (S.config.cli && S.config.cli.systemPrompt) || ''
         };
-        preparePromptWithPiiMaskAsync(promptText, effectiveCliConfig).then((piiCli) => {
+        const isCloudCli = typeof isCloudEndpoint === 'function' ? isCloudEndpoint(effectiveCliConfig) : false;
+        const sanitizedFileName = activeFileName ? activeFileName.replace(/[\r\n]+/g, ' ') : '';
+        const ctxMarker = '\n\nContext (fileName): ';
+        const includeCloudFileName = isCloudCli && Boolean(sanitizedFileName);
+        const piiInput = includeCloudFileName ? (promptText + ctxMarker + sanitizedFileName) : promptText;
+        preparePromptWithPiiMaskAsync(piiInput, effectiveCliConfig).then((piiCli) => {
           if (piiCli && piiCli.cancelled) {
             window.__aiCliGenCallbacks.delete(reqID);
             const cancelErr = new Error(piiCli.error || t('piiSendCancelled'));
@@ -4055,30 +3608,48 @@
             reject(cancelErr);
             return;
           }
+          let outboundPrompt = (piiCli && typeof piiCli.prompt === 'string') ? piiCli.prompt : piiInput;
+          let outboundContextMeta = contextMeta;
+          if (isCloudCli) {
+            let maskedFileName = '';
+            if (includeCloudFileName) {
+              const splitIdx = outboundPrompt.lastIndexOf(ctxMarker);
+              if (splitIdx !== -1) {
+                maskedFileName = outboundPrompt.slice(splitIdx + ctxMarker.length);
+                outboundPrompt = outboundPrompt.slice(0, splitIdx);
+              }
+            }
+            outboundContextMeta = {
+              filePath: '',
+              fileDir: '',
+              fileName: maskedFileName
+            };
+          }
           const origCb = window.__aiCliGenCallbacks.get(reqID);
           if (origCb && piiCli && piiCli.mappings && piiCli.mappings.length > 0 && window.PiiMasker) {
-            window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
-              const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, piiCli.mappings) : cmd;
-              origCb(restoredCmd, errStr, valResult);
-            });
+            const promptMappings = includeCloudFileName
+              ? piiCli.mappings.filter((m) => m && m.token && outboundPrompt.includes(m.token))
+              : piiCli.mappings;
+            if (promptMappings.length > 0) {
+              window.__aiCliGenCallbacks.set(reqID, (cmd, errStr, valResult) => {
+                const restoredCmd = cmd ? window.PiiMasker.unmaskText(cmd, promptMappings) : cmd;
+                origCb(restoredCmd, errStr, valResult);
+              });
+            }
           }
-          window.backend.generateCliCommandAsync(reqID, piiCli ? piiCli.prompt : promptText, JSON.stringify(effectiveCliConfig), JSON.stringify(contextMeta));
+          window.backend.generateCliCommandAsync(reqID, outboundPrompt, JSON.stringify(effectiveCliConfig), JSON.stringify(outboundContextMeta));
         }).catch((err) => {
           window.__aiCliGenCallbacks.delete(reqID);
           reject(err);
         });
       });
-
       let cleanCmd = (genRes.cmd || '').trim();
       cleanCmd = cleanCmd.replace(/^(?:powershell|pwsh|cmd|bash|sh|zsh|shell|terminal):?\r?\n+/i, '');
       cleanCmd = cleanCmd.replace(/^(?:powershell|pwsh|bash|sh)\s+([^-/].*)$/i, '$1');
-
       const valResult = genRes.valResult || { isSafe: true };
-
       const singleLineCmd = cleanCmd.includes('\n')
         ? cleanCmd.split(/\r?\n/).map(s => s.trim()).filter(Boolean).join('; ')
         : cleanCmd;
-
       const isCliSuspended = () => typeof floatingBarCoordinator !== 'undefined' && !!floatingBarCoordinator?.isSuspended('cmd');
       isAiCliGenerating = false;
       if (S.cliFilterInput) {
@@ -4087,7 +3658,6 @@
         S.cliFilterInput.title = cleanCmd;
       }
       updateCliFilterPreview(cleanCmd);
-
       if (valResult.isBlocked) {
         S.cliBadgeVerdict = 'blocked';
         setCliMode(false);
@@ -4095,21 +3665,15 @@
         if (!isCliSuspended() && S.cliFilterInput) { S.cliFilterInput.focus(); S.cliFilterInput.scrollLeft = 0; }
         return;
       }
-
       S.cliBadgeVerdict = valResult.isWarning ? 'warn' : '';
       setCliMode(false);
-
       if (valResult.isWarning) {
-        showMessage(goErr(valResult.reason), 5000);
-      } else {
-        showMessage(t('aiCliGenerated'), 4000);
-      }
-
+        showMessage(goErr(valResult.reason), 5000, { important: true });
+      } else showMessage(t('aiCliGenerated'), 4000);
       if (S.cliFilterPreview && (cleanCmd.includes('\n') || cleanCmd.length > 70)) {
         S.cliFilterPreview.classList.remove('hidden');
         syncCliFilterPreviewExpanded();
       }
-
       if (!isCliSuspended()) {
         const activeEd = getActiveEditor();
         if (activeEd) positionCliBar(activeEd);
@@ -4162,10 +3726,7 @@
   }
 
   async function executeCliFilter() {
-    if (S.isAiCliMode) {
-      return generateAiCliCommand();
-    }
-
+    if (S.isAiCliMode) return generateAiCliCommand();
     if (isCliFilterRunning) return; // Prevent double-triggering
     if (!S.cliFilterInput) return;
     const cmdStr = (S.cliFilterInput.value || '').trim();
@@ -4173,41 +3734,29 @@
       closeCliFilterBar();
       return;
     }
-
     S.cliBadgeVerdict = '';
     isCliFilterRunning = true;
     updateCliFilterBarModeUI();
-
     let editor = getActiveEditor();
     if (!editor) {
       resetCliFilterUI();
       return;
     }
     const originTabId = getTabIdForEditor(editor);
-
     const val = editor.value;
     const start = editor.selectionStart;
     const end = editor.selectionEnd;
     const isSelection = start !== end;
     const inputContent = isSelection ? val.substring(start, end) : val;
-
     isCliFilterRunning = true;
     updateCliFilterBarModeUI();
-    if (S.cliFilterInput) {
-      S.cliFilterInput.disabled = true;
-    }
-
+    if (S.cliFilterInput) S.cliFilterInput.disabled = true;
     const reqID = genReqId('cli_');
     activeCliReqId = reqID;
-
     showMessage(t('cliRunning', { cmd: cmdStr }), 4000);
-
     const openCliTab = (title, content) => { const tab = createTab(title, content); tab.isAutoTitle = false; selectTab(tab.id); };
     try {
-      if (!window.backend || (!window.backend.runCommandFilterAsync && !window.backend.runCommandFilter)) {
-        throw new Error("CLI execution is only available in native desktop mode.");
-      }
-
+      if (!window.backend || (!window.backend.runCommandFilterAsync && !window.backend.runCommandFilter)) throw new Error("CLI execution is only available in native desktop mode.");
       const invokeCliFilterOnce = async (id) => {
         if (window.backend.runCommandFilterAsync) {
           let resolveWait;
@@ -4215,9 +3764,7 @@
           window.__cliCallbacks.set(id, (result, errStr) => {
             if (errStr && !result) {
               resolveWait({ exitCode: 1, error: errStr, output: '' });
-            } else {
-              resolveWait(result);
-            }
+            } else resolveWait(result);
           });
           const dispatchRes = await window.backend.runCommandFilterAsync(id, cmdStr, inputContent);
           if (dispatchRes && dispatchRes.allowed === false) {
@@ -4228,9 +3775,7 @@
         }
         return window.backend.runCommandFilter(cmdStr, inputContent);
       };
-
       let res = await invokeCliFilterOnce(reqID);
-
       if (res && res.allowed === false) {
         const verdictOf = (r) => (r.decision?.verdict ? String(r.decision.verdict).toLowerCase() : 'deny');
         const reasonOf = (r) => r.decision?.reason || r.error || 'Blocked by security policy';
@@ -4257,13 +3802,10 @@
           return;
         }
       }
-
       if (!res) throw new Error("No response from CLI command.");
-
       if (res.exitCode !== 0) {
         const errDetail = res.error || `Exit code ${res.exitCode}`;
         const openErrorInNewTab = !S.config.cli || S.config.cli.openErrorInNewTab !== false;
-
         if (openErrorInNewTab) {
           const cleanCmdPreview = cmdStr.length > 20 ? cmdStr.substring(0, 20) + '...' : cmdStr;
           const errContent = `# ${t('cliErrorTabHeading')}\n\n- **${t('cliErrorTabCommand')}**: \`${cmdStr}\`\n- **${t('cliErrorTabExitCode')}**: \`${res.exitCode}\`\n- **${t('cliErrorTabTimestamp')}**: ${getFormattedDateTime('header').trim()}\n\n## ${t('cliErrorTabStderrHeading')}\n\`\`\`\n${res.error || t('cliErrorTabNoErrorOutput')}\n\`\`\`\n${res.output ? `\n## ${t('cliErrorTabStdoutHeading')}\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}\n---\n${t('cliErrorTabTip')}\n`;
@@ -4272,11 +3814,9 @@
         } else {
           showMessage(t('cliError', { err: errDetail }), 5000, { important: true });
         }
-
         reopenCliFilterAfterError('error', cmdStr);
         return;
       }
-
       try {
         let history = [];
         const saved = localStorage.getItem('syki_cli_history');
@@ -4284,15 +3824,12 @@
         if (!Array.isArray(history)) history = [];
         history = [cmdStr, ...history.filter(c => c !== cmdStr)].slice(0, 15);
         localStorage.setItem('syki_cli_history', JSON.stringify(history));
-      } catch (e) {}
-
+      } catch {}
       editor = editorForTab(originTabId);
       const noteLeft = !editor;
       const openResultInNewTab = noteLeft || !S.config.cli || S.config.cli.openResultInNewTab !== false;
-
       const wasSuspended = typeof floatingBarCoordinator !== 'undefined' && !!floatingBarCoordinator?.isSuspended('cmd');
       const prevFocused = wasSuspended && typeof document !== 'undefined' ? document.activeElement : null;
-
       if (openResultInNewTab) {
         if (isSelection && editor) {
           if (cliResultPlacement() === 'replace') {
@@ -4303,7 +3840,6 @@
             onEditorInput(editor);
           }
         }
-
         const cleanCmdPreview = cmdStr.length > 20 ? cmdStr.substring(0, 20) + '...' : cmdStr;
         openCliTab(`[CLI] ${cleanCmdPreview}.md`, `# CLI Execution Result\n\n- **Command**: \`${cmdStr}\`\n- **Timestamp**: ${getFormattedDateTime('header').trim()}\n- **Exit Code**: 0\n\n## Output\n\`\`\`\n${res.output || '(no output)'}\n\`\`\`\n`);
         showMessage(t(noteLeft ? 'cliNoteLeft' : 'cliSuccessTabOpened'), noteLeft ? 6000 : 3500);
@@ -4316,11 +3852,7 @@
         } else if (isSelection) {
           replaceWithCliOutput(editor, start, end, res.output);
         } else {
-          if (val.trim() === '') {
-            replaceWithCliOutput(editor, editor.selectionStart, editor.selectionEnd, res.output);
-          } else {
-            replaceWithCliOutput(editor, 0, editor.value.length, res.output);
-          }
+          if (val.trim() === '') replaceWithCliOutput(editor, editor.selectionStart, editor.selectionEnd, res.output); else replaceWithCliOutput(editor, 0, editor.value.length, res.output);
         }
         if (unchanged) {
           showMessage(t('cliNoChange', { cmd: cmdStr }), 3500);
@@ -4329,7 +3861,6 @@
           showMessage(t('cliSuccess', { cmd: cmdStr }), 2500);
         }
       }
-
       resetCliFilterUI();
       if (S.cliFilterBar) S.cliFilterBar.classList.add('hidden');
       typeof window !== 'undefined' && window.ChromeOverlay?.bottomLayout?.notifyClose?.('cli-filter-bar');
@@ -4345,7 +3876,6 @@
       } else {
         showMessage(t('cliError', { err: e.message || String(e) }), 5000, { important: true });
       }
-
       reopenCliFilterAfterError('error', cmdStr);
     }
   }
@@ -4385,7 +3915,6 @@
   if (S.btnCliFilterClose) S.btnCliFilterClose.onclick = closeCliFilterBar;
   }
   bindCliFilterInputListeners();
-
 
   function createFloatingBarCoordinator() {
     const bars = Object.create(null);
@@ -4449,7 +3978,7 @@
   });
 
   return {
-      isLlmConfigured, finishLlmTask, isCloudEndpoint, getActivePiiMaskConfig, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, refreshCliSnippetsDatalist, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
+      finishLlmTask, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, refreshCliSnippetsDatalist, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
     };
   }
 

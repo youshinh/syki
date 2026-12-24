@@ -250,6 +250,27 @@ pub fn clear_asset_cache() {
     sync.cvar.notify_all();
 }
 
+/// Attempts to consume a prewarmed decoded asset from `asset_cache` without blocking.
+///
+/// Returns `Some` only when `asset_cache` already holds the decoded entry, evicting it
+/// in one shot. Returns `None` immediately for uncompressed assets, cache misses, or
+/// entries whose prewarm decode is still in flight, without waiting on `sync.cvar` or
+/// `lzma_decode_lock()`.
+pub fn try_take_cached_asset(asset: EmbeddedAsset) -> Option<Arc<Vec<u8>>> {
+    if !asset.is_compressed {
+        return None;
+    }
+
+    let cache_key = asset.bytes.as_ptr() as usize;
+    let sync = asset_cache_sync();
+    let mut state = sync.state.lock().unwrap_or_else(|e| e.into_inner());
+    let hit = state.cache.remove(&cache_key);
+    if hit.is_some() && state.cache.is_empty() {
+        state.cache.shrink_to_fit();
+    }
+    hit
+}
+
 /// Returns the uncompressed bytes of an [`EmbeddedAsset`].
 ///
 /// Prewarmed boot assets are served once from `asset_cache` and immediately removed
@@ -582,6 +603,10 @@ mod tests {
             html.len()
         );
         assert!(
+            deferred_src.contains("NoteHash"),
+            "/__boot_deferred.js must contain note_hash.js"
+        );
+        assert!(
             deferred_src.contains("SykiRpcBridge"),
             "/__boot_deferred.js must contain rpc_bridge.js"
         );
@@ -590,8 +615,9 @@ mod tests {
             "/__boot_deferred.js must register extracted non-boot modules on __sykiDeferredHost"
         );
         assert!(
-            resolve_static_asset("/js/rpc_bridge.js").is_none(),
-            "/js/rpc_bridge.js must not be duplicated standalone (folded into /__boot_deferred.js)"
+            resolve_static_asset("/js/note_hash.js").is_none()
+                && resolve_static_asset("/js/rpc_bridge.js").is_none(),
+            "/js/note_hash.js and /js/rpc_bridge.js must not be duplicated standalone (folded into /__boot_deferred.js)"
         );
         assert!(
             resolve_static_asset("/js/deferred_rpc.js").is_none()
@@ -1217,6 +1243,102 @@ mod tests {
             !PREWARM_IN_FLIGHT.load(Ordering::Acquire),
             "PREWARM_IN_FLIGHT must be cleared by guard on panic"
         );
+        assert_eq!(asset_cache_len(), 0);
+    }
+
+    #[test]
+    fn try_take_cached_asset_consumes_warm_entry_once_and_skips_uncompressed() {
+        let _lock = asset_cache_test_lock();
+        clear_asset_cache();
+
+        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        assert!(target.is_compressed, "/index.html must be compressed");
+
+        // Cold cache returns None immediately.
+        assert!(try_take_cached_asset(target).is_none());
+
+        // Warm cache returns Some once and evicts the entry one-shot.
+        prewarm_boot_assets_sync();
+        let before_len = asset_cache_len();
+        assert!(before_len > 0);
+
+        let expected = decompress_asset_arc(target);
+        let first = try_take_cached_asset(target).expect("warm entry must be returned");
+        assert_eq!(*first, *expected);
+        assert_eq!(asset_cache_len(), before_len - 1);
+
+        // Second call is a miss without re-decoding.
+        assert!(try_take_cached_asset(target).is_none());
+
+        // Uncompressed assets always return None without touching cache.
+        let uncompressed = EmbeddedAsset {
+            mime: "text/plain; charset=utf-8",
+            is_compressed: false,
+            bytes: b"plain",
+        };
+        assert!(try_take_cached_asset(uncompressed).is_none());
+
+        clear_asset_cache();
+        assert_eq!(asset_cache_len(), 0);
+    }
+
+    #[test]
+    fn try_take_cached_asset_returns_none_without_blocking_during_in_flight_prewarm() {
+        let _lock = asset_cache_test_lock();
+        let _hook_reset = HookResetGuard;
+        clear_asset_cache();
+
+        let target = resolve_static_asset("/index.html").expect("/index.html must be bundled");
+        assert!(
+            target.is_compressed && target.bytes.len() > 2 * 1024,
+            "/index.html must be a prewarmed compressed boot asset"
+        );
+        let target_key = target.bytes.as_ptr() as usize;
+        let expected_bytes = decompress_asset_arc(target);
+        let barrier = PrewarmBarrier::install(target_key, false);
+
+        let before_calls = DECOMPRESS_CALL_COUNT.load(Ordering::Relaxed);
+        let prewarm_handle = start_prewarm_boot_assets().expect("prewarm should start");
+        barrier.wait_entered();
+
+        // While prewarm is paused before decoding `/index.html`, try_take_cached_asset must
+        // return None immediately without waiting on sync.cvar or lzma_decode_lock().
+        let t0 = std::time::Instant::now();
+        assert!(
+            try_take_cached_asset(target).is_none(),
+            "in-flight prewarm entry must return None from try_take_cached_asset"
+        );
+        assert!(
+            t0.elapsed() < std::time::Duration::from_millis(100),
+            "try_take_cached_asset must not block on in-flight prewarm (took {:?})",
+            t0.elapsed()
+        );
+
+        // A background worker calling decode_asset_arc can still join the in-flight decode
+        // without causing duplicate LZMA decompression.
+        let worker = std::thread::spawn(move || decode_asset_arc(target));
+        wait_for_in_flight_waiter(target_key);
+
+        barrier.release();
+        let got = worker.join().expect("worker should finish cleanly");
+        prewarm_handle
+            .join()
+            .expect("prewarm worker should finish cleanly");
+        assert_eq!(*got, *expected_bytes);
+
+        let expected_prewarm_decodes = PREWARM_BOOT_PATHS
+            .iter()
+            .filter_map(|p| resolve_static_asset(p))
+            .filter(|a| a.is_compressed && a.bytes.len() > 2 * 1024)
+            .count();
+        let after_calls = DECOMPRESS_CALL_COUNT.load(Ordering::Relaxed);
+        assert_eq!(
+            after_calls - before_calls,
+            expected_prewarm_decodes,
+            "worker joining in-flight prewarm must not duplicate LZMA decompression"
+        );
+
+        clear_asset_cache();
         assert_eq!(asset_cache_len(), 0);
     }
 
