@@ -1673,38 +1673,7 @@
           const colB = l === endLC.line ? endLC.col : lineText.length;
           if (colA === colB && l === endLC.line) continue;
 
-          const slices = this._getLineWrapSlices(lineText, contentWidth);
-          const lineTopPx = this._padTop + this._lineTopPx(l);
-
-          for (let r = 0; r < slices.length; r++) {
-            const slice = slices[r];
-            const isLastSlice = r === slices.length - 1;
-            if (colB < slice.start) break;
-            if (colA > slice.end) continue;
-            if (colA === slice.end && !isLastSlice) continue;
-            if (colB === slice.start && colA < colB) break;
-
-            const rowStartCol = _max(colA, slice.start);
-            const rowEndCol = _min(colB, slice.end);
-            const rowText = lineText.slice(slice.start, slice.end);
-            const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
-            const startX = _min(contentWidth, rawStartX);
-
-            let widthPx;
-            if (l < endLC.line && isLastSlice) {
-              widthPx = _max(this._charWidth, contentWidth - startX);
-            } else {
-              const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
-              const endX = _min(contentWidth, rawEndX);
-              widthPx = _max(2, endX - startX);
-            }
-            if (startX + widthPx > contentWidth) {
-              widthPx = _max(0, contentWidth - startX);
-            }
-
-            const leftPx = this._padLeft + startX;
-            const topPx = lineTopPx + r * lh;
-
+          this._forEachLineSliceRect(l, lineText, colA, colB, l < endLC.line, contentWidth, Infinity, (leftPx, topPx, widthPx, h) => {
             let rectEl = this._selPool[selPoolIdx];
             if (!rectEl) {
               rectEl = this.doc.createElement('div');
@@ -1715,9 +1684,9 @@
             rectEl.style.display = '';
             rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
             rectEl.style.width = _round(widthPx) + 'px';
-            rectEl.style.height = lh + 'px';
+            rectEl.style.height = h + 'px';
             selPoolIdx++;
-          }
+          });
         }
       }
       for (; selPoolIdx < this._selPool.length; selPoolIdx++) {
@@ -1735,6 +1704,37 @@
       this._findActiveIndex = this.findOverlay.activeIndex;
       this._dirty = true;
       this.renderNow();
+    }
+
+    _forEachLineSliceRect(lineIdx, lineText, colA, colB, extendsToNextLine, contentWidth, maxRows, onRect) {
+      const slices = this._getLineWrapSlices(lineText, contentWidth);
+      const lineTopPx = this._padTop + this._lineTopPx(lineIdx);
+      const lh = this._lineHeight;
+      let count = 0;
+      for (let r = 0; r < slices.length && count < maxRows; r++) {
+        const slice = slices[r];
+        const isLastSlice = r === slices.length - 1;
+        if (colB < slice.start) break;
+        if (colA > slice.end) continue;
+        if (colA === slice.end && !isLastSlice) continue;
+        if (colB === slice.start && colA < colB) break;
+
+        const rowStartCol = _max(colA, slice.start);
+        const rowEndCol = _min(colB, slice.end);
+        const rowText = lineText.slice(slice.start, slice.end);
+        const startX = _min(contentWidth, this._measurePrefixWidth(rowText, rowStartCol - slice.start));
+        let widthPx;
+        if (extendsToNextLine && isLastSlice) {
+          widthPx = _max(this._charWidth, contentWidth - startX);
+        } else {
+          const endX = _min(contentWidth, this._measurePrefixWidth(rowText, rowEndCol - slice.start));
+          widthPx = _max(2, endX - startX);
+        }
+        if (startX + widthPx > contentWidth) widthPx = _max(0, contentWidth - startX);
+        onRect(this._padLeft + startX, lineTopPx + r * lh, widthPx, lh);
+        count++;
+      }
+      return count;
     }
 
     _resolveLineTextRange(lineEl, colA, colB) {
@@ -1910,38 +1910,16 @@
             }
             if (usedDomRects) continue;
 
-            const slices = this._getLineWrapSlices(lineText, contentWidth);
-            const lineTop = this._padTop + this._lineTopPx(l);
-
-            for (let r = 0; r < slices.length && emittedRows < maxRowsPerMatch; r++) {
-              const slice = slices[r];
-              const isLastSlice = r === slices.length - 1;
-              if (colB < slice.start) break;
-              if (colA > slice.end) continue;
-              if (colA === slice.end && !isLastSlice) continue;
-              if (colB === slice.start && colA < colB) break;
-
-              const rowStartCol = _max(colA, slice.start);
-              const rowEndCol = _min(colB, slice.end);
-              const rowText = lineText.slice(slice.start, slice.end);
-              const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
-              const startX = _min(contentWidth, rawStartX);
-
-              let widthPx;
-              if (l < endLC.line && isLastSlice) {
-                widthPx = _max(this._charWidth, contentWidth - startX);
-              } else {
-                const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
-                const endX = _min(contentWidth, rawEndX);
-                widthPx = _max(2, endX - startX);
-              }
-              if (startX + widthPx > contentWidth) {
-                widthPx = _max(0, contentWidth - startX);
-              }
-
-              emitRect(this._padLeft + startX, lineTop + r * lh, widthPx, lh, isActive);
-              emittedRows++;
-            }
+            emittedRows += this._forEachLineSliceRect(
+              l,
+              lineText,
+              colA,
+              colB,
+              l < endLC.line,
+              contentWidth,
+              maxRowsPerMatch - emittedRows,
+              (leftPx, topPx, widthPx, h) => emitRect(leftPx, topPx, widthPx, h, isActive)
+            );
           }
         }
       }
