@@ -2803,22 +2803,24 @@
   // Pending Voice Recovery Banner (AAA)
   let voiceRecoveryBarA11y = null;
   async function checkPendingVoiceCaches() {
-    if (!window.backend || typeof window.backend.listVoiceCaches !== 'function') return;
+    const be = window.backend;
+    if (!be || typeof be.listVoiceCaches !== 'function') return;
     try {
-      const caches = await window.backend.listVoiceCaches();
-      if (!Array.isArray(caches) || caches.length === 0) return;
+      const caches = await be.listVoiceCaches();
+      if (!Array.isArray(caches) || !caches.length) return;
 
       await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
-      const bar = document.getElementById('voice-recovery-bar');
-      const textEl = document.getElementById('voice-recovery-text');
-      const progressWrap = document.getElementById('voice-recovery-progress-wrap');
-      const progressEl = document.getElementById('voice-recovery-progress');
-      const btnTranscribe = document.getElementById('btn-voice-recovery-transcribe');
-      const btnRetry = document.getElementById('btn-voice-recovery-retry');
-      const btnSettings = document.getElementById('btn-voice-recovery-settings');
-      const btnCancel = document.getElementById('btn-voice-recovery-cancel');
-      const btnDiscard = document.getElementById('btn-voice-recovery-discard');
-      const btnClose = document.getElementById('btn-voice-recovery-close');
+      const byId = (id) => document.getElementById(id);
+      const bar = byId('voice-recovery-bar');
+      const textEl = byId('voice-recovery-text');
+      const progressWrap = byId('voice-recovery-progress-wrap');
+      const progressEl = byId('voice-recovery-progress');
+      const btnTranscribe = byId('btn-voice-recovery-transcribe');
+      const btnRetry = byId('btn-voice-recovery-retry');
+      const btnSettings = byId('btn-voice-recovery-settings');
+      const btnCancel = byId('btn-voice-recovery-cancel');
+      const btnDiscard = byId('btn-voice-recovery-discard');
+      const btnClose = byId('btn-voice-recovery-close');
       if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
 
       let activeItems = caches.slice();
@@ -2832,43 +2834,36 @@
         if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
       };
 
-      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') {
-        voiceRecoveryBarA11y.destroy();
-      }
+      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') voiceRecoveryBarA11y.destroy();
       voiceRecoveryBarA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
-        ? window.A11y.bindRecoverySurface(bar, {
-            isOpen: () => !bar.classList.contains('hidden'),
-            onClose: hideBar
-          })
+        ? window.A11y.bindRecoverySurface(bar, { isOpen: () => !bar.classList.contains('hidden'), onClose: hideBar })
         : null;
 
       const setBarMode = (mode) => {
-        if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
+        const tg = (el, hide) => { if (el) el.classList.toggle('hidden', hide); };
+        tg(progressWrap, mode !== 'running' && mode !== 'failed');
         btnTranscribe.classList.toggle('hidden', mode !== 'idle');
-        if (btnRetry) btnRetry.classList.toggle('hidden', mode !== 'failed');
-        if (btnSettings) btnSettings.classList.toggle('hidden', mode !== 'failed');
-        if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
+        tg(btnRetry, mode !== 'failed');
+        tg(btnSettings, mode !== 'failed');
+        tg(btnCancel, mode !== 'running');
         btnDiscard.classList.toggle('hidden', mode === 'running');
-        if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
+        tg(btnClose, mode === 'running');
         if (voiceRecoveryBarA11y) {
-          if (mode === 'running') {
-            voiceRecoveryBarA11y.handoffFocus([btnCancel]);
-          } else if (mode === 'failed') {
-            voiceRecoveryBarA11y.handoffFocus([btnRetry, btnSettings, btnDiscard, btnClose]);
-          } else {
-            voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
-          }
+          voiceRecoveryBarA11y.handoffFocus(
+            mode === 'running' ? [btnCancel]
+              : mode === 'failed' ? [btnRetry, btnSettings, btnDiscard, btnClose]
+                : [btnTranscribe, btnDiscard, btnClose]
+          );
         }
       };
 
       const renderIdle = () => {
-        const count = activeItems.length;
+        const n = activeItems.length;
         const latest = activeItems[0];
-        textEl.textContent = count === 1
+        textEl.textContent = n === 1
           ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
-          : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
-        const wasHidden = bar.classList.contains('hidden');
-        if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
+          : t('voiceRecoveryMultiple', { count: String(n), timestamp: latest.timestamp, size: latest.sizeStr });
+        if (bar.classList.contains('hidden') && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
         setBarMode('idle');
         bar.classList.remove('hidden');
       };
@@ -2885,15 +2880,12 @@
 
       btnDiscard.onclick = async () => {
         if (running) return;
-        const count = activeItems.length;
-        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
+        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(activeItems.length) })))) return;
         try {
-          if (activeItems.length === caches.length && window.backend.discardAllVoiceCaches) {
-            await window.backend.discardAllVoiceCaches();
+          if (activeItems.length === caches.length && be.discardAllVoiceCaches) {
+            await be.discardAllVoiceCaches();
           } else {
-            for (const c of activeItems) {
-              await window.backend.discardVoiceCache(c.path);
-            }
+            for (const c of activeItems) await be.discardVoiceCache(c.path);
           }
           showMessage(t('voiceDiscardSuccess'), 2500);
         } catch (e) {
@@ -2910,24 +2902,19 @@
         setBarMode('running');
 
         const jobs = itemsToRun.map((item) => {
-          const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
-          const timeout = item.kind === 'meeting' ? 300 : 0;
+          const isMtg = item.kind === 'meeting';
           const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
-            ? window.VoiceInput.configJSON(S.config, { timeout, profile })
+            ? window.VoiceInput.configJSON(S.config, { timeout: isMtg ? 300 : 0, profile: isMtg ? 'batch' : 'realtime' })
             : '{}';
           let engine = '';
-          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (e) { /* ignore */ }
+          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (_) {}
           return { item, voiceJSON, isLocal: engine === 'whisper-local' };
         });
 
         const total = jobs.length;
-        if (progressEl) {
-          progressEl.max = total;
-          progressEl.value = 0;
-        }
+        if (progressEl) { progressEl.max = total; progressEl.value = 0; }
 
-        const hasLocal = jobs.some(j => j.isLocal);
-        const concurrency = hasLocal ? 1 : Math.min(4, total);
+        const concurrency = jobs.some(j => j.isLocal) ? 1 : Math.min(4, total);
         const successResults = [];
         const discardableItems = [];
         const failedItems = [];
@@ -2935,7 +2922,7 @@
         let completed = 0;
         let nextJobIdx = 0;
 
-        const normalizeTranscribeOutcome = (raw) => {
+        const normalizeOutcome = (raw) => {
           if (typeof raw === 'string') {
             const text = raw.trim();
             return { kind: text ? 'success' : 'noSpeech', text };
@@ -2943,8 +2930,7 @@
           if (!raw || typeof raw !== 'object') return { kind: 'noSpeech', text: '' };
           const text = typeof raw.text === 'string' ? raw.text.trim() : '';
           const err = typeof raw.error === 'string' ? raw.error.trim() : '';
-          const code = typeof raw.errorCode === 'string' ? raw.errorCode.trim() : '';
-          const noSpeech = raw.noSpeech === true || code === 'SPEECH_NO_SPEECH';
+          const noSpeech = raw.noSpeech === true || (typeof raw.errorCode === 'string' && raw.errorCode.trim() === 'SPEECH_NO_SPEECH');
           if (noSpeech && !text) return { kind: 'noSpeech', text: '' };
           if (!noSpeech && text && (raw.partial === true || err || (Array.isArray(raw.failedChunks) && raw.failedChunks.length > 0))) {
             return { kind: 'partial', text };
@@ -2952,13 +2938,11 @@
           return text && !err ? { kind: 'success', text } : { kind: 'failure', text };
         };
 
-        const updateProgressUi = (currentItem) => {
+        const updateProgressUi = (cur) => {
           if (progressEl) progressEl.value = completed;
-          const shownIdx = Math.min(completed + 1, total);
-          const item = currentItem || (jobs[Math.min(completed, total - 1)] && jobs[Math.min(completed, total - 1)].item) || { timestamp: '', sizeStr: '' };
-          const key = failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress';
-          textEl.textContent = t(key, {
-            done: String(shownIdx),
+          const item = cur || (jobs[Math.min(completed, total - 1)] || {}).item || { timestamp: '', sizeStr: '' };
+          textEl.textContent = t(failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress', {
+            done: String(Math.min(completed + 1, total)),
             total: String(total),
             timestamp: item.timestamp || '',
             size: item.sizeStr || '',
@@ -2968,85 +2952,63 @@
 
         updateProgressUi(jobs[0].item);
 
-        async function runRecoveryWorker() {
-          while (nextJobIdx < jobs.length) {
-            if (cancelRequested) break;
+        async function runWorker() {
+          while (nextJobIdx < total && !cancelRequested) {
             const idx = nextJobIdx++;
             started[idx] = true;
             const { item, voiceJSON } = jobs[idx];
             updateProgressUi(item);
-            const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
+            const heading = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
             try {
-              let rawResult = '';
-              if (window.backend.transcribeVoiceCache) {
-                rawResult = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
-              }
-              const outcome = normalizeTranscribeOutcome(rawResult);
-              if (outcome.kind === 'success' || outcome.kind === 'noSpeech') {
-                const bodyText = outcome.kind === 'success' ? outcome.text : `> ${t('voiceRecoveryEmpty')}`;
-                successResults.push({ idx, content: `${headingLine}\n\n${bodyText}` });
+              const raw = be.transcribeVoiceCache ? await be.transcribeVoiceCache(item.path, voiceJSON) : '';
+              const out = normalizeOutcome(raw);
+              if (out.kind === 'success' || out.kind === 'noSpeech') {
+                successResults.push({ idx, content: `${heading}\n\n${out.kind === 'success' ? out.text : `> ${t('voiceRecoveryEmpty')}`}` });
                 discardableItems.push(item);
               } else {
-                if (outcome.kind === 'partial') successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
+                if (out.kind === 'partial') successResults.push({ idx, content: `${heading}\n\n${out.text}` });
                 failedItems.push(item);
               }
-            } catch (err) {
+            } catch (_) {
               failedItems.push(item);
             }
             completed++;
             if (progressEl) progressEl.value = completed;
-            if (!cancelRequested && completed < total) {
-              updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
-            }
+            if (!cancelRequested && completed < total) updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
           }
         }
 
-        await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
+        await Promise.all(Array.from({ length: concurrency }, () => runWorker()));
         running = false;
 
-        // Unstarted items (when canceled) stay on disk alongside failed items for retry.
-        const remainingItems = failedItems.slice();
-        for (let i = 0; i < jobs.length; i++) {
-          if (!started[i]) remainingItems.push(jobs[i].item);
-        }
+        const remaining = failedItems.slice();
+        for (let i = 0; i < total; i++) if (!started[i]) remaining.push(jobs[i].item);
 
         if (successResults.length > 0) {
           successResults.sort((a, b) => a.idx - b.idx);
-          const nowStr = new Date().toISOString().slice(0, 10);
-          const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
-          const body = successResults.map(r => r.content).join('\n\n---\n\n') + '\n';
-          const tab = createTab(tabTitle, body);
+          const tab = createTab(`${t('voiceRecoveryTabPrefix')}${new Date().toISOString().slice(0, 10)}.md`, successResults.map(r => r.content).join('\n\n---\n\n') + '\n');
           tab.isAutoTitle = false;
           tab.isDirty = true;
           armAutoSave(tab);
           renderTabs();
 
-          if (window.backend && typeof window.backend.discardVoiceCache === 'function') {
-            for (const doneItem of discardableItems) {
-              try {
-                await window.backend.discardVoiceCache(doneItem.path);
-              } catch (e) {
-                console.warn('discardVoiceCache after recovery failed:', e);
-              }
+          if (typeof be.discardVoiceCache === 'function') {
+            for (const done of discardableItems) {
+              try { await be.discardVoiceCache(done.path); } catch (e) { console.warn('discardVoiceCache after recovery failed:', e); }
             }
           }
         }
 
-        if (remainingItems.length > 0) {
-          activeItems = remainingItems;
+        if (remaining.length > 0) {
+          activeItems = remaining;
           if (progressEl) progressEl.value = completed;
           textEl.textContent = cancelRequested
-            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remainingItems.length) })
-            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remainingItems.length) });
+            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remaining.length) })
+            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remaining.length) });
           setBarMode('failed');
           bar.classList.remove('hidden');
         } else {
-          showMessage(
-            successResults.length > 0
-              ? t('voiceRecoveryRestored', { count: String(successResults.length) })
-              : t('voiceRecoveryEmpty'),
-            3500
-          );
+          showMessage(successResults.length > 0 ? t('voiceRecoveryRestored', { count: String(successResults.length) }) : t('voiceRecoveryEmpty'), 3500);
           hideBar();
         }
       };

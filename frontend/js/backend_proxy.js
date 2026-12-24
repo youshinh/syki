@@ -365,24 +365,19 @@
     }
   }
 
-  const VOICE_CACHE_RPC_DEFAULT_SEC = 300;
-  const VOICE_CACHE_RPC_MARGIN_MS = 30000;
-
   function resolveCallTimeoutMs(method, args, defaultTimeoutMs, customResolver) {
     if (typeof customResolver === 'function') {
       const custom = Number(customResolver(method, args, defaultTimeoutMs));
       if (Number.isFinite(custom) && custom > 0) return custom;
     }
-    if (method === 'transcribeVoiceCache') {
-      let cfg = args && args.length > 1 ? args[1] : null;
-      if (typeof cfg === 'string') {
-        try { cfg = JSON.parse(cfg); } catch (_) { cfg = null; }
-      }
-      const n = cfg && typeof cfg === 'object' ? Number(cfg.timeout) : 0;
-      const baseSec = Number.isFinite(n) && n > 0 ? n : VOICE_CACHE_RPC_DEFAULT_SEC;
-      return Math.max(defaultTimeoutMs, Math.ceil(baseSec * 1000) + VOICE_CACHE_RPC_MARGIN_MS);
+    if (method !== 'transcribeVoiceCache') return defaultTimeoutMs;
+    let cfg = args && args.length > 1 ? args[1] : null;
+    if (typeof cfg === 'string') {
+      try { cfg = JSON.parse(cfg); } catch (_) { cfg = null; }
     }
-    return defaultTimeoutMs;
+    const n = cfg && typeof cfg === 'object' ? Number(cfg.timeout) : 0;
+    const baseSec = Number.isFinite(n) && n > 0 ? n : 300;
+    return Math.max(defaultTimeoutMs, Math.ceil(baseSec * 1000) + 30000);
   }
 
   function createPostMessageBackendProxy(options) {
