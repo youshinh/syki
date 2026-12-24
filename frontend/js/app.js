@@ -10469,9 +10469,10 @@
     // parity with the primary editor. Ghost text / IME suggestion acceptance is deliberately
     // NOT wired here: that overlay (#ghost-overlay) only ever renders over the primary pane.
     editorSecondary.addEventListener('keydown', (e) => {
+      if (isImeComposingKey(e) || isComposing) return;
       if (handleUndoRedoKeydown(editorSecondary, e)) return;
       if (handleEditorSmartKeydown(editorSecondary, e)) return;
-      const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+      const isTabKey = e.key === 'Tab' || e.code === 'Tab';
       if (isTabKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
         applyTabIndent(editorSecondary, e);
       }
@@ -10816,11 +10817,12 @@
   // Editor specific keydown (Smart Enter/Auto-pair, Tab key & Shift+Tab handling to keep focus inside editor)
   editorEl.addEventListener('keydown', (e) => {
     hideCursorAura(false);
+    if (isImeComposingKey(e) || isComposing) return;
 
     if (handleUndoRedoKeydown(editorEl, e)) return;
     if (handleEditorSmartKeydown(editorEl, e)) return;
 
-    const isTabKey = e.key === 'Tab' || (e.code === 'Tab' && !e.isComposing);
+    const isTabKey = e.key === 'Tab' || e.code === 'Tab';
     if (isTabKey) {
       // Ctrl+Tab is the note-switch shortcut (and Quick Actions' "move highlight"): it
       // must not indent the note it is leaving.
