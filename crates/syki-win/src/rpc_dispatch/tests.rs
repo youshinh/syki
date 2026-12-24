@@ -5892,6 +5892,11 @@ fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk(
     let cached = speech::save_audio_to_cache(&state.workspace.env.data_dir, &b64, "audio/wav")
         .expect("save cache");
     let cached_str = cached.to_string_lossy().into_owned();
+    let expected_cache_path = syki_core::open_target::strip_local_verbatim_prefix(
+        &std::fs::canonicalize(&cached).expect("canonicalize cached wav"),
+    )
+    .to_string_lossy()
+    .into_owned();
 
     // 1. Full success returns structured JSON and does NOT delete the WAV file on disk.
     let ok_base = serve_one_http_response(
@@ -5920,7 +5925,14 @@ fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk(
     assert_eq!(ok_res["error"], json!(""));
     assert_eq!(ok_res["errorCode"], json!(""));
     assert_eq!(ok_res["failedChunks"], json!([]));
-    assert_eq!(ok_res["cachePath"], json!(&cached_str));
+    assert_eq!(ok_res["cachePath"], json!(&expected_cache_path));
+    assert!(
+        !ok_res["cachePath"]
+            .as_str()
+            .unwrap_or("")
+            .starts_with(r"\\?\"),
+        "cachePath must not expose a Windows verbatim prefix"
+    );
     assert!(
         cached.exists(),
         "transcribeVoiceCache must NOT delete WAV cache on backend success"
@@ -5954,7 +5966,7 @@ fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk(
     assert_eq!(silent_res["noSpeech"], json!(true));
     assert_eq!(silent_res["errorCode"], json!("SPEECH_NO_SPEECH"));
     assert_eq!(silent_res["failedChunks"], json!([]));
-    assert_eq!(silent_res["cachePath"], json!(&cached_str));
+    assert_eq!(silent_res["cachePath"], json!(&expected_cache_path));
     assert!(
         cached.exists(),
         "noSpeech must keep WAV until frontend discards it"
@@ -5983,7 +5995,7 @@ fn transcribe_voice_cache_returns_structured_outcomes_and_preserves_wav_on_disk(
     assert!(!fail_res["error"].as_str().unwrap_or("").is_empty());
     assert_eq!(fail_res["errorCode"], json!("SPEECH_CLOUD_API_ERROR"));
     assert_eq!(fail_res["failedChunks"], json!([]));
-    assert_eq!(fail_res["cachePath"], json!(&cached_str));
+    assert_eq!(fail_res["cachePath"], json!(&expected_cache_path));
     assert!(cached.exists(), "failure must keep WAV on disk");
 
     // 4. Partial outcome helper preserves recovered text alongside failedChunks and cachePath.

@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig, customConfirm, createTab, armAutoSave, renderTabs
     } = H;
 
   async function refreshSendToStatus() {
@@ -2800,6 +2800,264 @@
     if (first && typeof first.focus === 'function') first.focus();
   }
 
+  // Pending Voice Recovery Banner (AAA)
+  let voiceRecoveryBarA11y = null;
+  async function checkPendingVoiceCaches() {
+    if (!window.backend || typeof window.backend.listVoiceCaches !== 'function') return;
+    try {
+      const caches = await window.backend.listVoiceCaches();
+      if (!Array.isArray(caches) || caches.length === 0) return;
+
+      await ensureModalHydrated('voice-recovery-bar', 'partials/voice-recovery-bar.html', null, { container: 'workspace' });
+      const bar = document.getElementById('voice-recovery-bar');
+      const textEl = document.getElementById('voice-recovery-text');
+      const progressWrap = document.getElementById('voice-recovery-progress-wrap');
+      const progressEl = document.getElementById('voice-recovery-progress');
+      const btnTranscribe = document.getElementById('btn-voice-recovery-transcribe');
+      const btnRetry = document.getElementById('btn-voice-recovery-retry');
+      const btnSettings = document.getElementById('btn-voice-recovery-settings');
+      const btnCancel = document.getElementById('btn-voice-recovery-cancel');
+      const btnDiscard = document.getElementById('btn-voice-recovery-discard');
+      const btnClose = document.getElementById('btn-voice-recovery-close');
+      if (!bar || !textEl || !btnTranscribe || !btnDiscard) return;
+
+      let activeItems = caches.slice();
+      let running = false;
+      let cancelRequested = false;
+
+      const hideBar = () => {
+        const wasOpen = !bar.classList.contains('hidden');
+        if (running) cancelRequested = true;
+        bar.classList.add('hidden');
+        if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
+      };
+
+      if (voiceRecoveryBarA11y && typeof voiceRecoveryBarA11y.destroy === 'function') {
+        voiceRecoveryBarA11y.destroy();
+      }
+      voiceRecoveryBarA11y = (window.A11y && typeof window.A11y.bindRecoverySurface === 'function')
+        ? window.A11y.bindRecoverySurface(bar, {
+            isOpen: () => !bar.classList.contains('hidden'),
+            onClose: hideBar
+          })
+        : null;
+
+      const setBarMode = (mode) => {
+        if (progressWrap) progressWrap.classList.toggle('hidden', mode !== 'running' && mode !== 'failed');
+        btnTranscribe.classList.toggle('hidden', mode !== 'idle');
+        if (btnRetry) btnRetry.classList.toggle('hidden', mode !== 'failed');
+        if (btnSettings) btnSettings.classList.toggle('hidden', mode !== 'failed');
+        if (btnCancel) btnCancel.classList.toggle('hidden', mode !== 'running');
+        btnDiscard.classList.toggle('hidden', mode === 'running');
+        if (btnClose) btnClose.classList.toggle('hidden', mode === 'running');
+        if (voiceRecoveryBarA11y) {
+          if (mode === 'running') {
+            voiceRecoveryBarA11y.handoffFocus([btnCancel]);
+          } else if (mode === 'failed') {
+            voiceRecoveryBarA11y.handoffFocus([btnRetry, btnSettings, btnDiscard, btnClose]);
+          } else {
+            voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
+          }
+        }
+      };
+
+      const renderIdle = () => {
+        const count = activeItems.length;
+        const latest = activeItems[0];
+        textEl.textContent = count === 1
+          ? t('voiceRecoverySingle', { timestamp: latest.timestamp, size: latest.sizeStr })
+          : t('voiceRecoveryMultiple', { count: String(count), timestamp: latest.timestamp, size: latest.sizeStr });
+        const wasHidden = bar.classList.contains('hidden');
+        if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
+        setBarMode('idle');
+        bar.classList.remove('hidden');
+      };
+
+      renderIdle();
+
+      if (btnClose) btnClose.onclick = hideBar;
+      if (btnSettings) btnSettings.onclick = () => openSettings('media');
+      if (btnCancel) btnCancel.onclick = () => {
+        if (!running) return;
+        cancelRequested = true;
+        btnCancel.disabled = true;
+      };
+
+      btnDiscard.onclick = async () => {
+        if (running) return;
+        const count = activeItems.length;
+        if (!(await customConfirm(t('voiceRecoveryDiscardConfirm', { count: String(count) })))) return;
+        try {
+          if (activeItems.length === caches.length && window.backend.discardAllVoiceCaches) {
+            await window.backend.discardAllVoiceCaches();
+          } else {
+            for (const c of activeItems) {
+              await window.backend.discardVoiceCache(c.path);
+            }
+          }
+          showMessage(t('voiceDiscardSuccess'), 2500);
+        } catch (e) {
+          showMessage(String((e && e.message) || e), 4000, { important: true });
+        }
+        hideBar();
+      };
+
+      const runBatch = async (itemsToRun) => {
+        if (running || !itemsToRun.length) return;
+        running = true;
+        cancelRequested = false;
+        if (btnCancel) btnCancel.disabled = false;
+        setBarMode('running');
+
+        const jobs = itemsToRun.map((item) => {
+          const profile = item.kind === 'meeting' ? 'batch' : 'realtime';
+          const timeout = item.kind === 'meeting' ? 300 : 0;
+          const voiceJSON = window.VoiceInput && window.VoiceInput.configJSON
+            ? window.VoiceInput.configJSON(S.config, { timeout, profile })
+            : '{}';
+          let engine = '';
+          try { engine = String((JSON.parse(voiceJSON) || {}).engine || '').trim(); } catch (e) { /* ignore */ }
+          return { item, voiceJSON, isLocal: engine === 'whisper-local' };
+        });
+
+        const total = jobs.length;
+        if (progressEl) {
+          progressEl.max = total;
+          progressEl.value = 0;
+        }
+
+        const hasLocal = jobs.some(j => j.isLocal);
+        const concurrency = hasLocal ? 1 : Math.min(4, total);
+        const successResults = [];
+        const discardableItems = [];
+        const failedItems = [];
+        const started = new Array(total).fill(false);
+        let completed = 0;
+        let nextJobIdx = 0;
+
+        const normalizeTranscribeOutcome = (raw) => {
+          if (typeof raw === 'string') {
+            const text = raw.trim();
+            return { kind: text ? 'success' : 'noSpeech', text };
+          }
+          if (!raw || typeof raw !== 'object') return { kind: 'noSpeech', text: '' };
+          const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+          const err = typeof raw.error === 'string' ? raw.error.trim() : '';
+          const code = typeof raw.errorCode === 'string' ? raw.errorCode.trim() : '';
+          const noSpeech = raw.noSpeech === true || code === 'SPEECH_NO_SPEECH';
+          if (noSpeech && !text) return { kind: 'noSpeech', text: '' };
+          if (!noSpeech && text && (raw.partial === true || err || (Array.isArray(raw.failedChunks) && raw.failedChunks.length > 0))) {
+            return { kind: 'partial', text };
+          }
+          return text && !err ? { kind: 'success', text } : { kind: 'failure', text };
+        };
+
+        const updateProgressUi = (currentItem) => {
+          if (progressEl) progressEl.value = completed;
+          const shownIdx = Math.min(completed + 1, total);
+          const item = currentItem || (jobs[Math.min(completed, total - 1)] && jobs[Math.min(completed, total - 1)].item) || { timestamp: '', sizeStr: '' };
+          const key = failedItems.length > 0 ? 'voiceRecoveryProgressWithFailed' : 'voiceRecoveryProgress';
+          textEl.textContent = t(key, {
+            done: String(shownIdx),
+            total: String(total),
+            timestamp: item.timestamp || '',
+            size: item.sizeStr || '',
+            failed: String(failedItems.length)
+          });
+        };
+
+        updateProgressUi(jobs[0].item);
+
+        async function runRecoveryWorker() {
+          while (nextJobIdx < jobs.length) {
+            if (cancelRequested) break;
+            const idx = nextJobIdx++;
+            started[idx] = true;
+            const { item, voiceJSON } = jobs[idx];
+            updateProgressUi(item);
+            const headingLine = `## ${t('voiceRecoveryHeading', { timestamp: item.timestamp, size: item.sizeStr })}`;
+            try {
+              let rawResult = '';
+              if (window.backend.transcribeVoiceCache) {
+                rawResult = await window.backend.transcribeVoiceCache(item.path, voiceJSON);
+              }
+              const outcome = normalizeTranscribeOutcome(rawResult);
+              if (outcome.kind === 'success' || outcome.kind === 'noSpeech') {
+                const bodyText = outcome.kind === 'success' ? outcome.text : `> ${t('voiceRecoveryEmpty')}`;
+                successResults.push({ idx, content: `${headingLine}\n\n${bodyText}` });
+                discardableItems.push(item);
+              } else {
+                if (outcome.kind === 'partial') successResults.push({ idx, content: `${headingLine}\n\n${outcome.text}` });
+                failedItems.push(item);
+              }
+            } catch (err) {
+              failedItems.push(item);
+            }
+            completed++;
+            if (progressEl) progressEl.value = completed;
+            if (!cancelRequested && completed < total) {
+              updateProgressUi(jobs[Math.min(nextJobIdx, total - 1)].item);
+            }
+          }
+        }
+
+        await Promise.all(Array.from({ length: concurrency }, () => runRecoveryWorker()));
+        running = false;
+
+        // Unstarted items (when canceled) stay on disk alongside failed items for retry.
+        const remainingItems = failedItems.slice();
+        for (let i = 0; i < jobs.length; i++) {
+          if (!started[i]) remainingItems.push(jobs[i].item);
+        }
+
+        if (successResults.length > 0) {
+          successResults.sort((a, b) => a.idx - b.idx);
+          const nowStr = new Date().toISOString().slice(0, 10);
+          const tabTitle = `${t('voiceRecoveryTabPrefix')}${nowStr}.md`;
+          const body = successResults.map(r => r.content).join('\n\n---\n\n') + '\n';
+          const tab = createTab(tabTitle, body);
+          tab.isAutoTitle = false;
+          tab.isDirty = true;
+          armAutoSave(tab);
+          renderTabs();
+
+          if (window.backend && typeof window.backend.discardVoiceCache === 'function') {
+            for (const doneItem of discardableItems) {
+              try {
+                await window.backend.discardVoiceCache(doneItem.path);
+              } catch (e) {
+                console.warn('discardVoiceCache after recovery failed:', e);
+              }
+            }
+          }
+        }
+
+        if (remainingItems.length > 0) {
+          activeItems = remainingItems;
+          if (progressEl) progressEl.value = completed;
+          textEl.textContent = cancelRequested
+            ? t('voiceRecoveryCanceled', { done: String(successResults.length), remaining: String(remainingItems.length) })
+            : t('voiceRecoveryPartialFailed', { done: String(successResults.length), failed: String(remainingItems.length) });
+          setBarMode('failed');
+          bar.classList.remove('hidden');
+        } else {
+          showMessage(
+            successResults.length > 0
+              ? t('voiceRecoveryRestored', { count: String(successResults.length) })
+              : t('voiceRecoveryEmpty'),
+            3500
+          );
+          hideBar();
+        }
+      };
+
+      btnTranscribe.onclick = () => runBatch(activeItems);
+      if (btnRetry) btnRetry.onclick = () => runBatch(activeItems);
+    } catch (e) {
+      console.warn('checkPendingVoiceCaches failed:', e);
+    }
+  }
+
 
     return {
       openSettings,
@@ -2815,6 +3073,7 @@
       isAppearanceDirty,
       updateCheckAtStartup,
       checkForAppUpdates,
+      checkPendingVoiceCaches,
       openAboutDialog,
       openHelpMenu,
       closeHelpMenu,

@@ -3103,11 +3103,15 @@ console.log('a11y_test: all assertions passed');
         assert.strictEqual(surface.listenerCount('focusout'), 0);
       }
 
-      // 21c. Extracted #voice-inline-banner and #voice-recovery-bar behavior from app.js
+      // 21c. Extracted #voice-inline-banner (app.js) and #voice-recovery-bar (deferred_settings_help.js)
+      const deferredSettingsSrc = fs.readFileSync(path.join(__dirname, 'deferred_settings_help.js'), 'utf8');
       const voiceStart = appSrc.indexOf('  // Non-modal Inline Voice Setup / Warning Banner');
-      const voiceEnd = appSrc.indexOf('\n  function isNewerVersion(', voiceStart);
-      assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'should locate voice banner and recovery bar in app.js');
-      const voiceRecoverySrc = appSrc.slice(voiceStart, voiceEnd);
+      const voiceEnd = appSrc.indexOf('\n  // Pending Voice Recovery Banner (AAA)', voiceStart);
+      assert.ok(voiceStart > 0 && voiceEnd > voiceStart, 'should locate voice banner in app.js');
+      const recStart = deferredSettingsSrc.indexOf('  // Pending Voice Recovery Banner (AAA)');
+      const recEnd = deferredSettingsSrc.indexOf('\n\n    return {', recStart);
+      assert.ok(recStart > 0 && recEnd > recStart, 'should locate checkPendingVoiceCaches in deferred_settings_help.js');
+      const voiceRecoverySrc = appSrc.slice(voiceStart, voiceEnd) + '\n' + deferredSettingsSrc.slice(recStart, recEnd);
 
       function createRecoveryHarness(opts) {
         const o = opts || {};
@@ -3148,6 +3152,7 @@ console.log('a11y_test: all assertions passed');
         const sandbox = {
           document: dom.doc,
           window: fakeWindow,
+          S: { config: {} },
           config: {},
           t: (k) => k,
           setTimeout: o.setTimeout || setTimeout,

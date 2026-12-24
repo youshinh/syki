@@ -2653,7 +2653,9 @@ pub fn transcribe_cached_file_outcome_with_config(
         }
         outcome.cache_path.clear();
     } else if confined.is_file() {
-        outcome.cache_path = confined.to_string_lossy().into_owned();
+        outcome.cache_path = syki_core::open_target::strip_local_verbatim_prefix(&confined)
+            .to_string_lossy()
+            .into_owned();
     }
     outcome
 }
