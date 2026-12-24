@@ -6,13 +6,14 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main, master]
+  merge_group:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.workflow }}-${{ (github.event_name == 'pull_request' && github.event.pull_request.number) || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -268,8 +269,8 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $outDir = Join-Path $PWD "dist-release"
           if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
-          $isTagPush = ($env:GITHUB_EVENT_NAME -eq 'push') -and ($env:GITHUB_REF -like 'refs/tags/v*')
-          if ($isTagPush) {
+          $isTagRelease = ($env:GITHUB_REF -like 'refs/tags/v*') -and ($env:GITHUB_EVENT_NAME -eq 'push' -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch')
+          if ($isTagRelease) {
             $tag = $env:GITHUB_REF_NAME
             $ver = $tag.TrimStart('v')
             powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -Version $ver -OutDir $outDir -SkipBuild
@@ -277,7 +278,7 @@ jobs:
             powershell -NoProfile -ExecutionPolicy Bypass -File tools/ci/package_release.ps1 -OutDir $outDir -SkipBuild
           }
           if ($LASTEXITCODE -ne 0) { throw "package_release.ps1 exited with $LASTEXITCODE" }
-          if ($isTagPush) {
+          if ($isTagRelease) {
             $zipName = "syki-v$ver-windows-x64.zip"
             $zip = Join-Path $outDir $zipName
           } else {
@@ -306,7 +307,7 @@ jobs:
           Write-Host "Verified SHA-256 for $zipName ($actualHash)"
 
       - name: Upload Release Artifact
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-zip-${{ github.sha }}-${{ github.run_attempt }}
@@ -401,7 +402,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "plugin_scenarios_gap10_test.mjs exited with $LASTEXITCODE" }
 
       - name: Deploy Perf & Memory Benchmark & Regression Gate
-        if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'push' || github.event_name == 'pull_request' || github.event_name == 'merge_group' || github.event_name == 'workflow_dispatch'
         timeout-minutes: 10
         shell: pwsh
         run: |
@@ -597,7 +598,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/v* ]]; then
+          if [[ "${{ github.ref }}" == refs/tags/v* && ( "${{ github.event_name }}" == "push" || "${{ github.event_name }}" == "workflow_dispatch" ) ]]; then
             VER="${GITHUB_REF_NAME#v}"
             bash scripts/build_mac.sh --version "${VER}"
           else
@@ -630,7 +631,7 @@ jobs:
           cat dist-release-mac/SHA256SUMS-macos-arm64.txt
 
       - name: Upload macOS Release Artifact
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-mac-zip-${{ github.sha }}-${{ github.run_attempt }}
@@ -728,9 +729,12 @@ jobs:
           fi
           git worktree remove --force perf-data-wt
 
-  publish-release:
-    needs: [node-checks, rust-lint-and-test, build-release, build-macos, smoke-tests, perf-and-cli-gates]
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+  publish-windows-release:
+    needs: [node-checks, rust-lint-and-test, build-release, smoke-tests, perf-and-cli-gates]
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -745,13 +749,7 @@ jobs:
           name: ${{ needs.build-release.outputs.release_zip_artifact }}
           path: dist-release
 
-      - name: Download macOS Release Artifact
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: ${{ needs.build-macos.outputs.release_mac_zip_artifact }}
-          path: dist-release-mac
-
-      - name: Verify Release Checksums
+      - name: Verify Windows Release Checksums
         id: verify
         shell: bash
         run: |
@@ -791,7 +789,65 @@ jobs:
             exit 1
           fi
           echo "Verified SHA-256 for ${zip_name} (${actual_hash})"
+          printf '%s  %s\n' "${actual_hash}" "${zip_name}" > "${sums}"
+          echo "zip_path=${zip}" >> "${GITHUB_OUTPUT}"
 
+      - name: Attest Build Provenance (Windows)
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.verify.outputs.zip_path }}
+
+      - name: Publish Windows Release Assets on Tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          ver="${tag#v}"
+          zip="dist-release/syki-v${ver}-windows-x64.zip"
+          sums="dist-release/SHA256SUMS.txt"
+          if [[ ! -f "${zip}" ]]; then
+            echo "Expected release zip not found: ${zip}" >&2
+            exit 1
+          fi
+          if [[ ! -f "${sums}" ]]; then
+            echo "Expected checksums file not found: ${sums}" >&2
+            exit 1
+          fi
+          if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${tag}" "${zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${tag}" "${zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --title "syki ${tag}" --generate-notes
+          fi
+
+  publish-macos-release:
+    needs: [node-checks, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Download macOS Release Artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build-macos.outputs.release_mac_zip_artifact }}
+          path: dist-release-mac
+
+      - name: Verify macOS Release Checksums
+        id: verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          ver="${tag#v}"
           mac_zip_name="syki-v${ver}-macos-arm64.zip"
           mac_zip="dist-release-mac/${mac_zip_name}"
           mac_sums="dist-release-mac/SHA256SUMS-macos-arm64.txt"
@@ -825,22 +881,15 @@ jobs:
             exit 1
           fi
           echo "Verified SHA-256 for ${mac_zip_name} (${mac_actual_hash})"
-
-          printf '%s  %s\n%s  %s\n' "${actual_hash}" "${zip_name}" "${mac_actual_hash}" "${mac_zip_name}" > "${sums}"
-          echo "zip_path=${zip}" >> "${GITHUB_OUTPUT}"
+          printf '%s  %s\n' "${mac_actual_hash}" "${mac_zip_name}" > "${mac_sums}"
           echo "mac_zip_path=${mac_zip}" >> "${GITHUB_OUTPUT}"
-
-      - name: Attest Build Provenance (Windows)
-        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
-        with:
-          subject-path: ${{ steps.verify.outputs.zip_path }}
 
       - name: Attest Build Provenance (macOS)
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.verify.outputs.mac_zip_path }}
 
-      - name: Publish GitHub Release on Tag
+      - name: Publish macOS Release Assets on Tag
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -848,23 +897,18 @@ jobs:
           set -euo pipefail
           tag="${GITHUB_REF_NAME}"
           ver="${tag#v}"
-          zip="dist-release/syki-v${ver}-windows-x64.zip"
           mac_zip="dist-release-mac/syki-v${ver}-macos-arm64.zip"
-          sums="dist-release/SHA256SUMS.txt"
-          if [[ ! -f "${zip}" ]]; then
-            echo "Expected release zip not found: ${zip}" >&2
-            exit 1
-          fi
+          mac_sums="dist-release-mac/SHA256SUMS-macos-arm64.txt"
           if [[ ! -f "${mac_zip}" ]]; then
             echo "Expected macOS release zip not found: ${mac_zip}" >&2
             exit 1
           fi
-          if [[ ! -f "${sums}" ]]; then
-            echo "Expected checksums file not found: ${sums}" >&2
+          if [[ ! -f "${mac_sums}" ]]; then
+            echo "Expected macOS checksums file not found: ${mac_sums}" >&2
             exit 1
           fi
           if gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release upload "${tag}" "${zip}" "${mac_zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --clobber
+            gh release upload "${tag}" "${mac_zip}" "${mac_sums}" --repo "${GITHUB_REPOSITORY}" --clobber
           else
-            gh release create "${tag}" "${zip}" "${mac_zip}" "${sums}" --repo "${GITHUB_REPOSITORY}" --title "syki ${tag}" --generate-notes
+            gh release create "${tag}" "${mac_zip}" "${mac_sums}" --repo "${GITHUB_REPOSITORY}" --title "syki ${tag}" --generate-notes
           fi

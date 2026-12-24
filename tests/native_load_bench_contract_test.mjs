@@ -253,4 +253,93 @@ const ciYml = fs.readFileSync(
   );
 }
 
+// 5. CreationDate monotonicity guards process-tree traversal against recycled Windows PIDs.
+{
+  const convStart = benchScript.indexOf('function ConvertTo-ProcessCreationDate');
+  const treeMemStart = benchScript.indexOf('function Get-TreeMem');
+  const formatHexStart = benchScript.indexOf('function Format-ExitCodeHex');
+  const remainingStart = benchScript.indexOf('function Get-RemainingGuiProcessIds');
+  const stopStart = benchScript.indexOf('function Stop-GuiAndWait');
+
+  assert.ok(
+    convStart >= 0 && treeMemStart > convStart && formatHexStart > treeMemStart,
+    'native_load_bench.ps1 must define ConvertTo-ProcessCreationDate before Get-TreeMem'
+  );
+  assert.ok(
+    remainingStart > formatHexStart && stopStart > remainingStart,
+    'native_load_bench.ps1 must define Get-RemainingGuiProcessIds before Stop-GuiAndWait'
+  );
+
+  const convBlock = benchScript.slice(convStart, treeMemStart);
+  assert.match(
+    convBlock,
+    /\$value\s+-is\s+\[DateTime\]/,
+    'ConvertTo-ProcessCreationDate must accept [DateTime] values from Get-CimInstance directly'
+  );
+  assert.match(
+    convBlock,
+    /\[System\.Management\.ManagementDateTimeConverter\]::ToDateTime/,
+    'ConvertTo-ProcessCreationDate must convert CIM timestamp strings via ManagementDateTimeConverter::ToDateTime'
+  );
+  assert.match(
+    convBlock,
+    /if\s*\(\s*\$null\s+-eq\s+\$value\s*\)\s*\{\s*return\s+\$null\s*\}/,
+    'ConvertTo-ProcessCreationDate must return $null when CreationDate is missing'
+  );
+
+  const treeMemBlock = benchScript.slice(treeMemStart, formatHexStart);
+  assert.match(
+    treeMemBlock,
+    /Get-CimInstance\s+Win32_Process\s*\|\s*Select-Object[^\r\n]*\bCreationDate\b/,
+    'Get-TreeMem must select CreationDate from Win32_Process'
+  );
+  assert.match(
+    treeMemBlock,
+    /\$byPid\s*=\s*@\{\}/,
+    'Get-TreeMem must index process rows by ProcessId in $byPid'
+  );
+  assert.match(
+    treeMemBlock,
+    /\$null\s+-ne\s+\$parentCreation\s+-and\s+\$byParent\.ContainsKey\(\$cur\)/,
+    'Get-TreeMem must guard against missing parent CreationDate before traversing children'
+  );
+  assert.match(
+    treeMemBlock,
+    /\$null\s+-ne\s+\$childCreation\s+-and\s+\$childCreation\s+-ge\s+\$parentCreation/,
+    'Get-TreeMem must require valid child CreationDate >= parent CreationDate before enqueuing'
+  );
+
+  const remainingBlock = benchScript.slice(remainingStart, stopStart);
+  assert.match(
+    remainingBlock,
+    /Get-CimInstance\s+Win32_Process[^\r\n]*\|\s*Select-Object[^\r\n]*\bCreationDate\b/,
+    'Get-RemainingGuiProcessIds must select CreationDate from Win32_Process'
+  );
+  assert.match(
+    remainingBlock,
+    /\$byPid\s*=\s*@\{\}/,
+    'Get-RemainingGuiProcessIds must index process rows by ProcessId in $byPid'
+  );
+  assert.match(
+    remainingBlock,
+    /\$trackedPids\[\$cur\]\s*=\s*\$curCreation/,
+    'Get-RemainingGuiProcessIds must record each tracked PID CreationDate in $trackedPids'
+  );
+  assert.match(
+    remainingBlock,
+    /\$null\s+-eq\s+\$curCreation\s+-or\s+\$curCreation\s+-ne\s+\$trackedCreation/,
+    'Get-RemainingGuiProcessIds must skip a tracked PID if Windows recycles it with a different CreationDate'
+  );
+  assert.match(
+    remainingBlock,
+    /\$null\s+-ne\s+\$curCreation\s+-and\s+\$byParent\.ContainsKey\(\$cur\)/,
+    'Get-RemainingGuiProcessIds must guard against missing parent CreationDate before traversing children'
+  );
+  assert.match(
+    remainingBlock,
+    /\$null\s+-ne\s+\$childCreation\s+-and\s+\$childCreation\s+-ge\s+\$curCreation/,
+    'Get-RemainingGuiProcessIds must require valid child CreationDate >= parent CreationDate before enqueuing'
+  );
+}
+
 console.log('native_load_bench_contract_test.mjs: all assertions passed');

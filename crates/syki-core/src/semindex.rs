@@ -3840,12 +3840,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
-    #[test]
-    #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_search_50k_64d_top20 -- --ignored --nocapture"]
-    fn bench_search_50k_64d_top20() {
-        let dir = temp_dir("bench-50k");
-        let count = 50_000usize;
-        let dim = 64usize;
+    fn build_bench_mmap_index(
+        dir: &Path,
+        count: usize,
+        dim: usize,
+        path_prefix: &str,
+    ) -> (MmapVectorIndex, f64) {
         let mut chunks = Vec::with_capacity(count);
         let mut vectors = vec![0.0f32; count * dim];
         let mut chars_buf = Vec::new();
@@ -3861,17 +3861,65 @@ mod tests {
                 &mut chars_buf,
             );
             chunks.push(SemanticChunkMeta {
-                file_path: format!("/notes/file_{}.md", i % 200),
+                file_path: format!("{path_prefix}file_{}.md", i % 200),
                 file_name: format!("file_{}.md", i % 200),
                 line: (i % 500) + 1,
                 text,
             });
         }
-        MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
+        MmapVectorIndex::write_atomic(dir, dim, &chunks, &vectors).unwrap();
 
         let t_open = std::time::Instant::now();
-        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
+        let idx = MmapVectorIndex::open_mmap(dir).unwrap();
         let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+        (idx, open_ms)
+    }
+
+    fn write_bench_markdown_corpus(scrap_dir: &Path, num_files: usize, lines_per_file: usize) {
+        for f in 0..num_files {
+            let mut body = String::with_capacity(lines_per_file * 80);
+            for l in 0..lines_per_file {
+                body.push_str(&format!(
+                    "note file {f} line {l} rust memory mapped semantic search vector index topic {}\n",
+                    (f * lines_per_file + l) % 97
+                ));
+            }
+            std::fs::write(scrap_dir.join(format!("note_{f:03}.md")), body).unwrap();
+        }
+    }
+
+    fn measure_single_file_incremental_refresh<F>(
+        scrap_dir: &Path,
+        idx_dir: &Path,
+        target_file: &Path,
+        expected_chunks: usize,
+        iters: usize,
+        mut make_body: F,
+    ) -> f64
+    where
+        F: FnMut(usize) -> String,
+    {
+        let mut samples_ms = Vec::with_capacity(iters);
+        for iter in 0..iters {
+            std::fs::write(target_file, make_body(iter)).unwrap();
+            let t0 = std::time::Instant::now();
+            let stats = update_local_semantic_index(scrap_dir, idx_dir, false).unwrap();
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            assert!(!stats.rebuilt);
+            assert_eq!(stats.files_changed, 1);
+            assert_eq!(stats.chunks, expected_chunks);
+            samples_ms.push(elapsed_ms);
+        }
+        samples_ms.sort_by(|a, b| a.total_cmp(b));
+        samples_ms[samples_ms.len() / 2]
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_search_50k_64d_top20 -- --ignored --nocapture"]
+    fn bench_search_50k_64d_top20() {
+        let dir = temp_dir("bench-50k");
+        let dim = 64usize;
+        let (idx, open_ms) = build_bench_mmap_index(&dir, 50_000, dim, "/notes/");
 
         let query = embed_local_hash("rust semantic search vector index topic 42", dim);
 
@@ -4101,34 +4149,8 @@ mod tests {
     #[ignore = "manual release benchmark: cargo test -p syki-core --release bench_search_filtered_50k_64d_top20 -- --ignored --nocapture"]
     fn bench_search_filtered_50k_64d_top20() {
         let dir = temp_dir("bench-filtered-50k");
-        let count = 50_000usize;
         let dim = 64usize;
-        let mut chunks = Vec::with_capacity(count);
-        let mut vectors = vec![0.0f32; count * dim];
-        let mut chars_buf = Vec::new();
-        for i in 0..count {
-            let text = format!(
-                "note chunk {} rust memory mapped semantic search vector index topic {}",
-                i,
-                i % 97
-            );
-            embed_local_hash_with_scratch(
-                &text,
-                &mut vectors[i * dim..(i + 1) * dim],
-                &mut chars_buf,
-            );
-            chunks.push(SemanticChunkMeta {
-                file_path: format!(r"C:\Notes\Workspace\file_{}.md", i % 200),
-                file_name: format!("file_{}.md", i % 200),
-                line: (i % 500) + 1,
-                text,
-            });
-        }
-        MmapVectorIndex::write_atomic(&dir, dim, &chunks, &vectors).unwrap();
-
-        let t_open = std::time::Instant::now();
-        let idx = MmapVectorIndex::open_mmap(&dir).unwrap();
-        let open_ms = t_open.elapsed().as_secs_f64() * 1000.0;
+        let (idx, open_ms) = build_bench_mmap_index(&dir, 50_000, dim, r"C:\Notes\Workspace\");
 
         let query = embed_local_hash("rust semantic search vector index topic 42", dim);
         let allowed_raw: HashSet<String> = (0..50)
@@ -4330,16 +4352,7 @@ mod tests {
         // Create 200 markdown files x 250 lines = 50,000 chunks (64-dim).
         let num_files = 200usize;
         let lines_per_file = 250usize;
-        for f in 0..num_files {
-            let mut body = String::with_capacity(lines_per_file * 80);
-            for l in 0..lines_per_file {
-                body.push_str(&format!(
-                    "note file {f} line {l} rust memory mapped semantic search vector index topic {}\n",
-                    (f * lines_per_file + l) % 97
-                ));
-            }
-            std::fs::write(scrap_dir.join(format!("note_{f:03}.md")), body).unwrap();
-        }
+        write_bench_markdown_corpus(&scrap_dir, num_files, lines_per_file);
 
         // Initial cold build.
         let cold = update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
@@ -4371,27 +4384,23 @@ mod tests {
 
         // Measure raw-retention single-file incremental update across 5 edits.
         let target_file = scrap_dir.join("note_000.md");
-        let mut raw_samples_ms = Vec::with_capacity(5);
-        for iter in 0..5usize {
-            let mut body = String::with_capacity(lines_per_file * 84);
-            for l in 0..lines_per_file {
-                body.push_str(&format!(
-                    "note file 0 edited iter {iter} line {l} rust memory mapped semantic search topic {}\n",
-                    l % 97
-                ));
-            }
-            std::fs::write(&target_file, body).unwrap();
-
-            let t0 = std::time::Instant::now();
-            let stats = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert!(!stats.rebuilt);
-            assert_eq!(stats.files_changed, 1);
-            assert_eq!(stats.chunks, num_files * lines_per_file);
-            raw_samples_ms.push(elapsed_ms);
-        }
-        raw_samples_ms.sort_by(|a, b| a.total_cmp(b));
-        let raw_median_ms = raw_samples_ms[raw_samples_ms.len() / 2];
+        let raw_median_ms = measure_single_file_incremental_refresh(
+            &scrap_dir,
+            &idx_dir,
+            &target_file,
+            num_files * lines_per_file,
+            5,
+            |iter| {
+                let mut body = String::with_capacity(lines_per_file * 84);
+                for l in 0..lines_per_file {
+                    body.push_str(&format!(
+                        "note file 0 edited iter {iter} line {l} rust memory mapped semantic search topic {}\n",
+                        l % 97
+                    ));
+                }
+                body
+            },
+        );
         let speedup = baseline_median_ms / raw_median_ms.max(0.001);
 
         println!(
@@ -4574,16 +4583,7 @@ mod tests {
 
         let num_files = 200usize;
         let lines_per_file = 250usize;
-        for f in 0..num_files {
-            let mut body = String::with_capacity(lines_per_file * 80);
-            for l in 0..lines_per_file {
-                body.push_str(&format!(
-                    "note file {f} line {l} rust memory mapped semantic search vector index topic {}\n",
-                    (f * lines_per_file + l) % 97
-                ));
-            }
-            std::fs::write(scrap_dir.join(format!("note_{f:03}.md")), body).unwrap();
-        }
+        write_bench_markdown_corpus(&scrap_dir, num_files, lines_per_file);
 
         let cold = update_local_semantic_index(&scrap_dir, &idx_dir, true).unwrap();
         assert_eq!(cold.chunks, num_files * lines_per_file);
@@ -5340,27 +5340,23 @@ mod tests {
 
         // Measure 1-file incremental refresh latency across 5 edits.
         let target_file = scrap_dir.join("note_000.md");
-        let mut refresh_samples_ms = Vec::with_capacity(5);
-        for iter in 0..5usize {
-            let mut body = String::with_capacity(68 * 164);
-            for l in 0..68usize {
-                body.push_str(&format!(
-                    "workspace note 000 edited iter {iter} line {l:02}: rust memory mapped semantic vector index streaming incremental refresh topic {:02} padding\n",
-                    l % 97
-                ));
-            }
-            std::fs::write(&target_file, body).unwrap();
-
-            let t0 = std::time::Instant::now();
-            let stats = update_local_semantic_index(&scrap_dir, &idx_dir, false).unwrap();
-            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            assert!(!stats.rebuilt);
-            assert_eq!(stats.files_changed, 1);
-            assert_eq!(stats.chunks, 26_801);
-            refresh_samples_ms.push(elapsed_ms);
-        }
-        refresh_samples_ms.sort_by(|a, b| a.total_cmp(b));
-        let refresh_median_ms = refresh_samples_ms[refresh_samples_ms.len() / 2];
+        let refresh_median_ms = measure_single_file_incremental_refresh(
+            &scrap_dir,
+            &idx_dir,
+            &target_file,
+            26_801,
+            5,
+            |iter| {
+                let mut body = String::with_capacity(68 * 164);
+                for l in 0..68usize {
+                    body.push_str(&format!(
+                        "workspace note 000 edited iter {iter} line {l:02}: rust memory mapped semantic vector index streaming incremental refresh topic {:02} padding\n",
+                        l % 97
+                    ));
+                }
+                body
+            },
+        );
 
         println!(
             "bench_400_files_heap_and_refresh_64d: md_mib={:.2} vectors_mib={:.2} chunks_mib={:.2} retained_heap_mib={:.3} ({heap_est}B) search_k20_median={search_median_ms:.3}ms refresh_1file_median={refresh_median_ms:.3}ms",
