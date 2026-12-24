@@ -3144,4 +3144,216 @@ function parseTranslate3d(transformStr) {
   assert.ok(ve.getLineTopPx(2) > narrowerTop2, 'larger font/lineHeight must increase wrapped line 2 offset');
 }
 
+// 30. Wrapped IME preedit row layout, scroll, gutter metadata, IME anchor, and reversion
+{
+  const env = createFakeEnv({ padTop: 16, padBottom: 16, padLeft: 8, padRight: 8 });
+  const ed = VirtualEditor.mount(env.ta);
+  const ve = ed.__sykiVirtualEditor;
+  const inputEl = ve.inputEl;
+
+  // Narrow viewport (~140px contentWidth => ~10 full-width CJK chars per row, ~6 visible rows)
+  ed.clientWidth = 156;
+  ed.clientHeight = Math.round(ve._lineHeight * 6);
+  ve.invalidateMetrics();
+  env.flushRaf();
+
+  const baseLines = Array.from({ length: 12 }, (_, i) => `L${i}`);
+  ed.value = baseLines.join('\n');
+  ed.focus();
+  // Caret at end of line 10 (near bottom, with line 11 below so gutter shift is observable)
+  const line10End = ve.buffer.lineColToOffset(10, baseLines[10].length);
+  ed.setSelectionRange(line10End, line10End);
+  ve.ensureCaretVisible();
+  env.flushRaf();
+
+  let lastVp = null;
+  ve.onViewportChange((vp) => { lastVp = vp; });
+
+  // Capture baseline before composition (all lines 1 row => vp.rows is null)
+  ve.scheduleRender();
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, 'Baseline totalRows must equal lineCount');
+  assert.equal(lastVp.rows, null, 'Baseline rows must be null when no line wraps');
+  const baseRowsRev = lastVp.rowsRevision;
+  const baseSpacerH = ve.spacerEl.style.height;
+  const baseScrollTop = ed.scrollTop;
+  const baseInputPos = parseTranslate3d(inputEl.style.transform);
+  assert.ok(ve.getCachedRows() !== null, 'getCachedRows must return cached metrics when idle');
+
+  // Start composition and enter a 42-char Japanese preedit that wraps into multiple visual rows
+  const preedit42 = '日本語の変換前テキストが画面幅を超えて複数行に折り返されるときのレイアウト確認文字列';
+  assert.equal(preedit42.length, 42);
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+
+  const expectedCompText = baseLines[10] + preedit42;
+  const expectedSlices = ve._getLineWrapSlices(expectedCompText, ve._getContentWidth());
+  const expectedCompRows = expectedSlices.length;
+  assert.ok(expectedCompRows >= 3, '42-char Japanese preedit must wrap into at least 3 rows');
+
+  assert.equal(ve.getCachedRows(), null, 'getCachedRows must return null during active composition');
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows, 'vp.totalRows must include wrapped preedit rows');
+  assert.ok(lastVp.rows && lastVp.rows[10] === expectedCompRows, 'vp.rows[compLine] must reflect wrapped preedit row count');
+  assert.equal(lastVp.rows[11], 1, 'Trailing line row count must remain 1');
+  assert.equal(lastVp.rowOffsets[11], lastVp.rowOffsets[10] + expectedCompRows, 'rowOffsets below composing line must shift by wrapped preedit rows');
+  assert.ok(lastVp.rowsRevision > baseRowsRev, 'vp.rowsRevision must increment when preedit row count grows');
+  assert.equal(
+    ve.spacerEl.style.height,
+    (lastVp.totalRows * ve._lineHeight) + 'px',
+    'spacerEl.style.height must expand for wrapped preedit rows'
+  );
+  assert.ok(ed.scrollTop > baseScrollTop, 'ensureCaretVisible must scroll wrapped preedit rows into view');
+
+  const compInputPos = parseTranslate3d(inputEl.style.transform);
+  const expectedLastSlice = expectedSlices[expectedCompRows - 1];
+  const expectedTailPrefix = expectedCompText.slice(expectedLastSlice.start);
+  const expectedTop = Math.round(ve._padTop + ve._lineTopPx(10) + (expectedCompRows - 1) * ve._lineHeight);
+  const expectedLeft = Math.round(ve._padLeft + Math.min(ve._getContentWidth(), ve._measurePrefixWidth(expectedTailPrefix, expectedTailPrefix.length)));
+  assert.deepEqual(
+    compInputPos,
+    { top: expectedTop, left: expectedLeft },
+    'inputEl.style.transform must track trailing wrapped preedit row and column'
+  );
+  assert.ok(compInputPos.top > baseInputPos.top, 'IME anchor top must advance onto trailing wrapped preedit row');
+
+  // Shrinking preedit back to 1 row during composition reverts row override cleanly
+  const revDuringWrap = lastVp.rowsRevision;
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, 'Shrinking preedit to 1 row must restore totalRows');
+  assert.equal(lastVp.rows, null, 'Shrinking preedit to 1 row when base rows is null must restore null rows');
+  assert.ok(lastVp.rowsRevision > revDuringWrap, 'rowsRevision must increment when preedit shrinks back to 1 row');
+
+  // Re-expand preedit, then cancel with empty compositionend (buffer.version unchanged)
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeEmptyEnd = lastVp.rowsRevision;
+  const versionBeforeEmptyEnd = ve.buffer.version;
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: '' }));
+  env.flushRaf();
+  assert.equal(ve.buffer.version, versionBeforeEmptyEnd, 'Empty commit must not bump buffer.version');
+  assert.equal(lastVp.totalRows, 12, 'Empty compositionend must restore totalRows');
+  assert.equal(lastVp.rows, null, 'Empty compositionend must clear composition row override');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'Empty compositionend must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeEmptyEnd, 'Empty compositionend must bump rowsRevision');
+  assert.deepEqual(parseTranslate3d(inputEl.style.transform), baseInputPos, 'Empty compositionend must restore inputEl anchor');
+  assert.ok(ve.getCachedRows() !== null, 'getCachedRows must resume after compositionend');
+
+  // Reversion on compositioncancel
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeCancel = lastVp.rowsRevision;
+  inputEl.dispatchEvent(new FakeEvent('compositioncancel', { bubbles: true }));
+  env.flushRaf();
+  assert.equal(ve.isComposing, false, 'compositioncancel must end composition');
+  assert.equal(lastVp.totalRows, 12, 'compositioncancel must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'compositioncancel must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeCancel, 'compositioncancel must bump rowsRevision');
+
+  // Reversion on direct _resetCompositionState()
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeReset = lastVp.rowsRevision;
+  ve._resetCompositionState();
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, '_resetCompositionState must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, '_resetCompositionState must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeReset, '_resetCompositionState must bump rowsRevision');
+
+  // Reversion on readOnly compositionend exit (buffer.version unchanged)
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeRoEnd = lastVp.rowsRevision;
+  ed.readOnly = true;
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  ed.readOnly = false;
+  assert.equal(lastVp.totalRows, 12, 'readOnly compositionend must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'readOnly compositionend must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeRoEnd, 'readOnly compositionend must bump rowsRevision');
+
+  // Reversion on disabled compositionend exit (buffer.version unchanged)
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeDisEnd = lastVp.rowsRevision;
+  ed.disabled = true;
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  ed.disabled = false;
+  assert.equal(lastVp.totalRows, 12, 'disabled compositionend must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'disabled compositionend must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeDisEnd, 'disabled compositionend must bump rowsRevision');
+
+  // Reversion on blur during active wrapped composition
+  ed.focus();
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows);
+  const revBeforeBlur = lastVp.rowsRevision;
+  inputEl.blur();
+  env.flushRaf();
+  assert.equal(lastVp.totalRows, 12, 'blur must restore totalRows');
+  assert.equal(ve.spacerEl.style.height, baseSpacerH, 'blur must restore spacerEl.style.height');
+  assert.ok(lastVp.rowsRevision > revBeforeBlur, 'blur must bump rowsRevision');
+  ed.focus();
+
+  // Normal non-empty compositionend commits wrapped text and keeps accurate row layout
+  inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+  inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  inputEl.dispatchEvent(new FakeEvent('compositionend', { bubbles: true, data: preedit42 }));
+  env.flushRaf();
+  assert.equal(ve.buffer.getLine(10), expectedCompText, 'compositionend must commit preedit text');
+  assert.equal(lastVp.totalRows, 12 - 1 + expectedCompRows, 'Committed wrapped line must keep wrapped totalRows');
+  assert.ok(ve.getCachedRows() !== null, 'getCachedRows must be available after commit');
+
+  // Non-mutation of LineGutter.rowsFor array and multi-line selection replacement during composition
+  const prevLineGutter = global.LineGutter;
+  try {
+    const sharedGutterRows = new Uint32Array(12);
+    sharedGutterRows.fill(1);
+    sharedGutterRows[10] = expectedCompRows;
+    global.LineGutter = {
+      rowsFor: () => sharedGutterRows
+    };
+    ve._dirtyRows = true;
+    ve.scheduleRender();
+    env.flushRaf();
+
+    // Multi-line selection spanning lines 10..11: compLC.line !== compEndLC.line => after is ''
+    const selStart = ve.buffer.lineColToOffset(10, 2);
+    const selEnd = ve.buffer.lineColToOffset(11, 1);
+    ed.setSelectionRange(selStart, selEnd);
+    inputEl.dispatchEvent(new FakeEvent('compositionstart', { bubbles: true }));
+    inputEl.dispatchEvent(new FakeEvent('compositionupdate', { bubbles: true, data: 'あ' }));
+    env.flushRaf();
+
+    assert.equal(sharedGutterRows[10], expectedCompRows, 'LineGutter.rowsFor array must never be mutated in place');
+    assert.equal(lastVp.rows[10], 1, 'Multi-line selection replacement must measure before + compText with empty after');
+    assert.equal(lastVp.totalRows, 12, 'totalRows must shrink when multi-line selection preedit fits on 1 row');
+
+    // Programmatic host.value reset clears composition override cleanly
+    ed.value = baseLines.join('\n');
+    env.flushRaf();
+    assert.equal(ve.isComposing, false, 'host.value reset must end composition');
+    assert.equal(ve._crl, -1, 'host.value reset must clear composition row override');
+  } finally {
+    if (prevLineGutter === undefined) delete global.LineGutter;
+    else global.LineGutter = prevLineGutter;
+  }
+
+  ve.destroy();
+}
+
 console.log('PASS: virtual_editor_test (LineBuffer, recycled viewport, coalesced rAF, BulkInsert/Undo, Japanese IME, keyboard/focus facade, soft-wrap layout/selection/navigation/drag-scroll/150k+, find highlight layer, light-DOM proxy/ARIA/windowed mirror)');
