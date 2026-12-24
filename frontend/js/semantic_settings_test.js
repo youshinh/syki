@@ -24,6 +24,14 @@ const t = (key, p) => {
   assert.strictEqual(S.formatSize(2048), '2 KB');
   assert.strictEqual(S.formatSize(3355443), '3.2 MB');
   assert.strictEqual(S.formatSize(5 * 1024 ** 3), '5.0 GB');
+  const prevPlatform = global.SykiPlatform;
+  try {
+    delete global.SykiPlatform;
+    assert.strictEqual(S.formatSize(3355443), '3.2 MB', 'works via require fallback when window.SykiPlatform is unset');
+    assert.strictEqual(S.formatSize(5 * 1024 ** 3), '5.0 GB');
+  } finally {
+    global.SykiPlatform = prevPlatform;
+  }
   assert.strictEqual(S.formatWhen('2026-10-03T08:37:12+09:00'), '2026-10-03 08:37');
   assert.strictEqual(S.formatWhen(''), '');
   assert.strictEqual(S.today(new Date(2026, 0, 5)), '2026-01-05');
