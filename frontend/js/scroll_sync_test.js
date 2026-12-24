@@ -3,8 +3,9 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const vm = require('vm');
 const PI = require('./preview_incremental.js');
+const { createMockClassList } = require('../../tests/helpers/mock_dom.js');
+const { createSandbox } = require('../../tests/helpers/vm_harness.js');
 
 const appSrc = fs.readFileSync(path.join(__dirname, 'app.js'), 'utf8');
 const startMarker = '// Smart Section-Anchor Scroll Synchronization';
@@ -13,16 +14,6 @@ const startIdx = appSrc.indexOf(startMarker);
 const endIdx = appSrc.indexOf(endMarker, startIdx);
 assert.ok(startIdx !== -1 && endIdx !== -1, 'Could not locate scroll sync block in app.js');
 const scrollSyncCode = appSrc.slice(startIdx, endIdx);
-
-function makeClassList(initial) {
-  const set = new Set(initial || []);
-  return {
-    add: (c) => set.add(c),
-    remove: (c) => set.delete(c),
-    contains: (c) => set.has(c),
-    toggle: (c, force) => (force === undefined ? (set.has(c) ? (set.delete(c), false) : (set.add(c), true)) : (force ? (set.add(c), true) : (set.delete(c), false))),
-  };
-}
 
 function makeEventTarget() {
   const listeners = new Map();
@@ -63,7 +54,7 @@ function createHarness(opts) {
   });
 
   const sections = (options.sections || []).map((s) => ({
-    classList: makeClassList(['md-section']),
+    classList: createMockClassList(['md-section']),
     getAttribute: (name) => (name === 'data-source-line' ? String(s.startLine) : null),
     getBoundingClientRect: () => {
       rectMeasureCalls++;
@@ -74,7 +65,7 @@ function createHarness(opts) {
   let htmlFrame = options.htmlFrame || null;
 
   const secondaryPreviewPane = Object.assign(previewEvents, {
-    classList: makeClassList(options.previewClasses || []),
+    classList: createMockClassList(options.previewClasses || []),
     scrollTop: 0,
     scrollHeight: 1600, // maxPreviewScroll = 1200
     clientHeight: 400,
@@ -85,7 +76,7 @@ function createHarness(opts) {
     getBoundingClientRect: () => ({ top: 0 }),
   });
 
-  const sandbox = {
+  const sandbox = createSandbox({
     isSplitMode: options.isSplitMode !== undefined ? options.isSplitMode : true,
     secondaryViewMode: options.secondaryViewMode || 'preview',
     syncScrollEnabled: options.syncScrollEnabled !== undefined ? options.syncScrollEnabled : true,
@@ -124,10 +115,7 @@ function createHarness(opts) {
     Math,
     parseInt,
     parseFloat,
-  };
-
-  vm.createContext(sandbox);
-  vm.runInContext(scrollSyncCode, sandbox);
+  }, scrollSyncCode);
 
   return {
     sandbox,
