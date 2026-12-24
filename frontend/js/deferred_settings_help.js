@@ -5,7 +5,7 @@
   function initDeferredSettingsHelp(H) {
     const S = H.state;
     const {
-      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, countMatchingShortcuts, renderShortcutsTable, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
+      DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts, btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend, t, textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, loadScript, ensureFeature, ensureModalHydrated, redrawAllMermaidPreviews, getActiveEditor, invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showMessage, showStartupNotice, renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced, copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels, getShortcutsListBody, formatShortcutForDisplay, normalizeComboForCompare, isReservedSystemShortcut, getEffectiveShortcut, getAllShortcutActionKeys, customConfirm, isMac, quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, saveSessionDebounced, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce, isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig
     } = H;
 
   async function refreshSendToStatus() {
@@ -2792,8 +2792,466 @@
   }
 
 
+    const SHORTCUT_GROUPS = [
+      {
+        titleKey: 'shortcutGroupFile',
+        actions: [
+          { key: 'newTab', labelKey: 'shortcutActionNewTab' },
+          { key: 'openFile', labelKey: 'shortcutActionOpenFile' },
+          { key: 'openFolder', labelKey: 'shortcutActionOpenFolder' },
+          { key: 'saveFile', labelKey: 'shortcutActionSaveFile' },
+          { key: 'saveFileAs', labelKey: 'shortcutActionSaveFileAs' },
+          { key: 'closeTab', labelKey: 'shortcutActionCloseTab' },
+          { key: 'reopenClosedTab', labelKey: 'shortcutActionReopenClosedTab' },
+          { key: 'exportPlainText', labelKey: 'shortcutActionExportPlainText' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupEdit',
+        actions: [
+          { key: 'find', labelKey: 'shortcutActionFind' },
+          { key: 'searchScraps', labelKey: 'searchScrapsTitle' },
+          { key: 'replace', labelKey: 'shortcutActionReplace' },
+          { key: 'gotoLine', labelKey: 'shortcutActionGotoLine' },
+          { key: 'gotoHeading', labelKey: 'shortcutActionGotoHeading' },
+          { key: 'quickPick', labelKey: 'shortcutActionQuickPick' },
+          { key: 'insertDate', labelKey: 'shortcutActionInsertDate' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupFormat',
+        actions: [
+          { key: 'formatBold', labelKey: 'shortcutActionFormatBold' },
+          { key: 'formatItalic', labelKey: 'shortcutActionFormatItalic' },
+          { key: 'formatStrikethrough', labelKey: 'shortcutActionFormatStrikethrough' },
+          { key: 'formatInlineCode', labelKey: 'shortcutActionFormatInlineCode' },
+          { key: 'formatLink', labelKey: 'shortcutActionFormatLink' },
+          { key: 'formatHeading1', labelKey: 'shortcutActionFormatHeading1' },
+          { key: 'formatHeading2', labelKey: 'shortcutActionFormatHeading2' },
+          { key: 'formatHeading3', labelKey: 'shortcutActionFormatHeading3' },
+          { key: 'formatHeading4', labelKey: 'shortcutActionFormatHeading4' },
+          { key: 'formatHeading5', labelKey: 'shortcutActionFormatHeading5' },
+          { key: 'formatHeading6', labelKey: 'shortcutActionFormatHeading6' },
+          { key: 'formatBulletList', labelKey: 'shortcutActionFormatBulletList' },
+          { key: 'formatOrderedList', labelKey: 'shortcutActionFormatOrderedList' },
+          { key: 'formatTaskList', labelKey: 'shortcutActionFormatTaskList' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupLine',
+        actions: [
+          { key: 'moveLineUp', labelKey: 'shortcutActionMoveLineUp' },
+          { key: 'moveLineDown', labelKey: 'shortcutActionMoveLineDown' },
+          { key: 'duplicateLineUp', labelKey: 'shortcutActionDuplicateLineUp' },
+          { key: 'duplicateLineDown', labelKey: 'shortcutActionDuplicateLineDown' },
+          { key: 'deleteLine', labelKey: 'shortcutActionDeleteLine' },
+          { key: 'insertLineBelow', labelKey: 'shortcutActionInsertLineBelow' },
+          { key: 'insertLineAbove', labelKey: 'shortcutActionInsertLineAbove' },
+          { key: 'commentToggle', labelKey: 'shortcutActionCommentToggle' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupResult',
+        actions: [
+          { key: 'resultNext', labelKey: 'shortcutActionResultNext' },
+          { key: 'resultPrev', labelKey: 'shortcutActionResultPrev' },
+          { key: 'resultCopy', labelKey: 'shortcutActionResultCopy' },
+          { key: 'resultDelete', labelKey: 'shortcutActionResultDelete' },
+          { key: 'resultConfirm', labelKey: 'shortcutActionResultConfirm' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupCLI',
+        actions: [
+          { key: 'commandBar', labelKey: 'shortcutActionCommandBar' },
+          { key: 'runCliFilter', labelKey: 'shortcutActionRunCliFilter' },
+          { key: 'runAiCli', labelKey: 'shortcutActionRunAiCli' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupView',
+        actions: [
+          { key: 'togglePreview', labelKey: 'shortcutActionTogglePreview' },
+          { key: 'previewToSide', labelKey: 'shortcutActionPreviewToSide' },
+          { key: 'toggleSplit', labelKey: 'shortcutActionToggleSplit' },
+          { key: 'zenMode', labelKey: 'shortcutActionZenMode' },
+          { key: 'focusChrome', labelKey: 'shortcutActionFocusChrome' },
+          { key: 'toggleFullscreen', labelKey: 'shortcutActionToggleFullscreen' },
+          { key: 'toggleMaximize', labelKey: 'shortcutActionToggleMaximize' },
+          { key: 'minimize', labelKey: 'shortcutActionMinimize' },
+          { key: 'globalSummon', labelKey: 'shortcutActionGlobalSummon', needsBackend: 'updateGlobalShortcut', needsCapability: 'globalHotkey' },
+          { key: 'quickCapture', labelKey: 'shortcutActionQuickCapture', needsBackend: 'openQuickCapture', needsCapability: 'globalHotkey' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupAI',
+        actions: [
+          { key: 'inlinePrompt', labelKey: 'shortcutActionInlinePrompt', needsBackend: 'queryLLMAsync' },
+          { key: 'rewriteSelection', labelKey: 'shortcutActionRewriteSelection', needsBackend: 'queryLLMAsync' },
+          { key: 'aiCorrection', labelKey: 'shortcutActionAICorrection', needsBackend: 'queryLLMAsync' },
+          { key: 'convertMermaid', labelKey: 'shortcutActionConvertMermaid', needsBackend: 'queryLLMAsync' },
+          { key: 'mermaidToImage', labelKey: 'shortcutActionMermaidToImage', needsBackend: 'generateImageAsync' },
+          { key: 'voiceInput', labelKey: 'shortcutActionVoiceInput' },
+          { key: 'voiceInputRaw', labelKey: 'shortcutActionVoiceInputRaw' },
+          { key: 'voiceRefineToggle', labelKey: 'shortcutActionVoiceRefineToggle' }
+        ]
+      },
+      {
+        titleKey: 'shortcutGroupGeneral',
+        actions: [
+          { key: 'openSettings', labelKey: 'shortcutActionOpenSettings' }
+        ]
+      }
+    ];
+
+    function getActionLabelKey(actionKey) {
+      for (const group of SHORTCUT_GROUPS) {
+        const found = group.actions.find(a => a.key === actionKey);
+        if (found) return found.labelKey;
+      }
+      return actionKey;
+    }
+
+    function findShortcutConflict(comboStr, excludeKey) {
+      if (!comboStr) return null;
+      const norm = normalizeComboForCompare(comboStr);
+      for (const key of getAllShortcutActionKeys()) {
+        if (key === excludeKey) continue;
+        const existing = getEffectiveShortcut(key);
+        if (existing && normalizeComboForCompare(existing) === norm) return key;
+      }
+      return null;
+    }
+
+    function commitShortcutAssignment(actionKey, comboOrEmpty, conflictKeyToClear) {
+      if (!S.config.shortcuts) S.config.shortcuts = {};
+      if (conflictKeyToClear) {
+        S.config.shortcuts[conflictKeyToClear] = '';
+      }
+      S.config.shortcuts[actionKey] = comboOrEmpty;
+      clearShortcutParseCache();
+      S.shortcutsTableDirty = true;
+      renderShortcutsTable();
+      updateShortcutLabels();
+    }
+
+    function getMatchingShortcutsForGroup(group, filterTerms) {
+      const groupTitle = t(group.titleKey);
+      const groupTitleLower = groupTitle.toLowerCase();
+      const groupMatches = filterTerms.length > 0 && filterTerms.every(term => groupTitleLower.includes(term));
+
+      const visibleActions = group.actions.filter(act => {
+        if (act.needsBackend && !(window.backend && window.backend[act.needsBackend])) return false;
+        if (act.needsCapability && S.platformCapabilities && S.platformCapabilities[act.needsCapability] === false) return false;
+        if (filterTerms.length === 0 || groupMatches) return true;
+        const actLabel = t(act.labelKey).toLowerCase();
+        const raw = ((S.config.shortcuts && S.config.shortcuts[act.key] !== undefined)
+          ? S.config.shortcuts[act.key]
+          : (DEFAULT_SHORTCUTS[act.key] || '')).toLowerCase();
+        const haystack = `${actLabel} ${act.key.toLowerCase()} ${raw} ${groupTitleLower}`;
+        return filterTerms.every(term => haystack.includes(term));
+      });
+      return { groupTitle, visibleActions };
+    }
+
+    function countMatchingShortcuts(query) {
+      const filterQuery = String(query || '').trim().toLowerCase();
+      const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
+      let total = 0;
+      SHORTCUT_GROUPS.forEach(group => {
+        const { visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
+        total += visibleActions.length;
+      });
+      return total;
+    }
+
+    function renderShortcutsTable(force) {
+      const shortcutsListBody = getShortcutsListBody();
+      if (!shortcutsListBody) return;
+      if (!force && S.shortcutsTableRendered && !S.shortcutsTableDirty && !S.activeRecordingAction) {
+        return;
+      }
+      const shortcutsHintEl = document.getElementById('shortcuts-hint');
+      if (shortcutsHintEl) {
+        shortcutsHintEl.textContent = S.activeRecordingAction ? t('shortcutRecordingHint') : t('shortcutsHint');
+      }
+
+      const filterInput = document.getElementById('cfg-shortcuts-filter');
+      const filterQuery = (filterInput && filterInput.value ? filterInput.value.trim().toLowerCase() : '');
+      const filterTerms = filterQuery ? filterQuery.split(/\s+/).filter(Boolean) : [];
+
+      const fragment = document.createDocumentFragment();
+      let totalVisible = 0;
+
+      SHORTCUT_GROUPS.forEach(group => {
+        const { groupTitle, visibleActions } = getMatchingShortcutsForGroup(group, filterTerms);
+
+        if (visibleActions.length === 0) return;
+
+        const headerTr = document.createElement('tr');
+        headerTr.className = 'shortcut-category-row';
+        const headerTh = document.createElement('th');
+        headerTh.colSpan = 2;
+        headerTh.textContent = groupTitle;
+        headerTr.appendChild(headerTh);
+        fragment.appendChild(headerTr);
+
+        visibleActions.forEach(act => {
+          totalVisible++;
+          const tr = document.createElement('tr');
+          tr.className = 'shortcut-action-row';
+
+          const tdAction = document.createElement('td');
+          tdAction.textContent = t(act.labelKey);
+
+          const tdKey = document.createElement('td');
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'shortcut-key-btn';
+          if (S.activeRecordingAction === act.key) {
+            btn.classList.add('recording');
+            btn.textContent = t('shortcutPressKey');
+          } else {
+            const raw = (S.config.shortcuts && S.config.shortcuts[act.key] !== undefined)
+              ? S.config.shortcuts[act.key]
+              : (DEFAULT_SHORTCUTS[act.key] || '');
+            if (raw) {
+              btn.textContent = formatShortcutForDisplay(raw);
+            } else {
+              btn.classList.add('empty');
+              btn.textContent = t('shortcutUnassigned');
+              btn.title = t('shortcutClickToAssign');
+            }
+          }
+
+          btn.onclick = (e) => {
+            e.stopPropagation();
+            if (S.activeRecordingAction === act.key) {
+              S.activeRecordingAction = null;
+            } else {
+              S.activeRecordingAction = act.key;
+            }
+            renderShortcutsTable(true);
+          };
+
+          tdKey.appendChild(btn);
+          tr.appendChild(tdAction);
+          tr.appendChild(tdKey);
+          fragment.appendChild(tr);
+        });
+      });
+
+      if (totalVisible === 0 && filterQuery) {
+        const emptyTr = document.createElement('tr');
+        emptyTr.className = 'shortcut-empty-row';
+        const emptyTd = document.createElement('td');
+        emptyTd.colSpan = 2;
+        emptyTd.style.textAlign = 'center';
+        emptyTd.style.padding = '16px';
+        emptyTd.style.color = 'var(--text-muted)';
+        emptyTd.textContent = t('quickPickNoMatch') || 'No matching shortcuts';
+        emptyTr.appendChild(emptyTd);
+        fragment.appendChild(emptyTr);
+      }
+
+      shortcutsListBody.innerHTML = '';
+      shortcutsListBody.appendChild(fragment);
+      S.shortcutsTableRendered = true;
+      S.shortcutsTableDirty = false;
+    }
+
+    function physicalCharFromCode(code) {
+      if (typeof code !== 'string') return '';
+      if (code.slice(0, 3) === 'Key' && code.length === 4) return code.slice(3);
+      if (code.slice(0, 5) === 'Digit' && code.length === 6) return code.slice(5);
+      const PUNCT = {
+        Backquote: '`', Minus: '-', Equal: '=', BracketLeft: '[', BracketRight: ']',
+        Backslash: '\\', Semicolon: ';', Quote: "'", Comma: ',', Period: '.', Slash: '/'
+      };
+      return PUNCT[code] || '';
+    }
+
+    function comboFromKeyEvent(e) {
+      const parts = [];
+      if (isMac) {
+        if (e.ctrlKey) parts.push('Ctrl');
+        if (e.metaKey) parts.push('Cmd');
+        if (e.altKey) parts.push('Option');
+        if (e.shiftKey) parts.push('Shift');
+      } else {
+        if (e.ctrlKey || e.metaKey) parts.push('Ctrl');
+        if (e.shiftKey) parts.push('Shift');
+        if (e.altKey) parts.push('Alt');
+      }
+
+      let k = e.key;
+      if (e.altKey) {
+        const physical = physicalCharFromCode(e.code);
+        if (physical) k = physical;
+      }
+      if (k === ' ') k = 'Space';
+      else if (k.length === 1) k = k.toUpperCase();
+      parts.push(k);
+      return parts.join('+');
+    }
+
+    window.addEventListener('keydown', (e) => {
+      if (S.activeRecordingAction) {
+        const _sm = getSettingsModal();
+        if (!_sm || _sm.classList.contains('hidden')) {
+          S.activeRecordingAction = null;
+          return;
+        }
+        if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+
+        e.preventDefault();
+        e.stopPropagation();
+
+        const recordingKey = S.activeRecordingAction;
+
+        if (e.key === 'Escape') {
+          S.activeRecordingAction = null;
+          renderShortcutsTable();
+          return;
+        }
+
+        if (e.key === 'Backspace' || e.key === 'Delete') {
+          S.activeRecordingAction = null;
+          commitShortcutAssignment(recordingKey, '', null);
+          return;
+        }
+
+        const newCombo = comboFromKeyEvent(e);
+
+        S.activeRecordingAction = null;
+
+        if (isReservedSystemShortcut(newCombo)) {
+          renderShortcutsTable();
+          showMessage(t('shortcutReservedByApp', { combo: formatShortcutForDisplay(newCombo) }), 4000);
+          return;
+        }
+
+        const conflictKey = findShortcutConflict(newCombo, recordingKey);
+        if (conflictKey) {
+          renderShortcutsTable();
+          const conflictLabel = t(getActionLabelKey(conflictKey));
+          customConfirm(t('shortcutOverwriteConfirm', { action: conflictLabel })).then((confirmed) => {
+            if (confirmed) {
+              commitShortcutAssignment(recordingKey, newCombo, conflictKey);
+            }
+          });
+          return;
+        }
+
+        commitShortcutAssignment(recordingKey, newCombo, null);
+      }
+    }, true);
+
+    function initDraggablePanels() {
+      const PANEL_SELECTOR = [
+        '#inline-prompt-bar',
+        '#cli-filter-bar',
+        '#quick-pick-modal .quick-pick-modal',
+        '.scraps-search-dialog',
+        '#tab-list-panel',
+        '#settings-modal .modal-card'
+      ].join(', ');
+
+      const INTERACTIVE_SELECTOR = 'button, input, textarea, a, select, option, details, summary, .quick-pick-item';
+
+      function getTransformXY(el) {
+        const tr = (el && el.style && el.style.transform) || '';
+        const match = tr.match(/translate(?:3d)?\(\s*(-?[\d.]+)px\s*,\s*(-?[\d.]+)px/);
+        if (match) {
+          return { x: parseFloat(match[1]) || 0, y: parseFloat(match[2]) || 0 };
+        }
+        return { x: 0, y: 0 };
+      }
+
+      document.addEventListener('dblclick', (e) => {
+        if (!e || !e.target || typeof e.target.closest !== 'function') return;
+        if (e.target.closest(INTERACTIVE_SELECTOR)) return;
+        const panel = e.target.closest(PANEL_SELECTOR);
+        if (!panel || !panel.style) return;
+        panel.style.transform = 'translate3d(0px, 0px, 0px)';
+      });
+
+      let currentPanel = null;
+      let isDragging = false;
+      let startX = 0;
+      let startY = 0;
+      let baseTx = 0;
+      let baseTy = 0;
+
+      document.addEventListener('pointerdown', (e) => {
+        if (!e || e.button !== 0) return;
+        if (!e.target || typeof e.target.closest !== 'function') return;
+        if (e.target.closest(INTERACTIVE_SELECTOR)) return;
+
+        const panel = e.target.closest(PANEL_SELECTOR);
+        if (!panel || !panel.style) return;
+
+        if (panel.matches && panel.matches('#settings-modal .modal-card') && !e.target.closest('.modal-header')) return;
+
+        e.preventDefault();
+
+        currentPanel = panel;
+        isDragging = true;
+        let hasMoved = false;
+        startX = e.clientX;
+        startY = e.clientY;
+
+        const currentXY = getTransformXY(panel);
+        baseTx = currentXY.x;
+        baseTy = currentXY.y;
+
+        document.body.classList.add('is-panel-dragging');
+
+        try { e.target.setPointerCapture(e.pointerId); } catch (_) {}
+
+        const onPointerMove = (ev) => {
+          if (!isDragging || !currentPanel) return;
+          const dx = ev.clientX - startX;
+          const dy = ev.clientY - startY;
+
+          if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+            hasMoved = true;
+          }
+
+          const newTx = Math.round(baseTx + dx);
+          const newTy = Math.round(baseTy + dy);
+
+          currentPanel.style.transform = `translate3d(${newTx}px, ${newTy}px, 0px)`;
+        };
+
+        const onPointerUp = (ev) => {
+          if (!isDragging) return;
+          isDragging = false;
+          document.body.classList.remove('is-panel-dragging');
+          if (hasMoved) {
+            window.__recentlyDraggedPanel = true;
+            setTimeout(() => {
+              window.__recentlyDraggedPanel = false;
+            }, 150);
+          }
+          try { ev.target.releasePointerCapture(ev.pointerId); } catch (_) {}
+          window.removeEventListener('pointermove', onPointerMove);
+          window.removeEventListener('pointerup', onPointerUp);
+          window.removeEventListener('pointercancel', onPointerUp);
+          currentPanel = null;
+        };
+
+        window.addEventListener('pointermove', onPointerMove);
+        window.addEventListener('pointerup', onPointerUp);
+        window.addEventListener('pointercancel', onPointerUp);
+      });
+    }
+    initDraggablePanels();
+
     return {
       openSettings,
+      countMatchingShortcuts,
+      renderShortcutsTable,
       isPiiDictionaryDirty,
       syncPiiMaskSettingsUi,
       refreshPiiFilterLocalUi,

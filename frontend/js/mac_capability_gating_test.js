@@ -131,9 +131,10 @@ async function run() {
 
   // 5. loadPlatformCapabilities consumes globalHotkey=false and hides global hotkey shortcuts
   {
+    const settingsSrc = fs.readFileSync(path.join(REPO_ROOT, 'frontend', 'js', 'deferred_settings_help.js'), 'utf8');
     const loadSrc = extractFunction(appSrc, /async\s+function\s+loadPlatformCapabilities\s*\(/);
     const applyHotkeySrc = extractFunction(appSrc, /function\s+applyGlobalHotkeyCapabilityUI\s*\(/);
-    const matchSrc = extractFunction(appSrc, /function\s+getMatchingShortcutsForGroup\s*\(/);
+    const matchSrc = extractFunction(settingsSrc, /function\s+getMatchingShortcutsForGroup\s*\(/);
     let renderCalls = 0;
     const ctx = {
       window: {
@@ -159,6 +160,7 @@ async function run() {
       renderShortcutsTable: () => { renderCalls += 1; },
       console: { warn: () => {} }
     };
+    ctx.S = ctx;
     vm.runInNewContext(`${loadSrc}\n${applyHotkeySrc}\n${matchSrc}`, ctx);
     await ctx.loadPlatformCapabilities();
     assert.strictEqual(ctx.platformCapabilities.globalHotkey, false);
