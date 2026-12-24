@@ -431,38 +431,20 @@
     }
 
     _buildDom() {
-      const doc = this.doc;
-      this.spacerEl = doc.createElement('div');
-      this.spacerEl.className = 'syki-ve-spacer';
-      this.spacerEl.setAttribute('aria-hidden', 'true');
-
-      this.findLayerEl = doc.createElement('div');
-      this.findLayerEl.className = 'syki-ve-find-matches';
-      this.findLayerEl.setAttribute('aria-hidden', 'true');
-
-      this.selLayerEl = doc.createElement('div');
-      this.selLayerEl.className = 'syki-ve-selection';
-      this.selLayerEl.setAttribute('aria-hidden', 'true');
-
-      this.linesEl = doc.createElement('div');
-      this.linesEl.className = 'syki-ve-lines';
-      this.linesEl.setAttribute('aria-hidden', 'true');
-
-      this.caretEl = doc.createElement('div');
-      this.caretEl.className = 'syki-ve-caret';
-      this.caretEl.setAttribute('aria-hidden', 'true');
-
-      this.placeholderEl = doc.createElement('div');
-      this.placeholderEl.className = 'syki-ve-placeholder';
-      this.placeholderEl.setAttribute('aria-hidden', 'true');
+      const mk = (cls) => {
+        const el = this.doc.createElement('div');
+        el.className = 'syki-ve-' + cls;
+        el.setAttribute('aria-hidden', 'true');
+        this.host.appendChild(el);
+        return el;
+      };
+      this.spacerEl = mk('spacer');
+      this.findLayerEl = mk('find-matches');
+      this.selLayerEl = mk('selection');
+      this.linesEl = mk('lines');
+      this.caretEl = mk('caret');
+      this.placeholderEl = mk('placeholder');
       this.placeholderEl.textContent = this._placeholder;
-
-      this.host.appendChild(this.spacerEl);
-      this.host.appendChild(this.findLayerEl);
-      this.host.appendChild(this.selLayerEl);
-      this.host.appendChild(this.linesEl);
-      this.host.appendChild(this.caretEl);
-      this.host.appendChild(this.placeholderEl);
       this._shadowRoot = null;
       this.host.appendChild(this.inputEl);
     }
@@ -1673,51 +1655,24 @@
           const colB = l === endLC.line ? endLC.col : lineText.length;
           if (colA === colB && l === endLC.line) continue;
 
-          const slices = this._getLineWrapSlices(lineText, contentWidth);
-          const lineTopPx = this._padTop + this._lineTopPx(l);
-
-          for (let r = 0; r < slices.length; r++) {
-            const slice = slices[r];
-            const isLastSlice = r === slices.length - 1;
-            if (colB < slice.start) break;
-            if (colA > slice.end) continue;
-            if (colA === slice.end && !isLastSlice) continue;
-            if (colB === slice.start && colA < colB) break;
-
-            const rowStartCol = _max(colA, slice.start);
-            const rowEndCol = _min(colB, slice.end);
-            const rowText = lineText.slice(slice.start, slice.end);
-            const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
-            const startX = _min(contentWidth, rawStartX);
-
-            let widthPx;
-            if (l < endLC.line && isLastSlice) {
-              widthPx = _max(this._charWidth, contentWidth - startX);
-            } else {
-              const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
-              const endX = _min(contentWidth, rawEndX);
-              widthPx = _max(2, endX - startX);
+          this._emitWrappedLineRects(
+            lineText, colA, colB, l < endLC.line, contentWidth,
+            this._padTop + this._lineTopPx(l), lh, 1e9,
+            (leftPx, topPx, widthPx) => {
+              let rectEl = this._selPool[selPoolIdx];
+              if (!rectEl) {
+                rectEl = this.doc.createElement('div');
+                rectEl.className = 'syki-ve-sel-rect';
+                this.selLayerEl.appendChild(rectEl);
+                this._selPool.push(rectEl);
+              }
+              rectEl.style.display = '';
+              rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
+              rectEl.style.width = _round(widthPx) + 'px';
+              rectEl.style.height = lh + 'px';
+              selPoolIdx++;
             }
-            if (startX + widthPx > contentWidth) {
-              widthPx = _max(0, contentWidth - startX);
-            }
-
-            const leftPx = this._padLeft + startX;
-            const topPx = lineTopPx + r * lh;
-
-            let rectEl = this._selPool[selPoolIdx];
-            if (!rectEl) {
-              rectEl = this.doc.createElement('div');
-              rectEl.className = 'syki-ve-sel-rect';
-              this.selLayerEl.appendChild(rectEl);
-              this._selPool.push(rectEl);
-            }
-            rectEl.style.display = '';
-            rectEl.style.transform = 'translate3d(' + _round(leftPx) + 'px,' + _round(topPx) + 'px,0)';
-            rectEl.style.width = _round(widthPx) + 'px';
-            rectEl.style.height = lh + 'px';
-            selPoolIdx++;
-          }
+          );
         }
       }
       for (; selPoolIdx < this._selPool.length; selPoolIdx++) {
@@ -1725,6 +1680,40 @@
       }
 
       this._renderFindMatches(firstLine, lastLine);
+    }
+
+    _emitWrappedLineRects(lineText, colA, colB, hasTail, contentWidth, lineTop, lh, maxRows, emitFn) {
+      const slices = this._getLineWrapSlices(lineText, contentWidth);
+      const clampX = (x) => (contentWidth > 0 ? _min(contentWidth, x) : x);
+      const clampW = (x, w) => (contentWidth > 0 && x + w > contentWidth ? _max(0, contentWidth - x) : w);
+
+      if (colA === colB && !hasTail) {
+        if (maxRows <= 0) return 0;
+        const r = this._colToWrapRow(slices, colA);
+        const slice = slices[r];
+        const startX = clampX(this._measurePrefixWidth(lineText.slice(slice.start, slice.end), colA - slice.start));
+        emitFn(this._padLeft + startX, lineTop + r * lh, clampW(startX, 2));
+        return 1;
+      }
+
+      let emitted = 0;
+      for (let r = 0; r < slices.length && emitted < maxRows; r++) {
+        const slice = slices[r];
+        const isLastSlice = r === slices.length - 1;
+        if (colB < slice.start) break;
+        if (colA > slice.end) continue;
+        if (colA === slice.end && !isLastSlice) continue;
+        if (colB === slice.start && colA < colB) break;
+
+        const rowText = lineText.slice(slice.start, slice.end);
+        const startX = clampX(this._measurePrefixWidth(rowText, _max(colA, slice.start) - slice.start));
+        const widthPx = hasTail && isLastSlice
+          ? _max(this._charWidth, contentWidth - startX)
+          : _max(2, clampX(this._measurePrefixWidth(rowText, _min(colB, slice.end) - slice.start)) - startX);
+        emitFn(this._padLeft + startX, lineTop + r * lh, clampW(startX, widthPx));
+        emitted++;
+      }
+      return emitted;
     }
 
     getRenderedLineEl(i) { return this.viewport.getRenderedLineEl(i); }
@@ -1841,53 +1830,11 @@
             }
             if (usedDomRects) continue;
 
-            const slices = this._getLineWrapSlices(lineText, contentWidth);
-            const lineTop = this._padTop + this._lineTopPx(l);
-
-            if (colA === colB && l === endLC.line) {
-              const r = this._colToWrapRow(slices, colA);
-              const slice = slices[r];
-              const rowText = lineText.slice(slice.start, slice.end);
-              const rawStartX = this._measurePrefixWidth(rowText, colA - slice.start);
-              const startX = contentWidth > 0 ? _min(contentWidth, rawStartX) : rawStartX;
-              let widthPx = 2;
-              if (contentWidth > 0 && startX + widthPx > contentWidth) {
-                widthPx = _max(0, contentWidth - startX);
-              }
-              emitRect(this._padLeft + startX, lineTop + r * lh, widthPx, lh, isActive);
-              emittedRows++;
-              continue;
-            }
-
-            for (let r = 0; r < slices.length && emittedRows < maxRowsPerMatch; r++) {
-              const slice = slices[r];
-              const isLastSlice = r === slices.length - 1;
-              if (colB < slice.start) break;
-              if (colA > slice.end) continue;
-              if (colA === slice.end && !isLastSlice) continue;
-              if (colB === slice.start && colA < colB) break;
-
-              const rowStartCol = _max(colA, slice.start);
-              const rowEndCol = _min(colB, slice.end);
-              const rowText = lineText.slice(slice.start, slice.end);
-              const rawStartX = this._measurePrefixWidth(rowText, rowStartCol - slice.start);
-              const startX = contentWidth > 0 ? _min(contentWidth, rawStartX) : rawStartX;
-
-              let widthPx;
-              if (l < endLC.line && isLastSlice) {
-                widthPx = _max(this._charWidth, contentWidth - startX);
-              } else {
-                const rawEndX = this._measurePrefixWidth(rowText, rowEndCol - slice.start);
-                const endX = contentWidth > 0 ? _min(contentWidth, rawEndX) : rawEndX;
-                widthPx = _max(2, endX - startX);
-              }
-              if (contentWidth > 0 && startX + widthPx > contentWidth) {
-                widthPx = _max(0, contentWidth - startX);
-              }
-
-              emitRect(this._padLeft + startX, lineTop + r * lh, widthPx, lh, isActive);
-              emittedRows++;
-            }
+            emittedRows += this._emitWrappedLineRects(
+              lineText, colA, colB, l < endLC.line, contentWidth,
+              this._padTop + this._lineTopPx(l), lh, maxRowsPerMatch - emittedRows,
+              (leftPx, topPx, widthPx) => emitRect(leftPx, topPx, widthPx, lh, isActive)
+            );
           }
         }
       }
@@ -2808,16 +2755,19 @@
 
       host.__sykiVirtualEditor = this;
 
+      const def = (get, set) => (set ? { configurable: true, enumerable: true, get, set } : { configurable: true, enumerable: true, get });
+      const commitSel = () => {
+        self._desiredCol = -1;
+        self._desiredX = -1;
+        self._syncInputMirror();
+        self.scheduleRender();
+      };
+
       Object.defineProperties(host, {
-        value: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self.buffer.getValue();
-          },
-          set(val) {
-            const str = normalizeEol(val);
-            self.buffer.setValue(str);
+        value: def(
+          () => self.buffer.getValue(),
+          (val) => {
+            self.buffer.setValue(normalizeEol(val));
             const end = self.buffer.totalLength;
             self._selStart = end;
             self._selEnd = end;
@@ -2841,94 +2791,59 @@
             self._resetCompositionState();
             self.scheduleRender();
           }
-        },
-        selectionStart: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._selStart;
-          },
-          set(v) {
+        ),
+        selectionStart: def(
+          () => self._selStart,
+          (v) => {
             const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
             self._selStart = n;
             if (self._selEnd < n) self._selEnd = n;
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._syncInputMirror();
-            self.scheduleRender();
+            commitSel();
           }
-        },
-        selectionEnd: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._selEnd;
-          },
-          set(v) {
+        ),
+        selectionEnd: def(
+          () => self._selEnd,
+          (v) => {
             const n = clamp(_floor(Number(v) || 0), 0, self.buffer.totalLength);
             self._selEnd = n;
             if (self._selStart > n) self._selStart = n;
-            self._desiredCol = -1;
-            self._desiredX = -1;
-            self._syncInputMirror();
-            self.scheduleRender();
+            commitSel();
           }
-        },
-        selectionDirection: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._selDir;
-          },
-          set(v) {
+        ),
+        selectionDirection: def(
+          () => self._selDir,
+          (v) => {
             self._selDir = (v === 'forward' || v === 'backward') ? v : 'none';
             self._syncInputMirror();
           }
-        },
-        disabled: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._disabled;
-          },
-          set(v) {
+        ),
+        disabled: def(
+          () => self._disabled,
+          (v) => {
             self._disabled = !!v;
             self.inputEl.disabled = self._disabled;
             self.scheduleRender();
           }
-        },
-        readOnly: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._readOnly;
-          },
-          set(v) {
+        ),
+        readOnly: def(
+          () => self._readOnly,
+          (v) => {
             self._readOnly = !!v;
             self.inputEl.readOnly = self._readOnly;
             self.scheduleRender();
           }
-        },
-        placeholder: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._placeholder;
-          },
-          set(v) {
+        ),
+        placeholder: def(
+          () => self._placeholder,
+          (v) => {
             self._placeholder = String(v == null ? '' : v);
             self.placeholderEl.textContent = self._placeholder;
             self.scheduleRender();
           }
-        },
-        scrollTop: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            if (self._pendingScrollTop !== null) return self._pendingScrollTop;
-            return self._getNativeScrollTop();
-          },
-          set(v) {
+        ),
+        scrollTop: def(
+          () => (self._pendingScrollTop !== null ? self._pendingScrollTop : self._getNativeScrollTop()),
+          (v) => {
             const target = _max(0, Number(v) || 0);
             if (self._dirtyRows || self._dirty) {
               self._readMetrics();
@@ -2939,36 +2854,22 @@
             self._setNativeScrollTop(target);
             self.scheduleRender();
           }
-        },
-        scrollHeight: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            self._readMetrics();
-            self._syncRowLayout();
-            return self._scrollHeightPx();
-          }
-        },
-        isComposing: {
-          configurable: true,
-          enumerable: true,
-          get() {
-            return self._isComposing;
-          }
-        }
+        ),
+        scrollHeight: def(() => {
+          self._readMetrics();
+          self._syncRowLayout();
+          return self._scrollHeightPx();
+        }),
+        isComposing: def(() => self._isComposing)
       });
 
       host.setSelectionRange = function (start, end, direction) {
         const len = self.buffer.totalLength;
         const s = clamp(_floor(Number(start) || 0), 0, len);
-        const e = clamp(_floor(Number(end) || 0), s, len);
         self._selStart = s;
-        self._selEnd = e;
+        self._selEnd = clamp(_floor(Number(end) || 0), s, len);
         self._selDir = (direction === 'forward' || direction === 'backward') ? direction : 'none';
-        self._desiredCol = -1;
-        self._desiredX = -1;
-        self._syncInputMirror();
-        self.scheduleRender();
+        commitSel();
       };
 
       host.select = function () {
@@ -3151,7 +3052,7 @@
 
     const origSetAttribute = host.setAttribute.bind(host);
     host.setAttribute = function (name, val) {
-      if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
+      if (ariaCopyAttrs.indexOf(name) !== -1) {
         inputEl.setAttribute(name, val);
         return;
       }
@@ -3165,7 +3066,7 @@
     if (typeof host.removeAttribute === 'function') {
       const origRemoveAttribute = host.removeAttribute.bind(host);
       host.removeAttribute = function (name) {
-        if (name === 'aria-describedby' || name === 'aria-label' || name === 'aria-labelledby') {
+        if (ariaCopyAttrs.indexOf(name) !== -1) {
           inputEl.removeAttribute(name);
           return;
         }
@@ -3176,45 +3077,47 @@
     return host;
   }
 
+  const veOf = (el) => (el && el.__sykiVirtualEditor) || null;
+  const valOf = (el) => (el && typeof el.value === 'string' ? el.value : '');
+
   function isVirtualEditor(el) {
-    return !!(el && el.__sykiVirtualEditor);
+    return !!veOf(el);
   }
 
   function resolveEditorElement(node) {
     if (!node) return null;
-    if (node.__sykiVirtualEditor) return node;
+    if (veOf(node)) return node;
     if (typeof node.closest === 'function') {
       const host = node.closest('.syki-ve');
-      if (host && host.__sykiVirtualEditor) return host;
+      if (veOf(host)) return host;
     }
     return null;
   }
 
   function getLastEdit(el) {
-    return el && el.__sykiVirtualEditor ? el.__sykiVirtualEditor.getLastEdit() : null;
+    const ve = veOf(el);
+    return ve ? ve.getLastEdit() : null;
   }
 
   function slice(el, start, end) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.slice(start, end);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.slice(start, end);
+    const ve = veOf(el);
+    return ve ? ve.slice(start, end) : valOf(el).slice(start, end);
   }
 
   function charAt(el, index) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.charAt(index);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.charAt(index);
+    const ve = veOf(el);
+    return ve ? ve.charAt(index) : valOf(el).charAt(index);
   }
 
   function charCodeAt(el, index) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.charCodeAt(index);
-    const v = el && typeof el.value === 'string' ? el.value : '';
-    return v.charCodeAt(index);
+    const ve = veOf(el);
+    return ve ? ve.charCodeAt(index) : valOf(el).charCodeAt(index);
   }
 
   function getLineCount(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLineCount();
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    const ve = veOf(el);
+    if (ve) return ve.getLineCount();
+    const v = valOf(el);
     if (!v) return 1;
     let count = 1;
     for (let i = v.indexOf('\n'); i !== -1; i = v.indexOf('\n', i + 1)) count++;
@@ -3222,19 +3125,21 @@
   }
 
   function getLength(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getLength();
-    return el && typeof el.value === 'string' ? el.value.length : 0;
+    const ve = veOf(el);
+    return ve ? ve.getLength() : valOf(el).length;
   }
 
   function getCharCount(el) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.getCharCount();
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    const ve = veOf(el);
+    if (ve) return ve.getCharCount();
+    const v = valOf(el);
     return v.length - countSurrogatePairsInStr(v);
   }
 
   function offsetToLineCol(el, offset) {
-    if (el && el.__sykiVirtualEditor) return el.__sykiVirtualEditor.offsetToLineCol(offset);
-    const v = el && typeof el.value === 'string' ? el.value : '';
+    const ve = veOf(el);
+    if (ve) return ve.offsetToLineCol(offset);
+    const v = valOf(el);
     const pos = clamp(_floor(offset), 0, v.length);
     let line = 0;
     let lastNl = -1;
@@ -3242,7 +3147,7 @@
       line++;
       lastNl = i;
     }
-    return { line: line, col: pos - lastNl - 1 };
+    return { line, col: pos - lastNl - 1 };
   }
 
   const api = {
