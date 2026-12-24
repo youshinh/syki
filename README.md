@@ -59,8 +59,8 @@ Download `syki-v<ver>-macos-arm64.zip`, unzip `syki.app`, and launch (or build w
 
 ```bash
 # Verify SHA-256
-shasum -a 256 syki-v<ver>-macos-arm64.zip
-grep macos-arm64 SHA256SUMS.txt
+shasum -a 256 -c SHA256SUMS-macos-arm64.txt
+gh attestation verify syki-v<ver>-macos-arm64.zip --repo youshinh/syki
 ```
 </details>
 

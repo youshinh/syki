@@ -233,17 +233,28 @@ export async function stopBrowser(handle) {
   };
 }
 
+const TRANSIENT_NETWORK_RE =
+  /net::ERR_|WSAENOBUFS|ENOBUFS|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EADDRINUSE|EADDRNOTAVAIL|socket hang up|fetch failed/i;
+
 export function isTransientInfraError(err) {
   if (!err) return false;
   if (err.code === 'ERR_ASSERTION' || err.name === 'AssertionError') return false;
   const msg = String(err.message || err);
-  if (/the page logged errors:/i.test(msg)) return false;
+  const pageErrorsMatch = /the page logged errors:/i.exec(msg);
+  if (pageErrorsMatch) {
+    const lines = msg
+      .slice(pageErrorsMatch.index + pageErrorsMatch[0].length)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    return lines.length > 0 && lines.every((line) => TRANSIENT_NETWORK_RE.test(line));
+  }
   if (/page eval failed:/i.test(msg)) return false;
   if (/timed out waiting for:/i.test(msg)) return false;
   if (/msedge\.exe not found/i.test(msg)) return false;
   return (
     /headless Edge did not open its DevTools port|Edge did not open its DevTools port|page target not found|spawn (?:EBUSY|EACCES|EPERM)/i.test(msg) ||
-    /net::ERR_|WSAENOBUFS|ENOBUFS|ECONNRESET|ECONNREFUSED|EPIPE|ETIMEDOUT|EADDRINUSE|EADDRNOTAVAIL|socket hang up|fetch failed/i.test(msg) ||
+    TRANSIENT_NETWORK_RE.test(msg) ||
     /CDP websocket|CDP connection closed|CDP session closed|CDP target detached|CDP is closed|CDP command "[^"]+" timed out|CDP event "Page\.loadEventFired" timed out|Target closed|Session closed|Inspected target navigated or closed|Browser has been closed|WebSocket is not open|Target\.(?:createBrowserContext|createTarget|attachToTarget|disposeBrowserContext)/i.test(msg)
   );
 }

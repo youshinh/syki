@@ -161,4 +161,71 @@ assert.deepEqual(DO.parseHeadings('Just a paragraph.\n\nAnother paragraph.'), []
   assert.equal(DO.filterHeadings(headings, '').length, 3);
 }
 
-console.log('PASS: doc_outline_test (ATX, Setext, fences, HTML comments, duplicate slugs, Unicode/CRLF, active lookup)');
+// 9. Inline code spans, snake_case underscores, CJK mixed identifiers, multi-backtick spans, and escaped delimiters
+{
+  const md = [
+    '# 日本語_foo_bar_日本語',
+    '## API_v2_概要',
+    '### `code_with_underscores` 解説',
+    '## snake_case_heading',
+    '## foo__bar__baz',
+    '### `a*b*c` と `x~~y~~z`',
+    '### `` `foo_bar` `` と ``code `with` _ticks_``',
+    '### \\_foo\\_ と \\*bar\\*',
+    '### _italic_ and __bold__',
+    '### あいう_斜体_えお と あいう__太字__えお',
+    '### 日本語_(補足)_日本語 と あいう__太字と_斜体_の混在__えお',
+    '### _foo_bar_',
+    '### foo_bar_ baz',
+    '### foo _bar_baz',
+    '### `unmatched tick and _italic_',
+    '### (`code_span`) and [`link_code`](https://example.com)',
+    '### _`code_in_em`_ and a_`code`_b'
+  ].join('\n');
+
+  const headings = DO.parseHeadings(md);
+  assert.deepEqual(headings.map(h => h.text), [
+    '日本語_foo_bar_日本語',
+    'API_v2_概要',
+    'code_with_underscores 解説',
+    'snake_case_heading',
+    'foo__bar__baz',
+    'a*b*c と x~~y~~z',
+    '`foo_bar` と code `with` _ticks_',
+    '_foo_ と *bar*',
+    'italic and bold',
+    'あいう斜体えお と あいう太字えお',
+    '日本語(補足)日本語 と あいう太字と斜体の混在えお',
+    'foo_bar',
+    'foo_bar_ baz',
+    'foo _bar_baz',
+    '`unmatched tick and italic',
+    '(code_span) and link_code',
+    'code_in_em and a_code_b'
+  ]);
+  assert.deepEqual(headings.map(h => h.slug), [
+    '日本語_foo_bar_日本語',
+    'api_v2_概要',
+    'code_with_underscores-解説',
+    'snake_case_heading',
+    'foo__bar__baz',
+    'abc-と-xyz',
+    'foo_bar-と-code-with-_ticks_',
+    '_foo_-と-bar',
+    'italic-and-bold',
+    'あいう斜体えお-と-あいう太字えお',
+    '日本語補足日本語-と-あいう太字と斜体の混在えお',
+    'foo_bar',
+    'foo_bar_-baz',
+    'foo-_bar_baz',
+    'unmatched-tick-and-italic',
+    'code_span-and-link_code',
+    'code_in_em-and-a_code_b'
+  ]);
+  // Code spans preserve literal backslashes and CommonMark single-space padding stripping
+  assert.equal(DO.stripInlineMarkdown('`a\\_b`'), 'a\\_b');
+  assert.equal(DO.stripInlineMarkdown('`` `a_b` ``'), '`a_b`');
+  assert.equal(DO.stripInlineMarkdown('_ a _'), '_ a _');
+}
+
+console.log('PASS: doc_outline_test (ATX, Setext, fences, HTML comments, duplicate slugs, Unicode/CRLF, active lookup, code spans & underscores)');

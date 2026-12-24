@@ -450,6 +450,7 @@ class MockDocument {
   assert.strictEqual(DO.createSlugger, PM.createSlugger, 'DocOutline and PreviewMarkdown must share createSlugger');
   const md = newMd();
   PM.installHeadingAnchorRules(md);
+  PM.installCjkEmphasisRules(md);
 
   const src = [
     '# Architecture Overview',
@@ -462,19 +463,64 @@ class MockDocument {
     '',
     '## 日本語の見出し',
     '',
-    '## <script>alert(1)</script>'
+    '## <script>alert(1)</script>',
+    '',
+    '## 日本語_foo_bar_日本語',
+    '',
+    '## API_v2_概要',
+    '',
+    '## `code_with_underscores` 解説',
+    '',
+    '## snake_case_heading',
+    '',
+    '## foo__bar__baz',
+    '',
+    '## `a*b*c` と `x~~y~~z`',
+    '',
+    '## `` `foo_bar` `` と ``code `with` _ticks_``',
+    '',
+    '## \\_foo\\_ と \\*bar\\*',
+    '',
+    '## _italic_ and __bold__',
+    '',
+    '## あいう_斜体_えお',
+    '',
+    '## `unmatched tick and _italic_'
   ].join('\n');
 
   const html = md.render(src);
-  const idMatches = [...html.matchAll(/<h[1-6]\s+id="([^"]+)">/g)].map(m => m[1]);
-  const outlineSlugs = DO.parseHeadings(src).map(h => h.slug);
+  const headingMatches = [...html.matchAll(/<h[1-6]\s+id="([^"]+)">([\s\S]*?)<\/h[1-6]>/g)];
+  const idMatches = headingMatches.map(m => m[1]);
+  const plainMatches = headingMatches.map(m =>
+    m[2]
+      .replace(/<[^>]+>/g, '')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&amp;/g, '&')
+  );
+  const outlineHeadings = DO.parseHeadings(src);
+  const outlineSlugs = outlineHeadings.map(h => h.slug);
+  const outlineTexts = outlineHeadings.map(h => h.text);
 
   assert.deepStrictEqual(idMatches, outlineSlugs, 'Rendered heading IDs must match doc_outline.js slugs exactly');
+  assert.deepStrictEqual(plainMatches, outlineTexts, 'Rendered heading display text must match doc_outline.js text exactly');
   assert.strictEqual(idMatches[0], 'architecture-overview');
   assert.strictEqual(idMatches[1], 'preview-pipeline');
   assert.strictEqual(idMatches[2], 'duplicate-section');
   assert.strictEqual(idMatches[3], 'duplicate-section-1');
   assert.strictEqual(idMatches[4], '日本語の見出し');
+  assert.strictEqual(idMatches[6], '日本語_foo_bar_日本語');
+  assert.strictEqual(idMatches[7], 'api_v2_概要');
+  assert.strictEqual(idMatches[8], 'code_with_underscores-解説');
+  assert.strictEqual(idMatches[9], 'snake_case_heading');
+  assert.strictEqual(idMatches[10], 'foo__bar__baz');
+  assert.strictEqual(idMatches[11], 'abc-と-xyz');
+  assert.strictEqual(idMatches[12], 'foo_bar-と-code-with-_ticks_');
+  assert.strictEqual(idMatches[13], '_foo_-と-bar');
+  assert.strictEqual(idMatches[14], 'italic-and-bold');
+  assert.strictEqual(idMatches[15], 'あいう斜体えお');
+  assert.strictEqual(idMatches[16], 'unmatched-tick-and-italic');
   // XSS safety: html: false must escape raw script tag
   assert.ok(!html.includes('<script>alert(1)</script>'), 'Raw script tag must remain escaped');
 })();
@@ -516,8 +562,46 @@ class MockDocument {
   assert.strictEqual(md.renderInline('English**(補足)**日本語'), 'English<strong>(補足)</strong>日本語');
   assert.strictEqual(md.renderInline('日本語**(補足)**English'), '日本語<strong>(補足)</strong>English');
   assert.strictEqual(md.renderInline('English**“重要”**English'), 'English<strong>“重要”</strong>English');
-  // Pure ASCII punctuation span keeps stock CommonMark behavior
+  assert.strictEqual(md.renderInline('React**(v19)**で導入された'), 'React<strong>(v19)</strong>で導入された');
+  assert.strictEqual(md.renderInline('日本語**(v19)**English'), '日本語<strong>(v19)</strong>English');
+  assert.strictEqual(md.renderInline('Python~~(v2)~~は非推奨'), 'Python<s>(v2)</s>は非推奨');
+  assert.strictEqual(md.renderInline('日本語~~(v2)~~English'), '日本語<s>(v2)</s>English');
+  assert.strictEqual(md.renderInline('React*(v19)*で導入された'), 'React<em>(v19)</em>で導入された');
+  assert.strictEqual(md.renderInline('日本語*(v19)*English'), '日本語<em>(v19)</em>English');
+  assert.strictEqual(md.renderInline('日本語__(v19)__日本語'), '日本語<strong>(v19)</strong>日本語');
+  assert.strictEqual(md.renderInline('日本語_(v19)_日本語'), '日本語<em>(v19)</em>日本語');
+  assert.strictEqual(md.renderInline('English**(補足)(v19)**English'), 'English<strong>(補足)(v19)</strong>English');
+  assert.strictEqual(md.renderInline('React**(v19 `code` \\*)**で導入された'), 'React<strong>(v19 <code>code</code> *)</strong>で導入された');
+  // Multi-character punctuation runs adjacent to CJK text
+  assert.strictEqual(md.renderInline('English**……日本語**English'), 'English<strong>……日本語</strong>English');
+  assert.strictEqual(md.renderInline('English**日本語……**English'), 'English<strong>日本語……</strong>English');
+  assert.strictEqual(md.renderInline('English**——日本語——**English'), 'English<strong>——日本語——</strong>English');
+  assert.strictEqual(md.renderInline('English**日本語!?**English'), 'English<strong>日本語!?</strong>English');
+  assert.strictEqual(md.renderInline('English**((補足))**English'), 'English<strong>((補足))</strong>English');
+  assert.strictEqual(md.renderInline('English**((v19))**日本語'), 'English<strong>((v19))</strong>日本語');
+  assert.strictEqual(md.renderInline('日本語……**(v19)**English'), '日本語……<strong>(v19)</strong>English');
+  assert.strictEqual(md.renderInline('English**(v19)**……日本語'), 'English<strong>(v19)</strong>……日本語');
+  // Non-BMP (astral) CJK code points (Extensions B–I and Compatibility Ideographs Supplement)
+  assert.strictEqual(md.renderInline('𠮟**(補足)**𠮟'), '𠮟<strong>(補足)</strong>𠮟');
+  assert.strictEqual(md.renderInline('English**(𠮟)**English'), 'English<strong>(𠮟)</strong>English');
+  assert.strictEqual(md.renderInline('𠮟**(v19)**English'), '𠮟<strong>(v19)</strong>English');
+  assert.strictEqual(md.renderInline('English**(v19)**𠮟'), 'English<strong>(v19)</strong>𠮟');
+  assert.strictEqual(md.renderInline('𠮟~~(v2)~~𠮟'), '𠮟<s>(v2)</s>𠮟');
+  assert.strictEqual(md.renderInline('𠮟_(補足)_𠮟'), '𠮟<em>(補足)</em>𠮟');
+  assert.strictEqual(md.renderInline('English**(𰀀)**English'), 'English<strong>(𰀀)</strong>English');
+  assert.strictEqual(md.renderInline('English**(丽)**English'), 'English<strong>(丽)</strong>English');
+  // Lone surrogates at string boundaries must not throw or hang
+  assert.strictEqual(md.renderInline('\uD800*(a)*\uDC00'), '\uD800*(a)*\uDC00');
+  assert.strictEqual(md.renderInline('\uDC00*(a)*\uD800'), '\uDC00*(a)*\uD800');
+  // Pure ASCII punctuation span keeps stock CommonMark behavior even with CJK text in same paragraph
   assert.strictEqual(md.renderInline('foo*(bar)*baz'), 'foo*(bar)*baz');
+  assert.strictEqual(md.renderInline('foo*(bar)*baz あいう**太字**えお'), 'foo*(bar)*baz あいう<strong>太字</strong>えお');
+  assert.strictEqual(md.renderInline('foo**(bar)**baz あいう*斜体*えお'), 'foo**(bar)**baz あいう<em>斜体</em>えお');
+  assert.strictEqual(md.renderInline('foo*(bar)*baz あいう*斜体*えお'), 'foo*(bar)<em>baz あいう</em>斜体*えお');
+  assert.strictEqual(md.renderInline('foo**(bar)**baz あいう**太字**えお'), 'foo**(bar)<strong>baz あいう</strong>太字**えお');
+  assert.strictEqual(md.renderInline('あいう*斜体*えお foo*(bar)*baz'), 'あいう<em>斜体</em>えお foo*(bar)*baz');
+  assert.strictEqual(md.renderInline('React_(v19)_で導入された'), 'React_(v19)_で導入された');
+  assert.strictEqual(md.renderInline('日本語_(v19)_English'), '日本語_(v19)_English');
 
   // Asymmetric delimiter runs and closing-punctuation opener preservation
   assert.strictEqual(md.renderInline('あ**「テスト」*い'), 'あ*<em>「テスト」</em>い');
