@@ -582,6 +582,10 @@ mod tests {
             html.len()
         );
         assert!(
+            deferred_src.contains("NoteHash"),
+            "/__boot_deferred.js must contain note_hash.js"
+        );
+        assert!(
             deferred_src.contains("SykiRpcBridge"),
             "/__boot_deferred.js must contain rpc_bridge.js"
         );
@@ -590,8 +594,9 @@ mod tests {
             "/__boot_deferred.js must register extracted non-boot modules on __sykiDeferredHost"
         );
         assert!(
-            resolve_static_asset("/js/rpc_bridge.js").is_none(),
-            "/js/rpc_bridge.js must not be duplicated standalone (folded into /__boot_deferred.js)"
+            resolve_static_asset("/js/note_hash.js").is_none()
+                && resolve_static_asset("/js/rpc_bridge.js").is_none(),
+            "/js/note_hash.js and /js/rpc_bridge.js must not be duplicated standalone (folded into /__boot_deferred.js)"
         );
         assert!(
             resolve_static_asset("/js/deferred_rpc.js").is_none()
