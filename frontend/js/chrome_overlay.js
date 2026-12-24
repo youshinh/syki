@@ -651,6 +651,10 @@
   const TOP_SAFE_MARGIN = 8;
   const LIVE_TOP_PROP = '--ov-live-top';
   const LIVE_BOTTOM_PROP = '--ov-live-bottom';
+  const MODAL_DIALOG_ALL_SELECTOR = '.modal-backdrop, [data-a11y-dialog="true"]';
+  const MODAL_DIALOG_OPEN_SELECTOR = '.modal-backdrop:not(.hidden), [data-a11y-dialog="true"]:not(.hidden)';
+  const MODAL_TOAST_TOP = 12;
+  const MODAL_TOAST_GAP = 8;
 
   function isElVisible(el, win) {
     if (!el) return false;
@@ -732,13 +736,141 @@
     const ResizeObs = o.ResizeObserver !== undefined
       ? o.ResizeObserver
       : (win && typeof win.ResizeObserver === 'function' ? win.ResizeObserver : (typeof ResizeObserver === 'function' ? ResizeObserver : null));
+    const MutationObs = o.MutationObserver !== undefined
+      ? o.MutationObserver
+      : (win && typeof win.MutationObserver === 'function' ? win.MutationObserver : (typeof MutationObserver === 'function' ? MutationObserver : null));
 
     const entries = new Map();
     let started = false;
     let resizeObserver = null;
     let observedBar = null;
+    let modalClassObserver = null;
+    let modalBodyObserver = null;
+    let observedModals = new WeakSet();
+    let clearedBackdrops = new Set();
     let lastLiveBottom = null;
     let recalculating = false;
+
+    function isDialogNode(node) {
+      if (!node || (node.nodeType !== undefined && node.nodeType !== 1)) return false;
+      if (node.classList && typeof node.classList.contains === 'function' && node.classList.contains('modal-backdrop')) return true;
+      if (typeof node.getAttribute === 'function' && node.getAttribute('data-a11y-dialog') === 'true') return true;
+      return false;
+    }
+
+    function getOpenModals() {
+      if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+      let list;
+      try {
+        list = doc.querySelectorAll(MODAL_DIALOG_OPEN_SELECTOR);
+      } catch (e) {
+        return [];
+      }
+      if (!list || !list.length) return [];
+      const open = [];
+      for (let i = 0; i < list.length; i++) {
+        const el = list[i];
+        if (!isElVisible(el, win)) continue;
+        if (typeof el.closest === 'function' && el.closest('.hidden')) continue;
+        open.push(el);
+      }
+      return open;
+    }
+
+    function clearBackdropClearances(keepSet) {
+      clearedBackdrops.forEach((backdrop) => {
+        if (keepSet && keepSet.has(backdrop)) return;
+        if (typeof backdrop.removeAttribute === 'function') {
+          backdrop.removeAttribute('data-toast-clearance');
+        }
+        if (backdrop.style) {
+          backdrop.style.paddingTop = '';
+        }
+        clearedBackdrops.delete(backdrop);
+      });
+    }
+
+    function observeModalEl(el) {
+      if (!modalClassObserver || !el || !isDialogNode(el) || observedModals.has(el)) return;
+      try {
+        modalClassObserver.observe(el, { attributes: true, attributeFilter: ['class'] });
+        observedModals.add(el);
+      } catch (e) { /* ignore mock DOM */ }
+    }
+
+    function attachModalObservers() {
+      if (!MutationObs || !doc) return;
+      if (!modalClassObserver) {
+        try {
+          modalClassObserver = new MutationObs(() => {
+            recalculate();
+          });
+        } catch (e) {
+          modalClassObserver = null;
+        }
+      }
+      if (modalClassObserver && typeof doc.querySelectorAll === 'function') {
+        let allDialogs;
+        try {
+          allDialogs = doc.querySelectorAll(MODAL_DIALOG_ALL_SELECTOR);
+        } catch (e) {
+          allDialogs = null;
+        }
+        if (allDialogs && allDialogs.length) {
+          for (let i = 0; i < allDialogs.length; i++) {
+            observeModalEl(allDialogs[i]);
+          }
+        }
+      }
+      if (!modalBodyObserver) {
+        const appRoot = typeof doc.getElementById === 'function' ? doc.getElementById('app') : null;
+        const containers = [];
+        if (doc.body) containers.push(doc.body);
+        if (appRoot && appRoot !== doc.body) containers.push(appRoot);
+        if (containers.length) {
+          try {
+            modalBodyObserver = new MutationObs((mutations) => {
+              let shouldRecalc = false;
+              for (let i = 0; i < mutations.length; i++) {
+                const m = mutations[i];
+                if (m && m.addedNodes && m.addedNodes.length) {
+                  for (let j = 0; j < m.addedNodes.length; j++) {
+                    const node = m.addedNodes[j];
+                    if (isDialogNode(node)) {
+                      observeModalEl(node);
+                      if (isElVisible(node, win)) shouldRecalc = true;
+                    } else if (node && typeof node.querySelectorAll === 'function') {
+                      let nested;
+                      try { nested = node.querySelectorAll(MODAL_DIALOG_ALL_SELECTOR); } catch (e) { nested = null; }
+                      if (nested && nested.length) {
+                        for (let k = 0; k < nested.length; k++) {
+                          observeModalEl(nested[k]);
+                          if (isElVisible(nested[k], win)) shouldRecalc = true;
+                        }
+                      }
+                    }
+                  }
+                }
+                if (m && m.removedNodes && m.removedNodes.length) {
+                  for (let j = 0; j < m.removedNodes.length; j++) {
+                    const node = m.removedNodes[j];
+                    if (isDialogNode(node) || clearedBackdrops.has(node)) {
+                      shouldRecalc = true;
+                    }
+                  }
+                }
+              }
+              if (shouldRecalc) recalculate();
+            });
+            for (let i = 0; i < containers.length; i++) {
+              modalBodyObserver.observe(containers[i], { childList: true });
+            }
+          } catch (e) {
+            modalBodyObserver = null;
+          }
+        }
+      }
+    }
 
     function statusBarEl() {
       if (o.footer) return o.footer;
@@ -799,11 +931,13 @@
     function start() {
       if (started) {
         attachStatusBarObserver();
+        attachModalObservers();
         measureStatusBar();
         return;
       }
       started = true;
       attachStatusBarObserver();
+      attachModalObservers();
       measureStatusBar();
       if (win && typeof win.addEventListener === 'function') {
         win.addEventListener('resize', onViewportResize, { passive: true });
@@ -818,6 +952,16 @@
         resizeObserver = null;
       }
       observedBar = null;
+      if (modalClassObserver) {
+        try { modalClassObserver.disconnect(); } catch (e) { /* ignore */ }
+        modalClassObserver = null;
+      }
+      if (modalBodyObserver) {
+        try { modalBodyObserver.disconnect(); } catch (e) { /* ignore */ }
+        modalBodyObserver = null;
+      }
+      observedModals = new WeakSet();
+      clearBackdropClearances(null);
       if (win && typeof win.removeEventListener === 'function') {
         win.removeEventListener('resize', onViewportResize);
       }
@@ -927,6 +1071,13 @@
         if (cliActive) placedRects.push(cliActive.rect);
 
         // Pre-measure rescue pill & toast height so tall right-column popovers leave room when both are open.
+        const openModals = getOpenModals();
+        const hasOpenModal = openModals.length > 0;
+        if (started && hasOpenModal) {
+          for (let i = 0; i < openModals.length; i++) {
+            observeModalEl(openModals[i]);
+          }
+        }
         const rescueEl = resolveEl(entries.get('voice-rescue-pill')) || getDomEl('voice-rescue-pill', '.voice-rescue-pill');
         const rescueVisible = isElVisible(rescueEl, win);
         const rescueRect0 = rescueVisible ? rectOf(rescueEl) : null;
@@ -959,7 +1110,7 @@
           if (rescueRect0 && rescueRect0.height > 0 && rectsIntersectX(r0, rescueRect0)) {
             reserveAbove += Math.round(rescueRect0.height) + OVERLAY_GAP;
           }
-          if (toastRect0 && toastRect0.height > 0 && rectsIntersectX(r0, toastRect0)) {
+          if (!hasOpenModal && toastRect0 && toastRect0.height > 0 && rectsIntersectX(r0, toastRect0)) {
             reserveAbove += Math.round(toastRect0.height) + TOAST_GAP;
           }
           if (pid === 'running-tasks-panel' || pid === 'status-ai-pop') {
@@ -1002,10 +1153,60 @@
         }
 
         // 5. Priority 40 #floating-toast
-        if (toastVisible && toastEl) {
-          const defaultToastBottom = liveBottom + 12;
-          applyVerticalOffset(toastEl, placedRects, defaultToastBottom, TOAST_GAP, vh, topSafe, true);
+        const nextCleared = new Set();
+        if (hasOpenModal) {
+          if (toastEl) {
+            if (typeof toastEl.setAttribute === 'function') {
+              toastEl.setAttribute('data-modal-anchor', 'top');
+            }
+            if (toastEl.style) {
+              toastEl.style.bottom = '';
+            }
+          }
+          if (toastVisible && toastEl) {
+            const toastRect = rectOf(toastEl) || toastRect0;
+            const toastHeight = toastRect && toastRect.height > 0 ? Math.ceil(toastRect.height) : 0;
+            const neededTop = toastHeight > 0 ? (MODAL_TOAST_TOP + toastHeight + MODAL_TOAST_GAP) : 0;
+            if (neededTop > 0) {
+              for (let i = 0; i < openModals.length; i++) {
+                const modal = openModals[i];
+                if (!modal || !modal.classList || typeof modal.classList.contains !== 'function' || !modal.classList.contains('modal-backdrop')) {
+                  continue;
+                }
+                const card = typeof modal.querySelector === 'function' ? modal.querySelector('.modal-card') : null;
+                const cardRect = card ? rectOf(card) : null;
+                if (!cardRect || !(cardRect.height > 0)) continue;
+                if (!rectsIntersectX(toastRect, cardRect)) continue;
+                const alreadyCleared = typeof modal.getAttribute === 'function' && modal.getAttribute('data-toast-clearance') === 'top';
+                const naturalTop = vh > 0 ? Math.floor((vh - cardRect.height) / 2) : cardRect.top;
+                const wouldIntersect = alreadyCleared
+                  ? (naturalTop < neededTop || cardRect.top < neededTop)
+                  : (cardRect.top < neededTop);
+                if (wouldIntersect) {
+                  if (typeof modal.setAttribute === 'function') {
+                    modal.setAttribute('data-toast-clearance', 'top');
+                  }
+                  if (modal.style) {
+                    modal.style.paddingTop = neededTop + 'px';
+                  }
+                  clearedBackdrops.add(modal);
+                  nextCleared.add(modal);
+                }
+              }
+            }
+          }
+        } else {
+          if (toastEl && typeof toastEl.removeAttribute === 'function') {
+            toastEl.removeAttribute('data-modal-anchor');
+          }
+          if (toastVisible && toastEl) {
+            const defaultToastBottom = liveBottom + 12;
+            applyVerticalOffset(toastEl, placedRects, defaultToastBottom, TOAST_GAP, vh, topSafe, true);
+          } else if (toastEl && toastEl.style) {
+            toastEl.style.bottom = '';
+          }
         }
+        clearBackdropClearances(nextCleared);
       } finally {
         recalculating = false;
       }
@@ -1024,6 +1225,7 @@
       const liveBottom = measureStatusBar();
       const el = toastEl || resolveEl(entries.get('floating-toast')) || getDomEl('floating-toast');
       if (!el || !isElVisible(el, win)) return null;
+      if (getOpenModals().length > 0) return null;
       const vh = viewportHeightOf(win, doc);
       const topSafe = headerHeight() + TOP_SAFE_MARGIN;
       const obstacles = [];
