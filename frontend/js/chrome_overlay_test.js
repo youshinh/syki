@@ -818,6 +818,7 @@ console.log('PASS: Zen mode keeps the bars away whatever the mouse does, with or
 function makeLayoutEl(id, rect, hidden) {
   const classes = new Set(hidden ? ['hidden'] : []);
   const props = new Map();
+  const attrs = new Map();
   let curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, rect || {});
   const el = {
     id,
@@ -825,11 +826,16 @@ function makeLayoutEl(id, rect, hidden) {
     style: {
       bottom: '',
       maxHeight: '',
+      paddingTop: '',
       display: '',
       setProperty(k, v) { props.set(k, v); },
       getPropertyValue(k) { return props.get(k) || ''; }
     },
     classList: createMockClassList(classes),
+    setAttribute(k, v) { attrs.set(k, String(v)); },
+    getAttribute(k) { return attrs.has(k) ? attrs.get(k) : null; },
+    hasAttribute(k) { return attrs.has(k); },
+    removeAttribute(k) { attrs.delete(k); },
     getBoundingClientRect() { return curRect; },
     setRect(r) { curRect = Object.assign({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }, r); }
   };
@@ -1105,7 +1111,122 @@ function makeLayoutEl(id, rect, hidden) {
   console.log('PASS: zoom-popover and encoding-popover coordinate with bottomLayout, toast offsets, and auto-hide/Zen status bar pins.');
 }
 
-// 5. Compact viewports (960x640, 800x500, 640x480): body.tabs-top topSafe clearance, clamp-aware stacking above bottom-docked bars, and #status-ai-pop maxHeight reset on hide
+// 5. Modal-aware top anchoring, top safe clearance on short viewports, computeFloatingToastBottom consistency, and MutationObserver transitions
+{
+  const statusBar = makeLayoutEl('status-bar', { left: 0, right: 800, top: 576, bottom: 600, width: 800, height: 24 }, false);
+  const header = makeLayoutEl('header', { left: 0, right: 800, top: 0, bottom: 38, width: 800, height: 38 }, false);
+  const inlineBar = makeLayoutEl('inline-prompt-bar', { left: 120, right: 680, top: 500, bottom: 568, width: 560, height: 68 }, false);
+  inlineBar.classList.add('panel-dock-bottom');
+  const toast = makeLayoutEl('floating-toast', { left: 260, right: 540, top: 446, bottom: 490, width: 280, height: 44 }, false);
+
+  const settingsCard = makeLayoutEl('settings-card', { left: 120, right: 680, top: 36, bottom: 564, width: 560, height: 528 }, false);
+  settingsCard.classList.add('modal-card');
+  const settingsModal = makeLayoutEl('settings-modal', { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 }, true);
+  settingsModal.classList.add('modal-backdrop');
+  settingsModal.querySelector = (sel) => (sel === '.modal-card' ? settingsCard : null);
+
+  const shortCard = makeLayoutEl('confirm-card', { left: 210, right: 590, top: 200, bottom: 400, width: 380, height: 200 }, false);
+  shortCard.classList.add('modal-card');
+  const confirmModal = makeLayoutEl('confirm-modal', { left: 0, right: 800, top: 0, bottom: 600, width: 800, height: 600 }, true);
+  confirmModal.classList.add('modal-backdrop');
+  confirmModal.querySelector = (sel) => (sel === '.modal-card' ? shortCard : null);
+
+  const a11yDialog = makeLayoutEl('mermaid-overlay', { left: 40, right: 760, top: 40, bottom: 560, width: 720, height: 520 }, true);
+  a11yDialog.setAttribute('data-a11y-dialog', 'true');
+
+  const allDialogs = [settingsModal, confirmModal, a11yDialog];
+  const observers = [];
+  class FakeMO {
+    constructor(cb) {
+      this.cb = cb;
+      this.targets = [];
+      this.disconnected = false;
+      observers.push(this);
+    }
+    observe(target, cfg) { this.targets.push({ target, cfg }); }
+    disconnect() { this.disconnected = true; }
+  }
+
+  const body = { id: 'body' };
+  const win = { innerWidth: 800, innerHeight: 600, addEventListener() {}, removeEventListener() {} };
+  const doc = {
+    body,
+    documentElement: { style: { setProperty() {} } },
+    getElementById(id) {
+      return ({ 'status-bar': statusBar, header, 'inline-prompt-bar': inlineBar, 'floating-toast': toast })[id] || null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes(':not(.hidden)')) {
+        return allDialogs.filter((d) => !d.classList.contains('hidden'));
+      }
+      if (sel.includes('.modal-backdrop')) {
+        return allDialogs;
+      }
+      return [];
+    }
+  };
+
+  const bl = CO.createBottomLayout({ doc, win, ResizeObserver: null, MutationObserver: FakeMO });
+  bl.start();
+  assert.strictEqual(observers.length, 2, 'start() attaches dialog class observer and body childList observer');
+
+  // No modal open: toast stacks above bottom-docked inlineBar (600 - 500 + 10 = 110px)
+  bl.recalculate();
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), null, 'no top anchor when no modal is open');
+  assert.strictEqual(toast.style.bottom, '110px', 'toast stacks above docked bar when no modal is open');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), 110, 'computeFloatingToastBottom matches bottom stacking');
+
+  // Opening #settings-modal while toast is already visible triggers MutationObserver -> immediate top anchor + top clearance
+  settingsModal.classList.remove('hidden');
+  observers[0].cb([{ target: settingsModal, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'open .modal-backdrop switches toast to top anchor immediately');
+  assert.strictEqual(toast.style.bottom, '', 'top-anchored toast clears inline bottom override');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), null, 'computeFloatingToastBottom returns null while modal is open');
+  // neededTop = 12 (top) + 44 (height) + 8 (gap) = 64px > settingsCard.top (36px)
+  assert.strictEqual(settingsModal.getAttribute('data-toast-clearance'), 'top', 'tall modal card receives top clearance on 800x600');
+  assert.strictEqual(settingsModal.style.paddingTop, '64px', 'modal backdrop reserves exact top clearance');
+
+  // Repeated recalculate after card shifts down to y=64 does not oscillate or drop clearance
+  settingsCard.setRect({ left: 120, right: 680, top: 64, bottom: 584, width: 560, height: 520 });
+  bl.recalculate();
+  assert.strictEqual(settingsModal.getAttribute('data-toast-clearance'), 'top', 'clearance stays stable after modal card shifts');
+  assert.strictEqual(settingsModal.style.paddingTop, '64px', 'paddingTop stays stable without oscillation');
+
+  // Closing #settings-modal via MutationObserver restores bottom-center stacking and clears backdrop clearance
+  settingsModal.classList.add('hidden');
+  observers[0].cb([{ target: settingsModal, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), null, 'closing modal clears data-modal-anchor');
+  assert.strictEqual(toast.style.bottom, '110px', 'closing modal restores bottom stacking above docked bar');
+  assert.strictEqual(settingsModal.getAttribute('data-toast-clearance'), null, 'closing modal clears data-toast-clearance');
+  assert.strictEqual(settingsModal.style.paddingTop, '', 'closing modal clears inline paddingTop');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), 110, 'computeFloatingToastBottom resumes numeric offset after modal closes');
+
+  // Short modal card (top=200 >= 64) still top-anchors toast without shifting the modal backdrop
+  confirmModal.classList.remove('hidden');
+  observers[0].cb([{ target: confirmModal, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'short modal still top-anchors toast');
+  assert.strictEqual(confirmModal.getAttribute('data-toast-clearance'), null, 'non-intersecting short modal needs no top clearance');
+  assert.strictEqual(confirmModal.style.paddingTop, '', 'non-intersecting short modal keeps default paddingTop');
+  confirmModal.classList.add('hidden');
+  observers[0].cb([{ target: confirmModal, attributeName: 'class' }]);
+
+  // Non-backdrop [data-a11y-dialog="true"]:not(.hidden) also switches toast to top anchor
+  a11yDialog.classList.remove('hidden');
+  observers[0].cb([{ target: a11yDialog, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), 'top', 'data-a11y-dialog="true" switches toast to top anchor');
+  assert.strictEqual(bl.computeFloatingToastBottom(toast), null, 'computeFloatingToastBottom returns null for data-a11y-dialog');
+  a11yDialog.classList.add('hidden');
+  observers[0].cb([{ target: a11yDialog, attributeName: 'class' }]);
+  assert.strictEqual(toast.getAttribute('data-modal-anchor'), null);
+
+  // stop() disconnects both modal observers
+  bl.stop();
+  assert.strictEqual(observers[0].disconnected, true, 'stop() disconnects modal class observer');
+  assert.strictEqual(observers[1].disconnected, true, 'stop() disconnects body dialog observer');
+  console.log('PASS: bottomLayout top-anchors #floating-toast above open modals, reserves safe clearance on short viewports, and reacts to modal open/close transitions.');
+}
+
+// 6. Compact viewports (960x640, 800x500, 640x480): body.tabs-top topSafe clearance, clamp-aware stacking above bottom-docked bars, and #status-ai-pop maxHeight reset on hide
 {
   const viewports = [
     { width: 960, height: 640 },
@@ -1113,7 +1234,7 @@ function makeLayoutEl(id, rect, hidden) {
     { width: 640, height: 480 }
   ];
 
-  // 5a. body.tabs-top includes visible #tab-index-left (34px) in topSafe (38 + 34 + 8 = 80px) for both recalculate() and computeFloatingToastBottom()
+  // 6a. body.tabs-top includes visible #tab-index-left (34px) in topSafe (38 + 34 + 8 = 80px) for both recalculate() and computeFloatingToastBottom()
   {
     const vh = 500;
     const vw = 800;
@@ -1164,7 +1285,7 @@ function makeLayoutEl(id, rect, hidden) {
     assert.strictEqual(tasksPanel.style.maxHeight, '424px', 'side-strip #tab-index-left is ignored when body.tabs-top is inactive');
   }
 
-  // 5b. Tall #running-tasks-panel (463px) and #status-ai-pop above bottom-docked #inline-prompt-bar (86px) and #cli-filter-bar at 960x640, 800x500, and 640x480
+  // 6b. Tall #running-tasks-panel (463px) and #status-ai-pop above bottom-docked #inline-prompt-bar (86px) and #cli-filter-bar at 960x640, 800x500, and 640x480
   for (const vp of viewports) {
     const vh = vp.height;
     const vw = vp.width;
