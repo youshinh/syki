@@ -2616,6 +2616,26 @@ fn classify_rpc_lane_routes_blocking_and_fast_methods() {
         );
     }
 
+    let disk_probe_search_methods = [
+        "ptyAvailablePresets",
+        "ptyDetectGate",
+        "ptySuggestDirs",
+        "getPiiModelStatus",
+        "getGhostStatus",
+        "getLiteStatus",
+        "getDecisionStatus",
+        "getSpeechStatus",
+        "validateWhisperModelFile",
+        "listVoiceCaches",
+    ];
+    for method in disk_probe_search_methods {
+        assert_eq!(
+            classify_rpc_lane(method),
+            RpcLane::Search,
+            "expected disk/PATH probe method {method} to classify as RpcLane::Search"
+        );
+    }
+
     let disk_write_io_methods = [
         "saveConfig",
         "saveNerveState",
@@ -2781,6 +2801,29 @@ fn fast_rpc_allowlist_is_distinct_and_excludes_all_blocking_methods() {
             classify_rpc_lane(method),
             RpcLane::Search,
             "expected search-lane method {method} to classify as RpcLane::Search"
+        );
+    }
+
+    let disk_probe_search_methods = [
+        "ptyAvailablePresets",
+        "ptyDetectGate",
+        "ptySuggestDirs",
+        "getPiiModelStatus",
+        "getGhostStatus",
+        "getLiteStatus",
+        "getDecisionStatus",
+        "getSpeechStatus",
+        "validateWhisperModelFile",
+        "listVoiceCaches",
+    ];
+    for method in disk_probe_search_methods {
+        assert!(
+            search_seen.contains(method),
+            "disk/PATH probe method {method} must appear in Search lane routes"
+        );
+        assert!(
+            !seen.contains(method),
+            "disk/PATH probe method {method} must not appear in Fast lane routes"
         );
     }
 
