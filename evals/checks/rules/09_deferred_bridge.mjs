@@ -210,6 +210,11 @@ export function checkDeferredBridgeContract(repoRoot) {
     .readdirSync(jsDir)
     .filter((f) => f.startsWith('deferred_') && f.endsWith('.js') && !f.endsWith('_test.js'))
     .sort();
+  // Also scan helper modules that receive H.state (`S`) directly from deferred_*.js.
+  const bridgeConsumerFiles = [...deferredFiles];
+  if (fs.existsSync(path.join(jsDir, 'settings_modal.js'))) {
+    bridgeConsumerFiles.push('settings_modal.js');
+  }
   if (deferredFiles.length === 0) {
     return { ok: false, status: 'fail', detail: 'no frontend/js/deferred_*.js modules found' };
   }
@@ -232,7 +237,7 @@ export function checkDeferredBridgeContract(repoRoot) {
   let anyDynamicStateRead = false;
   let anyDynamicStateWrite = false;
 
-  for (const file of deferredFiles) {
+  for (const file of bridgeConsumerFiles) {
     const raw = fs.readFileSync(path.join(jsDir, file), 'utf8');
     const src = stripJsCommentsPreserveLines(raw);
 
