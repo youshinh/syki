@@ -5,7 +5,7 @@
   function initDeferredLlmBars(H) {
     const S = H.state;
     const {
-      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, floatingBarCoordinator, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel
+      LLM_REQUEST_TIMEOUT_MS, btnAgentSide, editorEl, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS, t, assetExtForMime, genReqId, reopenCliFilterAfterError, loadScript, ensureFeature, ensureModalHydrated, syncTabContent, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel, holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, createTab, selectTab, selectSecondaryTab, getTab, getActiveEditor, getActiveTab, getActivePaneTarget, renderTabs, updateLineNumbers, updateStatusBar, openPreviewToSide, closeSecondaryPane, ensureAgentController, openAgentPane, updateSecondaryPane, updateSecondaryLineNumbers, unwrapFencedHtmlDocument, renderPreview, renderSecondaryPreview, clearGhostText, getTabText, convertBlobToBase64, armAutoSave, refreshStatusAI, setPredictStatus, showMessage, goErr, onEditorInput, dockPanelBar, editorForTab, isImeComposingKey, generateImageFromMermaid, closeFindBar, mirrorEditorText, copyTextToClipboard, ensureSearchWorkbench, checkDiagramModelInstalled, refreshLiteLocalUi, syncInlineDiagramToggleUi, syncInlinePromptDiagramState, bindInlineDiagramListeners, refreshDiagramLocalUi, openSettings, syncPiiMaskSettingsUi, savePersistentConfig, getTabIdForEditor, getNoteDir, queryDecisionModel
     } = H;
 
 
@@ -873,36 +873,34 @@
     }
   }
 
-  function cancelLlmTask(reqId, opts) {
+  function cancelPendingLlmRequest(reqId, guardProp, getReplacement, opts) {
     const info = S.pendingLLMRequests.get(reqId);
-    if (!info || !info.isTask) return false;
+    if (!info || !info[guardProp]) return false;
     S.pendingLLMRequests.delete(reqId);
     clearPendingLLMTimer(reqId);
     updateLLMIndicator();
 
+    if (typeof window !== 'undefined' && window && window.backend && typeof window.backend.cancelLLMRequest === 'function') {
+      try {
+        Promise.resolve(window.backend.cancelLLMRequest(reqId)).catch(() => {});
+      } catch (_) {}
+    }
+
     const text = getTabText(info.tabId);
     if (text !== null && text.indexOf(info.anchorId) !== -1) {
-      applyAnchorReplacement(info.tabId, info.anchorId, info.cancelReplacement || '', info.baseline, { transient: true });
+      applyAnchorReplacement(info.tabId, info.anchorId, getReplacement(info), info.baseline, { transient: true });
     }
     finishLlmTask(reqId, info, 'canceled');
     if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
     return true;
   }
 
-  function cancelRewriteRequest(reqId, opts) {
-    const info = S.pendingLLMRequests.get(reqId);
-    if (!info || !info.isRewrite) return false;
-    S.pendingLLMRequests.delete(reqId);
-    clearPendingLLMTimer(reqId);
-    updateLLMIndicator();
+  function cancelLlmTask(reqId, opts) {
+    return cancelPendingLlmRequest(reqId, 'isTask', (info) => info.cancelReplacement || '', opts);
+  }
 
-    const text = getTabText(info.tabId);
-    if (text !== null && text.indexOf(info.anchorId) !== -1) {
-      applyAnchorReplacement(info.tabId, info.anchorId, info.originalText, info.baseline, { transient: true });
-    }
-    finishLlmTask(reqId, info, 'canceled');
-    if (!(opts && opts.silent)) showMessage(t('llmTaskCanceled'), 2500);
-    return true;
+  function cancelRewriteRequest(reqId, opts) {
+    return cancelPendingLlmRequest(reqId, 'isRewrite', (info) => info.originalText, opts);
   }
 
   function visionTargetLabel() {
@@ -956,6 +954,16 @@
     }
   }
 
+  function insertTransientLlmAnchor(editor, curTab, start, end, text) {
+    editor.setSelectionRange(start, end);
+    insertTextWithUndo(text, editor, { transient: true });
+    curTab.content = editor.value;
+    curTab.isDirty = true;
+    renderTabs();
+    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
+    updateStatusBar();
+  }
+
   async function triggerClipboardImageOCR(imageFileOrBlob, targetEditor) {
     const target = targetEditor
       ? { editor: targetEditor, tab: getTab(getTabIdForEditor(targetEditor)) }
@@ -981,14 +989,8 @@
     const anchorId = `[${uniqueAnchorLabel(curTab.id, t('ocrTranscribingAnchor', { target: visionTargetLabel() }))}]`;
 
     const insertPos = editor.selectionEnd;
-    editor.setSelectionRange(insertPos, insertPos);
     const insertion = `\n\n${anchorId}\n\n`;
-    insertTextWithUndo(insertion, editor, { transient: true });
-    curTab.content = editor.value;
-    curTab.isDirty = true;
-    renderTabs();
-    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-    updateStatusBar();
+    insertTransientLlmAnchor(editor, curTab, insertPos, insertPos, insertion);
 
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
@@ -3103,13 +3105,7 @@
       const baseline = { content: editor.value, dirty: !!curTab.isDirty };
       const preRewriteTitle = (curTab.isAutoTitle && !curTab.path && window.NoteTitle ? window.NoteTitle.deriveTitle(baseline.content) : '') || curTab.title || 'untitled';
 
-      editor.setSelectionRange(span.start, span.end);
-      insertTextWithUndo(anchorId, editor, { transient: true });
-      curTab.content = editor.value;
-      curTab.isDirty = true;
-      renderTabs();
-      if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-      updateStatusBar();
+      insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
 
       let landedRewriteText = null;
       const isRoutedEditNote = !!(routedIntentMeta && routedIntentMeta.route === 'edit_note');
@@ -3377,13 +3373,7 @@
     if (holdsWaitingAnchor(curTab.id, originalText)) { showMessage(t('rewriteOverWaiting'), 5000); return; }
     const baseline = { content: editor.value, dirty: !!curTab.isDirty };
 
-    editor.setSelectionRange(span.start, span.end);
-    insertTextWithUndo(anchorId, editor, { transient: true });
-    curTab.content = editor.value;
-    curTab.isDirty = true;
-    renderTabs();
-    if (editor === S.editorSecondary) updateSecondaryLineNumbers(); else updateLineNumbers();
-    updateStatusBar();
+    insertTransientLlmAnchor(editor, curTab, span.start, span.end, anchorId);
 
     registerPendingLLMRequest(reqId, {
       tabId: curTab.id,
@@ -3582,33 +3572,31 @@
   bindAiChoiceButtons();
 
   const CLI_PRESET_SNIPPETS = [
-    { value: 'sort', label: '行を昇順ソート (Sort ascending)' },
-    { value: 'sort -r', label: '行を降順ソート (Sort descending)' },
-    { value: 'sort -u', label: '重複行を排除してソート (Sort unique)' },
-    { value: 'uniq', label: '連続する重複行を排除 (Remove repeated adjacent lines)' },
-    { value: 'jq .', label: 'JSON整形・インデント (Pretty-print JSON)' },
-    { value: 'jq -c .', label: 'JSONを1行に圧縮 (Minify JSON)' },
-    { value: 'tr a-z A-Z', label: '大文字に変換 (Convert to uppercase)' },
-    { value: 'tr A-Z a-z', label: '小文字に変換 (Convert to lowercase)' },
-    { value: 'wc -l', label: '行数をカウント (Count lines)' },
-    { value: 'wc -w', label: '単語数をカウント (Count words)' },
-    { value: 'base64 -d', label: 'Base64デコード (Decode base64)' },
-    { value: 'base64', label: 'Base64エンコード (Encode base64)' },
-    { value: 'npx prettier --parser markdown', label: 'Markdown整形 (Prettier format)' },
-    { value: 'duckdb -box', label: 'SQL実行: DuckDB 表形式 (DuckDB query)' },
-    { value: 'sqlite3 -header -column', label: 'SQL実行: SQLite 表形式 (SQLite query)' },
-    { value: 'psql -f -', label: 'SQL実行: PostgreSQL (psql execute stdin)' },
-    { value: 'mysql -t', label: 'SQL実行: MySQL 表形式 (MySQL execute stdin)' }
+    { value: 'sort', labelKey: 'cliPresetSortAsc' },
+    { value: 'sort -r', labelKey: 'cliPresetSortDesc' },
+    { value: 'sort -u', labelKey: 'cliPresetSortUnique' },
+    { value: 'uniq', labelKey: 'cliPresetUniq' },
+    { value: 'jq .', labelKey: 'cliPresetJqPretty' },
+    { value: 'jq -c .', labelKey: 'cliPresetJqMinify' },
+    { value: 'tr a-z A-Z', labelKey: 'cliPresetUpper' },
+    { value: 'tr A-Z a-z', labelKey: 'cliPresetLower' },
+    { value: 'wc -l', labelKey: 'cliPresetCountLines' },
+    { value: 'wc -w', labelKey: 'cliPresetCountWords' },
+    { value: 'base64 -d', labelKey: 'cliPresetBase64Decode' },
+    { value: 'base64', labelKey: 'cliPresetBase64Encode' },
+    { value: 'npx prettier --parser markdown', labelKey: 'cliPresetPrettierMd' },
+    { value: 'duckdb -box', labelKey: 'cliPresetDuckdb' },
+    { value: 'sqlite3 -header -column', labelKey: 'cliPresetSqlite' },
+    { value: 'psql -f -', labelKey: 'cliPresetPsql' },
+    { value: 'mysql -t', labelKey: 'cliPresetMysql' }
   ];
 
-  function cliPresetLabel(label) {
-    if (((S.config.general && S.config.general.language) || 'en') === 'ja') return label;
-    const m = /\(([^()]*)\)\s*$/.exec(label);
-    return m ? m[1] : label;
+  function cliPresetLabel(preset) {
+    return t(preset.labelKey);
   }
 
   function cliPresetSnippets() {
-    return CLI_PRESET_SNIPPETS.map((p) => ({ value: p.value, label: cliPresetLabel(p.label) }));
+    return CLI_PRESET_SNIPPETS.map((p) => ({ value: p.value, label: cliPresetLabel(p) }));
   }
 
   function commandPresetItems() {
@@ -3852,8 +3840,8 @@
     if (!S.cliFilterBar.classList.contains('hidden')) {
       if ((mode === 'ai' || mode === 'cli') && wantAi !== S.isAiCliMode && !isCliFilterRunning && !isAiCliGenerating) {
         setCliMode(wantAi, true);
-        if (!wantAi) refreshCommandPresets();
       }
+      if (!S.isAiCliMode) refreshCommandPresets();
       if (S.cliFilterInput) S.cliFilterInput.focus();
       return;
     }
@@ -4215,9 +4203,6 @@
     showMessage(t('cliRunning', { cmd: cmdStr }), 4000);
 
     const openCliTab = (title, content) => { const tab = createTab(title, content); tab.isAutoTitle = false; selectTab(tab.id); };
-    const cliErrTip = () => S.config.general?.language === 'ja'
-      ? '> **ヒント**: 上部のコマンド入力バーからコマンドを修正し、`Enter` を押すと即座に再実行できます。キャンセルする場合は `Escape` を押してください。'
-      : '> **Tip**: Modify your command in the top bar and press `Enter` to re-execute immediately, or `Escape` to cancel.';
     try {
       if (!window.backend || (!window.backend.runCommandFilterAsync && !window.backend.runCommandFilter)) {
         throw new Error("CLI execution is only available in native desktop mode.");
@@ -4281,8 +4266,8 @@
 
         if (openErrorInNewTab) {
           const cleanCmdPreview = cmdStr.length > 20 ? cmdStr.substring(0, 20) + '...' : cmdStr;
-          const errContent = `# CLI Execution Error\n\n- **Command**: \`${cmdStr}\`\n- **Exit Code**: \`${res.exitCode}\`\n- **Timestamp**: ${getFormattedDateTime('header').trim()}\n\n## Standard Error / Failure Details\n\`\`\`\n${res.error || '(no error output)'}\n\`\`\`\n${res.output ? `\n## Standard Output\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}\n---\n${cliErrTip()}\n`;
-          openCliTab(`[Error] ${cleanCmdPreview}.md`, errContent);
+          const errContent = `# ${t('cliErrorTabHeading')}\n\n- **${t('cliErrorTabCommand')}**: \`${cmdStr}\`\n- **${t('cliErrorTabExitCode')}**: \`${res.exitCode}\`\n- **${t('cliErrorTabTimestamp')}**: ${getFormattedDateTime('header').trim()}\n\n## ${t('cliErrorTabStderrHeading')}\n\`\`\`\n${res.error || t('cliErrorTabNoErrorOutput')}\n\`\`\`\n${res.output ? `\n## ${t('cliErrorTabStdoutHeading')}\n\`\`\`\n${res.output}\n\`\`\`\n` : ''}\n---\n${t('cliErrorTabTip')}\n`;
+          openCliTab(t('cliErrorTabTitle', { cmd: cleanCmdPreview }), errContent);
           showMessage(t('cliErrorTabOpened'), 6000, { important: true });
         } else {
           showMessage(t('cliError', { err: errDetail }), 5000, { important: true });
@@ -4355,7 +4340,7 @@
       }
     } catch (e) {
       if (!S.config.cli || S.config.cli.openErrorInNewTab !== false) {
-        openCliTab('[Error] cli-exception.md', `# CLI Execution Exception\n\n- **Command**: \`${cmdStr}\`\n- **Error**: \`${e.message || String(e)}\`\n- **Timestamp**: ${getFormattedDateTime('header').trim()}\n\n## Exception Details\n\`\`\`\n${e.stack || e.message || String(e)}\n\`\`\`\n---\n${cliErrTip()}\n`);
+        openCliTab(t('cliErrorTabTitle', { cmd: 'cli-exception' }), `# ${t('cliErrorTabExceptionHeading')}\n\n- **${t('cliErrorTabCommand')}**: \`${cmdStr}\`\n- **${t('cliErrorTabError')}**: \`${e.message || String(e)}\`\n- **${t('cliErrorTabTimestamp')}**: ${getFormattedDateTime('header').trim()}\n\n## ${t('cliErrorTabExceptionDetails')}\n\`\`\`\n${e.stack || e.message || String(e)}\n\`\`\`\n---\n${t('cliErrorTabTip')}\n`);
         showMessage(t('cliErrorTabOpened'), 6000, { important: true });
       } else {
         showMessage(t('cliError', { err: e.message || String(e) }), 5000, { important: true });
@@ -4402,20 +4387,69 @@
   bindCliFilterInputListeners();
 
 
-  if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {
-    floatingBarCoordinator.register('ask', {
-      isOpen: isAskBarOpen, hasActiveWork: askBarHasActiveWork, suspend: suspendAskBar, restore: restoreAskBar, close: closeInlinePromptBar,
-      focus: () => focusEnabled(S.inlinePromptInput)
-    });
-    floatingBarCoordinator.register('cmd', {
-      isOpen: () => !!(S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden')),
-      hasActiveWork: cliBarHasActiveWork, suspend: suspendCliFilterBar, restore: restoreCliFilterBar, close: closeCliFilterBar,
-      focus: () => focusEnabled(S.cliFilterInput)
-    });
+  function createFloatingBarCoordinator() {
+    const bars = Object.create(null);
+    let activeId = null, suspendedId = null;
+    const setSusp = (id) => { suspendedId = id; S.suspendedAskBarForFind = id === 'ask'; };
+    const isOpen = (id) => !!(id && bars[id]?.isOpen?.());
+    const hasActiveWork = (id) => !!(id && bars[id]?.hasActiveWork?.());
+    return {
+      register(id, h) { if (id && h) bars[id] = Object.assign({ id }, h); },
+      getActiveId() { return (activeId && isOpen(activeId)) ? activeId : (activeId = ['ask', 'cmd', 'find'].find(isOpen) || null); },
+      getSuspendedId: () => suspendedId,
+      isSuspended: (id) => !!id && suspendedId === id,
+      isOpen, hasActiveWork,
+      markActive(id) { activeId = id || null; if (id && suspendedId === id) setSusp(null); },
+      markClosed(id) { if (!id) return; if (activeId === id) activeId = null; if (suspendedId === id) setSusp(null); },
+      clearSuspended(id) { if (!id || suspendedId === id) setSusp(null); },
+      focus(id) { id && bars[id]?.focus?.(); },
+      prepareOpenFind() {
+        for (const s of ['ask', 'cmd']) {
+          if (!isOpen(s)) continue;
+          if (hasActiveWork(s) && bars[s]?.suspend?.()) setSusp(s);
+          else bars[s]?.close?.();
+        }
+        activeId = 'find';
+        return { suspendedId };
+      },
+      onFindClosed(opts) {
+        if (activeId === 'find') activeId = null;
+        if (!suspendedId) return { restored: false, restoredId: null };
+        const id = suspendedId; setSusp(null);
+        const restored = !!bars[id]?.restore?.(opts);
+        if (restored) activeId = id;
+        return { restored, restoredId: restored ? id : null };
+      },
+      beforeOpenAsk() {
+        if ((isOpen('cmd') || suspendedId === 'cmd') && hasActiveWork('cmd')) return { action: 'block', by: 'cmd', suspended: suspendedId === 'cmd' };
+        return suspendedId === 'ask' ? { action: 'restore-self', id: 'ask' } : { action: 'proceed' };
+      },
+      beforeOpenCommand() {
+        if (suspendedId === 'cmd') return { action: 'restore-self', id: 'cmd' };
+        if ((isOpen('ask') || suspendedId === 'ask') && hasActiveWork('ask')) return { action: 'block', by: 'ask', suspended: suspendedId === 'ask' };
+        return { action: 'proceed' };
+      }
+    };
   }
+  const floatingBarCoordinator = createFloatingBarCoordinator();
+  S.floatingBarCoordinator = floatingBarCoordinator;
+  floatingBarCoordinator.register('find', {
+    isOpen: () => !!(S.findReplaceBar && !S.findReplaceBar.classList.contains('hidden')),
+    hasActiveWork: () => false, suspend: () => false, restore: () => false, close: () => closeFindBar(),
+    focus: () => { S.findInput?.focus?.(); }
+  });
+  floatingBarCoordinator.register('ask', {
+    isOpen: isAskBarOpen, hasActiveWork: askBarHasActiveWork, suspend: suspendAskBar, restore: restoreAskBar, close: closeInlinePromptBar,
+    focus: () => focusEnabled(S.inlinePromptInput)
+  });
+  floatingBarCoordinator.register('cmd', {
+    isOpen: () => !!(S.cliFilterBar && !S.cliFilterBar.classList.contains('hidden')),
+    hasActiveWork: cliBarHasActiveWork, suspend: suspendCliFilterBar, restore: restoreCliFilterBar, close: closeCliFilterBar,
+    focus: () => focusEnabled(S.cliFilterInput)
+  });
 
   return {
-      isLlmConfigured, finishLlmTask, isCloudEndpoint, getActivePiiMaskConfig, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
+      isLlmConfigured, finishLlmTask, isCloudEndpoint, getActivePiiMaskConfig, extractLayer2PiiSpansAsync, formatStructuredBackendError, showPiiFailClosedNotice, preparePromptWithPiiMaskAsync, invalidateLocalAiCapabilitiesCache, resolveRoutedTextModelAsync, dispatchProtectedQueryLLM, startLlmTask, cancelLlmTask, triggerClipboardImageOCR, insertCancellableLLMAnchor, clearPendingLLMTimer, openAiActivityLogModal, updateLLMIndicator, redactLlmSecrets, plainLlmError, isAskBarOpen, makeAskBarFade, refreshInlinePromptSuggestions, openInlinePromptBar, syncInlinePromptBadgeA11y, followAskBarToActiveTab, openAskBarWithPreset, rememberCloudConsent, updateAskDestination, renderCloudConsentRow, setInlinePromptSetupState, aiChoiceNeeded, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, openAiModelsSettings, describeLlmFailure, closeInlinePromptBar, triggerAICorrection, setInlineLiteInstallUi, commitSykiLiteConfig, updateCliFilterBarModeUI, refreshCliSnippetsDatalist, makeCliBarFade, positionCliBar, openCommandBar, resetCliFilterUI, closeCliFilterBar, borrowedApiKey, cliResultPlacement
     };
   }
 

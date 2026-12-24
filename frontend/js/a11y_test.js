@@ -3716,9 +3716,6 @@ console.log('a11y_test: all assertions passed');
       // 25c. Shared floatingBarCoordinator: Find/Ask/Command suspension, restoration, mutual exclusion, and background completion
       {
         const llmBarsSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'js', 'deferred_llm_bars.js'), 'utf8');
-        const coordStart = appSrc.indexOf('  function createFloatingBarCoordinator() {');
-        const coordEnd = appSrc.indexOf('  let previewFindMatches = [];', coordStart);
-        assert.ok(coordStart !== -1 && coordEnd !== -1, 'should locate createFloatingBarCoordinator in app.js');
 
         const reopenErrStart = appSrc.indexOf('  function reopenCliFilterAfterError(verdict, cmdStr) {');
         const reopenErrEnd = appSrc.indexOf('  function scrollEditorAndSyncGutter(', reopenErrStart);
@@ -3747,7 +3744,7 @@ console.log('a11y_test: all assertions passed');
         const closeCliEnd = llmBarsSrc.indexOf('  // An API key belongs to the provider', closeCliStart);
         const genAiStart = llmBarsSrc.indexOf('  async function generateAiCliCommand() {');
         const genAiEnd = llmBarsSrc.indexOf('  function bindCliFilterInputListeners() {', genAiStart);
-        const regHooksStart = llmBarsSrc.indexOf("  if (typeof floatingBarCoordinator !== 'undefined' && floatingBarCoordinator) {\n    floatingBarCoordinator.register('ask',");
+        const regHooksStart = llmBarsSrc.indexOf('  function createFloatingBarCoordinator() {');
         const regHooksEnd = llmBarsSrc.indexOf('  return {\n      isLlmConfigured,', regHooksStart);
 
         assert.ok(
@@ -3965,7 +3962,6 @@ console.log('a11y_test: all assertions passed');
           sandbox.S = sandbox;
 
           const code = [
-            appSrc.slice(coordStart, coordEnd),
             appSrc.slice(reopenErrStart, reopenErrEnd),
             appSrc.slice(openFindStart, openFindEnd),
             appSrc.slice(closeFindStart, closeFindEnd),

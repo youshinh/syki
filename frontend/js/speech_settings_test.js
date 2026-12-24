@@ -26,6 +26,16 @@ assert.strictEqual(S.formatSize(2048), '2 KB');
 assert.strictEqual(S.formatSize(8573270), '8 MB');
 assert.strictEqual(S.formatSize(537819875), '513 MB');
 assert.strictEqual(S.formatSize(1519521155), '1.4 GB');
+{
+  const prevPlatform = global.SykiPlatform;
+  try {
+    delete global.SykiPlatform;
+    assert.strictEqual(S.formatSize(537819875), '513 MB', 'integer MB rounding preserved when window.SykiPlatform is unset');
+    assert.strictEqual(S.formatSize(1519521155), '1.4 GB');
+  } finally {
+    global.SykiPlatform = prevPlatform;
+  }
+}
 assert.strictEqual(S.percent(50, 200), 25);
 assert.strictEqual(S.percent(300, 200), 100);
 assert.strictEqual(S.percent(5, 0), 0);
