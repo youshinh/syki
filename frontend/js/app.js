@@ -1533,6 +1533,7 @@
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
     makeCliBarFade();
+    if (typeof refreshStatusAI === 'function') refreshStatusAI();
     if (typeof bindTaskManagerPanelHydrator === 'function') bindTaskManagerPanelHydrator();
     if (typeof bindStatusOverflowPopover === 'function') bindStatusOverflowPopover();
     if (typeof document !== 'undefined') {
@@ -8466,17 +8467,62 @@
   function _llmMod() { return deferredHost && deferredHost.m.llm; }
   function _callLlmAsync(fn, args) {
     const m = _llmMod();
-    if (m) return Promise.resolve(m[fn](...args));
-    return ensureDeferredBootScripts().then(() => { const mm = _llmMod(); return mm && mm[fn](...args); });
+    if (m && typeof m[fn] === 'function') return Promise.resolve().then(() => m[fn](...args));
+    return ensureDeferredBootScripts().then(() => {
+      const mm = _llmMod();
+      if (!mm || typeof mm[fn] !== 'function') {
+        throw new Error(`Deferred LLM module unavailable: ${fn}`);
+      }
+      return mm[fn](...args);
+    });
   }
   function isLlmConfigured(showToast) { const m = _llmMod(); return m ? m.isLlmConfigured(showToast) : false; }
   function finishLlmTask(...a) { const m = _llmMod(); if (m) return m.finishLlmTask(...a); }
-  function isCloudEndpoint(cfg) { const m = _llmMod(); return m ? m.isCloudEndpoint(cfg) : false; }
-  function getActivePiiMaskConfig() { const m = _llmMod(); return m ? m.getActivePiiMaskConfig() : { enabled: false, mode: 'mask', confirmMode: 'ask', categories: {}, customEntries: [] }; }
-  async function extractLayer2PiiSpansAsync(...a) { return _callLlmAsync('extractLayer2PiiSpansAsync', a); }
+  function isCloudEndpoint(cfg) {
+    const c = cfg || (typeof config !== 'undefined' && config && config.text) || {};
+    const provider = String(c.provider || '').trim().toLowerCase();
+    if (provider === 'syki-lite' || provider === 'syki-diagram' || provider === 'syki-ghost' || provider === 'syki-decision') {
+      return false;
+    }
+    const base = String(c.baseUrl || '').trim().toLowerCase();
+    if (!base) {
+      return provider !== 'ollama';
+    }
+    if (base.startsWith('syki-lite://') || base.startsWith('syki-diagram://') || base.startsWith('syki-ghost://') || base.startsWith('syki-decision://')) {
+      return false;
+    }
+    try {
+      const host = new URL(base).hostname.toLowerCase();
+      return !(host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]' || host.endsWith('.localhost') || host.endsWith('.local'));
+    } catch (_) {
+      return true;
+    }
+  }
+  function getActivePiiMaskConfig() {
+    if (typeof window === 'undefined' || !window.PiiMasker) return { settings: null, enabledCategories: null };
+    const settings = window.PiiMasker.loadMaskSettings(typeof window.localStorage !== 'undefined' ? window.localStorage : null);
+    const enabledCategories = window.PiiMasker.resolveEnabledCategories(settings);
+    return { settings, enabledCategories };
+  }
+  async function extractLayer2PiiSpansAsync(...a) {
+    try {
+      const r = await _callLlmAsync('extractLayer2PiiSpansAsync', a);
+      return (r && typeof r === 'object') ? r : { spans: [], error: 'Layer 2 PII extractor unavailable', ran: true };
+    } catch (e) {
+      return { spans: [], error: (e && e.message) || String(e || 'Layer 2 PII extraction failed'), errorObj: e, ran: true };
+    }
+  }
   function formatStructuredBackendError(err) { const m = _llmMod(); return m ? m.formatStructuredBackendError(err) : String((err && err.message) || err || ''); }
   function showPiiFailClosedNotice(...a) { const m = _llmMod(); if (m) return m.showPiiFailClosedNotice(...a); }
-  async function preparePromptWithPiiMaskAsync(...a) { return _callLlmAsync('preparePromptWithPiiMaskAsync', a); }
+  async function preparePromptWithPiiMaskAsync(promptPayload, llmCfg, opts) {
+    try {
+      const r = await _callLlmAsync('preparePromptWithPiiMaskAsync', [promptPayload, llmCfg, opts]);
+      if (r && typeof r === 'object') return r;
+      return { prompt: String(promptPayload == null ? '' : promptPayload), mappings: null, cancelled: true, failClosed: true, error: 'PII protection unavailable' };
+    } catch (e) {
+      return { prompt: String(promptPayload == null ? '' : promptPayload), mappings: null, cancelled: true, failClosed: true, error: (e && e.message) || String(e || 'PII protection unavailable') };
+    }
+  }
   function invalidateLocalAiCapabilitiesCache() { const m = _llmMod(); if (m) m.invalidateLocalAiCapabilitiesCache(); }
   async function resolveRoutedTextModelAsync(...a) { return _callLlmAsync('resolveRoutedTextModelAsync', a); }
   function dispatchProtectedQueryLLM(...a) { return _callLlmAsync('dispatchProtectedQueryLLM', a); }
@@ -21106,7 +21152,7 @@ OUTPUT FORMAT:
     getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
     convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
     mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-    syncPiiMaskSettingsUi, queryDecisionModel,
+    syncPiiMaskSettingsUi, queryDecisionModel, isCloudEndpoint, getActivePiiMaskConfig,
     isLlmConfigured, formatStructuredBackendError, isAskBarOpen, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
   };
   if (typeof window !== 'undefined') {
