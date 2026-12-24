@@ -4,21 +4,18 @@
 (function (global) {
   'use strict';
 
+  function getPlatform() {
+    return (global && global.SykiPlatform) || (typeof require === 'function' ? require('./platform.js') : null);
+  }
+
   function formatBytes(bytes) {
-    const n = Number(bytes || 0);
-    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + ' MB';
-    if (n >= 1024) return (n / 1024).toFixed(0) + ' KB';
-    return n + ' B';
+    const p = getPlatform();
+    return p && typeof p.formatBytes === 'function' ? p.formatBytes(bytes) : (Number(bytes) || 0) + ' B';
   }
 
   function defaultTranslate(key, params) {
-    let s = String(key || '');
-    if (params && typeof params === 'object') {
-      Object.keys(params).forEach((k) => {
-        s = s.replace(new RegExp('\\{' + k + '\\}', 'g'), String(params[k]));
-      });
-    }
-    return s;
+    const p = getPlatform();
+    return p && typeof p.defaultTranslate === 'function' ? p.defaultTranslate(key, params) : String(key || '');
   }
 
   function createLocalModelController(spec, deps) {
@@ -410,19 +407,23 @@
           }) === true;
         }
         if (customHandled) return;
-        const formatted = renderFeedbackError(err, () => startInstall(startOpts), getRetryInstallLabel());
-        if (formatted.rendered) {
-          const canRefresh = typeof cfg.canRefreshAfterError === 'function'
-            ? cfg.canRefreshAfterError(els, backend)
-            : Boolean(backend && rpc.getStatus && typeof backend[rpc.getStatus] === 'function');
-          if (canRefresh) {
-            await refresh();
-          } else if (els.statusEl) {
-            els.statusEl.textContent = '';
-          }
+        await handleOperationError('install', err, els, backend, () => startInstall(startOpts), getRetryInstallLabel());
+      }
+    }
+
+    async function handleOperationError(action, err, els, backend, onRetry, retryLabel) {
+      const formatted = renderFeedbackError(err, onRetry, retryLabel);
+      if (formatted.rendered) {
+        const canRefresh = typeof cfg.canRefreshAfterError === 'function'
+          ? cfg.canRefreshAfterError(els, backend)
+          : Boolean(backend && rpc.getStatus && typeof backend[rpc.getStatus] === 'function');
+        if (canRefresh) {
+          await refresh();
         } else if (els.statusEl) {
-          els.statusEl.textContent = formatFallbackStatusError('install', formatted);
+          els.statusEl.textContent = '';
         }
+      } else if (els.statusEl) {
+        els.statusEl.textContent = formatFallbackStatusError(action, formatted);
       }
     }
 
@@ -467,19 +468,7 @@
         }
         await refresh();
       } catch (err) {
-        const formatted = renderFeedbackError(err, () => remove(), tr('modelRetryBtn'));
-        if (formatted.rendered) {
-          const canRefresh = typeof cfg.canRefreshAfterError === 'function'
-            ? cfg.canRefreshAfterError(els, backend)
-            : Boolean(backend && rpc.getStatus && typeof backend[rpc.getStatus] === 'function');
-          if (canRefresh) {
-            await refresh();
-          } else if (els.statusEl) {
-            els.statusEl.textContent = '';
-          }
-        } else if (els.statusEl) {
-          els.statusEl.textContent = formatFallbackStatusError('remove', formatted);
-        }
+        await handleOperationError('remove', err, els, backend, () => remove(), tr('modelRetryBtn'));
       } finally {
         internalState.removing = false;
         if (els.removeBtn) {
