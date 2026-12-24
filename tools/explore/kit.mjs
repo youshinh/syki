@@ -102,6 +102,21 @@ export function closeServer(server) {
   });
 }
 
+async function withGraceTimeout(promise, ms, fallback) {
+  let timer = null;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 function browserPids(handle) {
   if (!handle) return [];
   return [...new Set([handle.pid, handle.launcherPid].filter((p) => Number.isInteger(p) && p > 0))];
@@ -370,20 +385,24 @@ export async function startExplore(opts = {}) {
       page = await Page.attach(browser.debugPort, 'about:blank');
     }
   } catch (err) {
-    if (page) { try { page.close(); } catch { /* closed */ } }
-    if (worker) {
-      let disposeFailed = false;
-      if (browser && browserContextId && browser.browserCdp && !browser.browserCdp.closed) {
-        try { await browser.browserCdp.send('Target.disposeBrowserContext', { browserContextId }, { timeoutMs: 5000 }); } catch { disposeFailed = true; }
+    try {
+      if (page) { try { page.close(); } catch { /* closed */ } }
+      if (worker) {
+        let disposeFailed = false;
+        if (browser && browserContextId && browser.browserCdp && !browser.browserCdp.closed) {
+          try { await browser.browserCdp.send('Target.disposeBrowserContext', { browserContextId }, { timeoutMs: 5000 }); } catch { disposeFailed = true; }
+        }
+        if (disposeFailed || shouldRecycleBrowserError(err) || !worker.isHealthy()) {
+          try { await withGraceTimeout(worker.recycle(), 5000, { processGone: false, profileGone: false, timedOut: true }); } catch { /* best effort */ }
+        }
+      } else if (browser) {
+        live.delete(browser);
+        const stopRes = await withGraceTimeout(stopBrowser(browser), 5000, { processGone: false, profileGone: false, timedOut: true });
+        if (stopRes.timedOut) live.add(browser);
       }
-      if (disposeFailed || shouldRecycleBrowserError(err) || !worker.isHealthy()) {
-        try { await worker.recycle(); } catch { /* best effort */ }
-      }
-    } else if (browser) {
-      live.delete(browser);
-      await stopBrowser(browser);
+    } finally {
+      if (ownsServer) await closeServer(server);
     }
-    if (ownsServer) await closeServer(server);
     throw err;
   }
 
@@ -413,29 +432,41 @@ export async function startExplore(opts = {}) {
   s.close = async function close() {
     if (closed) return closed;
     closed = (async () => {
-      try { page.close(); } catch { /* closed */ }
-      let res;
-      if (ownsBrowser) {
-        live.delete(browser);
-        res = await stopBrowser(browser);
-      } else {
-        let contextDisposed = false;
-        if (browser && browserContextId && browser.browserCdp && !browser.browserCdp.closed) {
-          try {
-            await browser.browserCdp.send('Target.disposeBrowserContext', { browserContextId }, { timeoutMs: 5000 });
-            contextDisposed = true;
-          } catch {
-            contextDisposed = false;
+      let res = { processGone: false, profileGone: false };
+      try {
+        try { page.close(); } catch { /* closed */ }
+        if (ownsBrowser) {
+          live.delete(browser);
+          res = await withGraceTimeout(
+            stopBrowser(browser),
+            5000,
+            { processGone: false, profileGone: false, timedOut: true }
+          );
+          if (res.timedOut) live.add(browser);
+        } else {
+          let contextDisposed = false;
+          if (browser && browserContextId && browser.browserCdp && !browser.browserCdp.closed) {
+            try {
+              await browser.browserCdp.send('Target.disposeBrowserContext', { browserContextId }, { timeoutMs: 5000 });
+              contextDisposed = true;
+            } catch {
+              contextDisposed = false;
+            }
+          }
+          if (!contextDisposed || !worker.isHealthy()) {
+            const rec = await withGraceTimeout(
+              worker.recycle(),
+              5000,
+              { processGone: false, profileGone: false, timedOut: true }
+            );
+            res = { processGone: rec.processGone, profileGone: rec.profileGone, contextDisposed, recycled: true };
+          } else {
+            res = { processGone: true, profileGone: true, contextDisposed: true, recycled: false };
           }
         }
-        if (!contextDisposed || !worker.isHealthy()) {
-          const rec = await worker.recycle();
-          res = { processGone: rec.processGone, profileGone: rec.profileGone, contextDisposed, recycled: true };
-        } else {
-          res = { processGone: true, profileGone: true, contextDisposed: true, recycled: false };
-        }
+      } finally {
+        if (ownsServer) await closeServer(server);
       }
-      if (ownsServer) await closeServer(server);
       return res;
     })();
     return closed;

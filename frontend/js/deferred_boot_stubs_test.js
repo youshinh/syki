@@ -4,9 +4,9 @@
 //   - window.__sykiRPC / window.__sykiPtyLoopRPC async Proxy stubs load
 //     /__boot_deferred.js on demand via ensureDeferredBootScripts() and forward
 //     awaited calls once rpc_bridge.js + deferred_rpc.js initialize.
-//   - Lazy entry stubs (openInlinePromptBar, openCommandBar/openCliFilterBar,
-//     startLlmTask, cancelLlmTask, openSettings, openAboutDialog/openAboutModal,
-//     openHelpMenu/toggleHelpMenu) load deferred modules on demand on first call.
+//   - Lazy entry stubs (openInlinePromptBar, openCommandBar,
+//     startLlmTask, cancelLlmTask, openSettings, openAboutDialog,
+//     openHelpMenu) load deferred modules on demand on first call.
 //   - crates/syki-win/build.rs DEFERRED_BOOT_JS and frontend/index.html stay aligned.
 
 const assert = require('assert');
@@ -197,22 +197,16 @@ async function testLazyUiEntryStubsOnDemandLoad() {
     extractFunc(appSrc, 'function cancelLlmTask(reqId, opts)'),
     extractFunc(appSrc, 'function openInlinePromptBar(opts)'),
     extractFunc(appSrc, 'function openCommandBar(mode)'),
-    'const openCliFilterBar = openCommandBar;',
     extractFunc(appSrc, 'async function openSettings(initialTab, options)'),
     extractFunc(appSrc, 'async function openAboutDialog()'),
-    'const openAboutModal = openAboutDialog;',
     extractFunc(appSrc, 'async function openHelpMenu()'),
-    'const toggleHelpMenu = openHelpMenu;',
     'this.startLlmTask = startLlmTask;',
     'this.cancelLlmTask = cancelLlmTask;',
     'this.openInlinePromptBar = openInlinePromptBar;',
     'this.openCommandBar = openCommandBar;',
-    'this.openCliFilterBar = openCliFilterBar;',
     'this.openSettings = openSettings;',
     'this.openAboutDialog = openAboutDialog;',
-    'this.openAboutModal = openAboutModal;',
     'this.openHelpMenu = openHelpMenu;',
-    'this.toggleHelpMenu = toggleHelpMenu;',
   ].join('\n');
 
   vm.runInNewContext(stubCode, sandbox);
@@ -227,18 +221,15 @@ async function testLazyUiEntryStubsOnDemandLoad() {
 
   // Subsequent LLM/Ask/Command calls invoke the registered module directly
   assert.strictEqual(sandbox.openCommandBar('cli'), 'cmd-cli');
-  assert.strictEqual(sandbox.openCliFilterBar('ai'), 'cmd-ai');
   assert.deepStrictEqual(await sandbox.startLlmTask({ kind: 'ask' }), { ok: true, id: 'req_1' });
   assert.strictEqual(sandbox.cancelLlmTask('req_1', { reason: 'user' }), true);
 
   // Settings / About / Help stubs forward cleanly
   assert.strictEqual(await sandbox.openSettings('model', { scrollTo: 'cfg-pii-mask-box' }), 'settings-model');
   assert.strictEqual(await sandbox.openAboutDialog(), 'about-opened');
-  assert.strictEqual(await sandbox.openAboutModal(), 'about-opened');
   assert.strictEqual(await sandbox.openHelpMenu(), 'help-opened');
-  assert.strictEqual(await sandbox.toggleHelpMenu(), 'help-opened');
 
-  assert.strictEqual(calls.length, 10, `expected 10 forwarded stub calls, got ${calls.length}`);
+  assert.strictEqual(calls.length, 7, `expected 7 forwarded stub calls, got ${calls.length}`);
   console.log('PASS: Lazy UI entry stubs (Ask/Command/LLM/Settings/About/Help) load deferred modules and forward calls.');
 }
 

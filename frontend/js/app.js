@@ -711,6 +711,15 @@
   function getBottomLayout() {
     return (typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.bottomLayout) || null;
   }
+  function syncTopOverlayLayout() {
+    const tl = typeof window !== 'undefined' && window.ChromeOverlay && window.ChromeOverlay.topLayout;
+    if (tl && typeof tl.recalculate === 'function') { tl.recalculate(); return; }
+    if (typeof ensureDeferredBootScripts === 'function' && typeof document !== 'undefined') {
+      const b = document.getElementById('voice-inline-banner');
+      const r = document.getElementById('voice-recovery-bar');
+      if ((b && !b.classList.contains('hidden')) || (r && !r.classList.contains('hidden'))) ensureDeferredBootScripts();
+    }
+  }
 
   function applyAppearance(appearance) {
     const A = window.Appearance;
@@ -1507,6 +1516,7 @@
     deferredBootPostInitDone = true;
     initChromeOverlay();
     initBottomLayout();
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     initImmersiveExit();
     if (typeof notifyTabOverflow === 'function') notifyTabOverflow();
     makeAskBarFade();
@@ -4135,15 +4145,7 @@
     return paneForSelect() === 'secondary' ? secondaryTabId : activeTabId;
   }
 
-  // Tab strip overflow (tab_overflow.js): "+" and the All tabs button stay in reach, cut-off ends fade, each strip's selected tab is scrolled
-  // into view. The tabs stand in columns on the window's edges (the left page's strip and, with two note pages, the right page's: one
-  // shared list), and the list of all tabs opens beside the left strip.
-  // renderTabs tells it what changed (a strip does not depend on which page has the focus: each marks its own page's note); with tabs that
-  // fit it draws nothing. Built on first use
-  // (null when the page has no tab_overflow.js or no #tabs-scroll).
-  // Where the list of all tabs hangs: beside the left strip as it is when it is open. The strip widens over the text under the pointer, and
-  // the list opened from the palette or a key (the pointer far away) must not be placed at the width of the collapsed strip, nor sit in
-  // the middle of the text once the pointer leaves the strip it was opened from.
+  // Tab strip overflow (tab_overflow.js): built on first use; anchors All tabs beside the expanded left strip.
   function stripListAnchor() {
     const root = byId('tab-index-left');
     return {
@@ -5059,26 +5061,29 @@
     const ve = editor.__sykiVirtualEditor;
     if (ve && st && !st.overlay && st.lastEmptySyntaxVersion === ve._syntaxVersion) return;
     if (!ve && st && !st.overlay && st.lastEmptyText === editor.value) return;
-    const text = editor.value;
-    const blocks = RB.findResultBlocks(text);
-    if (blocks.length === 0) {
-      if (st && st.overlay) {
-        if (st.overlay.parentNode === el) el.removeChild(st.overlay);
-        st.overlay = null;
-        st.sig = '';
-      }
-      if (!st) {
-        st = { overlay: null, sig: '', lastEmptyText: ve ? null : text, lastEmptySyntaxVersion: ve ? ve._syntaxVersion : -1 };
-        resultAccents.set(el, st);
-      } else {
+    const cb = ve && st && st.cb;
+    let blocks;
+    if (cb && cb.ve === ve && cb.sv === ve._syntaxVersion && cb.lv === ve._lineStructureVersion) {
+      blocks = cb.b;
+    } else {
+      const text = editor.value;
+      blocks = RB.findResultBlocks(text);
+      if (blocks.length === 0) {
+        if (st && st.overlay) {
+          if (st.overlay.parentNode === el) el.removeChild(st.overlay);
+          st.overlay = null;
+          st.sig = '';
+        }
+        if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
         st.lastEmptyText = ve ? null : text;
         st.lastEmptySyntaxVersion = ve ? ve._syntaxVersion : -1;
+        st.cb = null;
+        return;
       }
-      return;
-    }
-    if (st) {
+      if (!st) resultAccents.set(el, (st = { overlay: null, sig: '' }));
       st.lastEmptyText = null;
       st.lastEmptySyntaxVersion = -1;
+      st.cb = ve ? { ve, sv: ve._syntaxVersion, lv: ve._lineStructureVersion, b: blocks } : null;
     }
     // A gutter that is not on screen cannot be measured; it is drawn when it comes back (every path that shows it
     // refreshes the numbers).
@@ -5086,7 +5091,10 @@
     let cachedPitch = st ? st.pitch : NaN;
     let cachedFontSize = st ? st.fontSize : 0;
     let cachedPadTop = st ? st.padTop : 0;
-    const fontKey = `${(el.style && el.style.fontSize) || ''}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
+    const fs = (el.style && el.style.fontSize) || '';
+    const fontKey = ve
+      ? `${fs}|${ve._lineHeight || 0}`
+      : `${fs}|${(lineGutters.get(el) || {}).lines || 0}|${rows ? rows.length : 0}`;
     if (!st || st.fontKey !== fontKey || !(cachedPitch > 0)) {
       const cs = window.getComputedStyle(el);
       cachedFontSize = parseFloat(cs.fontSize) || 14;
@@ -5344,17 +5352,7 @@
     }
   }
 
-  // ---- The four displays (v2, js/view_layout.js): one page, two editors, the editor with the preview beside it, the preview alone. ----
-  // The state is the three variables above; this puts its name on <body data-view="page|pair|side|preview"> and the stylesheet reads that one
-  // attribute (css/style.css). It is called by the four functions that change the state, after they have changed it. Cheap to repeat: it writes
-  // only when the display changed.
-  //
-  // A sheet of paper (side, preview) lies on a desk, and the wheel should work over the desk too. That takes a wheel listener, and a wheel
-  // listener has a price that nothing else in the page pays while it scrolls: with one on the page, every wheel event is also handed to the main
-  // thread, which has to find its target in the tree first (about 6 ms in the preview of an 80,000-line note: 755 ms over a 4 s scroll, measured).
-  // So the wheel listener is on only while the pointer is over the desk (a pointerover that lands on the desk puts it on, one that lands on
-  // anything else takes it off, and so does the pointer leaving the window); over the sheet and the editor the wheel is nobody's but the browser's,
-  // and the pointer listener itself exists only in the two displays that have a desk. On the other displays nothing listens to anything.
+  // Four view modes (js/view_layout.js): syncs <body data-view="page|pair|side|preview"> and attaches desk wheel listener only while hovered.
   let currentView = 'page';
   let deskWatch = false; // the pointer is watched (a display with a desk is on screen)
   let deskWheelOn = false; // the wheel listener is on (the pointer is over the desk)
@@ -6291,15 +6289,7 @@
     }, livePreviewDelay(livePreviewCostMs));
   }
 
-  // --- Links in an HTML note's preview -------------------------------------------------------------------
-  // The preview frame runs the note's own scripts next to a small helper that reports a click on a link
-  // (renderHtmlPreviewTo). The note can send the same message without any click, so a message is only
-  // believed when it comes from one of our preview frames, names an http(s) address, and follows a real
-  // click inside the frame. Such a click gives this window transient user activation (navigator.userActivation),
-  // which a script cannot create. Our own keys and clicks give it too (opening the preview with Ctrl+P is one),
-  // and then a click in the frame cannot be told from a script that starts running right away: a message
-  // that arrives within HTML_LINK_ACTIVATION_MS of our own input is refused and the user is asked to click again.
-  // Nothing here runs until an HTML note is previewed.
+  // HTML preview link clicks: allow only http(s) messages from our preview frames with transient user activation outside HTML_LINK_ACTIVATION_MS.
   const HTML_LINK_ACTIVATION_MS = 6000; // browsers keep an activation for 5 s (Chromium, Firefox); a little more
   let lastOwnInputAt = -Infinity;       // performance.now() of the last key / pointer event this window received itself
   let ownInputTracked = false;
@@ -7294,17 +7284,7 @@
   bindPreviewLinkInterceptor(previewPane);
   bindPreviewLinkInterceptor(secondaryPreviewPane);
 
-  // The printer button of the preview. On Windows it opens the print panel (print_panel.js: the pages as they will be printed beside
-  // their settings, then "Save as PDF" or "Print..."; WebView2 makes the PDF). On a Mac it opens the system's own print dialog
-  // (NSPrintOperation, backend.printSystem; "PDF > Save as PDF" is in that dialog), because WKWebView has no window.print() and no
-  // PDF engine of ours. print_preview.js and print_panel.js are loaded on the first press and prepare the diagrams and the images;
-  // css/print.css is the paper look (it applies only while printing). Without the backend that makes the PDF (a page that is not the
-  // app) the press opens the system's print dialog alone.
-  // Two buttons: the one at the top right of the full preview, and the one in the header of the pane that shows the preview beside the
-  // editor (the side preview, which can be another note than the one in the editor). While something is printed from the side pane,
-  // <body data-print-pane="secondary"> tells css/print.css to print that pane and not the full preview.
-  // Expand truncated Markdown or CSV/TSV previews in place for printing/PDF export,
-  // returning an idempotent cleanup callback that restores the capped view and scroll position.
+  // The printer button of the preview. Opens Windows print panel or macOS print dialog; expands truncated previews with cleanup.
   function expandPreviewForPrint(pane, tab) {
     if (!pane || pane.classList.contains('html-mode')) return () => {};
     if (pane.classList.contains('table-mode')) {
@@ -7816,17 +7796,7 @@
       return;
     }
     ghostHasDom = true;
-    // #ghost-overlay only ever draws prefix (invisible) + suggestion (colored): it never
-    // redraws whatever real text already follows the caret. #editor sits ON TOP of it
-    // (z-index 2 vs 1) and is fully opaque, so real text sitting on the SAME LINE as the
-    // caret paints straight over the suggestion and hides it completely — a plain
-    // <textarea> can't dim part of its own content to make room. Only guard against that:
-    // text on LATER lines (the common case — writing mid-document with more paragraphs
-    // below) never overlaps a suggestion drawn right after the caret on its own line, so
-    // checking the whole rest of the document here (as an earlier version of this guard
-    // did) was overbroad and hid suggestions almost everywhere. Sliced from the actual
-    // caret, not from prefix.length: a caller's prefix is normally the text up to the
-    // caret, but what matters here is where the caret really is right now.
+    // Guard only against opaque text on the same line after the actual caret overlapping #ghost-overlay.
     const caretNow = editorEl.selectionStart;
     const valueNow = editorEl.value;
     const nextNewline = valueNow.indexOf('\n', caretNow);
@@ -7996,13 +7966,25 @@
     const pos = ed.selectionStart;
     if (pos <= 0 || ed.selectionEnd !== pos) return;
 
-    const val = ed.value;
+    const ve = ed.__sykiVirtualEditor;
+    const buf = ve && ve.buffer ? ve.buffer : null;
+    const val = buf ? null : ed.value;
+    const source = buf || val;
     const guardian = getImeGuardian();
 
+    let lineStart;
+    let linePrefix;
+    if (buf) {
+      const lc = buf.offsetToLineCol(pos);
+      lineStart = buf.getLineStart(lc.line);
+      linePrefix = buf.getLine(lc.line).slice(0, lc.col);
+    } else {
+      lineStart = val.lastIndexOf('\n', pos - 1) + 1;
+      linePrefix = val.substring(lineStart, pos);
+    }
+
     // 1. Inside Code: surgically normalize only the newly committed snippet or the character at cursor
-    if (guardian && guardian.isInsideCode && guardian.isInsideCode(val, pos)) {
-      const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-      const linePrefix = val.substring(lineStart, pos);
+    if (guardian && guardian.isInsideCode && guardian.isInsideCode(source, pos)) {
       if (/^[ \t]*('{3}|"{3}|@{3}|｀{3})[ \t]*$/.test(linePrefix)) {
         const indent = linePrefix.match(/^[ \t]*/)[0];
         replaceRangeWithUndo(ed, lineStart, pos, indent + '```');
@@ -8011,7 +7993,7 @@
         return true;
       }
       if (typeof normalizeZenkakuCode === 'function') {
-        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(val, pos));
+        const inCodeBlock = !!(guardian.isInsideCodeBlock && guardian.isInsideCodeBlock(source, pos));
         const lexicalOpts = { allowBacktickQuote: inCodeBlock };
         const lexicalPrefixFor = (beforeStr) => {
           if (inCodeBlock) return beforeStr;
@@ -8020,30 +8002,21 @@
         };
         const committed = committedData || '';
         const len = committed.length;
-        if (len > 0 && pos >= len && val.substring(pos - len, pos) === committed) {
-          const beforeCommit = lexicalPrefixFor(val.substring(lineStart, pos - len));
+        const committedMatch = len > 0 && pos >= len && (buf ? buf.slice(pos - len, pos) : val.substring(pos - len, pos)) === committed;
+        if (committedMatch || pos >= 1) {
+          const target = committedMatch ? committed : (buf ? buf.charAt(pos - 1) : val.charAt(pos - 1));
+          const startPos = committedMatch ? pos - len : pos - 1;
+          const beforeStr = committedMatch
+            ? (startPos >= lineStart ? linePrefix.slice(0, startPos - lineStart) : (buf ? '' : val.substring(lineStart, startPos)))
+            : (linePrefix.length > 0 ? linePrefix.slice(0, linePrefix.length - 1) : '');
           if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeCommit, committed, lexicalOpts)) {
+              shouldSkipCodeZenkakuNormalization(lexicalPrefixFor(beforeStr), target, lexicalOpts)) {
             return false;
           }
-          const norm = normalizeZenkakuCode(committed);
-          if (norm !== committed) {
-            replaceRangeWithUndo(ed, pos - len, pos, norm);
-            ed.setSelectionRange(pos - len + norm.length, pos - len + norm.length);
-            onEditorInput(ed);
-            return true;
-          }
-        } else if (pos >= 1) {
-          const char = val.charAt(pos - 1);
-          const beforeChar = lexicalPrefixFor(val.substring(lineStart, pos - 1));
-          if (typeof shouldSkipCodeZenkakuNormalization === 'function' &&
-              shouldSkipCodeZenkakuNormalization(beforeChar, char, lexicalOpts)) {
-            return false;
-          }
-          const norm = normalizeZenkakuCode(char);
-          if (norm !== char) {
-            replaceRangeWithUndo(ed, pos - 1, pos, norm);
-            ed.setSelectionRange(pos, pos);
+          const norm = normalizeZenkakuCode(target);
+          if (norm !== target) {
+            replaceRangeWithUndo(ed, startPos, pos, norm);
+            ed.setSelectionRange(startPos + norm.length, startPos + norm.length);
             onEditorInput(ed);
             return true;
           }
@@ -8054,7 +8027,8 @@
 
     // 2. Outside Code:
     // 2a. Inline backtick: ｀ right before caret becomes `
-    if (pos >= 1 && val.charAt(pos - 1) === '｀') {
+    const prevChar = buf ? buf.charAt(pos - 1) : val.charAt(pos - 1);
+    if (pos >= 1 && prevChar === '｀') {
       replaceRangeWithUndo(ed, pos - 1, pos, '`');
       ed.setSelectionRange(pos, pos);
       onEditorInput(ed);
@@ -8062,8 +8036,6 @@
     }
 
     // 2b. Line-Start Markdown triggers (headings, lists, blockquotes, code fences)
-    const lineStart = val.lastIndexOf('\n', pos - 1) + 1;
-    const linePrefix = val.substring(lineStart, pos);
     if (typeof normalizeZenkakuMarkdownPrefix === 'function') {
       const normPrefix = normalizeZenkakuMarkdownPrefix(linePrefix);
       if (normPrefix !== linePrefix) {
@@ -8629,7 +8601,6 @@
   function makeCliBarFade() { _llmMod()?.makeCliBarFade(); }
   function positionCliBar(ed) { _llmMod()?.positionCliBar(ed); }
   function openCommandBar(mode) { const m = _llmMod(); return m ? m.openCommandBar(mode) : _callLlmAsync('openCommandBar', [mode]); }
-  const openCliFilterBar = openCommandBar;
   function resetCliFilterUI() { _llmMod()?.resetCliFilterUI(); }
   function closeCliFilterBar() { _llmMod()?.closeCliFilterBar(); }
   function borrowedApiKey(u, g) { return _llmMod()?.borrowedApiKey(u, g) ?? ''; }
@@ -10324,8 +10295,9 @@
   editorEl.addEventListener('compositionstart', () => {
     isComposing = true;
     if (tabUndoHistory && activeTabId) tabUndoHistory.flush(activeTabId);
+    const ve = editorEl.__sykiVirtualEditor;
     pendingCompositionSnap.set(editorEl, {
-      text: editorEl.value,
+      text: ve ? null : editorEl.value,
       sel: { start: editorEl.selectionStart, end: editorEl.selectionEnd },
       scrollTop: cachedPrimaryScrollTop,
     });
@@ -10342,18 +10314,37 @@
     isComposing = false;
     const compSnap = pendingCompositionSnap.get(editor);
     pendingCompositionSnap.delete(editor);
-    const committedText = editor.value;
+    const ve = editor.__sykiVirtualEditor;
     const committedSel = { start: editor.selectionStart, end: editor.selectionEnd };
     const compScrollTop = compSnap ? compSnap.scrollTop : scrollTop;
-    if (tabUndoHistory && tabId) {
-      const prevText = compSnap ? compSnap.text : tabUndoHistory.getLastText(tabId);
-      tabUndoHistory.record(tabId, committedText, {
-        prevText: typeof prevText === 'string' ? prevText : '',
-        selBefore: compSnap ? compSnap.sel : undefined,
-        selAfter: committedSel,
-        scrollTop: compScrollTop,
+    let committedText = null;
+    const rec = (text, prevText, selBefore, selAfter, snapScrollTop) => {
+      tabUndoHistory.record(tabId, text, { prevText, selBefore, selAfter, scrollTop: snapScrollTop, atomic: true });
+    };
+    const tryDelta = (selBefore, selAfter, snapScrollTop) => {
+      if (!ve || !ve.consumeLastEdit || !tabUndoHistory.recordDelta) return null;
+      const d = ve.consumeLastEdit();
+      if (!d) return null;
+      if (!d.removed.length && !d.inserted.length) return true;
+      return tabUndoHistory.recordDelta(tabId, d, {
+        selBefore: selBefore || d.selBefore,
+        selAfter,
+        scrollTop: snapScrollTop,
         atomic: true,
-      });
+      }) ? true : d;
+    };
+    if (tabUndoHistory && tabId) {
+      const r = tryDelta(compSnap && compSnap.sel, committedSel, compScrollTop);
+      if (r !== true) {
+        committedText = editor.value;
+        const last = tabUndoHistory.getLastText(tabId);
+        const prevText = compSnap && typeof compSnap.text === 'string'
+          ? compSnap.text
+          : typeof last === 'string'
+            ? last
+            : (r ? committedText.slice(0, r.pos) + r.removed + committedText.slice(r.newEnd) : '');
+        rec(committedText, prevText, compSnap ? compSnap.sel : undefined, committedSel, compScrollTop);
+      }
     }
     let guardHandled = false;
     suppressAutoHistoryDepth++;
@@ -10366,14 +10357,15 @@
     } finally {
       suppressAutoHistoryDepth--;
     }
-    if (guardHandled && tabUndoHistory && tabId && editor.value !== committedText) {
-      tabUndoHistory.record(tabId, editor.value, {
-        prevText: committedText,
-        selBefore: committedSel,
-        selAfter: { start: editor.selectionStart, end: editor.selectionEnd },
-        scrollTop: scrollTop,
-        atomic: true,
-      });
+    if (guardHandled && tabUndoHistory && tabId) {
+      const afterSel = { start: editor.selectionStart, end: editor.selectionEnd };
+      if (tryDelta(committedSel, afterSel, scrollTop) !== true) {
+        const afterGuardText = editor.value;
+        const prevGuardText = committedText !== null ? committedText : tabUndoHistory.getLastText(tabId);
+        if (typeof prevGuardText !== 'string' || afterGuardText !== prevGuardText) {
+          rec(afterGuardText, typeof prevGuardText === 'string' ? prevGuardText : '', committedSel, afterSel, scrollTop);
+        }
+      }
     }
     if (agentBridge) {
       agentBridge.flushPendingLoopNoteSyncs();
@@ -10553,8 +10545,9 @@
     editorSecondary.addEventListener('compositionstart', () => {
       isComposing = true;
       if (tabUndoHistory && secondaryTabId) tabUndoHistory.flush(secondaryTabId);
+      const ve = editorSecondary.__sykiVirtualEditor;
       pendingCompositionSnap.set(editorSecondary, {
-        text: editorSecondary.value,
+        text: ve ? null : editorSecondary.value,
         sel: { start: editorSecondary.selectionStart, end: editorSecondary.selectionEnd },
         scrollTop: cachedSecondaryScrollTop,
       });
@@ -17570,11 +17563,6 @@
       getConfig: () => config,
       getSnapshot: () => openedConfigSnapshot,
       setSnapshot: (snap) => { openedConfigSnapshot = snap; },
-      consumeRefreshRequested: () => {
-        const requested = settingsRefreshRequested;
-        settingsRefreshRequested = false;
-        return requested;
-      },
       getElements: () => ({
         settingsModal: getSettingsModal(),
         contextMenu,
@@ -17978,18 +17966,7 @@
     // SlotAgent captures every Ctrl+Enter variant in the editor to run a slot, so none of these could ever fire.
     'Ctrl+Enter', 'Ctrl+Shift+Enter', 'Ctrl+Alt+Enter', 'Ctrl+Shift+Alt+Enter',
     'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+A', 'Ctrl+Z', 'Ctrl+Shift+Z', 'Ctrl+Y'];
-  // macOS: the native app/Edit menu's key equivalents consume these before the
-  // WKWebView's keydown handler ever runs, so binding a user shortcut to one of
-  // them would be just as silently useless as the Windows list above. Ctrl+Tab
-  // is kept too — this app hardcodes it for tab cycling on every platform, and
-  // it must stay physical Ctrl on macOS (Cmd+Tab is the system app switcher).
-  // Cmd+, is reserved for the same reason as Windows' Ctrl+, (the app itself
-  // hardcodes a Cmd/Ctrl+, fallback to open Settings, independent of isMac —
-  // see the "Open Settings shortcut" check in the global keydown handler).
-  // F11 is NOT reserved here: macOS' own Mission Control already intercepts it
-  // before it ever reaches the WKWebView, and the app's mac default for
-  // toggleFullscreen is 'Ctrl+Cmd+F', not F11, so nothing in this app is actually
-  // depending on F11 arriving as a keydown on macOS.
+  // macOS reserved combos (native menu equivalents, hardcoded Ctrl+Tab, and Cmd+,; F11 is handled by macOS Mission Control).
   const RESERVED_SYSTEM_SHORTCUTS_MAC = [
     'Ctrl+Tab', 'Cmd+,', 'Cmd+Q', 'Cmd+H', 'Cmd+Option+H', 'Cmd+M',
     'Cmd+Z', 'Cmd+Shift+Z', 'Cmd+X', 'Cmd+C', 'Cmd+V', 'Cmd+A', 'Cmd+Tab', 'Cmd+Space',
@@ -18035,24 +18012,7 @@
     return actionKey;
   }
 
-  // One-time migration + ongoing safety net for macOS shortcut configs, run
-  // after every config load (local, backend-synced, or imported):
-  //  - Older builds defaulted Zen Mode to Cmd+Shift+Z, which the native Edit
-  //    menu's Redo now consumes before the WKWebView ever sees the keydown
-  //    (Zen was permanently unreachable). Move stale configs onto the new
-  //    default (Ctrl+Cmd+Z).
-  //  - A Windows-authored config can fold to a mac-reserved combo once Ctrl is
-  //    remapped to Cmd (see matchShortcut's mac branch) — e.g. replace:
-  //    'Ctrl+H' becomes Cmd+H (Hide App), silently breaking that action since
-  //    the native menu consumes the keystroke first. Fall back to that
-  //    action's own mac default instead, but only when the configured combo
-  //    differs from that default already: some defaults (like minimize's
-  //    Cmd+M) are deliberately in the reserved list and must be left alone.
-  // `showToast` is false for the earliest, synchronous local-storage load (so
-  // the user isn't shown a toast before the UI has even painted); the
-  // authoritative backend config load passes true.
-  // Set when a migration below changed a binding; syncBackendConfig saves the config once so the
-  // change (and its notice) does not repeat on every start.
+  // macOS shortcut migration & safety net: move stale Zen Cmd+Shift+Z -> Ctrl+Cmd+Z and fall back mac-reserved Windows bindings to mac defaults.
   let shortcutMigrationDirty = false;
 
   // "Insert line below/above" used to default to Ctrl/Cmd+Enter and Ctrl/Cmd+Shift+Enter. SlotAgent
@@ -18542,16 +18502,12 @@
   // (Windows). On any other platform/preview, hide it instead of wiring buttons that would fail.
   const hasSendToBackend = !!(window.backend && window.backend.isSendToShortcutInstalled);
 
-  let openedConfigSnapshot = null, settingsRefreshRequested = false;
+  let openedConfigSnapshot = null;
   function _setMod() { return deferredHost?.m.settings; }
   function refreshSendToStatus() { return _setMod()?.refreshSendToStatus() ?? Promise.resolve(); }
   function updateApiKeyPlaceholders() { _setMod()?.updateApiKeyPlaceholders(); }
   function refreshGhostLocalUi(o) { return _setMod()?.refreshGhostLocalUi(o) ?? Promise.resolve(); }
-  function bindGhostLocalButtons() { _setMod()?.bindGhostLocalButtons(); }
-  function renderLocalModelFeedbackError(...a) { _setMod()?.renderLocalModelFeedbackError(...a); }
-  function clearLocalModelFeedback(id) { _setMod()?.clearLocalModelFeedback(id); }
   function refreshDecisionLocalUi(o) { return _setMod()?.refreshDecisionLocalUi(o) ?? Promise.resolve(); }
-  function bindDecisionLocalButtons() { _setMod()?.bindDecisionLocalButtons(); }
   async function checkDiagramModelInstalled() { if (!_setMod()) await ensureDeferredBootScripts(); return _setMod()?.checkDiagramModelInstalled() ?? false; }
   function refreshLiteLocalUi(o) { return _setMod()?.refreshLiteLocalUi(o) ?? Promise.resolve(); }
   function syncInlineDiagramToggleUi() { _setMod()?.syncInlineDiagramToggleUi(); }
@@ -18559,7 +18515,6 @@
   function bindInlineDiagramListeners() { _setMod()?.bindInlineDiagramListeners(); }
   function setInlineDiagramInstallUi(o) { _setMod()?.setInlineDiagramInstallUi(o); }
   function refreshDiagramLocalUi() { return _setMod()?.refreshDiagramLocalUi() ?? Promise.resolve(); }
-  function bindLiteLocalButtons() { _setMod()?.bindLiteLocalButtons(); }
   async function openSettings(initialTab, options) {
     if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
     return deferredHost?.m.settings?.openSettings(initialTab, options);
@@ -20443,6 +20398,7 @@
     if (btnInstallLocal) btnInstallLocal.classList.toggle('hidden', !o.showInstallLocal);
     if (btnSettings) btnSettings.classList.toggle('hidden', o.showSettings === false);
     banner.classList.remove('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     if (voiceBannerA11y) {
       voiceBannerA11y.handoffFocus([btnInstallLocal, btnCheckAudio, btnSettings, btnClose]);
     }
@@ -20483,6 +20439,7 @@
     const banner = document.getElementById('voice-inline-banner');
     const wasOpen = !!(banner && !banner.classList.contains('hidden'));
     if (banner) banner.classList.add('hidden');
+    if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
     voiceBannerKind = '';
     voiceBannerPendingKind = '';
     if (wasOpen && voiceBannerA11y) voiceBannerA11y.restoreFocus();
@@ -20517,6 +20474,7 @@
         const wasOpen = !bar.classList.contains('hidden');
         if (running) cancelRequested = true;
         bar.classList.add('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
         if (wasOpen && voiceRecoveryBarA11y) voiceRecoveryBarA11y.restoreFocus();
       };
 
@@ -20547,6 +20505,7 @@
             voiceRecoveryBarA11y.handoffFocus([btnTranscribe, btnDiscard, btnClose]);
           }
         }
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       const renderIdle = () => {
@@ -20559,6 +20518,7 @@
         if (wasHidden && voiceRecoveryBarA11y) voiceRecoveryBarA11y.rememberOpener();
         setBarMode('idle');
         bar.classList.remove('hidden');
+        if (typeof syncTopOverlayLayout === 'function') syncTopOverlayLayout();
       };
 
       renderIdle();
@@ -20736,14 +20696,10 @@
     if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
     return deferredHost?.m.settings?.openAboutDialog();
   }
-  const openAboutModal = openAboutDialog;
-  function isHelpMenuOpen() { return !!_setMod()?.isHelpMenuOpen(); }
-  function closeHelpMenu(refocus) { _setMod()?.closeHelpMenu(refocus); }
   async function openHelpMenu() {
     if (!deferredHost?.m.settings) await ensureDeferredBootScripts();
     return deferredHost?.m.settings?.openHelpMenu();
   }
-  const toggleHelpMenu = openHelpMenu;
   if (btnHelp) btnHelp.onclick = () => { openHelpMenu(); };
   // Text in the editor has LF line endings (a textarea hands back LF whatever it was given).
   const lfText = function (text) {
@@ -21019,26 +20975,24 @@
   // Narrow internal host-context bridge for deferred non-boot modules in /__boot_deferred.js.
   const _gs = (get, set) => ({ get, set, enumerable: true, configurable: true });
   const deferredHostState = Object.defineProperties({}, {
-    tabs: _gs(() => tabs, (v) => { tabs = v; }),
-    activeTabId: _gs(() => activeTabId, (v) => { activeTabId = v; }),
-    isPreviewMode: _gs(() => isPreviewMode, (v) => { isPreviewMode = v; }),
-    ghostSuggestion: _gs(() => ghostSuggestion, (v) => { ghostSuggestion = v; }),
+    tabs: _gs(() => tabs),
+    activeTabId: _gs(() => activeTabId),
+    isPreviewMode: _gs(() => isPreviewMode),
+    ghostSuggestion: _gs(() => ghostSuggestion),
     cachedLineCount: _gs(() => cachedLineCount, (v) => { cachedLineCount = v; }),
-    config: _gs(() => config, (v) => { config = v; }),
-    isSplitMode: _gs(() => isSplitMode, (v) => { isSplitMode = v; }),
+    config: _gs(() => config),
+    isSplitMode: _gs(() => isSplitMode),
     activePane: _gs(() => activePane, (v) => { activePane = v; }),
-    secondaryTabId: _gs(() => secondaryTabId, (v) => { secondaryTabId = v; }),
-    secondaryViewMode: _gs(() => secondaryViewMode, (v) => { secondaryViewMode = v; }),
-    secondaryLineNumbers: _gs(() => secondaryLineNumbers, (v) => { secondaryLineNumbers = v; }),
-    editorSecondary: _gs(() => editorSecondary, (v) => { editorSecondary = v; }),
-    agentBridge: _gs(() => agentBridge, (v) => { agentBridge = v; }),
+    secondaryTabId: _gs(() => secondaryTabId),
+    secondaryViewMode: _gs(() => secondaryViewMode),
+    secondaryLineNumbers: _gs(() => secondaryLineNumbers),
+    editorSecondary: _gs(() => editorSecondary),
+    agentBridge: _gs(() => agentBridge),
     mermaidAppliedTone: _gs(() => mermaidAppliedTone, (v) => { mermaidAppliedTone = v; }),
     suppressAutoHistoryDepth: _gs(() => suppressAutoHistoryDepth, (v) => { suppressAutoHistoryDepth = v; }),
-    printPanelOpen: _gs(() => printPanelOpen, (v) => { printPanelOpen = v; }),
+    printPanelOpen: _gs(() => printPanelOpen),
     rpcPrintBusy: _gs(() => rpcPrintBusy, (v) => { rpcPrintBusy = v; }),
-    currentFontSize: _gs(() => currentFontSize, (v) => { currentFontSize = v; }),
-    platformCapabilities: _gs(() => platformCapabilities, (v) => { platformCapabilities = v; }),
-    hasPersistedImeGuardianSetting: _gs(() => hasPersistedImeGuardianSetting, (v) => { hasPersistedImeGuardianSetting = v; }),
+    currentFontSize: _gs(() => currentFontSize),
     appearancePreviewing: _gs(() => appearancePreviewing, (v) => { appearancePreviewing = v; }),
     shortcutsTableDirty: _gs(() => shortcutsTableDirty, (v) => { shortcutsTableDirty = v; }),
     helpMenu: _gs(() => helpMenu, (v) => { helpMenu = v; }),
@@ -21049,14 +21003,14 @@
     btnHelpMenuShortcuts: _gs(() => btnHelpMenuShortcuts, (v) => { btnHelpMenuShortcuts = v; }),
     btnHelpMenuAbout: _gs(() => btnHelpMenuAbout, (v) => { btnHelpMenuAbout = v; }),
     diagramModelInstalled: _gs(() => diagramModelInstalled, (v) => { diagramModelInstalled = v; }),
-    barVoice: _gs(() => barVoice, (v) => { barVoice = v; }),
+    barVoice: _gs(() => barVoice),
     aiChoiceDismissedForSession: _gs(() => aiChoiceDismissedForSession, (v) => { aiChoiceDismissedForSession = v; }),
-    settingsModalController: _gs(() => settingsModalController, (v) => { settingsModalController = v; }),
+    settingsModalController: _gs(() => settingsModalController),
     activeRecordingAction: _gs(() => activeRecordingAction, (v) => { activeRecordingAction = v; }),
-    openedConfigSnapshot: _gs(() => openedConfigSnapshot, (v) => { openedConfigSnapshot = v; }),
-    pendingLLMRequests: _gs(() => pendingLLMRequests, (v) => { pendingLLMRequests = v; }),
-    llmRequestTimers: _gs(() => llmRequestTimers, (v) => { llmRequestTimers = v; }),
-    findReplaceBar: _gs(() => findReplaceBar, (v) => { findReplaceBar = v; }),
+    openedConfigSnapshot: _gs(() => openedConfigSnapshot),
+    pendingLLMRequests: _gs(() => pendingLLMRequests),
+    llmRequestTimers: _gs(() => llmRequestTimers),
+    findReplaceBar: _gs(() => findReplaceBar),
     inlinePromptBar: _gs(() => inlinePromptBar, (v) => { inlinePromptBar = v; }),
     inlinePromptBadge: _gs(() => inlinePromptBadge, (v) => { inlinePromptBadge = v; }),
     btnInlineDiagramMode: _gs(() => btnInlineDiagramMode, (v) => { btnInlineDiagramMode = v; }),
@@ -21111,7 +21065,6 @@
     isAiCliMode: _gs(() => isAiCliMode, (v) => { isAiCliMode = v; }),
     cliBadgeVerdict: _gs(() => cliBadgeVerdict, (v) => { cliBadgeVerdict = v; }),
     cliBarFade: _gs(() => cliBarFade, (v) => { cliBarFade = v; }),
-    settingsRefreshRequested: _gs(() => settingsRefreshRequested, (v) => { settingsRefreshRequested = v; }),
     liteModelInstalled: _gs(() => liteModelInstalled, (v) => { liteModelInstalled = v; }),
     diagramDownloadPct: _gs(() => diagramDownloadPct, (v) => { diagramDownloadPct = v; }),
     diagramInstallReqId: _gs(() => diagramInstallReqId, (v) => { diagramInstallReqId = v; }),
@@ -21126,37 +21079,44 @@
       deferredHost.m[name] = mod || {};
       return deferredHost.m[name];
     },
-    previewPane, editorEl, lineNumbersEl, statEncoding, setPrintButtonsDisabled,
-    t, lfText, loadScript, ensureDeferredBootScripts, ensureFeature, ensureModalHydrated,
-    getMermaidStyleOpts, applyMermaidTone, syncTabContent, recordAtomicTabEdit,
-    mutateEditorRange, execInsertTextExact, restoreEditorUserContext, deriveTitleFromContent,
-    createTab, showTab, updatePaneFocusClasses, selectTab, closeTab, removeTab,
-    getTab, getActiveEditor, getTabOverflow, syncSecondaryTitle, renderTabs,
-    updateLineNumbers, updateStatusBar, flushPreviewMountIfPending, togglePreview,
-    openSplitEditor, openPreviewToSide, closeSecondaryPane, toggleSplitMode,
-    updateSecondaryLineNumbers, renderPreview, renderSecondaryPreview, expandPreviewForPrint,
-    syncGhostScroll, clearGhostText, getTabText, armAutoSave, showMessage, onEditorInput,
-    toggleZenMode, isFullscreenNow, overlayInsets, editorForTab, openQuickPick,
-    getCharPixelTop, revealCaretInHugeNote, openFindBar, ensureSearchWorkbench,
-    openSettings, saveSessionDebounced, openAboutDialog, findTabByPath, adoptDiskText,
-    rememberDiskText, releasePathFromOtherTabs, sameTextIgnoringEol, getTabIdForEditor, getNoteDir,
-    DEFAULT_SHORTCUTS, btnHeaderOverflow, getSettingsModal, getTabBtnGeneral, getTabBtnModel, getTabBtnMedia, getTabBtnTools, getTabBtnShortcuts,
-    btnHelp, helpUpdateBadge, getPaneShortcuts, getBtnResetShortcuts, getBtnForgetCloudConsent, getLayoutToolbarHostEl, getLayoutContextHostEl, getBtnLayoutReset, hasSendToBackend,
-    textToList, clampNumber, applyAppearance, applyTabBarTop, applyTabDock, applyTheme, appearanceSignature, applyLanguage, redrawAllMermaidPreviews,
-    invalidateLocalAiCapabilitiesCache, withNativeDialog, refreshStatusAI, setPredictStatus, renderAutosaveStatus, renderImeStatus, updateActionStatus, showStartupNotice,
-    renderCloudConsentRow, setInlinePromptChoiceState, syncCloudQuickPickChips, setAiSetupIntentUi, borrowedApiKey, hideCursorAura, triggerCursorAuraDebounced,
-    copyTextToClipboard, renderLayoutEditors, syncHeaderOverflowUpdateBadge, ensureSettingsModal, switchSettingsTab, clearShortcutParseCache, updateShortcutLabels,
-    countMatchingShortcuts, renderShortcutsTable, refreshSendToStatus, refreshGhostLocalUi, bindGhostLocalButtons, renderLocalModelFeedbackError,
-    clearLocalModelFeedback, refreshDecisionLocalUi, bindDecisionLocalButtons, refreshLiteLocalUi, syncInlineDiagramToggleUi, refreshDiagramLocalUi, bindLiteLocalButtons,
-    quickCaptureShortcutOf, syncGlobalShortcutsOnSave, savePersistentConfig, applyImeGuardianCapabilityDefault, openWelcomeNoteTab, isNewerVersion, bindPluginsHubToolbarOnce,
-    LLM_REQUEST_TIMEOUT_MS, btnAgentSide, statLlmIndicator, statLlmText, tabUndoHistory, TEXT_PROVIDER_PRESETS,
-    assetExtForMime, genReqId, reopenCliFilterAfterError, insertTextWithUndo, flashGhostDiff, uniqueAnchorLabel,
-    holdsWaitingAnchor, applyAnchorReplacement, getFormattedDateTime, selectSecondaryTab, getActiveTab,
-    getActivePaneTarget, ensureAgentController, openAgentPane, updateSecondaryPane, unwrapFencedHtmlDocument,
-    convertBlobToBase64, goErr, dockPanelBar, isImeComposingKey, generateImageFromMermaid, closeFindBar,
-    mirrorEditorText, checkDiagramModelInstalled, syncInlinePromptDiagramState, bindInlineDiagramListeners,
-    syncPiiMaskSettingsUi, queryDecisionModel,
-    isLlmConfigured, isCloudEndpoint, getActivePiiMaskConfig, formatStructuredBackendError, isAskBarOpen, openInlinePromptBar, updateAskDestination, setInlinePromptSetupState, aiChoiceNeeded, setInlineLiteInstallUi, commitSykiLiteConfig,
+    DEFAULT_SHORTCUTS, LLM_REQUEST_TIMEOUT_MS, TEXT_PROVIDER_PRESETS,
+    adoptDiskText, aiChoiceNeeded, appearanceSignature, applyAnchorReplacement, applyAppearance,
+    applyLanguage, applyMermaidTone, applyTabBarTop, applyTabDock, applyTheme, armAutoSave,
+    assetExtForMime, bindInlineDiagramListeners, bindPluginsHubToolbarOnce, borrowedApiKey,
+    btnAgentSide, btnHeaderOverflow, btnHelp, checkDiagramModelInstalled, clampNumber,
+    clearGhostText, clearShortcutParseCache, closeFindBar, closeSecondaryPane, closeTab,
+    commitSykiLiteConfig, convertBlobToBase64, copyTextToClipboard, countMatchingShortcuts,
+    createTab, deriveTitleFromContent, dockPanelBar, editorEl, editorForTab, ensureAgentController,
+    ensureDeferredBootScripts, ensureFeature, ensureModalHydrated, ensureSearchWorkbench,
+    ensureSettingsModal, execInsertTextExact, expandPreviewForPrint, findTabByPath, flashGhostDiff,
+    flushPreviewMountIfPending, formatStructuredBackendError, genReqId, generateImageFromMermaid,
+    getActiveEditor, getActivePaneTarget, getActivePiiMaskConfig, getActiveTab, getBtnForgetCloudConsent,
+    getBtnLayoutReset, getBtnResetShortcuts, getCharPixelTop, getFormattedDateTime,
+    getLayoutContextHostEl, getLayoutToolbarHostEl, getMermaidStyleOpts, getNoteDir,
+    getPaneShortcuts, getSettingsModal, getTab, getTabBtnGeneral, getTabBtnMedia, getTabBtnModel,
+    getTabBtnShortcuts, getTabBtnTools, getTabIdForEditor, getTabOverflow, getTabText, goErr,
+    hasSendToBackend, helpUpdateBadge, hideCursorAura, holdsWaitingAnchor, insertTextWithUndo,
+    invalidateLocalAiCapabilitiesCache, isAskBarOpen, isCloudEndpoint, isFullscreenNow, isImeComposingKey,
+    isLlmConfigured, isNewerVersion, lfText, lineNumbersEl, loadScript, mirrorEditorText,
+    mutateEditorRange, onEditorInput, openAboutDialog, openAgentPane, openFindBar,
+    openInlinePromptBar, openPreviewToSide, openQuickPick, openSettings, openSplitEditor,
+    openWelcomeNoteTab, overlayInsets, previewPane, queryDecisionModel, quickCaptureShortcutOf,
+    recordAtomicTabEdit, redrawAllMermaidPreviews, refreshDiagramLocalUi, refreshLiteLocalUi,
+    refreshStatusAI, releasePathFromOtherTabs, rememberDiskText, removeTab, renderAutosaveStatus,
+    renderCloudConsentRow, renderImeStatus, renderLayoutEditors, renderPreview,
+    renderSecondaryPreview, renderShortcutsTable, renderTabs, reopenCliFilterAfterError,
+    restoreEditorUserContext, revealCaretInHugeNote, sameTextIgnoringEol, savePersistentConfig,
+    saveSessionDebounced, selectTab, setAiSetupIntentUi, setInlineLiteInstallUi,
+    setInlinePromptChoiceState, setInlinePromptSetupState, setPredictStatus,
+    setPrintButtonsDisabled, showMessage, showStartupNotice, showTab, statEncoding,
+    statLlmIndicator, statLlmText, switchSettingsTab, syncCloudQuickPickChips, syncGhostScroll,
+    syncGlobalShortcutsOnSave, syncHeaderOverflowUpdateBadge, syncInlineDiagramToggleUi,
+    syncInlinePromptDiagramState, syncPiiMaskSettingsUi, syncSecondaryTitle, syncTabContent, t,
+    tabUndoHistory, textToList, togglePreview, toggleSplitMode, toggleZenMode,
+    triggerCursorAuraDebounced, uniqueAnchorLabel, unwrapFencedHtmlDocument, updateActionStatus,
+    updateAskDestination, updateCheckAtStartup, updateLineNumbers, updatePaneFocusClasses,
+    updateSecondaryLineNumbers, updateSecondaryPane, updateShortcutLabels, updateStatusBar,
+    withNativeDialog,
   };
   if (typeof window !== 'undefined') {
     window.__sykiDeferredHost = deferredHost;

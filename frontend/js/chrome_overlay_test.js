@@ -2008,6 +2008,123 @@ function makeLayoutEl(id, rect, hidden) {
   }
 
   console.log('PASS: app.js lazy ChromeOverlay & bottomLayout initialization (deferred boot, early Zen/F6/Escape/overflow, and dev idempotency).');
+
+  // 21. ChromeOverlay.createTopLayout: measures visible voice bars, stacks recovery bar, watches ResizeObserver/resize, and resets cleanly when closed
+  {
+    const cssProps = {};
+    const resizeListeners = [];
+    const roInstances = [];
+
+    function makeVoiceNode(id, height) {
+      let h = height;
+      let rectCalls = 0;
+      const cl = createMockClassList(['hidden']);
+      return {
+        id,
+        classList: cl,
+        style: {},
+        isConnected: true,
+        setHeight(nextH) { h = nextH; },
+        getRectCalls: () => rectCalls,
+        getBoundingClientRect() {
+          rectCalls++;
+          if (cl.contains('hidden')) return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+          return { left: 200, right: 640, top: 38, bottom: 38 + h, width: 440, height: h };
+        }
+      };
+    }
+
+    const banner = makeVoiceNode('voice-inline-banner', 39);
+    const recovery = makeVoiceNode('voice-recovery-bar', 46);
+    const fakeDoc = {
+      documentElement: {
+        style: {
+          setProperty(k, v) { cssProps[k] = v; }
+        }
+      },
+      getElementById(id) {
+        if (id === 'voice-inline-banner') return banner;
+        if (id === 'voice-recovery-bar') return recovery;
+        return null;
+      }
+    };
+    const fakeWin = {
+      addEventListener(type, fn) { if (type === 'resize') resizeListeners.push(fn); },
+      removeEventListener(type, fn) {
+        if (type === 'resize') {
+          const idx = resizeListeners.indexOf(fn);
+          if (idx >= 0) resizeListeners.splice(idx, 1);
+        }
+      }
+    };
+    class FakeRO {
+      constructor(cb) { this.cb = cb; this.observed = []; this.disconnected = false; roInstances.push(this); }
+      observe(el) { this.observed.push(el); }
+      disconnect() { this.disconnected = true; }
+    }
+
+    const tl = CO.createTopLayout({ doc: fakeDoc, win: fakeWin, ResizeObserver: FakeRO });
+
+    // Hidden at startup: zero getBoundingClientRect calls, zero observers, zero resize listeners
+    const r0 = tl.recalculate();
+    assert.deepStrictEqual(r0, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 });
+    assert.strictEqual(banner.getRectCalls(), 0, 'hidden voice banner must not trigger getBoundingClientRect');
+    assert.strictEqual(recovery.getRectCalls(), 0, 'hidden voice recovery bar must not trigger getBoundingClientRect');
+    assert.strictEqual(roInstances.length, 0, 'no ResizeObserver created while voice bars are hidden');
+    assert.strictEqual(resizeListeners.length, 0, 'no window resize listener attached while voice bars are hidden');
+    assert.strictEqual(cssProps['--ov-top-banner-h'], '0px');
+    assert.strictEqual(cssProps['--ov-voice-banner-h'], '0px');
+
+    // Show #voice-inline-banner alone
+    banner.classList.remove('hidden');
+    const r1 = tl.notifyOpen();
+    assert.deepStrictEqual(r1, { bannerHeight: 39, recoveryHeight: 0, topBannerHeight: 39 });
+    assert.strictEqual(cssProps['--ov-voice-banner-h'], '39px');
+    assert.strictEqual(cssProps['--ov-top-banner-h'], '39px');
+    assert.strictEqual(roInstances.length, 1);
+    assert.deepStrictEqual(roInstances[0].observed, [banner]);
+    assert.strictEqual(resizeListeners.length, 1);
+
+    // Show #voice-recovery-bar simultaneously -> stacks below banner with OVERLAY_GAP (8px)
+    recovery.classList.remove('hidden');
+    const r2 = tl.notifyOpen();
+    assert.deepStrictEqual(r2, { bannerHeight: 39, recoveryHeight: 46, topBannerHeight: 39 + CO.OVERLAY_GAP + 46 });
+    assert.strictEqual(cssProps['--ov-voice-banner-h'], '39px');
+    assert.strictEqual(cssProps['--ov-top-banner-h'], `${39 + CO.OVERLAY_GAP + 46}px`);
+    assert.strictEqual(roInstances[0].disconnected, true, 'previous observer disconnected when target set changes');
+    assert.deepStrictEqual(roInstances[1].observed, [banner, recovery]);
+
+    // Simulate multi-line wrap of #voice-inline-banner at 640x480 via ResizeObserver
+    banner.setHeight(78);
+    roInstances[1].cb();
+    assert.strictEqual(cssProps['--ov-voice-banner-h'], '78px');
+    assert.strictEqual(cssProps['--ov-top-banner-h'], `${78 + CO.OVERLAY_GAP + 46}px`);
+
+    // Simulate viewport resize changing #voice-recovery-bar height
+    recovery.setHeight(72);
+    resizeListeners[0]();
+    assert.strictEqual(cssProps['--ov-top-banner-h'], `${78 + CO.OVERLAY_GAP + 72}px`);
+
+    // Hide #voice-inline-banner while #voice-recovery-bar stays open
+    banner.classList.add('hidden');
+    const r3 = tl.notifyClose();
+    assert.deepStrictEqual(r3, { bannerHeight: 0, recoveryHeight: 72, topBannerHeight: CO.OVERLAY_GAP + 72 });
+    assert.strictEqual(cssProps['--ov-voice-banner-h'], '0px');
+    assert.strictEqual(cssProps['--ov-top-banner-h'], `${CO.OVERLAY_GAP + 72}px`);
+    assert.deepStrictEqual(roInstances[2].observed, [recovery]);
+
+    // Hide #voice-recovery-bar -> resets CSS vars to 0px and detaches observer & resize listener
+    recovery.classList.add('hidden');
+    const r4 = tl.notifyClose();
+    assert.deepStrictEqual(r4, { bannerHeight: 0, recoveryHeight: 0, topBannerHeight: 0 });
+    assert.strictEqual(cssProps['--ov-voice-banner-h'], '0px');
+    assert.strictEqual(cssProps['--ov-top-banner-h'], '0px');
+    assert.strictEqual(roInstances[2].disconnected, true, 'ResizeObserver disconnected when all voice bars close');
+    assert.strictEqual(resizeListeners.length, 0, 'window resize listener removed when all voice bars close');
+
+    console.log('PASS: ChromeOverlay.createTopLayout measures visible voice bars, stacks dynamically, and detaches watchers when closed.');
+  }
+
   console.log('\nAll chrome_overlay tests PASSED!');
 })().catch((err) => {
   console.error(err);

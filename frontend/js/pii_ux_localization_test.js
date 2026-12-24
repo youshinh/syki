@@ -833,14 +833,14 @@ function createPiiSandbox(lang, opts = {}) {
     };
     vm.createContext(piiCtx);
     vm.runInContext(
-      `${piiSlice}\nthis.__api = { startPiiFilterInstall, refreshPiiFilterLocalUi };`,
+      `${piiSlice}\nthis.__api = { ensurePiiFilterController, refreshPiiFilterLocalUi };`,
       piiCtx
     );
 
     await piiCtx.__api.refreshPiiFilterLocalUi();
     assert.equal(progEl.classList.contains('hidden'), true, `#pii-filter-progress hidden when idle (${lang})`);
 
-    await piiCtx.__api.startPiiFilterInstall();
+    await piiCtx.__api.ensurePiiFilterController().startInstall();
     assert.equal(progEl.classList.contains('hidden'), false, `#pii-filter-progress visible on start (${lang})`);
     assert.equal(progEl.value, 0);
 
