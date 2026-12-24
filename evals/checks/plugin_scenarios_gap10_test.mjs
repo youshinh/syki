@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveSykiCliBin } from './_plugin_cli.mjs';
 
 const require = createRequire(import.meta.url);
 const PluginRuntime = require('../../frontend/js/plugin_runtime.js');
@@ -207,25 +208,6 @@ await test('G08', 'flow.loop 暴走防止: maxTurns=999 は10回強制クラン�
   assert.equal(res.state, 10);
   assert.equal(guard, 0);
 });
-
-function resolveSykiCliBin() {
-  const envPath = (process.env.SYKI_CLI_PATH || '').trim();
-  if (envPath) {
-    const resolvedEnv = path.resolve(envPath);
-    if (fs.existsSync(resolvedEnv)) return resolvedEnv;
-    throw new Error(`SYKI_CLI_PATH points to a missing binary: ${resolvedEnv}`);
-  }
-  const candidates = [
-    path.resolve('target/release/syki-cli.exe'),
-    path.resolve('target/debug/syki-cli.exe'),
-  ];
-  for (const candidate of candidates) {
-    if (fs.existsSync(candidate)) return candidate;
-  }
-  throw new Error(
-    `syki-cli binary not found. Set SYKI_CLI_PATH or build one of: ${candidates.join(', ')}`,
-  );
-}
 
 // G09: Real syki-cli.exe plugin check warnings (adjacent style.css raw hex) & unknown permissions
 await test('G09', '実機 syki-cli plugin check: 隣接 style.css 生色コード警告 & 未知権限/apiVersion欠落の拒否', async () => {

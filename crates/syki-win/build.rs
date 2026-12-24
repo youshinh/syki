@@ -98,7 +98,9 @@ const DEFERRED_BOOT_JS: &[&str] = &[
     "js/panel_fade.js",
     "js/immersive_exit.js",
     "js/bulk_insert.js",
+    "js/edit_ledger.js",
     "js/secret_strip.js",
+    "js/note_hash.js",
     "js/rpc_bridge.js",
     "js/deferred_llm_bars.js",
     "js/deferred_settings_help.js",
@@ -714,6 +716,10 @@ fn main() {
     .unwrap();
     const MIN_LZMA_DICT_SIZE: u32 = 4 * 1024;
     const MAX_LZMA_DICT_SIZE: u32 = 8 * 1024 * 1024;
+    // Preload hooks are injected synchronously on the WebView2 preload critical path
+    // ahead of webview.Navigate. Keep them uncompressed so they never contend on
+    // `lzma_decode_lock` while background prewarm decompresses `/__boot_bundle.js`.
+    const UNCOMPRESSED_PRELOAD_HOOK_PATHS: [&str; 2] = ["/__boot_head.js", "/js/boot_look.js"];
     let clamped_dict_size = |raw_len: usize| -> u32 {
         let clamped =
             raw_len.clamp(MIN_LZMA_DICT_SIZE as usize, MAX_LZMA_DICT_SIZE as usize) as u32;
@@ -722,50 +728,56 @@ fn main() {
             .clamp(MIN_LZMA_DICT_SIZE, MAX_LZMA_DICT_SIZE)
     };
     let base_lzma_opts = LzmaOptions::with_preset(6);
-    let mut emit_asset =
-        |idx: usize, url_path: &str, mime: &str, raw_bytes: &[u8], fallback_path: Option<&str>| {
+    let mut emit_asset = |idx: usize,
+                          url_path: &str,
+                          mime: &str,
+                          raw_bytes: &[u8],
+                          fallback_path: Option<&str>| {
+        let skip_compression = UNCOMPRESSED_PRELOAD_HOOK_PATHS.contains(&url_path);
+        let compressed = if skip_compression {
+            None
+        } else {
             let mut lzma_opts = base_lzma_opts.clone();
             lzma_opts.dict_size = clamped_dict_size(raw_bytes.len());
-            let mut compressed = Vec::new();
+            let mut buf = Vec::new();
             {
-                let mut encoder = LzmaWriter::new_use_header(
-                    &mut compressed,
-                    &lzma_opts,
-                    Some(raw_bytes.len() as u64),
-                )
-                .expect("lzma init");
+                let mut encoder =
+                    LzmaWriter::new_use_header(&mut buf, &lzma_opts, Some(raw_bytes.len() as u64))
+                        .expect("lzma init");
                 encoder.write_all(raw_bytes).expect("lzma encode");
                 encoder.finish().expect("lzma finish");
             }
-
-            if compressed.len() + 32 < raw_bytes.len() {
-                let comp_path = compressed_dir.join(format!("asset_{idx}.lzma"));
-                fs::write(&comp_path, &compressed).expect("write compressed asset");
-                let comp_str = comp_path.to_string_lossy();
-                let clean_comp = comp_str.strip_prefix(r"\\?\").unwrap_or(&comp_str);
-                writeln!(
-                    file,
-                    "    ({url_path:?}, {mime:?}, true, include_bytes!(r#\"{clean_comp}\"#)),"
-                )
-                .unwrap();
-            } else if let Some(abs_path) = fallback_path {
-                writeln!(
-                    file,
-                    "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{abs_path}\"#)),"
-                )
-                .unwrap();
-            } else {
-                let raw_path = compressed_dir.join(format!("asset_{idx}.raw"));
-                fs::write(&raw_path, raw_bytes).expect("write raw asset");
-                let raw_str = raw_path.to_string_lossy();
-                let clean_raw = raw_str.strip_prefix(r"\\?\").unwrap_or(&raw_str);
-                writeln!(
-                    file,
-                    "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{clean_raw}\"#)),"
-                )
-                .unwrap();
-            }
+            (buf.len() + 32 < raw_bytes.len()).then_some(buf)
         };
+
+        if let Some(compressed) = compressed {
+            let comp_path = compressed_dir.join(format!("asset_{idx}.lzma"));
+            fs::write(&comp_path, &compressed).expect("write compressed asset");
+            let comp_str = comp_path.to_string_lossy();
+            let clean_comp = comp_str.strip_prefix(r"\\?\").unwrap_or(&comp_str);
+            writeln!(
+                file,
+                "    ({url_path:?}, {mime:?}, true, include_bytes!(r#\"{clean_comp}\"#)),"
+            )
+            .unwrap();
+        } else if let Some(abs_path) = fallback_path {
+            writeln!(
+                file,
+                "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{abs_path}\"#)),"
+            )
+            .unwrap();
+        } else {
+            let raw_path = compressed_dir.join(format!("asset_{idx}.raw"));
+            fs::write(&raw_path, raw_bytes).expect("write raw asset");
+            let raw_str = raw_path.to_string_lossy();
+            let clean_raw = raw_str.strip_prefix(r"\\?\").unwrap_or(&raw_str);
+            writeln!(
+                file,
+                "    ({url_path:?}, {mime:?}, false, include_bytes!(r#\"{clean_raw}\"#)),"
+            )
+            .unwrap();
+        }
+    };
 
     let mut next_idx = 0usize;
     for (url_path, mime, abs_path) in entries {

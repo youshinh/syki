@@ -56,14 +56,25 @@ pub fn decode_capped_base64(input: &str, cap_bytes: usize) -> Result<Vec<u8>, St
             s = &s[idx + 1..];
         }
     }
-    let cleaned: String = s.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let max_encoded_len = cap_bytes.div_ceil(3) * 4 + 8;
-    if cleaned.len() > max_encoded_len {
-        return Err("asset payload exceeds maximum size".to_string());
-    }
-    let bytes = STANDARD
-        .decode(cleaned.as_bytes())
-        .map_err(|e| format!("base64 decode failed: {e}"))?;
+    let max_encoded_len = cap_bytes.div_ceil(3).saturating_mul(4).saturating_add(8);
+    let bytes = if s.bytes().any(|b| b.is_ascii_whitespace()) {
+        let non_ws_len = s.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+        if non_ws_len > max_encoded_len {
+            return Err("asset payload exceeds maximum size".to_string());
+        }
+        let mut cleaned = Vec::with_capacity(non_ws_len);
+        cleaned.extend(s.bytes().filter(|b| !b.is_ascii_whitespace()));
+        STANDARD
+            .decode(&cleaned)
+            .map_err(|e| format!("base64 decode failed: {e}"))?
+    } else {
+        if s.len() > max_encoded_len {
+            return Err("asset payload exceeds maximum size".to_string());
+        }
+        STANDARD
+            .decode(s.as_bytes())
+            .map_err(|e| format!("base64 decode failed: {e}"))?
+    };
     if bytes.len() > cap_bytes {
         return Err("asset payload exceeds maximum size".to_string());
     }
@@ -214,7 +225,25 @@ pub(crate) fn ensure_confined_assets_dir(
     Ok((assets_dir, canon_assets))
 }
 
-fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
+/// Picks a non-colliding file path in `dir` for `base` and optional `ext` (without leading `.`),
+/// checking both `exists()` and `symlink_metadata()` so broken symlinks are not overwritten.
+/// Tries `base`, then `base-2` .. `base-9999`, and finally `base-<fallback_suffix()>`.
+pub(crate) fn unique_path_in_dir(
+    dir: &Path,
+    base: &str,
+    ext: &str,
+    fallback_suffix: impl FnOnce() -> String,
+) -> (PathBuf, String) {
+    unique_path_in_dir_with_limit(dir, base, ext, 10_000, fallback_suffix)
+}
+
+fn unique_path_in_dir_with_limit(
+    dir: &Path,
+    base: &str,
+    ext: &str,
+    max_index_exclusive: usize,
+    fallback_suffix: impl FnOnce() -> String,
+) -> (PathBuf, String) {
     let name_for = |b: &str| -> String {
         if ext.is_empty() {
             b.to_string()
@@ -228,15 +257,20 @@ fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
     if is_free(&first_path) {
         return (first_path, first);
     }
-    for i in 2..10_000 {
+    for i in 2..max_index_exclusive {
         let candidate = name_for(&format!("{base}-{i}"));
         let p = dir.join(&candidate);
         if is_free(&p) {
             return (p, candidate);
         }
     }
-    let fallback = name_for(&format!("{base}-copy"));
+    let suffix = fallback_suffix();
+    let fallback = name_for(&format!("{base}-{suffix}"));
     (dir.join(&fallback), fallback)
+}
+
+fn unique_asset_path(dir: &Path, base: &str, ext: &str) -> (PathBuf, String) {
+    unique_path_in_dir(dir, base, ext, || "copy".to_string())
 }
 
 fn write_confined_asset(
@@ -1122,10 +1156,61 @@ mod tests {
 
     #[test]
     fn decode_capped_base64_enforces_cap_and_strips_data_url() {
+        // Whitespace-free data URL and raw base64 fast path.
         let data_url = format!("data:image/png;base64,{}", STANDARD.encode(b"abc"));
         assert_eq!(decode_capped_base64(&data_url, 1024).unwrap(), b"abc");
+        assert_eq!(
+            decode_capped_base64(&STANDARD.encode(b"hello world"), 1024).unwrap(),
+            b"hello world"
+        );
+
+        // Embedded newlines, carriage returns, spaces, and tabs.
+        let encoded = STANDARD.encode(b"hello world");
+        let with_ws = format!(
+            "data:image/png;base64, {}\r\n\t{} \n{}",
+            &encoded[..4],
+            &encoded[4..8],
+            &encoded[8..]
+        );
+        assert_eq!(
+            decode_capped_base64(&with_ws, 1024).unwrap(),
+            b"hello world"
+        );
+
+        // Exact cap_bytes boundaries (both multiple-of-3 and non-multiple-of-3,
+        // exercising the post-decode bytes.len() > cap_bytes check despite the 8-byte margin).
+        let three_bytes = STANDARD.encode(b"abc");
+        assert_eq!(decode_capped_base64(&three_bytes, 3).unwrap(), b"abc");
+        let four_bytes = STANDARD.encode(b"abcd");
+        assert_eq!(decode_capped_base64(&four_bytes, 4).unwrap(), b"abcd");
+        assert_eq!(
+            decode_capped_base64(&four_bytes, 3).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
+        let five_bytes_ws = format!(
+            "{} \n {}",
+            &STANDARD.encode(b"abcde")[..4],
+            &STANDARD.encode(b"abcde")[4..]
+        );
+        assert_eq!(decode_capped_base64(&five_bytes_ws, 5).unwrap(), b"abcde");
+        assert_eq!(
+            decode_capped_base64(&five_bytes_ws, 4).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
+
+        // Oversized whitespace-free payload rejected before allocation.
         let oversized = "A".repeat(((MAX_ASSET_BYTES + 10) / 3) * 4 + 16);
-        assert!(decode_capped_base64(&oversized, MAX_ASSET_BYTES).is_err());
+        assert_eq!(
+            decode_capped_base64(&oversized, MAX_ASSET_BYTES).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
+
+        // Oversized whitespace-padded payload rejected before allocation.
+        let oversized_ws = format!("AAAA\r\n{}", "A".repeat(128));
+        assert_eq!(
+            decode_capped_base64(&oversized_ws, 16).unwrap_err(),
+            "asset payload exceeds maximum size"
+        );
     }
 
     #[test]
@@ -1772,5 +1857,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(app_data);
         let _ = std::fs::remove_dir_all(allowed);
         let _ = std::fs::remove_dir_all(outside);
+    }
+
+    #[test]
+    fn unique_path_in_dir_handles_collisions_and_custom_fallback_suffix() {
+        let dir = temp_dir("unique-path-fallback");
+
+        let (p1, n1) = unique_asset_path(&dir, "clip", "png");
+        assert_eq!(n1, "clip.png");
+        assert_eq!(p1, dir.join("clip.png"));
+        std::fs::write(&p1, b"1").unwrap();
+
+        let (p2, n2) = unique_asset_path(&dir, "clip", "png");
+        assert_eq!(n2, "clip-2.png");
+        assert_eq!(p2, dir.join("clip-2.png"));
+        std::fs::write(&p2, b"2").unwrap();
+
+        let (p_no_ext, n_no_ext) = unique_path_in_dir(&dir, "readme", "", || "copy".to_string());
+        assert_eq!(n_no_ext, "readme");
+        assert_eq!(p_no_ext, dir.join("readme"));
+
+        // Exhausting the small collision window triggers the caller-supplied fallback suffix.
+        let (p_fallback_copy, n_fallback_copy) =
+            unique_path_in_dir_with_limit(&dir, "clip", "png", 3, || "copy".to_string());
+        assert_eq!(n_fallback_copy, "clip-copy.png");
+        assert_eq!(p_fallback_copy, dir.join("clip-copy.png"));
+
+        let (p_fallback_stamp, n_fallback_stamp) =
+            unique_path_in_dir_with_limit(&dir, "clip", "png", 3, || {
+                "20260401-123456-000".to_string()
+            });
+        assert_eq!(n_fallback_stamp, "clip-20260401-123456-000.png");
+        assert_eq!(p_fallback_stamp, dir.join("clip-20260401-123456-000.png"));
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

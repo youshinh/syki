@@ -244,7 +244,6 @@
       out['--accent-rgb'] = chan(fill);
       out['--text-on-accent'] = rgbToHex(on);
       out['--text-on-accent-hover'] = rgbToHex(onColor(hover));
-      out['--text-badge'] = rgbToHex(on);
       const resOpen = tune(h, Math.min(s, 0.85), Math.min(fl + 0.08, 0.55), (c) => contrast(c, PAPER.page) >= 3.2, -1);
       const resBody = tune(h, Math.min(s * 0.85, 0.75), Math.min(fl + 0.14, 0.6), (c) => contrast(c, PAPER.page) >= 3.0, -1);
       const resClose = tune(h, Math.min(s, 0.85), Math.max(fl - 0.08, 0.12), (c) => contrast(c, PAPER.page) >= 4.5, -1);
@@ -275,7 +274,6 @@
       out['--bar-bottom-rgb'] = chan(bar);
       out['--text-on-accent'] = rgbToHex(on);
       out['--text-on-accent-hover'] = rgbToHex(onColor(hover));
-      out['--text-badge'] = rgbToHex(on);
       // The selected index tab is filled with the lighter hover colour on ink (--accent-rgb above), so its text is chosen against that
       // one; on paper the fill is the accent itself and --text-on-accent already is it.
       out['--tab-ink-hi'] = out['--text-on-accent-hover'];
