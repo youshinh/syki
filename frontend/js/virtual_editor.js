@@ -2087,7 +2087,9 @@
       if (o.ensureCaretVisible) {
         this._pendingEnsureCaret = true;
       }
-      if (o.syncMirrorFromInputEl && this.inputEl) {
+      if (this._isComposing) {
+        this._resetCompositionState();
+      } else if (o.syncMirrorFromInputEl && this.inputEl) {
         const raw = this.inputEl.value;
         const winEnd = this._mirrorStart + raw.length;
         const localStart = clamp(this._selStart - this._mirrorStart, 0, raw.length);
@@ -2312,6 +2314,9 @@
         const offset = this._hitTestClient(e.clientX, e.clientY);
         const detail = e.detail || 1;
         this._focusInput();
+        if (this._isComposing) {
+          this._resetCompositionState();
+        }
         if (detail >= 3) {
           const lc = this.buffer.offsetToLineCol(offset);
           const lineStart = this.buffer.getLineStart(lc.line);
