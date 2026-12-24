@@ -12,9 +12,7 @@ use syki_core::rpc::{RpcRequest, RpcResponse};
 mod state;
 
 #[cfg(test)]
-pub(crate) use state::format_save_error;
-#[allow(unused_imports)]
-pub(crate) use state::{classify_storage_error, format_save_error_for_path};
+pub(crate) use state::{classify_storage_error, format_save_error};
 pub use state::{CoreState, EventSender};
 
 /// Worker pool lane for routing inbound WebView2 RPC calls.
